@@ -34,6 +34,9 @@
 //! `text "TEXT"` (then a text block of TEXT, as a reply that also uses a
 //! tool says something first):
 //! `flaky 529 slow 200 think "Greeting." say hi`.
+//! `used FIVE/WEEK` reports the plan's 5-hour and weekly windows that
+//! full, in percent, each resetting in a minute, as a real response's
+//! headers do: `used 61/30 say hi`.
 //! Text without a verb is echoed. Once the script is used up, the reply
 //! quotes the tool results it was sent, and the turn ends.
 
@@ -162,9 +165,21 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
         "drop" => events.text_block("Starting a scripted reply that will stop early. ", " "),
         _ => events.text(&step.act, " ", "end_turn"),
     }
+    let mut headers = vec![("content-type".into(), "text/event-stream".into())];
+    if let Some((five_hour, week)) = step.used {
+        let reset = (now_s() + 60).to_string();
+        for (window, used) in [("5h", five_hour), ("7d", week)] {
+            let name = format!("anthropic-ratelimit-unified-{window}");
+            headers.push((
+                format!("{name}-utilization"),
+                (f64::from(used) / 100.0).to_string(),
+            ));
+            headers.push((format!("{name}-reset"), reset.clone()));
+        }
+    }
     Response {
         status: 200,
-        headers: vec![("content-type".into(), "text/event-stream".into())],
+        headers,
         body: Body::Local(Box::new(Stream {
             events: events.queue,
             current: Cursor::new(Vec::new()),
@@ -179,6 +194,8 @@ struct Step {
     slow: Duration,
     /// The status to refuse with, and how many times.
     flaky: Option<(u16, u32)>,
+    /// How full it reports the plan's 5-hour and weekly windows, in percent.
+    used: Option<(u8, u8)>,
     /// The thinking the response opens with.
     thought: Option<String>,
     /// The text it says before its verb's blocks.
@@ -217,6 +234,7 @@ fn step(messages: &[Value]) -> Step {
     let plain = |act: String| Step {
         slow: Duration::ZERO,
         flaky: None,
+        used: None,
         thought: None,
         text: None,
         act,
@@ -269,6 +287,7 @@ fn parse(line: &str) -> Option<Step> {
     let mut step = Step {
         slow: Duration::ZERO,
         flaky: None,
+        used: None,
         thought: None,
         text: None,
         act: String::new(),
@@ -277,10 +296,14 @@ fn parse(line: &str) -> Option<Step> {
     loop {
         let (word, after) = rest.split_once(' ').unwrap_or((rest, ""));
         match word {
-            "slow" | "flaky" => {
+            "slow" | "flaky" | "used" => {
                 let (n, after) = after.trim().split_once(' ').unwrap_or((after.trim(), ""));
                 match word {
                     "slow" => step.slow = Duration::from_millis(n.parse().ok()?),
+                    "used" => {
+                        let (five_hour, week) = n.split_once('/')?;
+                        step.used = Some((five_hour.parse().ok()?, week.parse().ok()?));
+                    }
                     _ => {
                         let (status, times) = n.split_once('x').unwrap_or((n, "1"));
                         step.flaky = Some((status.parse().ok()?, times.parse().ok()?));

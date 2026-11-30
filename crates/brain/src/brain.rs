@@ -23,7 +23,7 @@ use harness_core::limb::{
 };
 use harness_core::live::Live;
 use harness_core::message;
-use harness_core::model_call::{Ending, ModelCall, ModelCallEvent, Stop, Window};
+use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Window};
 use harness_core::schema::{self, Record};
 use harness_core::state::{State, Todo};
 use harness_core::task::{
@@ -188,6 +188,7 @@ impl Opening {
         at: Time,
         roles: Option<&Path>,
         signed_out: bool,
+        cap: Cap,
     ) -> Result<Opening, String> {
         let exe = std::env::current_exe()
             .and_then(std::fs::read)
@@ -197,6 +198,7 @@ impl Opening {
             source: crate::SOURCE.parse().ok(),
             limbs: limb_builds(),
             how: launch_how(state),
+            cap,
         })];
         // Signed out with nothing refused yet: wait for a sign-in now.
         if signed_out && !state.signed_out() {
