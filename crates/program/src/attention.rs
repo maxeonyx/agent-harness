@@ -34,8 +34,8 @@ const ASKED: usize = 300;
 const INSTRUCTIONS: &str = "Max's queue is every chat whose move is his: it has said what it needs from him and waits. \
 You are shown it as it is now, and again whenever a chat starts waiting on him. Each time, `rank` the whole queue, \
 first what he should do first, with a why for each that he reads beside it. A chat you leave out waits after the \
-ranked ones, oldest first. After `rank`, end your turn without words: nothing you write reaches Max, only the order \
-and the whys.";
+ranked ones, oldest first. Call `rank` once each time; when it answers `Ranked`, reply `Ranked.` and nothing else, \
+and call nothing more: nothing you write reaches Max, only the order and the whys.";
 
 /// The set as the brain `limb` offers it, showing the queue as it is at
 /// `now`.
@@ -226,7 +226,7 @@ pub fn rank(
         .filter(|q| q.why.is_none())
         .filter_map(|q| Some(format!("`{}` (task {})", state.task(q.task)?.name, q.task)))
         .collect();
-    let mut said = format!("Ranked {}.", ranking.order.len());
+    let mut said = format!("Ranked {}. Max sees this order now.", ranking.order.len());
     if !left.is_empty() {
         said.push_str(&format!(
             " Not placed, so they wait after the ranked ones: {}. Rank again with every one of them placed.",
