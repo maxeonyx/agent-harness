@@ -565,6 +565,8 @@ pub enum Why {
     Fresh,
     /// The harness: the context no longer fit the model's window.
     Full,
+    /// The harness: a standing task woke ([`harness_core::task::Mode::Standing`]).
+    Woke,
 }
 
 /// A compaction's carry: one user message, in the agent's own story. On a
@@ -587,6 +589,9 @@ pub fn carry(state: &State, values: Values, task: &Task, carry: &Carry) -> Turn 
         Why::Full => "[harness] Your context no longer fit the model's window, so the harness started it \
 again from your role and your mandate, without a summary. Check your workspace for what you had already done before \
 carrying on."
+            .to_owned(),
+        Why::Woke => "[harness] Something you watch changed, so you start again from your role and your \
+mandate. Your instructions show what you watch as it is now, with what you did before as it left it."
             .to_owned(),
     };
     if !carry.words.is_empty() {

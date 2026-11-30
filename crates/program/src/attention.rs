@@ -4,8 +4,10 @@
 //!
 //! Its instructions show the queue as it is when the root is made, and
 //! observe the queue's resource ([`State::queue_resource`]), so each change
-//! to what needs ranking is a notice showing the queue again, each chat it
-//! has placed by its place alone ([`shown`]), which wakes a standing task.
+//! to what needs ranking wakes the scheduler, a standing task, which starts
+//! again on a fresh root showing the queue as it is then. A change while it
+//! is mid-turn is a notice showing the queue again, each chat it has placed
+//! by its place alone ([`shown`]).
 
 use std::collections::BTreeSet;
 
@@ -104,8 +106,8 @@ pub fn set(limb: LimbId, state: &State, values: Values, now: Timestamp) -> ToolS
 ///
 /// A notice shows a placed chat by its place alone: the scheduler read
 /// the rest when it placed it, and a chat that says more waits again,
-/// unplaced. So each wake adds about one line per chat to its context,
-/// not the whole queue again.
+/// unplaced. So a change mid-turn adds about one line per chat to its
+/// context, not the whole queue again.
 pub fn shown(state: &State, values: Values, queue: &[Queued], now: Timestamp, all: bool) -> String {
     if queue.is_empty() {
         return "Max's queue is empty: no chat waits on him.".into();
