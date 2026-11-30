@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The attention scheduler orders Max's queue. Three scripted chats wait on
+# The attention scheduler orders Max's queue. Four scripted chats wait on
 # him: a harness refactor (waiting longest), a Tigrinya tutor waiting on
-# his answer, and a KiwiSaver form due Friday. Then the brain is
+# his answer, a KiwiSaver form due Friday, and a chat that only says it is
+# done and needs nothing. Then the brain is
 # relaunched on MODEL and Max starts the scheduler, a standing task in the
 # `scheduler` role, which holds only the `attention` set:
 #
@@ -14,9 +15,10 @@
 # queue again, and ranks it with the new chat placed. Its transcript at
 # the end shows each turn: one per chat that started waiting, never a loop.
 #
-# On Sonnet at low effort (MODEL=sonnet/low, the default): the scheduler's
+# The role runs on Opus at medium; the demo puts every role on MODEL. On
+# Sonnet at low effort (MODEL=sonnet/low, the default): the scheduler's
 # few requests and the new chat's one. MODEL=scripted is free: the
-# scheduler's mandate is a script that ranks the three, and on waking it
+# scheduler's mandate is a script that ranks the four, and on waking it
 # only ends its turn. Leaves the brain up:
 # `node dev/drive.mjs down --brain attention`.
 set -euo pipefail
@@ -45,15 +47,19 @@ drive settle "$tutor" >/dev/null
 sleep 1
 bank=$(chat "Your KiwiSaver contribution change form is due at the bank by Friday. Shall I send it as filled in?")
 drive settle "$bank" >/dev/null
+sleep 1
+done=$(chat "Done: the notes folder is tidied. Anything else?")
+drive settle "$done" >/dev/null
 echo "== the queue, unranked: oldest first"
 queue
 
 mandate="Rank my queue."
 if [ "$model" = scripted ]; then
-  mandate="tool rank $(jq -cn --arg a "$bank" --arg b "$tutor" --arg c "$refactor" '{order: [
-    {task: $a, why: "Bank needs the form by Friday"},
-    {task: $b, why: "Your tutor is waiting on Saturday"},
-    {task: $c, why: "Harness review can wait"}]}')
+  mandate="tool rank $(jq -cn --arg a "$bank" --arg b "$tutor" --arg c "$refactor" --arg d "$done" '{order: [
+    {task: $a, why: "Permit: send the KiwiSaver form, bank needs it Friday"},
+    {task: $b, why: "Want: pick a lesson time, Selam is waiting"},
+    {task: $c, why: "Experience: review the refactor; harness work, can wait"},
+    {task: $d, why: "Only reports it is done; nothing needed"}]}')
 say Ranked."
 else
   drive up "$model" >/dev/null
