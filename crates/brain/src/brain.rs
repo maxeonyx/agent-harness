@@ -916,6 +916,34 @@ impl Brain {
                 }
                 return;
             }
+            // A standing task woken after its turn ended starts again from
+            // a new root, which shows what it watches as it is now
+            // ([`Mode::Standing`]).
+            Some((
+                _,
+                Ending::Responded {
+                    stop: Stop::EndTurn,
+                    ..
+                },
+            )) if task.mode == Mode::Standing && !ending => {
+                if let Some((start, values)) = self.restart(id) {
+                    let carry = render::Carry {
+                        summary: None,
+                        why: render::Why::Woke,
+                        words: &[],
+                        calls: &[],
+                    };
+                    let onto = Onto::Fresh(Box::new(start));
+                    if !self.compacted(&task, None, onto, carry, values, None) {
+                        // Otherwise the next send would start it again.
+                        self.fail_task(
+                            id,
+                            "its new root on waking was refused, a bug in the brain",
+                        );
+                    }
+                }
+                return;
+            }
             _ => {}
         }
         let Next {

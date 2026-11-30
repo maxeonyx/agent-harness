@@ -27,9 +27,10 @@ use crate::resource::Version;
 /// The scheduler is an ordinary standing task whose role holds only the
 /// brain's `attention` tool set, which
 /// shows it the queue (a [resource](crate::resource::ResourceKey) it
-/// observes, so a change to the queue wakes it, and changes that arrive
-/// while it thinks fold into its next turn) and gives it one effect: a new
-/// ranking. Max can reorder by hand with the same fact.
+/// observes, so a change to the queue wakes it, on a fresh root that shows
+/// the queue as it is, each placed task with its why; a change that arrives
+/// while it thinks is a notice in its next request) and gives it one
+/// effect: a new ranking. Max can reorder by hand with the same fact.
 ///
 /// The resource's version is the unplaced tasks ([`unplaced`]), not the
 /// whole queue, so only what needs a ranking wakes the scheduler: a task

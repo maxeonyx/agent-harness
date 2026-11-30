@@ -574,7 +574,11 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// **Concept.** The one difference between an autonomous subagent, a chat
 /// with Max, and a standing agent such as the attention scheduler. A
 /// standing task does not face Max: it reaches him only through what its
-/// role's sets do, as the scheduler does through the queue's order. A
+/// role's sets do, as the scheduler does through the queue's order. Each
+/// time it wakes it starts again on a fresh root, which the harness makes
+/// ([`Compaction::by`] empty): the root shows what it watches as it is now,
+/// and what it did on earlier wakes is there in its effects, so a wake costs
+/// the same however many came before, and its context never fills. A
 /// user-facing task faces Max, and each of its roots holds the `max`
 /// set on top of its role's sets: the tools that reach him (its page,
 /// `ask`, `open_chat`) and the instructions for talking with him (say what
@@ -618,8 +622,8 @@ pub enum Mode {
     /// The end of a turn gives the move to Max.
     UserFacing,
     /// The end of a turn waits for something its context embodies to change,
-    /// or a word from Max. Only in Max's scope, since a scope holding one
-    /// would never close.
+    /// or a word from Max, and the next turn starts on a fresh root. Only in
+    /// Max's scope, since a scope holding one would never close.
     Standing,
 }
 
@@ -1107,7 +1111,7 @@ pub enum Move {
 pub struct Compaction {
     /// The task's own compaction call, settled, once the round that made it
     /// is over. `None` when the harness compacts: a context the provider no
-    /// longer accepts, or a task with no compaction tool.
+    /// longer accepts, or a [standing](Mode::Standing) task waking.
     pub by: Option<CallId>,
     pub onto: Onto,
     /// The content of the user message appended after `onto`.
