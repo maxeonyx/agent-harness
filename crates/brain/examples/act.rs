@@ -23,6 +23,9 @@
 //!                         TURN (a task's `turn` in the brain's `/view`)
 //! act PORT back CHAT ENTRY
 //!                         Move the chat CHAT back to ENTRY, where it has been
+//! act PORT pause TASK     Pause TASK: nothing in it or under it sends a
+//!                         request until it is resumed
+//! act PORT resume TASK    Resume the paused TASK
 //! ```
 //!
 //! It prints `included` (for a chat, `chat <id>`), or `refused: <why>` and
@@ -41,7 +44,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK"
         );
         exit(2)
     };
@@ -114,6 +117,21 @@ fn main() {
                         harness_core::task::TaskEvent::Drain(harness_core::task::Drain::ToMax {
                             turn,
                         }),
+                    )],
+                })
+            }
+            [word, task] if word == "pause" || word == "resume" => {
+                let Ok(task) = task.parse() else { usage() };
+                let pause = if word == "pause" {
+                    harness_core::task::Pause::Now
+                } else {
+                    harness_core::task::Pause::Off
+                };
+                tab.say(harness_core::fact::Batch {
+                    values: Vec::new(),
+                    facts: vec![harness_core::fact::Fact::Task(
+                        task,
+                        harness_core::task::TaskEvent::Pause(pause),
                     )],
                 })
             }

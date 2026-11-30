@@ -13,6 +13,8 @@
     /* What a task's state is, by its colour: Max's turn, an agent at work,
        waiting on other agents, done, paused or abandoned, failed or stuck. */
     --yours: #d4691c; --working: #3a6db0; --others: #8b5aa6; --done: var(--green); --paused: var(--faint); --failed: var(--red);
+    /* Gold: only what needs Max, numbered in the order to do it (gold.js). */
+    --gold: #e0b44a; --gold-edge: #9b6f12; --gold-ink: #3b2a06; --gold-soft: #f6ecd2;
     --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     --serif: Literata, "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, ui-serif, serif;
     --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
