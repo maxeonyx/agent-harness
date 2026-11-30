@@ -2,7 +2,7 @@ import { $, ago, el } from "./base.js";
 import { byId, view } from "./map.js";
 import { cam, cardShown } from "./camera.js";
 import { go, openId } from "./card.js";
-import { nodeEls } from "./draw.js";
+import { nodeEls, placeMarks } from "./draw.js";
 
 // ─── Gold: what needs Max, in order ────────────────────────────────────────
 // His queue (the view's `queue`: the chats waiting on him, those the ranking
@@ -48,7 +48,7 @@ function build(q) {
   if (q.length > FEW + 1) {
     const more = el("button", "more", all ? "Fewer" : `${q.length - FEW} more`);
     more.type = "button";
-    more.onclick = () => { all = !all; renderGold(); };
+    more.onclick = () => { all = !all; renderGold(); placeMarks(); };
     out.push(more);
   }
   list.replaceChildren(...out);

@@ -415,8 +415,8 @@ export function placeMarks() {
     return s < w ? [l + s, t] : s < w + h ? [r, t + s - w] : s < 2 * w + h ? [r - (s - w - h), b] : [l, b - (s - 2 * w - h)];
   };
   // A mark never covers what Max presses: one under the open card or the
-  // bottom bar's buttons or an archive card fades out.
-  const ui = [...document.querySelectorAll("#panel:not([hidden]), #bottom > :not(.spacer)")]
+  // bottom bar's buttons or the gold list or an archive card fades out.
+  const ui = [...document.querySelectorAll("#panel:not([hidden]), #bottom > :not(.spacer), #gold:not([hidden], .aside)")]
     .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
   for (const s of shown.values()) {
     if (!s.card) continue;
