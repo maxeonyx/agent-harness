@@ -79,7 +79,8 @@ pub fn rows(
     for t in state.tasks() {
         let mut row = task(state, value, t, state.last_turn(t.id), now);
         row["turn"] = json!(turns.get(&t.id).map(|id| id.to_string()));
-        row["page"] = json!(crate::sheet::row(state, value, t));
+        let page = harness_program::page::PAGES.then(|| crate::sheet::row(state, value, t));
+        row["page"] = json!(page.flatten());
         rows.insert(FaceKey::Task(t.id), FaceRow::Task(row));
     }
     let queue: Vec<Value> = state

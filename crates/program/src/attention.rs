@@ -140,8 +140,9 @@ pub fn shown(state: &State, values: Values, queue: &[Queued], now: Timestamp, al
         if !all && q.why.is_some() {
             continue;
         }
-        let lead = state
-            .page(state.page_of(q.task))
+        let lead = (crate::page::PAGES)
+            .then(|| state.page(state.page_of(q.task)))
+            .flatten()
             .and_then(|p| p.versions.last())
             .map(|v| v.sheet.lead.title.as_str())
             .filter(|l| !l.is_empty());
