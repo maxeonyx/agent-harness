@@ -34,6 +34,14 @@ use crate::meta;
 use crate::meta::under;
 use crate::render::{Values, blocks, text};
 
+/// Whether pages reach anyone: the `max` set's page and ask tools and its
+/// guide to writing a page, the page a tab draws, the asks the map draws as
+/// Max's cards, and a page's lead in what
+/// the attention scheduler reads. Off until a redo replaces them: an agent
+/// facing Max answers him in its last message, which he reads as markdown.
+/// A record holding pages and asks still loads either way.
+pub const PAGES: bool = false;
+
 pub use harness_core::task::PRESENT;
 pub const PAGE_WRITE: &str = "page_write";
 pub const PAGE_EDIT: &str = "page_edit";
