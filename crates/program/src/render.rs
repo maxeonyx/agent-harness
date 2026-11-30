@@ -394,8 +394,12 @@ its prompt and tools take effect when you next compact.",
                 limbs.join(", ")
             )));
         }
+        // What comes with its content is shown below, not announced.
+        let names: Vec<_> = (names.iter())
+            .filter(|s| s.content.is_none())
+            .map(|s| s.resource.name.as_str())
+            .collect();
         if !names.is_empty() {
-            let names: Vec<_> = names.iter().map(|s| s.resource.name.as_str()).collect();
             said.push(text(&format!(
                 "[harness] Changed since you last saw them: {}. Read them again before relying on what you saw.",
                 names.join(", ")

@@ -131,7 +131,8 @@ pub struct State {
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
-    ranking: Ranking,
+    /// The newest ranking, and when it was stated.
+    ranking: Option<(Ranking, Timestamp)>,
     focus: OrdMap<ReplicaId, TaskId>,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
@@ -555,6 +556,11 @@ pub enum Todo {
     Tidy(TaskId),
     /// An abandoned task's deadline has come: commit [`TaskEvent::Expired`].
     Expire(TaskId),
+    /// What in Max's queue needs a ranking moved to this version
+    /// ([`crate::attention::unplaced`]): commit the change to
+    /// [`State::queue_resource`], showing the queue as it is now, which
+    /// wakes the attention scheduler.
+    Queue(Version),
     /// The account waits for a sign-in ([`Hold::SignedOut`]): if the
     /// harness has a login now, commit [`Fact::SignedIn`]. Due until then.
     SignIn,
@@ -1014,7 +1020,15 @@ impl State {
                     },
                 );
             }
-            Fact::Ranking(ranking) => self.ranking = ranking.clone(),
+            Fact::Ranking(ranking) => {
+                let mut seen = BTreeSet::new();
+                for ranked in &ranking.order {
+                    if !self.tasks.contains_key(&ranked.task) || !seen.insert(ranked.task) {
+                        return Err(Rejected::Unknown);
+                    }
+                }
+                self.ranking = Some((ranking.clone(), record.at));
+            }
             Fact::Face(replica) => {
                 self.faces.insert(*replica);
             }
@@ -3125,14 +3139,15 @@ impl State {
     }
 
     /// Whether the task faces Max, and so holds the [`crate::limb::MAX`]
-    /// set: it is user-facing or standing, or an autonomous fork or resume
-    /// of one that does, which continues a context whose root holds it.
+    /// set: it is user-facing, or an autonomous fork or resume of one that
+    /// does, which continues a context whose root holds it.
     pub fn faces_max(&self, task: TaskId) -> bool {
         let Some(t) = self.tasks.get(&task) else {
             return false;
         };
         match (t.mode, &t.origin) {
-            (Mode::UserFacing | Mode::Standing, _) => true,
+            (Mode::UserFacing, _) => true,
+            (Mode::Standing, _) => false,
             (Mode::Autonomous, Origin::Fork { from } | Origin::Resume { from }) => {
                 self.faces_max(*from)
             }
@@ -3567,7 +3582,20 @@ impl State {
                 })
             })
             .collect();
-        self.ranking.order(queued)
+        match &self.ranking {
+            Some((ranking, at)) => ranking.order(*at, queued),
+            None => Ranking::default().order(Timestamp(0), queued),
+        }
+    }
+
+    /// The resource of Max's queue, on the brain's limb, once it has one:
+    /// what the attention scheduler observes ([`crate::attention::unplaced`]).
+    pub fn queue_resource(&self) -> Option<ResourceKey> {
+        Some(ResourceKey {
+            limb: self.brain()?.id,
+            kind: crate::attention::QUEUE.into(),
+            name: "Max's queue".into(),
+        })
     }
 
     /// What a task's context embodies that has moved since, and that it has
@@ -3748,6 +3776,12 @@ impl State {
         todo.extend(connect.map(Todo::Connect));
         todo.extend(starting);
         todo.extend(self.looks_due().into_iter().map(Todo::Look));
+        if let Some(resource) = self.queue_resource() {
+            let version = crate::attention::unplaced(&self.queue());
+            if self.resources.get(&resource).map(|c| c.version) != Some(version) {
+                todo.push(Todo::Queue(version));
+            }
+        }
         // A brain shutting down starts nothing, and cuts what it has not
         // been able to finish by its deadline.
         if let Some(deadline) = self.shutdown {

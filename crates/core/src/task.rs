@@ -572,8 +572,10 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// faces Max and holds the [`crate::limb::MAX`] tool set.
 ///
 /// **Concept.** The one difference between an autonomous subagent, a chat
-/// with Max, and a standing agent such as the attention scheduler. A task
-/// that is not autonomous faces Max, and each of its roots holds the `max`
+/// with Max, and a standing agent such as the attention scheduler. A
+/// standing task does not face Max: it reaches him only through what its
+/// role's sets do, as the scheduler does through the queue's order. A
+/// user-facing task faces Max, and each of its roots holds the `max`
 /// set on top of its role's sets: the tools that reach him (its page,
 /// `ask`, `open_chat`) and the instructions for talking with him (say what
 /// you take him to want, talk as you go, end your turn when you have

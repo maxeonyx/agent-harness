@@ -10,6 +10,10 @@
 //!                         Start a chat in ROLE, working in DIR on the
 //!                         brain's machine (`-` for a role with none), with
 //!                         TEXT as its mandate
+//! act PORT standing ROLE TEXT
+//!                         Start a standing task in ROLE, in no directory,
+//!                         with TEXT as its mandate: the attention scheduler
+//!                         is `act PORT standing scheduler "Rank my queue."`
 //! act PORT say CHAT TEXT  Send TEXT to the chat CHAT, as its next words
 //! act PORT continue TASK TEXT
 //!                         Continue the finished task TASK with TEXT, as
@@ -40,7 +44,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK"
         );
         exit(2)
     };
@@ -58,6 +62,17 @@ fn main() {
             exit(1)
         };
         let (n, task) = tab.chat(role, (dir != "-").then_some(dir.as_str()), text);
+        started = Some(task);
+        n
+    } else if let [_, standing, role, text] = &args[..]
+        && standing == "standing"
+    {
+        tab.pump_until(|d| d.tab.view().is_some());
+        let Some(role) = tab.role(role) else {
+            println!("refused: no role {role}");
+            exit(1)
+        };
+        let (n, task) = tab.start(role, None, text, harness_core::task::Mode::Standing);
         started = Some(task);
         n
     } else if let [_, say, chat, text] = &args[..]

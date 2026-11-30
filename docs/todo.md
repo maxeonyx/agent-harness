@@ -91,7 +91,9 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 
 ## Max and his attention (S6)
 
-- **The attention scheduler.** The brain's `attention` set is produced by nothing; `Ranking` and `Focus` are unchecked (`core/src/state.rs:884,890-901`). An `attention::Ranking` is one whole order and the newest wins, so Max reordering by hand while the scheduler ranks loses one of the two.
+- **Max's hand order and the scheduler's.** An `attention::Ranking` is one whole order and the newest wins, so Max reordering by hand and the scheduler ranking overwrite each other; a hand ranking that places everything also wakes the scheduler, which ranks again over it. `Focus` is unchecked.
+- **The scheduler's context only grows.** It holds no compaction tools (its role holds only `attention`), so each wake adds a notice, a `rank` and a closing response until its context is full and it fails; the queue then falls back to oldest first until Max starts it again. It needs a compaction it does not ask for, or a fresh root per wake.
+- **The scheduler is started by hand** (`act PORT standing scheduler "Rank my queue."`): nothing starts it with the brain, or again after it fails.
 - **Domains** as data partitions with their own brains.
 - **Areas and their main agents** (28 Oct): an owning coordinator per area, and an agent above the areas that may pause work when usage runs low and abandon its own subtrees ([vision](vision.md#managing-his-attention-and-his-life)). Nothing models an area.
 - **His to-dos and waiting items in the graph:** a node for work with no agent behind it, executed by Max or waiting on someone outside, shown faintly until it is his action ([vision](vision.md#seeing-and-steering-the-work)).
