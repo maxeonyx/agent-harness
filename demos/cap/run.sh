@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Max's cap holds every task. A brain is started with `--cap 60/50`: the
-# harness may take the plan's 5-hour window to 60% and its week to 50%.
+# Max's cap holds every task. A brain is started with `--cap 58/50`: the
+# harness may take the plan's 5-hour window to 58% and its week to 50%.
 # One chat's reply reports the windows at 30% and 20% (the scripted model's
 # `used 30/20`), under both caps, and a second chat is answered. Then a
-# reply reports 61% and 20%: the 5-hour window is over its cap, so a third
+# reply reports 58% and 20%: the 5-hour window is at its cap, so a third
 # chat, and the first chat's next words, wait, each showing "At your cap
 # until" the window's reset a minute on, and are answered once it resets.
 # Scripted: no model call.
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../.."
 brain=cap
 drive() { node dev/drive.mjs "$1" --brain $brain "${@:2}"; }
 node dev/drive.mjs down --brain $brain --wipe
-node dev/drive.mjs up --brain $brain --cap 60/50
+node dev/drive.mjs up --brain $brain --cap 58/50
 at=.drive.ignore/$brain
 port=$(cat "$at/port")
 dir=$PWD/$at/dir
@@ -29,8 +29,8 @@ drive settle "$second"
 drive log "$second" | grep -v "^state" | tail -1
 
 echo
-echo "== over the 5-hour cap: a reply reporting 61% and 20%"
-drive say "$first" $'used 61/20 say The plan is at 61% and 20%.'
+echo "== at the 5-hour cap: a reply reporting 58% and 20%"
+drive say "$first" $'used 58/20 say The plan is at 58% and 20%.'
 drive settle "$first"
 harness
 third=$(drive chat chat "$dir" 'say Answered, once the window reset.')
@@ -38,7 +38,7 @@ drive say "$first" 'say Answered too, once the window reset.'
 sleep 2
 echo "the third chat waits: $(waiting "$third")"
 echo "the first chat waits: $(waiting "$first")"
-echo "the page shows: $(drive page open "$third" text "At your cap until" shot "$at/capped.png" eval 'document.querySelector("#usage").textContent' | tail -1)"
+echo "the page shows: $(drive page open "$third" text "At your cap until" shot "$at/capped.png" eval 'document.querySelector("#usage").textContent' | grep -m1 'At your cap')"
 
 echo
 echo "== the window resets a minute after the reading, and both are answered"

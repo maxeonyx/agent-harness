@@ -3094,9 +3094,11 @@ impl State {
     /// newest reading of the plan's usage ([`State::quota`]) has a window
     /// at or over its cap that has not reset, and the latest of those
     /// resets is when. A window that names no reset holds for five hours
-    /// from its reading. Nothing reads the usage while every task waits, so
-    /// usage that falls before a reset is not seen until then, or until Max
-    /// asks for a reading.
+    /// from its reading. The cap is compared as a fraction, as the headers
+    /// report it: 0.57 * 100.0 is 56.99999999999999, so a window at
+    /// exactly 57% would pass a cap of 57 compared in percent. Only a
+    /// response's headers are a reading here, not the usage Max asks for
+    /// at the gauges, and nothing sends while every task waits.
     pub fn capped(&self, now: Timestamp) -> Option<Timestamp> {
         let cap = self.cap();
         let ended = self.quota()?;
@@ -3106,7 +3108,7 @@ impl State {
             let until = window
                 .resets
                 .unwrap_or(Timestamp(ended.at.at.0 + 5 * 60 * 60 * 1000));
-            (window.used * 100.0 >= f64::from(cap) && until > now).then_some(until)
+            (window.used >= f64::from(cap) / 100.0 && until > now).then_some(until)
         };
         over(&quota.five_hour, cap.five_hour).max(over(&quota.seven_day, cap.seven_day))
     }
