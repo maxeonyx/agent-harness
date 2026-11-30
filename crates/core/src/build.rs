@@ -100,6 +100,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::id::{CallId, ParseError, ValueId};
+use crate::model_call::Cap;
 
 /// One executable of a build: the digest of its bytes.
 ///
@@ -215,6 +216,9 @@ pub struct Launched {
     #[serde(default)]
     pub limbs: BTreeMap<String, BuildId>,
     pub how: Launch,
+    /// The cap this launch runs under: none, from a build before caps.
+    #[serde(default)]
+    pub cap: Cap,
 }
 
 /// How a brain process comes to decide on its domain's database: at once,

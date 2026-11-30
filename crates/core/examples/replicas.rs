@@ -258,6 +258,7 @@ fn main() {
                 source: None,
                 limbs: Default::default(),
                 how: Launch::Started,
+                cap: Default::default(),
             }),
             Fact::Face(PC),
             Fact::Face(PHONE),

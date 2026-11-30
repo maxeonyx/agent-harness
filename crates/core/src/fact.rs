@@ -184,6 +184,7 @@ impl Fact {
                 source: _,
                 limbs: _,
                 how: _,
+                cap: _,
             })
             | Fact::Shutdown { within: _ }
             | Fact::SignedIn

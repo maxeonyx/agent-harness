@@ -215,6 +215,7 @@ fn launched() -> Batch {
             source: None,
             limbs: Default::default(),
             how: Launch::Started,
+            cap: Default::default(),
         })],
     }
 }

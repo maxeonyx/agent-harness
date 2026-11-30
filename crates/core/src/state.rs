@@ -27,7 +27,7 @@ use crate::legacy::{self, LimbKind, Now};
 use crate::limb::{
     Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir,
 };
-use crate::model_call::{Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage};
+use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
 use crate::page::Page;
 use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::role::Role;
@@ -420,6 +420,9 @@ pub enum Hold {
     /// ([`Ending::SignedOut`]) or at a launch ([`Fact::SignedOut`]): until
     /// Max signs in, which has no time of its own.
     SignedOut { since: Timestamp },
+    /// Max's cap ([`Cap`]): the newest reading of the plan's usage is at or
+    /// over it, until that window resets ([`State::capped`]).
+    Capped { until: Timestamp },
 }
 
 /// What a task is waiting on, and since when: the throbber, and the answer
@@ -3082,12 +3085,40 @@ impl State {
         self.signed_out.is_some()
     }
 
+    /// The cap the brain was launched under.
+    pub fn cap(&self) -> Cap {
+        self.launch.as_ref().map(|(_, l)| l.cap).unwrap_or_default()
+    }
+
+    /// Until when the account is held at Max's cap, if it is at `now`: the
+    /// newest reading of the plan's usage ([`State::quota`]) has a window
+    /// at or over its cap that has not reset, and the latest of those
+    /// resets is when. A window that names no reset holds for five hours
+    /// from its reading. Nothing reads the usage while every task waits, so
+    /// usage that falls before a reset is not seen until then, or until Max
+    /// asks for a reading.
+    pub fn capped(&self, now: Timestamp) -> Option<Timestamp> {
+        let cap = self.cap();
+        let ended = self.quota()?;
+        let quota = ended.quota.as_ref()?;
+        let over = |window: &Option<Window>, cap: Option<u8>| {
+            let (window, cap) = (window.as_ref()?, cap?);
+            let until = window
+                .resets
+                .unwrap_or(Timestamp(ended.at.at.0 + 5 * 60 * 60 * 1000));
+            (window.used * 100.0 >= f64::from(cap) && until > now).then_some(until)
+        };
+        over(&quota.five_hour, cap.five_hour).max(over(&quota.seven_day, cap.seven_day))
+    }
+
     /// What every ready task waits on at `now`, if anything: a sign-in
-    /// first, since it has no end of its own.
+    /// first, since it has no end of its own, then the plan's own limit,
+    /// then Max's cap.
     pub fn hold(&self, now: Timestamp) -> Option<Hold> {
         match self.signed_out {
             Some(since) => Some(Hold::SignedOut { since }),
-            None => self.limited(now).map(|until| Hold::Limited { until }),
+            None => (self.limited(now).map(|until| Hold::Limited { until }))
+                .or_else(|| self.capped(now).map(|until| Hold::Capped { until })),
         }
     }
 

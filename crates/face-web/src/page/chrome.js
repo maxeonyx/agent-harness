@@ -63,6 +63,7 @@ export function renderUsage() {
   const busy = refreshAsked || u?.refreshing, failed = refreshRefused || u?.failed;
   gauges.replaceChildren();
   if (view.limited) gauges.append(el("span", "limited", `100% until ${when(view.limited)}`));
+  else if (view.capped) gauges.append(el("span", "limited", `At your cap until ${when(view.capped)}`));
   else for (const [label, name] of [["5h", "five_hour"], ["7d", "seven_day"]]) {
     const f = w[name]?.used;
     const g = el("span", `gauge${f > .8 ? " high" : ""}`);
@@ -73,7 +74,8 @@ export function renderUsage() {
   const table = el("table");
   for (const [name, x] of Object.entries(w)) {
     const tr = el("tr");
-    tr.append(el("td", "", windowName(name)), el("td", "n", pct(x.used)), el("td", "", resets(x.resets)));
+    const cap = view.cap?.[name];
+    tr.append(el("td", "", windowName(name)), el("td", "n", pct(x.used)), el("td", "", cap == null ? "" : `Cap ${cap}%`), el("td", "", resets(x.resets)));
     table.append(tr);
   }
   const foot = el("div", "foot");
