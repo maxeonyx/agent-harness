@@ -1177,7 +1177,7 @@ impl Brain {
         let Some(resource) = state.queue_resource() else {
             return;
         };
-        let shown = attention::shown(state, &|v| self.value(v), &state.queue(), now);
+        let shown = attention::shown(state, &|v| self.value(v), &state.queue(), now, false);
         let shown = Bytes::from(shown.as_str());
         self.append(Batch {
             facts: vec![Fact::Change(harness_core::resource::Change {

@@ -4,8 +4,8 @@
 //!
 //! Its instructions show the queue as it is when the root is made, and
 //! observe the queue's resource ([`State::queue_resource`]), so each change
-//! to what needs ranking is a notice showing the queue again
-//! ([`shown`]), which wakes a standing task.
+//! to what needs ranking is a notice showing the queue again, each chat it
+//! has placed by its place alone ([`shown`]), which wakes a standing task.
 
 use std::collections::BTreeSet;
 
@@ -58,7 +58,7 @@ pub fn set(limb: LimbId, state: &State, values: Values, now: Timestamp) -> ToolS
                 resource,
                 version: attention::unplaced(&queue),
             },
-            text: shown(state, values, &queue, now),
+            text: shown(state, values, &queue, now, true),
         });
     }
     let order = json!({
@@ -98,9 +98,15 @@ pub fn set(limb: LimbId, state: &State, values: Values, now: Timestamp) -> ToolS
 
 /// Max's queue in its current order at `now`, as the scheduler reads it:
 /// each chat's name, role and id, how long it has waited, its place's why
-/// or that it is unranked, the lead of the page it last showed him, what
-/// it last said, and what he first asked of it.
-pub fn shown(state: &State, values: Values, queue: &[Queued], now: Timestamp) -> String {
+/// or that it is unranked, and for each unranked chat, or each chat when
+/// `all`, the lead of the page it last showed him, what it last said, and
+/// what he first asked of it.
+///
+/// A notice shows a placed chat by its place alone: the scheduler read
+/// the rest when it placed it, and a chat that says more waits again,
+/// unplaced. So each wake adds about one line per chat to its context,
+/// not the whole queue again.
+pub fn shown(state: &State, values: Values, queue: &[Queued], now: Timestamp, all: bool) -> String {
     if queue.is_empty() {
         return "Max's queue is empty: no chat waits on him.".into();
     }
@@ -108,6 +114,11 @@ pub fn shown(state: &State, values: Values, queue: &[Queued], now: Timestamp) ->
         "Max's queue now, {} chats in its current order:",
         queue.len()
     );
+    if !all {
+        said.push_str(
+            " a chat you placed shows only its place, since what it says is as you read it then.",
+        );
+    }
     for (i, q) in queue.iter().enumerate() {
         let Some(task) = state.task(q.task) else {
             continue;
@@ -124,6 +135,9 @@ pub fn shown(state: &State, values: Values, queue: &[Queued], now: Timestamp) ->
             q.task,
             span(now.0 - q.since.0)
         ));
+        if !all && q.why.is_some() {
+            continue;
+        }
         let lead = state
             .page(state.page_of(q.task))
             .and_then(|p| p.versions.last())
