@@ -82,7 +82,7 @@ pub fn usage(reading: &BTreeMap<String, Window>, at: Timestamp) -> (Vec<Bytes>, 
 }
 
 /// A length of time to the minute: `3h05m`, `2d4h`, `12m`.
-fn span(ms: i64) -> String {
+pub(crate) fn span(ms: i64) -> String {
     let m = ms.max(0) / 60_000;
     let (d, h, m) = (m / 1440, m / 60 % 24, m % 60);
     match (d, h) {
