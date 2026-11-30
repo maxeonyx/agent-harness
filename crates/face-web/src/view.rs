@@ -137,6 +137,8 @@ pub fn rows(
             .map(|l| l.name.as_str())
             .collect::<Vec<_>>(),
         "limited": state.limited(now).map(|t| t.0),
+        "capped": state.capped(now).map(|t| t.0),
+        "cap": json!({"five_hour": state.cap().five_hour, "seven_day": state.cap().seven_day}),
         "signedOut": match state.hold(now) {
             Some(Hold::SignedOut { since }) => Some(since.0),
             _ => None,
@@ -522,6 +524,10 @@ fn waiting(state: &State, value: Text, w: &Waiting) -> Value {
             hold: Hold::SignedOut { .. },
             since,
         } => json!({"kind": "signedOut", "since": since.0}),
+        Waiting::Held {
+            hold: Hold::Capped { until },
+            since,
+        } => json!({"kind": "capped", "until": until.0, "since": since.0}),
         Waiting::Model {
             call,
             since,

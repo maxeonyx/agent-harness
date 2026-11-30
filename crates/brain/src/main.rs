@@ -227,6 +227,7 @@ use harness_core::build::{Pathway, Start};
 use harness_core::schema;
 
 use harness_core::id::ValueId;
+use harness_core::model_call::Cap;
 use harness_core::role::UnknownEffort;
 use harness_face_web::{Dictation, Face, Feed, Folded, Source, Wiring};
 use harness_provider::{Client, Login, SCRIPTED};
@@ -252,8 +253,8 @@ const SOURCE: &str = env!("HARNESS_SOURCE");
 /// What `harness-brain --help` prints. `--model scripted` is
 /// [`harness_provider::SCRIPTED`].
 const USAGE: &str = "\
-usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR] [--sample WAV] [--model MODEL[/EFFORT]] [--page DIR] [--limbs DIR]
-       harness-brain --check DB [--serve] [--login DB] [--roles DIR] [--port PORT]
+usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR] [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
+       harness-brain --check DB [--serve] [--login DB] [--roles DIR] [--port PORT] [--cap FIVE_HOUR/WEEK]
        harness-brain --version
 
   --db DB          the database; a new one is made if none is there
@@ -267,6 +268,12 @@ usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR
                    run every role on MODEL (and at EFFORT) over its file's:
                    `sonnet/low`; `scripted` costs nothing (it answers from a
                    script in the chat)
+  --cap FIVE_HOUR/WEEK
+                   how much of the plan's 5-hour and weekly windows the
+                   harness may reach, in percent: `60/50`, or `/50` for the
+                   week alone. Once a response reports a window at or over
+                   its cap, every task waits until that window resets. The
+                   plan is shared, so this counts everything on the account
   --sample WAV     a recording the page offers to dictate, for a machine with
                    no microphone
   --page DIR       serve the page's files from DIR (crates/face-web/src/page)
@@ -349,6 +356,7 @@ fn run() -> Result<(), Failed> {
     let (mut db, mut port, mut roles, mut sample, mut model) = (None, None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
     let mut keep_serving = false;
+    let mut cap = Cap::default();
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
@@ -357,6 +365,7 @@ fn run() -> Result<(), Failed> {
             "--roles" => roles = Some(PathBuf::from(value()?)),
             "--sample" => sample = Some(PathBuf::from(value()?)),
             "--model" => model = Some(value()?),
+            "--cap" => cap = Cap::parse(&value()?).map_err(|e| format!("--cap: {e}"))?,
             "--version" => {
                 outln!("harness-brain {SOURCE}");
                 return Ok(());
@@ -487,6 +496,7 @@ fn run() -> Result<(), Failed> {
             &client,
             roles.as_deref(),
             signed_out,
+            cap,
             gate::Listen::Port(port),
             passed,
             serve,
@@ -511,6 +521,7 @@ fn run() -> Result<(), Failed> {
                 decider.next(),
                 roles.as_deref(),
                 signed_out,
+                cap,
             )?;
             let (listener, tls) = gate::serve(gate::Listen::Port(port))?;
             serve(&decider, listener, tls);
@@ -522,6 +533,7 @@ fn run() -> Result<(), Failed> {
                 &client,
                 roles.as_deref(),
                 signed_out,
+                cap,
                 listen,
                 passed,
                 serve,
