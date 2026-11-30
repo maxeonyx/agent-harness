@@ -431,13 +431,18 @@ fn legs(task: TaskId, legs: &Legs) -> Value {
 }
 
 /// The task's background calls that are not spawns, on the legs that
-/// started them.
+/// started them; while pages are off, not its asks either, which only a
+/// page answers.
 fn work(state: &State, legs: &Legs) -> Value {
     let work = legs.work.iter();
     let rows = work
         .filter(|w| state.members(Scope::Spawn(w.call)).next().is_none())
-        .map(|w| {
-            let record = state.call(w.call);
+        .map(|w| (w, state.call(w.call)))
+        .filter(|(_, record)| {
+            harness_program::page::PAGES
+                || record.is_none_or(|r| r.call.tool != harness_program::page::ASK)
+        })
+        .map(|(w, record)| {
             json!({
                 "call": w.call.to_string(),
                 "name": record.and_then(|r| match &r.call.caller {
