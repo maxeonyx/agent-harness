@@ -603,6 +603,7 @@ impl Brain {
                 first_sent_to: self.instance.expect("an instance has connected"),
                 owner: None,
                 dir: Some(work(&self.scratch)),
+                set: None,
             },
         );
         self.publish();

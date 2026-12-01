@@ -253,7 +253,7 @@ const SOURCE: &str = env!("HARNESS_SOURCE");
 /// What `harness-brain --help` prints. `--model scripted` is
 /// [`harness_provider::SCRIPTED`].
 const USAGE: &str = "\
-usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR] [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
+usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR] [--browser SET=REACH]... [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
        harness-brain --check DB [--serve] [--login DB] [--roles DIR] [--port PORT] [--cap FIVE_HOUR/WEEK]
        harness-brain --version
 
@@ -264,6 +264,15 @@ usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR
                    unless named, so one sign-in serves every brain
   --roles DIR      the role files the brain reads; a new database needs it,
                    and on an existing one it moves the `roles` set to DIR
+  --browser SET=REACH
+                   a browser tool set of the machine's limb, repeatable:
+                   SET is `browser` or an instance (`browser:max`); REACH
+                   is `launch` (Playwright's headless shell), `launch:PATH`
+                   or `headless:PATH` (a browser to launch, with a window
+                   or not), or `keeper:DEST/PROFILE` (the profile of Max's
+                   Edge whose account or name is PROFILE, through the Edge
+                   keeper at `ssh DEST`). `browser` is `launch` unless
+                   named
   --model MODEL[/EFFORT]
                    run every role on MODEL (and at EFFORT) over its file's:
                    `sonnet/low`; `scripted` costs nothing (it answers from a
@@ -303,10 +312,6 @@ SIGUSR2            drain, then hand over: start the candidate the `handover`
                    file beside DB names, on this brain's listener, and serve
                    read-only until it has opened
 
-HARNESS_BROWSER    the harness's browser: an endpoint to attach to
-                   (host:port, http://… or ws://…) or a browser to launch;
-                   empty for Playwright's headless shell. A changed value is a
-                   new version of the machine's limb; unset keeps the one it has
 
 Max starts a chat as he does at a tab: at the page, or from a script with
 `target/release/examples/act PORT chat ROLE DIR|- TEXT`.
@@ -356,6 +361,7 @@ fn run() -> Result<(), Failed> {
     let (mut db, mut port, mut roles, mut sample, mut model) = (None, None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
     let mut keep_serving = false;
+    let mut browsers = Vec::new();
     let mut cap = Cap::default();
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -363,6 +369,9 @@ fn run() -> Result<(), Failed> {
             "--db" => db = Some(PathBuf::from(value()?)),
             "--port" => port = Some(value()?.parse().map_err(|e| format!("--port: {e}"))?),
             "--roles" => roles = Some(PathBuf::from(value()?)),
+            "--browser" => {
+                browsers.push(brain::browser(&value()?).map_err(|e| format!("--browser: {e}"))?)
+            }
             "--sample" => sample = Some(PathBuf::from(value()?)),
             "--model" => model = Some(value()?),
             "--cap" => cap = Cap::parse(&value()?).map_err(|e| format!("--cap: {e}"))?,
@@ -495,6 +504,7 @@ fn run() -> Result<(), Failed> {
             &db,
             &client,
             roles.as_deref(),
+            &browsers,
             signed_out,
             cap,
             gate::Listen::Port(port),
@@ -520,6 +530,7 @@ fn run() -> Result<(), Failed> {
                 decider.state(),
                 decider.next(),
                 roles.as_deref(),
+                &browsers,
                 signed_out,
                 cap,
             )?;
@@ -532,6 +543,7 @@ fn run() -> Result<(), Failed> {
                 &db,
                 &client,
                 roles.as_deref(),
+                &browsers,
                 signed_out,
                 cap,
                 listen,

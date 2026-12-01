@@ -363,6 +363,11 @@ pub enum LimbRow {
     /// `dir`: the caller's working directory, for a [`WORKSPACE`] tool:
     /// the calling agent's, the chat's for Max's own calls. A command runs
     /// there and relative paths resolve against it.
+    ///
+    /// `set`: the tool set that runs it, the one the caller's role holds
+    /// that has the tool: instances of a kind (`browser`, `browser:max`)
+    /// have the same tools, so the tool's name alone does not say. `None`
+    /// from a brain that did not say, or for a caller with no role.
     Call {
         call: Call,
         stopping: Option<Timestamp>,
@@ -370,6 +375,8 @@ pub enum LimbRow {
         owner: Option<Owner>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<String>,
     },
     /// Watch these resources: what live contexts embody. Report, as a
     /// [`crate::resource::Change`], each whose version is none of these,
