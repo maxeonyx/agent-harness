@@ -389,6 +389,13 @@ impl<S: Source> Face<S> {
     /// Serve one connection: read its request, answer it.
     fn handle(&self, stream: impl Socket) -> io::Result<()> {
         let (request, mut stream) = http::read_request(stream)?;
+        if request.sent_by_another_site() {
+            return http::refuse(
+                &mut stream,
+                "403 Forbidden",
+                "only the face's own page is answered",
+            );
+        }
         match request.path.as_str() {
             "/" => match self.build().and_then(|build| {
                 let document = DOCUMENT
