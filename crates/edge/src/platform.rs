@@ -7,6 +7,8 @@
 
 use std::io::{self, Read, Write};
 
+use serde_json::Value as Json;
+
 use crate::browser::Browser;
 
 /// What the platform sees of Edge.
@@ -55,9 +57,27 @@ pub trait Platform: Send + Sync + 'static {
     fn allow(&self) -> Result<(), String>;
 
     /// The profiles of the Edge behind `browser`, each with its
-    /// `browserContextId`. Called when the keeper connects and again when a
-    /// client names a profile it does not know.
-    fn profiles(&self, browser: &Browser) -> Result<Vec<Profile>, String>;
+    /// `browserContextId`. Called when the keeper connects, and again with
+    /// the identities clients named that it did not know, which the
+    /// platform makes ready if they are Edge's profiles.
+    fn profiles(&self, browser: &Browser, wanted: &[String]) -> Result<Vec<Profile>, String>;
+
+    /// Open a tab at `url` in `profile`, in the background, and return its
+    /// target id. Edge's `Target.createTarget` opens tabs only in its
+    /// last-used profile, whatever `browserContextId` says, so the platform
+    /// may need a tab of its own in the profile to open them from.
+    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String>;
+
+    /// Whether the target Edge describes with `info` (its `TargetInfo`) is
+    /// a tab the platform keeps for itself, which no client sees. Called
+    /// on the keeper's deciding thread, so it must not wait on Edge.
+    fn is_own(&self, info: &Json) -> bool;
+
+    /// Wait until a new build of the keeper should take this one's place,
+    /// start it, and return what it did. The keeper then closes the tabs
+    /// the platform kept for itself, closes its clients with
+    /// [`crate::Gone::Replaced`], and returns.
+    fn hand_over(&self) -> String;
 }
 
 /// Where clients reach the keeper.

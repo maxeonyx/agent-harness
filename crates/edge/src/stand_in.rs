@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use crate::browser::Browser;
 use crate::platform::{Channel, Listener, Platform, Profile, Sighting};
@@ -101,7 +101,29 @@ impl Platform for StandIn {
         Ok(())
     }
 
-    fn profiles(&self, browser: &Browser) -> Result<Vec<Profile>, String> {
+    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String> {
+        let made = browser.call(
+            "Target.createTarget",
+            json!({ "url": url, "browserContextId": profile.context, "background": true }),
+        )?;
+        made["targetId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Target.createTarget named no targetId".into())
+    }
+
+    fn is_own(&self, _: &Json) -> bool {
+        false
+    }
+
+    fn hand_over(&self) -> String {
+        // The stand-in is never replaced while it runs.
+        loop {
+            thread::park();
+        }
+    }
+
+    fn profiles(&self, browser: &Browser, _: &[String]) -> Result<Vec<Profile>, String> {
         let mut contexts = Vec::new();
         let listed = browser.call("Target.getBrowserContexts", json!({}))?;
         for id in listed["browserContextIds"].as_array().into_iter().flatten() {

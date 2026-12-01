@@ -2,6 +2,18 @@
 //! keeper's channel over stdin and stdout, which is how a browser tool set
 //! on another machine reaches it, over `ssh`.
 //!
+//! On Windows, beside Max's Edge, both use the named pipe
+//! [`harness_edge::pipe`] of the Windows user, and the keeper logs to
+//! `%LOCALAPPDATA%\harness-edge\keeper.log`. Three more commands look at
+//! Edge the way the keeper does, for finding out why it can't:
+//!
+//! - `harness-edge profiles`: Edge's profiles, by the identity a client
+//!   names.
+//! - `harness-edge sighting`: what the keeper would see of Edge, then each
+//!   change.
+//! - `harness-edge allow [SECONDS]`: wait for Edge's remote debugging
+//!   dialog and click Allow, or print why not and Edge's UI tree.
+//!
 //! On Linux both use a Unix socket, `--socket PATH`, by default
 //! `$XDG_RUNTIME_DIR/harness-edge.sock`, and the keeper runs only as the
 //! stand-in for Windows: `keep --stand-in CHROME_HEADLESS_SHELL DIR`.
@@ -10,7 +22,10 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::thread;
 
+#[cfg(unix)]
 const USAGE: &str = "usage: harness-edge keep --stand-in CHROME_HEADLESS_SHELL DIR [--socket PATH]\n       harness-edge connect [--socket PATH]";
+#[cfg(windows)]
+const USAGE: &str = "usage: harness-edge keep | connect | profiles | sighting | allow [SECONDS]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -76,6 +91,72 @@ fn run(args: &[String]) -> Result<(), String> {
             relay(reading, stream, move || {
                 let _ = closing.shutdown(std::net::Shutdown::Write);
             })
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+#[cfg(windows)]
+fn run(args: &[String]) -> Result<(), String> {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use harness_edge::platform::{Platform, Sighting};
+    use harness_edge::windows::{Windows, allow, edge, log, pipe};
+
+    let user = std::env::var("USERNAME").map_err(|_| "USERNAME is not set")?;
+    let pipe_name = harness_edge::pipe(&user);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["keep"] => {
+            let _log = log::to_file()?;
+            eprintln!(
+                "harness-edge, built from {}",
+                option_env!("HARNESS_EDGE_SOURCE").unwrap_or("an unknown commit")
+            );
+            let windows = Windows::new()?;
+            let listener = pipe::Listener::take(&pipe_name)?;
+            eprintln!("keeping, at {pipe_name}");
+            let why = harness_edge::keeper::keep(Arc::new(windows), listener);
+            eprintln!("{why}");
+            Ok(())
+        }
+        ["connect"] => {
+            let (from, to) = pipe::open(&pipe_name).map_err(|e| {
+                format!(
+                    "can't reach the Edge keeper at {pipe_name}: {e}. Is it running in Max's desktop session?"
+                )
+            })?;
+            // A pipe has no half-close: once the client has gone, nothing
+            // more will reach the keeper, so stop relaying its answers too.
+            relay(from, to, || std::process::exit(0))
+        }
+        ["profiles"] => {
+            for profile in edge::profiles(&edge::user_data()?)? {
+                println!("{}  (named {:?})", profile.describe(), profile.name);
+            }
+            Ok(())
+        }
+        ["sighting"] => Err(Windows::new()?.watch(&|seen: Sighting| println!("{seen:?}"))),
+        ["allow", rest @ ..] => {
+            let seconds = match rest {
+                [] => harness_edge::PATIENCE.as_secs(),
+                [s] => s
+                    .parse()
+                    .map_err(|_| format!("not a number of seconds: {s}"))?,
+                _ => return Err(USAGE.into()),
+            };
+            println!("foreground before: {}", allow::foreground());
+            match allow::click_allow(Duration::from_secs(seconds)) {
+                Ok(dialog) => {
+                    println!("clicked Allow on {dialog:?}");
+                    println!("foreground just after: {}", allow::foreground());
+                    std::thread::sleep(Duration::from_secs(1));
+                    println!("foreground a second later: {}", allow::foreground());
+                    Ok(())
+                }
+                Err(not) => Err(format!("{}\n{}", not.why, not.tree)),
+            }
         }
         _ => Err(USAGE.into()),
     }
