@@ -73,18 +73,26 @@ pub fn rows(
     let mut rows = BTreeMap::new();
     // Each task's newest request: what an interrupt names. And the replies
     // Max's interrupt cut, as far as they streamed, each by the entry it
-    // would have followed: the last at each.
+    // would have followed. The newest request at each decides, so an older
+    // cut there (a restart's, retried) never shows as his Stop.
     let mut turns = BTreeMap::new();
     let mut cuts: BTreeMap<TaskId, BTreeMap<EntryId, String>> = BTreeMap::new();
     for (id, record) in state.model_calls() {
         let newest = turns.entry(record.call.task).or_insert(id);
         *newest = (*newest).max(id);
-        if let Some(Ending::Cut { partial: Some(p) }) = record.ended.as_ref().map(|e| &e.ending)
-            && state.interrupted(record.call.head())
-            && let Some(said) = text(value, *p)
-        {
-            (cuts.entry(record.call.task).or_default()).insert(record.call.head(), visible(&said));
+        let head = record.call.head();
+        if !state.interrupted(head) {
+            continue;
         }
+        let at = cuts.entry(record.call.task).or_default();
+        let said = match record.ended.as_ref().map(|e| &e.ending) {
+            Some(Ending::Cut { partial: Some(p) }) => text(value, *p),
+            _ => None,
+        };
+        match said {
+            Some(said) => at.insert(head, visible(&said)),
+            None => at.remove(&head),
+        };
     }
     for t in state.tasks() {
         let mut row = task(state, value, t, state.last_turn(t.id), now);
