@@ -11,9 +11,10 @@ pub struct Request {
     /// `Sec-WebSocket-Key`, when the request asks to become a WebSocket.
     pub websocket_key: Option<String>,
     host: Option<String>,
+    forwarded_host: Option<String>,
     origin: Option<String>,
     fetch_site: Option<String>,
-    fetch_mode: Option<String>,
+    fetch_dest: Option<String>,
 }
 
 impl Request {
@@ -21,19 +22,24 @@ impl Request {
     /// says. Whoever reaches the face can act as Max, and a page he has open
     /// elsewhere can reach it through his browser: a WebSocket is not held to
     /// CORS, and a GET runs whether or not the page may read the answer. So
-    /// the face answers only its own page, and a link to it from elsewhere:
-    /// a request is another site's when its `Origin` is not the host it was
-    /// sent to, or when the browser marks it as from another site
-    /// (`Sec-Fetch-Site`) and it is not a navigation to the page. A client
-    /// that is not a browser sends neither header, and is answered.
+    /// the face answers only its own page, and a tab opened on it from
+    /// elsewhere. A request is another site's when its `Origin` is not the
+    /// host it was sent to, or when the browser marks it as from another site
+    /// (`Sec-Fetch-Site`) and it is not a tab opening the page
+    /// (`Sec-Fetch-Dest: document`): a frame of the page inside another
+    /// site's would work for clicks that site steers. The host it was sent to
+    /// is a proxy's `X-Forwarded-Host` when it names one, as Caddy does when
+    /// it sends its upstream's as `Host`; a page cannot set that header on
+    /// another site's request without a preflight, which the face refuses.
+    /// A client that is not a browser sends none of these, and is answered.
     pub fn sent_by_another_site(&self) -> bool {
         let origin_elsewhere = self.origin.as_deref().is_some_and(|origin| {
             let authority = origin.split_once("://").map_or(origin, |(_, a)| a);
-            Some(authority) != self.host.as_deref()
+            Some(authority) != self.forwarded_host.as_deref().or(self.host.as_deref())
         });
         let fetched_from_elsewhere =
             matches!(self.fetch_site.as_deref(), Some("cross-site" | "same-site"))
-                && !(self.fetch_mode.as_deref() == Some("navigate") && self.path == "/");
+                && !(self.fetch_dest.as_deref() == Some("document") && self.path == "/");
         origin_elsewhere || fetched_from_elsewhere
     }
 
@@ -64,9 +70,10 @@ pub fn read_request<S: Read + Write>(stream: S) -> io::Result<(Request, S)> {
         query: query.to_string(),
         websocket_key: None,
         host: None,
+        forwarded_host: None,
         origin: None,
         fetch_site: None,
-        fetch_mode: None,
+        fetch_dest: None,
     };
     loop {
         line.clear();
@@ -84,9 +91,10 @@ pub fn read_request<S: Read + Write>(stream: S) -> io::Result<(Request, S)> {
         match name.to_ascii_lowercase().as_str() {
             "sec-websocket-key" => request.websocket_key = value,
             "host" => request.host = value,
+            "x-forwarded-host" => request.forwarded_host = value,
             "origin" => request.origin = value,
             "sec-fetch-site" => request.fetch_site = value,
-            "sec-fetch-mode" => request.fetch_mode = value,
+            "sec-fetch-dest" => request.fetch_dest = value,
             _ => {}
         }
     }
