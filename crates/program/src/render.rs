@@ -283,20 +283,23 @@ pub fn turn(
     }
     // Does this request carry on the model's turn (a tool round's results,
     // or a response cut short) rather than start a new one?
-    // A carry carries on the turn of the compaction it ends.
-    let mid_turn = !forked.is_empty()
-        || task.pending.iter().any(|p| matches!(p, Input::Result(_)))
-        || task.head().is_some_and(|h| state.compacted(h).is_some())
-        || matches!(
-            task.head()
-                .and_then(|h| state.response(h))
-                .and_then(|m| m.ended.as_ref())
-                .map(|e| &e.ending),
-            Some(Ending::Responded {
-                stop: Stop::MaxTokens | Stop::PauseTurn,
-                ..
-            })
-        );
+    // A carry carries on the turn of the compaction it ends. Max's
+    // interrupt ended the turn, though its cut calls' results come now.
+    let interrupted = task.head().is_some_and(|h| state.interrupted(h));
+    let mid_turn = !interrupted
+        && (!forked.is_empty()
+            || task.pending.iter().any(|p| matches!(p, Input::Result(_)))
+            || task.head().is_some_and(|h| state.compacted(h).is_some())
+            || matches!(
+                task.head()
+                    .and_then(|h| state.response(h))
+                    .and_then(|m| m.ended.as_ref())
+                    .map(|e| &e.ending),
+                Some(Ending::Responded {
+                    stop: Stop::MaxTokens | Stop::PauseTurn,
+                    ..
+                })
+            ));
     // Max moved the context here, off a path that changed the world.
     if let Some(from) = task.context().and_then(|c| c.moved) {
         texts.push(
@@ -341,9 +344,12 @@ pub fn turn(
                 if let Content::Words(words) = content
                     && !body.is_empty()
                 {
+                    let at = match interrupted {
+                        true => " after he stopped you".to_string(),
+                        false => when(state, task, delivered, mid_turn),
+                    };
                     said.push(text(&format!(
-                        "[harness] Max wrote this{} (`{}` quotes it in a brief):",
-                        when(state, task, delivered, mid_turn),
+                        "[harness] Max wrote this{at} (`{}` quotes it in a brief):",
                         label(*words)
                     )));
                 }
