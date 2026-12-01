@@ -9,6 +9,8 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **`Task` means an agent.** In the vision a task is anything asynchronous and an agent is an agent; requests and calls have lifecycles of their own instead of being tasks in one tree ([glossary](glossary.md#agents-and-work)).
 - **The brain is "the one decider".** The vision decides per object, at the replica that owns it (S1).
 
+- **Park outlived its button.** Stop interrupts now (`Drain::ToMax`), so nothing writes `Pause::Park` any more, yet `Prompt::Park` and `Prompt::Resume`, `Phase::Parked`, `Waiting::Parked`, `Todo::Park` and `Todo::Resume` and `Live::parking` remain. Delete them; records that hold `Pause::Park` or a Park or Resume prompt must still be read, so it needs a reading step first.
+
 ## Substrate (S1)
 
 - **Snapshots and collection.** A decider keeps every record it has folded, since it has no snapshot of its state; values are never collected; a store is replayed from its first record. Max: "we should deliver snapshots, not just event streams [...] otherwise it gets really, like, really expensive." (`substrate/src/lib.rs:59-63`, `store/src/lib.rs:22-24`, `core/src/schema.rs:62-77`)
@@ -107,6 +109,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 
 ## Face
 
+- **What a Stop left, in the chat.** After Max's Stop, a cut call's row shows no outcome until the next request renders its result, and a reply cut mid-stream leaves no mark at all: show the call as interrupted and the cut reply (`Ending::Cut`'s partial text) where it was.
 - **A text CRDT for drafts** edited on two devices; today a conflict opens a second draft.
 - **The attach button** needs a real design.
 - **The usage pill is lowercase:** "no reading yet · click to refresh" and "as of …" (`face-web/src/page/chrome.js:77`).

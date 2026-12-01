@@ -38,7 +38,7 @@ What Max does with the harness when it is finished, grouped by the part of his d
 - **The chat is a log of what happened.** Markdown, code, images, SVG and HTML render in place, and files an agent mentions open in context. A spawn links to its child's node and back. The exact context sent to the model is one toggle away.
 - **Several tabs and devices at once.** He can open tabs side by side on different things, and use the same session from his phone and his PC.
 - **Usage and context are visible.** How much of his usage window is left and when it resets, and how full each context is. A chat stopped by a usage limit carries on by itself once the limit resets.
-- **Stop that stops.** Three acts over any subtree: **pause** freezes the loop at once and spends nothing; **stop** asks each agent to wind down gracefully; **abandon** tells it the work is no longer needed, lets it tidy up, and ends it. Each reaches every agent and process below.
+- **Stop that stops.** "Stop is obviously supposed to interrupt" (1 Dec): **stop** gets in the way of an agent's loop at once, so the response in flight is never acted on, its running tool calls are cancelled, and it waits for Max to edit or redact his recent message, or say something. **Pause** freezes a subtree and spends nothing; **abandon** tells it the work is no longer needed, lets it tidy up, and ends it, reaching every agent and process below.
 - **Choosing the model and effort** for a chat, and changing them while it works.
 - **Search across past chats.**
 - **Notifications** when a chat needs him while the tab is in the background (on a closed app too, later: "a good feature for later").
