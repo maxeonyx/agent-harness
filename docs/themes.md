@@ -20,6 +20,8 @@ Tried and not taken, so start somewhere else:
 
 Max's words on the art, verbatim, are the brief's core: find them with `find`, and paste them in, since a `spawn` quote carries only words heard directly. Of the six, the first painting each agent made was most of what he loved: "The agents basically one-shotted it, and all the critics were just tweaking shit." So a theme is one shot, and the check is its only gate.
 
+A theme paints the chat window only. #315 deleted the map's art so that it can be redone from scratch, in a style not yet explored. Max's words ask each theme for "something tileable-ish for the map background": that tile joins the contract with the next batch of themes, and nothing draws it on the map until the redo.
+
 1. Distinct at the start. Whoever starts the work writes one line per new theme: its medium, idiom, era, palette, light or dark, and subject, each unlike the others and the set. A max-advocate checks the list for distinctness and taste before any painting.
 2. One builder per theme, in parallel, each in its own clone, given this file, the contract, its line, Max's words and "How to design this" verbatim. It makes `theme-<name>.js` and its display face, and meets every bar of the check. No critic rounds.
 3. A sheet for Max under `~/agent-harness-workspace/pages/`: each theme's chat window on a phone and a desktop with a plain chat over it, and its name, nothing else. He takes the ones he likes.
