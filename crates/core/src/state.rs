@@ -25,7 +25,7 @@ use crate::id::{
 };
 use crate::legacy::{self, LimbKind, Now};
 use crate::limb::{
-    Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir,
+    Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir, kind,
 };
 use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
 use crate::page::Page;
@@ -2743,12 +2743,16 @@ impl State {
     }
 
     /// The tool set of `limb` that runs `tool` for `task`: the one its role
-    /// holds whose description on the limb has the tool.
+    /// holds of the kind whose sets on the limb have the tool. By kind, so
+    /// a set the role holds that has lost its tools (it could not open) is
+    /// still named, and the limb refuses the call rather than run it in
+    /// another instance of the kind.
     fn set_for(&self, limb: LimbId, task: TaskId, tool: &str) -> Option<String> {
         let role = self.role(self.tasks.get(&task)?.role)?;
         let sets = &self.described(limb)?.description.sets;
         let has = |name: &String| {
-            (sets.iter()).any(|s| s.name == *name && s.tools.iter().any(|t| t.name == tool))
+            (sets.iter())
+                .any(|s| kind(&s.name) == kind(name) && s.tools.iter().any(|t| t.name == tool))
         };
         role.tools.iter().find(|name| has(name)).cloned()
     }
