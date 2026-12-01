@@ -101,11 +101,19 @@ impl Platform for StandIn {
         Ok(())
     }
 
-    fn open_tab(&self, _: &Browser, profile: &Profile, _: &str) -> Result<String, String> {
-        Err(format!(
-            "the stand-in opens tabs by Target.createTarget, and {} has no host tab",
-            profile.identity
-        ))
+    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String> {
+        let made = browser.call(
+            "Target.createTarget",
+            json!({ "url": url, "browserContextId": profile.context, "background": true }),
+        )?;
+        made["targetId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Target.createTarget named no targetId".into())
+    }
+
+    fn is_own(&self, _: &str) -> bool {
+        false
     }
 
     fn hand_over(&self) -> String {
@@ -138,7 +146,6 @@ impl Platform for StandIn {
                 dir: dir.to_string(),
                 name: name.to_string(),
                 context,
-                host: None,
             })
             .collect())
     }

@@ -39,10 +39,10 @@
 //! window, never taking focus from what Max is doing.
 //!
 //! **Host tabs.** Edge's `Target.createTarget` opens tabs only in its
-//! default profile, the one it started with. For any other profile a client
-//! names, the keeper keeps a host tab of its own in a minimised window of
-//! that profile, which no client sees, and opens the client's tabs from it
-//! ([`platform::Profile::host`], [`platform::Platform::open_tab`]).
+//! last-used profile, the one whose window Max was in last. For a profile
+//! that isn't, the keeper keeps a host tab of its own in a minimised window
+//! of that profile, which no client sees, and opens the client's tabs from
+//! it ([`platform::Platform::open_tab`]).
 //!
 //! **What it never does.** Close or crash Edge, close a tab its client did
 //! not open, or let one client see another profile. The browser-level
@@ -202,9 +202,8 @@ pub const RELEASE: &str = "Harness.release";
 /// - `Browser.getVersion`: as it is.
 /// - `Target.setDiscoverTargets`, `Target.getTargets`: its view only, and
 ///   only its view's events.
-/// - `Target.createTarget`: in its profile, in the background, whatever
-///   the client asked; outside Edge's default profile, from the profile's
-///   host tab, in the background of its minimised window.
+/// - `Target.createTarget`: a tab at the client's `url`, in its profile,
+///   in the background; any other parameter is ignored.
 /// - `Target.attachToTarget`, `Target.detachFromTarget`: its view's tabs,
 ///   flattened.
 /// - `Target.activateTarget`: its view's tabs. Brings a tab to the front,

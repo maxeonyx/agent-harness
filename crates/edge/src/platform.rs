@@ -34,11 +34,6 @@ pub struct Profile {
     pub name: String,
     /// The `browserContextId` of its tabs: the client's view.
     pub context: String,
-    /// The keeper's own tab in the profile, which no client sees, if Edge
-    /// can't open tabs in it by `Target.createTarget`: Edge opens them only
-    /// in its default profile, the one it started with. The keeper opens
-    /// them through [`Platform::open_tab`] instead.
-    pub host: Option<String>,
 }
 
 /// Edge on this machine.
@@ -65,9 +60,15 @@ pub trait Platform: Send + Sync + 'static {
     /// platform makes ready if they are Edge's profiles.
     fn profiles(&self, browser: &Browser, wanted: &[String]) -> Result<Vec<Profile>, String>;
 
-    /// Open a tab at `url` in `profile`, one with a [`Profile::host`], in
-    /// the background, and return its target id.
+    /// Open a tab at `url` in `profile`, in the background, and return its
+    /// target id. Edge's `Target.createTarget` opens tabs only in its
+    /// last-used profile, whatever `browserContextId` says, so the platform
+    /// may need a tab of its own in the profile to open them from.
     fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String>;
+
+    /// Whether `target` is a tab the platform keeps for itself, which no
+    /// client sees.
+    fn is_own(&self, target: &str) -> bool;
 
     /// Wait until a new build of the keeper should take this one's place,
     /// start it, and return what it did. The keeper then closes its clients

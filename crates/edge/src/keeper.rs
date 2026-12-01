@@ -257,7 +257,6 @@ struct Client {
 
 struct Route {
     conn: Conn,
-    name: String,
     id: Json,
     then: Then,
 }
@@ -266,7 +265,6 @@ struct Route {
 #[derive(PartialEq)]
 enum Then {
     Nothing,
-    Opened,
     Attached(String),
 }
 
@@ -868,15 +866,10 @@ impl Link {
             .collect()
     }
 
-    /// Whether `target` is a profile's host tab, which is the keeper's own
-    /// and which no client sees.
+    /// Whether `target` is a tab the platform keeps for itself, which no
+    /// client sees.
     fn is_host(&self, target: &str) -> bool {
-        self.ready.as_ref().is_some_and(|ready| {
-            ready
-                .profiles
-                .iter()
-                .any(|p| p.host.as_deref() == Some(target))
-        })
+        self.platform.is_own(target)
     }
 
     /// Answer a client's `Target.createTarget` that the platform carried
@@ -937,7 +930,7 @@ impl Link {
             if let Some(why) = beyond_the_tab(method) {
                 return error(UNKNOWN_METHOD, why);
             }
-            return self.forward(conn, client, frame, Then::Nothing);
+            return self.forward(conn, frame, Then::Nothing);
         }
         let method = frame["method"].as_str().unwrap_or_default().to_string();
         let params = &mut frame["params"];
@@ -950,7 +943,7 @@ impl Link {
             )
         };
         match method.as_str() {
-            "Browser.getVersion" => self.forward(conn, client, frame, Then::Nothing),
+            "Browser.getVersion" => self.forward(conn, frame, Then::Nothing),
             "Target.setDiscoverTargets" => {
                 let discover = params["discover"].as_bool().unwrap_or(false);
                 let was = client.discover;
@@ -978,53 +971,44 @@ impl Link {
                 json!({ "targetInfos": self.view(&client.profile.context) }),
             )),
             "Target.createTarget" => {
-                if !params.is_object() {
-                    *params = json!({});
-                }
-                if client.profile.host.is_some() {
-                    // Edge opens tabs only in its default profile; in any
-                    // other, the platform opens them from the host tab.
-                    let url = params["url"].as_str().unwrap_or("about:blank").to_string();
-                    let (platform, tx, browser) =
-                        (self.platform.clone(), self.tx.clone(), self.browser.clone());
-                    let (r#gen, name, id) = (self.r#gen, client.name.clone(), frame["id"].clone());
-                    let profile = client.profile.clone();
-                    thread::spawn(move || {
-                        let opened = platform.open_tab(&browser, &profile, &url);
-                        let _ = tx.send(Msg::Opened {
-                            r#gen,
-                            conn,
-                            name,
-                            id,
-                            opened,
-                        });
+                // Edge opens tabs by CDP only in its last-used profile, so
+                // the platform opens them, off this thread.
+                let url = params["url"].as_str().unwrap_or("about:blank").to_string();
+                let (platform, tx, browser) =
+                    (self.platform.clone(), self.tx.clone(), self.browser.clone());
+                let (r#gen, name, id) = (self.r#gen, client.name.clone(), frame["id"].clone());
+                let profile = client.profile.clone();
+                thread::spawn(move || {
+                    let opened = platform.open_tab(&browser, &profile, &url);
+                    let _ = tx.send(Msg::Opened {
+                        r#gen,
+                        conn,
+                        name,
+                        id,
+                        opened,
                     });
-                    return Ok(None);
-                }
-                params["browserContextId"] = json!(client.profile.context);
-                params["background"] = json!(true);
-                params["newWindow"] = json!(false);
-                self.forward(conn, client, frame, Then::Opened)
+                });
+                Ok(None)
             }
             "Target.attachToTarget" => {
                 if !self.in_view(client, &target) {
                     return not_in_view();
                 }
                 params["flatten"] = json!(true);
-                self.forward(conn, client, frame, Then::Attached(target))
+                self.forward(conn, frame, Then::Attached(target))
             }
             "Target.detachFromTarget" => {
                 let session = params["sessionId"].as_str().unwrap_or_default();
                 if self.sessions.get(session) != Some(&conn) {
                     return error(INVALID, format!("No session {session:?} of this client"));
                 }
-                self.forward(conn, client, frame, Then::Nothing)
+                self.forward(conn, frame, Then::Nothing)
             }
             "Target.activateTarget" => {
                 if !self.in_view(client, &target) {
                     return not_in_view();
                 }
-                self.forward(conn, client, frame, Then::Nothing)
+                self.forward(conn, frame, Then::Nothing)
             }
             "Target.closeTarget" => {
                 if !self.in_view(client, &target) || self.owned.get(&target) != Some(&client.name) {
@@ -1037,7 +1021,7 @@ impl Link {
                         ),
                     );
                 }
-                self.forward(conn, client, frame, Then::Nothing)
+                self.forward(conn, frame, Then::Nothing)
             }
             RELEASE => {
                 if self.owned.get(&target) != Some(&client.name) {
@@ -1069,23 +1053,13 @@ impl Link {
     fn forward(
         &mut self,
         conn: Conn,
-        client: &Client,
         frame: &mut Json,
         then: Then,
     ) -> Result<Option<Json>, (i64, String)> {
         let id = frame["id"].take();
         match self.browser.send(frame.clone()) {
             Ok(edge_id) => {
-                let name = client.name.clone();
-                self.routes.insert(
-                    edge_id,
-                    Route {
-                        conn,
-                        name,
-                        id,
-                        then,
-                    },
-                );
+                self.routes.insert(edge_id, Route { conn, id, then });
                 Ok(None)
             }
             Err(e) => {
@@ -1186,13 +1160,6 @@ impl Link {
         let result = &frame["result"];
         let connected = self.clients.contains_key(&route.conn);
         match &route.then {
-            Then::Opened => {
-                if let Some(target) = result["targetId"].as_str() {
-                    self.owned.insert(target.to_string(), route.name.clone());
-                    eprintln!("{}: opened {target}", route.name);
-                    self.left_behind(&route.name);
-                }
-            }
             Then::Attached(_) => {
                 if let Some(session) = result["sessionId"].as_str() {
                     if connected {
