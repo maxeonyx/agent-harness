@@ -282,10 +282,19 @@ export function pageTones(p, veil, yours) {
   return out;
 }
 // On a painting the window's text is set one step stronger than on paper: its body in the ink, and what
-// is quieter in the body's ink, so the veil under it can stay as near the painting as the contrast
-// allows. As CSS custom properties.
+// is quieter (muted and faint alike) in the body's ink, so the veil under it can stay as near the
+// painting as the contrast allows. The muted ink itself can't stand on a veil: on bare paper it is
+// under 4.5:1 in the light themes. As CSS custom properties.
 export function paintedInks(p) {
-  return { "--body": p.ink, "--muted": p.body, "--cover-body": p.cover_ink };
+  return { "--body": p.ink, "--muted": p.body, "--faint": p.body, "--cover-body": p.cover_ink };
+}
+// Code's colours (base.css): GitHub's light theme, each held at 4.5:1 against the code box the theme's
+// paper makes (card.css `.prose pre`, paper with 4% of the ink), at its own hue, so code keeps its
+// colours on any theme, light or dark. As CSS custom properties.
+const CODE = { keyword: "#d73a49", title: "#6f42c1", literal: "#005cc5", string: "#032f62", builtin: "#e36209", comment: "#6a737d", tag: "#22863a", bullet: "#735c0f" };
+export function codeTones(p) {
+  const box = mix(p.paper, p.ink, 0.04);
+  return Object.fromEntries(Object.entries(CODE).map(([k, c]) => [`--code-${k}`, holdOn(c, box, 4.5)]));
 }
 // How far the soft veil goes toward the veil's colour (0: the clamp alone).
 const SOFT = 0.85;
@@ -382,6 +391,7 @@ export async function wear(el, theme) {
   s.setProperty("--hover", `color-mix(in oklab, ${p.paper}, ${p.ink} 9%)`);
   s.setProperty("--faint", p.muted);
   p.figure.forEach((c, i) => s.setProperty(`--fig-${i + 1}`, c));
+  for (const [k, c] of Object.entries(codeTones(p))) s.setProperty(k, c);
   s.setProperty("--cover-ink", p.cover_ink);
   s.setProperty("--cover-body", p.cover_body);
   s.setProperty("--display", `"${d.family}", Georgia, serif`);

@@ -12,10 +12,13 @@
 //   kit.textBox, the box the text covers, and each block's veil flattens there whatever would break
 //   its ink's bar. Over PAGE_CHANGED of that box flattened misses: the art is loud where the text
 //   runs, and the reader sees a pale band slide over it as he scrolls;
-// - the page as drawn: a sample page (a lead, an end with its uses, facts with a table, a plan with
-//   every state's mark, an ask) laid out by card.css and sheet.css in a chat window on the painting, with the veil theme.js
-//   `veilStyle` sets, scrolled through the window; with its ink hidden, every line of text against
-//   every pixel behind it: titles and body at 7:1, quiet text at 5:1, links at 4.5:1, marks at 3:1;
+// - the window as drawn: a sample page (a lead, an end with its uses, facts with a table, a plan with
+//   every state's mark, an ask) and a plain chat under it (a note, Max's bubble, a thought, a tool
+//   call, a fold, and prose with a heading, link, table, list, quote and code), laid out by base.css,
+//   card.css and sheet.css in a chat window wearing the theme as ground.js dresses it, on the
+//   painting, with the veil theme.js `veilStyle` sets, scrolled through the window; with its ink
+//   hidden, every line of text against every pixel behind it: titles and body at 7:1, quiet text at
+//   5:1, links and code at 4.5:1, marks at 3:1, and text in a colour the window doesn't set at 7:1;
 // - deterministic: the same identity at the same size painted twice gives the same pixels;
 // - paint time: the script and the raster after it, on a phone (its chat window at 2x, the CPU
 //   slowed 4x, as a mid-range phone), under PAINT_MS;
@@ -48,7 +51,8 @@ const SIZES = {
 // last lines); the others stay under 1.5%.
 const PAGE_CHANGED = 0.05;
 // Each kind of text on a painting, by the custom property it is set in, and the contrast it keeps.
-const BARS = { "--cover-ink": 7, "--ink": 7, "--body": 7, "--muted": 5, "--accent": 4.5, "--fig-1": 3, "--fig-2": 3, "--fig-3": 3, "--fig-4": 3, "--yours": 3 };
+const BARS = { "--cover-ink": 7, "--ink": 7, "--body": 7, "--muted": 5, "--faint": 5, "--accent": 4.5, "--fig-1": 3, "--fig-2": 3, "--fig-3": 3, "--fig-4": 3, "--yours": 3,
+  ...Object.fromEntries(["keyword", "title", "literal", "string", "builtin", "comment", "tag", "bullet"].map((k) => [`--code-${k}`, 4.5])) };
 // The state tones (the language's): never a theme's.
 const TONES = { yours: "#d4621c", working: "#3b78d4", others: "#8c7fa6", done: "#3c9259", failed: "#c63f36", quiet: "#a39e95" };
 const MAP_PAPER = "#f0eee6";
@@ -60,8 +64,8 @@ const OUT = path.resolve(outAt >= 0 ? args.splice(outAt, 2)[1] : path.join(ROOT,
 const all = fs.readdirSync(PAGE).map((f) => /^theme-(.+)\.js$/.exec(f)?.[1]).filter(Boolean);
 const themes = args.length ? args : all;
 
-// The page every render runs in: a page as the chat window shows it, card.css and sheet.css laying out a sample
-// page over the theme's ground, in a scroll the window's size.
+// The page every render runs in: a chat window as the face draws one, base.css, card.css and sheet.css
+// laying out a sample page and a plain chat over the theme's ground, in a scroll the window's size.
 const P = (s) => `<p>${s}</p>`;
 const STEP = (state, mark, title, now, body = "") => `<li class="step ${state}"><div class="head"><span class="mark">${mark}</span><span class="title">${title}</span><span class="now">${now}</span></div>${body}</li>`;
 const USE = (state, mark, what, stands) => `<li class="use ${state}"><span>${what}</span><span class="stands"><span class="mark">${mark}</span><span>${stands}</span></span></li>`;
@@ -76,7 +80,26 @@ ${STEP("working", "◐", "The VM's clones share one build cache", "one clone on 
 ${STEP("yours", "●", "CI builds read the same cache", "CI builds cold: 6 min", `<div class="ask"><p class="question">Where should CI keep its build cache?</p><p class="now">GitHub's Actions cache holds 10 GB a repo; an S3 bucket costs a little every month.</p><p class="otherwise">Until you answer, I finish the VM side and the docs.</p></div>`)}
 ${STEP("failed", "✕", "Release builds skip the cache", "one release build cached")}${STEP("", "○", "AGENTS.md says how to build", "AGENTS.md and the README each say part")}</ol></section>
 <section class="why">${P("Cold builds are most of an agent's first ten minutes in a new clone, and agents make a clone for every task.")}${P("One cache on the VM costs nothing more; CI's cache is the only choice that costs money, so it is yours.")}${P("Release builds stay out of the cache so what ships is built from nothing.")}</section>`;
+// A plain chat as log.js draws one (its classes and nesting), every kind of text in it, and code in
+// every colour base.css gives highlight.js's classes.
+const CODE = `<span class="hljs-comment">// Point every clone at one cache.</span>
+<span class="hljs-keyword">const</span> <span class="hljs-title function_">wrap</span> = <span class="hljs-built_in">process</span>.env.RUSTC_WRAPPER = <span class="hljs-string">"sccache"</span>;
+<span class="hljs-keyword">if</span> (<span class="hljs-variable language_">this</span>.size &gt; <span class="hljs-number">4.1e9</span>) <span class="hljs-title function_">clear</span>(<span class="hljs-literal">true</span>, <span class="hljs-regexp">/warm/</span>);
+<span class="hljs-tag">&lt;<span class="hljs-name">cache</span> <span class="hljs-attr">dir</span>=<span class="hljs-string">"/var/sccache"</span>&gt;</span> <span class="hljs-meta">#!/bin/sh</span> <span class="hljs-symbol">:ok</span>
+<span class="hljs-bullet">-</span> <span class="hljs-section"># Notes</span> <span class="hljs-addition">+ 52 s warm</span> <span class="hljs-deletion">- 6 min cold</span>`;
+const CHAT = `<div class="chunk"><div class="note"><div class="prose quiet"><p>Tue 1 Dec 2026 17:55 NZDT.</p></div></div><div class="entry said"><div class="bubble">How long does a cold build take, and what would a shared cache save?</div></div></div>
+<div class="chunk"><details class="thought"><summary>Checking what the cache holds.</summary></details><div class="prose entry"><p>I'll time a cold build first.</p></div>
+<div class="fold folded one"><div class="line head"></div><div class="row"><div class="line"><span class="tool">bash</span><span class="gist">cargo build --timings 2&gt;&amp;1 | tail -1</span><span class="st">✓</span></div></div></div>
+<div class="fold folded"><div class="line head"><span class="what">System prompt and 20 tools</span><span class="n">sonnet</span></div></div></div>
+<div class="chunk"><div class="prose entry"><h2>A cold build takes 6 minutes; a shared cache makes it 52 s</h2>
+<p>Every clone's cargo points <code>RUSTC_WRAPPER</code> at one sccache. The cache sits on the VM's disk, <strong>4.1 GB</strong> after a week, and <a href="#">its notes</a> say how to clear it.</p>
+<table><thead><tr><th>Build</th><th>Without cache</th><th>With cache</th></tr></thead><tbody><tr><td>harness-brain</td><td>6 min 12 s</td><td>52 s</td></tr><tr><td>face-tab (wasm)</td><td>1 min 40 s</td><td>18 s</td></tr></tbody></table>
+<ul><li>A new clone builds in under a minute.</li><li>CI builds still read nothing: they run cold.</li></ul>
+<blockquote><p>Measured on the VM at 14:02, three cold builds each.</p></blockquote>
+<pre><code class="hljs language-js">${CODE}</code></pre>
+<p>Where should CI keep its build cache?</p></div></div>`;
 const VIEW = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/page/base.css">
 <link rel="stylesheet" href="/page/card.css">
 <link rel="stylesheet" href="/page/sheet.css">
 <style>
@@ -88,31 +111,39 @@ canvas.ground { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; v
 .thumbs { display: grid; grid-template-columns: repeat(4, 300px); gap: 6px; padding: 6px; background: #888; }
 .thumbs canvas { display: block; width: 300px; height: 200px; }
 </style>
-<section id="panel" class="worn painted"><div class="body"><div class="pane"><div class="scroll"><div class="lane"><div class="log"><article class="sheet">${SAMPLE}</article></div></div></div></div></div></section>
+<section id="panel" class="worn painted"><div class="body"><div class="pane"><div class="scroll"><div class="lane"><div class="log"><article class="sheet">${SAMPLE}</article>${CHAT}</div></div></div></div></div></section>
 <canvas class="ground"></canvas>
 <script type="module">
 import { load, wear, paintInto, paintRegion, settle, oklch, quietOf, textBox, veilStyle, paintedInks, beyond, pageVeil, meanColour } from "/page/theme.js";
 const q = new URLSearchParams(location.search), theme = await load(q.get("theme"));
-await wear(document.documentElement, theme);
-// As ground.js dresses a chat window: the theme on the card, the painted inks, the window's width.
+// As ground.js dresses a chat window: the theme on the card alone, the painted inks, the window's width.
 const sheet = document.querySelector(".sheet"), panel = document.querySelector("#panel");
 await wear(panel, theme);
 for (const [k, v] of Object.entries(paintedInks(theme.palette))) panel.style.setProperty(k, v);
 panel.style.setProperty("--win-w", innerWidth + "px");
-// Every line of text on the page in the window now: its box, its colour and the bar it keeps.
+// Every line of text in the window now: its box, its colour and the bar it keeps.
 const rgbOf = (c) => c.match(/[\\d.]+/g).slice(0, 3).map(Number);
 window.__lines = (bars) => {
   const probe = document.createElement("i"); document.body.append(probe);
-  const kinds = Object.entries(bars).map(([v, k]) => { probe.style.color = getComputedStyle(sheet).getPropertyValue(v); return [getComputedStyle(probe).color, v, k]; });
+  // A property the window doesn't set is no kind: text in the colour it would inherit is unknown.
+  const set = Object.entries(bars).filter(([v]) => getComputedStyle(panel).getPropertyValue(v).trim());
+  const kinds = set.map(([v, k]) => { probe.style.color = getComputedStyle(panel).getPropertyValue(v); return [getComputedStyle(probe).color, v, k]; });
   probe.remove();
-  const out = [], walk = document.createTreeWalker(sheet, NodeFilter.SHOW_TEXT);
+  const out = [], walk = document.createTreeWalker(document.querySelector(".log"), NodeFilter.SHOW_TEXT);
   while (walk.nextNode()) {
     const n = walk.currentNode; if (!n.textContent.trim()) continue;
     const colour = getComputedStyle(n.parentElement).color, kind = kinds.find(([c]) => c === colour) ?? [colour, "unknown " + colour, 7];
     const r = document.createRange(); r.selectNodeContents(n);
+    // What shows of it: inside the window, and inside each box that scrolls it across (code, a table).
+    let clip = { l: 0, t: 0, r: innerWidth, b: innerHeight };
+    for (let e = n.parentElement; e && !e.classList.contains("scroll"); e = e.parentElement) {
+      if (getComputedStyle(e).overflowX === "visible") continue;
+      const c = e.getBoundingClientRect();
+      clip = { l: Math.max(clip.l, c.left), t: Math.max(clip.t, c.top), r: Math.min(clip.r, c.right), b: Math.min(clip.b, c.bottom) };
+    }
     for (const b of r.getClientRects()) {
-      const t = Math.max(0, b.top), bt = Math.min(innerHeight, b.bottom);
-      if (b.width >= 2 && bt - t >= 2) out.push({ x: b.left, y: t, w: b.width, h: bt - t, rgb: rgbOf(colour), kind: kind[1], bar: kind[2], text: n.textContent.trim().slice(0, 40) });
+      const l = Math.max(clip.l, b.left), t = Math.max(clip.t, b.top), rt = Math.min(clip.r, b.right), bt = Math.min(clip.b, b.bottom);
+      if (rt - l >= 2 && bt - t >= 2) out.push({ x: l, y: t, w: rt - l, h: bt - t, rgb: rgbOf(colour), kind: kind[1], bar: kind[2], text: n.textContent.trim().slice(0, 40) });
     }
   }
   return out;
@@ -251,7 +282,7 @@ const COVER = (who, bars) => `(() => {
   const frames = document.createElement("style"); frames.textContent = style.frames; document.head.append(frames);
   const lines = window.__lines(${JSON.stringify(bars)});
   const hide = document.createElement("style"); hide.className = "hide-ink";
-  hide.textContent = ".sheet, .sheet * { color: transparent !important; -webkit-text-fill-color: transparent !important; text-decoration-color: transparent !important; border-color: transparent !important }";
+  hide.textContent = ".log, .log *, .log *::marker { color: transparent !important; -webkit-text-fill-color: transparent !important; text-decoration-color: transparent !important; border-color: transparent !important }";
   document.head.append(hide);
   hide.disabled = true;
   const s = document.querySelector(".scroll");
@@ -305,7 +336,7 @@ try {
   for (const name of themes) {
     const dir = path.join(OUT, name);
     fs.mkdirSync(dir, { recursive: true });
-    console.log(`${name}: paint ms (script / settled), the lead ink's contrast in its box (min / 5th pct), the text's box the veil flattens, the page as drawn (worst line: titles and body / quiet / links / marks), painted twice`);
+    console.log(`${name}: paint ms (script / settled), the lead ink's contrast in its box (min / 5th pct), the text's box the veil flattens, the window as drawn (worst line: titles and body / quiet / links and code / marks), painted twice`);
     const probe = await tab(name, SIZES.desktop);
     const slots = await probe.evaluate("window.__check.theme.slots.length");
     await probe.close();
@@ -320,9 +351,8 @@ try {
           const lines = await t.evaluate(LINES(y, BARS));
           const png = (await t.capture()).data;
           for (const l of await t.evaluate(`window.__measure(${JSON.stringify(png)}, ${JSON.stringify(lines)})`)) {
-            const k = l.bar === 7 ? "ink" : l.bar === 5 ? "quiet" : l.bar === 4.5 ? "links" : "marks";
+            const k = l.kind.startsWith("unknown") ? "unknown" : l.bar === 7 ? "ink" : l.bar === 5 ? "quiet" : l.bar === 4.5 ? "links" : "marks";
             if (!worst[k] || l.min < worst[k].min) worst[k] = { ...l, y };
-            if (l.kind.startsWith("unknown")) worst.unknown = l;
           }
           if (y >= r.scroll) break;
         }
