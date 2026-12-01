@@ -124,7 +124,11 @@ impl Role {
     pub fn directory(&self) -> Directory {
         if self.works_in_a_directory() {
             Directory::Always
-        } else if self.tools.iter().any(|t| crate::limb::kind(t) == crate::limb::BROWSER) {
+        } else if self
+            .tools
+            .iter()
+            .any(|t| crate::limb::kind(t) == crate::limb::BROWSER)
+        {
             Directory::Optional
         } else {
             Directory::Never
