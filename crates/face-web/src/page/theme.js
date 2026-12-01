@@ -392,6 +392,11 @@ export async function wear(el, theme) {
   s.setProperty("--faint", p.muted);
   p.figure.forEach((c, i) => s.setProperty(`--fig-${i + 1}`, c));
   for (const [k, c] of Object.entries(codeTones(p))) s.setProperty(k, c);
+  // The language's maroon and red (base.css), which the card sets text in (a failure, an error) and on
+  // (an armed Done? or Send, in the paper's colour): each held at 4.5:1 against the paper at its own hue,
+  // so both read on a dark paper. On a light paper they hold already and stay as they are.
+  const root = getComputedStyle(el.ownerDocument.documentElement);
+  for (const k of ["--maroon", "--red"]) s.setProperty(k, holdOn(root.getPropertyValue(k).trim(), p.paper, 4.5));
   s.setProperty("--cover-ink", p.cover_ink);
   s.setProperty("--cover-body", p.cover_body);
   s.setProperty("--display", `"${d.family}", Georgia, serif`);
