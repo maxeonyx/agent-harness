@@ -7,20 +7,19 @@ import { heldBy, isDone } from "./map.js";
 // preview and the right-click menu all draw from it. Each is the facts it
 // writes, and whether it asks once more first.
 //
-// The stop slot holds one control at a time: Pause while its loop would run
-// on its own (one press, at once: nothing new starts); once it is paused,
-// Stop, which parks it: each agent under it in the middle of its own work
-// takes one turn to bring it to a safe point, then waits. Resume comes
-// before it, so a second press where Pause was is Stop. Abandon stops it
-// and what it started; while that tidies up, End now ends it at once. Done,
-// in a chat, has it write its result.
+// Stop, while its own turn is under way, interrupts it at once: the
+// response in flight is cut and none of its tool uses run, the calls it
+// waits on are stopped (a spawn moves to the background, so its members
+// run on), and it waits on Max, who can edit his message or write. Pause
+// is for a whole tree: nothing new starts in it or under it, and Resume
+// carries on from exactly there. Abandon stops it and what it started;
+// while that tidies up, End now ends it at once. Done, in a chat, has it
+// write its result.
 export function actionsOf(t) {
   if (!t || isDone(t)) return [];
   const out = [], holder = heldBy(t), stopping = !!t.stop;
-  if (!stopping && holder) out.push(
-    { icon: "play", label: "Resume", title: holder === t ? "It and everything under it carry on" : `Paused with ${holder.name}: it and everything under it carry on`, facts: () => ({ Task: [holder.id, { Pause: "Off" }] }) },
-    ...t.pause?.how !== "now" ? [] : [{ icon: "stop", label: "Stop", title: "Pause for now: each agent in the middle of its work brings it to a safe point, says where it stands, and waits", facts: () => stopFacts(t) }]
-  );
+  if (!stopping && midTurn(t)) out.push({ icon: "stop", label: "Stop", title: "Interrupt it now: what it is doing is cut off, and it waits for you", facts: () => ({ Task: [t.id, { Drain: { ToMax: { turn: t.turn } } }] }) });
+  if (!stopping && holder) out.push({ icon: "play", label: "Resume", title: holder === t ? "It and everything under it carry on" : `Paused with ${holder.name}: it and everything under it carry on`, facts: () => ({ Task: [holder.id, { Pause: "Off" }] }) });
   else if (!stopping && runsOnItsOwn(t)) out.push({ icon: "pause", label: "Pause", title: "Nothing new starts in it or under it: what is running finishes, then waits", facts: () => ({ Task: [t.id, { Pause: "Now" }] }) });
   if (!stopping) out.push({ icon: "cancel", label: "Abandon", confirm: true, title: "The work is no longer needed: it and everything it started stop, tidy up and report", facts: () => ({ Task: [t.id, { Drain: { Abandon: { by: "Max", within: 120000 } } }] }) });
   else if (!t.stop.hard) out.push({ icon: "cancel", label: "End now", confirm: true, title: "End it and everything it started now, with no tidy-up", facts: () => ({ Task: [t.id, { Drain: { Abandon: { by: "Max", within: 0 } } }] }) });
@@ -37,8 +36,9 @@ export function callActionsOf(call) {
 // Its loop would go on without Max: it is not waiting on him, paused or
 // finished.
 const runsOnItsOwn = (t) => !["max", "held", "parked", "done"].includes(t.waiting?.kind);
-// What Stop writes: park it and everything under it.
-const stopFacts = (t) => ({ Task: [t.id, { Pause: "Park" }] });
+// Its own turn is under way, so Stop interrupts it: a turn has begun and
+// not ended with it waiting on Max, on what it listens to, or finished.
+const midTurn = (t) => !!t.turn && !["starting", "parked", "max", "listening", "done"].includes(t.waiting?.kind);
 // What an action list looks like, to know when to draw it again.
 export const actionsKey = (list) => list.map((a) => `${a.label}:${a.title}`).join("|");
 
