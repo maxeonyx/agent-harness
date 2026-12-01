@@ -109,7 +109,6 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 
 ## Face
 
-- **What a Stop left, in the chat.** After Max's Stop, a cut call's row shows no outcome until the next request renders its result, and a reply cut mid-stream leaves no mark at all: show the call as interrupted and the cut reply (`Ending::Cut`'s partial text) where it was.
 - **A text CRDT for drafts** edited on two devices; today a conflict opens a second draft.
 - **The attach button** needs a real design.
 - **The usage pill is lowercase:** "no reading yet · click to refresh" and "as of …" (`face-web/src/page/chrome.js:77`).
