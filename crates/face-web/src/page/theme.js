@@ -2,14 +2,11 @@
 // with, and how the face dresses a chat window in one and paints its ground (ground.js).
 //
 // A theme is the module theme-<name>.js, whose default export is
-//   { name, about, palette, display, slots, identity(at), map, paint(ctx, scene) }
+//   { name, about, palette, display, slots, paint(ctx, scene) }
 // palette holds design.rs's `Palette` fields as hex colours (figure: four); display its `Face`
 // ({ family, files, weights, bold, axes }), its files served beside this module as page files; slots the identities'
 // places in the theme's range of colour, in [0, 1), in the order checked by eye: slot 0 the area's
-// main agent, then each next agent as far from those before as the art allows. identity(at) is the
-// colour an agent is told apart by, for its node on the map. map says how a dark ground's shadows
-// lift as the map fades it (paintRegion): they take the colour `tone` in the share `duo`; a loud one
-// may set `below`, a higher floor under the now line, and `chroma`, its own colour gain.
+// main agent, then each next agent as far from those before as the art allows.
 //
 // paint draws into a 2D context already scaled to CSS pixels, given
 //   scene = { w, h, dpr, seed, slot, at, line, root, rng, stream, noise, quiet, column, veil, kit }
@@ -27,7 +24,7 @@
 // the art under the text to: a ground that keeps its column at least that light (that dark, on a
 // dark page) is left as it is when text scrolls over it, so no pale band slides over its subject.
 // A picture with no
-// window (a thumbnail, the map) gets a small quiet box in the upper middle and no column, so it is
+// window (a thumbnail) gets a small quiet box in the upper middle and no column, so it is
 // composed as a cover would be. dpr is the device pixels per CSS pixel, for shaders and hairlines.
 // seed, slot, root and line are the task's `Identity`; at is its slot's place (slots[slot], round
 // again past the last), which the ground maps onto its own colour. stream(part) is a random source of
@@ -208,9 +205,6 @@ export function fromOklch(L, C, h) {
 
 // An identity's place in its theme's range: its slot's, past the theme's slots round again.
 export function placeOf(theme, slot) { return theme.slots[slot % theme.slots.length]; }
-
-// The colour that says which agent this is among the others wearing its theme, for its node on the map.
-export function identity(theme, slot) { return theme.identity(placeOf(theme, slot)); }
 
 // The box the window's text covers, which the art keeps open (see the header): the column from the
 // quiet box's top to the window's foot when each gutter is at least 9% of the width, otherwise the whole
@@ -418,113 +412,3 @@ export function settle(canvas) {
   canvas.getContext("2d").getImageData(0, 0, 1, 1);
   return performance.now() - t0;
 }
-
-// A theme's painting as an area of the map: a frieze along the map's now line, where its agents stand.
-// The present row is the horizon: the painting is fullest just below it, where the map has nothing to
-// read, fades back toward the map's paper above it, where the lines and names are, and dissolves into
-// the history above and into its neighbours at its sides. Each live agent stands in a pool of its
-// identity colour on the ground below it, wide enough to hold its live children's. In the map's units:
-//   spec = { w, h, now,             the region, and the now line's height in it
-//            scale,                 bitmap pixels per map unit
-//            paper,                 the map's paper
-//            pools: [{ x, y, r, slot }] }     each live agent's node, reach and identity slot
-// It fades as WASH says. A dark ground says how its shadows should lift, in `map: { tone, duo }`:
-// they take the colour `tone` in the share `duo` (0-1), so a night or a forest fades to a tinted
-// print instead of grey. A loud one may set `map.below`, a higher floor for the ground under the now
-// line, and `map.chroma`, its own colour gain.
-// Pools change hue alone ("color" blending), so what is read over them keeps its contrast. Each live
-// agent's node stands in a small clearing of paper, so its state mark keeps the contrast it has on
-// bare paper: the state is the strongest colour where it stands.
-export function paintRegion(ground, who, spec) {
-  const { w, h, now, scale, paper, pools = [] } = spec;
-  const chroma = ground.map?.chroma ?? WASH.chroma;
-  const art = document.createElement("canvas");
-  paintInto(art, ground, who, null, { w, h, dpr: scale });
-  const ac = art.getContext("2d");
-  ac.setTransform(scale, 0, 0, scale, 0, 0);
-  // Faded toward the paper: most above the now line, least below it.
-  // Its lightness pressed up into a band that ends at the paper's (OKLab, so hues keep their colour):
-  // above the now line no darker than names can be read on at 7:1, below it freer.
-  const faded = shader(FADE, art.width, art.height, {
-    u_img: art, u_now: (now + 70) / h, u_soft: 90 / h, u_top: oklch(paper)[0],
-    u_above: WASH.above, u_below: ground.map?.below ?? WASH.below, u_chroma: chroma,
-    u_chroma_above: (chroma * WASH.chromaAbove) / WASH.chroma,
-    u_tone: ground.map?.tone ? labOf(ground.map.tone) : [0, 0, 0], u_duo: ground.map?.duo ?? 0,
-  });
-  if (faded) { ac.save(); ac.setTransform(1, 0, 0, 1, 0, 0); ac.globalCompositeOperation = "copy"; ac.drawImage(faded, 0, 0); ac.restore(); }
-  else {
-    const veil = ac.createLinearGradient(0, 0, 0, h);
-    veil.addColorStop(0, alpha(paper, 0.6)); veil.addColorStop(1, alpha(paper, 0.35));
-    ac.fillStyle = veil; ac.fillRect(0, 0, w, h);
-  }
-  ac.globalCompositeOperation = "color";
-  for (const p of [...pools].sort((a, b) => b.r - a.r)) {
-    const c = identity(ground, p.slot), y = now + 30;
-    ac.save(); ac.translate(p.x, y); ac.scale(1, 0.62);
-    const g = ac.createRadialGradient(0, 0, 0, 0, 0, p.r);
-    g.addColorStop(0, alpha(c, 0.62 * WASH.pool)); g.addColorStop(0.45, alpha(c, 0.42 * WASH.pool)); g.addColorStop(1, alpha(c, 0));
-    ac.fillStyle = g; ac.fillRect(-p.r, -p.r, 2 * p.r, 2 * p.r);
-    ac.restore();
-  }
-  ac.globalCompositeOperation = "source-over";
-  for (const p of pools) {
-    const g = ac.createRadialGradient(p.x, p.y, 0, p.x, p.y, CLEARING);
-    g.addColorStop(0, alpha(paper, 0.97)); g.addColorStop(0.55, alpha(paper, 0.85)); g.addColorStop(1, alpha(paper, 0));
-    ac.fillStyle = g; ac.fillRect(p.x - CLEARING, p.y - CLEARING, 2 * CLEARING, 2 * CLEARING);
-  }
-  // The edges: up into history, down to nothing, and out at the sides, ragged like a wash's, and
-  // clear at the canvas's own edges however the rag falls.
-  const cell = 8, cw = Math.max(2, Math.ceil(w / cell)), ch = Math.max(2, Math.ceil(h / cell));
-  const edge = document.createElement("canvas");
-  edge.width = cw; edge.height = ch;
-  const ec = edge.getContext("2d"), img = ec.createImageData(cw, ch), d = img.data, n = noise(`${ground.name}:${who.seed}:edge`);
-  const ease = (t) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
-  const side = Math.min(130, w * 0.22), top = now - 40, foot = h - now;
-  for (let j = 0, i = 0; j < ch; j++) for (let k = 0; k < cw; k++, i += 4) {
-    const x = k * cell, y = j * cell, wob = n.fbm(x * 0.006, y * 0.006, 4);
-    const rise = ease((y + 90 * (wob - 1)) / top);
-    const a = ease((Math.min(x, w - x) + 46 * (wob - 1)) / side) * rise * rise * ease((h - y + 50 * (wob - 1)) / (foot * 0.75));
-    d[i + 3] = Math.round(255 * a);
-  }
-  ec.putImageData(img, 0, 0);
-  ac.globalCompositeOperation = "destination-in";
-  ac.setTransform(1, 0, 0, 1, 0, 0);
-  ac.drawImage(edge, 0, 0, art.width, art.height);
-  ac.globalCompositeOperation = "source-over";
-  return art;
-}
-
-// How the map fades a region. Above the now line, behind the streams Max reads, the painting keeps
-// lightness no lower than `above` (OKLab) and `chromaAbove` of its colour, faded more than below
-// it, so the streams read over it; below it, where nothing is read,
-// `below` and `chroma`. Each live agent's pool of colour at `pool` strength.
-const WASH = { above: 0.9, below: 0.56, chroma: 1.1, chromaAbove: 0.35, pool: 0.5 };
-
-// How far a live agent's clearing reaches, in map units: past its mark and onto its name's start.
-const CLEARING = 50;
-
-// A hex colour as OKLab [L, a, b].
-function labOf(hex) { const [L, C, h] = oklch(hex), r = (h * Math.PI) / 180; return [L, C * Math.cos(r), C * Math.sin(r)]; }
-
-// The map's fade: each pixel's OKLab lightness pressed into [floor, the paper's], the floor u_above
-// above the now line (u_now, from the top) and u_below beneath it, its colour scaled by u_chroma.
-const FADE = `precision highp float;
-uniform sampler2D u_img; uniform vec2 u_res;
-uniform float u_now, u_soft, u_top, u_above, u_below, u_chroma, u_chroma_above, u_duo;
-uniform vec3 u_tone;
-vec3 lin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
-vec3 gam(vec3 c) { return mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
-void main() {
-  vec2 uv = vec2(gl_FragCoord.x / u_res.x, 1.0 - gl_FragCoord.y / u_res.y);
-  vec3 c = lin(texture2D(u_img, uv).rgb);
-  vec3 lms = pow(max(mat3(0.4122214708, 0.2119034982, 0.0883024619, 0.5363325363, 0.6806995451, 0.2817188376, 0.0514459929, 0.1073969566, 0.6299787005) * c, 0.0), vec3(1.0 / 3.0));
-  vec3 lab = mat3(0.2104542553, 1.9779984951, 0.0259040371, 0.7936177850, -2.4285922050, 0.7827717662, -0.0040720468, 0.4505937099, -0.8086757660) * lms;
-  float below = smoothstep(u_now - u_soft, u_now + u_soft, uv.y);
-  float floor_ = mix(u_above, u_below, below), t = clamp(lab.x, 0.0, 1.0);
-  lab.x = floor_ + (u_top - floor_) * t;
-  // A dark painting's shadows take the theme's tone as they lift, rather than going grey.
-  lab.yz = mix(lab.yz * mix(u_chroma_above, u_chroma, below), u_tone.yz * (1.0 - t), u_duo);
-  vec3 m = mat3(1.0, 1.0, 1.0, 0.3963377774, -0.1055613458, -0.0894841775, 0.2158037573, -0.0638541728, -1.2914855480) * lab;
-  vec3 o = mat3(4.0767416621, -1.2684380046, -0.0041960863, -3.3077115913, 2.6097574011, -0.7034186147, 0.2309699292, -0.3413193965, 1.7076147010) * (m * m * m);
-  gl_FragColor = vec4(gam(clamp(o, 0.0, 1.0)), 1.0);
-}`;

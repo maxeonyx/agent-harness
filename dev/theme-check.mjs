@@ -22,12 +22,9 @@
 // - deterministic: the same identity at the same size painted twice gives the same pixels;
 // - paint time: the script and the raster after it, on a phone (its chat window at 2x, the CPU
 //   slowed 4x, as a mid-range phone), under PAINT_MS;
-// - state marks: the theme's map region with live agents' pools of colour, each state tone at a
-//   live agent's node keeping 90% of the contrast it has on bare paper, and the region round it
-//   under half the tone's colour (OKLCh chroma, 95th percentile);
 // - by eye: DIR/<theme>/slots.png, every slot's painting as a thumbnail in order, for telling
 //   agents apart at a glance and the theme at thumbnail size; the phone and desktop windows of slot
-//   0 and 1; and region.png, the map region.
+//   0 and 1.
 // Prints a row per render and the bars it missed, and exits 1 if any was missed.
 // Chromium is $CHROME, or the newest in ~/.cache/ms-playwright. DIR defaults to theme-check.ignore/.
 import { spawn } from "node:child_process";
@@ -53,9 +50,6 @@ const PAGE_CHANGED = 0.05;
 // Each kind of text on a painting, by the custom property it is set in, and the contrast it keeps.
 const BARS = { "--cover-ink": 7, "--ink": 7, "--body": 7, "--muted": 5, "--faint": 5, "--accent": 4.5, "--fig-1": 3, "--fig-2": 3, "--fig-3": 3, "--fig-4": 3, "--yours": 3,
   ...Object.fromEntries(["keyword", "title", "literal", "string", "builtin", "comment", "tag", "bullet"].map((k) => [`--code-${k}`, 4.5])) };
-// The state tones (the language's): never a theme's.
-const TONES = { yours: "#d4621c", working: "#3b78d4", others: "#8c7fa6", done: "#3c9259", failed: "#c63f36", quiet: "#a39e95" };
-const MAP_PAPER = "#f0eee6";
 const SEEDS = ["retry-budget", "harness-features", "art-lead", "nightly-reconcile", "docs-pass", "dependency-sweep", "tool-review", "power-bill"];
 
 const args = process.argv.slice(2);
@@ -114,7 +108,7 @@ canvas.ground { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; v
 <section id="panel" class="worn painted"><div class="body"><div class="pane"><div class="scroll"><div class="lane"><div class="log"><article class="sheet">${SAMPLE}</article>${CHAT}</div></div></div></div></div></section>
 <canvas class="ground"></canvas>
 <script type="module">
-import { load, wear, paintInto, paintRegion, settle, oklch, quietOf, textBox, veilStyle, paintedInks, beyond, pageVeil, meanColour } from "/page/theme.js";
+import { load, wear, paintInto, settle, quietOf, textBox, veilStyle, paintedInks, beyond, pageVeil, meanColour } from "/page/theme.js";
 const q = new URLSearchParams(location.search), theme = await load(q.get("theme"));
 // As ground.js dresses a chat window: the theme on the card alone, the painted inks, the window's width.
 const sheet = document.querySelector(".sheet"), panel = document.querySelector("#panel");
@@ -162,7 +156,7 @@ window.__measure = async (png, lines) => {
     return { ...l, min };
   });
 };
-window.__check = { theme, sheet, panel, paintInto, paintRegion, settle, oklch, quietOf, textBox, veilStyle, beyond, pageVeil, meanColour };
+window.__check = { theme, sheet, panel, paintInto, settle, quietOf, textBox, veilStyle, beyond, pageVeil, meanColour };
 window.__ready = true;
 </script>`;
 
@@ -308,28 +302,6 @@ const SHEET = (seeds) => `(() => {
   return theme.slots.length;
 })()`;
 
-// In the page: the theme's map region with a few live agents, and each state tone at their nodes.
-const REGION = `(() => {
-  const { theme, paintRegion, oklch } = window.__check;
-  document.querySelector("#panel").remove();
-  const w = 1200, h = 900, now = 520, pools = [0, 1, 2, 3].map((slot) => ({ x: 180 + slot * 280, y: now, r: 130, slot }));
-  const art = paintRegion(theme, { slot: 0, seed: "harness-features" }, { w, h, now, scale: 1, paper: "${MAP_PAPER}", pools });
-  const view = document.createElement("canvas"); view.width = w; view.height = h;
-  const v = view.getContext("2d"); v.fillStyle = "${MAP_PAPER}"; v.fillRect(0, 0, w, h); v.drawImage(art, 0, 0, w, h);
-  view.style.cssText = "display:block;width:" + w + "px;height:" + h + "px"; document.body.append(view);
-  const hex = (r, g, b) => "#" + [r, g, b].map((x) => x.toString(16).padStart(2, "0")).join("");
-  const lum = (c) => { const n = parseInt(c.slice(1), 16), f = (x) => (x /= 255) <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; return 0.2126 * f(n >> 16) + 0.7152 * f((n >> 8) & 255) + 0.0722 * f(n & 255); };
-  const contrast = (a, b) => { const A = lum(a), B = lum(b); return (Math.max(A, B) + 0.05) / (Math.min(A, B) + 0.05); };
-  const R = 8, out = [];
-  for (const p of pools) {
-    const d = v.getImageData(p.x - 3 * R, p.y - 3 * R, 6 * R, 6 * R).data, cols = [], chroma = [];
-    for (let i = 0; i < d.length; i += 4) { const c = hex(d[i], d[i + 1], d[i + 2]); cols.push([lum(c), c]); chroma.push(oklch(c)[1]); }
-    cols.sort((a, b) => a[0] - b[0]); chroma.sort((a, b) => a - b);
-    out.push({ slot: p.slot, median: cols[cols.length >> 1][1], chroma: chroma[Math.floor(chroma.length * 0.95)] });
-  }
-  return { out, tones: Object.fromEntries(Object.entries(${JSON.stringify(TONES)}).map(([k, c]) => [k, { paper: contrast(c, "${MAP_PAPER}"), chroma: oklch(c)[1], at: out.map((o) => contrast(c, o.median)) }])) };
-})()`;
-
 const missed = [];
 const miss = (what) => { missed.push(what); return "  MISSED"; };
 try {
@@ -371,20 +343,7 @@ try {
     await sheet.evaluate(SHEET(SEEDS));
     await sheet.shot(path.join(dir, "slots.png"));
     await sheet.close();
-    const region = await tab(name, { width: 1200, height: 900, dpr: 1, throttle: 1 });
-    const m = await region.evaluate(REGION);
-    await region.shot(path.join(dir, "region.png"));
-    await region.close();
-    console.log(`  state marks at live agents' nodes on its map region: contrast there / on paper, worst of ${m.out.length}; region chroma p95 there ${m.out.map((o) => o.chroma.toFixed(3)).join(" ")}`);
-    const worst = Math.max(...m.out.map((o) => o.chroma));
-    for (const [tone, t] of Object.entries(m.tones)) {
-      const keep = Math.min(...t.at) / t.paper;
-      let bars = keep < 0.9 ? miss(`${name} map: ${tone} keeps ${Math.round(keep * 100)}% of its contrast`) : "";
-      // A grey tone's colour is not what tells it: only a coloured one is held to the chroma bar.
-      if (t.chroma > 0.05 && worst >= t.chroma / 2) bars += miss(`${name} map: region chroma ${worst.toFixed(3)} not under half ${tone}'s ${t.chroma.toFixed(3)}`);
-      console.log(`    ${tone.padEnd(8)} ${Math.round(keep * 100)}% (${Math.min(...t.at).toFixed(2)} / ${t.paper.toFixed(2)}), chroma ${t.chroma.toFixed(3)}${bars}`);
-    }
-    console.log(`  by eye: ${dir}/slots.png, region.png, {phone,desktop}-{0,1}.png`);
+    console.log(`  by eye: ${dir}/slots.png, {phone,desktop}-{0,1}.png`);
   }
 } finally {
   const gone = new Promise((ok) => chrome.on("exit", ok));

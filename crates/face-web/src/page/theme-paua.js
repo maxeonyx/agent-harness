@@ -10,7 +10,7 @@
 // Who it is. Every pāua shell has its own colouring: blue, indigo, purple, rose, copper, gold, emerald,
 // teal. Each is a palette of six interference colours, and an agent's place `at`, planned by the
 // harness, picks a place on the ring of them, so agents on screen together wear clearly different
-// shells; identity(at) is that shell's signature colour, for its map node. Within one
+// shells. Within one
 // shell a second colouring shows in zones along the growth and in the deeper layer, as on a real one.
 //
 // Technique. One fragment shader through kit.shader, then the kit's grain. A domain-warped noise
@@ -27,21 +27,20 @@
 // The colour is confined to the light, away from the lead, and everything near the lead is low and
 // smooth.
 
-// The shells, round a ring: six interference colours each (deep, then round the loop), and the
-// signature colour that names the shell on the map. Each keeps a deep blue or indigo, as all pāua do.
+// The shells, round a ring: six interference colours each (deep, then round the loop). Each keeps a
+// deep blue or indigo, as all pāua do.
 const SHELLS = [
-  { name: "blue", sig: "#2a86f0", stops: ["#0d1d79", "#1266ea", "#2a9cf2", "#0aa3b8", "#1a4fd0", "#663dcc"] },
-  { name: "indigo", sig: "#6a5af0", stops: ["#170f66", "#4b45e8", "#7a52e6", "#3a7fe0", "#5a2fb3", "#1a8f9e"] },
-  { name: "purple", sig: "#b455dc", stops: ["#2a0b55", "#9a3fd6", "#c870e0", "#5a4fe0", "#8a2fa0", "#2a8fc0"] },
-  { name: "rose", sig: "#e0609e", stops: ["#30094f", "#c23f9c", "#eb7aa8", "#7a4dd9", "#9c2e8c", "#2a6fb8"] },
-  { name: "copper", sig: "#e27a42", stops: ["#2a1030", "#d9682e", "#f0a050", "#e0583a", "#c4467a", "#1e8fa6"] },
-  { name: "gold", sig: "#c9b632", stops: ["#1a2a0c", "#94a51f", "#e0c24a", "#4aa84f", "#6f8f2a", "#b8862a"] },
-  { name: "emerald", sig: "#2fc27e", stops: ["#04303a", "#14b36e", "#5fdc8c", "#0b8f9c", "#2470d6", "#139a55"] },
-  { name: "teal", sig: "#16b9b9", stops: ["#06303f", "#06b0b8", "#3fd6c8", "#0a8f8a", "#1fbfa8", "#5a5fd0"] },
+  { name: "blue", stops: ["#0d1d79", "#1266ea", "#2a9cf2", "#0aa3b8", "#1a4fd0", "#663dcc"] },
+  { name: "indigo", stops: ["#170f66", "#4b45e8", "#7a52e6", "#3a7fe0", "#5a2fb3", "#1a8f9e"] },
+  { name: "purple", stops: ["#2a0b55", "#9a3fd6", "#c870e0", "#5a4fe0", "#8a2fa0", "#2a8fc0"] },
+  { name: "rose", stops: ["#30094f", "#c23f9c", "#eb7aa8", "#7a4dd9", "#9c2e8c", "#2a6fb8"] },
+  { name: "copper", stops: ["#2a1030", "#d9682e", "#f0a050", "#e0583a", "#c4467a", "#1e8fa6"] },
+  { name: "gold", stops: ["#1a2a0c", "#94a51f", "#e0c24a", "#4aa84f", "#6f8f2a", "#b8862a"] },
+  { name: "emerald", stops: ["#04303a", "#14b36e", "#5fdc8c", "#0b8f9c", "#2470d6", "#139a55"] },
+  { name: "teal", stops: ["#06303f", "#06b0b8", "#3fd6c8", "#0a8f8a", "#1fbfa8", "#5a5fd0"] },
 ];
 
 const hexRgb = (hex) => { const n = parseInt(hex.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
-const toHex = (c) => "#" + c.map((x) => Math.round(Math.min(1, Math.max(0, x)) * 255).toString(16).padStart(2, "0")).join("");
 const lerp = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t);
 
 // The shell at place s in [0, 1) round the ring: the nearest one, blending to the next only in a
@@ -52,11 +51,8 @@ function shellAt(s) {
   const p = (((s % 1) + 1) % 1) * SHELLS.length, i = Math.floor(p), f = p - i;
   const t = Math.min(1, Math.max(0, (f - 0.35) / 0.3)), k = t * t * (3 - 2 * t);
   const A = SHELLS[i], B = SHELLS[(i + 1) % SHELLS.length];
-  return { stops: A.stops.map((c, j) => lerp(hexRgb(c), hexRgb(B.stops[j]), k)), sig: lerp(hexRgb(A.sig), hexRgb(B.sig), k) };
+  return { stops: A.stops.map((c, j) => lerp(hexRgb(c), hexRgb(B.stops[j]), k)) };
 }
-
-// The agent's colour among the others wearing Pāua: its shell's signature, for its map node.
-function identity(at) { return toHex(shellAt(at).sig); }
 
 const FRAG = `
 precision highp float;
@@ -240,8 +236,6 @@ export default {
   // The eight shells, each about three round the ring from the one before: blue, gold, purple, teal,
   // copper, indigo, emerald, rose.
   slots: [0, 5 / 8, 2 / 8, 7 / 8, 4 / 8, 1 / 8, 6 / 8, 3 / 8],
-  map: { tone: "#1d6a78", duo: 0.5, below: 0.68, chroma: 0.6 },
-  identity,
   paint(ctx, { w, h, dpr, at, stream, quiet, column, kit }) {
     const aspect = w / h;
     // Where the shell grew from and where the light falls: in units of the height, y up, the apex

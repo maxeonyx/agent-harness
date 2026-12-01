@@ -170,9 +170,7 @@ pub struct Theme {
     /// was. Painted once for the task's chat window, never animated: it fills
     /// the window behind whatever it shows, the chat or a page, and holds
     /// still while the text scrolls over it, each block of text on a veil over
-    /// the painting that keeps its ink at 7:1. The map paints each area with its ground, faint
-    /// behind the graph, each live agent in a pool of its identity's colour,
-    /// repainted only when the zoom passes a step.
+    /// the painting that keeps its ink at 7:1.
     ///
     /// The face runs only grounds a version of the design system declared,
     /// since a ground is a program and a page body may hold none. Before a
