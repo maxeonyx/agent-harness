@@ -164,6 +164,7 @@ pub const RELEASE: &str = "Harness.release";
 /// harness's own code, not agents from their tools: no agent sends CDP, and
 /// a browser tool that needs another method gets it added here.
 ///
+/// - `Browser.getVersion`: as it is.
 /// - `Target.setDiscoverTargets`, `Target.getTargets`: its view only, and
 ///   only its view's events.
 /// - `Target.createTarget`: in its profile, in the background, whatever

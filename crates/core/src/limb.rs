@@ -173,8 +173,8 @@ pub struct Offer {
     pub set: String,
     /// Its settings as JSON, read by the limb alone: Max's config
     /// directory, the browser to launch or the Edge profile to reach, the
-    /// unit to relaunch, the roles' directory. Anything the brain or a face needs from a tool set, the
-    /// limb says in its [`ToolSet`].
+    /// unit to relaunch, the roles' directory. Anything the brain or a face
+    /// needs from a tool set, the limb says in its [`ToolSet`].
     pub config: String,
 }
 
