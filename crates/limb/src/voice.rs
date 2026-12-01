@@ -111,6 +111,7 @@ impl Voice {
                     first_sent_to,
                     owner,
                     dir,
+                    set,
                 },
             ) => Some(CallRow {
                 id: *id,
@@ -122,6 +123,7 @@ impl Voice {
                 stopping: *stopping,
                 owner: *owner,
                 dir: dir.as_deref(),
+                set: set.as_deref(),
                 earlier: *first_sent_to != here,
             }),
             _ => None,
@@ -141,6 +143,8 @@ pub struct CallRow<'a> {
     pub owner: Option<Owner>,
     /// The caller's working directory, as the brain named it.
     pub dir: Option<&'a Path>,
+    /// The set that runs it, if the brain said.
+    pub set: Option<&'a str>,
     /// It was first sent to an instance of this limb whose state is lost,
     /// which may have run it.
     pub earlier: bool,
@@ -371,7 +375,10 @@ impl Instance {
 
     fn open_set(&self, offer: &Offer) -> Opened {
         let state = self.state.join(&offer.set);
-        let set = match self.known.iter().find(|(name, _)| *name == offer.set) {
+        // An instance (`browser:max`) opens as its kind, with its own
+        // settings and state.
+        let kind = limb::kind(&offer.set);
+        let set = match self.known.iter().find(|(name, _)| *name == kind) {
             None => Err(format!(
                 "this build of the limb has no tool set `{}`",
                 offer.set
@@ -455,14 +462,35 @@ impl Instance {
     /// Run a call row with the set that has its tool.
     fn dispatch(&self, row: CallRow<'_>, sets: &[(String, Arc<dyn ToolSet>, Vec<Tool>)]) {
         let tool = row.call.tool.clone();
-        let found = (sets.iter()).find_map(|(_, set, tools)| {
-            let held = tools.iter().find(|t| t.name == tool)?.held;
-            Some((set, held))
-        });
-        let Some((set, held)) = found else {
-            return self.calls.call(row, true, false, move |_, _, _, report| {
-                report.failed(&format!("this limb offers no tool `{tool}`"))
-            });
+        // The set the brain named, or the one set that has the tool: of
+        // several (instances of a kind), none is guessed.
+        let found: Vec<_> = (sets.iter())
+            .filter(|(name, _, _)| row.set.is_none_or(|s| s == name))
+            .filter_map(|(name, set, tools)| {
+                let held = tools.iter().find(|t| t.name == tool)?.held;
+                Some((name, set, held))
+            })
+            .collect();
+        let (set, held) = match found.as_slice() {
+            [(_, set, held)] => (*set, *held),
+            [] => {
+                let named = (row.set)
+                    .map(|s| format!(" in the set `{s}`"))
+                    .unwrap_or_default();
+                return self.calls.call(row, true, false, move |_, _, _, report| {
+                    report.failed(&format!("this limb offers no tool `{tool}`{named}"))
+                });
+            }
+            several => {
+                let names: Vec<_> = several.iter().map(|(n, _, _)| format!("`{n}`")).collect();
+                let why = format!(
+                    "the brain did not say which set runs `{tool}`, and {} all have it",
+                    names.join(", ")
+                );
+                return self
+                    .calls
+                    .call(row, true, false, move |_, _, _, report| report.failed(&why));
+            }
         };
         let set = set.clone();
         let rerun = guard(|| set.rerun(&tool)).unwrap_or(false);

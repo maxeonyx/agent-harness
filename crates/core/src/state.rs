@@ -2742,6 +2742,17 @@ impl State {
             .collect()
     }
 
+    /// The tool set of `limb` that runs `tool` for `task`: the one its role
+    /// holds whose description on the limb has the tool.
+    fn set_for(&self, limb: LimbId, task: TaskId, tool: &str) -> Option<String> {
+        let role = self.role(self.tasks.get(&task)?.role)?;
+        let sets = &self.described(limb)?.description.sets;
+        let has = |name: &String| {
+            (sets.iter()).any(|s| s.name == *name && s.tools.iter().any(|t| t.name == tool))
+        };
+        role.tools.iter().find(|name| has(name)).cloned()
+    }
+
     /// What a limb last said about itself, and when.
     pub fn described(&self, limb: LimbId) -> Option<&Described> {
         self.described.get(&limb)
@@ -2821,12 +2832,14 @@ impl State {
                 Caller::Meta { .. } => self.call_owner(*id),
             };
             let dir = working(caller.and_then(|t| self.workdir(self.tasks.get(&t)?)), None);
+            let set = caller.and_then(|t| self.set_for(limb, t, &c.call.tool));
             let row = LimbRow::Call {
                 call: c.call.clone(),
                 stopping: c.stopping.map(|s| s.deadline),
                 first_sent_to,
                 owner: Some(c.owner),
                 dir,
+                set,
             };
             rows.insert(LimbKey::Call(*id), row);
         }
