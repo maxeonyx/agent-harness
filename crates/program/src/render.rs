@@ -645,11 +645,20 @@ mandate. Your instructions show what you watch as it is now, with what you did b
             }
         }
     }
-    for call in carry.calls {
-        turn.push(
-            Rendered::Call(*call),
-            carried(state, values, "[harness] Your", *call),
-        );
+    // A call moved to the background is still running: its tool use is
+    // answered as it was before the compaction, by the note.
+    for &call in carry.calls {
+        if state.call(call).is_some_and(|c| c.backgrounded.is_some()) {
+            turn.push(
+                Rendered::Note(Note::Backgrounded { call }),
+                vec![backgrounded(state, call)],
+            );
+        } else {
+            turn.push(
+                Rendered::Call(call),
+                carried(state, values, "[harness] Your", call),
+            );
+        }
     }
     turn
 }
