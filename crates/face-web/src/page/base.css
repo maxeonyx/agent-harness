@@ -19,6 +19,10 @@
     --serif: Literata, "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, ui-serif, serif;
     --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
     --ease: cubic-bezier(.2, .8, .2, 1);
+    /* Code's colours, by highlight.js's classes: GitHub's light theme,
+       which theme.js `codeTones` holds against a worn card's code box. */
+    --code-keyword: #d73a49; --code-title: #6f42c1; --code-literal: #005cc5; --code-string: #032f62;
+    --code-builtin: #e36209; --code-comment: #6a737d; --code-tag: #22863a; --code-bullet: #735c0f;
   }
   /* A task's state sets its colour here once, as --s, and --on for what is
      drawn on it; whatever shows a state reads them. Paused and abandoned are
@@ -33,6 +37,18 @@
   /* Nothing is italic, not even emphasis or highlighted code: the faces
      have no italic, and the browser would fake one. */
   *, .hljs-emphasis { font-style: normal; }
+  /* Code in the colours of its language, as GitHub's light theme groups
+     highlight.js's classes; the plain code is the ink around it. */
+  :is(.hljs-doctag, .hljs-keyword, .hljs-template-tag, .hljs-template-variable, .hljs-type, .hljs-variable.language_, .hljs-deletion) { color: var(--code-keyword); }
+  :is(.hljs-title, .hljs-title.class_, .hljs-title.function_) { color: var(--code-title); }
+  :is(.hljs-attr, .hljs-attribute, .hljs-literal, .hljs-meta, .hljs-number, .hljs-operator, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id, .hljs-variable, .hljs-section) { color: var(--code-literal); }
+  .hljs-meta .hljs-keyword { color: var(--code-keyword); }
+  :is(.hljs-regexp, .hljs-string, .hljs-meta .hljs-string) { color: var(--code-string); }
+  :is(.hljs-built_in, .hljs-symbol) { color: var(--code-builtin); }
+  :is(.hljs-code, .hljs-comment, .hljs-formula) { color: var(--code-comment); }
+  :is(.hljs-name, .hljs-quote, .hljs-selector-pseudo, .hljs-selector-tag, .hljs-addition) { color: var(--code-tag); }
+  .hljs-bullet { color: var(--code-bullet); }
+  :is(.hljs-section, .hljs-strong) { font-weight: 700; }
   /* Scrollbars thin and in the page's colours, wherever they appear. */
   ::-webkit-scrollbar { width: 9px; height: 9px; }
   ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }

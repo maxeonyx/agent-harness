@@ -40,7 +40,7 @@
   .compose .mic.on { background: var(--yours); color: var(--paper); animation: breathe 1.6s infinite; }
   .compose .mic.on svg { fill: currentColor; }
   .compose .send { background: var(--ink); color: var(--paper); }
-  .compose .send:hover { background: #33322e; color: var(--paper); }
+  .compose .send:hover { background: color-mix(in srgb, var(--ink), var(--paper) 18%); color: var(--paper); }
   .compose .send:disabled { background: var(--line); cursor: default; }
   .compose .send .word:empty { display: none; }
   /* Pressing now sends what is staged: it says so. */

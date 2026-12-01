@@ -1718,10 +1718,15 @@ impl State {
         }
     }
 
+    /// Whether Max's interrupt ended a turn at `entry`, the head it left.
+    pub fn interrupted(&self, entry: EntryId) -> bool {
+        self.open.interrupted.contains(&entry)
+    }
+
     /// Whether a model turn ended at `entry`: a response that ended it, a
     /// compaction's report, or the head an interrupt left.
     pub(crate) fn ended_turn(&self, entry: EntryId) -> bool {
-        self.open.interrupted.contains(&entry)
+        self.interrupted(entry)
             || self.reported(entry)
             || self.response(entry).is_some_and(|m| {
                 matches!(

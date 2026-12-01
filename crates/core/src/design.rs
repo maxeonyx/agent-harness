@@ -125,8 +125,9 @@ pub struct Design {
 }
 
 /// The themes the harness gives areas, by [`Theme::name`], in the order a
-/// new area takes them when none is worn more recently than another.
-pub const THEMES: [&str; 5] = ["tussock", "harbour", "kauri", "paua", "marama"];
+/// new area takes them when none is worn more recently than another. Each
+/// is the page's `theme-<name>.js`.
+pub const THEMES: &[&str] = &["tussock", "harbour", "kauri", "paua", "marama", "puawai"];
 
 /// An art direction an agent's page wears.
 ///
@@ -142,7 +143,8 @@ pub const THEMES: [&str; 5] = ["tussock", "harbour", "kauri", "paua", "marama"];
 /// has no variants. Themes differ from each other in what they look at and
 /// how they are made, not only in colour: Tussock looks across a
 /// landscape, Harbour down on a chart, Kauri up through a forest, Pāua
-/// into shell, Marama at the moon over the sea.
+/// into shell, Marama at the moon over the sea, Puāwai close in on a plant
+/// in flower. How a new one is made: `docs/themes.md`.
 ///
 /// Serves: Max's "really elegant and artistic [...] beautiful backgrounds,
 /// UI themes, design systems, etc. that can be swapped between to make an
@@ -160,25 +162,25 @@ pub struct Theme {
     pub palette: Palette,
     pub display: Face,
     /// Its ground: an ES module whose `paint(ctx, scene)` paints into a 2D
-    /// canvas, given the canvas's size, the task's [`Identity`], and the box
-    /// the page's lead sits in, which it keeps calm. Deterministic in its
-    /// identity and size, so the same agent looks the same in every face
-    /// and the keeper can paint again exactly what Max saw ([`Screen`]).
-    /// Each part of the painting (the sun, the ridges, the coast) draws
-    /// from its own stream of the seed, so revising one part leaves the
-    /// rest of every agent's painting where it was. Painted once when the
-    /// window opens, never animated. It fills the cover behind the lead and
-    /// dissolves into the paper as Max scrolls. The map paints each area
-    /// with its ground, faint behind the graph, each live agent in a pool
-    /// of its identity's colour, repainted only when the zoom passes a
-    /// step.
+    /// canvas, given the canvas's size, the task's [`Identity`], the box the
+    /// first text in the window sits in, which it keeps calm, and in a chat
+    /// window the text's column, which it keeps open. Deterministic in its identity and size, so
+    /// the same agent looks the same in every face and the keeper can paint
+    /// again exactly what Max saw ([`Screen`]). Each part of the painting (the
+    /// sun, the ridges, the coast) draws from its own stream of the seed, so
+    /// revising one part leaves the rest of every agent's painting where it
+    /// was. Painted once for the task's chat window, never animated: it fills
+    /// the window behind whatever it shows, the chat or a page, and holds
+    /// still while the text scrolls over it, each block of text on a veil over
+    /// the painting that keeps its ink at 7:1.
     ///
     /// The face runs only grounds a version of the design system declared,
     /// since a ground is a program and a page body may hold none. Before a
     /// version is merged, its check paints every ground at phone,
     /// desktop and thumbnail sizes for a set of identities, and holds it to
     /// its bars: the lead's ink on the ground in the lead's box at 7:1 for
-    /// 95% of it and never under 4.5:1; a thumbnail that reads as its
+    /// 95% of it and never under 4.5:1; the body's ink at 7:1 over the box
+    /// the text covers, with its veil; a thumbnail that reads as its
     /// theme; identities planned one after another told apart at a glance;
     /// the same pixels painted twice; and a phone's paint time.
     pub ground: ValueId,
@@ -253,7 +255,7 @@ pub struct Face {
 /// an agent, and fixed for the task's life, since an agent's look is how
 /// Max finds it again. A new area (a task Max starts) is given the theme
 /// no live area wears, or else the one worn least recently, so areas look
-/// as unlike each other as five themes allow. Every task under it wears
+/// as unlike each other as the themes allow. Every task under it wears
 /// the area's theme, with its own [`Identity`], so where Max is shows at a
 /// glance and who is still its own. Only Max changes an area's theme, from
 /// its page or the map, and its tasks redraw. A fork or a resume carries

@@ -9,7 +9,6 @@ import { renderBuilds } from "./builds.js";
 import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { finding, found } from "./newchat.js";
-import { paintRegions, placeRegions } from "./regions.js";
 import { placeGold, renderGold } from "./gold.js";
 
 // ─── Drawing the map ───────────────────────────────────────────────────────
@@ -172,7 +171,6 @@ export function drawNodes() {
     }
   }
   blobs?.marks(marks, k);
-  placeRegions();
 }
 
 // The small node at a point on the screen, if any: within 12 px of it.
@@ -292,8 +290,8 @@ export function drawEdges() {
     if (p.d !== d) { p.d = d; p.setAttribute("d", d); }
   }
 }
-// A finished call's gear: green done, red failed.
-const GEAR = { green: "#4f8a55", red: "#b3352c" };
+// A finished call's gear: green done, red failed, grey stopped.
+const GEAR = { green: "#4f8a55", red: "#b3352c", faint: "#a19f96" };
 const f2 = (v) => (Math.round(v * 100) / 100).toString();
 function gear(cx, cy, R) {
   const r = R * .71, n = 8, step = (2 * Math.PI) / n, pts = [];
@@ -356,7 +354,6 @@ document.fonts.addEventListener("loadingdone", () => { remeasure(); refresh(); }
 
 export function render() {
   if (!view) return;
-  paintRegions();
   $("#empty").hidden = view.tasks.length > 0 || !!openId;
   renderUsage();
   renderBuilds();

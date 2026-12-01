@@ -6,6 +6,7 @@ import { dot, nodeEls, rebuild, render } from "./draw.js";
 import { hideTip, hoverable } from "./hover.js";
 import { actionButton, actionsKey, actionsOf } from "./actions.js";
 import { blocksOf, contextOf, renderLog, scrollTo, stopFollowing } from "./log.js";
+import { dressWindow } from "./ground.js";
 import { buildCompose, dictation, renderComposeState, say, stopDictation } from "./compose.js";
 import { buildNew } from "./newchat.js";
 
@@ -177,6 +178,7 @@ export function renderPanel() {
   }
   if (!$(".mix", panel).hidden) renderMix(t);
   renderControls(t);
+  dressWindow(t);
   renderLog(t);
   renderComposeState(t);
 }

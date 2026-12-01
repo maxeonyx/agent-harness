@@ -183,7 +183,7 @@ function entry(s, into, e, index, t, parent, only) {
     blocks.forEach((b, k) => {
       const who = by[k] || { by: "harness" };
       if (run && run.by !== who.by) run = null;
-      if (b.type === "tool_result") { if (only !== "words") result(s, b); return; }
+      if (b.type === "tool_result") { if (only !== "words") result(s, b, who.stopped); return; }
       if (only === "results") return;
       closeGroup(s);
       if (b.type === "image") { into.append(image(b.source)); return; }
@@ -715,22 +715,29 @@ async function moveBack(to) {
   if (why) say(`Version: ${why}`, true);
 }
 
+// How a call ended, on its row: stopped on request is quiet, not a failure.
+function ended(row, how) {
+  const st = $(".st", row);
+  st.className = `st${how === "failed" ? " bad" : ""}`;
+  st.textContent = { completed: "✓", stopped: "Stopped" }[how] ?? "Failed";
+  // Its output stays open as far as it got, but no longer as live.
+  row.classList.replace("live", "watched");
+}
 // A tool use's result, shown in its row: again, if a move back drew it anew.
-function result(s, b) {
+function result(s, b, stopped) {
   const r = s.rows.get(b.tool_use_id);
   if (!r) return;
   for (const old of r.row.querySelectorAll(".res")) old.remove();
   // A call watched live folds when it settles, so its output does not stay in the chat.
-  if (r.row.classList.contains("live")) r.row.classList.remove("live", "expanded");
-  const st = $(".st", r.row);
+  if (r.row.classList.contains("live") || r.row.classList.contains("watched")) r.row.classList.remove("live", "watched", "expanded");
   const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.type === "text" ? x.text : `[${x.type}]`).join("\n");
-  st.className = `st${b.is_error ? " bad" : ""}`;
-  st.textContent = b.is_error ? "Failed" : "✓";
+  const failed = b.is_error && !stopped;
+  ended(r.row, stopped ? "stopped" : failed ? "failed" : "completed");
   const detail = $(".detail", r.row);
   const fields = parse(text);
   const out = fields && typeof fields === "object" ? readable(fields) : el("div", "io", text);
   out.classList.add("res");
-  if (b.is_error) out.classList.add("err");
+  if (failed) out.classList.add("err");
   const path = r.inner.path;
   if (r.b.name === "read" && path && /\.(md|markdown|svg|html?)$/i.test(path) && !b.is_error) {
     const raw = text.split("\n").map((l) => l.replace(/^\s*\d+[\t│|:] ?/, "")).join("\n");
@@ -739,7 +746,7 @@ function result(s, b) {
     $(".line", r.row).insertBefore(open, st);
   }
   // A spawn's result is its agents' parts, each in its agent's line.
-  const byAgent = r.b.name === "spawn" && !b.is_error ? parts(b.content, new Set(memberNames(r.inner))) : null;
+  const byAgent = r.b.name === "spawn" && !failed ? parts(b.content, new Set(memberNames(r.inner))) : null;
   if (byAgent) { r.results = byAgent; fillMembers(s, b.tool_use_id); return; }
   for (const x of Array.isArray(b.content) ? b.content : []) if (x.type === "image") detail.append(image(x.source, "res", r.row));
   detail.append(out);
@@ -830,6 +837,12 @@ function renderTail(s, t) {
     const r = [...s.rows.values()].findLast((r) => r.b.name === c.tool && JSON.stringify(r.b.input) === JSON.stringify(parse(c.input)));
     if (r && c.status === "running") followCall(c, r.row);
   }
+  // Settled, and not read yet: each row says how it ended at once.
+  for (const c of t.settled || []) {
+    const r = s.rows.get(c.use);
+    if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
+  }
+  drawCuts(s, t);
   const parts = [];
   if (t.waiting?.kind === "model") parts.push(followModel(t.waiting.call));
   else stopModel();
@@ -851,6 +864,20 @@ function renderTail(s, t) {
   if (tail.dataset.key !== key || parts.some((p) => p.classList?.contains("live-holder"))) {
     tail.dataset.key = key;
     tail.replaceChildren(...parts);
+  }
+}
+
+// A reply Max's Stop cut, as far as it streamed, after the entry it was
+// sent from, marked quietly as stopped.
+function drawCuts(s, t) {
+  for (const c of t.cuts || []) {
+    const at = s.rendered.find((r) => r.id === c.after)?.el;
+    if (!at || $(".cut", at)) continue;
+    const p = markdown(c.text);
+    p.classList.add("entry", "cut");
+    p.append(el("span", "stopped", "Stopped"));
+    closeGroup(s);
+    at.append(p);
   }
 }
 

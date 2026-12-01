@@ -10,8 +10,7 @@
 // Identity and layout. The agent's place `at` (among the agents wearing Tussock, planned by the
 // harness) picks its light from six on a ring: late-afternoon gold, red tussock under an apricot
 // evening, rose dusk, lilac after sunset, a winter blue hour, a silver-green morning. Agents
-// on screen together wear lights far apart, so they are told apart at a glance;
-// `identity(at)` is that light's colour, for the agent's map node and accents. The seed (the
+// on screen together wear lights far apart, so they are told apart at a glance. The seed (the
 // agent's id) chooses the layout, each part from its own stream: how high the horizon sits under
 // the lead, the form of the ranges (one great massif, an uneven chain, or two massifs framing the
 // sky), the lake and its shore (long low spits, a shingle line that comes and goes), the foothills,
@@ -43,9 +42,8 @@ const rgba = (c, a) => { const [r, g, b] = hex(c); return `rgba(${r},${g},${b},$
 // ring, so agents on screen together wear lights far apart:
 // late-afternoon gold, red tussock under an amber evening, rose dusk, the lilac after sunset, the
 // blue hour in winter, and a silver-green morning. Each light colours the whole picture, sky, snow
-// and tussock alike, so two agents are told apart at a glance and each is still Tussock. `id` is the
-// colour the picture is named by (its map node and accents), `red` the share of red tussock, `disc`
-// whether the sun is up, and `glowA` how strong its glow is.
+// and tussock alike, so two agents are told apart at a glance and each is still Tussock. `red` is the
+// share of red tussock, `disc` whether the sun is up, and `glowA` how strong its glow is.
 const GOLD = {
   zenith: "#a6c0cf", upper: "#e2e5da", mid: "#f7eacd", low: "#f8d69c", sun: "#fff4d6", glow: "#fbd892",
   haze: "#efdcbf", far: "#a3abcb", farShadow: "#8a90b6", snowLit: "#fdf0e0", snowShadow: "#cbd0e4",
@@ -53,7 +51,7 @@ const GOLD = {
   plain: "#bd8f40", plainFar: "#d4ae6a", ground: "#7a5726", core: "#4e3417", mid2: "#a06d2c", tip: "#f6d48a", tipLit: "#fff1c8", shade: "#7a5626", straw: "#d9bf86",
   cCore: "#4a2414", cShade: "#7d3f1f", cMid: "#a75a2c", cTip: "#e9a46a",
   cloudShade: "#6e5a52", lake: "#7fbcb8", lakeFar: "#c3d6c8", shingle: "#c9c2ae",
-  id: "#c08a2c", red: 0.15, disc: 1, glowA: 1,
+  red: 0.15, disc: 1, glowA: 1,
 };
 const RUST = {
   zenith: "#b4b8c8", upper: "#ecd6c4", mid: "#f8d4b0", low: "#f2b07c", sun: "#fff0d6", glow: "#f6b277",
@@ -62,7 +60,7 @@ const RUST = {
   plain: "#a5552e", plainFar: "#c7825a", ground: "#5c2e18", core: "#45200f", mid2: "#9b522c", tip: "#eba068", tipLit: "#ffe0bc", shade: "#73361c", straw: "#d9a878",
   cCore: "#3d170d", cShade: "#6f2a18", cMid: "#9f4226", cTip: "#e88a5e",
   cloudShade: "#5d4040", lake: "#7aaeb0", lakeFar: "#d2d2c4", shingle: "#c6b8a8",
-  id: "#a8522b", red: 0.85, disc: 1, glowA: 1,
+  red: 0.85, disc: 1, glowA: 1,
 };
 const ROSE = {
   zenith: "#aca5c8", upper: "#e6d6df", mid: "#f7ddd8", low: "#f2b9a8", sun: "#fff0e6", glow: "#f2a28e",
@@ -71,7 +69,7 @@ const ROSE = {
   plain: "#bb8264", plainFar: "#d6a892", ground: "#6c4234", core: "#482822", mid2: "#9f644e", tip: "#f2bea0", tipLit: "#ffe6da", shade: "#764636", straw: "#dcb3a0",
   cCore: "#44201c", cShade: "#78342e", cMid: "#a44c46", cTip: "#ec988a",
   cloudShade: "#5f4c5e", lake: "#93a9be", lakeFar: "#dccbd2", shingle: "#cdbcbc",
-  id: "#c06e62", red: 0.3, disc: 1, glowA: 0.95,
+  red: 0.3, disc: 1, glowA: 0.95,
 };
 const LILAC = {
   zenith: "#9d9dc6", upper: "#dad5e8", mid: "#ecdfe8", low: "#e9c6cf", sun: "#fbeef0", glow: "#dcaac6",
@@ -80,7 +78,7 @@ const LILAC = {
   plain: "#a08078", plainFar: "#bfa2a3", ground: "#53373c", core: "#3b2530", mid2: "#87606b", tip: "#dab4b8", tipLit: "#f6e2ec", shade: "#62414c", straw: "#c9aeb6",
   cCore: "#391d26", cShade: "#672f40", cMid: "#8e495a", cTip: "#d68b9c",
   cloudShade: "#4e4560", lake: "#9099c4", lakeFar: "#d4cde2", shingle: "#bdb4c4",
-  id: "#8d6fa8", red: 0.2, disc: 0, glowA: 0.7,
+  red: 0.2, disc: 0, glowA: 0.7,
 };
 const BLUE = {
   zenith: "#87a2c8", upper: "#c8d5e8", mid: "#e1e7ef", low: "#eedac8", sun: "#f8f3ec", glow: "#cdd8ee",
@@ -89,7 +87,7 @@ const BLUE = {
   plain: "#a99a78", plainFar: "#c1b9a8", ground: "#4e4a46", core: "#34333a", mid2: "#88806b", tip: "#ded5bd", tipLit: "#f4f1e8", shade: "#615c55", straw: "#ccc5b3",
   cCore: "#3a2a2a", cShade: "#694842", cMid: "#8e685a", cTip: "#c9a090",
   cloudShade: "#4b5470", lake: "#8fb0cf", lakeFar: "#d0dbe7", shingle: "#b8bcc4",
-  id: "#5d7eb2", red: 0.1, disc: 0, glowA: 0.55,
+  red: 0.1, disc: 0, glowA: 0.55,
 };
 const SAGE = {
   zenith: "#93adc2", upper: "#d6e1e1", mid: "#eef1e6", low: "#efead2", sun: "#fffdf2", glow: "#eef0c8",
@@ -98,7 +96,7 @@ const SAGE = {
   plain: "#aaa374", plainFar: "#c8c4a2", ground: "#5e5a3c", core: "#3d3b26", mid2: "#8b8659", tip: "#e4e0bd", tipLit: "#f9f9e8", shade: "#65613f", straw: "#d6d2b2",
   cCore: "#4a3018", cShade: "#7a5028", cMid: "#a07040", cTip: "#d8b080",
   cloudShade: "#55605a", lake: "#72b4b0", lakeFar: "#c5ddd5", shingle: "#c2c6bc",
-  id: "#8c9460", red: 0.12, disc: 1, glowA: 0.9,
+  red: 0.12, disc: 1, glowA: 0.9,
 };
 const RING = [GOLD, RUST, ROSE, LILAC, BLUE, SAGE];
 function lightAt(u) {
@@ -330,9 +328,7 @@ export default {
   },
   // The six lights round the ring, each next one as far round from those before as the ring allows.
   slots: [0, 3 / 6, 1 / 6, 4 / 6, 2 / 6, 5 / 6],
-  // The colour this agent is told apart by: the colour its light is named by.
-  identity(at) { return lightAt(at).id; },
-  paint(ctx, { w, h, at, stream, noise, quiet, kit }) {
+  paint(ctx, { w, h, at, stream, noise, quiet, column, veil, kit }) {
     // Without a lead (a thumbnail, a swatch), keep the upper sky clear as if one sat there.
     quiet ||= { x: w / 2, y: 0, w: 0, h: h * 0.42 };
     const portrait = h > w, m = Math.min(w, h);
@@ -343,14 +339,21 @@ export default {
     const fr = stream("frame");
     const side = fr() < 0.5 ? -1 : 1;
     const wind = (fr() < 0.7 ? -side : side) * fr.range(0.25, 0.55);
-    // The horizon sits under the lead, closer or further: a big sky or a big land.
-    const H0 = clamp(qb + h * fr.range(portrait ? 0.05 : 0.04, portrait ? 0.14 : 0.2), h * 0.5, h * (portrait ? 0.8 : 0.78));
+    // The horizon sits under the first text, closer or further: a big sky or a big land. In a chat
+    // window with gutters, or wider than tall, the text scrolls over most of the window, so the land
+    // lies low, in the window's foot, and the sky is the text's.
+    const tb = kit.textBox({ w, h, quiet, column });
+    const low = !!tb && (tb.wide || !portrait);
+    const lift = fr.range(portrait ? 0.05 : 0.04, portrait ? 0.14 : 0.2);
+    const H0 = low ? h * (0.8 + 0.25 * lift) : clamp(qb + h * lift, h * 0.5, h * (portrait ? 0.8 : 0.78));
     const space = h - H0;
     const off = fr() * 100;
     const step = Math.max(2, w / 600);
 
     // Sky: bokashi from a pale steel zenith to the warm low sky.
-    const sky = ctx.createLinearGradient(0, 0, 0, H0);
+    // On a page with gutters the zenith sits above the window, so the column's top is no darker than
+    // the text's veil.
+    const sky = ctx.createLinearGradient(0, low ? -H0 * 0.3 : 0, 0, H0);
     sky.addColorStop(0, P.zenith); sky.addColorStop(0.2, P.upper); sky.addColorStop(0.55, P.mid); sky.addColorStop(1, P.low);
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
@@ -448,7 +451,8 @@ export default {
       peaks = [{ x: rg.range(0.02, 0.18) * w, a: rg.range(0.8, 1), s: w * rg.range(0.08, 0.13) * wide }, { x: rg.range(0.82, 0.98) * w, a: rg.range(0.8, 1), s: w * rg.range(0.08, 0.13) * wide }];
       sharp = 2.0;
     }
-    const farAmp = (portrait ? space * 0.45 : Math.max(space * 0.5, H0 - qb + h * 0.1)) * rg.range(0.8, 1.12) * (form === "massif" ? 1.15 : form === "chain" ? 0.8 : 1);
+    // On a page with gutters the ranges stay low, a tenth of the window, so their peaks don't climb into the text.
+    const farAmp = (low ? h * 0.1 : portrait ? space * 0.45 : Math.max(space * 0.5, H0 - qb + h * 0.1)) * rg.range(0.8, 1.12) * (form === "massif" ? 1.15 : form === "chain" ? 0.8 : 1);
     const floorY = qb + 10;
     const far = ridgeline(noise, w, step, H0, farAmp, peaks, quiet, floorY, off, sharp);
     relief(ctx, { w, pts: far, base: H0, noise, sunDir, cell: 1.5, off, spread: 0.9, hazeFrom: 0.35, haze: P.haze, rough: 0.45, edge: 0.4,
@@ -615,7 +619,9 @@ export default {
     const dens = (x, y) => {
       const mm = Math.max(...mass.map((c) => Math.exp(-((x / w - c) ** 2) / 0.06)));
       const patch = smooth(-0.35, 0.35, noise.fbm(x / 260 + off, y / 90, 3));
-      return 0.12 + 0.88 * (0.45 * mm + 0.55 * patch);
+      // Under a page's column the clumps thin out, so the text's veil has little to flatten.
+      const open = low ? 1 - 0.75 * smooth(tb.x - 60, tb.x + 30, x) * (1 - smooth(tb.x + tb.w - 30, tb.x + tb.w + 60, x)) : 1;
+      return (0.12 + 0.88 * (0.45 * mm + 0.55 * patch)) * open;
     };
     const area = w / 1000;
     const tiers = [
@@ -639,9 +645,30 @@ export default {
       }
     }
 
-    // Big clumps against the light at the foot's corners, to give the picture its near edge.
+    // Where the land lies low the text's veil, passing down the window as the chat scrolls, would
+    // flatten the land under it into a pale band that slides over it. So the plain lies in the low
+    // sun's haze, already as light as the veil makes it: hazed (screen), so its tussock keeps its
+    // texture, then lifted (lighten) to the veil's lightness. The veil then changes nothing as it
+    // passes, and the haze lies over the whole plain, so it reads as weather, not as a column.
+    if (veil && low) {
+      const [vL] = kit.oklch(veil.colour), [, gC, gh] = kit.oklch(P.glow);
+      const lift = kit.fromOklch(Math.min(0.98, vL + 0.03), Math.min(gC, 0.04), gh);
+      const haze = kit.fromOklch(Math.min(0.98, vL - 0.22), Math.min(gC, 0.04), gh);
+      ctx.save();
+      for (const [op, colour, y0] of [["screen", haze, landTop - space * 0.05], ["lighten", lift, Math.max(0, H0 - farAmp * 1.25)]]) {
+        ctx.globalCompositeOperation = op;
+        const lg = ctx.createLinearGradient(0, y0, 0, y0 + 40);
+        lg.addColorStop(0, rgba(colour, 0)); lg.addColorStop(1, rgba(colour, 1));
+        ctx.fillStyle = lg;
+        ctx.fillRect(0, y0, w, h - y0);
+      }
+      ctx.restore();
+    }
+
+    // Big clumps against the light at the foot's corners, to give the picture its near edge. A page with
+    // gutters has none: its plain lies in haze, and a dark clump would only show as a stray mark.
     const cn = stream("corners"), corner = [];
-    for (const cx of [cn.range(-0.04, 0.14), cn.range(0.86, 1.04)]) if (cn() < 0.85) corner.push({ x: cx * w, y: h * 0.99, s: spaceL * cn.range(0.4, 0.55), r: cn.fork(`c${cx}`) });
+    for (const cx of [cn.range(-0.04, 0.14), cn.range(0.86, 1.04)]) if (cn() < 0.85 && !low) corner.push({ x: cx * w, y: h * 0.99, s: spaceL * cn.range(0.4, 0.55), r: cn.fork(`c${cx}`) });
     clumps(ctx, corner, { wind, sunX, tone: { core: P.core, shade: P.core, mid: mixc(P.core, P.shade, 0.5), tip: P.mid2, tipLit: P.tip }, scale: 1.5, noise });
 
     // The low sun washes over everything on its side.
