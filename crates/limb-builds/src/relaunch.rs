@@ -7,7 +7,11 @@
 //! `roles/`, read-only and never overwritten. What the unit runs is read
 //! off its process: its command line names the build's directory, the
 //! database (`--db`), the port and its flags, and a relaunch starts the
-//! same command line in another build's directory. `NAME/build` beside
+//! same command line in another build's directory, or the one it is asked
+//! for ([`Asked::args`]). The new build's gate on a copy runs with that
+//! command line's flags, so a build is never started with one it does not
+//! know, and the unit's restarts run it once the new build has opened:
+//! until then, and after going back, they run the build before's. `NAME/build` beside
 //! the database links to the build a restart or a reboot runs: the last
 //! one to open the database. `NAME/previous` links to the one it took over
 //! from: the target `previous`.
@@ -152,20 +156,33 @@ impl Running {
         })
     }
 
-    /// The same command line in another build's directory.
-    fn on(&self, build: &Path) -> Vec<String> {
-        let (old, new) = (self.build.to_string_lossy(), build.to_string_lossy());
-        self.argv.iter().map(|a| rebase(a, &old, &new)).collect()
+    /// `build`'s brain with `args`, or with this one's flags: a path under
+    /// this build's directory or the `build` link names `build`'s. It
+    /// keeps this brain's database.
+    fn command(&self, args: Option<&[String]>, build: &Path) -> Result<Vec<String>, String> {
+        let args = args.unwrap_or(self.argv.get(1..).unwrap_or_default());
+        let link = self.data().join("build");
+        let new = build.to_string_lossy();
+        let argv: Vec<String> = std::iter::once(build.join("bin/harness-brain"))
+            .map(|exe| exe.to_string_lossy().into_owned())
+            .chain(args.iter().map(|a| {
+                let a = rebase(a, &link.to_string_lossy(), &new);
+                rebase(&a, &self.build.to_string_lossy(), &new)
+            }))
+            .collect();
+        match flag(&argv, "--db") {
+            Some(db) if Path::new(db) == self.db => Ok(argv),
+            db => Err(format!(
+                "the command line names --db {}, but {} runs on {}: a relaunch keeps the database",
+                db.unwrap_or("nothing"),
+                self.unit,
+                self.db.display()
+            )),
+        }
     }
 
     fn data(&self) -> PathBuf {
         self.db.parent().unwrap_or(Path::new("/")).to_path_buf()
-    }
-
-    /// The login its brain reads: the one `--login` names, or the home
-    /// brain's, as the brain defaults.
-    fn login(&self) -> Option<&str> {
-        flag(&self.argv, "--login")
     }
 }
 
@@ -182,6 +199,10 @@ pub struct Asked {
     /// Go ahead with a one-way relaunch: one the running build could not
     /// go back from without skipping what the new one writes.
     pub one_way: bool,
+    /// The new build's command line after its executable, `--db` the
+    /// running brain's, a path under `NAME/build` naming the new build;
+    /// or the running brain's.
+    pub args: Option<Vec<String>>,
 }
 
 /// How a relaunch ended: the stage it reached, in words.
@@ -224,15 +245,16 @@ impl Ended {
 /// if its process ends. Returns once, after the window or at the stage
 /// that ended it.
 pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str)) -> Ended {
-    let (_lock, old, build, one_way) = match prepare(unit, asked, say) {
+    let (_lock, old, next, one_way) = match prepare(unit, asked, say) {
         Ok(prepared) => prepared,
         Err(why) => {
             return Ended::Refused(format!("{why}\nNothing changed: {unit} was never stopped."));
         }
     };
+    let build = build_of(&next);
     let commit = name(&build);
     let since = SystemTime::now();
-    let mut candidate = old.on(&build);
+    let mut candidate = next.clone();
     candidate.push(Start::FLAG.into());
     let opened = if old.hands_over {
         say(&format!(
@@ -250,8 +272,8 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
             return Ended::Failed(format!("{unit} would not stop: {why}"));
         }
         say(&format!("starting {commit} on {unit} as a candidate"));
-        if let Err(why) = start(unit, &candidate, by) {
-            let again = match start(unit, &old.argv, by) {
+        if let Err(why) = start(unit, &old.argv, &candidate, by) {
+            let again = match start(unit, &old.argv, &old.argv, by) {
                 Ok(()) => format!("{unit} runs {} again", old.commit),
                 Err(e) => format!("nor would {} start again: {e}", old.commit),
             };
@@ -268,6 +290,18 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
             ));
         }
     };
+    // Restarts run the new build's command line from now on.
+    let unwritten = unit_file(unit, &next)
+        .and_then(|()| systemctl(&["daemon-reload"]).map(|_| ()))
+        .err()
+        .map(|why| {
+            format!(
+                " But {unit}'s file still names {}'s command line, so a restart runs {commit} \
+                 with that: {why}",
+                old.commit
+            )
+        })
+        .unwrap_or_default();
     say(&format!(
         "{commit} opened; watching it for {}s",
         WINDOW.as_secs()
@@ -281,25 +315,35 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
     }
     Ended::Opened(format!(
         "{unit} runs {commit}, which took over from {} and ran for {}s after opening; every \
-         session carries on, on it.{one_way}",
+         session carries on, on it.{one_way}{unwritten}",
         old.commit,
         WINDOW.as_secs()
     ))
 }
 
+/// The installed build a brain's command line runs.
+fn build_of(argv: &[String]) -> PathBuf {
+    Path::new(&argv[0])
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new("/"))
+        .to_path_buf()
+}
+
 /// Everything before the running brain is stopped: the refusals, the
 /// install and the rehearsal. The lock held until the relaunch ends, the
-/// running brain, the new build's directory, and what the result says of a
-/// one-way relaunch it was asked to make.
+/// running brain, the new build's command line, and what the result says
+/// of a one-way relaunch it was asked to make.
 fn prepare(
     unit: &str,
     asked: &Asked,
     say: &dyn Fn(&str),
-) -> Result<(File, Running, PathBuf, String), String> {
+) -> Result<(File, Running, Vec<String>, String), String> {
     let old = Running::of(unit)?;
     let lock = lock(&old.data().join("relaunch.lock"))?
         .ok_or_else(|| format!("a relaunch of {unit} is under way; wait for it to end"))?;
     let build = target(&old, &asked.target, say)?;
+    let next = old.command(asked.args.as_deref(), &build)?;
     let commit = name(&build);
     let help = run(Command::new(build.join("bin/harness-brain")).arg("--help"))?;
     if !help.contains(Start::FLAG) {
@@ -308,7 +352,7 @@ fn prepare(
             Start::FLAG
         ));
     }
-    let skipped = rehearse(&build, &help, &old, say)?;
+    let skipped = rehearse(&next, &help, &old, say)?;
     let one_way = match skipped.split_first() {
         None => String::new(),
         Some((first, rest)) => {
@@ -334,11 +378,12 @@ fn prepare(
             )
         }
     };
-    Ok((lock, old, build, one_way))
+    Ok((lock, old, next, one_way))
 }
 
-/// Prove the new build beside the running brain without touching it, in
-/// `NAME/rehearsal/`: what the running build could not read of what the
+/// Prove the new build's command line `next` beside the running brain
+/// without touching it, in `NAME/rehearsal/`: what the running build could
+/// not read of what the
 /// new one wrote, or why it failed, as `{pathway}: {why}` in the words of
 /// the program that failed. The directory is deleted once the build
 /// passes; when it fails it is kept, with the logs its words name, until
@@ -346,11 +391,12 @@ fn prepare(
 /// ([`predates`]), is skipped and said so: going back to an older build is
 /// never refused for what it never had.
 fn rehearse(
-    build: &Path,
+    next: &[String],
     help: &str,
     running: &Running,
     say: &dyn Fn(&str),
 ) -> Result<Vec<String>, String> {
+    let build = &build_of(next);
     let dir = running.data().join("rehearsal");
     remove(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -367,7 +413,7 @@ fn rehearse(
         }
         !older
     };
-    let done = rehearse_in(&dir, build, running, &checks);
+    let done = rehearse_in(&dir, next, running, &checks);
     if done.is_ok() {
         remove(&dir);
     }
@@ -388,25 +434,24 @@ fn predates(help: &str, pathway: Pathway) -> bool {
 
 fn rehearse_in(
     dir: &Path,
-    build: &Path,
+    next: &[String],
     running: &Running,
     checks: &dyn Fn(Pathway) -> bool,
 ) -> Result<Vec<String>, String> {
+    let build = &build_of(next);
     let commit = name(build);
-    let login: Vec<&str> = running
-        .login()
-        .map(|l| vec!["--login", l])
-        .unwrap_or_default();
+    let next_login = flag(next, "--login");
+    let login: Vec<&str> = next_login.map(|l| vec!["--login", l]).unwrap_or_default();
     // The gate, on a copy of the live database.
     let copy = dir.join("copy.sqlite");
     Store::open(&running.db)
         .and_then(|store| store.copy_to(&copy))
         .map_err(|e| format!("copying {}: {e}", running.db.display()))?;
-    let said = check(dir, build, &copy, &login, checks(Pathway::Page))?;
-    // Both builds read the login alike.
+    let said = check(dir, next, &copy, checks(Pathway::Page))?;
+    // Both builds read the new build's login alike.
     if checks(Pathway::SignIn) {
         let theirs = said.lines().find_map(|l| l.strip_prefix("signed in: "));
-        let ours = match running.login() {
+        let ours = match next_login {
             Some(db) => Ok(Login::at(PathBuf::from(db))),
             None => Login::home(),
         }
@@ -454,23 +499,29 @@ fn rehearse_in(
     Ok(skipped)
 }
 
-/// Run the gate of `build` on `copy`, then, with `page`, load the page it
-/// serves read-only in headless Chrome, and stop it: what it printed, or
-/// why it failed. Its stderr is kept in `dir`.
-fn check(
-    dir: &Path,
-    build: &Path,
-    copy: &Path,
-    login: &[&str],
-    page: bool,
-) -> Result<String, String> {
-    let commit = name(build);
+/// Run the gate of the command line `next` on `copy`, with its flags but
+/// its database and port, then, with `page`, load the page it serves
+/// read-only in headless Chrome, and stop it: what it printed, or why it
+/// failed. Its stderr is kept in `dir`.
+fn check(dir: &Path, next: &[String], copy: &Path, page: bool) -> Result<String, String> {
+    let commit = name(&build_of(next));
+    let mut flags = Vec::new();
+    let mut args = next.iter().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--db" | "--port" => {
+                args.next();
+            }
+            Start::FLAG => {}
+            _ => flags.push(arg),
+        }
+    }
     let errors = dir.join("check.log");
-    let mut child = Command::new(build.join("bin/harness-brain"))
+    let mut child = Command::new(&next[0])
         .arg("--check")
         .arg(copy)
         .args(page.then_some("--serve"))
-        .args(login)
+        .args(flags)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(File::create(&errors).map_err(|e| format!("{}: {e}", errors.display()))?)
@@ -793,7 +844,7 @@ fn back(unit: &str, old: &Running, by: Option<CallId>) -> String {
     let _ = systemctl(&["kill", "--kill-whom=main", "-s", "SIGKILL", unit]);
     let _ = systemctl(&["stop", unit]);
     let relinked = link(&old.data().join("build"), &old.build);
-    match relinked.and_then(|()| start(unit, &old.argv, by)) {
+    match relinked.and_then(|()| start(unit, &old.argv, &old.argv, by)) {
         Ok(()) => format!(
             "{unit} runs {} again; it skips any record it cannot read of what the new build \
              wrote, logging each, and may run a call a second time.",
@@ -1035,7 +1086,44 @@ fn remove(dir: &Path) {
 }
 
 /// Start `unit` running `argv`, an installed build's brain, telling it the
-/// `relaunch` call `by` that started it, if one did.
+/// `relaunch` call `by` that started it, if one did; its restarts run
+/// `restarts`, an installed build's brain too ([`unit_file`]). This one
+/// start runs `argv` itself, with `by` in its environment, through a
+/// drop-in in `$XDG_RUNTIME_DIR` that is deleted once it has started.
+pub fn start(
+    unit: &str,
+    restarts: &[String],
+    argv: &[String],
+    by: Option<CallId>,
+) -> Result<(), String> {
+    unit_file(unit, restarts)?;
+    let once = runtime().join(format!("systemd/user/{unit}.d/start.conf"));
+    write(
+        &once,
+        &format!(
+            "[Service]\nExecStart=\nExecStart={}\n{}",
+            exec_line(argv),
+            by.map(|call| format!(
+                "Environment={}\n",
+                exec_quote(&format!("{}={call}", crate::RELAUNCHED_BY))
+            ))
+            .unwrap_or_default()
+        ),
+    )?;
+    let started = systemctl(&["daemon-reload"])
+        .and_then(|_| systemctl(&["enable", "--quiet", unit]))
+        .and_then(|_| {
+            let _ = systemctl(&["reset-failed", unit]);
+            systemctl(&["start", unit])
+        });
+    let _ = std::fs::remove_file(&once);
+    let _ = once.parent().map(std::fs::remove_dir);
+    systemctl(&["daemon-reload"])?;
+    started.map(|_| ())
+}
+
+/// Write `unit`'s file to run `argv`, an installed build's brain, on its
+/// restarts. A daemon-reload reads it.
 ///
 /// The unit is durable: `$XDG_CONFIG_HOME/systemd/user/UNIT`, enabled for
 /// `default.target`, so it starts at boot (with lingering, before a login)
@@ -1043,23 +1131,18 @@ fn remove(dir: &Path) {
 /// from anything but `systemctl stop`, which a relaunch uses. Its command
 /// line runs the build `NAME/build` links to, the last to open the
 /// database, as an installed start (no [`Start::FLAG`]), so it is the same
-/// file whatever build `argv` names. This one start runs `argv` itself, with `by` in its environment, through a drop-in in
-/// `$XDG_RUNTIME_DIR` that is deleted once it has started: a restart or a
-/// reboot runs the link again.
+/// file whatever build `argv` names.
 ///
 /// Its stop sends SIGTERM to the brain alone, which ends its links to
 /// limbs itself (the limbs run in units of their own), and gives it 330 s
 /// to drain. Any process in it may say which is its main one, as a
 /// candidate a brain hands over to does ([`Start::HANDOVER`]).
-pub fn start(unit: &str, argv: &[String], by: Option<CallId>) -> Result<(), String> {
-    let build = Path::new(argv.first().ok_or("nothing to start")?)
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("the command line names no installed build")?;
-    let data = argv
-        .iter()
-        .skip_while(|a| *a != "--db")
-        .nth(1)
+fn unit_file(unit: &str, argv: &[String]) -> Result<(), String> {
+    if argv.is_empty() {
+        return Err("nothing to start".into());
+    }
+    let build = build_of(argv);
+    let data = flag(argv, "--db")
         .and_then(|db| Path::new(db).parent())
         .ok_or("the command line names no --db")?;
     let linked: Vec<String> = argv
@@ -1087,30 +1170,7 @@ pub fn start(unit: &str, argv: &[String], by: Option<CallId>) -> Result<(), Stri
             data.to_string_lossy().replace('%', "%%"),
             exec_line(&linked),
         ),
-    )?;
-    let once = runtime().join(format!("systemd/user/{unit}.d/start.conf"));
-    write(
-        &once,
-        &format!(
-            "[Service]\nExecStart=\nExecStart={}\n{}",
-            exec_line(argv),
-            by.map(|call| format!(
-                "Environment={}\n",
-                exec_quote(&format!("{}={call}", crate::RELAUNCHED_BY))
-            ))
-            .unwrap_or_default()
-        ),
-    )?;
-    let started = systemctl(&["daemon-reload"])
-        .and_then(|_| systemctl(&["enable", "--quiet", unit]))
-        .and_then(|_| {
-            let _ = systemctl(&["reset-failed", unit]);
-            systemctl(&["start", unit])
-        });
-    let _ = std::fs::remove_file(&once);
-    let _ = once.parent().map(std::fs::remove_dir);
-    systemctl(&["daemon-reload"])?;
-    started.map(|_| ())
+    )
 }
 
 /// `arg` with the leading directory `from` replaced by `to`.
