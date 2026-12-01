@@ -390,6 +390,8 @@ name = "harness-edge"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_json",
+ "tungstenite",
 ]
 
 [[package]]

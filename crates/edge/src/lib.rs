@@ -61,8 +61,29 @@
 //! keeper sends each client only the events of its view and its own
 //! sessions. Before it closes a client's channel, the keeper sends the
 //! event [`CLOSING`] with a [`Closing`] saying why.
+//!
+//! **In code.** [`keeper::keep`] is the keeper, over the seams in
+//! [`platform`]: Edge on the machine and the channel clients reach it by.
+//! [`browser`] is its one connection to Edge. On Linux, [`stand_in`] fills
+//! the seams with chrome-headless-shell, a browser context per profile and
+//! a Unix socket (`demos/edge-keeper`).
+//!
+//! ```mermaid
+//! flowchart LR
+//!     C1[client: browser:max] -- harness-edge connect --> L[Listener]
+//!     C2[client: browser:kibra] -- harness-edge connect --> L
+//!     L --> K[keeper thread: views, sessions, owned tabs]
+//!     P[Platform: watch, start, allow, profiles] --> K
+//!     K -- one CDP websocket --> E[Edge]
+//! ```
 
 use std::time::Duration;
+
+pub mod browser;
+pub mod keeper;
+pub mod platform;
+#[cfg(unix)]
+pub mod stand_in;
 
 use serde::{Deserialize, Serialize};
 
