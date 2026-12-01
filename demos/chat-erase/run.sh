@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Each chat's name on the map has the lines behind it erased, in the
-# name's shape and softly, so the ground under it shows through rather
+# Each chat's name on the map has the lines behind it erased, in a
+# soft-edged rounded box, so the ground under it shows through rather
 # than a patch of the ground's colour painted over it. On the scripted
 # test brain `chat-erase`, Root spawns seven agents, which
 # work for ten minutes, so each is a named node. The layout keeps
