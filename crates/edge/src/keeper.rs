@@ -39,6 +39,10 @@ enum Msg {
         r#gen: u64,
         why: String,
     },
+    Relisted {
+        r#gen: u64,
+        profiles: Result<Vec<Profile>, String>,
+    },
     AwaitingAllow {
         r#gen: u64,
         why: String,
@@ -93,13 +97,13 @@ pub fn keep(platform: Arc<dyn Platform>, listener: impl Listener) -> String {
         sighting: None,
         edge: Edge::Down,
         waiting: Vec::new(),
-        starting: false,
+        started: None,
         trouble: None,
     };
     keeper.run(rx, stop)
 }
 
-fn accept(listener: impl Listener, tx: Sender<Msg>) -> String {
+fn accept(mut listener: impl Listener, tx: Sender<Msg>) -> String {
     for conn in 1.. {
         let Channel { read, mut write } = match listener.accept() {
             Ok(channel) => channel,
@@ -172,7 +176,9 @@ struct Keeper {
     edge: Edge,
     /// Clients that said Hello and wait for a connection to Edge.
     waiting: Vec<Waiting>,
-    starting: bool,
+    /// When the keeper last asked the platform to start Edge, until Edge
+    /// listens: a fresh Edge runs before it writes its port file.
+    started: Option<Instant>,
     /// Why Edge last failed to start or to take the keeper's connection.
     trouble: Option<String>,
 }
@@ -191,6 +197,9 @@ struct Waiting {
     hello: Hello,
     out: Sender<Json>,
     until: Instant,
+    /// Whether Edge's profiles were listed again since it said Hello, so a
+    /// profile it names that is still unknown does not exist.
+    relisted: bool,
 }
 
 /// One connection to one run of Edge, and everything that lasts as long.
@@ -198,6 +207,8 @@ struct Link {
     r#gen: u64,
     browser: Arc<Browser>,
     ready: Option<Ready>,
+    /// Whether Edge's profiles are being listed again.
+    relisting: bool,
     /// Every target Edge has, by id: its `TargetInfo`.
     targets: HashMap<String, Json>,
     clients: HashMap<Conn, Client>,
@@ -275,7 +286,7 @@ impl Keeper {
             Msg::Started(Ok(())) => eprintln!("Edge started"),
             Msg::Started(Err(why)) => {
                 eprintln!("Edge did not start: {why}");
-                self.starting = false;
+                self.started = None;
                 self.trouble = Some(why);
                 self.answer_all_unavailable();
             }
@@ -307,6 +318,22 @@ impl Keeper {
                     self.answer_all_unavailable();
                 }
             }
+            Msg::Relisted { r#gen, profiles } => {
+                if let Edge::Linked(link) = &mut self.edge
+                    && link.r#gen == r#gen
+                {
+                    link.relisting = false;
+                    match (profiles, &mut link.ready) {
+                        (Ok(profiles), Some(ready)) => ready.profiles = profiles,
+                        (Ok(_), None) => {}
+                        (Err(e), _) => eprintln!("could not list Edge's profiles again: {e}"),
+                    }
+                    for waiting in &mut self.waiting {
+                        waiting.relisted = true;
+                    }
+                    self.serve_waiting();
+                }
+            }
             Msg::AwaitingAllow { r#gen, why } => {
                 if let Edge::Connecting { r#gen: g, awaiting } = &mut self.edge
                     && *g == r#gen
@@ -336,6 +363,7 @@ impl Keeper {
                     hello,
                     out,
                     until: Instant::now() + PATIENCE,
+                    relisted: false,
                 });
                 self.serve_waiting();
             }
@@ -367,8 +395,8 @@ impl Keeper {
             return;
         }
         eprintln!("Edge: {seen:?}");
-        if seen != Sighting::NotRunning {
-            self.starting = false;
+        if matches!(seen, Sighting::Listening(_)) {
+            self.started = None;
         }
         self.sighting = Some(seen);
         self.serve_waiting();
@@ -383,9 +411,14 @@ impl Keeper {
         match (&self.edge, &self.sighting) {
             (Edge::Linked(link), _) if link.ready.is_some() => {
                 for waiting in std::mem::take(&mut self.waiting) {
-                    if let Edge::Linked(link) = &mut self.edge {
-                        link.admit(&*self.platform, waiting);
+                    if let Edge::Linked(link) = &mut self.edge
+                        && let Some(unknown) = link.admit(waiting)
+                    {
+                        self.waiting.push(unknown);
                     }
+                }
+                if !self.waiting.is_empty() {
+                    self.relist();
                 }
             }
             (Edge::Linked(_) | Edge::Connecting { .. }, _) | (Edge::Down, None) => {}
@@ -394,19 +427,42 @@ impl Keeper {
                 self.connect(url);
             }
             (Edge::Down, Some(Sighting::NotRunning)) => self.start(),
+            (Edge::Down, Some(Sighting::SwitchOff)) if self.starting() => {}
             (Edge::Down, Some(Sighting::SwitchOff)) => self.answer_all_unavailable(),
         }
     }
 
+    fn starting(&self) -> bool {
+        self.started.is_some_and(|at| at.elapsed() < PATIENCE)
+    }
+
     fn start(&mut self) {
-        if self.starting {
+        if self.starting() {
             return;
         }
         eprintln!("starting Edge, for a client");
-        self.starting = true;
+        self.started = Some(Instant::now());
         let (platform, tx) = (self.platform.clone(), self.tx.clone());
         thread::spawn(move || {
             let _ = tx.send(Msg::Started(platform.start()));
+        });
+    }
+
+    /// List Edge's profiles again, off this thread, for clients that name
+    /// one it does not know.
+    fn relist(&mut self) {
+        let Edge::Linked(link) = &mut self.edge else {
+            return;
+        };
+        if link.relisting {
+            return;
+        }
+        link.relisting = true;
+        let (r#gen, browser) = (link.r#gen, link.browser.clone());
+        let (platform, tx) = (self.platform.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let profiles = platform.profiles(&browser);
+            let _ = tx.send(Msg::Relisted { r#gen, profiles });
         });
     }
 
@@ -574,12 +630,35 @@ const INVALID: i64 = -32602;
 const UNKNOWN_METHOD: i64 = -32601;
 const SERVER: i64 = -32000;
 
+/// Why the keeper refuses `method` on a session, if it does: Edge lets a
+/// tab's session reach every profile's tabs through `Target`, and the whole
+/// browser through `Browser`, and close or crash its own tab through
+/// `Page`.
+fn beyond_the_tab(method: &str) -> Option<String> {
+    match method {
+        "Target.setAutoAttach" | "Target.detachFromTarget" => None,
+        "Page.close" => Some(
+            "The Edge keeper does not pass on Page.close: send Target.closeTarget with no \
+             session, which closes only the tabs this client opened and has not released."
+                .into(),
+        ),
+        "Page.crash" => Some("The Edge keeper never crashes a tab of Max's Edge.".into()),
+        _ if method.starts_with("Target.") || method.starts_with("Browser.") => Some(format!(
+            "The Edge keeper does not pass on {method} on a session, since there it reaches \
+             beyond the tab: send it with no session, where the keeper limits it to the \
+             client's profile (harness_edge::BROWSER_METHODS)."
+        )),
+        _ => None,
+    }
+}
+
 impl Link {
     fn new(r#gen: u64, browser: Arc<Browser>) -> Link {
         Link {
             r#gen,
             browser,
             ready: None,
+            relisting: false,
             targets: HashMap::new(),
             clients: HashMap::new(),
             routes: HashMap::new(),
@@ -589,30 +668,22 @@ impl Link {
         }
     }
 
-    fn admit(&mut self, platform: &dyn Platform, waiting: Waiting) {
-        let Some(ready) = &mut self.ready else {
-            return;
-        };
-        let find = |profiles: &[Profile]| {
-            profiles
-                .iter()
-                .find(|p| p.identity == waiting.hello.profile)
-                .cloned()
-        };
-        let mut found = find(&ready.profiles);
-        if found.is_none() {
-            match platform.profiles(&self.browser) {
-                Ok(profiles) => {
-                    found = find(&profiles);
-                    ready.profiles = profiles;
-                }
-                Err(e) => eprintln!("could not list Edge's profiles again: {e}"),
-            }
-        }
+    /// Admit `waiting` to its profile, or refuse it; or give it back if it
+    /// names a profile unknown until Edge's profiles are listed again.
+    fn admit(&mut self, waiting: Waiting) -> Option<Waiting> {
+        let ready = self.ready.as_ref()?;
+        let found = ready
+            .profiles
+            .iter()
+            .find(|p| p.identity == waiting.hello.profile)
+            .cloned();
         let Some(profile) = found else {
+            if !waiting.relisted {
+                return Some(waiting);
+            }
             let known = ready.profiles.iter().map(known).collect();
             refuse(waiting, Unavailable::NoProfile { known });
-            return;
+            return None;
         };
         let name = waiting.hello.client;
         let product = ready.product.clone();
@@ -649,6 +720,7 @@ impl Link {
                 discover: false,
             },
         );
+        None
     }
 
     fn drop_client(&mut self, conn: Conn) {
@@ -770,6 +842,10 @@ impl Link {
                     format!("No session {session} of this client (it may have detached)"),
                 );
             }
+            let method = frame["method"].as_str().unwrap_or_default();
+            if let Some(why) = beyond_the_tab(method) {
+                return error(UNKNOWN_METHOD, why);
+            }
             return self.forward(conn, client, frame, Then::Nothing);
         }
         let method = frame["method"].as_str().unwrap_or_default().to_string();
@@ -840,7 +916,7 @@ impl Link {
                 self.forward(conn, client, frame, Then::Nothing)
             }
             "Target.closeTarget" => {
-                if self.owned.get(&target) != Some(&client.name) {
+                if !self.in_view(client, &target) || self.owned.get(&target) != Some(&client.name) {
                     return error(
                         INVALID,
                         format!(

@@ -43,8 +43,10 @@
 //! methods a client may send are [`BROWSER_METHODS`], each limited to the
 //! client's view; any other is answered with a CDP error saying why.
 //! Commands on a session the client attached to one of its view's tabs go
-//! through as they are: the harness's browser tool sets send only their own
-//! fixed commands, and no agent ever holds raw CDP.
+//! through as they are, except those that reach beyond the tab: `Target`
+//! and `Browser` methods but `Target.setAutoAttach` and
+//! `Target.detachFromTarget`, which Edge lets a tab's session use on every
+//! profile and the whole browser, and `Page.close` and `Page.crash`.
 //!
 //! **What it costs.** Any process running as Max on the PC can use the
 //! keeper's pipe without being asked: for his user, the keeper undoes what

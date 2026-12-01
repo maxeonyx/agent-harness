@@ -70,6 +70,7 @@ try {
   await show("max", "Target.attachToTarget Kibra's tab", max.call("Target.attachToTarget", { targetId: hers }));
   await show("max", "Target.closeTarget Kibra's tab", max.call("Target.closeTarget", { targetId: hers }));
   await show("max", "Browser.close", max.call("Browser.close"));
+  await show("max", "Target.closeTarget Kibra's tab, on its own tab's session", max.call("Target.closeTarget", { targetId: hers }, session));
 
   console.log("max: drops its channel, and comes back under the same name");
   await max.drop();
