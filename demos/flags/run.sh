@@ -11,11 +11,13 @@
 # 2. `dev/serve NAME PORT --model scripted --cap 95/95`, while curl asks for
 #    the page every 200 ms: the new build opens with `--cap`, no request
 #    fails, and the unit file now names `--cap`.
-# 3. The brain is killed -9: the unit's restart runs it with `--cap`.
+# 3. The same with `--cap 90/90` onto the build it already runs: a flag
+#    changes with no new commit.
+# 4. The brain is killed -9: the unit's restart runs it with `--cap 90/90`.
 #
 # The rehearsal and each gate stream one short real response: a few real
-# requests. About 7 minutes, most of it a release build and the 3-minute
-# watch.
+# requests. About 10 minutes, most of it a release build and two 3-minute
+# watches.
 set -euo pipefail
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 name=${NAME:-flags-demo} port=${PORT:-4394}
@@ -29,6 +31,19 @@ brain() {
     pid=$(systemctl --user show -p MainPID --value "$unit")
     echo "process $pid: $(tr '\0' ' ' < "/proc/$pid/cmdline")"
     echo "unit file: $(grep '^ExecStart=' "$file")"
+}
+# dev/serve with these flags, asking for the page every 200 ms throughout.
+relaunch_asking() {
+    while sleep 0.2; do
+        printf '%s %s\n' "$(date +%T.%N | cut -c1-12)" \
+            "$(curl -sk -o /dev/null -m 5 -w '%{http_code} %{time_total}s' "https://localhost:$port/" || true)"
+    done > "$work/requests.log" &
+    local asking=$!
+    "$work/clone/dev/serve" "$name" "$port" "$@"
+    kill "$asking"
+    echo "$(wc -l < "$work/requests.log") requests; by status:"
+    awk '{print $2}' "$work/requests.log" | sort | uniq -c
+    brain
 }
 
 systemctl --user -q is-active "$unit" && systemctl --user stop "$unit"
@@ -59,18 +74,12 @@ fi
 brain
 
 step "relaunch onto $next adding --cap 95/95, asking for the page every 200 ms"
-while sleep 0.2; do
-    printf '%s %s\n' "$(date +%T.%N | cut -c1-12)" \
-        "$(curl -sk -o /dev/null -m 5 -w '%{http_code} %{time_total}s' "https://localhost:$port/" || true)"
-done > "$work/requests.log" &
-asking=$!
-"$work/clone/dev/serve" "$name" "$port" --model scripted --cap 95/95
-kill "$asking"
-echo "$(wc -l < "$work/requests.log") requests; by status:"
-awk '{print $2}' "$work/requests.log" | sort | uniq -c
-brain
+relaunch_asking --model scripted --cap 95/95
 
-step "kill -9 the brain: the unit's restart runs it with --cap"
+step "relaunch onto $next, the build it runs, changing to --cap 90/90"
+relaunch_asking --model scripted --cap 90/90
+
+step "kill -9 the brain: the unit's restart runs it with --cap 90/90"
 systemctl --user kill -s SIGKILL --kill-whom=main "$unit"
 for _ in $(seq 60); do
     sleep 1

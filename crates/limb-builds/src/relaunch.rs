@@ -52,6 +52,7 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -254,6 +255,8 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
     let build = build_of(&next);
     let commit = name(&build);
     let since = SystemTime::now();
+    let link = old.data().join("build");
+    let before = std::fs::symlink_metadata(&link).ok().map(|m| m.ino());
     let mut candidate = next.clone();
     candidate.push(Start::FLAG.into());
     let opened = if old.hands_over {
@@ -262,7 +265,7 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
              {commit} gates on its listener, and the face serves throughout",
             old.commit
         ));
-        hand_over(unit, &old, &build, &candidate, by, since)
+        hand_over(unit, &old, &build, before, &candidate, by, since)
     } else {
         say(&format!(
             "stopping {unit} on {}: its requests in flight drain first",
@@ -279,7 +282,7 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
             };
             return Ended::Failed(format!("{commit} would not start ({why}); {again}."));
         }
-        open(unit, &old, &build, since)
+        open(unit, &old, &build, before, since)
     };
     let pid = match opened {
         Ok(pid) => pid,
@@ -735,10 +738,16 @@ fn end(mark: &str) {
 /// Wait for the candidate `unit` runs from `build` to open: the installed
 /// link names it. Its process, or why it did not open: its process ended
 /// (in its own words), or [`OPENING`] passed and it was killed.
-fn open(unit: &str, old: &Running, build: &Path, since: SystemTime) -> Result<u32, String> {
+fn open(
+    unit: &str,
+    old: &Running,
+    build: &Path,
+    before: Option<u64>,
+    since: SystemTime,
+) -> Result<u32, String> {
     let link = old.data().join("build");
-    let opened = || std::fs::canonicalize(&link).is_ok_and(|to| to == build);
-    let pid = started(unit, &build.join("bin/harness-brain"));
+    let opened = || linked(&link, build, before);
+    let pid = started(unit, &build.join("bin/harness-brain"), old.pid);
     let until = Instant::now() + OPENING;
     loop {
         if opened() {
@@ -760,6 +769,14 @@ fn open(unit: &str, old: &Running, build: &Path, since: SystemTime) -> Result<u3
     }
 }
 
+/// Whether a candidate in `build` has opened: it has linked itself, by a
+/// new link in place of the one whose inode was `before`, so a relaunch
+/// onto the build that runs opens too.
+fn linked(link: &Path, build: &Path, before: Option<u64>) -> bool {
+    std::fs::symlink_metadata(link).is_ok_and(|m| Some(m.ino()) != before)
+        && std::fs::canonicalize(link).is_ok_and(|to| to == build)
+}
+
 /// Hand `unit` over from `old` to the `candidate` command line in `build`:
 /// name it in [`Start::HANDOVER`] and signal the running brain, which
 /// drains and starts it. Then wait as [`open`] does: the candidate's
@@ -770,6 +787,7 @@ fn hand_over(
     unit: &str,
     old: &Running,
     build: &Path,
+    before: Option<u64>,
     candidate: &[String],
     by: Option<CallId>,
     since: SystemTime,
@@ -778,11 +796,11 @@ fn hand_over(
     write(&old.data().join(Start::HANDOVER), &asked.to_string())?;
     systemctl(&["kill", "--kill-whom=main", "-s", "SIGUSR2", unit])?;
     let link = old.data().join("build");
-    let opened = || std::fs::canonicalize(&link).is_ok_and(|to| to == build);
+    let opened = || linked(&link, build, before);
     let until = Instant::now() + HANDING_OVER;
     loop {
         if opened() {
-            return match started(unit, &build.join("bin/harness-brain")) {
+            return match started(unit, &build.join("bin/harness-brain"), old.pid) {
                 0 => Err("it opened, but the unit never named it its main process".into()),
                 pid => Ok(pid),
             };
@@ -810,7 +828,7 @@ fn hand_over(
 /// installed link, still the build before: whether it did.
 fn restarted(unit: &str, old: &Running) -> String {
     let exe = old.build.join("bin/harness-brain");
-    match started(unit, &exe) {
+    match started(unit, &exe, 0) {
         0 => format!(
             "{} has not started again within 30s: see `systemctl --user status {unit}`.",
             old.commit
@@ -1226,12 +1244,13 @@ fn stop(unit: &str) -> Result<(), String> {
     systemctl(&["stop", unit]).map(|_| ())
 }
 
-/// The process `unit` runs once it has become `exe`, or 0 (no process)
-/// if it does not within 30 s.
-fn started(unit: &str, exe: &Path) -> u32 {
+/// The process `unit` runs once it has become `exe`, and not the process
+/// `before`, or 0 (no process) if it does not within 30 s.
+fn started(unit: &str, exe: &Path, before: u32) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         if let Ok(Some(pid)) = main_pid(unit)
+            && pid != before
             && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|e| e == exe)
         {
             return pid;
