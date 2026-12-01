@@ -148,7 +148,7 @@
   .prose code { font: .86em var(--mono); background: color-mix(in oklab, var(--ink) 5.5%, transparent); padding: .1em .3em; border-radius: 4px; }
   /* Only the chat scrolls up and down: what is wide scrolls across. */
   .prose pre { background: color-mix(in srgb, var(--white), var(--ink) 4%); border: 1px solid var(--line); border-radius: 8px; padding: .7em .9em; overflow-x: auto; overflow-y: hidden; }
-  .prose pre code, .prose pre code.hljs { background: none; padding: 0; font-size: 12.5px; line-height: 1.5; }
+  .prose pre code, .prose pre code.hljs { display: block; background: none; padding: 0; font-size: 12.5px; line-height: 1.5; }
   .prose .diagram { margin: .65em 0; overflow-x: auto; overflow-y: hidden; text-align: center; }
   .prose blockquote { border-left: 3px solid var(--line); margin-left: 0; padding-left: 1em; color: var(--muted); }
   .prose table { border-collapse: collapse; font-size: .92em; display: block; max-width: max-content; overflow-x: auto; overflow-y: hidden; }
