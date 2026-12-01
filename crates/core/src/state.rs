@@ -1597,6 +1597,13 @@ impl State {
                 Rendered::Note(
                     Note::Compacted | Note::Kept { .. } | Note::Mandate | Note::Brief,
                 ) => {}
+                // Its own call still running in the background, answered
+                // by the note as before the compaction.
+                Rendered::Note(Note::Backgrounded { call })
+                    if (self.calls.get(call)).is_some_and(|c| {
+                        c.backgrounded.is_some()
+                            && matches!(c.call.caller, Caller::Agent { task, .. } if self.resumes(id, task))
+                    }) => {}
                 // Its owner's message, kept as it was told.
                 Rendered::Delivery(d)
                     if (self.deliveries.get(d)).is_some_and(|d| {
