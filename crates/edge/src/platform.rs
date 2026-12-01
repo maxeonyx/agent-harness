@@ -7,6 +7,8 @@
 
 use std::io::{self, Read, Write};
 
+use serde_json::Value as Json;
+
 use crate::browser::Browser;
 
 /// What the platform sees of Edge.
@@ -66,13 +68,15 @@ pub trait Platform: Send + Sync + 'static {
     /// may need a tab of its own in the profile to open them from.
     fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String>;
 
-    /// Whether `target` is a tab the platform keeps for itself, which no
-    /// client sees.
-    fn is_own(&self, target: &str) -> bool;
+    /// Whether the target Edge describes with `info` (its `TargetInfo`) is
+    /// a tab the platform keeps for itself, which no client sees. Called
+    /// on the keeper's deciding thread, so it must not wait on Edge.
+    fn is_own(&self, info: &Json) -> bool;
 
     /// Wait until a new build of the keeper should take this one's place,
-    /// start it, and return what it did. The keeper then closes its clients
-    /// with [`crate::Gone::Replaced`] and returns.
+    /// start it, and return what it did. The keeper then closes the tabs
+    /// the platform kept for itself, closes its clients with
+    /// [`crate::Gone::Replaced`], and returns.
     fn hand_over(&self) -> String;
 }
 

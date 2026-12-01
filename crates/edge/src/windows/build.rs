@@ -5,9 +5,10 @@
 //! ([`NEXT`]); a running executable can be renamed but not replaced. A new
 //! keeper's connection costs an Allow dialog, which the keeper clicks but
 //! which may still take Max's focus, so the running keeper hands over only
-//! once he has been away a while ([`idle`]): it closes its clients with
-//! [`Gone::Replaced`](crate::Gone::Replaced), drops its pipe, and calls
-//! [`hand_over`], which starts the new build in its place.
+//! once he has been away a while ([`idle`]): it calls [`hand_over`], which
+//! starts the new build in its place, then closes its clients with
+//! [`Gone::Replaced`](crate::Gone::Replaced) and exits, letting go of its
+//! pipe, which the new build waits for.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

@@ -182,8 +182,10 @@ pub enum Gone {
     /// client's tools say so to the agents that held them. The keeper
     /// connects again when Edge next starts.
     EdgeClosed,
-    /// A new keeper build took over. Saying [`Hello`] again reaches it, with
-    /// the client's tabs as they were.
+    /// A new keeper build took over. Saying [`Hello`] again reaches it. The
+    /// tabs the client opened stay open, but the new build does not know
+    /// they were the client's, so they are Max's from then on, as if
+    /// released ([`RELEASE`]).
     Replaced,
 }
 

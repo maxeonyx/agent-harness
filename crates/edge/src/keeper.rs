@@ -281,6 +281,10 @@ impl Keeper {
             };
             match msg {
                 Ok(Msg::HandedOver(why)) => {
+                    // The next build can't know them as the platform's.
+                    if let Edge::Linked(link) = &self.edge {
+                        link.close_own();
+                    }
                     self.close_all(Gone::Replaced);
                     return why;
                 }
@@ -850,26 +854,37 @@ impl Link {
     }
 
     fn in_view(&self, client: &Client, target: &str) -> bool {
-        !self.is_host(target)
-            && self
-                .targets
-                .get(target)
-                .is_some_and(|info| info["browserContextId"] == client.profile.context.as_str())
+        self.targets.get(target).is_some_and(|info| {
+            info["browserContextId"] == client.profile.context.as_str() && self.visible(info)
+        })
     }
 
     fn view(&self, context: &str) -> Vec<Json> {
         self.targets
             .values()
-            .filter(|info| info["browserContextId"] == context)
-            .filter(|info| !self.is_host(info["targetId"].as_str().unwrap_or_default()))
+            .filter(|info| info["browserContextId"] == context && self.visible(info))
             .cloned()
             .collect()
     }
 
-    /// Whether `target` is a tab the platform keeps for itself, which no
-    /// client sees.
-    fn is_host(&self, target: &str) -> bool {
-        self.platform.is_own(target)
+    /// Whether clients may see the target `info` describes: Edge has said
+    /// where it is, and it is not one the platform keeps for itself. A tab
+    /// is born with no URL, so a tab of the platform's is already known as
+    /// its own when it first shows.
+    fn visible(&self, info: &Json) -> bool {
+        info["url"].as_str().is_some_and(|url| !url.is_empty()) && !self.platform.is_own(info)
+    }
+
+    /// Close every tab the platform keeps for itself.
+    fn close_own(&self) {
+        for info in self.targets.values() {
+            if self.platform.is_own(info) {
+                self.fire(
+                    "Target.closeTarget",
+                    json!({ "targetId": info["targetId"] }),
+                );
+            }
+        }
     }
 
     /// Answer a client's `Target.createTarget` that the platform carried
@@ -1100,26 +1115,45 @@ impl Link {
                 let Some(target) = info["targetId"].as_str() else {
                     return;
                 };
+                let was = self
+                    .targets
+                    .get(target)
+                    .is_some_and(|old| self.visible(old));
+                let is = self.visible(info);
                 let context = info["browserContextId"].as_str().unwrap_or_default();
+                // Clients see a target come and go as it shows and hides.
+                let event = match (was, is) {
+                    (false, false) => None,
+                    (false, true) => Some(json!({
+                        "method": "Target.targetCreated",
+                        "params": { "targetInfo": info },
+                    })),
+                    (true, true) => Some(frame.clone()),
+                    (true, false) => Some(json!({
+                        "method": "Target.targetDestroyed",
+                        "params": { "targetId": target },
+                    })),
+                };
+                if let Some(event) = event {
+                    self.to_view(context, event);
+                }
                 self.targets.insert(target.to_string(), info.clone());
-                self.to_view(context.to_string(), frame);
             }
             "Target.targetDestroyed" | "Target.targetCrashed" => {
                 let Some(target) = params["targetId"].as_str().map(str::to_string) else {
                     return;
                 };
-                let context = self.targets.get(&target).map(|info| {
-                    info["browserContextId"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string()
-                });
+                let shown = self
+                    .targets
+                    .get(&target)
+                    .filter(|info| self.visible(info))
+                    .map(|info| info["browserContextId"].as_str().unwrap_or_default());
+                if let Some(context) = shown {
+                    self.to_view(context, frame.clone());
+                }
                 if method == "Target.targetDestroyed" {
                     self.targets.remove(&target);
                     self.owned.remove(&target);
-                }
-                if let Some(context) = context {
-                    self.to_view(context, frame);
                 }
             }
             "Target.attachedToTarget" => {
@@ -1177,15 +1211,7 @@ impl Link {
     }
 
     /// Send a target event to every discovering client of `context`.
-    fn to_view(&self, context: String, frame: Json) {
-        let params = &frame["params"];
-        let target = params["targetInfo"]["targetId"]
-            .as_str()
-            .or(params["targetId"].as_str())
-            .unwrap_or_default();
-        if self.is_host(target) {
-            return;
-        }
+    fn to_view(&self, context: &str, frame: Json) {
         let to: HashSet<Conn> = self
             .clients
             .iter()

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use crate::browser::Browser;
 use crate::platform::{Channel, Listener, Platform, Profile, Sighting};
@@ -112,7 +112,7 @@ impl Platform for StandIn {
             .ok_or_else(|| "Target.createTarget named no targetId".into())
     }
 
-    fn is_own(&self, _: &str) -> bool {
+    fn is_own(&self, _: &Json) -> bool {
         false
     }
 
