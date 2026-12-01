@@ -25,6 +25,8 @@ type Conn = u64;
 
 enum Msg {
     Seen(Sighting),
+    /// A new build has been started to take the keeper's place.
+    HandedOver(String),
     Started(Result<(), String>),
     Linked {
         r#gen: u64,
@@ -66,6 +68,14 @@ enum Msg {
     Left {
         conn: Conn,
     },
+    /// The platform opened a tab for a client, or failed to.
+    Opened {
+        r#gen: u64,
+        conn: Conn,
+        name: String,
+        id: Json,
+        opened: Result<String, String>,
+    },
 }
 
 /// Run the keeper: serve every client `listener` accepts, through the Edge
@@ -90,6 +100,12 @@ pub fn keep(platform: Arc<dyn Platform>, listener: impl Listener) -> String {
     thread::spawn(move || {
         let _ = stop_tx.send(accept(listener, accepting));
     });
+    {
+        let (platform, tx) = (platform.clone(), tx.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Msg::HandedOver(platform.hand_over()));
+        });
+    }
     let keeper = Keeper {
         platform,
         tx,
@@ -206,6 +222,9 @@ struct Waiting {
 struct Link {
     r#gen: u64,
     browser: Arc<Browser>,
+    /// For the tabs the platform opens ([`Platform::open_tab`]).
+    platform: Arc<dyn Platform>,
+    tx: Sender<Msg>,
     ready: Option<Ready>,
     /// Whether Edge's profiles are being listed again.
     relisting: bool,
@@ -263,6 +282,10 @@ impl Keeper {
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match msg {
+                Ok(Msg::HandedOver(why)) => {
+                    self.close_all(Gone::Replaced);
+                    return why;
+                }
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return "the keeper's inbox closed".into(),
@@ -282,6 +305,8 @@ impl Keeper {
 
     fn handle(&mut self, msg: Msg) {
         match msg {
+            // `run` ends the keeper on it.
+            Msg::HandedOver(_) => {}
             Msg::Seen(seen) => self.seen(seen),
             Msg::Started(Ok(())) => eprintln!("Edge started"),
             Msg::Started(Err(why)) => {
@@ -293,7 +318,12 @@ impl Keeper {
             Msg::Linked { r#gen, browser } => {
                 if self.current(r#gen) {
                     eprintln!("connected to Edge");
-                    self.edge = Edge::Linked(Box::new(Link::new(r#gen, browser)));
+                    self.edge = Edge::Linked(Box::new(Link::new(
+                        r#gen,
+                        browser,
+                        self.platform.clone(),
+                        self.tx.clone(),
+                    )));
                 }
             }
             Msg::Ready {
@@ -370,6 +400,19 @@ impl Keeper {
             Msg::Frame { conn, frame } => {
                 if let Edge::Linked(link) = &mut self.edge {
                     link.on_client(conn, frame);
+                }
+            }
+            Msg::Opened {
+                r#gen,
+                conn,
+                name,
+                id,
+                opened,
+            } => {
+                if let Edge::Linked(link) = &mut self.edge
+                    && link.r#gen == r#gen
+                {
+                    link.opened(conn, name, id, opened);
                 }
             }
             Msg::Left { conn } => {
@@ -460,8 +503,13 @@ impl Keeper {
         link.relisting = true;
         let (r#gen, browser) = (link.r#gen, link.browser.clone());
         let (platform, tx) = (self.platform.clone(), self.tx.clone());
+        let wanted: Vec<String> = self
+            .waiting
+            .iter()
+            .map(|w| w.hello.profile.clone())
+            .collect();
         thread::spawn(move || {
-            let profiles = platform.profiles(&browser);
+            let profiles = platform.profiles(&browser, &wanted);
             let _ = tx.send(Msg::Relisted { r#gen, profiles });
         });
     }
@@ -515,18 +563,22 @@ impl Keeper {
     /// Drop the connection to Edge and everything that lasted as long,
     /// telling each client why.
     fn unlink(&mut self, trouble: Option<String>) {
+        self.close_all(Gone::EdgeClosed);
+        self.trouble = trouble;
+    }
+
+    /// Drop the connection to Edge, closing every client's channel with
+    /// `why`.
+    fn close_all(&mut self, why: Gone) {
         if let Edge::Linked(link) = std::mem::replace(&mut self.edge, Edge::Down) {
             for client in link.clients.values() {
-                let closing = Closing {
-                    why: Gone::EdgeClosed,
-                };
+                let closing = Closing { why: why.clone() };
                 let _ = client
                     .out
                     .send(json!({ "method": CLOSING, "params": closing }));
-                eprintln!("{}: closed, since Edge closed", client.name);
+                eprintln!("{}: closed: {why:?}", client.name);
             }
         }
-        self.trouble = trouble;
     }
 
     fn answer_all_unavailable(&mut self) {
@@ -599,7 +651,7 @@ fn set_up(platform: &dyn Platform, browser: &Browser) -> Result<(String, Vec<Pro
     let version = browser.call("Browser.getVersion", json!({}))?;
     let product = version["product"].as_str().unwrap_or("Edge").to_string();
     browser.call("Target.setDiscoverTargets", json!({ "discover": true }))?;
-    let profiles = platform.profiles(browser)?;
+    let profiles = platform.profiles(browser, &[])?;
     Ok((product, profiles))
 }
 
@@ -653,10 +705,17 @@ fn beyond_the_tab(method: &str) -> Option<String> {
 }
 
 impl Link {
-    fn new(r#gen: u64, browser: Arc<Browser>) -> Link {
+    fn new(
+        r#gen: u64,
+        browser: Arc<Browser>,
+        platform: Arc<dyn Platform>,
+        tx: Sender<Msg>,
+    ) -> Link {
         Link {
             r#gen,
             browser,
+            platform,
+            tx,
             ready: None,
             relisting: false,
             targets: HashMap::new(),
@@ -793,17 +852,49 @@ impl Link {
     }
 
     fn in_view(&self, client: &Client, target: &str) -> bool {
-        self.targets
-            .get(target)
-            .is_some_and(|info| info["browserContextId"] == client.profile.context.as_str())
+        !self.is_host(target)
+            && self
+                .targets
+                .get(target)
+                .is_some_and(|info| info["browserContextId"] == client.profile.context.as_str())
     }
 
     fn view(&self, context: &str) -> Vec<Json> {
         self.targets
             .values()
             .filter(|info| info["browserContextId"] == context)
+            .filter(|info| !self.is_host(info["targetId"].as_str().unwrap_or_default()))
             .cloned()
             .collect()
+    }
+
+    /// Whether `target` is a profile's host tab, which is the keeper's own
+    /// and which no client sees.
+    fn is_host(&self, target: &str) -> bool {
+        self.ready.as_ref().is_some_and(|ready| {
+            ready
+                .profiles
+                .iter()
+                .any(|p| p.host.as_deref() == Some(target))
+        })
+    }
+
+    /// Answer a client's `Target.createTarget` that the platform carried
+    /// out, owning the tab as one the client opened.
+    fn opened(&mut self, conn: Conn, name: String, id: Json, opened: Result<String, String>) {
+        let answer = match opened {
+            Ok(target) => {
+                eprintln!("{name}: opened {target}");
+                self.owned.insert(target.clone(), name.clone());
+                self.left_behind(&name);
+                json!({ "id": id, "result": { "targetId": target } })
+            }
+            Err(e) => {
+                eprintln!("{name}: could not open a tab: {e}");
+                json!({ "id": id, "error": { "code": SERVER, "message": e } })
+            }
+        };
+        self.send(conn, answer);
     }
 
     fn on_client(&mut self, conn: Conn, mut frame: Json) {
@@ -889,6 +980,26 @@ impl Link {
             "Target.createTarget" => {
                 if !params.is_object() {
                     *params = json!({});
+                }
+                if client.profile.host.is_some() {
+                    // Edge opens tabs only in its default profile; in any
+                    // other, the platform opens them from the host tab.
+                    let url = params["url"].as_str().unwrap_or("about:blank").to_string();
+                    let (platform, tx, browser) =
+                        (self.platform.clone(), self.tx.clone(), self.browser.clone());
+                    let (r#gen, name, id) = (self.r#gen, client.name.clone(), frame["id"].clone());
+                    let profile = client.profile.clone();
+                    thread::spawn(move || {
+                        let opened = platform.open_tab(&browser, &profile, &url);
+                        let _ = tx.send(Msg::Opened {
+                            r#gen,
+                            conn,
+                            name,
+                            id,
+                            opened,
+                        });
+                    });
+                    return Ok(None);
                 }
                 params["browserContextId"] = json!(client.profile.context);
                 params["background"] = json!(true);
@@ -1100,6 +1211,14 @@ impl Link {
 
     /// Send a target event to every discovering client of `context`.
     fn to_view(&self, context: String, frame: Json) {
+        let params = &frame["params"];
+        let target = params["targetInfo"]["targetId"]
+            .as_str()
+            .or(params["targetId"].as_str())
+            .unwrap_or_default();
+        if self.is_host(target) {
+            return;
+        }
         let to: HashSet<Conn> = self
             .clients
             .iter()

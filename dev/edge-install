@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Installs this clone's Edge keeper (crates/edge) on Max's Windows PC.
+#
+#   dev/edge-install [SSH-HOST]     (default mx-pc-win)
+#
+# Cross-builds `harness-edge.exe` (needs `rustup target add
+# x86_64-pc-windows-gnu` and mingw-w64-gcc) and copies it to
+# %LOCALAPPDATA%\Programs\harness-edge on the PC, which it puts on Max's
+# PATH, so `ssh mx-pc-win harness-edge connect` finds it. It registers the
+# logon task `HarnessEdgeKeeper`, which runs `harness-edge keep` in Max's
+# desktop session (an Interactive principal: UI Automation and Edge are
+# there, not in an SSH session).
+#
+# If no keeper runs, the new build is put in place and the task started.
+# If one runs, the new build waits beside it as harness-edge.next.exe, and
+# the running keeper hands over to it once Max has been idle a while
+# (crates/edge/src/windows/build.rs), since the new keeper's connection
+# raises Edge's Allow dialog.
+set -euo pipefail
+host=${1:-mx-pc-win}
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+cd "$root"
+
+HARNESS_EDGE_SOURCE=$(git describe --always --dirty) \
+    cargo build -q --release -p harness-edge --target x86_64-pc-windows-gnu
+exe=target/x86_64-pc-windows-gnu/release/harness-edge.exe
+
+script=target/x86_64-pc-windows-gnu/edge-install.ps1
+cat >"$script" <<'EOF'
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path $env:LOCALAPPDATA 'Programs\harness-edge'
+$exe = Join-Path $dir 'harness-edge.exe'
+$next = Join-Path $dir 'harness-edge.next.exe'
+
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (($path -split ';') -notcontains $dir) {
+    [Environment]::SetEnvironmentVariable('Path', "$path;$dir", 'User')
+    "added $dir to PATH"
+}
+
+# A console program, so `connect` over SSH is waited for and its exit code
+# kept; a headless console host gives it no window on Max's desktop.
+$action = New-ScheduledTaskAction -Execute "$env:windir\System32\conhost.exe" `
+    -Argument "--headless `"$exe`" keep" -WorkingDirectory $dir
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -MultipleInstances IgnoreNew `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName 'HarnessEdgeKeeper' -Action $action -Trigger $trigger `
+    -Principal $principal -Settings $settings -Force | Out-Null
+
+$running = Get-Process -Name harness-edge -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $exe }
+if ($running) {
+    "a keeper runs (pid $($running.Id -join ', ')): the new build waits as $next for it to hand over when Max is idle"
+} else {
+    Move-Item -Force $next $exe
+    Start-ScheduledTask -TaskName 'HarnessEdgeKeeper'
+    "installed $exe and started HarnessEdgeKeeper"
+}
+EOF
+
+ssh "$host" 'New-Item -ItemType Directory -Force (Join-Path $env:LOCALAPPDATA "Programs\harness-edge") | Out-Null'
+scp -q "$exe" "$host:AppData/Local/Programs/harness-edge/harness-edge.next.exe"
+scp -q "$script" "$host:AppData/Local/Programs/harness-edge/install.ps1"
+ssh "$host" 'powershell -NoProfile -ExecutionPolicy Bypass -File $env:LOCALAPPDATA\Programs\harness-edge\install.ps1'
+echo "installed $(git describe --always --dirty) on $host"

@@ -101,7 +101,21 @@ impl Platform for StandIn {
         Ok(())
     }
 
-    fn profiles(&self, browser: &Browser) -> Result<Vec<Profile>, String> {
+    fn open_tab(&self, _: &Browser, profile: &Profile, _: &str) -> Result<String, String> {
+        Err(format!(
+            "the stand-in opens tabs by Target.createTarget, and {} has no host tab",
+            profile.identity
+        ))
+    }
+
+    fn hand_over(&self) -> String {
+        // The stand-in is never replaced while it runs.
+        loop {
+            thread::park();
+        }
+    }
+
+    fn profiles(&self, browser: &Browser, _: &[String]) -> Result<Vec<Profile>, String> {
         let mut contexts = Vec::new();
         let listed = browser.call("Target.getBrowserContexts", json!({}))?;
         for id in listed["browserContextIds"].as_array().into_iter().flatten() {
@@ -124,6 +138,7 @@ impl Platform for StandIn {
                 dir: dir.to_string(),
                 name: name.to_string(),
                 context,
+                host: None,
             })
             .collect())
     }

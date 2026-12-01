@@ -1,0 +1,399 @@
+//! The keeper's [`Platform`] on Windows: Max's own Edge.
+//!
+//! - **Watching.** Edge rewrites `DevToolsActivePort` each time it starts
+//!   with remote debugging on, and leaves it behind when it closes or the
+//!   switch is unticked, so the file alone can't say which. The keeper
+//!   looks again on each change to `User Data` and every [`LOOK_EVERY`]:
+//!   no `msedge.exe` in this session is [`Sighting::NotRunning`], a port
+//!   that takes a TCP connection (no request, so no Allow prompt) is
+//!   [`Sighting::Listening`], anything else [`Sighting::SwitchOff`].
+//! - **Profiles.** Edge's CDP names browser contexts by id alone, and
+//!   `Target.createTarget` opens tabs only in its default one, the profile
+//!   Edge started with. The keeper learns which profile that is from a
+//!   hidden `edge://version` tab ("Profile path"). For any other profile a
+//!   client names, it keeps a host tab ([`Profile::host`]): it opens a
+//!   window in the profile through Edge's command line, which takes focus,
+//!   minimises it at once, which gives focus back, and checks the profile
+//!   by taking the tab to `edge://version` and back. It opens that
+//!   profile's tabs with `window.open` in the host tab ([`Platform::open_tab`]).
+//!   Each profile is named by its identity from `Local State`
+//!   ([`crate::local_state`]); two with the same identity are both left
+//!   out, so a client naming it is refused rather than given either.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value as Json, json};
+
+use super::{allow, build, edge};
+use crate::browser::Browser;
+use crate::platform::{Platform, Profile, Sighting};
+
+/// How often the keeper looks at Edge when nothing in `User Data` changed.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+
+/// How long Max must have left his keyboard and mouse alone before a new
+/// build takes over, since its connection raises Edge's Allow dialog.
+const IDLE_BEFORE_HAND_OVER: Duration = Duration::from_secs(5 * 60);
+
+/// How long Edge has to show a tab the keeper asked for.
+const TAB_SHOWS: Duration = Duration::from_secs(15);
+
+pub struct Windows {
+    user_data: PathBuf,
+    /// Edge's default browser context and its profile directory, once
+    /// learnt.
+    default: Mutex<Option<(String, String)>>,
+    /// The host tab of each other profile it has, by directory.
+    hosts: Mutex<BTreeMap<String, Host>>,
+}
+
+#[derive(Clone)]
+struct Host {
+    target: String,
+    context: String,
+}
+
+impl Windows {
+    pub fn new() -> Result<Windows, String> {
+        Ok(Windows {
+            user_data: edge::user_data()?,
+            default: Mutex::default(),
+            hosts: Mutex::default(),
+        })
+    }
+
+    fn sighting(&self) -> Sighting {
+        if !edge::running() {
+            return Sighting::NotRunning;
+        }
+        match edge::endpoint(&self.user_data) {
+            Some(url) if listening(&url) => Sighting::Listening(url),
+            _ => Sighting::SwitchOff,
+        }
+    }
+
+    /// Edge's default browser context and its profile directory.
+    fn default(&self, browser: &Browser) -> Result<(String, String), String> {
+        let listed = browser.call("Target.getBrowserContexts", json!({}))?;
+        let context = listed["defaultBrowserContextId"]
+            .as_str()
+            .ok_or("Target.getBrowserContexts named no default context")?
+            .to_string();
+        let mut known = lock(&self.default);
+        if let Some(known) = known.as_ref().filter(|(c, _)| *c == context) {
+            return Ok(known.clone());
+        }
+        let dir = default_dir(browser, &context)?;
+        eprintln!("Edge's default browser context {context} is profile {dir}");
+        *known = Some((context.clone(), dir.clone()));
+        Ok((context, dir))
+    }
+}
+
+impl Platform for Windows {
+    fn watch(&self, seen: &dyn Fn(Sighting)) -> String {
+        edge::watch(&self.user_data, LOOK_EVERY, || seen(self.sighting()))
+    }
+
+    fn start(&self) -> Result<(), String> {
+        edge::launch("")
+    }
+
+    fn allow(&self) -> Result<(), String> {
+        let before = allow::foreground();
+        match allow::click_allow(crate::PATIENCE) {
+            Ok(dialog) => {
+                eprintln!(
+                    "clicked Allow on {dialog:?}; foreground was {before}, now {}",
+                    allow::foreground()
+                );
+                Ok(())
+            }
+            Err(not) => {
+                eprintln!(
+                    "did not click Allow: {}; Edge's windows:\n{}",
+                    not.why, not.tree
+                );
+                Err(not.why)
+            }
+        }
+    }
+
+    fn profiles(&self, browser: &Browser, wanted: &[String]) -> Result<Vec<Profile>, String> {
+        let mut local = edge::profiles(&self.user_data)?;
+        let mut seen = BTreeMap::<String, usize>::new();
+        for profile in &local {
+            *seen.entry(profile.identity().to_string()).or_default() += 1;
+        }
+        local.retain(|profile| {
+            let once = seen[profile.identity()] == 1;
+            if !once {
+                eprintln!(
+                    "profile {} shares its identity with another, so no client gets it",
+                    profile.describe()
+                );
+            }
+            once
+        });
+        let (default_context, default_dir) = self.default(browser)?;
+        let open: BTreeSet<String> = targets(browser)?
+            .iter()
+            .filter_map(|t| t["targetId"].as_str().map(str::to_string))
+            .collect();
+        let mut hosts = lock(&self.hosts);
+        hosts.retain(|_, host| open.contains(&host.target));
+        for profile in &local {
+            let asked = wanted.iter().any(|w| w == profile.identity());
+            if asked && profile.dir != default_dir && !hosts.contains_key(&profile.dir) {
+                match open_host(browser, &profile.dir) {
+                    Ok(host) => {
+                        hosts.insert(profile.dir.clone(), host);
+                    }
+                    Err(e) => eprintln!("no host tab for profile {}: {e}", profile.describe()),
+                }
+            }
+        }
+        Ok(local
+            .iter()
+            .filter_map(|profile| {
+                let (context, host) = if profile.dir == default_dir {
+                    (default_context.clone(), None)
+                } else {
+                    let host = hosts.get(&profile.dir)?;
+                    (host.context.clone(), Some(host.target.clone()))
+                };
+                Some(Profile {
+                    identity: profile.identity().to_string(),
+                    dir: profile.dir.clone(),
+                    name: profile.name.clone(),
+                    context,
+                    host,
+                })
+            })
+            .collect())
+    }
+
+    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String> {
+        let host = profile
+            .host
+            .as_deref()
+            .ok_or_else(|| format!("profile {} has no host tab", profile.dir))?;
+        let before = page_ids(browser)?;
+        let foreground = allow::foreground();
+        in_tab(browser, host, |session| {
+            browser.call_in(
+                Some(session),
+                "Runtime.evaluate",
+                json!({
+                    "expression": format!("window.open({}, '_blank') !== null", json!(url)),
+                    "userGesture": true,
+                    "returnByValue": true,
+                }),
+            )
+        })?;
+        let tab = wait_for_tab(browser, &before, |t| t["openerId"] == host)?;
+        eprintln!(
+            "opened {tab} in profile {} from its host tab; foreground was {foreground}, now {}",
+            profile.dir,
+            allow::foreground()
+        );
+        Ok(tab)
+    }
+
+    fn hand_over(&self) -> String {
+        build::tidy();
+        loop {
+            thread::sleep(Duration::from_secs(30));
+            let idle = build::idle();
+            if build::successor().is_none() || idle < IDLE_BEFORE_HAND_OVER {
+                continue;
+            }
+            match build::hand_over(&["keep"]) {
+                Ok(()) => {
+                    return format!(
+                        "handed over to a new build, Max idle for {}s",
+                        idle.as_secs()
+                    );
+                }
+                Err(e) => {
+                    eprintln!("could not hand over to the new build: {e}");
+                    thread::sleep(IDLE_BEFORE_HAND_OVER);
+                }
+            }
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether something takes TCP connections at the port of `url`.
+fn listening(url: &str) -> bool {
+    let port = url
+        .strip_prefix("ws://127.0.0.1:")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|port| port.parse::<u16>().ok());
+    port.is_some_and(|port| {
+        TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), LOOK_EVERY).is_ok()
+    })
+}
+
+fn targets(browser: &Browser) -> Result<Vec<Json>, String> {
+    let listed = browser.call("Target.getTargets", json!({}))?;
+    Ok(listed["targetInfos"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn page_ids(browser: &Browser) -> Result<BTreeSet<String>, String> {
+    Ok(targets(browser)?
+        .iter()
+        .filter(|t| t["type"] == "page")
+        .filter_map(|t| t["targetId"].as_str().map(str::to_string))
+        .collect())
+}
+
+/// Waits for a new tab, one not in `before`, that `is` picks out.
+fn wait_for_tab(
+    browser: &Browser,
+    before: &BTreeSet<String>,
+    is: impl Fn(&Json) -> bool,
+) -> Result<String, String> {
+    let until = Instant::now() + TAB_SHOWS;
+    loop {
+        let new = targets(browser)?.into_iter().find(|t| {
+            t["type"] == "page"
+                && t["targetId"]
+                    .as_str()
+                    .is_some_and(|id| !before.contains(id))
+                && is(t)
+        });
+        if let Some(id) = new.as_ref().and_then(|t| t["targetId"].as_str()) {
+            return Ok(id.to_string());
+        }
+        if Instant::now() > until {
+            return Err(format!("Edge showed no new tab within {TAB_SHOWS:?}"));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Runs `then` in a session of the keeper's own attached to `target`.
+fn in_tab<T>(
+    browser: &Browser,
+    target: &str,
+    then: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    let attached = browser.call(
+        "Target.attachToTarget",
+        json!({ "targetId": target, "flatten": true }),
+    )?;
+    let session = attached["sessionId"]
+        .as_str()
+        .ok_or("Target.attachToTarget named no sessionId")?;
+    let got = then(session);
+    let _ = browser.call("Target.detachFromTarget", json!({ "sessionId": session }));
+    got
+}
+
+/// The directory of the profile whose "Profile path" the tab in `session`
+/// shows, once it has loaded `edge://version`.
+fn shown_profile_dir(browser: &Browser, session: &str) -> Result<String, String> {
+    let until = Instant::now() + TAB_SHOWS;
+    loop {
+        // Before the page has loaded, there is no line, or no page.
+        let got = browser.call_in(
+            Some(session),
+            "Runtime.evaluate",
+            json!({
+                "expression": r"location.href === 'edge://version/' && ((document.body?.innerText ?? '').match(/Profile path\s*(.+)/) ?? [])[1]",
+                "returnByValue": true,
+            }),
+        );
+        if let Some(path) = got
+            .ok()
+            .and_then(|g| g["result"]["value"].as_str().map(str::to_string))
+        {
+            return path
+                .trim()
+                .rsplit('\\')
+                .next()
+                .filter(|dir| !dir.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| format!("{path:?} is not a profile path"));
+        }
+        if Instant::now() > until {
+            return Err(format!(
+                "edge://version showed no profile path within {TAB_SHOWS:?}"
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The profile directory of Edge's default browser context, from a hidden
+/// `edge://version` tab in it, which shows in no tab strip.
+fn default_dir(browser: &Browser, context: &str) -> Result<String, String> {
+    let made = browser.call(
+        "Target.createTarget",
+        json!({ "url": "edge://version", "browserContextId": context, "hidden": true, "background": true }),
+    )?;
+    let target = made["targetId"]
+        .as_str()
+        .ok_or("Target.createTarget named no targetId")?
+        .to_string();
+    let dir = in_tab(browser, &target, |session| {
+        shown_profile_dir(browser, session)
+    });
+    if let Err(e) = browser.call("Target.closeTarget", json!({ "targetId": target })) {
+        eprintln!("could not close the hidden edge://version tab {target}: {e}");
+    }
+    dir
+}
+
+/// Opens a minimised window in profile `dir` and makes its tab the
+/// profile's host, once `edge://version` in it shows it is `dir`'s.
+fn open_host(browser: &Browser, dir: &str) -> Result<Host, String> {
+    let before = page_ids(browser)?;
+    eprintln!("opening a host window in profile {dir}");
+    edge::launch(&format!("--profile-directory=\"{dir}\" about:blank"))?;
+    let target = wait_for_tab(browser, &before, |t| t["url"] == "about:blank")?;
+    let window = browser.call("Browser.getWindowForTarget", json!({ "targetId": target }))?;
+    browser.call(
+        "Browser.setWindowBounds",
+        json!({ "windowId": window["windowId"], "bounds": { "windowState": "minimized" } }),
+    )?;
+    let shown = in_tab(browser, &target, |session| {
+        browser.call_in(
+            Some(session),
+            "Page.navigate",
+            json!({ "url": "edge://version" }),
+        )?;
+        let shown = shown_profile_dir(browser, session);
+        browser.call_in(
+            Some(session),
+            "Page.navigate",
+            json!({ "url": "about:blank" }),
+        )?;
+        shown
+    })?;
+    if shown != dir {
+        return Err(format!(
+            "the window Edge opened for profile {dir} is in profile {shown}"
+        ));
+    }
+    let context = targets(browser)?
+        .iter()
+        .find(|t| t["targetId"] == target.as_str())
+        .and_then(|t| t["browserContextId"].as_str().map(str::to_string))
+        .ok_or_else(|| format!("the host tab {target} went away"))?;
+    eprintln!("host tab {target} in profile {dir}, browser context {context}");
+    Ok(Host { target, context })
+}

@@ -79,10 +79,23 @@ impl Browser {
     /// Send the keeper's own command `method` and wait for its result, or
     /// Edge's error message.
     pub fn call(&self, method: &str, params: Json) -> Result<Json, String> {
+        self.call_in(None, method, params)
+    }
+
+    /// [`Browser::call`] in the keeper's own flattened `session`, if any.
+    pub fn call_in(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Json,
+    ) -> Result<Json, String> {
         let (answer, answered) = mpsc::channel();
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         lock(&self.pending).insert(id, answer);
-        let frame = json!({ "id": id, "method": method, "params": params });
+        let mut frame = json!({ "id": id, "method": method, "params": params });
+        if let Some(session) = session {
+            frame["sessionId"] = json!(session);
+        }
         let sent = lock(&self.writer).send(Message::text(frame.to_string()));
         let got = match sent {
             Ok(()) => answered

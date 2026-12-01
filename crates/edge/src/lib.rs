@@ -32,11 +32,17 @@
 //! the browser does not need.
 //!
 //! **A view of one profile.** Each client works in one Edge profile, named
-//! in its [`Hello`]: Max's (`Default`) or Kibra's (`Profile 1`). It sees
+//! in its [`Hello`] by whose it is: Max's or Kibra's ([`local_state`]). It sees
 //! only that profile's tabs, Max's own open tabs among them, so an agent
 //! working as Kibra never sees Max's Gmail; the tabs it opens are in that
 //! profile, logged in as its owner, in the background of that profile's
 //! window, never taking focus from what Max is doing.
+//!
+//! **Host tabs.** Edge's `Target.createTarget` opens tabs only in its
+//! default profile, the one it started with. For any other profile a client
+//! names, the keeper keeps a host tab of its own in a minimised window of
+//! that profile, which no client sees, and opens the client's tabs from it
+//! ([`platform::Profile::host`], [`platform::Platform::open_tab`]).
 //!
 //! **What it never does.** Close or crash Edge, close a tab its client did
 //! not open, or let one client see another profile. The browser-level
@@ -83,9 +89,12 @@ use std::time::Duration;
 
 pub mod browser;
 pub mod keeper;
+pub mod local_state;
 pub mod platform;
 #[cfg(unix)]
 pub mod stand_in;
+#[cfg(windows)]
+pub mod windows;
 
 use serde::{Deserialize, Serialize};
 
@@ -116,8 +125,10 @@ pub struct Hello {
     /// and the tool set, such as `home/mx-hv-mj/browser:max`. What the
     /// keeper's log names, and what [`RECLAIM`] matches.
     pub client: String,
-    /// The Edge profile's directory under `User Data`: `Default` (Max's),
-    /// `Profile 1` (Kibra's).
+    /// Whose Edge profile: its signed-in account, or its name if none is
+    /// signed in ([`local_state::Profile::identity`]), such as
+    /// `maxeonyx@gmail.com` (Max's) or `Kibra`. Never its directory, which
+    /// says nothing about whose it is.
     pub profile: String,
 }
 
@@ -148,8 +159,9 @@ pub enum Unavailable {
     AwaitingAllow { why: String },
     /// Edge is not running and did not start: `why` says what happened.
     NoEdge { why: String },
-    /// Edge has no profile with that directory; `known` lists those it has,
-    /// with their names.
+    /// No one profile of Edge's has that identity; `known` lists those it
+    /// has ([`local_state::Profile::describe`]), so a wrong config is loud
+    /// rather than acting as someone else.
     NoProfile { known: Vec<String> },
 }
 
@@ -191,7 +203,8 @@ pub const RELEASE: &str = "Harness.release";
 /// - `Target.setDiscoverTargets`, `Target.getTargets`: its view only, and
 ///   only its view's events.
 /// - `Target.createTarget`: in its profile, in the background, whatever
-///   the client asked.
+///   the client asked; outside Edge's default profile, from the profile's
+///   host tab, in the background of its minimised window.
 /// - `Target.attachToTarget`, `Target.detachFromTarget`: its view's tabs,
 ///   flattened.
 /// - `Target.activateTarget`: its view's tabs. Brings a tab to the front,
