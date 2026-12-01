@@ -18,7 +18,7 @@
 //
 // Who the agent is: its place `at`, planned by the harness, sets the night's hue, from deep teal
 // through prussian, ultramarine and indigo to plum, so agents on screen together wear clearly
-// different nights; identity(at) is that hue as the agent's colour on the map.
+// different nights.
 // Its seed sets the rest, each part from its own stream: the moon's place (rising through the horizon,
 // low over it, high in the sky below the lead, or breaking through a bank of cloud), its size and phase, the sky
 // (clear, stratus, a bank on the horizon, or a veil over the moon), the shore (open sea, a headland,
@@ -208,8 +208,6 @@ function night(at) {
   const hue = hueOf(at), c = (L, C) => fromOklch(L, C, hue);
   return { sky0: c(0.13, 0.022), sky1: c(0.33, 0.092), mist: c(0.42, 0.09), sea0: c(0.29, 0.082), halo: c(0.8, 0.058), ripple: c(0.53, 0.095) };
 }
-// The agent's colour on the map: its night's hue, light enough to read on the map's paper.
-function identity(at) { return fromOklch(0.6, 0.12, hueOf(at)); }
 
 const hex3 = (h) => { const n = parseInt(h.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
 const OFF = [0, 0, 0, -1];
@@ -224,8 +222,6 @@ export default {
   },
   // The night's hue, from teal to plum (hueOf): the two ends, then the middles.
   slots: [0, 1, 1 / 2, 1 / 4, 3 / 4],
-  map: { tone: "#41507f", duo: 0.6 },
-  identity,
   paint(ctx, { w, h, dpr, at, stream, noise, quiet, column, kit }) {
     const N = night(at);
     const portrait = h > w;

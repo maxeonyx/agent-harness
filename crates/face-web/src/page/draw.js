@@ -9,7 +9,6 @@ import { renderBuilds } from "./builds.js";
 import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { finding, found } from "./newchat.js";
-import { paintRegions, placeRegions } from "./regions.js";
 import { placeGold, renderGold } from "./gold.js";
 
 // ─── Drawing the map ───────────────────────────────────────────────────────
@@ -172,7 +171,6 @@ export function drawNodes() {
     }
   }
   blobs?.marks(marks, k);
-  placeRegions();
 }
 
 // The small node at a point on the screen, if any: within 12 px of it.
@@ -356,7 +354,6 @@ document.fonts.addEventListener("loadingdone", () => { remeasure(); refresh(); }
 
 export function render() {
   if (!view) return;
-  paintRegions();
   $("#empty").hidden = view.tasks.length > 0 || !!openId;
   renderUsage();
   renderBuilds();
