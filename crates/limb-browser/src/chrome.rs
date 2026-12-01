@@ -1,8 +1,6 @@
-//! Where the browser is: one the limb launches, with its profile in the
-//! limb's state, or one it attaches to at an endpoint (a dedicated Chrome
-//! on another machine, through a tunnel). Never Max's own browser profile:
-//! a launched browser's profile is the limb's, and an attached one is
-//! whatever Max chose to expose.
+//! A browser the limb launches, with its profile in the set's state: never
+//! one of Max's own profiles, which are reached through the Edge keeper
+//! ([`crate::cdp::Cdp::keeper`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -12,9 +10,6 @@ use std::time::{Duration, Instant};
 use harness_core::id::LimbId;
 use harness_limb::scope::{self, Scope, Scoped};
 
-use crate::Settings;
-use crate::cdp;
-
 /// The browser the limb drives: its websocket URL, and the process when
 /// the limb launched it.
 pub struct Browser {
@@ -22,29 +17,27 @@ pub struct Browser {
     pub process: Option<Child>,
 }
 
-/// Find the browser the settings name, launching it if they name none to
-/// attach to. A browser an earlier instance of this limb launched on the
-/// same profile, still running, is reused. One it launches runs in a
-/// systemd scope of its own, `harness-browser-<limb>.scope`, so it counts
-/// as the browser's and not the limb's.
-pub fn open(settings: &Settings, state: &Path, limb: LimbId) -> Result<Browser, String> {
-    if let Some(endpoint) = &settings.endpoint {
-        let url = if endpoint.starts_with("ws://") {
-            endpoint.clone()
-        } else {
-            cdp::discover(endpoint)?
-        };
-        return Ok(Browser { url, process: None });
-    }
+/// The browser `chrome` (Playwright's chrome-headless-shell if `None`),
+/// with `--headless=new` if `headless`, on the profile in `state`. One an
+/// earlier instance of this set launched there, still running, is reused.
+/// One it launches runs in a systemd scope of its own, `unit`, so it
+/// counts as the browser's and not the limb's.
+pub fn open(
+    chrome: Option<&Path>,
+    headless: bool,
+    state: &Path,
+    unit: String,
+    limb: LimbId,
+) -> Result<Browser, String> {
     let profile = state.join("profile");
     let port_file = profile.join("DevToolsActivePort");
     if let Some(url) = running(&port_file) {
         return Ok(Browser { url, process: None });
     }
-    let program = match &settings.chrome {
-        Some(path) => path.clone(),
+    let program = match chrome {
+        Some(path) => path.to_path_buf(),
         None => playwright().ok_or(
-            "no browser: set `chrome` or `endpoint` in the limb's settings \
+            "no browser: name one to launch in the set's settings \
              (Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright)",
         )?,
     };
@@ -56,7 +49,7 @@ pub fn open(settings: &Settings, state: &Path, limb: LimbId) -> Result<Browser, 
         "--no-default-browser-check".into(),
         "--window-size=1280,900".into(),
     ];
-    if settings.headless {
+    if headless {
         args.push("--headless=new".into());
     }
     let launch = |scope: Option<&Scope>| -> Result<(Child, Scoped), String> {
@@ -69,7 +62,7 @@ pub fn open(settings: &Settings, state: &Path, limb: LimbId) -> Result<Browser, 
         Ok((child, spawn.scoped()))
     };
     let scope = Scope {
-        unit: format!("harness-browser-{limb}"),
+        unit,
         slice: None,
         description: format!("the browser of the harness's limb {limb}"),
     };

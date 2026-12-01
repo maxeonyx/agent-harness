@@ -438,6 +438,7 @@ name = "harness-limb-browser"
 version = "0.0.0"
 dependencies = [
  "harness-core",
+ "harness-edge",
  "harness-limb",
  "harness-runtime",
  "harness-script",

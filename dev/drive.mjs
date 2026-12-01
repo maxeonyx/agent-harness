@@ -2,7 +2,7 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK]
+//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--browser SET=REACH]...
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
@@ -37,7 +37,8 @@
 // the claude.ai login in DB rather than the home brain's (the brain's
 // flags): an empty database is a brain that is signed out. `--roles DIR`
 // defines its roles from DIR rather than this clone's roles/, so a demo can
-// change one while it runs. `--cap FIVE_HOUR/WEEK` is the brain's: how full
+// change one while it runs. `--browser SET=REACH`, repeatable, is the
+// brain's: a browser tool set of its limb. `--cap FIVE_HOUR/WEEK` is the brain's: how full
 // the plan's windows may get before every task waits.
 //
 // `chat` starts a chat as Max does at a tab, with no browser (the `act`
@@ -167,8 +168,9 @@ async function up(brain, args) {
   const flags = [...flag("--sample", "a WAV"), ...flag("--login", "a database")];
   const cap = args.indexOf("--cap");
   if (cap >= 0) flags.push(...args.splice(cap, 2));
+  for (let at; (at = args.indexOf("--browser")) >= 0;) flags.push(...args.splice(at, 2));
   const roles = flag("--roles", "a directory")[1] ?? path.join(repo, "roles");
-  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK]");
+  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--browser SET=REACH]...");
   const model = args[0] ?? "scripted";
   execFileSync("cargo", ["build", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
   await stop(brain);
