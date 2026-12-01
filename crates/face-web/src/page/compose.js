@@ -247,17 +247,28 @@ export async function editMessage(session, at, text) {
   const blocked = unmovable(byId[session]);
   if (blocked) return say(`Edit: ${blocked}`, true);
   const value = JSON.stringify({ staged: [], text });
+  const before = { text: box.value, bound: bound.get(session) };
   let id = null;
+  // The box holds the words as the draft is written, so when its row comes
+  // the box already matches it, and it is not taken as another device's.
   const why = await act((now) => {
     id = `${now}.0`;
     local.set(id, { staged: [], text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
     editing.add(id);
     bound.set(session, id);
+    shown(text);
     return [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
   }, [value]);
-  if (why) { local.delete(id); editing.delete(id); bound.delete(session); return say(`Edit: ${why}`, true); }
-  box.value = prev = text; renderParts(); autosize(); renderOthers(); renderComposeState(byId[session]);
-  box.focus();
+  if (why) {
+    local.delete(id); editing.delete(id);
+    if (before.bound !== undefined) bound.set(session, before.bound); else bound.delete(session);
+    shown(before.text);
+    return say(`Edit: ${why}`, true);
+  }
+  function shown(words) {
+    box.value = prev = words; renderParts(); autosize(); renderOthers(); renderComposeState(byId[session]);
+    box.focus();
+  }
 }
 
 // ─── Staging ───────────────────────────────────────────────────────────────

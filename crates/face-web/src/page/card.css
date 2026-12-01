@@ -120,6 +120,8 @@
 
   /* The log reads like Claude Desktop's chat, and is the exact context. */
   .entry { margin: 0 0 1.1em; }
+  /* A reply Max's Stop cut: as far as it streamed, and one quiet word. */
+  .entry.cut .stopped { display: block; font-size: 12px; color: var(--faint); }
   .prose { font: 16px/1.62 var(--serif); overflow-wrap: anywhere; }
   .prose { position: relative; }
   /* Raw: the Markdown as written, on hover of the passage it shows; beside

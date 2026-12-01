@@ -290,8 +290,8 @@ export function drawEdges() {
     if (p.d !== d) { p.d = d; p.setAttribute("d", d); }
   }
 }
-// A finished call's gear: green done, red failed.
-const GEAR = { green: "#4f8a55", red: "#b3352c" };
+// A finished call's gear: green done, red failed, grey stopped.
+const GEAR = { green: "#4f8a55", red: "#b3352c", faint: "#a19f96" };
 const f2 = (v) => (Math.round(v * 100) / 100).toString();
 function gear(cx, cy, R) {
   const r = R * .71, n = 8, step = (2 * Math.PI) / n, pts = [];
