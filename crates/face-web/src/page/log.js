@@ -720,6 +720,8 @@ function ended(row, how) {
   const st = $(".st", row);
   st.className = `st${how === "failed" ? " bad" : ""}`;
   st.textContent = { completed: "✓", stopped: "Stopped" }[how] ?? "Failed";
+  // Its output stays open as far as it got, but no longer as live.
+  row.classList.replace("live", "watched");
 }
 // A tool use's result, shown in its row: again, if a move back drew it anew.
 function result(s, b, stopped) {
@@ -727,7 +729,7 @@ function result(s, b, stopped) {
   if (!r) return;
   for (const old of r.row.querySelectorAll(".res")) old.remove();
   // A call watched live folds when it settles, so its output does not stay in the chat.
-  if (r.row.classList.contains("live")) r.row.classList.remove("live", "expanded");
+  if (r.row.classList.contains("live") || r.row.classList.contains("watched")) r.row.classList.remove("live", "watched", "expanded");
   const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.type === "text" ? x.text : `[${x.type}]`).join("\n");
   const failed = b.is_error && !stopped;
   ended(r.row, stopped ? "stopped" : failed ? "failed" : "completed");

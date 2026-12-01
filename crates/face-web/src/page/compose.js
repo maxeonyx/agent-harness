@@ -261,7 +261,7 @@ export async function editMessage(session, at, text) {
   }, [value]);
   if (why) {
     local.delete(id); editing.delete(id);
-    if (before.bound) bound.set(session, before.bound); else bound.delete(session);
+    if (before.bound !== undefined) bound.set(session, before.bound); else bound.delete(session);
     shown(before.text);
     return say(`Edit: ${why}`, true);
   }
