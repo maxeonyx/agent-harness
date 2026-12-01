@@ -40,7 +40,7 @@ echo "== edit: Max's last message becomes \`say edited\`"
 drive page open "$id" click '[title^="Edit this message"] @last' sleep 1500 \
   eval 'const b = document.querySelector(".compose textarea"); b.select(); b.value.length' \
   cdp Input.insertText '{"text":"say edited"}' sleep 300 shot "$at/5-editing.png" \
-  click '.compose .go.send' click '.compose .go.send' reply sleep 500 shot "$at/6-edited.png"
+  click '.compose .go.send' sleep 800 click '.compose .go.send' reply sleep 500 shot "$at/6-edited.png"
 drive settle "$id"
 echo "chat waits on: $(kind "$id")"
 echo "== write after a Stop: the agent reads its cut call and that Max stopped it"
