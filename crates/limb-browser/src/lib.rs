@@ -1,14 +1,16 @@
 //! The browser tool set: a real browser that agents drive with scripts, as
 //! calls of the harness's core model.
 //!
-//! **Concept.** A limb that offers the `browser` set shares one browser
-//! among the agents whose roles hold it, as forks share a directory. It
-//! drives it over the Chrome DevTools Protocol ([`cdp`]): one it launches,
-//! in a systemd scope of its own and with a profile of its own in the
-//! limb's state, or one it attaches to at an endpoint, such as a dedicated
-//! Chrome on Max's desktop through a tunnel ([`chrome`], [`Settings`]). It
-//! finds or launches the browser at the first call that needs it, so a
-//! browser that cannot start fails only those calls.
+//! **Concept.** A limb that offers a browser set shares one browser
+//! profile among the agents whose roles hold it, as forks share a
+//! directory. Each instance of the kind ([`harness_core::limb::kind`]) is
+//! one profile, and its settings say how it is reached ([`Reach`]): a
+//! browser it launches, in a systemd scope of its own and with a profile of
+//! its own in the set's state (`browser`), or a profile of Max's own Edge
+//! through the Edge keeper (`browser:max`, `browser:kibra`). Either way it
+//! drives it over the Chrome DevTools Protocol ([`cdp`]). It connects at
+//! the first call that needs it, so a browser that cannot be reached fails
+//! only those calls, in band, with words that say what would fix it.
 //!
 //! A tab an agent opens is held by a running call: the `tab` tool, run in
 //! the background, whose background name is the tab's name. So a tab is
@@ -40,6 +42,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Child;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -58,8 +61,8 @@ use serde_json::{Value as Json, json};
 pub use crate::load::uncaught;
 use crate::tools::{BROWSER, PAGE, SCREENSHOT, TAB};
 
-/// The tool set's name.
-pub const SET: &str = "browser";
+/// The tool set's kind.
+pub const SET: &str = harness_core::limb::BROWSER;
 
 /// How long one DevTools command may take.
 const COMMAND: Duration = Duration::from_secs(30);
@@ -68,37 +71,50 @@ const SCRIPT: Duration = Duration::from_secs(120);
 /// The most of a result a context is shown.
 const SHOWN: usize = 40_000;
 
-/// The browser set's settings: its offer's `config`.
-/// With neither `endpoint` nor `chrome`, it launches Playwright's
-/// chrome-headless-shell.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Settings {
-    /// A browser to attach to rather than launch: its DevTools endpoint,
-    /// `host:port` (as a tunnel exposes it) or a `ws://` URL.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
-    /// The browser to launch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chrome: Option<PathBuf>,
-    /// Launch it with `--headless=new`: for a full Chrome on a machine
-    /// with no display.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub headless: bool,
+/// Where a browser set's profile is: its offer's `config`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// A browser the limb launches on a profile of the set's own:
+    /// `chrome`, or Playwright's chrome-headless-shell; with
+    /// `--headless=new` if `headless`, for a full Chrome on a machine with
+    /// no display.
+    Launch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chrome: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        headless: bool,
+    },
+    /// A profile of Max's own Edge, through the Edge keeper at
+    /// `ssh destination`: `profile` names it by its signed-in account, or
+    /// by its name if none (`harness_edge::Hello::profile`).
+    Keeper {
+        destination: String,
+        profile: String,
+    },
 }
 
-impl Settings {
-    /// The offer of the browser set with these settings.
-    pub fn offer(&self) -> Result<Offer, String> {
-        harness_limb::offer(SET, self)
+impl Default for Reach {
+    fn default() -> Reach {
+        Reach::Launch {
+            chrome: None,
+            headless: false,
+        }
     }
+}
 
+impl Reach {
     /// Where the browser is, in words for the instructions.
     fn place(&self) -> String {
-        match &self.endpoint {
-            Some(endpoint) => {
-                format!("a browser at {endpoint}, which Max can see and use while you work")
+        match self {
+            Reach::Launch { .. } => {
+                "a browser on this machine with no window: Max cannot see it".into()
             }
-            None => "a browser on this machine with no window: Max cannot see it".into(),
+            Reach::Keeper { profile, .. } => format!(
+                "Max's own Edge on his desktop, in the profile `{profile}`, logged in as its \
+                 owner. The tabs you open are in the background of that profile's window: Max \
+                 can see them and take over"
+            ),
         }
     }
 }
@@ -106,13 +122,15 @@ impl Settings {
 /// Open the browser set on its offer's settings. The browser itself is
 /// found or launched by the first call that needs it.
 pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String> {
-    let settings: Settings = harness_limb::settings(&offer.config)?;
+    let reach: Reach = harness_limb::settings(&offer.config)?;
     let (events, inbox) = mpsc::channel();
     let inner = Arc::new(Inner {
+        set: offer.set.clone(),
         voice: opening.voice.clone(),
-        settings: Mutex::new(settings),
+        reach: Mutex::new(reach),
         state: opening.state.clone(),
         cdp: Mutex::default(),
+        connections: AtomicU64::default(),
         process: Mutex::default(),
         events,
         targets: Mutex::default(),
@@ -123,9 +141,9 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
     });
     let weak = Arc::downgrade(&inner);
     thread::spawn(move || {
-        for event in inbox {
+        for (connection, event) in inbox {
             let Some(inner) = weak.upgrade() else { return };
-            if let Err(why) = harness_limb::guard(|| inner.event(event)) {
+            if let Err(why) = harness_limb::guard(|| inner.event(connection, event)) {
                 eprintln!("the browser's event: {why}");
             }
         }
@@ -139,16 +157,21 @@ struct Browser {
 }
 
 struct Inner {
+    /// Its name: the kind, or an instance of it (`browser:max`).
+    set: String,
     voice: Arc<Voice>,
     /// Its definition's settings: the latest the brain shipped.
-    settings: Mutex<Settings>,
+    reach: Mutex<Reach>,
     state: PathBuf,
-    /// The connection to the browser, made again when it has closed.
-    cdp: Mutex<Option<Arc<cdp::Cdp>>>,
+    /// The connection to the browser, made again when it has closed, with
+    /// its number among this set's connections.
+    cdp: Mutex<Option<(u64, Arc<cdp::Cdp>)>>,
+    /// How many connections it has made.
+    connections: AtomicU64,
     /// The browser it launched, if it did.
     process: Mutex<Option<Child>>,
-    /// Where the browser's events go.
-    events: Sender<cdp::Event>,
+    /// Where the browser's events go, with the connection they came on.
+    events: Sender<(u64, cdp::Event)>,
     /// Every page the browser has, by target id.
     targets: Mutex<HashMap<String, Target>>,
     /// The session each attached page's commands go to, by target id.
@@ -176,6 +199,11 @@ struct Held {
     owner: Option<Owner>,
     /// Its target, once open.
     target: Option<String>,
+    /// Given up to Max's Edge ([`harness_edge::RELEASE`]), so the keeper
+    /// never closes it.
+    released: bool,
+    /// Why it is gone with the browser it was in.
+    lost: Option<String>,
 }
 
 impl ToolSet for Browser {
@@ -190,10 +218,14 @@ impl ToolSet for Browser {
 
     fn apply(&self, rows: &Rows, _connected: bool) {
         let inner = &self.inner;
-        // The owner of a call already running moves when it is passed.
+        // The owner of a call already running moves when it is passed. A
+        // tab passed to Max in his own Edge is given up to him there.
         for row in inner.voice.calls(rows) {
             if let Some(held) = lock(&inner.held).get_mut(&row.id) {
                 held.owner = row.owner;
+                if row.owner == Some(Owner::Max) && !held.released {
+                    inner.release(row.id);
+                }
             }
         }
         if let Some(LimbRow::Watch { known }) = rows.rows.get(&LimbKey::Watch) {
@@ -219,6 +251,7 @@ impl ToolSet for Browser {
     }
 
     fn close(&self) {
+        *lock(&self.inner.cdp) = None;
         if let Some(mut process) = lock(&self.inner.process).take() {
             let _ = process.kill();
             let _ = process.wait();
@@ -236,13 +269,13 @@ enum Who {
 impl Inner {
     /// Take new settings: a browser elsewhere is reached from the next call
     /// on, and the tabs in the old one are gone.
-    fn define(&self, settings: Settings) {
-        let mut current = lock(&self.settings);
-        if *current == settings {
+    fn define(&self, reach: Reach) {
+        let mut current = lock(&self.reach);
+        if *current == reach {
             return;
         }
-        eprintln!("the browser is now {}", settings.place());
-        *current = settings;
+        eprintln!("the browser `{}` is now {}", self.set, reach.place());
+        *current = reach;
         drop(current);
         *lock(&self.cdp) = None;
         if let Some(mut old) = lock(&self.process).take() {
@@ -252,10 +285,11 @@ impl Inner {
     }
 
     /// The browser's connection, made (and the browser found or launched)
-    /// if there is none.
+    /// if there is none. A tab held from before that the browser no longer
+    /// has went away with the browser it was in.
     fn connect(&self) -> Result<Arc<cdp::Cdp>, String> {
         let mut cdp = lock(&self.cdp);
-        if let Some(cdp) = &*cdp {
+        if let Some((_, cdp)) = &*cdp {
             return Ok(cdp.clone());
         }
         let mut process = lock(&self.process);
@@ -263,12 +297,31 @@ impl Inner {
             let _ = old.kill();
             let _ = old.wait();
         }
-        let browser = chrome::open(&lock(&self.settings), &self.state, self.voice.limb())?;
-        *process = browser.process;
+        let number = self.connections.fetch_add(1, Ordering::SeqCst) + 1;
         let events = self.events.clone();
-        let connection = Arc::new(cdp::Cdp::connect(&browser.url, move |e| {
-            let _ = events.send(e);
-        })?);
+        let events = move |e| {
+            let _ = events.send((number, e));
+        };
+        let reach = lock(&self.reach).clone();
+        let connection = Arc::new(match &reach {
+            Reach::Launch { chrome, headless } => {
+                let limb = self.voice.limb();
+                let unit = format!("harness-{}-{limb}", self.set.replace(':', "-"));
+                let browser = chrome::open(chrome.as_deref(), *headless, &self.state, unit, limb)?;
+                *process = browser.process;
+                cdp::Cdp::connect(&browser.url, events)?
+            }
+            Reach::Keeper {
+                destination,
+                profile,
+            } => {
+                let hello = harness_edge::Hello {
+                    client: format!("{}/{}", self.voice.limb(), self.set),
+                    profile: profile.clone(),
+                };
+                cdp::Cdp::keeper(destination, &hello, events)?.0
+            }
+        });
         lock(&self.targets).clear();
         lock(&self.sessions).clear();
         let targets = connection.call(None, "Target.getTargets", json!({}), COMMAND)?;
@@ -281,8 +334,52 @@ impl Inner {
             json!({ "discover": true }),
             COMMAND,
         )?;
-        *cdp = Some(connection.clone());
+        let targets = lock(&self.targets);
+        for held in lock(&self.held).values_mut() {
+            if let Some(target) = &held.target
+                && !targets.contains_key(target)
+                && held.lost.is_none()
+            {
+                held.lost = Some(format!(
+                    "The browser went away with the tab `{}` in it.",
+                    held.name
+                ));
+            }
+        }
+        drop(targets);
+        *cdp = Some((number, connection.clone()));
         Ok(connection)
+    }
+
+    /// Give the tab a call holds up to Max, in his own Edge: the keeper
+    /// never closes it. On a thread of its own, since the brain's rows
+    /// wait for no browser.
+    fn release(self: &Arc<Self>, call: CallId) {
+        if !matches!(*lock(&self.reach), Reach::Keeper { .. }) {
+            return;
+        }
+        let this = self.clone();
+        thread::spawn(move || {
+            let Some(target) = lock(&this.held).get(&call).and_then(|h| h.target.clone()) else {
+                return;
+            };
+            let released = this.connect().and_then(|cdp| {
+                cdp.call(
+                    None,
+                    harness_edge::RELEASE,
+                    json!({ "targetId": target }),
+                    COMMAND,
+                )
+            });
+            match released {
+                Ok(_) => {
+                    if let Some(held) = lock(&this.held).get_mut(&call) {
+                        held.released = true;
+                    }
+                }
+                Err(e) => eprintln!("cannot give the tab {target} up to Max: {e}"),
+            }
+        });
     }
 
     fn target_info(&self, info: &Json) {
@@ -300,7 +397,7 @@ impl Inner {
     }
 
     /// One event from the browser.
-    fn event(&self, event: cdp::Event) {
+    fn event(&self, connection: u64, event: cdp::Event) {
         let changed = match event.method.as_str() {
             "Target.targetCreated" | "Target.targetInfoChanged" => {
                 self.target_info(&event.params["targetInfo"]);
@@ -325,11 +422,33 @@ impl Inner {
                 }
                 None
             }
+            harness_edge::CLOSING => {
+                let closing = serde_json::from_value::<harness_edge::Closing>(event.params);
+                eprintln!("the Edge keeper is closing `{}`: {closing:?}", self.set);
+                if let Ok(harness_edge::Closing {
+                    why: harness_edge::Gone::EdgeClosed,
+                }) = closing
+                {
+                    for held in lock(&self.held).values_mut() {
+                        if held.target.is_some() && held.lost.is_none() {
+                            held.lost = Some(format!(
+                                "Max's Edge restarted; tab `{}` is gone.",
+                                held.name
+                            ));
+                        }
+                    }
+                }
+                None
+            }
             cdp::CLOSED => {
-                eprintln!("the browser's connection closed");
-                *lock(&self.cdp) = None;
-                lock(&self.targets).clear();
-                lock(&self.sessions).clear();
+                let mut cdp = lock(&self.cdp);
+                // A connection already replaced says nothing of the new one.
+                if cdp.as_ref().is_some_and(|(n, _)| *n == connection) {
+                    eprintln!("the browser `{}`: its connection closed", self.set);
+                    *cdp = None;
+                    lock(&self.targets).clear();
+                    lock(&self.sessions).clear();
+                }
                 None
             }
             _ => None,
@@ -412,15 +531,15 @@ impl Inner {
     }
 
     fn describe(&self) -> limb::ToolSet {
-        let text = tools::instructions(&lock(&self.settings).place());
+        let text = tools::instructions(&lock(&self.reach).place());
         limb::ToolSet {
-            name: SET.into(),
+            name: self.set.clone(),
             instructions: vec![Instruction {
                 observes: Observation {
                     resource: ResourceKey {
                         limb: self.voice.limb(),
                         kind: "instructions".into(),
-                        name: SET.into(),
+                        name: self.set.clone(),
                     },
                     version: Version::Is(Digest::of(text.as_bytes())),
                 },
@@ -503,6 +622,12 @@ impl Inner {
             Ok(created) => created["targetId"].as_str().unwrap_or_default().to_string(),
             Err(e) => return report.failed(&format!("cannot open a tab: {e}")),
         };
+        let mut seen = Target {
+            url: url.into(),
+            title: String::new(),
+        };
+        // Its own, before the browser says it was created.
+        (lock(&self.targets).entry(target.clone())).or_insert_with(|| seen.clone());
         lock(&self.held).insert(
             id,
             Held {
@@ -510,23 +635,33 @@ impl Inner {
                 task,
                 owner,
                 target: Some(target.clone()),
+                released: false,
+                lost: None,
             },
         );
-        let mut seen = Target {
-            url: url.into(),
-            title: String::new(),
-        };
+        // When the connection closes it is made again (at most every 2s,
+        // three tries), to see whether the tab is still there.
+        let (mut tried, mut failed) = (Instant::now(), 0);
         loop {
+            let held = lock(&self.held).get(&id).cloned();
+            let released = held.as_ref().is_some_and(|h| h.released);
             if cancel.is_requested() {
-                if let Ok(cdp) = self.connect() {
-                    let _ = cdp.call(
-                        None,
-                        "Target.closeTarget",
-                        json!({ "targetId": target }),
-                        COMMAND,
-                    );
-                }
-                let text = format!("Closed the tab `{name}`, at {}.", seen.url);
+                let text = if released {
+                    format!(
+                        "Let go of the tab `{name}`, at {}: it stays open in Max's Edge.",
+                        seen.url
+                    )
+                } else {
+                    if let Ok(cdp) = self.connect() {
+                        let _ = cdp.call(
+                            None,
+                            "Target.closeTarget",
+                            json!({ "targetId": target }),
+                            COMMAND,
+                        );
+                    }
+                    format!("Closed the tab `{name}`, at {}.", seen.url)
+                };
                 return Outcome::Interrupted {
                     partial: Some(Output {
                         model: report.text(&text),
@@ -535,16 +670,28 @@ impl Inner {
                     }),
                 };
             }
+            if let Some(lost) = held.and_then(|h| h.lost) {
+                return report.failed(&lost);
+            }
+            let connected = lock(&self.cdp).is_some();
             match lock(&self.targets).get(&target) {
                 Some(now) => seen = now.clone(),
-                None if lock(&self.cdp).is_some() => {
+                None if connected => {
                     let text = format!("The tab `{name}` was closed, at {}.", seen.url);
                     return report.completed(&text, Vec::new());
                 }
-                None => {
-                    let text = format!("The browser went away with the tab `{name}` in it.");
-                    return report.failed(&text);
+                None if tried.elapsed() >= Duration::from_secs(2) => {
+                    tried = Instant::now();
+                    if let Err(e) = self.connect() {
+                        failed += 1;
+                        if failed == 3 {
+                            let text =
+                                format!("The browser went away with the tab `{name}` in it: {e}");
+                            return report.failed(&text);
+                        }
+                    }
                 }
+                None => {}
             }
             thread::sleep(Duration::from_millis(200));
         }
@@ -677,14 +824,6 @@ impl Inner {
     ) -> Result<String, String> {
         let target = self.find(who, input["tab"].as_str().unwrap_or_default())?;
         touched.push(target.clone());
-        let cdp = self.connect()?;
-        // A tab in the background of a windowed browser paints nothing.
-        let _ = cdp.call(
-            None,
-            "Target.activateTarget",
-            json!({ "targetId": target }),
-            COMMAND,
-        );
         let metrics = self.command(&target, "Page.getLayoutMetrics", json!({}))?;
         let view = &metrics["cssVisualViewport"];
         let width = view["clientWidth"].as_f64().unwrap_or(1280.0);

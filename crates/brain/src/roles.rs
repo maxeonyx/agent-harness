@@ -197,6 +197,19 @@ fn parse(text: &str) -> Result<File, String> {
             .collect()
     };
     let model = one("model").ok_or("no `model`")?;
+    let tools = list("tools");
+    // Every instance of a kind has the same tools: a role holds at most one.
+    for (i, set) in tools.iter().enumerate() {
+        let kind = harness_core::limb::kind(set);
+        if let Some(other) = tools[..i]
+            .iter()
+            .find(|t| harness_core::limb::kind(t) == kind)
+        {
+            return Err(format!(
+                "`tools` holds both `{other}` and `{set}`: a role holds at most one tool set of a kind"
+            ));
+        }
+    }
     let effort: Effort = match one("effort") {
         Some(named) => named.parse().map_err(|e: UnknownEffort| e.to_string())?,
         None => Effort::Medium,
@@ -208,7 +221,7 @@ fn parse(text: &str) -> Result<File, String> {
         description: one("description").unwrap_or_default(),
         model,
         effort,
-        tools: list("tools"),
+        tools,
         starts: list("starts"),
         prompt: prompt.trim().to_string(),
     })

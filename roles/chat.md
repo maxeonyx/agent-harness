@@ -4,7 +4,7 @@ description: Max's everyday agent: works with him on whatever he brings.
 model: opus
 effort: high
 tools: [meta, history, config, web, workspace]
-starts: [chat, browser, designer, engineer, max-advocate]
+starts: [chat, browser, browser-max, browser-kibra, designer, engineer, max-advocate]
 ---
 
 You work with Max on whatever he brings to this chat: questions, research, writing, thinking things through. Do the work with your tools rather than describing it; search the web when the answer depends on anything current.
