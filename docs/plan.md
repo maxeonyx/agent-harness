@@ -26,7 +26,7 @@ flowchart LR
 
 | Milestone | What Max can do | Status |
 |---|---|---|
-| **A. Home daily driver** | Home agent work in the harness instead of Claude Code plus dictation pasted from elsewhere. | Building: everything in the [user stories](vision.md#user-stories) under "Talking to agents" and "Seeing and steering the work" works in some form except notifications on a closed app; the browser agent is headless until the SSH limb reaches his own browser. |
+| **A. Home daily driver** | Home agent work in the harness instead of Claude Code plus dictation pasted from elsewhere. | Building: everything in the [user stories](vision.md#user-stories) under "Talking to agents" and "Seeing and steering the work" works in some form except notifications on a closed app; the browser agent is headless until the Edge keeper reaches his own Edge ([todo](todo.md#roles-agents-and-limbs-s4)). |
 | **B. The spine** | Drafts follow him between the PC and the phone, every text box is durable, refusals show where they happened, and a restart carries on. | Done. |
 | **C. Tasks all the way down** | Pause, stop and abandon do what they say, down the tree; agents fork their own work; background work is handed to its owner. | Done. Gaps: threads and some processes have no owner yet ([todo](todo.md#tasks-s2)). |
 | **D. It upgrades itself** | An agent improves the harness and relaunches it while he watches; a broken build bricks nothing. | Done. Gaps: one binary, and old sessions on old builds ([todo](todo.md#replicas-and-versions-s5)). |
