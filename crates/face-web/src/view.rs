@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
+use harness_core::context::EntryId;
 use harness_core::context::{Began, Dep, Legs};
 use harness_core::delivery::Content;
 use harness_core::fact::Fact;
@@ -70,15 +71,27 @@ pub fn rows(
     now: Timestamp,
 ) -> BTreeMap<FaceKey, FaceRow> {
     let mut rows = BTreeMap::new();
-    // Each task's newest request: what an interrupt names.
+    // Each task's newest request: what an interrupt names. And the replies
+    // Max's interrupt cut, as far as they streamed, each by the entry it
+    // would have followed: the last at each.
     let mut turns = BTreeMap::new();
+    let mut cuts: BTreeMap<TaskId, BTreeMap<EntryId, String>> = BTreeMap::new();
     for (id, record) in state.model_calls() {
         let newest = turns.entry(record.call.task).or_insert(id);
         *newest = (*newest).max(id);
+        if let Some(Ending::Cut { partial: Some(p) }) = record.ended.as_ref().map(|e| &e.ending)
+            && state.interrupted(record.call.head())
+            && let Some(said) = text(value, *p)
+        {
+            (cuts.entry(record.call.task).or_default()).insert(record.call.head(), visible(&said));
+        }
     }
     for t in state.tasks() {
         let mut row = task(state, value, t, state.last_turn(t.id), now);
         row["turn"] = json!(turns.get(&t.id).map(|id| id.to_string()));
+        row["cuts"] = (cuts.get(&t.id).into_iter().flatten())
+            .map(|(after, text)| json!({"after": after.to_string(), "text": text}))
+            .collect();
         let page = harness_program::page::PAGES.then(|| crate::sheet::row(state, value, t));
         row["page"] = json!(page.flatten());
         rows.insert(FaceKey::Task(t.id), FaceRow::Task(row));
@@ -390,6 +403,15 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
             trouble(e, t.live().map_or(0, |l| l.failures))
         }),
         "pending": pending_words(state, value, t),
+        // The round's calls that have settled, before a request renders
+        // their results: each by its tool use, and how it ended.
+        "settled": t.pending.iter().filter_map(|p| match p {
+            Input::Result(c) => Some(*c),
+            _ => None,
+        }).filter_map(|c| Some(json!({
+            "use": tool_use(state, c)?.0,
+            "outcome": self::outcome(state.call(c)?.outcome()?),
+        }))).collect::<Vec<_>>(),
         "background": t.background.iter().map(|c| call(state, value, *c)).collect::<Vec<_>>(),
         // What it passed to Max that still runs: his now.
         "handed": state
@@ -454,9 +476,11 @@ fn work(state: &State, legs: &Legs) -> Value {
                 "leg": w.leg.to_string(),
                 "at": w.at.to_string(),
                 "running": record.is_some_and(|r| r.settled.is_none()),
-                // When it settled, and whether it failed.
+                // When it settled, and whether it failed or was stopped.
                 "ended": record.and_then(|r| r.settled.as_ref()).map(|s| s.at.at.0),
-                "failed": record.and_then(|r| r.outcome()).is_some_and(|o| !matches!(o, CallOutcome::Completed(_))),
+                "failed": record.and_then(|r| r.outcome()).is_some_and(|o| !matches!(o, CallOutcome::Completed(_) | CallOutcome::Interrupted { .. })),
+                // Stopped on request, which is not a failure.
+                "stopped": record.and_then(|r| r.outcome()).is_some_and(|o| matches!(o, CallOutcome::Interrupted { .. })),
                 // Who holds it now, a task's id or `max`, and each time it
                 // was passed up: to whom, and when.
                 "holder": record.map(|r| owner(r.owner)),

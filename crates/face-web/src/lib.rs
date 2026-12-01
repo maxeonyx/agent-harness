@@ -787,8 +787,9 @@ fn send<S: Socket>(tab: &mut WebSocket<S>, down: &Down) -> io::Result<()> {
 enum Author {
     /// The harness's own words.
     Harness,
-    /// A tool's result, or a background call's settlement.
-    Call,
+    /// A tool's result, or a background call's settlement; `stopped` when
+    /// the call was stopped on request, which is not a failure.
+    Call { stopped: bool },
     /// The mandate an agent gave the task. A mandate Max gave is his words.
     Mandate,
     /// The brief a spawn's members share.
@@ -888,7 +889,10 @@ fn author(state: &State, task: TaskId, from: &Rendered) -> Author {
             // where it was read.
             Some(_) | None => Author::Harness,
         },
-        Rendered::Call(_) => Author::Call,
+        Rendered::Call(call) => Author::Call {
+            stopped: (state.call(*call).and_then(|r| r.outcome()))
+                .is_some_and(|o| matches!(o, harness_core::call::Outcome::Interrupted { .. })),
+        },
         // A task Max started, an aside or a resume, opens with his words.
         Rendered::Note(Note::Mandate) => match state.task(task) {
             Some(t) if t.by.is_none() => Author::Max {
@@ -939,7 +943,7 @@ fn authors(
                         Author::Max { at, .. } if said => json!({"by": "max", "at": at.0}),
                         Author::Max { .. } => json!({"by": "label"}),
                         Author::Harness => json!({"by": "harness"}),
-                        Author::Call => json!({"by": "call"}),
+                        Author::Call { stopped } => json!({"by": "call", "stopped": stopped}),
                         Author::Mandate => json!({"by": "mandate"}),
                         Author::Brief => json!({"by": "brief"}),
                         Author::Prompt(p) => json!({"by": "prompt", "prompt": format!("{p:?}")}),
