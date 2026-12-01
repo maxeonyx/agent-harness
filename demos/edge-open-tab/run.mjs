@@ -62,7 +62,12 @@ for (const [profile, c] of Object.entries(clients)) {
   }
   const tab = made.result.targetId;
   const others = profiles.filter((p) => p !== profile);
-  const mine = (await pages(c)).includes(tab);
+  // A tab joins a view once Edge says where it is.
+  let mine = false;
+  for (const until = Date.now() + 10_000; !mine && Date.now() < until; ) {
+    mine = (await pages(c)).includes(tab);
+    if (!mine) await new Promise((r) => setTimeout(r, 200));
+  }
   const elsewhere = (await Promise.all(others.map((p) => pages(clients[p])))).flat().includes(tab);
   console.log(`${profile}: opened ${tab} in ${seconds}s; in its view: ${mine}; in another's: ${elsewhere}`);
   failed ||= !mine || elsewhere;
