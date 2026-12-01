@@ -16,7 +16,9 @@
 //! connection." It clicks Allow itself, through UI Automation ("Harness
 //! should support clicking that prompt via some kind of Windows side C# UI
 //! use thing, if possible"), and only while its own connection waits for
-//! the answer: it never approves anyone else's.
+//! the answer: it never approves anyone else's. When a client asks and Edge
+//! is not running, it starts Edge ("I don't mind if it's restarted"); it
+//! never starts Edge on its own.
 //!
 //! **Why it is not a limb.** A limb is one per brain, machine and user, and
 //! is replaced at every deploy. The approved connection costs Max a prompt
@@ -158,7 +160,9 @@ pub const RELEASE: &str = "Harness.release";
 /// The methods a client may send with no session, each limited to its view:
 /// the tabs of its profile, Max's included, and only those. Any other
 /// method with no session is refused with a CDP error naming it, so no bug
-/// in a client can close or crash Max's Edge.
+/// in a client can close or crash Max's Edge. It guards Max's Edge from the
+/// harness's own code, not agents from their tools: no agent sends CDP, and
+/// a browser tool that needs another method gets it added here.
 ///
 /// - `Target.setDiscoverTargets`, `Target.getTargets`: its view only, and
 ///   only its view's events.
