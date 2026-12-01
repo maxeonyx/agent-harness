@@ -56,6 +56,11 @@ const OWN: &str = "#harness-edge-own";
 /// Where a host tab waits.
 const HOST_URL: &str = "about:blank#harness-edge-own";
 
+/// Where Edge's command line opens a host window. It opens `about:blank`
+/// as it is, but any other `about:` URL, [`HOST_URL`] among them, as a new
+/// tab page, so the host tab is taken to [`HOST_URL`] once found.
+const LAUNCH_URL: &str = "about:blank";
+
 /// Where a tab of the keeper's own shows its profile.
 const VERSION_URL: &str = "edge://version/#harness-edge-own";
 
@@ -138,12 +143,9 @@ impl Windows {
     fn open_host(&self, browser: &Browser, dir: &str) -> Result<Host, String> {
         let before = page_ids(browser)?;
         eprintln!("opening a host window in profile {dir}");
-        edge::launch(&format!("--profile-directory=\"{dir}\" {HOST_URL}"))?;
+        edge::launch(&format!("--profile-directory=\"{dir}\" {LAUNCH_URL}"))?;
         let target = wait_for_tab(browser, &before, |t| {
-            t.get("openerId").is_none()
-                && t["url"]
-                    .as_str()
-                    .is_some_and(|u| u.starts_with("about:blank"))
+            t.get("openerId").is_none() && t["url"] == LAUNCH_URL
         })?;
         lock(&self.own).insert(target.clone());
         let host = check_host(browser, dir, &target);
