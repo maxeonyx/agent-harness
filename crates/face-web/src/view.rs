@@ -79,7 +79,8 @@ pub fn rows(
     for t in state.tasks() {
         let mut row = task(state, value, t, state.last_turn(t.id), now);
         row["turn"] = json!(turns.get(&t.id).map(|id| id.to_string()));
-        row["page"] = json!(crate::sheet::row(state, value, t));
+        let page = harness_program::page::PAGES.then(|| crate::sheet::row(state, value, t));
+        row["page"] = json!(page.flatten());
         rows.insert(FaceKey::Task(t.id), FaceRow::Task(row));
     }
     let queue: Vec<Value> = state
@@ -137,6 +138,8 @@ pub fn rows(
             .map(|l| l.name.as_str())
             .collect::<Vec<_>>(),
         "limited": state.limited(now).map(|t| t.0),
+        "capped": state.capped(now).map(|t| t.0),
+        "cap": json!({"five_hour": state.cap().five_hour, "seven_day": state.cap().seven_day}),
         "signedOut": match state.hold(now) {
             Some(Hold::SignedOut { since }) => Some(since.0),
             _ => None,
@@ -428,19 +431,26 @@ fn legs(task: TaskId, legs: &Legs) -> Value {
 }
 
 /// The task's background calls that are not spawns, on the legs that
-/// started them.
+/// started them; while pages are off, not its asks either, which only a
+/// page answers.
 fn work(state: &State, legs: &Legs) -> Value {
     let work = legs.work.iter();
     let rows = work
         .filter(|w| state.members(Scope::Spawn(w.call)).next().is_none())
-        .map(|w| {
-            let record = state.call(w.call);
+        .map(|w| (w, state.call(w.call)))
+        .filter(|(_, record)| {
+            harness_program::page::PAGES
+                || record.is_none_or(|r| r.call.tool != harness_program::page::ASK)
+        })
+        .map(|(w, record)| {
             json!({
                 "call": w.call.to_string(),
                 "name": record.and_then(|r| match &r.call.caller {
                     Caller::Background { name, .. } => Some(name),
                     _ => None,
                 }),
+                // The tool it is a call of: `ask` makes it Max's.
+                "tool": record.map(|r| r.call.tool.as_str()),
                 "leg": w.leg.to_string(),
                 "at": w.at.to_string(),
                 "running": record.is_some_and(|r| r.settled.is_none()),
@@ -520,6 +530,10 @@ fn waiting(state: &State, value: Text, w: &Waiting) -> Value {
             hold: Hold::SignedOut { .. },
             since,
         } => json!({"kind": "signedOut", "since": since.0}),
+        Waiting::Held {
+            hold: Hold::Capped { until },
+            since,
+        } => json!({"kind": "capped", "until": until.0, "since": since.0}),
         Waiting::Model {
             call,
             since,

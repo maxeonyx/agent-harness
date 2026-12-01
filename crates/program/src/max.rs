@@ -2,8 +2,9 @@
 //! ([`State::faces_max`]) on top of its role's sets: the tools that reach
 //! him, and the instructions for talking with him.
 //!
-//! Its tools are the page and ask tools ([`crate::page`]), with the guide
-//! to writing a page, and `open_chat`, which opens a user-facing chat for
+//! Its tools are `open_chat`, and while pages are on ([`crate::page::PAGES`])
+//! the page and ask tools ([`crate::page`]) with the guide to writing a
+//! page. `open_chat` opens a user-facing chat for
 //! him as background work of its caller: a background call whose scope's
 //! one member is that chat.
 
@@ -22,13 +23,17 @@ pub use harness_core::limb::MAX as SET;
 pub use harness_core::task::OPEN_CHAT;
 
 /// How a task facing Max talks with him.
-const FACING: &str = "This chat is Max's. End your turn when you have answered him or need something only he knows, \
-by presenting your page. Ending your turn gives him the move, and what still runs keeps running; \
+const FACING: &str = "This chat is Max's. End your turn when you have answered him or need something only he knows. \
+Ending your turn gives him the move, and what still runs keeps running; \
 your work is done when he says so, not when you think it is. A fork of you continues this context, but its own turn \
 ends its own work.\n\n\
 He often watches you work, so talk to him as you go. Open with a line echoing what you take him to want, so he \
 catches a misreading before you spend anything on it; when you move to a new step, say in a sentence what you're \
 doing next. That's for him to follow along, not a report: keep it short.";
+
+/// How Max reads a turn's answer while pages are off.
+const MESSAGES: &str = "Your turn's last message is your answer: he reads it in his chat window as markdown, and \
+replies by dictating while he reads.";
 
 /// How to write a page and ask Max things: the design system's guide.
 const GUIDE: &str = include_str!("page-guide.md");
@@ -46,8 +51,13 @@ one when Max should talk to an agent himself, rather than through you.";
 pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
     let mut said = String::from(FACING);
     said.push_str("\n\n");
-    said.push_str(GUIDE);
-    let mut tools = crate::page::tools();
+    let mut tools = Vec::new();
+    if crate::page::PAGES {
+        said.push_str(GUIDE);
+        tools = crate::page::tools();
+    } else {
+        said.push_str(MESSAGES);
+    }
     if !roles.is_empty() {
         said.push_str("\n\n");
         said.push_str(OPENS);

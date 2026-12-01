@@ -394,8 +394,12 @@ its prompt and tools take effect when you next compact.",
                 limbs.join(", ")
             )));
         }
+        // What comes with its content is shown below, not announced.
+        let names: Vec<_> = (names.iter())
+            .filter(|s| s.content.is_none())
+            .map(|s| s.resource.name.as_str())
+            .collect();
         if !names.is_empty() {
-            let names: Vec<_> = names.iter().map(|s| s.resource.name.as_str()).collect();
             said.push(text(&format!(
                 "[harness] Changed since you last saw them: {}. Read them again before relying on what you saw.",
                 names.join(", ")
@@ -561,6 +565,8 @@ pub enum Why {
     Fresh,
     /// The harness: the context no longer fit the model's window.
     Full,
+    /// The harness: a standing task woke ([`harness_core::task::Mode::Standing`]).
+    Woke,
 }
 
 /// A compaction's carry: one user message, in the agent's own story. On a
@@ -583,6 +589,9 @@ pub fn carry(state: &State, values: Values, task: &Task, carry: &Carry) -> Turn 
         Why::Full => "[harness] Your context no longer fit the model's window, so the harness started it \
 again from your role and your mandate, without a summary. Check your workspace for what you had already done before \
 carrying on."
+            .to_owned(),
+        Why::Woke => "[harness] Something you watch changed, so you start again from your role and your \
+mandate. Your instructions show what you watch as it is now, with what you did before as it left it."
             .to_owned(),
     };
     if !carry.words.is_empty() {
@@ -715,7 +724,7 @@ fn label_block(tool: &str, call: CallId) -> Option<Value> {
 }
 
 /// What a compaction keeps verbatim: Max's words, and the messages of the
-/// task's owner, which amend its mandate.
+/// task's owner to it, which amend its mandate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
     Words(ValueId),
@@ -728,7 +737,8 @@ pub enum Kept {
 /// compactions there carried. Everything
 /// up to `since` is kept, and his words with it; with no `since` (a new
 /// root) nothing is, back to the chain's root, through the context a fork
-/// or a resumed chat began with.
+/// or a resumed chat began with. There the messages were told to the task
+/// it continues, amending that task's mandate, not this one's: they go.
 pub fn kept(state: &State, task: &Task, since: Option<EntryId>) -> Vec<Kept> {
     let Some(head) = task.head() else {
         return Vec::new();
@@ -757,9 +767,10 @@ pub fn kept(state: &State, task: &Task, since: Option<EntryId>) -> Vec<Kept> {
                 {
                     Content::Words(words) => Some(Kept::Words(*words)),
                     Content::Message(_)
-                        if state
-                            .teller(delivered)
-                            .is_some_and(|(_, k)| k == Kin::Owner) =>
+                        if delivered.delivery.to == task.id
+                            && state
+                                .teller(delivered)
+                                .is_some_and(|(_, k)| k == Kin::Owner) =>
                     {
                         Some(Kept::Told(*d))
                     }

@@ -14,13 +14,15 @@
 //! until it settles, its result reaching the agent as a message.
 
 use harness_core::ask::{Ask, Choice, Link, Otherwise, Verdict, Want};
-use harness_core::body::{Problem, Spotted};
+use harness_core::body::{Block, Body, Inline, Problem, Spotted};
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output};
 use harness_core::design::{Feedback, FeedbackEvent};
 use harness_core::fact::Fact;
 use harness_core::id::{CallId, DeliveryId, EventId, FeedbackId, TaskId, ValueId};
 use harness_core::limb::{Audience, Tool};
-use harness_core::page::{Claim, Description, Lead, PageEvent, Ref, Said, Sheet, Spot, Step};
+use harness_core::page::{
+    Description, End, Lead, PageEvent, Ref, Said, Sheet, Spot, Stands, Step, Use,
+};
 use harness_core::source::ItemKey;
 use harness_core::state::State;
 use harness_core::task::{Task, TaskEvent};
@@ -29,7 +31,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::meta;
+use crate::meta::under;
 use crate::render::{Values, blocks, text};
+
+/// Whether pages reach anyone: the `max` set's page and ask tools and its
+/// guide to writing a page, the page a tab draws, the asks the map draws as
+/// Max's cards, and a page's lead in what
+/// the attention scheduler reads. Off until a redo replaces them: an agent
+/// facing Max answers him in its last message, which he reads as markdown.
+/// A record holding pages and asks still loads either way.
+pub const PAGES: bool = false;
 
 pub use harness_core::task::PRESENT;
 pub const PAGE_WRITE: &str = "page_write";
@@ -77,12 +88,17 @@ pub fn run(
     let input = input_of(input)?;
     let owner = owner(state, task);
     let text_of = |v: ValueId| Some(String::from_utf8_lossy(&values(v)).into_owned());
+    let cite = |markdown: String| {
+        harness_body::cited(&markdown, |label| {
+            picture(state, values, task.id, owner, label)
+        })
+    };
     match tool {
-        PAGE_WRITE => write(state, owner, call, input),
-        PAGE_EDIT => edit(state, owner, call, input, &text_of),
+        PAGE_WRITE => write(state, owner, call, input, &cite),
+        PAGE_EDIT => edit(state, owner, call, input, &text_of, &cite),
         PRESENT => present(state, owner, call),
-        DESCRIBE => describe(owner, input),
-        ASK => ask(state, task, call, input, mint),
+        DESCRIBE => describe(state, owner, input, &cite),
+        ASK => ask(state, task, call, input, mint, &cite),
         WITHDRAW | CITE => settle(state, task, tool, input),
         PASS_ON => pass_on(state, task, input, mint),
         _ => Err(format!("the harness has no `{tool}`")),
@@ -94,6 +110,49 @@ fn input_of(input: &[u8]) -> Result<Value, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     value.as_object().ok_or("the input must be an object")?;
     Ok(value)
+}
+
+/// A body's markdown with its pictures kept as the values that hold them
+/// ([`harness_body::cited`]).
+type Cite<'a> = &'a dyn Fn(String) -> String;
+
+/// The value a picture cited by `label` is kept as
+/// ([`harness_core::body::Image`]): the result of the settled call of that
+/// label that showed exactly one image, made by `task` or under the page's
+/// `owner` (a fork's source, or an agent of its), as `attach` finds them.
+/// `None` for any other label, which the body's parser then lists.
+fn picture(
+    state: &State,
+    values: Values,
+    task: TaskId,
+    owner: TaskId,
+    label: &str,
+) -> Option<String> {
+    if !label.starts_with("call-") {
+        return None;
+    }
+    let (_, record) = state.calls().find(|(id, record)| {
+        id.label() == label
+            && record.outcome().is_some()
+            && (under(state, *id, task) || under(state, *id, owner))
+    })?;
+    let Some(Outcome::Completed(output)) = record.outcome() else {
+        return None;
+    };
+    (images(&values(output.model)) == 1).then(|| format!("value:{}", output.model))
+}
+
+/// How many images a result's content blocks hold, at any depth.
+fn images(content: &[u8]) -> usize {
+    fn count(v: &Value) -> usize {
+        match v {
+            Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("image") => 1,
+            Value::Object(o) => o.values().map(count).sum(),
+            Value::Array(a) => a.iter().map(count).sum(),
+            _ => 0,
+        }
+    }
+    serde_json::from_slice::<Value>(content).map_or(0, |v| count(&v))
 }
 
 /// Keep `markdown` as a value of the batch, and name it.
@@ -111,48 +170,24 @@ fn parse<T: for<'de> Deserialize<'de>>(input: Value) -> Result<T, String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Write {
-    lead: LeadIn,
-    end: ClaimIn,
-    now: ClaimIn,
+    lead: String,
+    now: Option<String>,
     why: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LeadIn {
-    title: String,
-    hook: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ClaimIn {
-    says: String,
-    shows: Option<String>,
-}
-
-fn write(state: &State, owner: TaskId, call: CallId, input: Value) -> Result<Done, String> {
-    let Write {
-        lead,
-        end,
-        now,
-        why,
-    } = parse(input)?;
+fn write(
+    state: &State,
+    owner: TaskId,
+    call: CallId,
+    input: Value,
+    cite: Cite,
+) -> Result<Done, String> {
+    let Write { lead, now, why } = parse(input)?;
     let mut values = Vec::new();
-    let mut body = |markdown: Option<String>| markdown.map(|m| stash(&mut values, m));
+    let mut body = |markdown: Option<String>| markdown.map(|m| stash(&mut values, cite(m)));
     let sheet = Sheet {
-        lead: Lead {
-            title: lead.title,
-            hook: lead.hook,
-        },
-        end: Claim {
-            says: end.says,
-            shows: body(end.shows),
-        },
-        now: Claim {
-            says: now.says,
-            shows: body(now.shows),
-        },
+        lead: Lead { title: lead },
+        now: body(now),
         why: body(why),
     };
     let read = |v: ValueId| {
@@ -195,6 +230,7 @@ fn edit(
     call: CallId,
     input: Value,
     text_of: &dyn Fn(ValueId) -> Option<String>,
+    cite: Cite,
 ) -> Result<Done, String> {
     let Edits { edits } = parse(input)?;
     let stage = state
@@ -202,17 +238,16 @@ fn edit(
         .and_then(|p| p.stage.as_ref())
         .ok_or("nothing is staged yet: write the page with `page_write` first")?;
     let sheet = &stage.sheet;
-    // The parts an edit can reach, as text: the plain fields and the bodies.
+    // The parts an edit can reach, as text: the lead and the bodies.
     let mut parts: Vec<String> = vec![
         sheet.lead.title.clone(),
-        sheet.lead.hook.clone().unwrap_or_default(),
-        sheet.end.says.clone(),
-        body_text(sheet.end.shows, text_of),
-        sheet.now.says.clone(),
-        body_text(sheet.now.shows, text_of),
+        body_text(sheet.now, text_of),
         body_text(sheet.why, text_of),
     ];
     for Replace { old, new } in &edits {
+        // The stage keeps a picture as its value: an old text citing it by
+        // its call is read the same way.
+        let old = &cite(old.clone());
         let at: Vec<usize> = (parts.iter().enumerate())
             .filter(|(_, p)| !old.is_empty() && p.contains(old.as_str()))
             .map(|(i, _)| i)
@@ -230,16 +265,10 @@ fn edit(
             }
         }
     }
-    let [title, hook, end, end_shows, now, now_shows, why] =
-        <[String; 7]>::try_from(parts).expect("seven parts");
+    let [lead, now, why] = <[String; 3]>::try_from(parts).expect("three parts");
     let lift = |t: String| Some(t).filter(|t| !t.is_empty());
-    let written = json!({
-        "lead": { "title": title, "hook": lift(hook) },
-        "end": { "says": end, "shows": lift(end_shows) },
-        "now": { "says": now, "shows": lift(now_shows) },
-        "why": lift(why),
-    });
-    write(state, owner, call, written)
+    let written = json!({ "lead": lead, "now": lift(now), "why": lift(why) });
+    write(state, owner, call, written, cite)
 }
 
 fn body_text(body: Option<ValueId>, text_of: &dyn Fn(ValueId) -> Option<String>) -> String {
@@ -255,32 +284,40 @@ fn staged(
     text_of: &dyn Fn(ValueId) -> Option<String>,
 ) -> String {
     let mut found: Vec<Spotted> = Vec::new();
-    let title = state
-        .task(owner)
-        .map(|t| t.description.title.clone().unwrap_or(t.name.clone()));
-    if sheet.lead.title.chars().count() > 70 || Some(&sheet.lead.title) == title.as_ref() {
+    let task = state.task(owner);
+    let title = task.map(|t| t.description.title.clone().unwrap_or(t.name.clone()));
+    let end = task.and_then(|t| t.description.end.as_ref());
+    let lead = &sheet.lead.title;
+    if lead.chars().count() > 70
+        || Some(lead) == title.as_ref()
+        || end.is_some_and(|e| &e.goal == lead)
+    {
         found.push(Spotted {
             at: Spot::Lead,
             line: None,
             problem: Problem::Lead,
         });
     }
-    for (spot, claim) in [(Spot::End, &sheet.end), (Spot::Now, &sheet.now)] {
-        if claim.says.chars().count() > 160 || sentences(&claim.says) > 1 {
-            found.push(Spotted {
-                at: spot.clone(),
-                line: None,
-                problem: Problem::Claim,
-            });
-        }
+    // The end is there so Max can check the aim before he reads a plan: a
+    // page with no plan, such as a one-off answer, needs none.
+    let planned = (task.and_then(|t| t.description.plan.as_ref())).is_some_and(|p| !p.is_empty());
+    if planned && end.is_none() {
+        found.push(Spotted {
+            at: Spot::End,
+            line: None,
+            problem: Problem::Unseen,
+        });
     }
-    for (spot, body) in [
-        (Spot::End, sheet.end.shows),
-        (Spot::Now, sheet.now.shows),
-        (Spot::Why, sheet.why),
-    ] {
+    for (spot, body) in [(Spot::Now, sheet.now), (Spot::Why, sheet.why)] {
         if let Some(markdown) = body.and_then(text_of) {
-            let (_, problems) = harness_body::body(&markdown, KINDS);
+            let (body, problems) = harness_body::body(&markdown, KINDS);
+            if told(&body) {
+                found.push(Spotted {
+                    at: spot.clone(),
+                    line: None,
+                    problem: Problem::Told,
+                });
+            }
             found.extend(problems.into_iter().map(|f| Spotted {
                 at: spot.clone(),
                 line: f.line,
@@ -288,15 +325,21 @@ fn staged(
             }));
         }
     }
-    let mut said = String::from(
+    listed(
         "Staged. Max sees it when you `present` it; until then he sees the version he was last shown.",
-    );
+        found,
+    )
+}
+
+/// `said`, then each problem found with how to write it instead.
+fn listed(said: &str, found: Vec<Spotted>) -> String {
+    let mut said = said.to_string();
     if !found.is_empty() {
         said.push_str(" It is drawn as well as it can be, but these differ from what you wrote:");
         for Spotted { at, line, problem } in found {
             let at = match line {
                 Some(line) => format!("{}, line {line}", spot_name(&at)),
-                None => spot_name(&at).to_string(),
+                None => spot_name(&at),
             };
             said.push_str(&format!("\n- {at}: {}", explain(&problem)));
         }
@@ -304,24 +347,79 @@ fn staged(
     said
 }
 
-/// How many sentences `text` has, roughly: full stops, question and
-/// exclamation marks followed by a space and more text.
-fn sentences(text: &str) -> usize {
-    let text = text.trim();
-    1 + text
-        .match_indices(['.', '?', '!'])
-        .filter(|(i, _)| text[i + 1..].starts_with(' ') && i + 2 < text.len())
-        .count()
+/// Whether a body is told rather than shown: over about 80 words of
+/// paragraphs, with nothing visual (a table, figure, code, quote or Max's
+/// own words) anywhere in them.
+fn told(body: &Body) -> bool {
+    fn shown(block: &Block) -> bool {
+        match block {
+            Block::Table(_) | Block::Figure(_) | Block::Code { .. } | Block::Quote(_) => true,
+            Block::Said { .. } => true,
+            Block::List { items, .. } => items.iter().any(|i| i.blocks.iter().any(shown)),
+            Block::Fold(fold) => fold.body.iter().any(shown),
+            Block::Para(_) => false,
+        }
+    }
+    fn words(block: &Block) -> usize {
+        match block {
+            Block::Para(inlines) => (inlines.iter())
+                .map(|i| match i {
+                    Inline::Text(t) => t.split_whitespace().count(),
+                    Inline::Link { words, .. } => words.split_whitespace().count(),
+                    _ => 0,
+                })
+                .sum(),
+            Block::List { items, .. } => items.iter().flat_map(|i| &i.blocks).map(words).sum(),
+            _ => 0,
+        }
+    }
+    !body.blocks.iter().any(shown) && body.blocks.iter().map(words).sum::<usize>() > 80
 }
 
-fn spot_name(spot: &Spot) -> &'static str {
+/// Whether `blocks` hold a figure anywhere: a list's items and a fold's
+/// body count, since the figure is still drawn there.
+fn pictured(blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| match b {
+        Block::Figure(_) => true,
+        Block::List { items, .. } => items.iter().any(|i| pictured(&i.blocks)),
+        Block::Fold(fold) => pictured(&fold.body),
+        Block::Quote(quoted) => pictured(quoted),
+        _ => false,
+    })
+}
+
+fn words(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// A now, as a use or a step writes it: over about fifteen words, and the
+/// inline problems in it.
+fn check_now(now: Option<&str>, at: &Spot, found: &mut Vec<Spotted>) {
+    let Some(now) = now else { return };
+    if words(now) > 15 {
+        found.push(Spotted {
+            at: at.clone(),
+            line: None,
+            problem: Problem::Wordy,
+        });
+    }
+    let (_, problems) = harness_body::inline(now, KINDS);
+    found.extend(problems.into_iter().map(|f| Spotted {
+        at: at.clone(),
+        line: None,
+        problem: f.problem,
+    }));
+}
+
+fn spot_name(spot: &Spot) -> String {
     match spot {
-        Spot::Lead => "The lead",
-        Spot::End => "Where this ends",
-        Spot::Now => "Where we are",
-        Spot::Step(_) => "A step",
-        Spot::Ask(_) => "An ask",
-        Spot::Why => "Why this route",
+        Spot::Lead => "The lead".into(),
+        Spot::End => "The end".into(),
+        Spot::Use(key) => format!("The use `{key}`"),
+        Spot::Now => "The now".into(),
+        Spot::Step(key) => format!("The step `{key}`"),
+        Spot::Ask(_) => "An ask".into(),
+        Spot::Why => "Why this route".into(),
     }
 }
 
@@ -336,13 +434,19 @@ pub fn explain(problem: &Problem) -> String {
         Problem::Kind { kind, kinds } => format!("`{kind}:` is not a kind the harness reads ({}), drawn as its words.", kinds.join(", ")),
         Problem::NotFound(of) => format!("{of:?} is not known, drawn as its words."),
         Problem::NoAlt => "an image with no alt text: say what it shows.".into(),
+        Problem::Picture { why } => format!("a picture drawn as its alt's words, since {why}. A picture is the label of the call whose result showed it to you (a `read` of the image file, or a screenshot), alone in its paragraph: `![what it shows](call-3fa2c1)`."),
         Problem::Misquoted => "words given as Max's that he did not say, drawn as a plain quote.".into(),
         Problem::Figure { error } => format!("a figure that would not draw: {error}"),
         Problem::Table { why } => format!("a table that reads badly: {why}."),
         Problem::Nested => "nested too deep, drawn as its text: folds do not nest, and nothing nests past 16 levels.".into(),
         Problem::Summary => "a fold's summary that is a label: say what is inside, in under 100 characters.".into(),
-        Problem::Lead => "over 70 characters, or the task's title again: the lead is the question, problem or news this moment turns on.".into(),
-        Problem::Claim => "more than one sentence, or over 160 characters: the claim is one sentence, and its body shows it.".into(),
+        Problem::Lead => "over 70 characters, or the task's title or the end's goal again: the lead is the question of an ask on your page, or else the one fact Max most needs, in a line.".into(),
+        Problem::Told => "told rather than shown: over 80 words of paragraphs with no table, figure, code or quote. Put what lines up in a table, the system in a figure, the log line as code, and keep only the sentences a picture can't carry.".into(),
+        Problem::Unseen => "no end, or an end with no figure: `describe` the `end`: the goal in a line, the system as it will be as a ```mermaid figure (what doesn't exist yet `planned`) or the mockup, and the uses, so Max can check you're aiming at the right thing before he reads where it stands.".into(),
+        Problem::Wordy => "too long to read at a glance: a goal is a line of about twenty words, and a use or a now a few words (\"You pan the map on your phone and it keeps up\", \"#284, live since 10:14\"); put the detail in a body.".into(),
+        Problem::NoNow => "no `now`: say where it stands in a few words (\"in review\", \"only in the mockups\", \"#284, live since 10:14\"); a done step's now is its proof, not its body.".into(),
+        Problem::Escaped => "line breaks that arrived as the two characters `\\n`, so it draws as one paragraph: send real line breaks.".into(),
+        Problem::Repeated => "the same words as a use's now: the use already says where Max stands, so say where this step's own work stands (\"in review\", \"1 of 4 clones points at it\").".into(),
     }
 }
 
@@ -372,7 +476,36 @@ fn present(state: &State, owner: TaskId, call: CallId) -> Result<Done, String> {
 #[serde(deny_unknown_fields)]
 struct DescribeIn {
     title: Option<String>,
+    end: Option<EndIn>,
     plan: Option<Vec<StepIn>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndIn {
+    goal: String,
+    shows: Option<String>,
+    #[serde(default)]
+    uses: Vec<UseIn>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UseIn {
+    key: String,
+    does: String,
+    stands: StandsIn,
+    now: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StandsIn {
+    Works,
+    Partly,
+    NotYet,
+    Broken,
+    Unknown,
 }
 
 #[derive(Deserialize)]
@@ -385,6 +518,7 @@ struct StepIn {
     #[serde(default)]
     said: SaidIn,
     failed: Option<String>,
+    now: Option<String>,
     body: Option<String>,
 }
 
@@ -398,9 +532,82 @@ enum SaidIn {
     Failed,
 }
 
-fn describe(owner: TaskId, input: Value) -> Result<Done, String> {
-    let DescribeIn { title, plan } = parse(input)?;
+/// The end as `describe` gives it, its problems listed in `found`.
+fn end_of(
+    given: EndIn,
+    values: &mut Vec<Bytes>,
+    found: &mut Vec<Spotted>,
+    cite: Cite,
+) -> Result<End, String> {
+    let EndIn { goal, shows, uses } = given;
+    let spot = |found: &mut Vec<Spotted>, at: &Spot, problem: Problem, line: Option<u32>| {
+        found.push(Spotted {
+            at: at.clone(),
+            line,
+            problem,
+        })
+    };
+    if words(&goal) > 20 {
+        spot(found, &Spot::End, Problem::Wordy, None);
+    }
+    let shows = match shows.map(cite) {
+        Some(markdown) => {
+            let (body, problems) = harness_body::body(&markdown, KINDS);
+            if !pictured(&body.blocks) {
+                spot(found, &Spot::End, Problem::Unseen, None);
+            }
+            for f in problems {
+                spot(found, &Spot::End, f.problem, f.line);
+            }
+            Some(stash(values, markdown))
+        }
+        None => {
+            spot(found, &Spot::End, Problem::Unseen, None);
+            None
+        }
+    };
+    let mut out: Vec<Use> = Vec::new();
+    for u in uses {
+        if out.iter().any(|o| o.key == u.key) {
+            return Err(format!("two uses have the key `{}`", u.key));
+        }
+        let at = Spot::Use(u.key.clone());
+        if words(&u.does) > 15 {
+            spot(found, &at, Problem::Wordy, None);
+        }
+        let stands = match u.stands {
+            StandsIn::Works => Stands::Works,
+            StandsIn::Partly => Stands::Partly,
+            StandsIn::NotYet => Stands::NotYet,
+            StandsIn::Broken => Stands::Broken,
+            StandsIn::Unknown => Stands::Unknown,
+        };
+        let now = u.now.filter(|n| !n.trim().is_empty());
+        if stands != Stands::Works && now.is_none() {
+            spot(found, &at, Problem::NoNow, None);
+        }
+        check_now(now.as_deref(), &at, found);
+        out.push(Use {
+            key: u.key,
+            does: u.does,
+            stands,
+            now,
+        });
+    }
+    Ok(End {
+        goal,
+        shows,
+        uses: out,
+    })
+}
+
+fn describe(state: &State, owner: TaskId, input: Value, cite: Cite) -> Result<Done, String> {
+    let DescribeIn { title, end, plan } = parse(input)?;
     let mut values = Vec::new();
+    let mut found: Vec<Spotted> = Vec::new();
+    let end = end
+        .map(|e| end_of(e, &mut values, &mut found, cite))
+        .transpose()?;
     let plan = match plan {
         None => None,
         Some(steps) => {
@@ -417,13 +624,33 @@ fn describe(owner: TaskId, input: Value) -> Result<Done, String> {
                         why: s.failed.unwrap_or_default(),
                     },
                 };
-                let body = s.body.map(|m| stash(&mut values, m));
+                let at = Spot::Step(s.key.clone());
+                let now = s.now.filter(|n| !n.trim().is_empty());
+                if matches!(said, Said::Done | Said::Doing) && s.of.is_none() && now.is_none() {
+                    found.push(Spotted {
+                        at: at.clone(),
+                        line: None,
+                        problem: Problem::NoNow,
+                    });
+                }
+                check_now(now.as_deref(), &at, &mut found);
+                let body = s.body.map(cite);
+                for markdown in body.iter() {
+                    let (_, problems) = harness_body::body(markdown, KINDS);
+                    found.extend(problems.into_iter().map(|f| Spotted {
+                        at: at.clone(),
+                        line: f.line,
+                        problem: f.problem,
+                    }));
+                }
+                let body = body.map(|m| stash(&mut values, m));
                 out.push(Step {
                     key: s.key,
                     title: s.title,
                     after: s.after,
                     of: s.of.as_deref().map(reference).transpose()?,
                     said,
+                    now,
                     body,
                 });
             }
@@ -440,16 +667,58 @@ fn describe(owner: TaskId, input: Value) -> Result<Done, String> {
             Some(out)
         }
     };
-    let said = match (&title, &plan) {
-        (_, Some(plan)) => format!("Described: a plan of {} steps.", plan.len()),
-        (Some(_), None) => "Described: the title is set.".to_string(),
-        (None, None) => "Nothing to describe: give a `title`, a `plan`, or both.".to_string(),
+    // A step's now that says again what a use's now says, in the end and
+    // plan given now or before.
+    let had = state.task(owner).and_then(|t| t.description.end.as_ref());
+    let uses = end.as_ref().or(had).map_or(&[][..], |e| &e.uses[..]);
+    let steps = plan
+        .as_ref()
+        .or(state.task(owner).and_then(|t| t.description.plan.as_ref()));
+    for step in steps.into_iter().flatten() {
+        let Some(now) = step.now.as_deref().map(str::trim) else {
+            continue;
+        };
+        if uses.iter().any(|u| {
+            u.now
+                .as_deref()
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(now))
+        }) {
+            found.push(Spotted {
+                at: Spot::Step(step.key.clone()),
+                line: None,
+                problem: Problem::Repeated,
+            });
+        }
+    }
+    // A plan with no end to go with it, given now or before.
+    if plan.as_ref().is_some_and(|p| !p.is_empty()) && end.is_none() && had.is_none() {
+        found.push(Spotted {
+            at: Spot::End,
+            line: None,
+            problem: Problem::Unseen,
+        });
+    }
+    let mut parts = Vec::new();
+    if title.is_some() {
+        parts.push("the title".to_string());
+    }
+    if let Some(end) = &end {
+        parts.push(format!("an end of {} uses", end.uses.len()));
+    }
+    if let Some(plan) = &plan {
+        parts.push(format!("a plan of {} steps", plan.len()));
+    }
+    let said = match parts.is_empty() {
+        true => {
+            "Nothing to describe: give a `title`, an `end`, a `plan`, or any of them.".to_string()
+        }
+        false => listed(&format!("Described: {}.", parts.join(", ")), found),
     };
     Ok(Done {
         values,
         facts: vec![Fact::Task(
             owner,
-            TaskEvent::Described(Description { title, plan }),
+            TaskEvent::Described(Description { title, end, plan }),
         )],
         said,
     })
@@ -516,6 +785,7 @@ fn ask(
     call: CallId,
     input: Value,
     mint: &dyn Fn(usize) -> EventId,
+    cite: Cite,
 ) -> Result<Done, String> {
     let a: AskIn = parse(input)?;
     let want = match a.want {
@@ -548,7 +818,10 @@ fn ask(
         },
     };
     let mut values = Vec::new();
-    let shows = a.shows.map(|m| stash(&mut values, m));
+    let shows = a.shows.map(cite);
+    let problems = (shows.iter()).flat_map(|m| harness_body::body(m, KINDS).1);
+    let problems: Vec<harness_body::Found> = problems.collect();
+    let shows = shows.map(|m| stash(&mut values, m));
     let ask = Ask {
         key: a.key.clone(),
         question: a.question,
@@ -612,14 +885,20 @@ fn ask(
     } else {
         "Asked"
     };
+    let said = format!(
+        "{verb} `{}` (`{}`): it is on your page from your next `present`, and Max's answer comes to you as a message when it settles. {then}{step}",
+        a.key,
+        made.label()
+    );
+    let found = (problems.into_iter()).map(|f| Spotted {
+        at: Spot::Ask(made),
+        line: f.line,
+        problem: f.problem,
+    });
     Ok(Done {
         values,
         facts,
-        said: format!(
-            "{verb} `{}` (`{}`): it is on your page from your next `present`, and Max's answer comes to you as a message when it settles. {then}{step}",
-            a.key,
-            made.label()
-        ),
+        said: listed(&said, found.collect()),
     })
 }
 
@@ -768,38 +1047,18 @@ fn completed(said: &str) -> (Bytes, Outcome) {
 /// The tool definitions.
 pub fn tools() -> Vec<Tool> {
     let markdown = |what: &str| json!({ "type": "string", "description": what });
-    let claim = |what: &str| {
-        json!({
-            "type": "object",
-            "properties": {
-                "says": { "type": "string", "description": what },
-                "shows": markdown("Body markdown that shows the claim, visual first.")
-            },
-            "required": ["says"],
-            "additionalProperties": false
-        })
-    };
     let definitions = [
         json!({
             "name": PAGE_WRITE,
-            "description": "Stage your whole page: the lead, where this ends, where we are, and why this route. Max sees it when you `present` it.",
+            "description": "Stage your page's written parts: the lead, the now and why this route. The harness draws the end from `describe` under the lead, then the now, then your plan with its asks, then why. Max sees it when you `present` it.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "lead": {
-                        "type": "object",
-                        "properties": {
-                            "title": { "type": "string", "description": "The question, problem or news this moment turns on, in under 70 characters." },
-                            "hook": { "type": "string", "description": "One or two sentences under it, when the title alone would not say why it matters now." }
-                        },
-                        "required": ["title"],
-                        "additionalProperties": false
-                    },
-                    "end": claim("Where this ends, in one sentence: the world when the work is done."),
-                    "now": claim("Where we are, in one sentence: the fact today."),
-                    "why": markdown("Why this route, in body markdown: the routes not taken and the calls you made for Max.")
+                    "lead": { "type": "string", "description": "The question of an ask on this page, or else the fact Max most needs: the problem or the news, bad news first. Under 70 characters; never a request, and never the end's goal again." },
+                    "now": markdown("How things are today, shown: a screenshot, the output, the log line, the table of what you checked and what each showed. What backs the lead and the uses' marks; not the end or the plan again. Body markdown."),
+                    "why": markdown("What he might overturn: the routes he'd think of and why not, the calls you made for him, where the plan stops short of the end. Body markdown; a table where they line up.")
                 },
-                "required": ["lead", "end", "now"],
+                "required": ["lead"],
                 "additionalProperties": false
             }
         }),
@@ -830,24 +1089,50 @@ pub fn tools() -> Vec<Tool> {
         }),
         json!({
             "name": DESCRIBE,
-            "description": "Say your title, your plan, or both: each replaces only itself. The plan is drawn on your page with your asks inside their steps.",
+            "description": "Say your title, where your work ends, your plan, or any of them: each replaces only itself. Max reads your end right under your page's lead, before anything else, and your plan last, with your asks inside their steps.",
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "What the work does, in Max's nouns." },
+                    "end": {
+                        "type": "object",
+                        "description": "Where the work is going, stepped back far enough that Max can tell you're aiming at the right thing: his goal, the system as it will be, and what he does with it. Replaces the end whole.",
+                        "properties": {
+                            "goal": { "type": "string", "description": "What he wants it for, in a line: the reason the system exists, as you understand it: \"Every agent's page puts you level with it in a minute's reading\"." },
+                            "shows": markdown("The system as it will be, as a figure: a ```mermaid block drawn top to bottom (`flowchart TB`, so it reads on a phone) of its parts, how they connect and where he is in it, with what doesn't exist yet `planned`, or the mockup. Then where your end departs from his words: quote them and say why, in a table. Body markdown."),
+                            "uses": {
+                                "type": "array",
+                                "description": "What he does with it once it's done, most important first.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "key": { "type": "string", "description": "Your name for it, unique in the end; never shown." },
+                                        "does": { "type": "string", "description": "Who does what, and what happens, in a line: \"You pan the map on your phone and it keeps up\"." },
+                                        "stands": { "type": "string", "enum": ["works", "partly", "not_yet", "broken", "unknown"], "description": "Whether it works today." },
+                                        "now": { "type": "string", "description": "Unless it works, where it stands, in a few words: \"only in the mockups\". Inline markdown." }
+                                    },
+                                    "required": ["key", "does", "stands"],
+                                    "additionalProperties": false
+                                }
+                            }
+                        },
+                        "required": ["goal", "uses"],
+                        "additionalProperties": false
+                    },
                     "plan": {
                         "type": "array",
-                        "description": "Every step, done ones included, in order. Replaces the plan whole.",
+                        "description": "The work from the now to the end, drawn last: every step, done ones included, in order. Replaces the plan whole.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "key": { "type": "string", "description": "Your name for it, unique in the plan; never shown." },
-                                "title": { "type": "string", "description": "What it makes true, short enough for a node." },
+                                "title": { "type": "string", "description": "What it makes true once done, in Max's nouns, short enough for a node." },
                                 "after": { "type": "array", "items": { "type": "string" }, "description": "The keys of the steps it waits on. Default: the step before it." },
                                 "of": { "type": "string", "description": "The live thing it is, once there is one: `task:<id>`." },
                                 "said": { "type": "string", "enum": ["planned", "doing", "done", "failed"] },
                                 "failed": { "type": "string", "description": "Why, when it failed." },
-                                "body": markdown("Body markdown: why this step, what it changes.")
+                                "now": { "type": "string", "description": "Where its own work stands today, in a few words: \"in review\", \"#284, live since 10:14\"; not its use's now again. A done step's is its proof. Needed on a step done or doing. Inline markdown." },
+                                "body": markdown("Body markdown: what the step changes and how, and why it is there if it is your own addition.")
                             },
                             "required": ["key", "title"],
                             "additionalProperties": false
@@ -865,9 +1150,9 @@ pub fn tools() -> Vec<Tool> {
                 "properties": {
                     "key": { "type": "string", "description": "Your name for it. Asking again under an open ask's key revises it." },
                     "question": { "type": "string", "description": "What he is asked, in words he can answer by talking." },
-                    "end": { "type": "string", "description": "What is true once it is answered and acted on." },
-                    "now": { "type": "string", "description": "Where it is now: inline markdown." },
-                    "why": { "type": "string", "description": "Why this ask gets from now to the end, and why it is his: inline markdown." },
+                    "end": { "type": "string", "description": "What is true once it is answered and acted on, in a few words: a part of your end." },
+                    "now": { "type": "string", "description": "Where that stands now, in a few words: inline markdown." },
+                    "why": { "type": "string", "description": "Why the answer gets from now to the end, and why it is his to give: inline markdown." },
                     "shows": markdown("Body markdown that shows the choice: the options as a table, a figure."),
                     "want": { "type": "string", "enum": ["go", "answer", "choose", "do"], "description": "go: his go before costly, outward or one-way work. answer: his words. choose: one of `options`. do: something only he can do, at `link`." },
                     "options": {
@@ -893,7 +1178,7 @@ pub fn tools() -> Vec<Tool> {
                     "paste": { "type": "string", "description": "Text he will need there, drawn with a copy button." },
                     "step": { "type": "string", "description": "The key of the plan step it unblocks." },
                     "about": { "type": "string", "description": "The live thing it is about: `task:<id>`." },
-                    "otherwise": { "type": "string", "description": "What you do meanwhile without his answer. Leave it out to wait for him." }
+                    "otherwise": { "type": "string", "description": "What you do meanwhile, as a sentence that stands alone: \"Until you answer, I build on the defaults.\" Leave it out to wait for him." }
                 },
                 "required": ["key", "question", "end", "now", "why", "want"],
                 "additionalProperties": false

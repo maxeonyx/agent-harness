@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{TaskId, Timestamp};
+use crate::id::{Digest, TaskId, Timestamp};
+use crate::resource::Version;
 
 /// The order in which waiting tasks should get Max's attention, as last
 /// decided, with a reason for each.
@@ -16,7 +17,9 @@ use crate::id::{TaskId, Timestamp};
 /// only when Max answers.
 ///
 /// The ranking only orders. It is keyed by task, so a ranked task that no longer
-/// waits drops out without anyone removing it. Tasks it has not placed come
+/// waits drops out without anyone removing it, and one that waits again
+/// after the ranking was stated is unplaced until a newer one places it: what
+/// it needs from Max is new. Tasks it has not placed come
 /// after the ranked ones, oldest first, so the next item exists the instant
 /// Max finishes one, and a slow, failed or usage-limited scheduler degrades
 /// to a plain first-in first-out queue marked unranked.
@@ -24,9 +27,17 @@ use crate::id::{TaskId, Timestamp};
 /// The scheduler is an ordinary standing task whose role holds only the
 /// brain's `attention` tool set, which
 /// shows it the queue (a [resource](crate::resource::ResourceKey) it
-/// observes, so a change to the queue wakes it, and changes that arrive
-/// while it thinks fold into its next turn) and gives it one effect: a new
-/// ranking. Max can reorder by hand with the same fact.
+/// observes, so a change to the queue wakes it, on a fresh root that shows
+/// the queue as it is, each placed task with its why; a change that arrives
+/// while it thinks is a notice in its next request) and gives it one
+/// effect: a new ranking. Max can reorder by hand with the same fact.
+///
+/// The resource's version is the unplaced tasks ([`unplaced`]), not the
+/// whole queue, so only what needs a ranking wakes the scheduler: a task
+/// that leaves the queue does not, since the ranking's order of the rest
+/// still holds, and its own ranking does not, since the call that states
+/// it observes the version that follows. So it ranks once per task that
+/// starts waiting, and cannot loop.
 ///
 /// **Vision.** The attention scheduler; "the harness schedules the user"
 /// (Max is the scarce resource every waiting task competes for); several
@@ -69,13 +80,27 @@ pub struct Queued {
     pub why: Option<String>,
 }
 
+/// The kind of the queue's resource, on the brain's limb.
+pub const QUEUE: &str = "queue";
+
+/// The version of the queue's resource: the tasks in `queue` the ranking
+/// has not placed, each with since when it waits.
+pub fn unplaced(queue: &[Queued]) -> Version {
+    let mut said = String::new();
+    for q in queue.iter().filter(|q| q.why.is_none()) {
+        said.push_str(&format!("{} {}\n", q.task, q.since.0));
+    }
+    Version::Is(Digest::of(said.as_bytes()))
+}
+
 impl Ranking {
     /// The queue in order: ranked tasks first, then the rest oldest first.
-    pub fn order(&self, mut queued: Vec<Queued>) -> Vec<Queued> {
+    /// The ranking was stated `at`: it places no task waiting since later.
+    pub fn order(&self, at: Timestamp, mut queued: Vec<Queued>) -> Vec<Queued> {
         queued.sort_by_key(|q| q.since);
         let mut ordered = Vec::with_capacity(queued.len());
         for ranked in &self.order {
-            if let Some(i) = queued.iter().position(|q| q.task == ranked.task) {
+            if let Some(i) = (queued.iter()).position(|q| q.task == ranked.task && q.since <= at) {
                 let mut q = queued.remove(i);
                 q.why = Some(ranked.why.clone());
                 ordered.push(q);

@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use harness_core::build::{Pathway, blames_build};
 use harness_core::id::ValueId;
-use harness_core::model_call::{Ending, Stop};
+use harness_core::model_call::{Cap, Ending, Stop};
 use harness_core::schema;
 use harness_core::state::State;
 use harness_core::task::Task;
@@ -74,17 +74,19 @@ impl fmt::Display for Failure {
 }
 
 /// Run the gate on the database at `db`, reading the role files in `roles`,
-/// launching `signed_out` ([`Opening::of`]) and listening as `listen` says,
+/// launching `signed_out` under `cap` ([`Opening::of`]) and listening as `listen` says,
 /// with `client`. Once it has decided, the
 /// fold, the port and its certificate go to `face`, which serves them
 /// read-only. Each pathway that passes is handed to `passed` with how long
 /// it took; every one that fails is returned. A pathway that cannot run
 /// without one before it is not run.
+#[expect(clippy::too_many_arguments)]
 pub fn gate(
     db: &Path,
     client: &Client,
     roles: Option<&Path>,
     signed_out: bool,
+    cap: Cap,
     listen: Listen,
     mut passed: impl FnMut(Pathway, Duration),
     face: impl FnOnce(&schema::Brain<Store>, TcpListener, Arc<rustls::ServerConfig>),
@@ -106,7 +108,7 @@ pub fn gate(
     check(Pathway::Fold, skipped, started);
 
     let started = Instant::now();
-    let opening = decide(&decider, roles, signed_out);
+    let opening = decide(&decider, roles, signed_out, cap);
     let decided = opening
         .as_ref()
         .map(|_| ())
@@ -164,10 +166,11 @@ fn decide(
     decider: &schema::Brain<Store>,
     roles: Option<&Path>,
     signed_out: bool,
+    cap: Cap,
 ) -> Result<Opening, String> {
     caught(|| {
         let at = decider.next();
-        let opening = Opening::of(decider.state(), at, roles, signed_out)?;
+        let opening = Opening::of(decider.state(), at, roles, signed_out, cap)?;
         let state = (opening.said(decider.state(), at))
             .map_err(|why| format!("the state refuses its launch: {why:?}"))?;
         let now = now();

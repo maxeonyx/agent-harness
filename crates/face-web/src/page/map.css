@@ -48,5 +48,42 @@
   .offscreen.under { opacity: 0; pointer-events: none; }
   .offscreen svg { position: absolute; left: -6px; top: -6px; width: 36px; height: 36px; overflow: visible; fill: var(--yours); filter: drop-shadow(0 2px 4px rgba(122, 60, 20, .35)); }
   .offscreen svg circle { fill: var(--paper); }
-  .offscreen.next::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--yours); animation: halo 2.2s var(--ease) infinite; }
+  .offscreen.next::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--gold); animation: halo 2.2s var(--ease) infinite; }
+
+  /* Gold: what needs Max, in order (gold.js). A number is a gold coin,
+     wherever it shows: the list, a node, a mark at the edge. */
+  #gold .n, .node .num, .offscreen::before {
+    display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--gold-edge);
+    background: radial-gradient(circle at 35% 30%, #fbe9ad, var(--gold) 48%, #b98a2a); color: var(--gold-ink);
+    font: 700 13px/1 var(--serif); font-variant-numeric: lining-nums tabular-nums;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 1px 3px rgba(122, 86, 10, .35);
+  }
+  .offscreen::before { content: attr(data-n); position: absolute; left: 3px; top: 3px; z-index: 1; width: 18px; height: 18px; font-size: 11px; box-shadow: none; }
+  .node .num { position: absolute; left: -36px; top: -29px; width: 21px; height: 21px; font-size: 12px; transition: transform .15s var(--ease); }
+  .node.first .num { left: -40px; top: -33px; width: 26px; height: 26px; font-size: 14.5px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 0 0 3px rgba(224, 180, 74, .3), 0 0 14px rgba(224, 180, 74, .7); }
+  .node.lit .num, .node:hover .num { transform: scale(1.2); }
+  /* The list: at the top left, over the map, clear of the open card. */
+  #gold { position: fixed; z-index: 26; top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left)); width: min(24em, calc(100vw - 24px)); max-height: calc(100dvh - 6em); overflow-y: auto; padding: .3em; border-radius: 14px; border: 1px solid var(--line); background: var(--paper); box-shadow: 0 10px 30px rgba(40, 30, 20, .12); transition: opacity .2s; }
+  #gold.right { left: auto; right: max(12px, env(safe-area-inset-right)); }
+  /* On a phone, the screen's width, with the same gutter each side. */
+  @media (max-width: 30em) { #gold { width: auto; right: max(12px, env(safe-area-inset-right)); } }
+  #gold.aside, #find:not([hidden]) ~ #gold { opacity: 0; pointer-events: none; }
+  #gold .item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .1em .65em; width: 100%; padding: .45em .6em; border-radius: 10px; text-align: left; }
+  #gold .item:hover { background: var(--hover); }
+  #gold .n { grid-row: 1 / span 2; align-self: start; }
+  #gold .name { font: 600 14px/24px var(--serif); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #gold .age { align-self: start; color: var(--faint); font-size: 12.5px; line-height: 24px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #gold .why { grid-column: 2 / -1; color: var(--muted); font-size: 13px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  /* Number 1: where to start. */
+  #gold .first { padding: .55em .6em; background: var(--gold-soft); }
+  #gold .first:hover { background: #f0e0b6; }
+  #gold .first .n { width: 32px; height: 32px; font-size: 17px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 0 0 3px rgba(224, 180, 74, .3), 0 0 14px rgba(224, 180, 74, .6); }
+  /* Its name wraps and its why has five lines: it is the one to read. */
+  #gold .first .name { padding: 5px 0; font-size: 16px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+  #gold .first .age { line-height: 32px; }
+  #gold .first .why { color: var(--ink); font-size: 13.5px; -webkit-line-clamp: 5; }
+  #gold .unranked { padding: .45em .65em .2em; color: var(--faint); font-size: 12.5px; }
+  #gold .item + .unranked { margin-top: .2em; border-top: 1px solid var(--line); }
+  #gold .more { width: 100%; padding: .4em .65em; border-radius: 10px; text-align: left; color: var(--muted); font-size: 13px; }
+  #gold .more:hover { background: var(--hover); color: var(--ink); }
 

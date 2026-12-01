@@ -2,12 +2,12 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR]
+//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK]
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
 //   node dev/drive.mjs log CHAT [--full]
-//   node dev/drive.mjs page [--size WxH[@DPR] | --size phone] [--timeout S] [--log FILE] STEP...
+//   node dev/drive.mjs page [--size WxH[@DPR] | --size phone] [--mic WAV] [--timeout S] [--log FILE] STEP...
 //   node dev/drive.mjs down [--wipe]
 //
 // A brain is everything in .drive.ignore/NAME/: its port, pid, database,
@@ -37,7 +37,8 @@
 // the claude.ai login in DB rather than the home brain's (the brain's
 // flags): an empty database is a brain that is signed out. `--roles DIR`
 // defines its roles from DIR rather than this clone's roles/, so a demo can
-// change one while it runs.
+// change one while it runs. `--cap FIVE_HOUR/WEEK` is the brain's: how full
+// the plan's windows may get before every task waits.
 //
 // `chat` starts a chat as Max does at a tab, with no browser (the `act`
 // example): in ROLE, working in DIR or in no directory, with WORDS as
@@ -50,7 +51,9 @@
 // and its children's.
 //
 // `page` opens the face in a fresh headless Chromium at 1920x1080 (or a
-// phone: 390x844, touch, twice the pixels) and runs the steps in order:
+// phone: 390x844, touch, twice the pixels), its microphone a tone or, with
+// `--mic WAV`, that recording played once from when it opens, and runs the
+// steps in order:
 //
 //   chat ROLE DIR WORDS  start a chat by the clicks Max makes: +, its
 //                        role, its working directory (- for none), the
@@ -162,8 +165,10 @@ async function up(brain, args) {
     return at < 0 ? [] : [name, path.resolve(args.splice(at, 2)[1] ?? fail(`${name} needs ${what}`))];
   };
   const flags = [...flag("--sample", "a WAV"), ...flag("--login", "a database")];
+  const cap = args.indexOf("--cap");
+  if (cap >= 0) flags.push(...args.splice(cap, 2));
   const roles = flag("--roles", "a directory")[1] ?? path.join(repo, "roles");
-  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR]");
+  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK]");
   const model = args[0] ?? "scripted";
   execFileSync("cargo", ["build", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
   await stop(brain);
@@ -395,7 +400,7 @@ function chromium() {
 class Browser {
   // Its Chromium stays in this process's group, so whatever kills the
   // group kills it too, and carries the brain's mark, so `down` finds it.
-  static async open(brain, size, log) {
+  static async open(brain, size, log, mic) {
     const profile = fs.mkdtempSync(path.join(brain.dir, "chrome-"));
     const proc = spawn(chromium(), [
       "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
@@ -404,6 +409,7 @@ class Browser {
       "--password-store=basic",
       // A microphone that plays a tone, granted without asking, so a page can dictate.
       "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+      ...(mic ? [`--use-file-for-fake-audio-capture=${mic}%noloop`] : []),
       `--window-size=${size.width},${size.height}`, "about:blank",
     ], { stdio: "ignore", env: { ...process.env, [brain.mark]: "1" } });
     const b = new Browser(proc, profile, size, log);
@@ -648,11 +654,12 @@ const steps = {
 
 async function page(brain, args) {
   let size = { width: 1920, height: 1080, dpr: 1, phone: false };
-  let log = brain.file("page.log");
+  let log = brain.file("page.log"), mic = null;
   while (args[0]?.startsWith("--")) {
     const [flag, value] = args.splice(0, 2);
     if (value === undefined) fail(`${flag} needs a value`);
     if (flag === "--log") log = path.resolve(value);
+    else if (flag === "--mic") mic = path.resolve(value);
     else if (flag === "--size" && value === "phone") size = { width: 390, height: 844, dpr: 2, phone: true };
     else if (flag === "--size") {
       const [, w, h, dpr = "1"] = value.match(/^(\d+)x(\d+)(?:@([\d.]+))?$/) ?? fail(`--size: not WxH[@DPR] or phone: ${value}`);
@@ -669,7 +676,7 @@ async function page(brain, args) {
   }
   const port = brain.port;
   if (!(await listening(port))) fail(`brain ${brain.name} does not listen on ${port}: node dev/drive.mjs up --brain ${brain.name}`);
-  const b = await Browser.open(brain, size, log);
+  const b = await Browser.open(brain, size, log, mic);
   let at = "loading the page";
   try {
     await b.send("Page.navigate", { url: `https://mx-hv-mj.local:${port}/` });

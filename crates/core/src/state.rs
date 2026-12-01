@@ -27,7 +27,7 @@ use crate::legacy::{self, LimbKind, Now};
 use crate::limb::{
     Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir,
 };
-use crate::model_call::{Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage};
+use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
 use crate::page::Page;
 use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::role::Role;
@@ -131,7 +131,8 @@ pub struct State {
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
-    ranking: Ranking,
+    /// The newest ranking, and when it was stated.
+    ranking: Option<(Ranking, Timestamp)>,
     focus: OrdMap<ReplicaId, TaskId>,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
@@ -420,6 +421,9 @@ pub enum Hold {
     /// ([`Ending::SignedOut`]) or at a launch ([`Fact::SignedOut`]): until
     /// Max signs in, which has no time of its own.
     SignedOut { since: Timestamp },
+    /// Max's cap ([`Cap`]): the newest reading of the plan's usage is at or
+    /// over it, until that window resets ([`State::capped`]).
+    Capped { until: Timestamp },
 }
 
 /// What a task is waiting on, and since when: the throbber, and the answer
@@ -552,6 +556,11 @@ pub enum Todo {
     Tidy(TaskId),
     /// An abandoned task's deadline has come: commit [`TaskEvent::Expired`].
     Expire(TaskId),
+    /// What in Max's queue needs a ranking moved to this version
+    /// ([`crate::attention::unplaced`]): commit the change to
+    /// [`State::queue_resource`], showing the queue as it is now, which
+    /// wakes the attention scheduler.
+    Queue(Version),
     /// The account waits for a sign-in ([`Hold::SignedOut`]): if the
     /// harness has a login now, commit [`Fact::SignedIn`]. Due until then.
     SignIn,
@@ -1011,7 +1020,15 @@ impl State {
                     },
                 );
             }
-            Fact::Ranking(ranking) => self.ranking = ranking.clone(),
+            Fact::Ranking(ranking) => {
+                let mut seen = BTreeSet::new();
+                for ranked in &ranking.order {
+                    if !self.tasks.contains_key(&ranked.task) || !seen.insert(ranked.task) {
+                        return Err(Rejected::Unknown);
+                    }
+                }
+                self.ranking = Some((ranking.clone(), record.at));
+            }
             Fact::Face(replica) => {
                 self.faces.insert(*replica);
             }
@@ -1545,7 +1562,7 @@ impl State {
         let context = task.context().ok_or(Rejected::Starting)?;
         if let Some(call) = compaction.by {
             let made = self.calls.get(&call).ok_or(Rejected::Unknown)?;
-            if !matches!(made.call.caller, Caller::Agent { task, .. } if task == id) {
+            if !matches!(made.call.caller, Caller::Agent { task, .. } if self.resumes(id, task)) {
                 return Err(Rejected::NotForTask);
             }
         }
@@ -1567,7 +1584,9 @@ impl State {
                 Rendered::Call(call) => {
                     let made = self.calls.get(call).ok_or(Rejected::Unknown)?;
                     let own = match made.call.caller {
-                        Caller::Agent { task, .. } | Caller::Background { task, .. } => task == id,
+                        Caller::Agent { task, .. } | Caller::Background { task, .. } => {
+                            self.resumes(id, task)
+                        }
                         Caller::Meta { call, .. } => Some(call) == compaction.by,
                         Caller::Max { .. } => false,
                     };
@@ -1594,6 +1613,21 @@ impl State {
             renders: compaction.renders.clone(),
         };
         Ok((compaction.carry_entry(), kept, compaction.report_entry()))
+    }
+
+    /// Whether `task` is `of` or resumes it, at any remove: a resume takes
+    /// on the results its source had yet to take in, a compaction call's
+    /// among them.
+    fn resumes(&self, mut task: TaskId, of: TaskId) -> bool {
+        loop {
+            if task == of {
+                return true;
+            }
+            match self.tasks.get(&task).map(|t| &t.origin) {
+                Some(Origin::Resume { from }) => task = *from,
+                _ => return false,
+            }
+        }
     }
 
     /// The task's latest checkpoint: the last entry on its chain since its
@@ -2341,10 +2375,11 @@ impl State {
             }
             Content::Words(words) => {
                 self.say(*words, delivery.to, mark);
-                // His reply to a page agrees with where it ends, unless the
-                // agent changes that after it.
+                // His reply to a page agrees with its end, unless the agent
+                // changes that after it.
+                let end = (self.tasks.get(&delivery.to)).and_then(|t| t.description.end.as_ref());
                 if let Some(page) = self.pages.get_mut(&delivery.to) {
-                    page.agree();
+                    page.agree(end);
                 }
             }
             Content::Prompt(Prompt::Lingering) => {
@@ -3064,24 +3099,55 @@ impl State {
         self.signed_out.is_some()
     }
 
+    /// The cap the brain was launched under.
+    pub fn cap(&self) -> Cap {
+        self.launch.as_ref().map(|(_, l)| l.cap).unwrap_or_default()
+    }
+
+    /// Until when the account is held at Max's cap, if it is at `now`: the
+    /// newest reading of the plan's usage ([`State::quota`]) has a window
+    /// at or over its cap that has not reset, and the latest of those
+    /// resets is when. A window that names no reset holds for five hours
+    /// from its reading. The cap is compared as a fraction, as the headers
+    /// report it: 0.57 * 100.0 is 56.99999999999999, so a window at
+    /// exactly 57% would pass a cap of 57 compared in percent. Only a
+    /// response's headers are a reading here, not the usage Max asks for
+    /// at the gauges, and nothing sends while every task waits.
+    pub fn capped(&self, now: Timestamp) -> Option<Timestamp> {
+        let cap = self.cap();
+        let ended = self.quota()?;
+        let quota = ended.quota.as_ref()?;
+        let over = |window: &Option<Window>, cap: Option<u8>| {
+            let (window, cap) = (window.as_ref()?, cap?);
+            let until = window
+                .resets
+                .unwrap_or(Timestamp(ended.at.at.0 + 5 * 60 * 60 * 1000));
+            (window.used >= f64::from(cap) / 100.0 && until > now).then_some(until)
+        };
+        over(&quota.five_hour, cap.five_hour).max(over(&quota.seven_day, cap.seven_day))
+    }
+
     /// What every ready task waits on at `now`, if anything: a sign-in
-    /// first, since it has no end of its own.
+    /// first, since it has no end of its own, then the plan's own limit,
+    /// then Max's cap.
     pub fn hold(&self, now: Timestamp) -> Option<Hold> {
         match self.signed_out {
             Some(since) => Some(Hold::SignedOut { since }),
-            None => self.limited(now).map(|until| Hold::Limited { until }),
+            None => (self.limited(now).map(|until| Hold::Limited { until }))
+                .or_else(|| self.capped(now).map(|until| Hold::Capped { until })),
         }
     }
 
     /// Whether the task faces Max, and so holds the [`crate::limb::MAX`]
-    /// set: it is user-facing or standing, or an autonomous fork or resume
-    /// of one that does, which continues a context whose root holds it.
+    /// set: it is user-facing, or an autonomous fork or resume of one that
+    /// does, which continues a context whose root holds it.
     pub fn faces_max(&self, task: TaskId) -> bool {
         let Some(t) = self.tasks.get(&task) else {
             return false;
         };
         match (t.mode, &t.origin) {
-            (Mode::UserFacing | Mode::Standing, _) => true,
+            (Mode::UserFacing, _) => true,
+            (Mode::Standing, _) => false,
             (Mode::Autonomous, Origin::Fork { from } | Origin::Resume { from }) => {
                 self.faces_max(*from)
             }
@@ -3516,7 +3582,20 @@ impl State {
                 })
             })
             .collect();
-        self.ranking.order(queued)
+        match &self.ranking {
+            Some((ranking, at)) => ranking.order(*at, queued),
+            None => Ranking::default().order(Timestamp(0), queued),
+        }
+    }
+
+    /// The resource of Max's queue, on the brain's limb, once it has one:
+    /// what the attention scheduler observes ([`crate::attention::unplaced`]).
+    pub fn queue_resource(&self) -> Option<ResourceKey> {
+        Some(ResourceKey {
+            limb: self.brain()?.id,
+            kind: crate::attention::QUEUE.into(),
+            name: "Max's queue".into(),
+        })
     }
 
     /// What a task's context embodies that has moved since, and that it has
@@ -3697,6 +3776,12 @@ impl State {
         todo.extend(connect.map(Todo::Connect));
         todo.extend(starting);
         todo.extend(self.looks_due().into_iter().map(Todo::Look));
+        if let Some(resource) = self.queue_resource() {
+            let version = crate::attention::unplaced(&self.queue());
+            if self.resources.get(&resource).map(|c| c.version) != Some(version) {
+                todo.push(Todo::Queue(version));
+            }
+        }
         // A brain shutting down starts nothing, and cuts what it has not
         // been able to finish by its deadline.
         if let Some(deadline) = self.shutdown {

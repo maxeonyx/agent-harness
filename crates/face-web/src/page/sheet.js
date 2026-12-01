@@ -1,4 +1,4 @@
-import { $, clock, diagram, el, panel, scrollEl } from "./base.js";
+import { $, diagram, el, fail, logEl, panel, scrollEl } from "./base.js";
 import { answer, answered } from "./compose.js";
 import { load, paintInto, wear } from "./theme.js";
 
@@ -9,30 +9,48 @@ import { load, paintInto, wear } from "./theme.js";
 // tokens on `.sheet` (theme.js `wear` sets them; sheet.css has the plain
 // default).
 //
-// Facing Max (`page.current`), the page is the card's reading: it follows
-// the chat, which scrolling up shows, and opens at its top. While the agent
-// works, its progress is the card's reading and the page is one line at the
-// top, which opens it.
-const sheetEl = $(".sheet", panel), lineEl = $(".sheet-line", panel);
-let opened = null, landed = null, unfolded = null;
+// A chat with a page shows it whole, the agent working or not, in the log
+// where it was presented (`placeSheet`): what came after it, down to what
+// streams now, follows it. The card opens at its top until this tab has
+// landed on that version, then at the live end; or at one of its asks
+// (`askTop`).
+const sheetEl = $(".sheet", panel);
+let unfolded = null;
+// The versions this tab has landed on, one key each (`shown`).
+const landed = new Set();
 
 // Draws `t`'s page, and says whether the card should open at its top
 // (then `sheetSeen`): the first time this tab shows this version in full.
 export function renderSheet(t) {
   const p = t.page;
-  if (opened && opened !== t.id) opened = null;
-  if (!p) { sheetEl.hidden = lineEl.hidden = true; sheetEl.drawn = null; return false; }
-  const full = p.current || opened === t.id;
-  lineEl.hidden = full;
-  sheetEl.hidden = !full;
-  if (!full) { line(p, t); return false; }
+  sheetEl.hidden = !p;
+  if (!p) { sheetEl.drawn = null; return false; }
   const key = JSON.stringify([t.id, p, t.look, unfolded]);
-  if (sheetEl.drawn !== key) { sheetEl.drawn = key; sheetEl.replaceChildren(...page(p, t)); dress(t); }
-  return landed !== shown(t);
+  if (sheetEl.drawn !== key) {
+    sheetEl.drawn = key;
+    try { sheetEl.replaceChildren(...page(p, t)); dress(t); }
+    catch (e) {
+      sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
+      fail(`drawing ${t.name}'s page`, e);
+    }
+  }
+  return !landed.has(shown(t));
 }
 // Each present is landed on once: a new version, or one presented again.
 const shown = (t) => `${t.id} ${t.page.version} ${t.page.held}`;
-export const sheetSeen = (t) => { landed = shown(t); };
+export const sheetSeen = (t) => { landed.add(shown(t)); };
+export const sheetUnseen = (t) => !!t?.page && !landed.has(shown(t));
+// Puts the page in the log just after `after`, the chunk of the response
+// that presented it; at the log's start for one the log does not draw (a
+// context compacted away), or with `after` null, at its end (a page stored
+// before pages said where they were presented, or a log still loading).
+export function placeSheet(after) {
+  const tail = $(".tail", logEl);
+  if (after === "start") { if (logEl.firstElementChild !== sheetEl) logEl.prepend(sheetEl); }
+  else if (after) { if (after.nextElementSibling !== sheetEl) after.after(sheetEl); }
+  else if (!tail) { if (logEl.lastElementChild !== sheetEl) logEl.append(sheetEl); }
+  else if (tail.previousElementSibling !== sheetEl) tail.before(sheetEl);
+}
 // Where the card lands on the page while it shows: its top, or with a quick
 // answer, the chat's line above it, the page folded below it.
 export function sheetTop() {
@@ -40,6 +58,16 @@ export function sheetTop() {
   const top = scrollEl.scrollTop + sheetEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
   return sheetEl.classList.contains("folded") ? Math.max(0, top + sheetEl.offsetHeight - scrollEl.clientHeight) : top;
 }
+// Where the card lands on the ask the call `call` made, unfolding the page
+// to reach it: its question at the top. Null when the page holds no such ask.
+export function askTop(t, call) {
+  if (sheetEl.hidden || !asksOf(t.page).includes(call)) return null;
+  if (sheetEl.classList.contains("folded")) { unfolded = `${t.id} ${t.page.held}`; renderSheet(t); }
+  const box = [...sheetEl.querySelectorAll(".ask")].find((a) => a.dataset.call === call);
+  return !box ? null : scrollEl.scrollTop + box.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - 16;
+}
+
+const asksOf = (p) => [...p.plan.flatMap((s) => s.asks), ...p.asks].map((a) => a.call);
 
 // The page wears its task's look: the theme's tokens, and its ground
 // painted behind the lead, once per task and width. A task with none wears
@@ -47,10 +75,9 @@ export function sheetTop() {
 const grounds = new Map();
 async function dress(t) {
   const lead = $(".lead", sheetEl);
-  if (!t.look) { sheetEl.removeAttribute("style"); lineEl.removeAttribute("style"); return; }
+  if (!t.look) { sheetEl.removeAttribute("style"); return; }
   const theme = await load(t.look.theme);
   await wear(sheetEl, theme);
-  await wear(lineEl, theme);
   if (!lead?.isConnected) return;
   const at = `${t.id} ${lead.clientWidth} ${lead.clientHeight}`;
   let ground = grounds.get(t.id);
@@ -65,22 +92,19 @@ async function dress(t) {
 }
 const redraw = () => sheetEl.dispatchEvent(new CustomEvent("sheet", { bubbles: true }));
 
-function line(p, t) {
-  lineEl.replaceChildren(el("span", "title", p.lead.title), ...(p.lead.hook ? [el("span", "hook", p.lead.hook)] : []));
-  lineEl.onclick = () => { opened = t.id; landed = null; lineEl.dispatchEvent(new CustomEvent("sheet", { bubbles: true })); };
-}
-
-// The parts in the one order Max reads them, none of them named: each
-// claim frames its part in its own words. Presented again unchanged with a
-// quick answer, the answer is the chat's line above the page, which folds to
-// its lead, saying when it was checked; a press opens the rest. A lead new
-// to this tab fills the first screen; once seen, it is a short band.
+// The parts in the one order Max reads them, none of them named, and no
+// line about the page itself: the lead, the end, the now, the plan with
+// its asks (and asks no step holds), why. Presented again unchanged with a
+// quick answer and nothing in the end moved since Max agreed with it, the
+// answer is the chat's line above the page, which folds to its lead; a press
+// opens the rest. A lead new to this tab stands taller, with the end still
+// starting on the first screen; once seen, it is a short band.
 function page(p, t) {
-  const held = p.quick && p.held > p.at;
-  const lead = el("header", `lead${landed === shown(t) ? "" : " new"}`);
-  lead.append(el("h1", null, p.lead.title));
-  if (p.lead.hook) lead.append(el("p", "hook", p.lead.hook));
-  if (held) lead.append(el("p", "checked", `Still holds, checked ${clock(p.held)}`));
+  const e = p.end;
+  const moved = e != null && (e.goal_changed || e.shows_changed || e.uses.some((u) => u.changed));
+  const held = p.quick && p.held > p.at && !moved;
+  const lead = el("header", `lead${landed.has(shown(t)) ? "" : " new"}`);
+  lead.append(el("h1", null, p.lead));
   const out = [lead];
   const at = `${t.id} ${p.held}`;
   sheetEl.classList.toggle("folded", held && unfolded !== at);
@@ -88,9 +112,10 @@ function page(p, t) {
     lead.onclick = () => { unfolded = at; redraw(); };
     return out;
   }
-  out.push(end(p.end), claim("now", p.now));
-  if (p.asks.length) out.push(part("asks", p.asks.map((a) => ask(a, t.id))));
+  if (e != null) out.push(part("end", ends(e)));
+  if (p.now != null) out.push(part("now", blocks(p.now.blocks)));
   if (p.plan.length) out.push(part("plan", [plan(p.plan, t.id)]));
+  if (p.asks.length) out.push(part("asks", p.asks.map((a) => ask(a, t.id))));
   if (p.why) out.push(part("why", blocks(p.why.blocks)));
   return out;
 }
@@ -99,42 +124,58 @@ function part(cls, children) {
   s.append(...children);
   return s;
 }
-const claim = (cls, c) => part(cls, [el("p", "says", c.says), ...(c.shows ? blocks(c.shows.blocks) : [])]);
-// Where this ends: folded to its claim once Max has agreed with it, and
-// marked in the gutter when it changed since.
-function end(e) {
-  if (!e.agreed) {
-    const s = claim("end", e);
-    s.classList.toggle("changed", e.changed);
-    return s;
+// The end: what Max wants it for, the system as it will be, and what he
+// does with it. A use reads aim first, unlike a step: what he does, then
+// its mark and where it stands today, so the uses read as the end and not
+// as the plan's first steps. What moved since he agreed with it carries
+// the gutter bar.
+const MARK = { done: "✓", failed: "✕", yours: "●", working: "◐", planned: "○", unknown: "?" };
+const bar = (cls, changed) => `${cls}${changed ? " changed" : ""}`;
+function ends(e) {
+  const out = [el("p", bar("goal", e.goal_changed), e.goal)];
+  if (e.shows) { const s = el("div", bar("shows", e.shows_changed)); s.append(...blocks(e.shows.blocks)); out.push(s); }
+  if (e.uses.length) {
+    const ul = el("ul", "uses");
+    for (const u of e.uses) {
+      const li = el("li", bar(`use ${u.state}`, u.changed));
+      const stands = el("span", "stands");
+      stands.append(el("span", "mark", MARK[u.state] ?? "○"));
+      if (u.now != null) stands.append(inlines(u.now, "span", "now"));
+      li.append(el("span", "does", u.does), stands);
+      ul.append(li);
+    }
+    out.push(ul);
   }
-  const d = el("details");
-  d.append(el("summary", "says", e.says), ...(e.shows ? blocks(e.shows.blocks) : []));
-  return part("end agreed", [d]);
+  return out;
 }
-
-const MARK = { done: "✓", failed: "✕", yours: "●", working: "◐", planned: "○" };
+// The plan: each step one line, its mark, what it makes true and where it
+// stands now, so it reads as a checklist. A step in play or ahead adds its
+// body; a step behind him is its line alone.
 function plan(steps, key) {
   const ol = el("ol", "steps");
   for (const s of steps) {
     const li = el("li", `step ${s.state}`);
     const head = el("div", "head");
-    head.append(el("span", "mark", MARK[s.state] || "○"), el("span", "title", s.title || s.key));
+    head.append(el("span", "mark", MARK[s.state] ?? "○"), el("span", "title", s.title ?? s.key));
+    if (s.now != null) head.append(inlines(s.now, "span", "now"));
     li.append(head);
-    if (s.failed) li.append(el("p", "failed", s.failed));
-    if (s.body) li.append(...blocks(s.body.blocks));
+    if (s.failed != null) li.append(el("p", "failed", s.failed));
+    if (s.body != null && s.state !== "done") li.append(...blocks(s.body.blocks));
     li.append(...s.asks.map((a) => ask(a, key)));
     ol.append(li);
   }
   return ol;
 }
 
-// An ask: the question, what answering it needs, and what happens without
-// an answer. A press is held with what he types or dictates until he sends
+// An ask, standing on its own: the question; where it ends (a hollow ring)
+// and where it is now (a filled dot), end first as a step reads; why it is
+// his; what shows it; the answers; and what the agent does without one, in
+// its own words. A press is held with what he types or dictates until he sends
 // it, which carries both; pressing again takes it back. "Wrong question"
 // is always last.
 function ask(a, key) {
   const box = el("div", "ask");
+  box.dataset.call = a.call;
   box.append(el("p", "question", a.question));
   // Settled, it stays where it was, quiet, saying how it settled.
   if (a.settled != null) {
@@ -142,8 +183,9 @@ function ask(a, key) {
     box.append(el("p", "how", a.settled));
     return box;
   }
-  const said = [...(a.now?.length ? [inlines(a.now, "p", "now")] : []), ...(a.why?.length ? [inlines(a.why, "p", "why")] : [])];
-  box.append(...said);
+  if (a.end?.length) { const e = el("p", "end"); e.append(el("span", "ring", "○"), a.end); box.append(e); }
+  if (a.now?.length) { const n = inlines(a.now, "p", "now"); n.prepend(el("span", "dot", "●")); box.append(n); }
+  if (a.why?.length) box.append(inlines(a.why, "p", "why"));
   if (a.shows) box.append(...blocks(a.shows.blocks));
   const want = a.want;
   const choices = el("div", "choices");
@@ -157,7 +199,7 @@ function ask(a, key) {
   }
   choices.append(press("Wrong question", "Reject"));
   box.append(choices);
-  if (a.otherwise) box.append(el("p", "otherwise", `Otherwise: ${a.otherwise}`));
+  if (a.otherwise != null) box.append(el("p", "otherwise", a.otherwise));
   return box;
 }
 // One answer's pill: armed while its press is held. One press per ask, so
@@ -211,8 +253,36 @@ function figure(f) {
   const fig = el("figure");
   if (f.Mermaid) { const pre = code("mermaid", f.Mermaid.source); fig.append(pre); diagram(pre, f.Mermaid.source); }
   else if (f.Svg) fig.innerHTML = DOMPurify.sanitize(f.Svg.source, { USE_PROFILES: { svg: true, svgFilters: true } });
-  else if (f.Images) fig.append(...f.Images.map((i) => el("span", "image", i.alt)));
+  else if (f.Images) fig.append(pictures(f.Images));
   return fig;
+}
+// Pictures (body.rs `Image`), each opening at full size when tapped. One
+// spans the column. Two or more share rows at one height, each with its alt
+// under it, since there the alt tells them apart: once a picture's shape is
+// known it takes the row's width in proportion to it, so a phone beside a
+// desktop, or a set of thumbnails, fills each row evenly at any width.
+function pictures(list) {
+  const one = list.length === 1;
+  const box = el("div", one ? "picture" : "pictures");
+  for (const i of list) {
+    const a = el("a");
+    a.href = `/picture/${i.value}`;
+    a.target = "_blank";
+    const img = el("img");
+    img.src = a.href;
+    img.alt = i.alt;
+    a.append(img);
+    if (!one) {
+      a.append(el("span", "alt", i.alt));
+      img.addEventListener("load", () => {
+        const shape = img.naturalWidth / img.naturalHeight, row = Math.min(180, box.clientWidth / 3);
+        a.style.flex = `${shape} 1 ${shape * row}px`;
+        a.style.maxWidth = `${shape * row * 2}px`;
+      }, { once: true });
+    }
+    box.append(a);
+  }
+  return box;
 }
 function table(t) {
   const tb = el("table");

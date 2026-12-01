@@ -266,6 +266,43 @@ pub struct Quota {
     pub seven_day: Option<Window>,
 }
 
+/// How much of each of the plan's windows Max lets the harness reach, in
+/// percent: at or over one, every task waits until that window resets
+/// ([`crate::state::Hold::Capped`]).
+///
+/// **Concept.** A hard governor, apart from agents being frugal: "it's
+/// what would let me leave it running". The plan is shared with everything
+/// else Max runs on it, and the harness sees the whole account's
+/// utilisation on each response ([`Quota`]), so the cap is on the account:
+/// what is left above it is his. A window with no cap is not held. Said at
+/// each launch ([`crate::build::Launched::cap`]), by `harness-brain --cap`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cap {
+    pub five_hour: Option<u8>,
+    pub seven_day: Option<u8>,
+}
+
+impl Cap {
+    /// `FIVE_HOUR/WEEK` in percent, either side empty for no cap on that
+    /// window: `60/50`, `/50`.
+    pub fn parse(s: &str) -> Result<Cap, String> {
+        let (five_hour, seven_day) = s
+            .split_once('/')
+            .ok_or("expected FIVE_HOUR/WEEK in percent, as 60/50")?;
+        let percent = |s: &str| match s {
+            "" => Ok(None),
+            s => match s.parse::<u8>() {
+                Ok(p) if p <= 100 => Ok(Some(p)),
+                _ => Err(format!("{s} is not a percentage from 0 to 100")),
+            },
+        };
+        Ok(Cap {
+            five_hour: percent(five_hour)?,
+            seven_day: percent(seven_day)?,
+        })
+    }
+}
+
 /// One of the plan's usage windows.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Window {

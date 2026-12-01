@@ -23,7 +23,7 @@ use harness_core::limb::{
 };
 use harness_core::live::Live;
 use harness_core::message;
-use harness_core::model_call::{Ending, ModelCall, ModelCallEvent, Stop, Window};
+use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Window};
 use harness_core::schema::{self, Record};
 use harness_core::state::{State, Todo};
 use harness_core::task::{
@@ -43,7 +43,7 @@ use harness_store::Store;
 use crate::roles;
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
-use harness_program::{history, max, page, policy, render, web};
+use harness_program::{attention, history, max, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -188,6 +188,7 @@ impl Opening {
         at: Time,
         roles: Option<&Path>,
         signed_out: bool,
+        cap: Cap,
     ) -> Result<Opening, String> {
         let exe = std::env::current_exe()
             .and_then(std::fs::read)
@@ -197,6 +198,7 @@ impl Opening {
             source: crate::SOURCE.parse().ok(),
             limbs: limb_builds(),
             how: launch_how(state),
+            cap,
         })];
         // Signed out with nothing refused yet: wait for a sign-in now.
         if signed_out && !state.signed_out() {
@@ -389,10 +391,12 @@ impl Brain {
             Todo::Pressed(call) => {
                 let state = self.state();
                 match page::pressed(state, &|v| self.value(v), call) {
-                    Ok(done) => self.append(Batch {
-                        values: done.values,
-                        facts: done.facts,
-                    }),
+                    Ok(done) => {
+                        self.append(Batch {
+                            values: done.values,
+                            facts: done.facts,
+                        });
+                    }
                     Err(why) => errln!("harness-brain: Max's press on {call}: {why}"),
                 }
             }
@@ -402,18 +406,21 @@ impl Brain {
                     false => self.settle_scope(call),
                 }
             }
-            Todo::Background(_, calls) => self.append(Batch {
-                values: Vec::new(),
-                facts: (calls.into_iter())
-                    .map(|call| Fact::Call(call, CallEvent::Backgrounded))
-                    .collect(),
-            }),
+            Todo::Background(_, calls) => {
+                self.append(Batch {
+                    values: Vec::new(),
+                    facts: (calls.into_iter())
+                        .map(|call| Fact::Call(call, CallEvent::Backgrounded))
+                        .collect(),
+                });
+            }
             Todo::Linger(task) => self.prompt(task, Prompt::Lingering),
             Todo::Look(task) => {
                 if let Some(look) = self.state().look_for(task) {
                     self.fact(Fact::Task(task, TaskEvent::Looked(look)));
                 }
             }
+            Todo::Queue(version) => self.queue_moved(version, now),
             Todo::Park(task) => self.prompt(task, Prompt::Park),
             Todo::Resume(task) => self.prompt(task, Prompt::Resume),
             Todo::SignIn => {
@@ -659,6 +666,7 @@ impl Brain {
             max::SET => max::set(self.brain, &starts()?, dir),
             web::SET => web::set(),
             history::SET => history::set(self.brain),
+            attention::SET => attention::set(self.brain, state, &|v| self.value(v), now()),
             // A set with nothing for an agent, such as `roles`.
             name => ToolSet {
                 name: name.to_owned(),
@@ -738,11 +746,11 @@ impl Brain {
 
     /// Say a move of a task's head. Its limbs watch what it embodies
     /// through their rows.
-    fn moved(&mut self, id: TaskId, movement: Move, values: Vec<Bytes>) {
+    fn moved(&mut self, id: TaskId, movement: Move, values: Vec<Bytes>) -> bool {
         self.append(Batch {
             values,
             facts: vec![Fact::Task(id, TaskEvent::Moved(movement))],
-        });
+        })
     }
 
     /// Compact the task if the round of its compaction call is over: what
@@ -800,7 +808,10 @@ impl Brain {
             calls: &calls,
         };
         let report = ask.report.map(|r| words(&r));
-        self.compacted(task, Some(call), onto, carry, values, report);
+        if !self.compacted(task, Some(call), onto, carry, values, report) {
+            // Otherwise the next send would ask for the same compaction.
+            self.fail_task(task.id, "its compaction was refused, a bug in the brain");
+        }
         true
     }
 
@@ -814,7 +825,7 @@ impl Brain {
         carry: render::Carry,
         mut values: Vec<Bytes>,
         report: Option<Bytes>,
-    ) {
+    ) -> bool {
         let since = match &onto {
             Onto::Checkpoint(at) => Some(*at),
             Onto::Fresh(_) => None,
@@ -835,7 +846,7 @@ impl Brain {
         };
         values.push(content);
         values.extend(report);
-        self.moved(task.id, Move::Compact(Box::new(compaction)), values);
+        self.moved(task.id, Move::Compact(Box::new(compaction)), values)
     }
 
     // Requests.
@@ -902,6 +913,34 @@ impl Brain {
                     };
                     let onto = Onto::Fresh(Box::new(start));
                     self.compacted(&task, None, onto, carry, values, None);
+                }
+                return;
+            }
+            // A standing task woken after its turn ended starts again from
+            // a new root, which shows what it watches as it is now
+            // ([`Mode::Standing`]).
+            Some((
+                _,
+                Ending::Responded {
+                    stop: Stop::EndTurn,
+                    ..
+                },
+            )) if task.mode == Mode::Standing && !ending => {
+                if let Some((start, values)) = self.restart(id) {
+                    let carry = render::Carry {
+                        summary: None,
+                        why: render::Why::Woke,
+                        words: &[],
+                        calls: &[],
+                    };
+                    let onto = Onto::Fresh(Box::new(start));
+                    if !self.compacted(&task, None, onto, carry, values, None) {
+                        // Otherwise the next send would start it again.
+                        self.fail_task(
+                            id,
+                            "its new root on waking was refused, a bug in the brain",
+                        );
+                    }
                 }
                 return;
             }
@@ -1077,6 +1116,7 @@ impl Brain {
             return match call.tool.as_str() {
                 web::USAGE => self.read_usage(id, &call),
                 history::FIND | history::CONTEXT => self.history(id, &call),
+                attention::RANK => self.rank(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 _ => self.spawn(id, &call),
             };
@@ -1124,6 +1164,59 @@ impl Brain {
         };
         settle(id, said, &mut batch);
         self.answer(id, batch)
+    }
+
+    /// Run the scheduler's `rank`: the new ranking is stated in the batch
+    /// that dispatches and settles it, and the call observes the queue's
+    /// resource as the ranking leaves it.
+    fn rank(&mut self, id: CallId, call: &Call) {
+        if !matches!(call.caller, Caller::Agent { .. }) {
+            let said = format!("The harness offers Max no tool `{}`.", call.tool);
+            return self.fail_call(id, &said);
+        }
+        let input = self.arguments(call.input);
+        let mut batch = Batch {
+            values: Vec::new(),
+            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
+        };
+        match attention::rank(self.state(), &input, now()) {
+            Ok((ranking, said, observes)) => {
+                let output = Output {
+                    model: said.id(),
+                    full: None,
+                    observes: observes.into_iter().collect(),
+                };
+                batch.values.push(said);
+                batch.facts.push(Fact::Ranking(ranking));
+                batch.facts.push(Fact::Call(
+                    id,
+                    CallEvent::Settled(Outcome::Completed(output)),
+                ));
+            }
+            Err(why) => settle(id, Err(why), &mut batch),
+        }
+        self.answer(id, batch)
+    }
+
+    /// Commit the change to Max's queue's resource, showing the queue as it
+    /// is now: what wakes the attention scheduler.
+    fn queue_moved(&mut self, version: harness_core::resource::Version, now: Timestamp) {
+        let state = self.state();
+        let Some(resource) = state.queue_resource() else {
+            return;
+        };
+        let shown = attention::shown(state, &|v| self.value(v), &state.queue(), now, false);
+        let shown = Bytes::from(shown.as_str());
+        self.append(Batch {
+            facts: vec![Fact::Change(harness_core::resource::Change {
+                resource,
+                version,
+                by: None,
+                content: Some(shown.id()),
+                wakes: false,
+            })],
+            values: vec![shown],
+        });
     }
 
     /// Run an agent's page or ask tool, settling it in the batch of its
@@ -1776,11 +1869,16 @@ comes to you as a message. `stop` it to close it.",
 
     /// Say the brain's own batch, at [`schema::Brain::next`], which the ids
     /// it creates are minted from. A refusal is a bug in the brain: nothing
-    /// is written, and it stops.
-    fn append(&mut self, batch: Batch) {
+    /// is written and it is logged, but the brain carries on, since one bad
+    /// batch must not take down every chat. False when refused.
+    fn append(&mut self, batch: Batch) -> bool {
         let shown: String = format!("{:?}", batch.facts).chars().take(600).collect();
-        if let Err(why) = self.say(batch) {
-            panic!("the brain refuses its own batch ({why:?}): {shown}");
+        match self.say(batch) {
+            Ok(()) => true,
+            Err(why) => {
+                errln!("harness-brain: a bug: it refused its own batch ({why:?}): {shown}");
+                false
+            }
         }
     }
 
@@ -2216,13 +2314,14 @@ fn define(state: &State, facts: &mut Vec<Fact>, limb: Limb) -> LimbId {
 }
 
 /// The brain's own limb, with the tool sets it offers: `meta`, `max`,
-/// `web`, `history`, and `roles` over the role files in `roles`.
+/// `web`, `history`, `attention`, and `roles` over the role files in `roles`.
 fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
     let mut offers = vec![
         offer(meta::SET, "{}"),
         offer(max::SET, "{}"),
         offer(web::SET, "{}"),
         offer(history::SET, "{}"),
+        offer(attention::SET, "{}"),
     ];
     offers.extend(roles.map(|dir| {
         roles::Settings {

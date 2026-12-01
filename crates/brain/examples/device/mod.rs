@@ -268,6 +268,19 @@ impl Device {
     /// the directory `dir` on the brain's machine for a role that works in
     /// one, and in none for a role that does not.
     pub fn chat(&mut self, role: RoleId, dir: Option<&str>, text: &str) -> (u64, TaskId) {
+        self.start(role, dir, text, Mode::UserFacing)
+    }
+
+    /// Max starts a task in `role` in `mode`, as [`Device::chat`] does: a
+    /// standing one, such as the attention scheduler, waits for what its
+    /// context embodies to change rather than for him.
+    pub fn start(
+        &mut self,
+        role: RoleId,
+        dir: Option<&str>,
+        text: &str,
+        mode: Mode,
+    ) -> (u64, TaskId) {
         // Each fact's id is the event of its own index in the batch.
         let task = TaskId(self.tab.next().event(0));
         let workdir = dir.map(|dir| Workdir {
@@ -296,7 +309,7 @@ impl Device {
                         workdir,
                         places: Default::default(),
                     },
-                    mode: Mode::UserFacing,
+                    mode,
                     mandate: Mandate {
                         text: mandate.id(),
                         brief: None,

@@ -93,7 +93,9 @@
 //! forever: the build is a hash of the page's files and the wasm, so a
 //! change to any of them is a new path, and a module's relative imports all
 //! come from the build the document named. A build that is not the one
-//! served now is not found. Only what the browser itself holds an identity
+//! served now is not found, so `/wiring` names the build served now, and a
+//! tab on another reloads onto it once that loses nothing (`page/tab.js`).
+//! Only what the browser itself holds an identity
 //! by keeps a fixed path, unstored: the service worker (`/page/sw.js`), the
 //! web app manifest (`/page/manifest.webmanifest`) and its icon
 //! (`/icon.png`).
@@ -113,6 +115,7 @@
 //!   participant brain as The brain
 //!   page->>page: Max presses the microphone: the page makes 16-bit PCM<br/>compose.js dictate: getUserMedia, an AudioWorklet
 //!   page->>face: open the dictation socket<br/>wss /dictation?rate=Hz: Face::dictate
+//!   Note over page: what the microphone hears while the socket opens is held, and sent first once it is open
 //!   face->>api: open the speech stream with the login's token, and keep it alive<br/>Dictation::relay, session, connect: wss, KeepAlive
 //!   face-->>page: listening
 //!   loop until Max stops
@@ -415,6 +418,7 @@ impl<S: Source> Face<S> {
                 let dictation = self.wiring.dictation.as_ref();
                 let checking = self.include.get().is_none().then_some(&self.wiring.source);
                 let can = json!({
+                    "build": self.build().ok(),
                     "checking": checking,
                     "dictation": dictation.is_some(),
                     "sample": dictation.is_some_and(Dictation::has_sample),
@@ -498,6 +502,9 @@ impl<S: Source> Face<S> {
                 }
                 if let Some(at) = path.strip_prefix("/image/") {
                     return self.image(&mut stream, at);
+                }
+                if let Some(at) = path.strip_prefix("/picture/") {
+                    return self.picture(&mut stream, at);
                 }
                 if let Some(at) = path.strip_prefix("/context/") {
                     if let Ok(head) = at.parse() {
@@ -679,6 +686,19 @@ impl<S: Source> Face<S> {
         http::respond(stream, "application/json", &body, forever)
     }
 
+    /// `/picture/VALUE`: a page's picture ([`harness_core::body::Image`]),
+    /// the one image in the value of the call result that showed it; stored
+    /// by the browser forever, since a value is its bytes.
+    fn picture(&self, stream: &mut impl Write, at: &str) -> io::Result<()> {
+        let blocks = (at.parse::<ValueId>().ok())
+            .and_then(|v| self.source.value(v))
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        match blocks {
+            Some(blocks) => nth_image(stream, blocks, 0),
+            None => http::not_found(stream),
+        }
+    }
+
     /// `/image/ENTRY/N`: the `N`th image of entry ENTRY's content, as
     /// [`by_reference`] numbers them; stored by the browser forever, since
     /// an entry is its bytes.
@@ -694,24 +714,30 @@ impl<S: Source> Face<S> {
             _ => return http::not_found(stream),
         };
         let blocks = self.source.value(content);
-        let Some(mut blocks) = blocks.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
-            return http::not_found(stream);
-        };
-        let (mut i, mut found) = (0, None);
-        image::each_image(&mut blocks, &mut |source| {
-            if i == n {
-                let kind = source["media_type"]
-                    .as_str()
-                    .filter(|k| k.starts_with("image/"));
-                found = image::decoded(source)
-                    .map(|bytes| (kind.unwrap_or("application/octet-stream").to_owned(), bytes));
-            }
-            i += 1;
-        });
-        match found {
-            Some((kind, bytes)) => http::respond(stream, &kind, &bytes, true),
+        match blocks.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+            Some(blocks) => nth_image(stream, blocks, n),
             None => http::not_found(stream),
         }
+    }
+}
+
+/// The `n`th image at any depth of `blocks`, content blocks that are
+/// immutable bytes, so the browser keeps it forever.
+fn nth_image(stream: &mut impl Write, mut blocks: Value, n: usize) -> io::Result<()> {
+    let (mut i, mut found) = (0, None);
+    image::each_image(&mut blocks, &mut |source| {
+        if i == n {
+            let kind = source["media_type"]
+                .as_str()
+                .filter(|k| k.starts_with("image/"));
+            found = image::decoded(source)
+                .map(|bytes| (kind.unwrap_or("application/octet-stream").to_owned(), bytes));
+        }
+        i += 1;
+    });
+    match found {
+        Some((kind, bytes)) => http::respond(stream, &kind, &bytes, true),
+        None => http::not_found(stream),
     }
 }
 

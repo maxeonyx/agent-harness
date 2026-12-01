@@ -32,15 +32,88 @@ pub struct Found {
 /// A body's blocks, and its problems. `kinds` are the item kinds a live
 /// name may have (`github.pr`).
 pub fn body(markdown: &str, kinds: &[&str]) -> (Body, Vec<Found>) {
+    let (body, mut found) = read(markdown, kinds);
+    // A body escaped twice: its line breaks came as the two characters,
+    // read in its prose, since `\n` inside code is literal text.
+    if !markdown.contains('\n') && body.blocks.iter().any(|b| prose_has(b, "\\n")) {
+        found.push(Found {
+            line: None,
+            problem: Problem::Escaped,
+        });
+    }
+    (body, found)
+}
+
+/// Whether `block`'s prose, outside code and Max's quoted words, contains
+/// `text`.
+fn prose_has(block: &Block, text: &str) -> bool {
+    let inlines = |list: &[Inline]| {
+        list.iter().any(|i| match i {
+            Inline::Text(t) => t.contains(text),
+            Inline::Link { words, .. } => words.contains(text),
+            _ => false,
+        })
+    };
+    match block {
+        Block::Para(list) => inlines(list),
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|i| &i.blocks)
+            .any(|b| prose_has(b, text)),
+        Block::Quote(blocks) => blocks.iter().any(|b| prose_has(b, text)),
+        Block::Table(t) => t
+            .head
+            .iter()
+            .chain(t.rows.iter().flatten())
+            .any(|c| inlines(c)),
+        Block::Fold(f) => f.summary.contains(text) || f.body.iter().any(|b| prose_has(b, text)),
+        Block::Said { .. } | Block::Code { .. } | Block::Figure(_) => false,
+    }
+}
+
+fn read(markdown: &str, kinds: &[&str]) -> (Body, Vec<Found>) {
     let mut reader = Reader::new(markdown, kinds);
     let blocks = reader.blocks(false);
     (Body { blocks }, reader.found)
 }
 
+/// `markdown` with each image's destination that `cite` knows replaced by
+/// what it gives: how the brain keeps a picture cited by the call that
+/// showed it (`![alt](call-3fa2c1)`) as that result's value
+/// (`value:<id>`), the one form [`body`] draws as a picture. Any other
+/// destination stays as written.
+pub fn cited(markdown: &str, cite: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut from = 0;
+    for (event, range) in Parser::new_ext(markdown, options()).into_offset_iter() {
+        let Event::Start(Tag::Image { dest_url, .. }) = event else {
+            continue;
+        };
+        let Some(to) = cite(&dest_url) else {
+            continue;
+        };
+        // The destination comes after the alt, so its last occurrence in
+        // the image is it.
+        let Some(at) = markdown[range.clone()].rfind(&*dest_url) else {
+            continue;
+        };
+        let at = range.start + at;
+        out.push_str(&markdown[from..at]);
+        out.push_str(&to);
+        from = at + dest_url.len();
+    }
+    out.push_str(&markdown[from..]);
+    out
+}
+
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH
+}
+
 /// One paragraph's inlines, for a field that holds a line rather than a
 /// body: blocks past the first are flattened into it after a break.
 pub fn inline(markdown: &str, kinds: &[&str]) -> (Vec<Inline>, Vec<Found>) {
-    let (body, found) = body(markdown, kinds);
+    let (body, found) = read(markdown, kinds);
     let mut out = Vec::new();
     for block in &body.blocks {
         if !out.is_empty() {
@@ -75,9 +148,7 @@ struct Reader<'m, 'k> {
 impl<'m, 'k> Reader<'m, 'k> {
     fn new(markdown: &'m str, kinds: &'k [&'k str]) -> Reader<'m, 'k> {
         let breaks: Vec<usize> = markdown.match_indices('\n').map(|(i, _)| i).collect();
-        let options =
-            Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
-        let events = Parser::new_ext(markdown, options)
+        let events = Parser::new_ext(markdown, options())
             .into_offset_iter()
             .map(|(event, range)| {
                 (
@@ -242,7 +313,21 @@ impl<'m, 'k> Reader<'m, 'k> {
             CodeBlockKind::Indented => None,
         };
         match lang.as_deref() {
-            Some("mermaid") => Block::Figure(Figure::Mermaid { source: text }),
+            Some("mermaid") => {
+                // The face drops a figure's own styling: the theme owns the look.
+                let styled = text.trim_start().starts_with("---")
+                    || text.contains("%%{")
+                    || text.lines().any(|l| {
+                        let l = l.trim_start();
+                        ["style ", "classDef ", "linkStyle "]
+                            .iter()
+                            .any(|k| l.starts_with(k))
+                    });
+                if styled {
+                    self.spot(line, Problem::Styled);
+                }
+                Block::Figure(Figure::Mermaid { source: text })
+            }
             Some("svg") => {
                 let (source, dropped) = html::svg(&text);
                 if dropped {
@@ -324,6 +409,12 @@ impl<'m, 'k> Reader<'m, 'k> {
             match event {
                 Event::Start(Tag::TableCell) => {
                     let pieces = self.inlines();
+                    for piece in &pieces {
+                        if let Piece::Image { line, .. } = piece {
+                            let why = "it sits in a table".to_owned();
+                            self.spot(*line, Problem::Picture { why });
+                        }
+                    }
                     let cell = pieces.into_iter().map(as_inline).collect();
                     cells.push(merged(cell));
                 }
@@ -475,9 +566,16 @@ impl<'m, 'k> Reader<'m, 'k> {
             Piece::Inline(Inline::Text(t)) => t.trim().is_empty(),
             Piece::Inline(_) => false,
         });
-        let values: Option<Vec<ValueId>> = (images.iter())
-            .map(|(src, _, _)| src.strip_prefix("value:")?.parse().ok())
-            .collect();
+        let value = |src: &str| src.strip_prefix("value:")?.parse::<ValueId>().ok();
+        let values: Option<Vec<ValueId>> = images.iter().map(|(src, _, _)| value(src)).collect();
+        for (src, _, line) in &images {
+            let why = match value(src) {
+                None => format!("`{src}` names no call whose result showed you a picture"),
+                Some(_) if !alone => "it sits amid text".to_owned(),
+                Some(_) => continue,
+            };
+            self.spot(*line, Problem::Picture { why });
+        }
         if alone
             && !images.is_empty()
             && let Some(values) = values
@@ -524,14 +622,21 @@ fn inline_event(event: &Event) -> bool {
     )
 }
 
-/// An image amid text is a link to it, in its alt's words.
+/// An image that isn't drawn as a picture: a link to it in its alt's words
+/// when it is on the web, or else its alt's words, since a value or a
+/// call's label is nothing to open.
 fn as_inline(piece: Piece) -> Inline {
     match piece {
         Piece::Inline(inline) => inline,
-        Piece::Image { src, alt, .. } => Inline::Link {
-            url: src,
-            words: alt,
-        },
+        Piece::Image { src, alt, .. }
+            if src.starts_with("https://") || src.starts_with("http://") =>
+        {
+            Inline::Link {
+                url: src,
+                words: alt,
+            }
+        }
+        Piece::Image { alt, .. } => Inline::Text(alt),
     }
 }
 
