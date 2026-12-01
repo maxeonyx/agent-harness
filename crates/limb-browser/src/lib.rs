@@ -882,6 +882,8 @@ impl Inner {
             ("__tabs", {
                 let this = this.clone();
                 Rc::new(move |_: &[Json]| {
+                    // A browser that cannot be reached says why.
+                    this.connect()?;
                     let targets = lock(&this.targets).clone();
                     Ok(json!(
                         this.tabs(who)
