@@ -288,13 +288,14 @@ export function pageTones(p, veil, yours) {
 export function paintedInks(p) {
   return { "--body": p.ink, "--muted": p.body, "--faint": p.body, "--cover-body": p.cover_ink };
 }
-// Code's colours (base.css): GitHub's light theme, each held at 4.5:1 against the code box the theme's
-// paper makes (card.css `.prose pre`, paper with 4% of the ink), at its own hue, so code keeps its
-// colours on any theme, light or dark. As CSS custom properties.
-const CODE = { keyword: "#d73a49", title: "#6f42c1", literal: "#005cc5", string: "#032f62", builtin: "#e36209", comment: "#6a737d", tag: "#22863a", bullet: "#735c0f" };
-export function codeTones(p) {
+// Code's colours (base.css `--code-*`, GitHub's light theme, read from `root`, the document's computed
+// style), each held at 4.5:1 against the code box the theme's paper makes (card.css `.prose pre`, paper
+// with 4% of the ink), at its own hue, so code keeps its colours on any theme, light or dark. As CSS
+// custom properties.
+const CODE = ["keyword", "title", "literal", "string", "builtin", "comment", "tag", "bullet"];
+export function codeTones(p, root) {
   const box = mix(p.paper, p.ink, 0.04);
-  return Object.fromEntries(Object.entries(CODE).map(([k, c]) => [`--code-${k}`, holdOn(c, box, 4.5)]));
+  return Object.fromEntries(CODE.map((k) => [`--code-${k}`, holdOn(root.getPropertyValue(`--code-${k}`).trim(), box, 4.5)]));
 }
 // How far the soft veil goes toward the veil's colour (0: the clamp alone).
 const SOFT = 0.85;
@@ -391,11 +392,11 @@ export async function wear(el, theme) {
   s.setProperty("--hover", `color-mix(in oklab, ${p.paper}, ${p.ink} 9%)`);
   s.setProperty("--faint", p.muted);
   p.figure.forEach((c, i) => s.setProperty(`--fig-${i + 1}`, c));
-  for (const [k, c] of Object.entries(codeTones(p))) s.setProperty(k, c);
+  const root = getComputedStyle(el.ownerDocument.documentElement);
+  for (const [k, c] of Object.entries(codeTones(p, root))) s.setProperty(k, c);
   // The language's maroon and red (base.css), which the card sets text in (a failure, an error) and on
   // (an armed Done? or Send, in the paper's colour): each held at 4.5:1 against the paper at its own hue,
   // so both read on a dark paper. On a light paper they hold already and stay as they are.
-  const root = getComputedStyle(el.ownerDocument.documentElement);
   for (const k of ["--maroon", "--red"]) s.setProperty(k, holdOn(root.getPropertyValue(k).trim(), p.paper, 4.5));
   s.setProperty("--cover-ink", p.cover_ink);
   s.setProperty("--cover-body", p.cover_body);

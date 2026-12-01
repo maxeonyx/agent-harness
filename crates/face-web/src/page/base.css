@@ -19,8 +19,8 @@
     --serif: Literata, "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, ui-serif, serif;
     --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
     --ease: cubic-bezier(.2, .8, .2, 1);
-    /* Code's colours, by highlight.js's classes: GitHub's light theme, as
-       theme.js `CODE` holds them for a worn card. */
+    /* Code's colours, by highlight.js's classes: GitHub's light theme,
+       which theme.js `codeTones` holds against a worn card's code box. */
     --code-keyword: #d73a49; --code-title: #6f42c1; --code-literal: #005cc5; --code-string: #032f62;
     --code-builtin: #e36209; --code-comment: #6a737d; --code-tag: #22863a; --code-bullet: #735c0f;
   }
