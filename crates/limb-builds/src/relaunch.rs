@@ -11,10 +11,11 @@
 //! for ([`Asked::args`]). The new build's gate on a copy runs with that
 //! command line's flags, so a build is never started with one it does not
 //! know, and the unit's restarts run it once the new build has opened:
-//! until then, and after going back, they run the build before's. `NAME/build` beside
-//! the database links to the build a restart or a reboot runs: the last
-//! one to open the database. `NAME/previous` links to the one it took over
-//! from: the target `previous`.
+//! until then, and after going back, they run the build before's.
+//! `NAME/build` beside the database links to the build a restart or a
+//! reboot runs: the last one to open the database. `NAME/previous` links
+//! to the one it took over from: the target `previous`, which runs with
+//! the running brain's flags unless asked for others, as any target does.
 //!
 //! A target is `main`, `previous` or a commit ([`target`]). A commit is
 //! built in `NAME/source`, the brain's own clone of the harness's
@@ -386,11 +387,10 @@ fn prepare(
 
 /// Prove the new build's command line `next` beside the running brain
 /// without touching it, in `NAME/rehearsal/`: what the running build could
-/// not read of what the
-/// new one wrote, or why it failed, as `{pathway}: {why}` in the words of
-/// the program that failed. The directory is deleted once the build
-/// passes; when it fails it is kept, with the logs its words name, until
-/// the next rehearsal. A pathway the new build predates, by its `--help`
+/// not read of what the new one wrote, or why it failed, as
+/// `{pathway}: {why}` in the words of the program that failed. The
+/// directory is deleted once the build passes; when it fails it is kept,
+/// with the logs its words name, until the next rehearsal. A pathway the new build predates, by its `--help`
 /// ([`predates`]), is skipped and said so: going back to an older build is
 /// never refused for what it never had.
 fn rehearse(
@@ -735,8 +735,8 @@ fn end(mark: &str) {
     signal(libc::SIGKILL);
 }
 
-/// Wait for the candidate `unit` runs from `build` to open: the installed
-/// link names it. Its process, or why it did not open: its process ended
+/// Wait for the candidate `unit` runs from `build` to open: it has linked
+/// itself ([`linked`]). Its process, or why it did not open: its process ended
 /// (in its own words), or [`OPENING`] passed and it was killed.
 fn open(
     unit: &str,
