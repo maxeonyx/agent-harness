@@ -149,7 +149,7 @@ impl Socket {
 }
 
 impl Listener for Socket {
-    fn accept(&self) -> io::Result<Channel> {
+    fn accept(&mut self) -> io::Result<Channel> {
         let (stream, _) = self.0.accept()?;
         Ok(Channel {
             read: Box::new(stream.try_clone()?),

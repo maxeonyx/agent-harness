@@ -63,7 +63,7 @@ pub trait Platform: Send + Sync + 'static {
 /// Where clients reach the keeper.
 pub trait Listener: Send + 'static {
     /// Wait for the next client.
-    fn accept(&self) -> io::Result<Channel>;
+    fn accept(&mut self) -> io::Result<Channel>;
 }
 
 /// One client's channel. Dropping `write` closes it, so the keeper's
