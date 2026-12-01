@@ -386,6 +386,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-edge"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "harness-face-tab"
 version = "0.0.0"
 dependencies = [

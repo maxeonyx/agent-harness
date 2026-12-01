@@ -99,8 +99,9 @@ pub struct Role {
     pub params: ValueId,
     /// The tool sets every agent in it holds, by name, in the order their
     /// tools are declared: `meta`, `web`, `config`, `workspace`, `browser`,
-    /// `builds`, currently. One that holds [`crate::limb::WORKSPACE`] gives
-    /// each agent a working directory when it is created. Never
+    /// `builds`, currently, or an instance of one (`browser:max`, see
+    /// [`crate::limb::kind`]), at most one of each kind. Whether its agents
+    /// work in a directory follows from them ([`Role::directory`]). Never
     /// [`crate::limb::MAX`], which facing Max adds.
     #[serde(default)]
     pub tools: Vec<String>,
@@ -113,10 +114,50 @@ pub struct Role {
 }
 
 impl Role {
-    /// Whether its agents have a working directory.
+    /// Whether its agents always have a working directory: it holds
+    /// [`crate::limb::WORKSPACE`] ([`Directory::Always`]).
     pub fn works_in_a_directory(&self) -> bool {
         self.tools.iter().any(|t| t == crate::limb::WORKSPACE)
     }
+
+    /// Whether its agents work in a directory, from the tool sets it holds.
+    pub fn directory(&self) -> Directory {
+        if self.works_in_a_directory() {
+            Directory::Always
+        } else if (self.tools.iter()).any(|t| crate::limb::kind(t) == crate::limb::BROWSER) {
+            Directory::Optional
+        } else {
+            Directory::Never
+        }
+    }
+}
+
+/// Whether an agent of a role works in a directory
+/// ([`crate::limb::Workdir`]), given when it is created and fixed for its
+/// life.
+///
+/// **Concept.** The directory is where an agent's files are: for a
+/// [`crate::limb::WORKSPACE`] holder, where its shell and file tools work;
+/// for an agent with a browser and no shell, where what it downloads lands,
+/// so the agent that started it can read the file there. Max's first case
+/// (1 Dec): his financial planning chat starts a browser agent in Kibra's
+/// profile to export her ChatGPT data, and needs the zip in its own
+/// directory.
+///
+/// **Vision.** "An agent has a context and a working directory and a
+/// role." A restricted world: a browser agent gets a place for its
+/// downloads without a shell or file tools, which it does not need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Directory {
+    /// It holds a shell and files there: given its parent's directory, or
+    /// the one its spawn names, and it must have one.
+    Always,
+    /// It keeps files there but has no shell or file tools: given its
+    /// parent's directory or the one its spawn names, if there is one. With
+    /// none, a tool that needs one (a download) says so in band.
+    Optional,
+    /// Its tools keep no files.
+    Never,
 }
 
 /// Which limb runs each tool of a task's context.

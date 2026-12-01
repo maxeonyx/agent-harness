@@ -25,6 +25,36 @@ use crate::value::Bytes;
 /// directory. A role that holds it gives each of its agents a [`Workdir`].
 pub const WORKSPACE: &str = "workspace";
 
+/// The kind of tool set of a browser that agents drive with scripts. Its
+/// instances are profiles ([`kind`]): `browser` a headless browser of the
+/// harness's own on the limb's machine, `browser:max` Max's profile in his
+/// own Edge, `browser:kibra` Kibra's, the last two reached through the Edge
+/// keeper (`crates/edge`).
+pub const BROWSER: &str = "browser";
+
+/// The kind of tool set `set` is an instance of: `set` up to its first
+/// `:`, or the whole of it.
+///
+/// **Concept.** A tool set instance is one kind of tool set bound to one
+/// thing in the world: `browser:max` is the browser tools in Max's Edge
+/// profile, logged in as him, and `browser:kibra` the same tools in
+/// Kibra's. Every instance of a kind has the same tool names, so
+/// [`crate::role::Binding`] refuses a role holding two: an agent holds at
+/// most one profile, chosen by its role, and never names it in a call.
+/// Max (1 Dec): "It should ask for a tab. It should get a tab. It should be
+/// logged in. It should just do it."
+///
+/// **Vision.** Capability by construction: which profile an agent acts in
+/// is a fact of its role, and so is who can start an agent in it (the
+/// role's `starts`), with no filter on a tool it holds: "if an agent has a
+/// tool, it should always be able to use the tool". A role for Kibra's
+/// life admin can hold `browser:kibra` and nothing of Max's. The limb opens
+/// an instance as its kind with the instance's own settings ([`Offer`]), so
+/// a new instance is a setting, never code.
+pub fn kind(set: &str) -> &str {
+    set.split_once(':').map_or(set, |(kind, _)| kind)
+}
+
 /// The tool set of a task facing Max: the tools that reach him
 /// (`open_chat`, and its page and `ask`, not built yet) and the
 /// instructions for talking with him. The brain hosts it. No role names
@@ -42,8 +72,11 @@ pub const MAX: &str = "max";
 /// stuff? It varies." What a limb does is the tool sets it offers
 /// ([`Limb::offers`]): a shell and files in any directory ([`WORKSPACE`]),
 /// Max's own instructions and skills, a browser, the brain's service to
-/// relaunch. A limb on his desktop might offer only a browser over CDP, a
-/// locked-down one only web fetches from its network location.
+/// relaunch. A locked-down limb might offer only web fetches from its
+/// network location. Max's own Edge is reached by no limb of its own: a
+/// browser set's instance on any limb is a client of the Edge keeper on
+/// his desktop (`crates/edge`), which holds the one connection Edge
+/// approved.
 ///
 /// There is one per brain, machine and user. Every agent of a brain that
 /// works on a machine works through that machine's one limb, each in its
@@ -135,11 +168,12 @@ impl Limb {
 pub struct Offer {
     /// The tool set's name, as roles name it: on a machine, `workspace`,
     /// `config` (Max's own instructions and skills), `browser`, `builds`; in
-    /// the brain, `meta`, `web`, `history`, `max`, `attention`, `roles`.
+    /// the brain, `meta`, `web`, `history`, `max`, `attention`, `roles`. Or
+    /// an instance of one of those kinds ([`kind`]): `browser:max`.
     pub set: String,
     /// Its settings as JSON, read by the limb alone: Max's config
-    /// directory, the browser to launch, the unit to relaunch, the roles'
-    /// directory. Anything the brain or a face needs from a tool set, the
+    /// directory, the browser to launch or the Edge profile to reach, the
+    /// unit to relaunch, the roles' directory. Anything the brain or a face needs from a tool set, the
     /// limb says in its [`ToolSet`].
     pub config: String,
 }
