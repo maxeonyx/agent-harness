@@ -42,9 +42,8 @@ const rgba = (c, a) => { const [r, g, b] = hex(c); return `rgba(${r},${g},${b},$
 // ring, so agents on screen together wear lights far apart:
 // late-afternoon gold, red tussock under an amber evening, rose dusk, the lilac after sunset, the
 // blue hour in winter, and a silver-green morning. Each light colours the whole picture, sky, snow
-// and tussock alike, so two agents are told apart at a glance and each is still Tussock. `id` is the
-// colour the picture is named by (its map node and accents), `red` the share of red tussock, `disc`
-// whether the sun is up, and `glowA` how strong its glow is.
+// and tussock alike, so two agents are told apart at a glance and each is still Tussock. `red` is the
+// share of red tussock, `disc` whether the sun is up, and `glowA` how strong its glow is.
 const GOLD = {
   zenith: "#a6c0cf", upper: "#e2e5da", mid: "#f7eacd", low: "#f8d69c", sun: "#fff4d6", glow: "#fbd892",
   haze: "#efdcbf", far: "#a3abcb", farShadow: "#8a90b6", snowLit: "#fdf0e0", snowShadow: "#cbd0e4",
@@ -329,7 +328,6 @@ export default {
   },
   // The six lights round the ring, each next one as far round from those before as the ring allows.
   slots: [0, 3 / 6, 1 / 6, 4 / 6, 2 / 6, 5 / 6],
-  // The colour this agent is told apart by: the colour its light is named by.
   paint(ctx, { w, h, at, stream, noise, quiet, column, veil, kit }) {
     // Without a lead (a thumbnail, a swatch), keep the upper sky clear as if one sat there.
     quiet ||= { x: w / 2, y: 0, w: 0, h: h * 0.42 };

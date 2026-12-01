@@ -27,8 +27,8 @@
 // The colour is confined to the light, away from the lead, and everything near the lead is low and
 // smooth.
 
-// The shells, round a ring: six interference colours each (deep, then round the loop), and the
-// signature colour that names the shell on the map. Each keeps a deep blue or indigo, as all pāua do.
+// The shells, round a ring: six interference colours each (deep, then round the loop). Each keeps a
+// deep blue or indigo, as all pāua do.
 const SHELLS = [
   { name: "blue", stops: ["#0d1d79", "#1266ea", "#2a9cf2", "#0aa3b8", "#1a4fd0", "#663dcc"] },
   { name: "indigo", stops: ["#170f66", "#4b45e8", "#7a52e6", "#3a7fe0", "#5a2fb3", "#1a8f9e"] },

@@ -20,8 +20,6 @@
 // behind it is far enough off to be pale.
 // No rings and no contour lines, so it never looks like Harbour.
 
-import { oklch, fromOklch } from "./theme.js";
-
 const MAX_TRUNKS = 18;
 
 const FOREST = `precision highp float;
