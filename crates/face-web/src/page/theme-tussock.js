@@ -332,7 +332,7 @@ export default {
   slots: [0, 3 / 6, 1 / 6, 4 / 6, 2 / 6, 5 / 6],
   // The colour this agent is told apart by: the colour its light is named by.
   identity(at) { return lightAt(at).id; },
-  paint(ctx, { w, h, at, stream, noise, quiet, kit }) {
+  paint(ctx, { w, h, at, stream, noise, quiet, column, veil, kit }) {
     // Without a lead (a thumbnail, a swatch), keep the upper sky clear as if one sat there.
     quiet ||= { x: w / 2, y: 0, w: 0, h: h * 0.42 };
     const portrait = h > w, m = Math.min(w, h);
@@ -343,14 +343,21 @@ export default {
     const fr = stream("frame");
     const side = fr() < 0.5 ? -1 : 1;
     const wind = (fr() < 0.7 ? -side : side) * fr.range(0.25, 0.55);
-    // The horizon sits under the lead, closer or further: a big sky or a big land.
-    const H0 = clamp(qb + h * fr.range(portrait ? 0.05 : 0.04, portrait ? 0.14 : 0.2), h * 0.5, h * (portrait ? 0.8 : 0.78));
+    // The horizon sits under the first text, closer or further: a big sky or a big land. In a chat
+    // window with gutters, or wider than tall, the text scrolls over most of the window, so the land
+    // lies low, in the window's foot, and the sky is the text's.
+    const tb = kit.textBox({ w, h, quiet, column });
+    const low = !!tb && (tb.wide || !portrait);
+    const lift = fr.range(portrait ? 0.05 : 0.04, portrait ? 0.14 : 0.2);
+    const H0 = low ? h * (0.8 + 0.25 * lift) : clamp(qb + h * lift, h * 0.5, h * (portrait ? 0.8 : 0.78));
     const space = h - H0;
     const off = fr() * 100;
     const step = Math.max(2, w / 600);
 
     // Sky: bokashi from a pale steel zenith to the warm low sky.
-    const sky = ctx.createLinearGradient(0, 0, 0, H0);
+    // On a page with gutters the zenith sits above the window, so the column's top is no darker than
+    // the text's veil.
+    const sky = ctx.createLinearGradient(0, low ? -H0 * 0.3 : 0, 0, H0);
     sky.addColorStop(0, P.zenith); sky.addColorStop(0.2, P.upper); sky.addColorStop(0.55, P.mid); sky.addColorStop(1, P.low);
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
@@ -448,7 +455,8 @@ export default {
       peaks = [{ x: rg.range(0.02, 0.18) * w, a: rg.range(0.8, 1), s: w * rg.range(0.08, 0.13) * wide }, { x: rg.range(0.82, 0.98) * w, a: rg.range(0.8, 1), s: w * rg.range(0.08, 0.13) * wide }];
       sharp = 2.0;
     }
-    const farAmp = (portrait ? space * 0.45 : Math.max(space * 0.5, H0 - qb + h * 0.1)) * rg.range(0.8, 1.12) * (form === "massif" ? 1.15 : form === "chain" ? 0.8 : 1);
+    // On a page with gutters the ranges stay low, a tenth of the window, so their peaks don't climb into the text.
+    const farAmp = (low ? h * 0.1 : portrait ? space * 0.45 : Math.max(space * 0.5, H0 - qb + h * 0.1)) * rg.range(0.8, 1.12) * (form === "massif" ? 1.15 : form === "chain" ? 0.8 : 1);
     const floorY = qb + 10;
     const far = ridgeline(noise, w, step, H0, farAmp, peaks, quiet, floorY, off, sharp);
     relief(ctx, { w, pts: far, base: H0, noise, sunDir, cell: 1.5, off, spread: 0.9, hazeFrom: 0.35, haze: P.haze, rough: 0.45, edge: 0.4,
@@ -615,7 +623,9 @@ export default {
     const dens = (x, y) => {
       const mm = Math.max(...mass.map((c) => Math.exp(-((x / w - c) ** 2) / 0.06)));
       const patch = smooth(-0.35, 0.35, noise.fbm(x / 260 + off, y / 90, 3));
-      return 0.12 + 0.88 * (0.45 * mm + 0.55 * patch);
+      // Under a page's column the clumps thin out, so the text's veil has little to flatten.
+      const open = low ? 1 - 0.75 * smooth(tb.x - 60, tb.x + 30, x) * (1 - smooth(tb.x + tb.w - 30, tb.x + tb.w + 60, x)) : 1;
+      return (0.12 + 0.88 * (0.45 * mm + 0.55 * patch)) * open;
     };
     const area = w / 1000;
     const tiers = [
@@ -639,9 +649,30 @@ export default {
       }
     }
 
-    // Big clumps against the light at the foot's corners, to give the picture its near edge.
+    // Where the land lies low the text's veil, passing down the window as the chat scrolls, would
+    // flatten the land under it into a pale band that slides over it. So the plain lies in the low
+    // sun's haze, already as light as the veil makes it: hazed (screen), so its tussock keeps its
+    // texture, then lifted (lighten) to the veil's lightness. The veil then changes nothing as it
+    // passes, and the haze lies over the whole plain, so it reads as weather, not as a column.
+    if (veil && low) {
+      const [vL] = kit.oklch(veil.colour), [, gC, gh] = kit.oklch(P.glow);
+      const lift = kit.fromOklch(Math.min(0.98, vL + 0.03), Math.min(gC, 0.04), gh);
+      const haze = kit.fromOklch(Math.min(0.98, vL - 0.22), Math.min(gC, 0.04), gh);
+      ctx.save();
+      for (const [op, colour, y0] of [["screen", haze, landTop - space * 0.05], ["lighten", lift, Math.max(0, H0 - farAmp * 1.25)]]) {
+        ctx.globalCompositeOperation = op;
+        const lg = ctx.createLinearGradient(0, y0, 0, y0 + 40);
+        lg.addColorStop(0, rgba(colour, 0)); lg.addColorStop(1, rgba(colour, 1));
+        ctx.fillStyle = lg;
+        ctx.fillRect(0, y0, w, h - y0);
+      }
+      ctx.restore();
+    }
+
+    // Big clumps against the light at the foot's corners, to give the picture its near edge. A page with
+    // gutters has none: its plain lies in haze, and a dark clump would only show as a stray mark.
     const cn = stream("corners"), corner = [];
-    for (const cx of [cn.range(-0.04, 0.14), cn.range(0.86, 1.04)]) if (cn() < 0.85) corner.push({ x: cx * w, y: h * 0.99, s: spaceL * cn.range(0.4, 0.55), r: cn.fork(`c${cx}`) });
+    for (const cx of [cn.range(-0.04, 0.14), cn.range(0.86, 1.04)]) if (cn() < 0.85 && !low) corner.push({ x: cx * w, y: h * 0.99, s: spaceL * cn.range(0.4, 0.55), r: cn.fork(`c${cx}`) });
     clumps(ctx, corner, { wind, sunX, tone: { core: P.core, shade: P.core, mid: mixc(P.core, P.shade, 0.5), tip: P.mid2, tipLit: P.tip }, scale: 1.5, noise });
 
     // The low sun washes over everything on its side.

@@ -1,12 +1,11 @@
 import { $, diagram, el, fail, logEl, panel, scrollEl } from "./base.js";
 import { answer, answered } from "./compose.js";
-import { load, paintInto, wear } from "./theme.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───
 // The brain parses every body (harness-body) and the row carries what it
 // parsed, so this draws exactly what the brain checked: the agent gives
 // structure, and the look is the theme's alone, through the language's CSS
-// tokens on `.sheet` (theme.js `wear` sets them; sheet.css has the plain
+// tokens, which the chat window wears (ground.js; sheet.css has the plain
 // default).
 //
 // A chat with a page shows it whole, the agent working or not, in the log
@@ -28,7 +27,7 @@ export function renderSheet(t) {
   const key = JSON.stringify([t.id, p, t.look, unfolded]);
   if (sheetEl.drawn !== key) {
     sheetEl.drawn = key;
-    try { sheetEl.replaceChildren(...page(p, t)); dress(t); }
+    try { sheetEl.replaceChildren(...page(p, t)); }
     catch (e) {
       sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
       fail(`drawing ${t.name}'s page`, e);
@@ -69,27 +68,6 @@ export function askTop(t, call) {
 
 const asksOf = (p) => [...p.plan.flatMap((s) => s.asks), ...p.asks].map((a) => a.call);
 
-// The page wears its task's look: the theme's tokens, and its ground
-// painted behind the lead, once per task and width. A task with none wears
-// sheet.css's plain default.
-const grounds = new Map();
-async function dress(t) {
-  const lead = $(".lead", sheetEl);
-  if (!t.look) { sheetEl.removeAttribute("style"); return; }
-  const theme = await load(t.look.theme);
-  await wear(sheetEl, theme);
-  if (!lead?.isConnected) return;
-  const at = `${t.id} ${lead.clientWidth} ${lead.clientHeight}`;
-  let ground = grounds.get(t.id);
-  if (ground?.at !== at) {
-    ground = el("canvas", "ground");
-    ground.at = at;
-    grounds.set(t.id, ground);
-    lead.prepend(ground);
-    const h = $("h1", lead).getBoundingClientRect(), box = lead.getBoundingClientRect();
-    paintInto(ground, theme, t.look, { x: h.left - box.left, y: h.top - box.top, w: h.width, h: h.height });
-  } else lead.prepend(ground);
-}
 const redraw = () => sheetEl.dispatchEvent(new CustomEvent("sheet", { bubbles: true }));
 
 // The parts in the one order Max reads them, none of them named, and no
