@@ -39,8 +39,8 @@
 // kit.canvas(w, h) makes any canvas a picture needs, so painting can move off the page's thread.
 //
 // display.weights is the weight range its files cover, as FontFace takes it. A face shipped as one
-// static file still declares "400 700", the weights the window sets it at: declared as the file's one
-// weight, text at the other fell back to another face.
+// static file declares "400 700", the weights the window sets it at, so a browser sets the file as it
+// is at both: declared lighter than the window asks for, a browser may thicken it with a synthetic bold.
 
 // FNV-1a over the seed string, so an agent's id always gives the same number.
 export function hash(str) {
