@@ -145,11 +145,12 @@ const CLASSES = [
   ...["failed", "yours", "working", "f1", "f2", "f3", "f4"].map((c) => `classDef ${c} stroke-width:2px`),
 ].join("\n");
 // An agent's figure keeps its shape and loses its own styling, since the
-// theme owns the look (harness-body lists it as styling): its `style`,
-// `classDef` and `linkStyle` lines, in any case and after any space, as
-// mermaid reads them, and its frontmatter, found as mermaid finds it, with
-// the title a figure doesn't have. The config a diagram may set there or in
-// `%%{init}%%` is refused by mermaid itself (`secure` in `diagram`).
+// theme owns the look (harness-body lists it as styling): the lines that
+// start with `style`, `classDef` or `linkStyle`, in any case, and its
+// frontmatter, found as mermaid finds it, with the title a figure doesn't
+// have. Some grammars take a `classDef` mid-line too, which changes only
+// the diagram's look, since `ownStyle` keeps its CSS inside it. The config
+// a diagram may set is refused by mermaid itself (`secure` in `diagram`).
 const unstyled = (source) => source
   .replace(/^\s*-{3}\s*[\n\r][\s\S]*?[\n\r]-{3}\s*[\n\r]+/, "")
   .replace(/^[^\S\n]*(?:style|classDef|linkStyle)\b.*$/gim, "");
@@ -186,11 +187,15 @@ function ownStyle(fig) {
 export async function diagram(pre, source) {
   try {
     // A diagram sets no config: `secure` names every key, so no `themeCSS`
-    // in its frontmatter or `%%{init}%%` can style the page around it.
+    // in its frontmatter or `%%{init}%%` can style the page around it. One
+    // that fails stays as its source, and mermaid takes away what it was
+    // drawing in `<body>`, whose CSS is not yet filtered
+    // (`suppressErrorRendering`).
     mermaidLib ||= import("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs")
       .then(({ default: m }) => {
         m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false,
-          flowchart: { htmlLabels: false }, secure: ["secure", ...Object.keys(m.mermaidAPI.getSiteConfig())] });
+          flowchart: { htmlLabels: false }, suppressErrorRendering: true,
+          secure: ["secure", ...Object.keys(m.mermaidAPI.getSiteConfig())] });
         return m;
       });
     const { svg } = await (await mermaidLib).render(`mermaid-${++diagrams}`, classed(source));
