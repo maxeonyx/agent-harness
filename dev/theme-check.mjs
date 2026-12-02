@@ -24,8 +24,9 @@
 //   window doesn't set at 7:1;
 // - deterministic: the same identity at the same size painted twice gives the same pixels;
 // - paint time: the script and the raster after it, in the painter's worker, on a phone (its chat
-//   window at 2x, the CPU slowed 4x, as a mid-range phone: the worker's time at full speed times 4,
-//   since DevTools can't slow a worker), under PAINT_MS;
+//   window at 2x, the CPU slowed 4x, as a mid-range phone), under PAINT_MS. DevTools can't slow a
+//   worker, so the script's time at full speed is scaled by 4; the raster waits on the GPU process,
+//   which no slowing reaches, and counts as measured;
 // - by eye: DIR/<theme>/slots.png, every slot's painting as a thumbnail in order, for telling
 //   agents apart at a glance and the theme at thumbnail size; the phone and desktop windows of slot
 //   0 and 1.
@@ -351,8 +352,9 @@ try {
         const seed = SEEDS[slot % SEEDS.length], t = await tab(name, spec);
         const r = await t.evaluate(COVER({ slot, seed }, BARS));
         // DevTools slows a tab's own thread but not its workers ("only supported for pages"), so the
-        // painter's times, taken at the worker's full speed, are scaled by the tab's slowing.
-        r.script *= spec.throttle; r.ms *= spec.throttle;
+        // script's time, taken at the worker's full speed, is scaled by the tab's slowing; the raster
+        // after it is the GPU process's, which the slowing never reached.
+        r.ms += r.script * (spec.throttle - 1); r.script *= spec.throttle;
         if (slot < 2 || !(size in SIZES)) await t.shot(path.join(dir, `${size}-${slot}.png`));
         // The page scrolled through the window, a little over half a window at a time.
         const worst = {};
