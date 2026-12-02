@@ -1,4 +1,5 @@
 import { $, el, svgEl, when } from "./base.js";
+import { artLayout } from "./mapwire.js";
 import { BIG, byId, centre, derive, glyph, graph, isDone, label, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, session, STATES } from "./blobs.js";
@@ -323,6 +324,7 @@ let shownBefore = false;
 export async function rebuild() {
   derive(openId);
   const changed = layout();
+  artLayout();
   if (openId) setSeam(seamFor(openId) || seam);
   drawMap();
   return changed;

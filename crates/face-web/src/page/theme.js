@@ -2,7 +2,7 @@
 // with, and how the face dresses a chat window in one and paints its ground (ground.js).
 //
 // A theme is the module theme-<name>.js, whose default export is
-//   { name, about, palette, display, slots, paint(ctx, scene) }
+//   { name, about, palette, display, slots, paint(ctx, scene), tile(ctx, scene) }
 // palette holds design.rs's `Palette` fields as hex colours (figure: four); display its `Face`
 // ({ family, files, weights, bold, axes }), its files served beside this module as page files; slots the identities'
 // places in the theme's range of colour, in [0, 1), in the order checked by eye: slot 0 the area's
@@ -36,6 +36,22 @@
 // ancestor's seed, which such a ground paints the whole line's picture from.
 // paint is synchronous and deterministic in the identity and size, never animated, and may use only
 // fonts the page has already loaded (wear waits for the display face).
+//
+// tile, which a theme may have, paints the area's patch of the map: one seamless square, repeated
+// under the map's streams, nodes and names, given
+//   scene = { size, dpr, rng, stream, noise, paper, kit }
+// where size is the square's side in CSS px (TILE), and paper the map's ground, which its own ground
+// stays within a few points of lightness of, so neighbouring areas sit together. It is painted once
+// per theme and dpr (paintTile) and shown at any zoom without being painted again, at 0.5x to 2x the
+// size it was painted at: line work, a faded wash, a paper's texture, never what reads as blur. Like
+// an old map's paper, it reads as paper and doesn't stand out, and the streams and names stay what is
+// seen: a little colour, low in chroma, and no orange or gold (hue 35-75 only near grey), which is
+// Max's own colour on the map. It is opaque, synchronous and deterministic; its edges meet when
+// repeated: kit.around(size, draw) draws something in each wrapped place it shows, and
+// kit.periodic(f, size) makes any field f(x, y) repeat every size.
+//
+// Neither paint nor tile touches `document`: kit.canvas(w, h) makes the canvas a picture needs, so
+// either can run off the page's thread.
 
 // FNV-1a over the seed string, so an agent's id always gives the same number.
 export function hash(str) {
@@ -99,8 +115,7 @@ export function noise(seed) {
 
 // Film grain over what is drawn: a seeded tile of mono noise blended in with `overlay`.
 export function grain(ctx, w, h, amount = 0.06, seed = "grain", size = 192) {
-  const r = rng(seed), tile = document.createElement("canvas");
-  tile.width = tile.height = size;
+  const r = rng(seed), tile = canvas(size, size);
   const t = tile.getContext("2d"), img = t.createImageData(size, size);
   for (let i = 0; i < img.data.length; i += 4) {
     const v = Math.max(0, Math.min(255, 128 + r.gauss() * 46));
@@ -124,7 +139,7 @@ let gl = null, glCanvas = null;
 const programs = new Map(), textures = [];
 export function shader(frag, w, h, uniforms = {}) {
   if (!glCanvas) {
-    glCanvas = document.createElement("canvas");
+    glCanvas = canvas(1, 1);
     gl = glCanvas.getContext("webgl", { preserveDrawingBuffer: true, premultipliedAlpha: false, antialias: false });
     if (gl) {
       // dFdx, dFdy and fwidth, for a shader that writes `#extension GL_OES_standard_derivatives : enable`.
@@ -215,7 +230,30 @@ export function textBox({ w, h, quiet, column: c }) {
   return { x: 0, y: quiet.y, w, h: Math.max(quiet.h, 0.76 * h - quiet.y), wide: false };
 }
 
-export const kit = { hash, rng, noise, grain, shader, rgb, mix, alpha, oklch, fromOklch, textBox };
+// A canvas off the page where there is one (in a worker, and any browser now), else on it.
+export function canvas(w, h) {
+  const c = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h));
+  return c;
+}
+
+// For a tile `size` wide: draw(dx, dy) once for each place a thing drawn at (x, y) shows when the
+// tile repeats (dx, dy in -size, 0, size), so whatever crosses an edge comes back at the other.
+export function around(size, draw) {
+  for (const dy of [-size, 0, size]) for (const dx of [-size, 0, size]) draw(dx, dy);
+}
+
+// Any field f(x, y) made to repeat every `size` in x and y: f at the point and its wrapped copies,
+// each weighted by how near the point is to that copy's side, so the edges meet. The middle of the
+// tile loses a little of the field's contrast, which a wash or texture hides.
+export function periodic(f, size) {
+  return (x, y) => {
+    const u = ((x % size) + size) % size / size, v = ((y % size) + size) % size / size, X = u * size, Y = v * size;
+    return f(X, Y) * (1 - u) * (1 - v) + f(X - size, Y) * u * (1 - v) + f(X, Y - size) * (1 - u) * v + f(X - size, Y - size) * u * v;
+  };
+}
+
+export const kit = { hash, rng, noise, grain, shader, rgb, mix, alpha, oklch, fromOklch, textBox, canvas, around, periodic };
 
 // Where the first text lands in the window, which the art keeps calm: across the text's column, from
 // 4% of the window's height down 60% of it (68% on a window taller than wide). A property of the
@@ -368,6 +406,20 @@ export function paintInto(canvas, theme, who, quiet, size = null, column = null)
   const t0 = performance.now();
   const stream = (part) => rng(`${theme.name}:${seed}:${part}`);
   theme.paint(ctx, { w, h, dpr, seed, slot, at: placeOf(theme, slot), line, root, rng: rng(`${theme.name}:${seed}`), stream, noise: noise(`${theme.name}:${seed}`), quiet, column, veil: column ? pageVeil(theme.palette, theme.palette.paper) : null, kit });
+  return performance.now() - t0;
+}
+
+// The side of a theme's map tile, in CSS px.
+export const TILE = 512;
+
+// Paint a theme's map tile into a canvas at dpr ({ dpr, paper }: paper the map's ground colour).
+// Returns how long the paint took, in ms.
+export function paintTile(canvas, theme, { dpr, paper }) {
+  canvas.width = canvas.height = Math.round(TILE * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const t0 = performance.now(), at = `${theme.name}:tile`;
+  theme.tile(ctx, { size: TILE, dpr, rng: rng(at), stream: (part) => rng(`${at}:${part}`), noise: noise(at), paper, kit });
   return performance.now() - t0;
 }
 

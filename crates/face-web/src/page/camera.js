@@ -5,6 +5,7 @@ import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
 import { closeNode, go, NEW, openId, saved } from "./card.js";
 import { glideCut, glideNote } from "./glidelog.js";
+import { artCamera } from "./mapwire.js";
 
 // ─── The camera ────────────────────────────────────────────────────────────
 const map = $("#map"), world = $("#world"), under = $("#under"), grid = $("#grid");
@@ -21,6 +22,7 @@ function applyCamera() {
   const x = Math.round(cam.x), y = Math.round(cam.y);
   world.style.transform = under.style.transform = `translate(${x}px, ${y}px) scale(${cam.k})`;
   blobs?.camera(x, y, cam.k);
+  artCamera(x, y, cam.k);
   map.classList.add("moving");
   clearTimeout(resting);
   resting = setTimeout(() => map.classList.remove("moving"), 150);
@@ -31,6 +33,8 @@ function applyCamera() {
   coverCheck();
   sleepCheck();
 }
+// Spike: a camera a script can set.
+window.camTo = (x, y, k) => { cam = { x: innerWidth / 2 - x * k, y: innerHeight / 2 - y * k, k }; framed = false; applyCamera(); };
 // The map is moved only by the camera, never by the browser scrolling it to
 // show what has focus.
 map.addEventListener("scroll", () => { map.scrollTop = 0; map.scrollLeft = 0; });
