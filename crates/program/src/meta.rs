@@ -121,8 +121,16 @@ file into the compacted context as it is now, read it in the same response.\n\n\
 When your work is done, call `compact_and_report` instead, with what you carry and your report: it compacts and ends \
 your turn, and the report is your last message in the new context, right after what you carried. Max reads it, or, if you \
 were started by another agent, it is your result, and what you read alongside it reaches that agent with it. Put \
-everything the reader needs in the report: they never see what you carried.\n\n\
-The harness decides where a compaction starts from: your latest checkpoint, or, when your role, your \
+everything the reader needs in the report: they never see what you carried.",
+    );
+    if !crate::page::PAGES {
+        said.push_str(
+            " Your report is the message itself, even where other instructions ask for a page: say everything in it, \
+rather than building an HTML page and linking to it. An image may still be linked.",
+        );
+    }
+    said.push_str(
+        "\n\nThe harness decides where a compaction starts from: your latest checkpoint, or, when your role, your \
 instructions or your model have changed or what your checkpoints keep has grown long, a new context from your role, \
 your mandate, Max's words and what you carry alone. Your turn's opening line says when your next compaction will, so \
 what you carry then holds everything else you need. A `compact_and_continue` right after another compaction, with no other \
