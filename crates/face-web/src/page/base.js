@@ -133,11 +133,12 @@ export function markdown(text) {
   return div;
 }
 // A mermaid diagram where its source was. The library loads the first time
-// one is shown; a source it cannot draw stays as written. A load that fails
-// is tried again for the next diagram, under a new URL, since the browser
-// keeps a failed module for the life of the page. A chunk that fails after
-// the library itself has loaded keeps failing until a reload: the new URL
-// changes only the library's own, not the chunks' it imports.
+// one is shown. A load that fails is tried again for the next diagram, under
+// a new URL, since the browser keeps a failed module for the life of the
+// page; only the first failure is reported, since each try's error names its
+// own URL. A chunk that fails after the library itself has loaded keeps
+// failing until a reload: the new URL changes only the library's own, not the
+// chunks' it imports.
 let mermaidLib = null, mermaidTries = 0, diagrams = 0;
 // The node classes the page guide names, on every flowchart: what doesn't
 // exist yet dashed, what goes faint, and a heavier line for the states and
@@ -189,26 +190,32 @@ function ownStyle(fig) {
   return fig;
 }
 export async function diagram(pre, source) {
-  try {
-    // A diagram sets no config: `secure` names every key, so no `themeCSS`
-    // in its frontmatter or `%%{init}%%` can style the page around it. One
-    // that fails stays as its source, and mermaid takes away what it was
-    // drawing in `<body>`, whose CSS is not yet filtered
-    // (`suppressErrorRendering`).
-    mermaidLib ||= import(`https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs${mermaidTries > 0 ? `?retry=${mermaidTries}` : ""}`)
-      .then(({ default: m }) => {
-        m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false,
-          flowchart: { htmlLabels: false }, suppressErrorRendering: true,
-          secure: ["secure", ...Object.keys(m.mermaidAPI.getSiteConfig())] });
-        return m;
-      }, (e) => { mermaidLib = null; mermaidTries += 1; throw e; });
-    const { svg } = await (await mermaidLib).render(`mermaid-${++diagrams}`, classed(source));
-    // Labels drawn as SVG text come escaped twice ("A &amp;amp; B"): undo
-    // the second, so `&` draws as written.
-    const once = svg.replace(/&amp;(amp|lt|gt|quot|#\d+);/g, "&$1;");
-    const fig = el("div", "diagram");
-    fig.innerHTML = DOMPurify.sanitize(once, { USE_PROFILES: { svg: true, svgFilters: true, html: true } });
-    pre.replaceWith(unlinked(ownStyle(fig)));
-  } catch (e) { fail("drawing a mermaid diagram, which stays as its source", e); }
+  // A diagram sets no config: `secure` names every key, so no `themeCSS` in
+  // its frontmatter or `%%{init}%%` can style the page around it.
+  const m = await (mermaidLib ||= import(`https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs${mermaidTries > 0 ? `?retry=${mermaidTries}` : ""}`)
+    .then(({ default: m }) => {
+      m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false,
+        flowchart: { htmlLabels: false }, suppressErrorRendering: true,
+        secure: ["secure", ...Object.keys(m.mermaidAPI.getSiteConfig())] });
+      return m;
+    }, (e) => {
+      mermaidLib = null;
+      if (mermaidTries++ === 0) fail("loading mermaid, so diagrams stay as their source", e);
+    }));
+  if (!m) return;
+  // A source mermaid cannot draw (its grammar, a picture in it that fails)
+  // is the agent's content failing, not the page: it stays as written, where
+  // Max sees it, and its error, which quotes it, stays out of the brain's
+  // log. Mermaid takes away what it was drawing in `<body>`, whose CSS is not
+  // yet filtered (`suppressErrorRendering`).
+  const svg = await m.render(`mermaid-${++diagrams}`, classed(source))
+    .then((r) => r.svg, (e) => console.warn("a diagram stays as its source:", e));
+  if (svg === undefined) return;
+  // Labels drawn as SVG text come escaped twice ("A &amp;amp; B"): undo the
+  // second, so `&` draws as written.
+  const once = svg.replace(/&amp;(amp|lt|gt|quot|#\d+);/g, "&$1;");
+  const fig = el("div", "diagram");
+  fig.innerHTML = DOMPurify.sanitize(once, { USE_PROFILES: { svg: true, svgFilters: true, html: true } });
+  pre.replaceWith(unlinked(ownStyle(fig)));
 }
 

@@ -34,7 +34,8 @@
   // fails to load (a picture in a message, an `<image>` in a diagram) is the
   // agent's content failing, not the page, and its URL is the agent's own
   // text, so it stays out of the brain's log; Max sees it where it sits. A
-  // picture the brain holds reports itself (`image`, log.js).
+  // picture the brain holds reports itself (`image`, log.js; `pictures`,
+  // sheet.js), and so does mermaid's library (`diagram`, base.js).
   addEventListener("error", (e) => {
     if (e.target !== window) {
       if (["script", "link"].includes(e.target.localName)) ship(`loading ${e.target.src || e.target.href}`, "it did not load");

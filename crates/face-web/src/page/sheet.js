@@ -253,6 +253,7 @@ function pictures(list) {
     a.href = `/picture/${i.value}`;
     a.target = "_blank";
     const img = el("img");
+    img.onerror = () => fail("loading a picture the brain holds", `${a.pathname} did not load`);
     img.src = a.href;
     img.alt = i.alt;
     a.append(img);
