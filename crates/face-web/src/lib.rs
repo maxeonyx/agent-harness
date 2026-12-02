@@ -101,10 +101,13 @@
 //! (`/icon.png`).
 //!
 //! The page loads from no other host on its way in. Its libraries are page
-//! files like the rest: marked, DOMPurify and highlight.js, each the ES
-//! module its npm package ships (its version is its first line), with its
-//! licence beside it, as each font has. Only mermaid comes from a CDN, and
-//! only when a chat first draws a diagram (`diagram` in `page/base.js`).
+//! files like the rest, each the ES module its npm package ships, byte for
+//! byte, its version in its opening comment and its licence beside it, as
+//! each font has: `marked.js` is `marked`'s `lib/marked.esm.js`, `purify.js`
+//! is `dompurify`'s `dist/purify.es.mjs`, and `highlight.js` is
+//! `@highlightjs/cdn-assets`' `es/highlight.min.js`, its common languages.
+//! Only mermaid comes from a CDN, and only when a chat first draws a diagram
+//! (`diagram` in `page/base.js`).
 //!
 //! # Dictation
 //!
