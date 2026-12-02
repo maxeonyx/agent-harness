@@ -403,8 +403,9 @@ export function paintInto(canvas, theme, who, { w, h, dpr }, column) {
 export async function load(name) { return (await import(`./theme-${name}.js`)).default; }
 
 // Dress an element (the chat window's card) in a theme: its tokens as the language's CSS custom properties,
-// and its display face, loaded from the face's files. Resolves once the face is ready, since a ground
-// that letters (Harbour's soundings) paints in it.
+// and its display face, loaded from the face's files. Resolves once the face is ready, so text measured
+// after it (dev/theme-check.mjs) is set in it. A ground that letters (Harbour's soundings) paints in
+// the copy paint-worker.js loads for itself.
 export async function wear(el, theme) {
   const p = theme.palette, d = theme.display, s = el.style;
   for (const k of ["paper", "ink", "body", "muted", "line", "tint", "accent"]) s.setProperty(`--${k}`, p[k]);
