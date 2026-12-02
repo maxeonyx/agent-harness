@@ -934,6 +934,7 @@ impl TaskEvent {
                     carry,
                     renders: _,
                     report,
+                    stands: _,
                 } = &**compaction;
                 if let Onto::Fresh(start) = onto {
                     start.values(out);
@@ -1122,6 +1123,14 @@ pub struct Compaction {
     /// turn: the report the agent left with its compaction, its last
     /// message in the new context. `None` carries on in the same turn.
     pub report: Option<ValueId>,
+    /// Whether `report` is the result once nothing the task started runs,
+    /// whatever arrived unread during the turn that wrote it. The brain
+    /// writes it with every report; a record that lacks it, written before
+    /// 2 Dec 2026 (NZDT), folds as the turn's end its brain folded, which
+    /// took another turn for anything unread, so replay reaches the state
+    /// its brain reached.
+    #[serde(default)]
+    pub stands: bool,
 }
 
 /// Where a compaction resumes the context.
@@ -1573,7 +1582,7 @@ impl Task {
         if let Some(report) = compaction.report_entry() {
             let entry = report.id();
             self.live_mut()?.context.head = entry;
-            self.turn_ended(entry, true, at, world);
+            self.turn_ended(entry, compaction.stands, at, world);
         }
         Ok(())
     }
@@ -1912,8 +1921,9 @@ impl Task {
             .any(|s| s.wakes || self.mode == Mode::Standing)
     }
 
-    /// The model ended its turn at `entry`, a compaction's report if
-    /// `reported`: complete, wait, or carry on.
+    /// The model ended its turn at `entry`, a compaction's report that
+    /// stands if `reported` ([`Compaction::stands`]): complete, wait, or
+    /// carry on.
     fn turn_ended(&mut self, entry: EntryId, reported: bool, at: Timestamp, world: &State) {
         match self.drain() {
             // The tidy-up turn is over: its last message is the report.
