@@ -41,6 +41,8 @@
   .sheet :is(th, td) { padding: .3em .8em .3em 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
   .sheet .numeric { text-align: right; font-variant-numeric: tabular-nums; }
   .sheet figure { margin: 0 0 .9em; }
+  /* An agent's SVG draws only inside its figure (sheet.js), even what is fixed. */
+  .sheet figure.svg { contain: layout; overflow: clip; }
   .sheet .picture img { display: block; max-width: 100%; max-height: 80vh; }
   .sheet .pictures { display: flex; flex-wrap: wrap; gap: 10px; }
   .sheet .pictures a { flex: 1 1 120px; text-decoration: none; }

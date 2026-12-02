@@ -152,6 +152,8 @@
   .prose pre { background: color-mix(in srgb, var(--white), var(--ink) 4%); border: 1px solid var(--line); border-radius: 8px; padding: .7em .9em; overflow-x: auto; overflow-y: hidden; }
   .prose pre code, .prose pre code.hljs { display: block; background: none; padding: 0; font-size: 12.5px; line-height: 1.5; }
   .prose .diagram { margin: .65em 0; overflow-x: auto; overflow-y: hidden; text-align: center; }
+  /* A diagram draws only inside its box (base.js), even what is fixed. */
+  .diagram { contain: layout; overflow: clip; }
   .prose blockquote { border-left: 3px solid var(--line); margin-left: 0; padding-left: 1em; color: var(--muted); }
   /* A quote is in the quiet ink, which a code box would take under its bar. */
   .prose blockquote code { background: none; }

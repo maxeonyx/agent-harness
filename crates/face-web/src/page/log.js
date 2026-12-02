@@ -1,12 +1,10 @@
-import { $, clock, el, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, reduced, scrollEl } from "./base.js";
+import { $, clock, el, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
 import { byId, glyph, isDone, look, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending } from "./compose.js";
 import { layer, session } from "./blobs.js";
-import { marked } from "./marked.js";
-import DOMPurify from "./purify.js";
 import { askTop, placeSheet, renderSheet, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
@@ -988,7 +986,7 @@ function followModel(call) {
     if (pendingDraw) return;
     pendingDraw = setTimeout(() => {
       pendingDraw = null;
-      stick(() => { prose.innerHTML = DOMPurify.sanitize(marked.parse(text)); });
+      stick(() => { prose.innerHTML = proseHtml(text); });
     }, 80);
   });
   return holder;
