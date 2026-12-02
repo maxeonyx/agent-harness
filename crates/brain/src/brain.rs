@@ -843,6 +843,7 @@ impl Brain {
             onto,
             carry: content.id(),
             renders: turn.renders,
+            stands: report.is_some(),
             report: report.as_ref().map(Bytes::id),
         };
         values.push(content);
