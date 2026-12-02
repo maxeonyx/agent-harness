@@ -146,13 +146,13 @@ const CLASSES = [
 ].join("\n");
 // An agent's figure keeps its shape and loses its own styling, since the
 // theme owns the look (harness-body lists it as styling): its `style`,
-// `classDef` and `linkStyle` lines, and its frontmatter, found as mermaid
-// finds it, with the title a figure doesn't have. The config a diagram may
-// set there or in `%%{init}%%` is refused by mermaid itself (`secure` in
-// `diagram`).
+// `classDef` and `linkStyle` lines, in any case and after any space, as
+// mermaid reads them, and its frontmatter, found as mermaid finds it, with
+// the title a figure doesn't have. The config a diagram may set there or in
+// `%%{init}%%` is refused by mermaid itself (`secure` in `diagram`).
 const unstyled = (source) => source
   .replace(/^\s*-{3}\s*[\n\r][\s\S]*?[\n\r]-{3}\s*[\n\r]+/, "")
-  .replace(/^[ \t]*(?:style|classDef|linkStyle)\b.*$/gm, "");
+  .replace(/^[^\S\n]*(?:style|classDef|linkStyle)\b.*$/gim, "");
 const classed = (source) => {
   const s = unstyled(source);
   return /^(?:\s*%%.*\n)*\s*(flowchart|graph)\b/.test(s) ? `${s}\n${CLASSES}` : s;
@@ -166,6 +166,22 @@ export function unlinked(root) {
     a.removeAttributeNS("http://www.w3.org/1999/xlink", "href");
   }
   return root;
+}
+// Mermaid's CSS for a diagram is a `<style>` in its SVG, which styles the
+// whole page: only the rules scoped to the diagram's own id stay (card.css
+// contains what they draw), so a class an agent defines can't restyle the
+// page, whichever of mermaid's grammars let it through. At-rules go too: an
+// agent's `@keyframes` or `@font-face` would replace the page's.
+function ownStyle(fig) {
+  const own = new RegExp(`^#${fig.querySelector("svg")?.id}(?![\\w-])[^~+]*$`);
+  for (const style of fig.querySelectorAll("style")) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(style.textContent);
+    style.textContent = [...sheet.cssRules]
+      .filter((r) => r.selectorText && !r.cssRules?.length && r.selectorText.split(",").every((s) => own.test(s.trim())))
+      .map((r) => r.cssText).join("\n");
+  }
+  return fig;
 }
 export async function diagram(pre, source) {
   try {
@@ -183,7 +199,7 @@ export async function diagram(pre, source) {
     const once = svg.replace(/&amp;(amp|lt|gt|quot|#\d+);/g, "&$1;");
     const fig = el("div", "diagram");
     fig.innerHTML = DOMPurify.sanitize(once, { USE_PROFILES: { svg: true, svgFilters: true, html: true } });
-    pre.replaceWith(unlinked(fig));
+    pre.replaceWith(unlinked(ownStyle(fig)));
   } catch (e) { fail("drawing a mermaid diagram, which stays as its source", e); }
 }
 
