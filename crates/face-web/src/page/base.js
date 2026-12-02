@@ -77,9 +77,37 @@ marked.use({ tokenizer: { del(src) {
 // A path under the home directory, as Max writes it.
 export const homePath = (p) => p.replace(/^\/(home|Users)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/, "~");
 
+// An agent's Markdown as HTML that stays inside its message: nothing in it
+// can style, cover, submit, navigate or rename the page around it, and what
+// the agent meant as text shows as text. It keeps the HTML a README may use
+// (GitHub's list, the habit agents bring: `<details>`, `<img width>`, `<br>`,
+// `<sub>`, `<kbd>`…). Any other tag shows as written, like the `<name>` in
+// `pages/<name>/`, or a `<style>`, which would otherwise restyle the page.
+const KEPT = new Set(("h1 h2 h3 h4 h5 h6 br b i strong em a pre code img tt div ins del sup sub p ol ul table thead " +
+  "tbody tfoot blockquote dl dt dd kbd q samp var hr ruby rt rp li tr td th s strike summary details caption figure " +
+  "figcaption abbr bdo cite dfn mark small span time wbr").split(" "));
+const TAG = /<\/?([a-zA-Z][\w-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+marked.use({ renderer: { html: (html) => html.replace(TAG, (tag, name) =>
+  KEPT.has(name.toLowerCase()) ? tag : tag.replaceAll("<", "&lt;")) } });
+// Under that, in case a browser reads a tag differently: only the elements
+// Markdown makes and KEPT, with only the attributes they need. No `style`,
+// `id`, `name`, or `class` but a code block's language.
+const purify = DOMPurify(window);
+purify.addHook("uponSanitizeAttribute", (node, a) => {
+  if (a.attrName === "class") a.keepAttr = node.nodeName === "CODE" && /^language-\S+$/.test(a.attrValue);
+});
+const CONTAINED = {
+  ALLOWED_TAGS: [...KEPT, "input"],
+  ALLOWED_ATTR: ["href", "src", "alt", "title", "width", "height", "align", "open", "start", "colspan", "rowspan",
+    "type", "checked", "disabled", "class"],
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: false,
+};
+export const proseHtml = (text) => purify.sanitize(marked.parse(text, { gfm: true, breaks: false }), CONTAINED);
+
 export function markdown(text) {
   const div = el("div", "prose");
-  div.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }));
+  div.innerHTML = proseHtml(text);
   for (const a of div.querySelectorAll("a")) { a.target = "_blank"; a.rel = "noopener"; }
   // Code in the colours of its language, when it names one; a diagram drawn.
   for (const code of div.querySelectorAll("pre > code")) {
