@@ -1939,9 +1939,15 @@ impl Task {
         // A report is the agent's word that its work is done: once nothing
         // it started runs, it is the result, and what arrived unread during
         // the turn that wrote it (a stopped call's outcome, a prompt) earns
-        // no turn whose answer would replace it.
-        let final_report = reported && completes;
-        if !final_report && (self.carries_on(world) || self.news(world)) {
+        // no turn whose answer would replace it: it goes up with the result
+        // ([`Task::unread_landed`]). Only Max's words to a chat he marked
+        // done still reopen it.
+        let reopens = if reported && completes {
+            self.mode != Mode::Autonomous && !world.unread_words(self).is_empty()
+        } else {
+            self.carries_on(world) || self.news(world)
+        };
+        if reopens {
             // Max's words, a prompt, or news arrived during the turn.
             return self.enter(Phase::Ready, at);
         }
@@ -1964,6 +1970,18 @@ impl Task {
             _ => Vec::new(),
         };
         (self.pending.iter()).any(|p| p.wakes() && !late.iter().any(|d| *p == Input::Delivery(*d)))
+    }
+
+    /// Calls whose outcome landed for it and no request has read: of a
+    /// finished task, what landed while it wrote its report, which goes up
+    /// to its owner with its result.
+    pub fn unread_landed(&self) -> Vec<CallId> {
+        (self.pending.iter())
+            .filter_map(|p| match p {
+                Input::Background(call) | Input::Late(call) => Some(*call),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the end of a turn completes it, once nothing it started

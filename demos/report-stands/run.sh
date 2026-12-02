@@ -6,8 +6,10 @@
 # slowly, so the stopped call's outcome, and the landed call's result,
 # arrive during the turn that writes it. Both finish with their reports:
 # the late outcome starts no turn whose reply would replace the report
-# (on 2 Dec a browser agent's result was "my earlier report stands"). The
-# demo fails unless each fork's last entry, its result, is its report. Free (scripted model), about 30 s;
+# (on 2 Dec a browser agent's result was "my earlier report stands"), and
+# it goes up to the orchestrator after the report, so nothing is dropped.
+# The demo fails unless each fork's last entry, its result, is its report,
+# and the orchestrator got what landed. Free (scripted model), about 30 s;
 # it leaves the brain up: `node dev/drive.mjs down --brain report-stands`.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -42,7 +44,14 @@ for fork in stopper lander; do
   fi
 done
 echo "== $(at) what the orchestrator got"
-drive log "$chat" --full | sed -n '/← ##/,$p'
-[ "$failed" = 0 ] && echo "PASS: each fork's report is its result"
+got=$(drive log "$chat" --full | sed -n '/← ##/,$p')
+echo "$got"
+for fork in stopper lander; do
+  if ! grep -q "landed for \`$fork\` while it wrote its report" <<<"$got"; then
+    echo "FAIL: what landed for $fork did not reach the orchestrator"
+    failed=1
+  fi
+done
+[ "$failed" = 0 ] && echo "PASS: each fork's report is its result, and what landed went up with it"
 echo "== the page: https://mx-hv-mj.local:$port/#$chat"
 exit "$failed"
