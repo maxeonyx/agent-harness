@@ -42,7 +42,8 @@
   #corner .build .pop td:first-child { white-space: nowrap; }
   #corner .build .pop td:last-child { color: var(--ink); overflow-wrap: break-word; }
   /* Signing in: the bar's button, and the box the code is pasted into. */
-  #usage .sign-in { display: none; padding: .15em .7em; border-radius: 999px; background: var(--maroon); color: var(--white); font-weight: 600; text-decoration: none; white-space: nowrap; }
+  #usage .sign-in { display: none; }
+  #usage .sign-in button { padding: .15em .7em; border: 0; border-radius: 999px; background: var(--maroon); color: var(--white); font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
   #usage.signed-out .sign-in { display: inline; }
   #usage.signed-out .gauges, #usage.signed-out > .pop { display: none; }
   .sign-in-box { width: min(26em, 90vw); padding: 1.1em 1.2em; border: 1px solid var(--line); border-radius: 12px; background: var(--white); color: var(--ink); box-shadow: 0 10px 30px rgba(40, 30, 20, .18); }

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Harness</title>
 <script>
-// Reports the page's errors to the brain's log (`GET /report`: which tab,
+// Reports the page's errors to the brain's log (`POST /report`: which tab,
 // what it was doing, the error). A classic script, and the first, so it also
 // sees a page script that fails to load or throws while loading, which a
 // module could not report. It hears whatever is uncaught, and whatever a page
@@ -25,7 +25,7 @@
     let tab = "unknown";
     try { tab = sessionStorage.getItem("replica") ?? tab; } catch { /* no storage: the tab has no id to give */ }
     const query = new URLSearchParams({ tab, doing: clip(doing, 600), error: clip(error, 1000) });
-    fetch(`/report?${query}`, { cache: "no-store" })
+    fetch(`/report?${query}`, { method: "POST" })
       .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); })
       .catch((e) => console.warn(`could not report to the brain: ${e}`));
   };

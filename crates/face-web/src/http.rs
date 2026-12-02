@@ -1,11 +1,16 @@
 //! Just enough HTTP/1.1 for one page, its wasm, its contexts and its two
 //! sockets (the tab's link and dictation): each request answered on its
-//! own connection. Nothing is posted: what a tab says goes up its link,
-//! except an error report, which is a GET, as the link may be what failed.
+//! own connection. A GET only reads; a request that changes anything is a
+//! POST (an error report, a sign-in) or one of the sockets, which only the
+//! page's script can open. What a page embeds, an agent's `<img>` or a link
+//! Max follows, can only GET, so it can change nothing. A POST's body is
+//! never read: what it says is in its query.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 
 pub struct Request {
+    /// Whether it is a POST; otherwise it is a GET.
+    pub post: bool,
     pub path: String,
     query: String,
     /// `Sec-WebSocket-Key`, when the request asks to become a WebSocket.
@@ -61,11 +66,12 @@ pub fn read_request<S: Read + Write>(stream: S) -> io::Result<(Request, S)> {
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
-    let (Some("GET"), Some(target)) = (parts.next(), parts.next()) else {
-        return Err(invalid("not a GET"));
+    let (Some(method @ ("GET" | "POST")), Some(target)) = (parts.next(), parts.next()) else {
+        return Err(invalid("not a GET or a POST"));
     };
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut request = Request {
+        post: method == "POST",
         path: path.to_string(),
         query: query.to_string(),
         websocket_key: None,
