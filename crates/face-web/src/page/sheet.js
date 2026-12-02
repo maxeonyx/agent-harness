@@ -1,5 +1,6 @@
 import { $, diagram, el, fail, logEl, panel, scrollEl } from "./base.js";
 import { answer, answered } from "./compose.js";
+import DOMPurify from "./purify.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───
 // The brain parses every body (harness-body) and the row carries what it

@@ -5,6 +5,8 @@ import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending } from "./compose.js";
 import { layer, session } from "./blobs.js";
+import { marked } from "./marked.js";
+import DOMPurify from "./purify.js";
 import { askTop, placeSheet, renderSheet, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
@@ -986,7 +988,7 @@ function followModel(call) {
     if (pendingDraw) return;
     pendingDraw = setTimeout(() => {
       pendingDraw = null;
-      stick(() => { if (window.marked && window.DOMPurify) prose.innerHTML = DOMPurify.sanitize(marked.parse(text)); else prose.textContent = text; });
+      stick(() => { prose.innerHTML = DOMPurify.sanitize(marked.parse(text)); });
     }, 80);
   });
   return holder;
