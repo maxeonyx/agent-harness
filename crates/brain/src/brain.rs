@@ -18,8 +18,8 @@ use harness_core::id::{
 };
 use harness_core::legacy::LimbKind;
 use harness_core::limb::{
-    Defined, Hello, Host, Limb, LimbKey, LimbRow, Offer, Prepared, Reach, ToolSet, WORKSPACE,
-    Workdir, normal,
+    BROWSER, Defined, Hello, Host, Limb, LimbKey, LimbRow, Offer, Prepared, Reach, ToolSet,
+    WORKSPACE, Workdir, kind, normal,
 };
 use harness_core::live::Live;
 use harness_core::message;
@@ -187,6 +187,7 @@ impl Opening {
         state: &State,
         at: Time,
         roles: Option<&Path>,
+        browsers: &[Offer],
         signed_out: bool,
         cap: Cap,
     ) -> Result<Opening, String> {
@@ -220,7 +221,7 @@ impl Opening {
         let limb = brain_limb(id(&facts, state.brain()), roles.as_deref());
         let brain = define(state, &mut facts, limb);
         let found = state.limbs().find(|l| l.host == Host::Local);
-        let limb = local_limb(id(&facts, found), found, roles.as_deref())?;
+        let limb = local_limb(id(&facts, found), found, roles.as_deref(), browsers)?;
         define(state, &mut facts, limb);
         Ok(Opening {
             facts,
@@ -842,6 +843,7 @@ impl Brain {
             onto,
             carry: content.id(),
             renders: turn.renders,
+            stands: report.is_some(),
             report: report.as_ref().map(Bytes::id),
         };
         values.push(content);
@@ -1697,6 +1699,12 @@ comes to you as a message. `stop` it to close it.",
                     })
                     .collect();
                 said.extend(render::late_told(&|v| self.value(v), &t.name, &told));
+                said.extend(render::late_landed(
+                    self.state(),
+                    &|v| self.value(v),
+                    &t.name,
+                    &t.unread_landed(),
+                ));
                 (t.name.clone(), said)
             })
             .collect();
@@ -2340,49 +2348,71 @@ fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
 /// The limb on the brain's machine, as its user, named for the machine,
 /// with the tool sets it offers and their settings: `workspace`; `config`
 /// over Max's config directory, with the skills `skills.txt` beside the
-/// role files names; `browser`, the one `$HARNESS_BROWSER` names (unset,
-/// as `found` had it); and `builds`, relaunching the brain's own service.
-fn local_limb(id: LimbId, found: Option<&Limb>, roles: Option<&Path>) -> Result<Limb, String> {
+/// role files names; the browser sets `browsers` (`--browser`), with
+/// `browser` launching Playwright's headless shell unless they name it; and
+/// `builds`, relaunching the brain's own service.
+fn local_limb(
+    id: LimbId,
+    found: Option<&Limb>,
+    roles: Option<&Path>,
+    browsers: &[Offer],
+) -> Result<Limb, String> {
     let home = std::env::var("HOME").map_err(|e| format!("$HOME: {e}"))?;
     let mut config = serde_json::json!({ "dir": PathBuf::from(home).join(".claude") });
     if let Some(dir) = roles {
         config["skills"] = serde_json::json!(dir.join("skills.txt"));
     }
-    let browser = match std::env::var("HARNESS_BROWSER") {
-        Ok(word) => browser(&word).to_string(),
-        Err(_) => (found.and_then(|l| l.offer("browser")))
-            .map_or_else(|| "{}".to_owned(), |o| o.config.clone()),
-    };
     let builds = match unit() {
         Some(unit) => serde_json::json!({ "unit": unit }).to_string(),
         None => "{}".to_owned(),
     };
+    let mut offers = vec![offer(WORKSPACE, "{}"), offer("config", &config.to_string())];
+    if !browsers.iter().any(|o| o.set == BROWSER) {
+        offers.push(offer(
+            BROWSER,
+            &serde_json::json!({ "launch": {} }).to_string(),
+        ));
+    }
+    offers.extend(browsers.iter().cloned());
+    offers.push(offer("builds", &builds));
     Ok(Limb {
         id,
         name: found.map_or_else(hostname, |l| l.name.clone()),
         host: Host::Local,
-        offers: vec![
-            offer(WORKSPACE, "{}"),
-            offer("config", &config.to_string()),
-            offer("browser", &browser),
-            offer("builds", &builds),
-        ],
+        offers,
     })
 }
 
-/// The `browser` set's settings from one word: an endpoint to attach to
-/// (`host:port`, `http://…`, `ws://…`), or else the path of a browser to
-/// launch. Empty for the limb's default.
-fn browser(word: &str) -> serde_json::Value {
-    let word = word.trim();
-    let endpoint = word.starts_with("ws://")
-        || word.starts_with("http://")
-        || (word.rsplit_once(':')).is_some_and(|(_, port)| port.parse::<u16>().is_ok());
-    match word {
-        "" => serde_json::json!({}),
-        _ if endpoint => serde_json::json!({ "endpoint": word }),
-        _ => serde_json::json!({ "chrome": word }),
+/// A browser set's offer from `--browser SET=REACH`: `SET` is `browser`
+/// or an instance of it (`browser:max`), and `REACH` says where its browser
+/// is, as `harness-brain --help` says, in the settings the browser set
+/// reads (`harness_limb_browser::Reach`).
+pub fn browser(word: &str) -> Result<Offer, String> {
+    let (set, reach) = word
+        .split_once('=')
+        .ok_or_else(|| format!("`{word}` is not SET=REACH"))?;
+    if kind(set) != BROWSER {
+        return Err(format!("`{set}` is not `{BROWSER}` or an instance of it"));
     }
+    let config = match reach.split_once(':') {
+        None if reach == "launch" => serde_json::json!({ "launch": {} }),
+        Some(("launch", chrome)) => serde_json::json!({ "launch": { "chrome": chrome } }),
+        Some(("headless", chrome)) => {
+            serde_json::json!({ "launch": { "chrome": chrome, "headless": true } })
+        }
+        Some(("keeper", place)) => match place.split_once('/') {
+            Some((destination, profile)) if !destination.is_empty() && !profile.is_empty() => {
+                serde_json::json!({ "keeper": { "destination": destination, "profile": profile } })
+            }
+            _ => return Err(format!("`{reach}` is not keeper:DEST/PROFILE")),
+        },
+        _ => {
+            return Err(format!(
+                "`{reach}` is not launch, launch:PATH, headless:PATH or keeper:DEST/PROFILE"
+            ));
+        }
+    };
+    Ok(offer(set, &config.to_string()))
 }
 
 fn offer(set: &str, config: &str) -> Offer {

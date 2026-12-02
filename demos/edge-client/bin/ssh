@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# A stand-in for `ssh`, first on the test brain's PATH: `ssh … fake-pc
+# harness-edge connect` reaches the stand-in keeper on the Unix socket
+# $FAKE_KEEPER, as the real command would reach the keeper's pipe on Max's
+# PC. Any other destination goes to the real ssh.
+args=("$@")
+n=${#args[@]}
+if [[ ${args[n-3]} == fake-pc && ${args[n-2]} == harness-edge && ${args[n-1]} == connect ]]; then
+    exec socat - "UNIX-CONNECT:$FAKE_KEEPER"
+fi
+exec /usr/bin/ssh "$@"

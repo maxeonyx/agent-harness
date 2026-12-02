@@ -6,6 +6,8 @@ use harness_core::model_call::ModelCall;
 
 use crate::image::shrunk;
 use crate::server_tool::answerable;
+use serde_json::Value;
+use serde_json::value::RawValue;
 
 /// The identity string the subscription requires as `system[0]`. Without it
 /// Opus refuses with a 429 that pretends to be a rate limit.
@@ -37,8 +39,10 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 /// The body is the root's model, tools and system, the messages of `base`
 /// and then `call.appends`, `"stream": true` (this client only streams),
 /// and the members of `call.params`. A breakpoint
-/// adds `cache_control` to the last block of the entry it names (the last
-/// `system` block, for a root). Nothing is parsed and written again, so what
+/// adds `cache_control` to the last block of the entry it names that takes
+/// one (the last `system` block, for a root): a thinking block takes none, so
+/// a message with only those is marked at the entry before it, which caches
+/// a prefix a little shorter. Nothing is parsed and written again, so what
 /// was stored is what is sent, except a message holding an image too large
 /// for the API, which is sent [`shrunk`], and a response holding a server
 /// tool use the provider will not answer, which is sent without it
@@ -91,21 +95,13 @@ pub fn body(
         }
         Ok(found)
     };
-    let marked = |found: Vec<u8>, at: EntryId| {
-        if call.breakpoints.contains(&at) {
-            mark(&found)
-        } else {
-            Ok(found)
-        }
-    };
-
     let Root {
         model,
         system,
         tools,
     } = root;
     let model = call.model.as_ref().unwrap_or(model);
-    let system = marked(bytes(*system)?, root_id)?;
+    let system = bytes(*system)?;
     check_identity(&system)?;
     let tools = bytes(*tools)?;
     let params = bytes(call.params)?;
@@ -121,22 +117,57 @@ pub fn body(
     out.extend_from_slice(b",\"tools\":");
     out.extend_from_slice(&tools);
     out.extend_from_slice(b",\"system\":");
-    out.extend_from_slice(&system);
     let mut contents = messages
         .iter()
         .map(|(_, m)| Ok((m.role, bytes(m.content)?)))
         .collect::<Result<Vec<_>, RequestError>>()?;
     answerable(&mut contents);
+    for (_, content) in &mut contents {
+        *content = shrunk(std::mem::take(content));
+    }
 
+    // Where each breakpoint's mark goes: an offset in the content it marks.
+    let mut marks = vec![None; contents.len()];
+    let mut root_marked = call.breakpoints.contains(&root_id);
+    for (mut i, _) in messages
+        .iter()
+        .enumerate()
+        .filter(|(_, (id, _))| call.breakpoints.contains(id))
+    {
+        loop {
+            if let Some(at) = mark_at(&contents[i].1)? {
+                marks[i] = Some(at);
+                break;
+            }
+            if i == 0 {
+                root_marked = true;
+                break;
+            }
+            i -= 1;
+        }
+    }
+    let system = if root_marked {
+        let at = mark_at(&system)?.ok_or_else(|| {
+            RequestError("the root's system has no block a breakpoint can mark".into())
+        })?;
+        splice(&system, at)
+    } else {
+        system
+    };
+
+    out.extend_from_slice(&system);
     out.extend_from_slice(b",\"messages\":[");
-    for (i, ((id, _), (role, content))) in messages.iter().zip(contents).enumerate() {
+    for (i, ((role, content), mark)) in contents.into_iter().zip(marks).enumerate() {
         if i > 0 {
             out.push(b',');
         }
         out.extend_from_slice(b"{\"role\":\"");
         out.extend_from_slice(role.as_str().as_bytes());
         out.extend_from_slice(b"\",\"content\":");
-        out.extend_from_slice(&marked(shrunk(content), *id)?);
+        match mark {
+            Some(at) => out.extend_from_slice(&splice(&content, at)),
+            None => out.extend_from_slice(&content),
+        }
         out.push(b'}');
     }
     out.extend_from_slice(b"],\"stream\":true");
@@ -179,24 +210,45 @@ fn members(params: &[u8]) -> Result<&[u8], RequestError> {
 }
 
 /// How long a breakpoint's cache entry lives after its last read: the
-/// `ttl` [`mark`] asks for.
+/// `ttl` [`splice`] asks for.
 pub const CACHED_FOR_MS: i64 = 60 * 60 * 1000;
 
-/// `blocks` (a JSON array of objects) with `cache_control` added to its last
-/// block, spliced in before that block's closing brace, for an hour: long
-/// enough that a context Max comes back to, or one a restarted brain sends
-/// again, still reads its cache.
-fn mark(blocks: &[u8]) -> Result<Vec<u8>, RequestError> {
-    let not_blocks = || RequestError("a breakpoint's entry does not end in a block".into());
-    let inner = blocks
-        .trim_ascii_end()
-        .strip_suffix(b"]")
-        .ok_or_else(not_blocks)?
-        .trim_ascii_end();
-    if !inner.ends_with(b"}") {
-        return Err(not_blocks());
+/// The blocks the provider refuses a `cache_control` on (400, "Extra inputs
+/// are not permitted").
+const UNMARKABLE: [&str; 2] = ["thinking", "redacted_thinking"];
+
+/// Where in `blocks` (a JSON array of objects) a breakpoint's mark goes: the
+/// offset of the closing brace of its last block that takes one, or `None`
+/// when no block does.
+fn mark_at(blocks: &[u8]) -> Result<Option<usize>, RequestError> {
+    let parsed: Vec<&RawValue> = serde_json::from_slice(blocks).map_err(|e| {
+        RequestError(format!(
+            "a breakpoint's entry is not an array of blocks: {e}"
+        ))
+    })?;
+    let Some(block) = parsed.into_iter().rev().find(|b| {
+        let kind: Value = serde_json::from_str(b.get()).unwrap_or_default();
+        !UNMARKABLE.iter().any(|u| kind["type"] == *u)
+    }) else {
+        return Ok(None);
+    };
+    let text = block.get().as_bytes();
+    if text.last() != Some(&b'}') {
+        return Err(RequestError(format!(
+            "a breakpoint's entry holds a block that is not an object: {}",
+            block.get()
+        )));
     }
-    let at = inner.len() - 1;
+    // A borrowed raw value is a slice of `blocks` itself.
+    Ok(Some(
+        text.as_ptr() as usize - blocks.as_ptr() as usize + text.len() - 1,
+    ))
+}
+
+/// `blocks` with `cache_control` spliced in at `at`, before a block's
+/// closing brace, for an hour: long enough that a context Max comes back
+/// to, or one a restarted brain sends again, still reads its cache.
+fn splice(blocks: &[u8], at: usize) -> Vec<u8> {
     let control: &[u8] = br#","cache_control":{"type":"ephemeral","ttl":"1h"}"#;
-    Ok([&blocks[..at], control, &blocks[at..]].concat())
+    [&blocks[..at], control, &blocks[at..]].concat()
 }

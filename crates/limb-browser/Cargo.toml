@@ -7,6 +7,7 @@ description = "The browser limb: a real browser agents drive with scripts, over 
 
 [dependencies]
 harness-core = { path = "../core" }
+harness-edge = { path = "../edge" }
 harness-limb = { path = "../limb" }
 harness-runtime = { path = "../runtime" }
 harness-script = { path = "../script" }

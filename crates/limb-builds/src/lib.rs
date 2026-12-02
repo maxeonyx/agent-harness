@@ -160,6 +160,7 @@ agent's work would be lost.\n",
         let asked = Asked {
             target: request.target,
             one_way: request.one_way,
+            args: None,
         };
         let ended = relaunch::relaunch(&unit, &asked, Some(running.id), &say);
         let said = format!("{}: {}", ended.stage(), ended.words());

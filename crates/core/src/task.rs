@@ -934,6 +934,7 @@ impl TaskEvent {
                     carry,
                     renders: _,
                     report,
+                    stands: _,
                 } = &**compaction;
                 if let Onto::Fresh(start) = onto {
                     start.values(out);
@@ -1122,6 +1123,14 @@ pub struct Compaction {
     /// turn: the report the agent left with its compaction, its last
     /// message in the new context. `None` carries on in the same turn.
     pub report: Option<ValueId>,
+    /// Whether `report` is the result once nothing the task started runs,
+    /// whatever arrived unread during the turn that wrote it. The brain
+    /// writes it with every report; a record that lacks it, written before
+    /// 2 Dec 2026 (NZDT), folds as the turn's end its brain folded, which
+    /// took another turn for anything unread, so replay reaches the state
+    /// its brain reached.
+    #[serde(default)]
+    pub stands: bool,
 }
 
 /// Where a compaction resumes the context.
@@ -1573,7 +1582,7 @@ impl Task {
         if let Some(report) = compaction.report_entry() {
             let entry = report.id();
             self.live_mut()?.context.head = entry;
-            self.turn_ended(entry, at, world);
+            self.turn_ended(entry, compaction.stands, at, world);
         }
         Ok(())
     }
@@ -1661,7 +1670,7 @@ impl Task {
                                 at,
                             );
                         } else if *stop == Stop::EndTurn {
-                            self.turn_ended(entry, at, world);
+                            self.turn_ended(entry, false, at, world);
                         } else {
                             // Stopped short of ending its turn: the brain
                             // carries on with a continue note, roots a
@@ -1785,7 +1794,9 @@ impl Task {
                 // A round that presented its page ends the turn on Max's
                 // move, as a response with no tool uses would.
                 match response.filter(|r| presented(world, *r, (call, outcome))) {
-                    Some(entry) if self.drain().is_none() => self.turn_ended(entry, at, world),
+                    Some(entry) if self.drain().is_none() => {
+                        self.turn_ended(entry, false, at, world)
+                    }
                     _ => self.drained(at),
                 }
             }
@@ -1910,8 +1921,10 @@ impl Task {
             .any(|s| s.wakes || self.mode == Mode::Standing)
     }
 
-    /// The model ended its turn at `entry`: complete, wait, or carry on.
-    fn turn_ended(&mut self, entry: EntryId, at: Timestamp, world: &State) {
+    /// The model ended its turn at `entry`, a compaction's report that
+    /// stands if `reported` ([`Compaction::stands`]): complete, wait, or
+    /// carry on.
+    fn turn_ended(&mut self, entry: EntryId, reported: bool, at: Timestamp, world: &State) {
         match self.drain() {
             // The tidy-up turn is over: its last message is the report.
             Some(Draining::Abandoning(s)) if s.tidying && !s.hard && self.background.is_empty() => {
@@ -1932,11 +1945,23 @@ impl Task {
             live.parking = None;
             return self.enter(Phase::Parked, at);
         }
-        if self.carries_on(world) || self.news(world) {
+        let completes = self.closes() && self.background.is_empty();
+        // A report is the agent's word that its work is done: once nothing
+        // it started runs, it is the result, and what arrived unread during
+        // the turn that wrote it (a stopped call's outcome, a prompt) earns
+        // no turn whose answer would replace it: it goes up with the result
+        // ([`Task::unread_landed`]). Only Max's words to a chat he marked
+        // done still reopen it.
+        let reopens = if reported && completes {
+            self.mode != Mode::Autonomous && !world.unread_words(self).is_empty()
+        } else {
+            self.carries_on(world) || self.news(world)
+        };
+        if reopens {
             // Max's words, a prompt, or news arrived during the turn.
             return self.enter(Phase::Ready, at);
         }
-        if self.closes() && self.background.is_empty() {
+        if completes {
             return self.finish(Outcome::Result { entry }, at);
         }
         self.wait(at, world);
@@ -1955,6 +1980,18 @@ impl Task {
             _ => Vec::new(),
         };
         (self.pending.iter()).any(|p| p.wakes() && !late.iter().any(|d| *p == Input::Delivery(*d)))
+    }
+
+    /// Calls whose outcome landed for it and no request has read: of a
+    /// finished task, what landed while it wrote its report, which goes up
+    /// to its owner with its result.
+    pub fn unread_landed(&self) -> Vec<CallId> {
+        (self.pending.iter())
+            .filter_map(|p| match p {
+                Input::Background(call) | Input::Late(call) => Some(*call),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the end of a turn completes it, once nothing it started

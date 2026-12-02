@@ -32,19 +32,27 @@
 //! the browser does not need.
 //!
 //! **A view of one profile.** Each client works in one Edge profile, named
-//! in its [`Hello`]: Max's (`Default`) or Kibra's (`Profile 1`). It sees
+//! in its [`Hello`] by whose it is: Max's or Kibra's ([`local_state`]). It sees
 //! only that profile's tabs, Max's own open tabs among them, so an agent
 //! working as Kibra never sees Max's Gmail; the tabs it opens are in that
 //! profile, logged in as its owner, in the background of that profile's
 //! window, never taking focus from what Max is doing.
+//!
+//! **Host tabs.** Edge's `Target.createTarget` opens tabs only in its
+//! last-used profile, the one whose window Max was in last. For a profile
+//! that isn't, the keeper keeps a host tab of its own in a minimised window
+//! of that profile, which no client sees, and opens the client's tabs from
+//! it ([`platform::Platform::open_tab`]).
 //!
 //! **What it never does.** Close or crash Edge, close a tab its client did
 //! not open, or let one client see another profile. The browser-level
 //! methods a client may send are [`BROWSER_METHODS`], each limited to the
 //! client's view; any other is answered with a CDP error saying why.
 //! Commands on a session the client attached to one of its view's tabs go
-//! through as they are: the harness's browser tool sets send only their own
-//! fixed commands, and no agent ever holds raw CDP.
+//! through as they are, except those that reach beyond the tab: `Target`
+//! and `Browser` methods but `Target.setAutoAttach` and
+//! `Target.detachFromTarget`, which Edge lets a tab's session use on every
+//! profile and the whole browser, and `Page.close` and `Page.crash`.
 //!
 //! **What it costs.** Any process running as Max on the PC can use the
 //! keeper's pipe without being asked: for his user, the keeper undoes what
@@ -61,8 +69,32 @@
 //! keeper sends each client only the events of its view and its own
 //! sessions. Before it closes a client's channel, the keeper sends the
 //! event [`CLOSING`] with a [`Closing`] saying why.
+//!
+//! **In code.** [`keeper::keep`] is the keeper, over the seams in
+//! [`platform`]: Edge on the machine and the channel clients reach it by.
+//! [`browser`] is its one connection to Edge. On Linux, [`stand_in`] fills
+//! the seams with chrome-headless-shell, a browser context per profile and
+//! a Unix socket (`demos/edge-keeper`).
+//!
+//! ```mermaid
+//! flowchart LR
+//!     C1[client: browser:max] -- harness-edge connect --> L[Listener]
+//!     C2[client: browser:kibra] -- harness-edge connect --> L
+//!     L --> K[keeper thread: views, sessions, owned tabs]
+//!     P[Platform: watch, start, allow, profiles] --> K
+//!     K -- one CDP websocket --> E[Edge]
+//! ```
 
 use std::time::Duration;
+
+pub mod browser;
+pub mod keeper;
+pub mod local_state;
+pub mod platform;
+#[cfg(unix)]
+pub mod stand_in;
+#[cfg(windows)]
+pub mod windows;
 
 use serde::{Deserialize, Serialize};
 
@@ -93,8 +125,10 @@ pub struct Hello {
     /// and the tool set, such as `home/mx-hv-mj/browser:max`. What the
     /// keeper's log names, and what [`RECLAIM`] matches.
     pub client: String,
-    /// The Edge profile's directory under `User Data`: `Default` (Max's),
-    /// `Profile 1` (Kibra's).
+    /// Whose Edge profile: its signed-in account, or its name if none is
+    /// signed in ([`local_state::Profile::identity`]), such as
+    /// `maxeonyx@gmail.com` (Max's) or `Kibra`. Never its directory, which
+    /// says nothing about whose it is.
     pub profile: String,
 }
 
@@ -125,8 +159,9 @@ pub enum Unavailable {
     AwaitingAllow { why: String },
     /// Edge is not running and did not start: `why` says what happened.
     NoEdge { why: String },
-    /// Edge has no profile with that directory; `known` lists those it has,
-    /// with their names.
+    /// No one profile of Edge's has that identity; `known` lists those it
+    /// has ([`local_state::Profile::describe`]), so a wrong config is loud
+    /// rather than acting as someone else.
     NoProfile { known: Vec<String> },
 }
 
@@ -147,8 +182,10 @@ pub enum Gone {
     /// client's tools say so to the agents that held them. The keeper
     /// connects again when Edge next starts.
     EdgeClosed,
-    /// A new keeper build took over. Saying [`Hello`] again reaches it, with
-    /// the client's tabs as they were.
+    /// A new keeper build took over. Saying [`Hello`] again reaches it. The
+    /// tabs the client opened stay open, but the new build does not know
+    /// they were the client's, so they are Max's from then on, as if
+    /// released ([`RELEASE`]).
     Replaced,
 }
 
@@ -167,8 +204,8 @@ pub const RELEASE: &str = "Harness.release";
 /// - `Browser.getVersion`: as it is.
 /// - `Target.setDiscoverTargets`, `Target.getTargets`: its view only, and
 ///   only its view's events.
-/// - `Target.createTarget`: in its profile, in the background, whatever
-///   the client asked.
+/// - `Target.createTarget`: a tab at the client's `url`, in its profile,
+///   in the background; any other parameter is ignored.
 /// - `Target.attachToTarget`, `Target.detachFromTarget`: its view's tabs,
 ///   flattened.
 /// - `Target.activateTarget`: its view's tabs. Brings a tab to the front,
