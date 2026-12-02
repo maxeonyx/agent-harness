@@ -26,6 +26,14 @@ const font = Object.getOwnPropertyDescriptor(OffscreenCanvasRenderingContext2D.p
 let lettering = [];
 Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, "font", { ...font, set(v) { lettering.push(v); font.set.call(this, v); } });
 
+// Every 2D canvas a painting makes draws on this thread, on the CPU. Drawn on the GPU, its commands
+// would queue in the GPU process ahead of the page's own frames, which then wait behind the painting,
+// and every pixel is read back here anyway, to derive from and to keep.
+const context = OffscreenCanvas.prototype.getContext;
+OffscreenCanvas.prototype.getContext = function (type, options) {
+  return context.call(this, type, type === "2d" ? { willReadFrequently: true, ...options } : options);
+};
+
 self.onmessage = async ({ data: { id, job } }) => {
   try {
     if (job.derive && !DERIVE[job.derive]) throw new Error(`no way to derive "${job.derive}" from a painting`);
