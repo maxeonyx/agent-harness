@@ -38,7 +38,8 @@ use crate::render::{Values, blocks, text};
 /// guide to writing a page, the page a tab draws, the asks the map draws as
 /// Max's cards, and a page's lead in what
 /// the attention scheduler reads. Off until a redo replaces them: an agent
-/// facing Max answers him in its last message, which he reads as markdown.
+/// facing Max answers him in its last message, which he reads as markdown,
+/// and every agent is told its report is the message itself ([`crate::meta`]).
 /// A record holding pages and asks still loads either way.
 pub const PAGES: bool = false;
 
