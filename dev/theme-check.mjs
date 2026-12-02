@@ -12,13 +12,14 @@
 //   kit.textBox, the box the text covers, and each block's veil flattens there whatever would break
 //   its ink's bar, in lightness or in colour. Over PAGE_CHANGED of that box flattened misses: the
 //   art is loud where the text runs, and the reader sees a pale band slide over it as he scrolls;
-// - the window as drawn: a sample page (a lead, an end with its uses, facts with a table, a plan with
-//   every state's mark, an ask) and a plain chat under it (a note, Max's bubble, a thought, a tool
-//   call, a fold, and prose with a heading, link, table, list, quote and code), laid out by base.css,
-//   card.css and sheet.css in a chat window wearing the theme as ground.js dresses it, on the
-//   painting, with the veil theme.js `veilStyle` sets, scrolled through the window; with its ink
-//   hidden, every line of text against every pixel behind it: titles and body at 7:1, quiet text at
-//   5:1, links and code at 4.5:1, marks at 3:1, and text in a colour the window doesn't set at 7:1;
+// - the window as drawn: a sample page (a lead, an end with its uses, facts with a table, a plan
+//   with every state's mark, an ask) and a plain chat under it (a note, Max's bubble, a thought, a
+//   tool call, a fold, and prose with a heading, link, table, list, quote and code, in a link too),
+//   laid out by base.css, card.css and sheet.css in a chat window wearing the theme as ground.js
+//   dresses it, on the painting, with the veil theme.js `veilStyle` sets, scrolled through the
+//   window; with its ink hidden, every line of text against every pixel behind it: titles and body
+//   at 7:1, quiet text at 5:1, links and code at 4.5:1, marks at 3:1, and text in a colour the
+//   window doesn't set at 7:1;
 // - deterministic: the same identity at the same size painted twice gives the same pixels;
 // - paint time: the script and the raster after it, on a phone (its chat window at 2x, the CPU
 //   slowed 4x, as a mid-range phone), under PAINT_MS;
@@ -109,7 +110,7 @@ const CHAT = `<div class="chunk"><div class="note"><div class="prose quiet"><p>T
 <div class="fold folded one"><div class="line head"></div><div class="row"><div class="line"><span class="tool">bash</span><span class="gist">cargo build --timings 2&gt;&amp;1 | tail -1</span><span class="st">✓</span></div></div></div>
 <div class="fold folded"><div class="line head"><span class="what">System prompt and 20 tools</span><span class="n">sonnet</span></div></div></div>
 <div class="chunk"><div class="prose entry"><h2>A cold build takes 6 minutes; a shared cache makes it 52 s</h2>
-<p>Every clone's cargo points <code>RUSTC_WRAPPER</code> at one sccache. The cache sits on the VM's disk, <strong>4.1 GB</strong> after a week, and <a href="#">its notes</a> say how to clear it.</p>
+<p>Every clone's cargo points <code>RUSTC_WRAPPER</code> at one sccache. The cache sits on the VM's disk, <strong>4.1 GB</strong> after a week, and <a href="#">its notes</a> in <a href="#"><code>docs/cache.md</code></a> say how to clear it.</p>
 <table><thead><tr><th>Build</th><th>Without cache</th><th>With cache</th></tr></thead><tbody><tr><td>harness-brain</td><td>6 min 12 s</td><td>52 s</td></tr><tr><td>face-tab (wasm)</td><td>1 min 40 s</td><td>18 s</td></tr></tbody></table>
 <ul><li>A new clone builds in under a minute.</li><li>CI builds still read nothing: they run cold.</li></ul>
 <blockquote><p>Measured on the VM at 14:02, three cold builds each.</p></blockquote>

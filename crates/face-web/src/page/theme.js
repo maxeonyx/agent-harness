@@ -290,11 +290,12 @@ export function holdOn(colour, ground, k) {
 }
 // The tones the window marks with, held against its veil (`veil`, pageVeil's): each figure tone
 // (a done or failed state, a figure's nodes) and Max's own (`yours`, the language's) at 3:1, as marks,
-// and the accent, which sets links and the working state, at 4.5:1, as text. Every pixel under a
+// and the accent, which sets links and the working state, at 4.5:1, as text, on code's box in a
+// sentence (veilOf's CHIP), since a link is often a file's name set as code. Every pixel under a
 // block is at least as far from the inks as the veil's colour, so a tone that holds against it holds
 // over the whole block. As CSS custom properties: { "fig-1": colour, ..., accent, yours }.
 export function pageTones(p, veil, yours) {
-  const out = { accent: holdOn(p.accent, veil.colour, 4.5), yours: holdOn(yours, veil.colour, 3) };
+  const out = { accent: holdOn(p.accent, mix(veil.colour, p.ink, CHIP), 4.5), yours: holdOn(yours, veil.colour, 3) };
   p.figure.forEach((c, i) => (out[`fig-${i + 1}`] = holdOn(c, veil.colour, 3)));
   return out;
 }
