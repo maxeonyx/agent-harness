@@ -102,7 +102,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Domains** as data partitions with their own brains.
 - **Areas and their main agents** (28 Oct): an owning coordinator per area, and an agent above the areas that may pause work when usage runs low and abandon its own subtrees ([vision](vision.md#managing-his-attention-and-his-life)). Nothing models an area.
 - **His to-dos and waiting items in the graph:** a node for work with no agent behind it, executed by Max or waiting on someone outside, shown faintly until it is his action ([vision](vision.md#seeing-and-steering-the-work)). Max, 2 Dec, for the item model this needs:
-  - **Fractal.** A sub-project is an item with children, with the same shape, states and next actor at every level. An agent that picks up an item expands it into a subgraph as it plans ("I may be wrong"). Ranking happens once, over the leaves that need him.
+  - **Nesting, parked.** Items don't nest for now. Max proposed sub-projects as items with children, then dropped it on 2 Dec: "nesting is a bit weird tbh on the diagram, so just kill that. it might be a good idea later but we should do it in a more clever way." The need stays to revisit: seeing a sub-project as one thing, and an agent expanding an item into a subgraph as it plans.
   - **Rich capture.** The agent fills every field it knows and writes an explicit null where it doesn't, and nothing is required from Max. "Unrefined" means "has nulls".
 - **One mutating face per domain** (the action lock).
 - **Agents see what Max is doing:** whether he is away, what he edited, his branch and its uncommitted changes.
