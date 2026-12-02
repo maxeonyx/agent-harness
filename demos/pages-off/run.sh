@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Pages are off: Max starts a chat the way he does on his page, and its
 # agent answers him in a markdown message that ends its turn, with no page,
-# no `present` and no ask. It runs on the test brain `pages-off`
-# (dev/drive.mjs), Sonnet at low effort unless MODEL names another; fails
-# if the chat holds any page or ask tool; prints the chat's log, takes a
+# no `present` and no ask; and an engineer, whose report reaches him too,
+# is told its report is the message itself, not a page to go and read. It
+# runs on the test brain `pages-off` (dev/drive.mjs), Sonnet at low effort
+# unless MODEL names another; fails if the chat holds any page or ask tool,
+# or the engineer is not told that; prints the chat's log, takes a
 # screenshot of the chat window into demos/pages-off/shots.ignore, and
 # leaves the brain serving: `node dev/drive.mjs down --brain pages-off`
 # ends it.
@@ -28,4 +30,13 @@ if grep -qwE 'page_write|page_edit|describe|present|ask|cite|withdraw|pass_on' <
   exit 1
 fi
 echo "== no page or ask tools; the chat window: $shots/chat.png"
+eng=$(drive chat engineer "$dir" "Reply with the one word: ready. No tools needed.")
+drive settle "$eng" --timeout 300
+head=$(curl -sk "https://localhost:$port/view" | jq -r --arg id "$eng" '.rows[] | select(.Task.id == $id) | .Task.head')
+line=$(curl -sk "https://localhost:$port/context/$head" | grep -oE 'Your report is the message itself[^\\]*' | head -1)
+if [ -z "$line" ]; then
+  echo "FAIL: the engineer is not told its report is the message itself" >&2
+  exit 1
+fi
+echo "== the engineer is told: $line"
 echo "end it with: node dev/drive.mjs down --brain pages-off"
