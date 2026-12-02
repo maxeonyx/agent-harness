@@ -10,8 +10,8 @@
 //   and desktop size, for every identity slot: 7:1 or better for 95% of it, never under 4.5:1;
 // - the art under the text: the painting stays still while the text scrolls over all of
 //   kit.textBox, the box the text covers, and each block's veil flattens there whatever would break
-//   its ink's bar. Over PAGE_CHANGED of that box flattened misses: the art is loud where the text
-//   runs, and the reader sees a pale band slide over it as he scrolls;
+//   its ink's bar, in lightness or in colour. Over PAGE_CHANGED of that box flattened misses: the
+//   art is loud where the text runs, and the reader sees a pale band slide over it as he scrolls;
 // - the window as drawn: a sample page (a lead, an end with its uses, facts with a table, a plan with
 //   every state's mark, an ask) and a plain chat under it (a note, Max's bubble, a thought, a tool
 //   call, a fold, and prose with a heading, link, table, list, quote and code), laid out by base.css,
@@ -47,9 +47,10 @@ const SIZES = {
   phone: { width: 376, height: 634, dpr: 2, throttle: 4, mobile: true },
 };
 // The most of the text's box the veil may flatten: what a reader sees change under the text as it
-// scrolls over the painting. The six's worst is 4.5% (Tussock on a phone, its foot under the
-// last lines), then Puāwai's 3.3% (mānuka on a desktop); the others stay under 1.5%.
-const PAGE_CHANGED = 0.05;
+// scrolls over the painting, in lightness or in colour. The worst Max has seen and kept is 7.9%
+// (Tussock on a phone, its gold foot under the last lines), then Marama's 4.1% and Puāwai's 3.2%;
+// the others stay under 2.5%.
+const PAGE_CHANGED = 0.08;
 // Each kind of text on a painting, by the custom property it is set in, and the contrast it keeps.
 const BARS = { "--cover-ink": 7, "--ink": 7, "--body": 7, "--muted": 5, "--faint": 5, "--accent": 4.5, "--fig-1": 3, "--fig-2": 3, "--fig-3": 3, "--fig-4": 3, "--yours": 3,
   ...Object.fromEntries(["keyword", "title", "literal", "string", "builtin", "comment", "tag", "bullet"].map((k) => [`--code-${k}`, 4.5])) };
