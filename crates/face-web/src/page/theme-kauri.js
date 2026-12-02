@@ -20,6 +20,8 @@
 // behind it is far enough off to be pale.
 // No rings and no contour lines, so it never looks like Harbour.
 
+import { canvas } from "./theme.js";
+
 const MAX_TRUNKS = 18;
 
 const FOREST = `precision highp float;
@@ -408,14 +410,12 @@ function drawFerns(ctx, { w, h, U, r, q, layout, giantSide, focus, floor, hour }
 
 // An offscreen layer at a fraction of the size, to be blurred back up.
 function layer(w, h, k) {
-  const c = document.createElement("canvas");
-  c.width = Math.ceil(w * k); c.height = Math.ceil(h * k);
+  const c = canvas(Math.ceil(w * k), Math.ceil(h * k));
   const x = c.getContext("2d"); x.scale(k, k);
   return { c, ctx: x };
 }
 function blit(ctx, { c }, w, h, blur) {
-  const b = document.createElement("canvas");
-  b.width = c.width; b.height = c.height;
+  const b = canvas(c.width, c.height);
   const bx = b.getContext("2d");
   bx.filter = `blur(${blur}px)`;
   bx.drawImage(c, 0, 0);

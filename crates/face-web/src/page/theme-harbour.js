@@ -37,6 +37,8 @@
 // lit rings give it light and material, and the windows and their kinds keep every seed from being
 // the same composition, a clear pool ringed by coast.
 
+import { canvas } from "./theme.js";
+
 const FACE = '"Newsreader", Georgia, serif';
 
 const C = {
@@ -97,8 +99,7 @@ function paint(ctx, { w, h, dpr = 1, root, line = [], at = 0, stream, quiet, col
   paperTooth(ctx, w, h, dpr);
   drawCoast(ctx, F);
   // The line-work goes on its own layer, which fades out softly round the lead.
-  const layer = document.createElement("canvas");
-  layer.width = Math.round(w * dpr); layer.height = Math.round(h * dpr);
+  const layer = canvas(w * dpr, h * dpr);
   const lc = layer.getContext("2d");
   lc.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawLines(lc, F, S);
@@ -534,8 +535,7 @@ function fillGround(ctx, F, w, h, S, glaze) {
     relief[k] = (nx * lx + ny * ly) / Math.sqrt(nx * nx + ny * ny + 1);
   }
   const fs = Math.max(2.8, S / 400), fw = Math.ceil(w / fs), fh = Math.ceil(h / fs);
-  const cv = document.createElement("canvas");
-  cv.width = fw; cv.height = fh;
+  const cv = canvas(fw, fh);
   const c = cv.getContext("2d"), img = c.createImageData(fw, fh), d = img.data;
   const off = 0.011 * S, sx = SUN[0] * off, sy = SUN[1] * off, gA = glaze.A, gB = glaze.B, gS = glaze.S;
   for (let py = 0; py < fh; py++) {
@@ -593,8 +593,7 @@ function fillGround(ctx, F, w, h, S, glaze) {
 
 // A tile of device pixels drawn by fn(x, y) -> [r, g, b, a], repeated over a whole canvas.
 function tile(size, fn) {
-  const t = document.createElement("canvas");
-  t.width = t.height = size;
+  const t = canvas(size, size);
   const c = t.getContext("2d"), img = c.createImageData(size, size), d = img.data;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const [r, g, b, a] = fn(x, y), o = (y * size + x) * 4;
@@ -846,8 +845,7 @@ function drawCoast(ctx, F) {
 // Erase a box from a layer with a soft edge: the box drawn small with a blurred shadow (cast from
 // off-canvas, which works where ctx.filter doesn't), then scaled up over the layer.
 function clearRound(c, b, soft, w, h) {
-  const k = 8, off = 10000, m = document.createElement("canvas");
-  m.width = Math.ceil(w / k); m.height = Math.ceil(h / k);
+  const k = 8, off = 10000, m = canvas(Math.ceil(w / k), Math.ceil(h / k));
   const mc = m.getContext("2d"), pad = soft * 0.35;
   mc.shadowColor = "#000"; mc.shadowBlur = soft / k; mc.shadowOffsetX = off;
   mc.fillRect((b.x - pad) / k - off, (b.y - pad) / k, (b.w + 2 * pad) / k, (b.h + 2 * pad) / k);

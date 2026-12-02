@@ -10,15 +10,16 @@
 //   and desktop size, for every identity slot: 7:1 or better for 95% of it, never under 4.5:1;
 // - the art under the text: the painting stays still while the text scrolls over all of
 //   kit.textBox, the box the text covers, and each block's veil flattens there whatever would break
-//   its ink's bar. Over PAGE_CHANGED of that box flattened misses: the art is loud where the text
-//   runs, and the reader sees a pale band slide over it as he scrolls;
-// - the window as drawn: a sample page (a lead, an end with its uses, facts with a table, a plan with
-//   every state's mark, an ask) and a plain chat under it (a note, Max's bubble, a thought, a tool
-//   call, a fold, and prose with a heading, link, table, list, quote and code), laid out by base.css,
-//   card.css and sheet.css in a chat window wearing the theme as ground.js dresses it, on the
-//   painting, with the veil theme.js `veilStyle` sets, scrolled through the window; with its ink
-//   hidden, every line of text against every pixel behind it: titles and body at 7:1, quiet text at
-//   5:1, links and code at 4.5:1, marks at 3:1, and text in a colour the window doesn't set at 7:1;
+//   its ink's bar, in lightness or in colour. Over PAGE_CHANGED of that box flattened misses: the
+//   art is loud where the text runs, and the reader sees a pale band slide over it as he scrolls;
+// - the window as drawn: a sample page (a lead, an end with its uses, facts with a table, a plan
+//   with every state's mark, an ask) and a plain chat under it (a note, Max's bubble, a thought, a
+//   tool call, a fold, and prose with a heading, link, table, list, quote and code, in a link and a
+//   quote too), laid out by base.css, card.css and sheet.css in a chat window wearing the theme as
+//   ground.js dresses it, on the painting, with the veil theme.js `veilStyle` sets, scrolled through
+//   the window; with its ink hidden, every line of text against every pixel behind it: titles and body
+//   at 7:1, quiet text at 5:1, links and code at 4.5:1, marks at 3:1, and text in a colour the
+//   window doesn't set at 7:1;
 // - deterministic: the same identity at the same size painted twice gives the same pixels;
 // - paint time: the script and the raster after it, on a phone (its chat window at 2x, the CPU
 //   slowed 4x, as a mid-range phone), under PAINT_MS;
@@ -47,9 +48,10 @@ const SIZES = {
   phone: { width: 376, height: 634, dpr: 2, throttle: 4, mobile: true },
 };
 // The most of the text's box the veil may flatten: what a reader sees change under the text as it
-// scrolls over the painting. The six's worst is 4.5% (Tussock on a phone, its foot under the
-// last lines), then Puāwai's 3.3% (mānuka on a desktop); the others stay under 1.5%.
-const PAGE_CHANGED = 0.05;
+// scrolls over the painting, in lightness or in colour. The worst Max has seen and kept is 7.9%
+// (Tussock on a phone, its gold foot under the last lines), then Marama's 4.1% and Puāwai's 3.2%;
+// the others stay under 2.5%.
+const PAGE_CHANGED = 0.08;
 // Each kind of text on a painting, by the custom property it is set in, and the contrast it keeps.
 const BARS = { "--cover-ink": 7, "--ink": 7, "--body": 7, "--muted": 5, "--faint": 5, "--accent": 4.5, "--fig-1": 3, "--fig-2": 3, "--fig-3": 3, "--fig-4": 3, "--yours": 3,
   ...Object.fromEntries(["keyword", "title", "literal", "string", "builtin", "comment", "tag", "bullet"].map((k) => [`--code-${k}`, 4.5])) };
@@ -108,10 +110,10 @@ const CHAT = `<div class="chunk"><div class="note"><div class="prose quiet"><p>T
 <div class="fold folded one"><div class="line head"></div><div class="row"><div class="line"><span class="tool">bash</span><span class="gist">cargo build --timings 2&gt;&amp;1 | tail -1</span><span class="st">✓</span></div></div></div>
 <div class="fold folded"><div class="line head"><span class="what">System prompt and 20 tools</span><span class="n">sonnet</span></div></div></div>
 <div class="chunk"><div class="prose entry"><h2>A cold build takes 6 minutes; a shared cache makes it 52 s</h2>
-<p>Every clone's cargo points <code>RUSTC_WRAPPER</code> at one sccache. The cache sits on the VM's disk, <strong>4.1 GB</strong> after a week, and <a href="#">its notes</a> say how to clear it.</p>
+<p>Every clone's cargo points <code>RUSTC_WRAPPER</code> at one sccache. The cache sits on the VM's disk, <strong>4.1 GB</strong> after a week, and <a href="#">its notes</a> in <a href="#"><code>docs/cache.md</code></a> say how to clear it.</p>
 <table><thead><tr><th>Build</th><th>Without cache</th><th>With cache</th></tr></thead><tbody><tr><td>harness-brain</td><td>6 min 12 s</td><td>52 s</td></tr><tr><td>face-tab (wasm)</td><td>1 min 40 s</td><td>18 s</td></tr></tbody></table>
 <ul><li>A new clone builds in under a minute.</li><li>CI builds still read nothing: they run cold.</li></ul>
-<blockquote><p>Measured on the VM at 14:02, three cold builds each.</p></blockquote>
+<blockquote><p>Measured on the VM at 14:02, three cold builds each of <code>cargo build</code>.</p></blockquote>
 <pre><code class="hljs language-js">${CODE}</code></pre>
 <p>Where should CI keep its build cache?</p></div></div>`;
 const VIEW = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

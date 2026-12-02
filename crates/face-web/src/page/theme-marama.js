@@ -253,6 +253,10 @@ export default {
       const g0 = right ? (tb.x + tb.w) / w : 0, g1 = right ? 1 : tb.x / w, pad = (mr * h * 1.9) / w;
       const t = Math.min(1, Math.max(0, (mx - (right ? 0.58 : 0.15)) / 0.27));
       mx = g0 + pad + t * Math.max(0, g1 - g0 - 2 * pad);
+      // On the left `pad` counts from the window's edge, so a gutter too narrow for the moon and its
+      // halo would stand it in the column: keep the disc 1.3 radii from the column, running off the
+      // window's edge instead. (On the right `pad` counts from the column already.)
+      if (!right) mx = Math.min(mx, g1 - (mr * h * 1.3) / w);
       if (pose >= 0.4) my = 0.08 + mr + ((my - floor) / Math.max(1e-6, hz - floor)) * Math.max(0, hz - mr * 2.5 - 0.08 - mr);
     }
     const phaseDraw = mo(), phaseRange = mo.range(0.45, 1.35), tiltSign = mo.chance(0.5) ? 1 : -1, tiltK = mo.range(0.25, 1.1);

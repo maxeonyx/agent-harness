@@ -35,7 +35,12 @@
 // one's first), for a ground whose picture of a child is a closer look at its parent's; root is that
 // ancestor's seed, which such a ground paints the whole line's picture from.
 // paint is synchronous and deterministic in the identity and size, never animated, and may use only
-// fonts the page has already loaded (wear waits for the display face).
+// fonts the page has already loaded (wear waits for the display face). It never touches `document`:
+// kit.canvas(w, h) makes any canvas a picture needs, so painting can move off the page's thread.
+//
+// display.weights is the weight range its files cover, as FontFace takes it. A face shipped as one
+// static file declares "400 700", the weights the window sets it at, so a browser sets the file as it
+// is at both: declared lighter than the window asks for, a browser may thicken it with a synthetic bold.
 
 // FNV-1a over the seed string, so an agent's id always gives the same number.
 export function hash(str) {
@@ -99,8 +104,7 @@ export function noise(seed) {
 
 // Film grain over what is drawn: a seeded tile of mono noise blended in with `overlay`.
 export function grain(ctx, w, h, amount = 0.06, seed = "grain", size = 192) {
-  const r = rng(seed), tile = document.createElement("canvas");
-  tile.width = tile.height = size;
+  const r = rng(seed), tile = canvas(size, size);
   const t = tile.getContext("2d"), img = t.createImageData(size, size);
   for (let i = 0; i < img.data.length; i += 4) {
     const v = Math.max(0, Math.min(255, 128 + r.gauss() * 46));
@@ -124,7 +128,7 @@ let gl = null, glCanvas = null;
 const programs = new Map(), textures = [];
 export function shader(frag, w, h, uniforms = {}) {
   if (!glCanvas) {
-    glCanvas = document.createElement("canvas");
+    glCanvas = canvas(1, 1);
     gl = glCanvas.getContext("webgl", { preserveDrawingBuffer: true, premultipliedAlpha: false, antialias: false });
     if (gl) {
       // dFdx, dFdy and fwidth, for a shader that writes `#extension GL_OES_standard_derivatives : enable`.
@@ -186,12 +190,16 @@ export function alpha(hex, a) { const [r, g, b] = rgb(hex); return `rgba(${r},${
 const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const gam = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 export function oklch(hex) {
-  const [r, g, b] = rgb(hex).map((v) => lin(v / 255));
+  const [L, A, B] = oklab(rgb(hex));
+  return [L, Math.hypot(A, B), ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360];
+}
+// An sRGB colour ([r, g, b], 0-255) as OKLab ([lightness, a, b]).
+function oklab(c) {
+  const [r, g, b] = c.map((v) => lin(v / 255));
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
-  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, Math.hypot(A, B), ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360];
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
 }
 export function fromOklch(L, C, h) {
   const rad = (h * Math.PI) / 180;
@@ -206,16 +214,28 @@ export function fromOklch(L, C, h) {
 // An identity's place in its theme's range: its slot's, past the theme's slots round again.
 export function placeOf(theme, slot) { return theme.slots[slot % theme.slots.length]; }
 
+// The narrowest gutter, in CSS px, that counts as one: beside a narrower one each block's veil runs off
+// the window's edges instead of fading across it, and the art keeps its subject at the foot. Well under
+// the desktop chat card's (about 80 px), so a window a little narrower than it is composed the same way.
+export const GUTTER = 48;
+
 // The box the window's text covers, which the art keeps open (see the header): the column from the
-// quiet box's top to the window's foot when each gutter is at least 9% of the width, otherwise the whole
+// quiet box's top to the window's foot when each gutter is at least GUTTER wide, otherwise the whole
 // width from the quiet box's top to 76% of the height, leaving the foot to the subject.
 export function textBox({ w, h, quiet, column: c }) {
   if (!c) return null;
-  if (Math.min(c.x, w - c.x - c.w) >= 0.09 * w) return { x: c.x, y: quiet.y, w: c.w, h: h - quiet.y, wide: true };
+  if (Math.min(c.x, w - c.x - c.w) >= GUTTER) return { x: c.x, y: quiet.y, w: c.w, h: h - quiet.y, wide: true };
   return { x: 0, y: quiet.y, w, h: Math.max(quiet.h, 0.76 * h - quiet.y), wide: false };
 }
 
-export const kit = { hash, rng, noise, grain, shader, rgb, mix, alpha, oklch, fromOklch, textBox };
+// A canvas w by h: off the page where there is one (in a worker, and any browser now), else on it.
+export function canvas(w, h) {
+  const c = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h));
+  return c;
+}
+
+export const kit = { hash, rng, noise, grain, shader, rgb, mix, alpha, oklch, fromOklch, textBox, canvas };
 
 // Where the first text lands in the window, which the art keeps calm: across the text's column, from
 // 4% of the window's height down 60% of it (68% on a window taller than wide). A property of the
@@ -233,10 +253,13 @@ export function quietOf({ w, h }, column) {
 // every ink keeps its contrast: "lighten" takes each channel's larger value, so no pixel under the
 // text is darker than that colour, and a pixel lighter already is left as it is. Under light inks (a
 // dark page) it is darkened to the lightest such colour from the paper toward white, the same way.
-// Either is idempotent, so veils that overlap don't compound. Returns { colour, blend }, as CSS values.
+// Either is idempotent, so veils that overlap don't compound. The first ink keeps its contrast on
+// code's box in a sentence as well (card.css `.prose code`, CHIP of the ink over the ground), since
+// code there is set in it. Returns { colour, blend }, as CSS values.
+const CHIP = 0.055;
 export function veilOf(paper, inks, tint = null) {
-  const light = lum(inks[0][0]) > lum(paper);
-  const ok = (c) => inks.every(([i, k]) => contrast(i, c) >= k);
+  const light = lum(inks[0][0]) > lum(paper), [first, bar] = inks[0];
+  const ok = (c) => inks.every(([i, k]) => contrast(i, c) >= k) && contrast(first, mix(c, first, CHIP)) >= bar;
   // Toward the inks from the paper, at the painting's own hue (`tint`, its mean colour where the text
   // runs) and a little of its colour, so a flattened patch reads as the painting's, not as grey.
   const [L0] = oklch(paper), [, C, h] = tint ? oklch(tint) : [0, 0, 0];
@@ -267,11 +290,12 @@ export function holdOn(colour, ground, k) {
 }
 // The tones the window marks with, held against its veil (`veil`, pageVeil's): each figure tone
 // (a done or failed state, a figure's nodes) and Max's own (`yours`, the language's) at 3:1, as marks,
-// and the accent, which sets links and the working state, at 4.5:1, as text. Every pixel under a
+// and the accent, which sets links and the working state, at 4.5:1, as text, on code's box in a
+// sentence (veilOf's CHIP), since a link is often a file's name set as code. Every pixel under a
 // block is at least as far from the inks as the veil's colour, so a tone that holds against it holds
 // over the whole block. As CSS custom properties: { "fig-1": colour, ..., accent, yours }.
 export function pageTones(p, veil, yours) {
-  const out = { accent: holdOn(p.accent, veil.colour, 4.5), yours: holdOn(yours, veil.colour, 3) };
+  const out = { accent: holdOn(p.accent, mix(veil.colour, p.ink, CHIP), 4.5), yours: holdOn(yours, veil.colour, 3) };
   p.figure.forEach((c, i) => (out[`fig-${i + 1}`] = holdOn(c, veil.colour, 3)));
   return out;
 }
@@ -296,7 +320,7 @@ const SOFT = 0.85;
 // Everything the window sets for its blocks' veils over a painting (card.css reads it), so the face and
 // theme-check draw the same thing: the veil at the painting's own hue where the text runs; where it
 // starts and how far it fades (`--veil-l`, the column's distance from the window's left; `--veil-g`,
-// the gutter it fades across, none under 48 px, where it runs off the window's edges instead); the
+// the gutter it fades across, none under GUTTER, where it runs off the window's edges instead); the
 // marks' tones held against it; and the soft veil under it, a screen (or multiply) toward the same
 // colour that lifts the painting's darks (or dims its lights) most of the way while keeping their
 // texture. The soft veil shows only where it has something to keep: a block's place in the window as
@@ -308,7 +332,7 @@ export function veilStyle({ palette: p, canvas, dpr, column, yours, name }) {
   const tint = meanColour(canvas, { x: column.x * dpr, y: 0, w: column.w * dpr, h: canvas.height });
   const veil = pageVeil(p, tint), lighten = veil.blend === "lighten";
   const vars = {
-    "--veil-l": `${column.x}px`, "--veil-g": `${column.x >= 48 ? column.x : 0}px`,
+    "--veil-l": `${column.x}px`, "--veil-g": `${column.x >= GUTTER ? column.x : 0}px`,
     "--veil": veil.colour, "--veil-blend": veil.blend,
     "--veil-soft": mix(lighten ? "#000000" : "#ffffff", veil.colour, SOFT), "--veil-soft-blend": lighten ? "screen" : "multiply",
     "--soft-frames": name,
@@ -332,18 +356,20 @@ export function meanColour(canvas, box) {
   return "#" + sum.map((v) => Math.round(255 * gam(v / (n * n))).toString(16).padStart(2, "0")).join("");
 }
 // Row by row down a painting (or a `box` of it, in its own pixels), the share of each row a veil of
-// `colour` with `blend` would flatten: darker than the colour under a lighten, lighter under a darken.
+// `colour` with `blend` would flatten: change by more than FLAT in OKLab, in lightness or in colour (a
+// lighten raises each channel to the veil's, so it greys a saturated colour as light as the veil).
+const FLAT = 0.025;
 export function beyond(canvas, colour, blend, { rows = 24, cols = 32, box = { x: 0, y: 0, w: canvas.width, h: canvas.height } } = {}) {
   const c = document.createElement("canvas");
   c.width = cols; c.height = rows;
   const x = c.getContext("2d", { willReadFrequently: true });
   x.drawImage(canvas, box.x, box.y, box.w, box.h, 0, 0, cols, rows);
-  const d = x.getImageData(0, 0, cols, rows).data, L = lum(colour), out = [];
+  const d = x.getImageData(0, 0, cols, rows).data, v = rgb(colour), pick = blend === "lighten" ? Math.max : Math.min, out = [];
   for (let r = 0; r < rows; r++) {
     let n = 0;
     for (let i = r * cols * 4; i < (r + 1) * cols * 4; i += 4) {
-      const y = 0.2126 * lin(d[i] / 255) + 0.7152 * lin(d[i + 1] / 255) + 0.0722 * lin(d[i + 2] / 255);
-      if (blend === "lighten" ? y < L * 0.92 : y > L * 1.1 + 0.005) n++;
+      const p = [d[i], d[i + 1], d[i + 2]], a = oklab(p), b = oklab(p.map((x, j) => pick(x, v[j])));
+      if (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > FLAT) n++;
     }
     out.push(n / cols);
   }
