@@ -405,6 +405,9 @@ impl<S: Source> Face<S> {
                 "only the face's own page is answered",
             );
         }
+        if request.post {
+            return self.act(&mut stream, &request);
+        }
         match request.path.as_str() {
             "/" => match self.build().and_then(|build| {
                 let document = DOCUMENT
@@ -446,41 +449,9 @@ impl<S: Source> Face<S> {
                     false,
                 )
             }
-            "/report" => {
-                let field = |name| request.query(name).map(find::decode);
-                let (Some(tab), Some(doing), Some(error)) =
-                    (field("tab"), field("doing"), field("error"))
-                else {
-                    return http::refuse(
-                        &mut stream,
-                        "400 Bad Request",
-                        "expected ?tab=<replica>&doing=<what>&error=<why>",
-                    );
-                };
-                (self.wiring.report)(PageError { tab, doing, error });
-                http::respond(&mut stream, "text/plain", b"", false)
-            }
             "/view" => self.view(&mut stream),
             "/link" => self.link(stream, &request),
             "/dictation" => self.dictate(stream, &request),
-            // A sign-in: opened in a tab of its own, `/login` begins one and
-            // sends the tab on to claude.ai; then `?code=CODE` finishes it
-            // with what claude.ai showed. Only Max reaches the face.
-            "/login" => {
-                let Some(login) = &self.wiring.login else {
-                    return http::not_found(&mut stream);
-                };
-                let done = match request.query("code").map(find::decode) {
-                    None => login.begin().map(|url| http::redirect(&mut stream, &url)),
-                    Some(code) => login
-                        .finish(&code)
-                        .map(|()| http::respond(&mut stream, "text/plain", b"Signed in.", false)),
-                };
-                match done {
-                    Ok(sent) => sent,
-                    Err(e) => http::refuse(&mut stream, "400 Bad Request", &e.to_string()),
-                }
-            }
             "/find" => {
                 let query = find::decode(request.query("q").unwrap_or(""));
                 let tasks = harness_program::history::own_entries(&self.read());
@@ -543,6 +514,49 @@ impl<S: Source> Face<S> {
                     None => http::not_found(&mut stream),
                 }
             }
+        }
+    }
+
+    /// A POST: what the page's script does, other than over its link, that
+    /// changes something. Only the page's own script and form can POST, so
+    /// nothing it embeds, like an agent's `<img>`, can.
+    fn act(&self, stream: &mut impl Write, request: &http::Request) -> io::Result<()> {
+        match request.path.as_str() {
+            // An error in a tab, into the brain's log: sent here rather
+            // than up the link, as the link may be what failed.
+            "/report" => {
+                let field = |name| request.query(name).map(find::decode);
+                let (Some(tab), Some(doing), Some(error)) =
+                    (field("tab"), field("doing"), field("error"))
+                else {
+                    return http::refuse(
+                        stream,
+                        "400 Bad Request",
+                        "expected ?tab=<replica>&doing=<what>&error=<why>",
+                    );
+                };
+                (self.wiring.report)(PageError { tab, doing, error });
+                http::respond(stream, "text/plain", b"", false)
+            }
+            // A sign-in: posted from a tab of its own, `/login` begins one
+            // and sends the tab on to claude.ai; then `?code=CODE` finishes
+            // it with what claude.ai showed. Only Max reaches the face.
+            "/login" => {
+                let Some(login) = &self.wiring.login else {
+                    return http::not_found(stream);
+                };
+                let done = match request.query("code").map(find::decode) {
+                    None => login.begin().map(|url| http::redirect(stream, &url)),
+                    Some(code) => login
+                        .finish(&code)
+                        .map(|()| http::respond(stream, "text/plain", b"Signed in.", false)),
+                };
+                match done {
+                    Ok(sent) => sent,
+                    Err(e) => http::refuse(stream, "400 Bad Request", &e.to_string()),
+                }
+            }
+            _ => http::not_found(stream),
         }
     }
 
