@@ -98,9 +98,10 @@ purify.addHook("afterSanitizeAttributes", (node) => {
 });
 // Before that, what the agent meant as text shows as text: any other tag,
 // like the `<name>` in `pages/<name>/` or a `<style>`, keeps its `<`. Only
-// the tag's name is read, as a browser reads it, never where the tag ends.
-marked.use({ renderer: { html: (html) => html.replace(/<(\/?)([a-zA-Z][^\t\n\f\r />]*)/g, (tag, slash, name) =>
-  KEPT.has(name.toLowerCase()) ? tag : `&lt;${slash}${name}`) } });
+// the tag's name is read, as a browser reads it (`<x<style>` is one tag,
+// named `x<style`), never where the tag ends.
+marked.use({ renderer: { html: (html) => html.replace(/<\/?([a-zA-Z][^\t\n\f\r />]*)/g, (tag, name) =>
+  KEPT.has(name.toLowerCase()) ? tag : tag.replaceAll("<", "&lt;")) } });
 const CONTAINED = {
   ALLOWED_TAGS: [...KEPT, "input"],
   ALLOWED_ATTR: ["href", "src", "alt", "title", "width", "height", "align", "open", "start", "colspan", "rowspan",
