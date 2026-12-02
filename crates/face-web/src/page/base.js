@@ -135,7 +135,9 @@ export function markdown(text) {
 // A mermaid diagram where its source was. The library loads the first time
 // one is shown; a source it cannot draw stays as written. A load that fails
 // is tried again for the next diagram, under a new URL, since the browser
-// keeps a failed module for the life of the page.
+// keeps a failed module for the life of the page. A chunk that fails after
+// the library itself has loaded keeps failing until a reload: the new URL
+// changes only the library's own, not the chunks' it imports.
 let mermaidLib = null, mermaidTries = 0, diagrams = 0;
 // The node classes the page guide names, on every flowchart: what doesn't
 // exist yet dashed, what goes faint, and a heavier line for the states and
