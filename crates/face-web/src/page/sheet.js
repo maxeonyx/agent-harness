@@ -1,4 +1,4 @@
-import { $, diagram, el, fail, logEl, panel, scrollEl } from "./base.js";
+import { $, diagram, el, fail, logEl, panel, scrollEl, unlinked } from "./base.js";
 import { answer, answered } from "./compose.js";
 import DOMPurify from "./purify.js";
 
@@ -228,19 +228,15 @@ function code(lang, text) {
   pre.append(el("code", lang ? `language-${lang}` : null, text));
   return pre;
 }
-// An agent's SVG keeps its shapes, ids and the theme's classes, and nothing
-// that reaches past its figure: a `<style>`, whose CSS would style the whole
-// page, a link, which would take the page away, and `style` and `overflow`,
-// which would draw over it.
-const SVG_FIGURE = {
-  USE_PROFILES: { svg: true, svgFilters: true },
-  FORBID_TAGS: ["style", "a"],
-  FORBID_ATTR: ["style", "overflow"],
-};
+// An agent's SVG keeps its shapes, ids and the theme's classes, and reaches
+// nothing past its figure: its `<style>`, whose CSS would style the whole
+// page, goes, its links lose their targets, and sheet.css keeps what it
+// draws inside the figure, whatever its `style`, `overflow` or classes say.
+const SVG_FIGURE = { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ["style"] };
 function figure(f) {
-  const fig = el("figure");
+  const fig = el("figure", f.Svg ? "svg" : null);
   if (f.Mermaid) { const pre = code("mermaid", f.Mermaid.source); fig.append(pre); diagram(pre, f.Mermaid.source); }
-  else if (f.Svg) fig.innerHTML = DOMPurify.sanitize(f.Svg.source, SVG_FIGURE);
+  else if (f.Svg) { fig.innerHTML = DOMPurify.sanitize(f.Svg.source, SVG_FIGURE); unlinked(fig); }
   else if (f.Images) fig.append(pictures(f.Images));
   return fig;
 }

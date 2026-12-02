@@ -78,24 +78,29 @@ marked.use({ tokenizer: { del(src) {
 export const homePath = (p) => p.replace(/^\/(home|Users)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/, "~");
 
 // An agent's Markdown as HTML that stays inside its message: nothing in it
-// can style, cover, submit, navigate or rename the page around it, and what
-// the agent meant as text shows as text. It keeps the HTML a README may use
-// (GitHub's list, the habit agents bring: `<details>`, `<img width>`, `<br>`,
-// `<sub>`, `<kbd>`…). Any other tag shows as written, like the `<name>` in
-// `pages/<name>/`, or a `<style>`, which would otherwise restyle the page.
+// can style, cover, submit, navigate or rename the page around it. DOMPurify
+// is that boundary: the elements Markdown makes and the HTML a README may
+// use (GitHub's list, the habit agents bring: `<details>`, `<img width>`,
+// `<br>`, `<sub>`, `<kbd>`…), with only the attributes they need. No `style`,
+// `id` or `name`, no `class` but a code block's language, no `align` that
+// floats a picture or a table over the messages below it, and every link
+// opens in a new tab.
 const KEPT = new Set(("h1 h2 h3 h4 h5 h6 br b i strong em a pre code img tt div ins del sup sub p ol ul table thead " +
   "tbody tfoot blockquote dl dt dd kbd q samp var hr ruby rt rp li tr td th s strike summary details caption figure " +
   "figcaption abbr bdo cite dfn mark small span time wbr").split(" "));
-const TAG = /<\/?([a-zA-Z][\w-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/g;
-marked.use({ renderer: { html: (html) => html.replace(TAG, (tag, name) =>
-  KEPT.has(name.toLowerCase()) ? tag : tag.replaceAll("<", "&lt;")) } });
-// Under that, in case a browser reads a tag differently: only the elements
-// Markdown makes and KEPT, with only the attributes they need. No `style`,
-// `id`, `name`, or `class` but a code block's language.
 const purify = DOMPurify(window);
 purify.addHook("uponSanitizeAttribute", (node, a) => {
   if (a.attrName === "class") a.keepAttr = node.nodeName === "CODE" && /^language-\S+$/.test(a.attrValue);
+  if (a.attrName === "align") a.keepAttr = !["IMG", "TABLE", "INPUT"].includes(node.nodeName);
 });
+purify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.nodeName === "A") { node.setAttribute("target", "_blank"); node.setAttribute("rel", "noopener"); }
+});
+// Before that, what the agent meant as text shows as text: any other tag,
+// like the `<name>` in `pages/<name>/` or a `<style>`, keeps its `<`. Only
+// the tag's name is read, as a browser reads it, never where the tag ends.
+marked.use({ renderer: { html: (html) => html.replace(/<(\/?)([a-zA-Z][^\t\n\f\r />]*)/g, (tag, slash, name) =>
+  KEPT.has(name.toLowerCase()) ? tag : `&lt;${slash}${name}`) } });
 const CONTAINED = {
   ALLOWED_TAGS: [...KEPT, "input"],
   ALLOWED_ATTR: ["href", "src", "alt", "title", "width", "height", "align", "open", "start", "colspan", "rowspan",
@@ -108,7 +113,6 @@ export const proseHtml = (text) => purify.sanitize(marked.parse(text, { gfm: tru
 export function markdown(text) {
   const div = el("div", "prose");
   div.innerHTML = proseHtml(text);
-  for (const a of div.querySelectorAll("a")) { a.target = "_blank"; a.rel = "noopener"; }
   // Code in the colours of its language, when it names one; a diagram drawn.
   for (const code of div.querySelectorAll("pre > code")) {
     const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice(9);
@@ -140,27 +144,45 @@ const CLASSES = [
   ...["failed", "yours", "working", "f1", "f2", "f3", "f4"].map((c) => `classDef ${c} stroke-width:2px`),
 ].join("\n");
 // An agent's figure keeps its shape and loses its own styling, since the
-// theme owns the look (harness-body lists it as styling): its frontmatter,
-// `%%{init}%%` directives and `style`, `classDef` and `linkStyle` lines.
+// theme owns the look (harness-body lists it as styling): its `style`,
+// `classDef` and `linkStyle` lines, and its frontmatter, found as mermaid
+// finds it, with the title a figure doesn't have. The config a diagram may
+// set there or in `%%{init}%%` is refused by mermaid itself (`secure` in
+// `diagram`).
 const unstyled = (source) => source
-  .replace(/^\s*---\n[\s\S]*?\n---[^\n]*\n/, "")
-  .replace(/%%\{[\s\S]*?\}%%/g, "")
+  .replace(/^\s*-{3}\s*[\n\r][\s\S]*?[\n\r]-{3}\s*[\n\r]+/, "")
   .replace(/^[ \t]*(?:style|classDef|linkStyle)\b.*$/gm, "");
 const classed = (source) => {
   const s = unstyled(source);
   return /^(?:\s*%%.*\n)*\s*(flowchart|graph)\b/.test(s) ? `${s}\n${CLASSES}` : s;
 };
+// An SVG's links keep their places and lose their targets: mermaid puts a
+// node's position on its `<a>`, and a link followed would take the page
+// away.
+export function unlinked(root) {
+  for (const a of root.querySelectorAll("a")) {
+    a.removeAttribute("href");
+    a.removeAttributeNS("http://www.w3.org/1999/xlink", "href");
+  }
+  return root;
+}
 export async function diagram(pre, source) {
   try {
+    // A diagram sets no config: `secure` names every key, so no `themeCSS`
+    // in its frontmatter or `%%{init}%%` can style the page around it.
     mermaidLib ||= import("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs")
-      .then((m) => { m.default.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false, flowchart: { htmlLabels: false } }); return m.default; });
+      .then(({ default: m }) => {
+        m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false,
+          flowchart: { htmlLabels: false }, secure: ["secure", ...Object.keys(m.mermaidAPI.getSiteConfig())] });
+        return m;
+      });
     const { svg } = await (await mermaidLib).render(`mermaid-${++diagrams}`, classed(source));
     // Labels drawn as SVG text come escaped twice ("A &amp;amp; B"): undo
     // the second, so `&` draws as written.
     const once = svg.replace(/&amp;(amp|lt|gt|quot|#\d+);/g, "&$1;");
     const fig = el("div", "diagram");
     fig.innerHTML = DOMPurify.sanitize(once, { USE_PROFILES: { svg: true, svgFilters: true, html: true } });
-    pre.replaceWith(fig);
+    pre.replaceWith(unlinked(fig));
   } catch (e) { fail("drawing a mermaid diagram, which stays as its source", e); }
 }
 
