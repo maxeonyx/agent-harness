@@ -1698,6 +1698,12 @@ comes to you as a message. `stop` it to close it.",
                     })
                     .collect();
                 said.extend(render::late_told(&|v| self.value(v), &t.name, &told));
+                said.extend(render::late_landed(
+                    self.state(),
+                    &|v| self.value(v),
+                    &t.name,
+                    &t.unread_landed(),
+                ));
                 (t.name.clone(), said)
             })
             .collect();

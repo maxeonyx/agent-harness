@@ -210,6 +210,19 @@ pub fn late_told(values: Values, name: &str, unread: &[&Message]) -> Vec<String>
     out
 }
 
+/// What landed for the member `name` while it wrote its report, which it
+/// never read: each call's result, to follow its result.
+pub fn late_landed(state: &State, values: Values, name: &str, unread: &[CallId]) -> Vec<String> {
+    let mut out = Vec::new();
+    for call in unread {
+        out.push(text(&format!(
+            "[harness] This landed for `{name}` while it wrote its report, so it never read it:"
+        )));
+        out.extend(carried(state, values, "Its", *call));
+    }
+    out
+}
+
 /// How an agent names Max's words to quote them in a brief.
 pub fn label(words: ValueId) -> String {
     format!("max-{}", &words.to_string()[..8])
