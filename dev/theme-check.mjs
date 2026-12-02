@@ -5,7 +5,9 @@
 //
 // For each theme (default: all of them, from crates/face-web/src/page/theme-*.js), in a headless
 // Chromium with shaders and 2D canvas on the CPU (SwiftShader: the slow case), painted for the chat
-// window a page is read in, laid out as the page lays out its lead and text column:
+// window a page is read in, laid out as the page lays out its lead and text column. Every painting
+// comes from the painter (painter.js) in its worker, as the face's do, so a ground that touches
+// `document`, or letters in a face other than its display face, fails here as it would there:
 // - the lead's ink: the cover ink against every pixel of the ground behind the lead's box, at phone
 //   and desktop size, for every identity slot: 7:1 or better for 95% of it, never under 4.5:1;
 // - the art under the text: the painting stays still while the text scrolls over all of
@@ -21,8 +23,10 @@
 //   at 7:1, quiet text at 5:1, links and code at 4.5:1, marks at 3:1, and text in a colour the
 //   window doesn't set at 7:1;
 // - deterministic: the same identity at the same size painted twice gives the same pixels;
-// - paint time: the script and the raster after it, on a phone (its chat window at 2x, the CPU
-//   slowed 4x, as a mid-range phone), under PAINT_MS;
+// - paint time: the script and the raster after it, in the painter's worker, on a phone (its chat
+//   window at 2x, the CPU slowed 4x, as a mid-range phone), under PAINT_MS. DevTools can't slow a
+//   worker, so the script's time at full speed is scaled by 4; the raster waits on the GPU process,
+//   which no slowing reaches, and counts as measured;
 // - by eye: DIR/<theme>/slots.png, every slot's painting as a thumbnail in order, for telling
 //   agents apart at a glance and the theme at thumbnail size; the phone and desktop windows of slot
 //   0 and 1.
@@ -132,8 +136,17 @@ canvas.ground { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; v
 <section id="panel" class="worn painted"><div class="body"><div class="pane"><div class="scroll"><div class="lane"><div class="log"><article class="sheet">${SAMPLE}</article>${CHAT}</div></div></div></div></div></section>
 <canvas class="ground"></canvas>
 <script type="module">
-import { load, wear, paintInto, settle, quietOf, textBox, veilStyle, paintedInks, beyond, pageVeil, meanColour } from "/page/theme.js";
-const q = new URLSearchParams(location.search), theme = await load(q.get("theme"));
+import { load, wear, quietOf, textBox, veilStyle, paintedInks, beyond, pageVeil } from "/page/theme.js";
+import { paint } from "/page/painter.js";
+const q = new URLSearchParams(location.search), name = q.get("theme"), theme = await load(name);
+// A painting as the painter gives it, drawn into a canvas, and its pixels' digest.
+const draw = async (blob, canvas) => {
+  const b = await createImageBitmap(blob);
+  canvas.width = b.width; canvas.height = b.height;
+  canvas.getContext("2d", { willReadFrequently: true }).drawImage(b, 0, 0);
+  return canvas;
+};
+const digest = (c) => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let h = 2166136261; for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d[i], 16777619); return h >>> 0; };
 // As ground.js dresses a chat window: the theme on the card alone, the painted inks, the window's width.
 const sheet = document.querySelector(".sheet"), panel = document.querySelector("#panel");
 await wear(panel, theme);
@@ -180,7 +193,7 @@ window.__measure = async (png, lines) => {
     return { ...l, min };
   });
 };
-window.__check = { theme, sheet, panel, paintInto, settle, quietOf, textBox, veilStyle, beyond, pageVeil, meanColour };
+window.__check = { name, theme, sheet, panel, paint, draw, digest, quietOf, textBox, veilStyle, beyond, pageVeil };
 window.__ready = true;
 </script>`;
 
@@ -262,16 +275,16 @@ async function tab(theme, size) {
 // In the page: paint one identity for the window, time it, measure the lead's ink against the
 // ground in its box and what the veil flattens in the box the text covers, paint it again to
 // compare, then lay the veil over it and hide the page's ink, ready to be measured as drawn.
-const COVER = (who, bars) => `(() => {
-  const { theme, sheet, panel, paintInto, settle, quietOf, textBox, veilStyle, beyond, pageVeil, meanColour } = window.__check;
+const COVER = (who, bars) => `(async () => {
+  const { name, theme, sheet, panel, paint, draw, digest, quietOf, textBox, veilStyle, beyond, pageVeil } = window.__check;
   const p = theme.palette, canvas = document.querySelector("canvas.ground"), h1 = sheet.querySelector(".lead h1").getBoundingClientRect();
   const b = { l: h1.left, t: h1.top, r: h1.right, b: h1.bottom };
   const log = document.querySelector(".log"), cs = getComputedStyle(log), pl = parseFloat(cs.paddingLeft), pr = parseFloat(cs.paddingRight);
   const column = { x: log.getBoundingClientRect().left + pl, w: log.clientWidth - pl - pr };
   const w = innerWidth, h = innerHeight, quiet = quietOf({ w, h }, column);
-  const who = ${JSON.stringify(who)};
-  const script = paintInto(canvas, theme, who, quiet, null, column);
-  const ms = script + settle(canvas);
+  const job = { theme: name, who: ${JSON.stringify(who)}, w, h, dpr: Math.min(2, devicePixelRatio), column, derive: "veil" };
+  const r = await paint(job), { script, ms } = r;
+  await draw(r.blob, canvas);
   const dpr = canvas.width / canvas.clientWidth, ctx = canvas.getContext("2d");
   const lin = (c) => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   const lum = (r, g, bl) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(bl);
@@ -283,20 +296,14 @@ const COVER = (who, bars) => `(() => {
   lead5.sort((x, y) => x - y);
   // Where the text runs: the column, down the box the art keeps open; how much of it the veil flattens.
   const tb = textBox({ w, h, quiet, column });
-  const veil = pageVeil(p, meanColour(canvas, { x: column.x * dpr, y: 0, w: column.w * dpr, h: canvas.height }));
+  const veil = pageVeil(p, r.derived.tint);
   const rows = beyond(canvas, veil.colour, veil.blend, { rows: 64, cols: 64, box: { x: column.x * dpr, y: tb.y * dpr, w: column.w * dpr, h: tb.h * dpr } });
   const changed = rows.reduce((s, r) => s + r, 0) / rows.length;
-  const digest = (c) => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let h = 2166136261; for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d[i], 16777619); return h >>> 0; };
-  const first = digest(canvas), again = document.createElement("canvas");
-  again.style.cssText = "position:absolute;left:0;top:0;width:" + canvas.clientWidth + "px;height:" + canvas.clientHeight + "px;visibility:hidden";
-  document.body.append(again);
-  paintInto(again, theme, who, quiet, null, column);
-  const same = first === digest(again);
-  again.remove();
+  const same = digest(canvas) === digest(await draw((await paint(job)).blob, new OffscreenCanvas(1, 1)));
   const yours = getComputedStyle(document.documentElement).getPropertyValue("--yours").trim() || "#d4691c";
-  const style = veilStyle({ palette: p, canvas, dpr, column, yours, name: "soft" });
+  const style = veilStyle({ palette: p, ...r.derived, column, yours, name: "soft" });
   for (const [k, v] of Object.entries(style.vars)) panel.style.setProperty(k, v);
-  Object.assign(document.querySelector("#panel > .body").style, { backgroundImage: "url(" + canvas.toDataURL() + ")", backgroundSize: w + "px " + h + "px" });
+  Object.assign(document.querySelector("#panel > .body").style, { backgroundImage: "url(" + URL.createObjectURL(r.blob) + ")", backgroundSize: w + "px " + h + "px" });
   const frames = document.createElement("style"); frames.textContent = style.frames; document.head.append(frames);
   const lines = window.__lines(${JSON.stringify(bars)});
   const hide = document.createElement("style"); hide.className = "hide-ink";
@@ -318,11 +325,15 @@ const LINES = (y, bars) => `(async () => {
 })()`;
 
 // In the page: every slot's painting as a thumbnail, in order.
-const SHEET = (seeds) => `(() => {
-  const { theme, paintInto } = window.__check;
+const SHEET = (seeds) => `(async () => {
+  const { name, theme, paint, draw } = window.__check;
   document.querySelector("#panel").remove();
   const thumbs = document.createElement("div"); thumbs.className = "thumbs"; document.body.append(thumbs);
-  theme.slots.forEach((_, slot) => { const c = document.createElement("canvas"); thumbs.append(c); paintInto(c, theme, { slot, seed: ${JSON.stringify(seeds)}[slot % ${seeds.length}] }, null); });
+  for (const slot of theme.slots.keys()) {
+    const c = document.createElement("canvas"); thumbs.append(c);
+    const job = { theme: name, who: { slot, seed: ${JSON.stringify(seeds)}[slot % ${seeds.length}] }, w: 300, h: 200, dpr: Math.min(2, devicePixelRatio), column: null, derive: null };
+    await draw((await paint(job)).blob, c);
+  }
   return theme.slots.length;
 })()`;
 
@@ -340,6 +351,10 @@ try {
       for (let slot = 0; slot < slots; slot++) {
         const seed = SEEDS[slot % SEEDS.length], t = await tab(name, spec);
         const r = await t.evaluate(COVER({ slot, seed }, BARS));
+        // DevTools slows a tab's own thread but not its workers ("only supported for pages"), so the
+        // script's time, taken at the worker's full speed, is scaled by the tab's slowing; the raster
+        // after it is the GPU process's, which the slowing never reached.
+        r.ms += r.script * (spec.throttle - 1); r.script *= spec.throttle;
         if (slot < 2 || !(size in SIZES)) await t.shot(path.join(dir, `${size}-${slot}.png`));
         // The page scrolled through the window, a little over half a window at a time.
         const worst = {};

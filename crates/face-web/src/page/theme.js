@@ -1,5 +1,5 @@
 // The themes an area wears (`Theme` in crates/core/src/design.rs), the kit their grounds are painted
-// with, and how the face dresses a chat window in one and paints its ground (ground.js).
+// with, and how the face dresses a chat window in one (ground.js) and paints its ground (painter.js).
 //
 // A theme is the module theme-<name>.js, whose default export is
 //   { name, about, palette, display, slots, paint(ctx, scene) }
@@ -34,9 +34,10 @@
 // theme, the child numbers from there down ([] for that agent, [2] for its third child, [2, 0] for that
 // one's first), for a ground whose picture of a child is a closer look at its parent's; root is that
 // ancestor's seed, which such a ground paints the whole line's picture from.
-// paint is synchronous and deterministic in the identity and size, never animated, and may use only
-// fonts the page has already loaded (wear waits for the display face). It never touches `document`:
-// kit.canvas(w, h) makes any canvas a picture needs, so painting can move off the page's thread.
+// paint is synchronous and deterministic in the identity and size, never animated. It runs in a
+// worker (paint-worker.js), off the page's thread, so it never touches `document` or `window`:
+// kit.canvas(w, h) makes any canvas a picture needs, and the one face it may letter in is its display
+// face, which the worker loads before the theme's first paint.
 //
 // display.weights is the weight range its files cover, as FontFace takes it. A face shipped as one
 // static file declares "400 700", the weights the window sets it at, so a browser sets the file as it
@@ -228,11 +229,9 @@ export function textBox({ w, h, quiet, column: c }) {
   return { x: 0, y: quiet.y, w, h: Math.max(quiet.h, 0.76 * h - quiet.y), wide: false };
 }
 
-// A canvas w by h: off the page where there is one (in a worker, and any browser now), else on it.
+// A canvas w by h, which a worker can make as well as the page.
 export function canvas(w, h) {
-  const c = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
-  c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h));
-  return c;
+  return new OffscreenCanvas(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
 }
 
 export const kit = { hash, rng, noise, grain, shader, rgb, mix, alpha, oklch, fromOklch, textBox, canvas };
@@ -326,10 +325,9 @@ const SOFT = 0.85;
 // texture. The soft veil shows only where it has something to keep: a block's place in the window as
 // it scrolls (its view timeline, run by the compositor) sets its strength, from how much of the
 // painting at that height the clamp would flatten, as keyframes named `name`. A property of the
-// painting and the window, never of the page. `canvas` is painted at `dpr` device px per CSS px;
-// `column` is in CSS px; `yours` is the language's tone for Max. Returns { vars, frames }.
-export function veilStyle({ palette: p, canvas, dpr, column, yours, name }) {
-  const tint = meanColour(canvas, { x: column.x * dpr, y: 0, w: column.w * dpr, h: canvas.height });
+// painting and the window, never of the page. `tint` and `rows` are what veilFacts read from the
+// painting; `column` is in CSS px; `yours` is the language's tone for Max. Returns { vars, frames }.
+export function veilStyle({ palette: p, tint, rows, column, yours, name }) {
   const veil = pageVeil(p, tint), lighten = veil.blend === "lighten";
   const vars = {
     "--veil-l": `${column.x}px`, "--veil-g": `${column.x >= GUTTER ? column.x : 0}px`,
@@ -338,17 +336,24 @@ export function veilStyle({ palette: p, canvas, dpr, column, yours, name }) {
     "--soft-frames": name,
   };
   for (const [k, c] of Object.entries(pageTones(p, veil, yours))) vars[`--${k}`] = c;
-  const rows = beyond(canvas, veil.colour, veil.blend), n = rows.length, frames = [];
+  const n = rows.length, frames = [];
   for (let i = 0; i <= 20; i++) {
     const r = Math.round((1 - i / 20) * (n - 1)), near = rows.slice(Math.max(0, r - 2), r + 3);
     frames.push(`${i * 5}% { opacity: ${Math.min(1, 1.6 * Math.max(...near)).toFixed(2)} }`);
   }
   return { vars, frames: `@keyframes ${name} { ${frames.join(" ")} }` };
 }
+// What the veils need to know of a painting, read where it was painted (paint-worker.js): its mean
+// colour down the text's column (`tint`), and row by row the share the veil at that tint would flatten
+// (`rows`). `canvas` is painted at `dpr` device px per CSS px; `column` is in CSS px.
+export function veilFacts(canvas, p, column, dpr) {
+  const tint = meanColour(canvas, { x: column.x * dpr, y: 0, w: column.w * dpr, h: canvas.height });
+  const veil = pageVeil(p, tint);
+  return { tint, rows: beyond(canvas, veil.colour, veil.blend) };
+}
 // A painting's mean colour inside a box (its own pixels), from a small copy.
 export function meanColour(canvas, box) {
-  const n = 16, c = document.createElement("canvas");
-  c.width = c.height = n;
+  const n = 16, c = kit.canvas(n, n);
   const x = c.getContext("2d", { willReadFrequently: true });
   x.drawImage(canvas, box.x, box.y, box.w, box.h, 0, 0, n, n);
   const d = x.getImageData(0, 0, n, n).data, sum = [0, 0, 0];
@@ -360,8 +365,7 @@ export function meanColour(canvas, box) {
 // lighten raises each channel to the veil's, so it greys a saturated colour as light as the veil).
 const FLAT = 0.025;
 export function beyond(canvas, colour, blend, { rows = 24, cols = 32, box = { x: 0, y: 0, w: canvas.width, h: canvas.height } } = {}) {
-  const c = document.createElement("canvas");
-  c.width = cols; c.height = rows;
+  const c = kit.canvas(cols, rows);
   const x = c.getContext("2d", { willReadFrequently: true });
   x.drawImage(canvas, box.x, box.y, box.w, box.h, 0, 0, cols, rows);
   const d = x.getImageData(0, 0, cols, rows).data, v = rgb(colour), pick = blend === "lighten" ? Math.max : Math.min, out = [];
@@ -379,18 +383,16 @@ export function beyond(canvas, colour, blend, { rows = 24, cols = 32, box = { x:
 function lum(hex) { return rgb(hex).map((v) => lin(v / 255)).reduce((s, c, i) => s + c * [0.2126, 0.7152, 0.0722][i], 0); }
 export function contrast(a, b) { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
 
-// Paint a theme's ground into a canvas sized to its element, at up to 2x device pixels, for a task's
-// identity ({ slot, seed, root, line }, as `Identity` in crates/core/src/design.rs).
-// size ({ w, h, dpr }) paints a canvas that is not on the page, at that size; column ({ x, w }) is
-// the window's text column, none for a picture with no window.
-// Returns how long the paint took, in ms.
-export function paintInto(canvas, theme, who, quiet, size = null, column = null) {
+// Paint a theme's ground into a canvas, w by h CSS px at dpr device px each, for a task's identity
+// ({ slot, seed, root, line }, as `Identity` in crates/core/src/design.rs). column ({ x, w }) is the
+// window's text column, null for a picture with no window, which gets a thumbnail's quiet box.
+// Returns how long the paint's script took, in ms.
+export function paintInto(canvas, theme, who, { w, h, dpr }, column) {
   const { slot, seed, root = seed, line = [] } = who;
-  const w = size?.w ?? canvas.clientWidth, h = size?.h ?? canvas.clientHeight, dpr = size?.dpr ?? Math.min(2, window.devicePixelRatio || 1);
   canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  quiet ??= { x: w * 0.25, y: h * 0.2, w: w * 0.5, h: h * 0.3 };
+  const quiet = column ? quietOf({ w, h }, column) : { x: w * 0.25, y: h * 0.2, w: w * 0.5, h: h * 0.3 };
   const t0 = performance.now();
   const stream = (part) => rng(`${theme.name}:${seed}:${part}`);
   theme.paint(ctx, { w, h, dpr, seed, slot, at: placeOf(theme, slot), line, root, rng: rng(`${theme.name}:${seed}`), stream, noise: noise(`${theme.name}:${seed}`), quiet, column, veil: column ? pageVeil(theme.palette, theme.palette.paper) : null, kit });
@@ -401,8 +403,9 @@ export function paintInto(canvas, theme, who, quiet, size = null, column = null)
 export async function load(name) { return (await import(`./theme-${name}.js`)).default; }
 
 // Dress an element (the chat window's card) in a theme: its tokens as the language's CSS custom properties,
-// and its display face, loaded from the face's files. Resolves once the face is ready, since a ground
-// that letters (Harbour's soundings) paints in it.
+// and its display face, loaded from the face's files. Resolves once the face is ready, so text measured
+// after it (dev/theme-check.mjs) is set in it. A ground that letters (Harbour's soundings) paints in
+// the copy paint-worker.js loads for itself.
 export async function wear(el, theme) {
   const p = theme.palette, d = theme.display, s = el.style;
   for (const k of ["paper", "ink", "body", "muted", "line", "tint", "accent"]) s.setProperty(`--${k}`, p[k]);
@@ -429,9 +432,10 @@ export async function wear(el, theme) {
   await document.fonts.load(`${d.bold} 34px "${d.family}"`).catch(() => {});
 }
 
-// paintInto's time is the script's alone: the browser rasters the canvas, and runs shaders, later and
-// off the page's thread. settle(canvas) waits for that by reading one pixel back, and returns how
-// long it waited. Only for measuring: in a page it would block the thread the raster was spared.
+// paintInto's time is the script's alone: the browser rasters the canvas, and runs shaders, later,
+// when its pixels are first needed. settle(canvas) waits for that by reading one pixel back, and
+// returns how long it waited. The painter settles every painting: what it does next (the veil's
+// facts, the picture's file) reads every pixel anyway.
 export function settle(canvas) {
   const t0 = performance.now();
   canvas.getContext("2d").getImageData(0, 0, 1, 1);
