@@ -20,7 +20,7 @@ Tried and not taken, so start somewhere else:
 
 Max's words on the art, verbatim, are the brief's core: find them with `find`, and paste them in, since a `spawn` quote carries only words heard directly. Of the six, the first painting each agent made was most of what he loved: "The agents basically one-shotted it, and all the critics were just tweaking shit." So a theme is one shot, and the check is its only gate.
 
-A theme paints the chat window only. The map's background is being redone separately ([todo](todo.md)): Max expects each area's to be its window painting's scene, redrawn in one style every theme shares, so a theme brings no map art of its own.
+A theme paints the chat window, and makes nothing for the map. The map shows each area's painting, with no text over it at a phone's shape, redrawn in the map's one style for every theme (`Design::map` in `crates/core/src/design.rs`), because Max wants "the same art, but like done in a different style", "all of the map backgrounds [...] drawn in the same art style". So a theme's painting with no column has to show its subject at a phone's shape and about 240 px wide, not leave it to the gutters of a wide window.
 
 1. Distinct at the start. Whoever starts the work writes one line per new theme: its medium, idiom, era, palette, light or dark, and subject, each unlike the others and the set. A max-advocate checks the list for distinctness and taste before any painting.
 2. One builder per theme, in parallel, each in its own clone, given this file, the contract, its line, Max's words and "How to design this" verbatim. It makes `theme-<name>.js` and its display face, and meets every bar of the check. No critic rounds.

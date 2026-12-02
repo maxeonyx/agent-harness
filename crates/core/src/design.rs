@@ -96,6 +96,46 @@ pub struct Design {
     /// ([`crate::body`]), how to ask, and an example page. One guide, so
     /// how pages read has one owner and one address, as how they look does.
     pub guide: ValueId,
+    /// The map's style: one program that redraws every area's theme on the
+    /// map's paper, the same for every theme.
+    ///
+    /// **Concept.** Each area's patch of the map shows the picture its chat
+    /// window shows, its theme's ground painted for the area's main agent
+    /// ([`Identity::slot`] 0), with no text over it, at a phone window's
+    /// shape, redrawn in this one style, as an old map is coloured by one
+    /// hand. The style is a shader over fields derived from that painting
+    /// (value, edges, colour) and never sees a theme, so a new theme is on
+    /// the map as soon as it exists, with nothing made for it, and the areas
+    /// read as one map. The map stays light paper under every theme: a
+    /// painting's value is normalised, its lightest places left as paper and
+    /// its commonest value a pale wash, so a night is a pale wash with its
+    /// moon left as paper, and nothing outweighs the streams. Long thin
+    /// upright strokes are taken out of the painting, since on the map they
+    /// would read as streams.
+    ///
+    /// Where it sits: in the area's territory, its column split halfway
+    /// across the gap to its neighbours, as a ragged vignette at the
+    /// territory's width, snapped down in steps of a quarter so a column
+    /// that gains an agent rarely repaints, standing on the area's present
+    /// row with the painting's foot below it, where no stream covers it.
+    ///
+    /// When it is drawn: only while the map is still, crisp at the screen's
+    /// resolution at any zoom. While the map pans or zooms, the compositor
+    /// moves the last drawing as it moves the lines, so moving costs what it
+    /// costs with no art. Paintings are made off the page's thread, one
+    /// area per rest, the visible ones first, and kept per theme, identity
+    /// and width across reloads; a layout change only moves them.
+    ///
+    /// Serves: "I was expecting them to be kind of the same art, but like
+    /// done in a different style, like the same art, but like watercolor or
+    /// pastel or line drawing"; "probably all of the map backgrounds should
+    /// be drawn in the same art style, but the theme should be the same as
+    /// the original"; "It should look like paper, basically. It has to not
+    /// stand out against the background"; "It has a little bit of color.
+    /// It's kind of faded watercolor"; "we should be able to spin up
+    /// additional themes at will"; and a map that pans and zooms as smoothly
+    /// with its art as without it.
+    pub map: ValueId,
     /// The role of the standing agent that owns the design: the one address
     /// for what Max says about how pages look or read, from any page
     /// ([`Feedback`]), kept for this role while no keeper runs. It hands
@@ -161,6 +201,11 @@ pub const THEMES: &[&str] = &[
 /// landscape, Harbour down on a chart, Kauri up through a forest, Pāua
 /// into shell, Marama at the moon over the sea, Puāwai close in on a plant
 /// in flower. How a new one is made: `docs/themes.md`.
+///
+/// **A theme makes nothing for the map.** Its area's patch of the map is its
+/// ground, redrawn in the map's one style ([`Design::map`]), so its
+/// painting with no text over it, at a phone's shape, is how its area looks
+/// on the map, and must show its subject there.
 ///
 /// Serves: Max's "really elegant and artistic [...] beautiful backgrounds,
 /// UI themes, design systems, etc. that can be swapped between to make an
