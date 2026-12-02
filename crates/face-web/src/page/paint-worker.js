@@ -59,14 +59,11 @@ self.onmessage = async ({ data: { id, job } }) => {
 };
 
 // A ground that letters (Harbour's soundings, Blueprint's title block) letters in its display face,
-// loaded here as the page's `wear` loads it there. Resolves to whether the face is here.
+// loaded here as the page's `wear` loads it there. Resolves to whether the face is here. Every browser
+// with a 2D OffscreenCanvas (painter.js `paints`) has fonts in its workers.
 const faces = new Map();
 function face(theme) {
   const d = theme.display;
-  if (!self.fonts || typeof FontFace !== "function") {
-    warn("fonts", "This browser's workers can't load fonts: a ground that letters sets its lettering in a fallback face.");
-    return false;
-  }
   if (!faces.has(d.family)) {
     const url = (file) => `url(${new URL(`./${file}`, import.meta.url)})`;
     faces.set(d.family, Promise.all(d.files.map((file) => new FontFace(d.family, url(file), { weight: d.weights }).load()))
