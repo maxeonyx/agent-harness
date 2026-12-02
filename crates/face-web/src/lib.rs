@@ -100,6 +100,15 @@
 //! web app manifest (`/page/manifest.webmanifest`) and its icon
 //! (`/icon.png`).
 //!
+//! The page loads from no other host on its way in. Its libraries are page
+//! files like the rest, each the ES module its npm package ships, byte for
+//! byte, its version in its opening comment and its licence beside it, as
+//! each font has: `marked.js` is `marked`'s `lib/marked.esm.js`, `purify.js`
+//! is `dompurify`'s `dist/purify.es.mjs`, and `highlight.js` is
+//! `@highlightjs/cdn-assets`' `es/highlight.min.js`, its common languages.
+//! Only mermaid comes from a CDN, and only when a chat first draws a diagram
+//! (`diagram` in `page/base.js`).
+//!
 //! # Dictation
 //!
 //! One press of the microphone. The page streams PCM to the face, which relays it with the login's token, since the page must never hold it. Nothing reaches the brain from the relay: the transcript lands in the box as typed text does, and is saved as the draft like it. Pressing send while dictating stops the dictation and stages the text; a second press sends it once the final text is in (`dictation.then`, `finishDictation`). The send itself is drawn in the brain's "A real turn".

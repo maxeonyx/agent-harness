@@ -1,3 +1,7 @@
+import hljs from "./highlight.js";
+import { marked } from "./marked.js";
+import DOMPurify from "./purify.js";
+
 // ─── Small things ──────────────────────────────────────────────────────────
 export const $ = (s, root = document) => root.querySelector(s);
 export const el = (tag, cls, text) => {
@@ -66,7 +70,7 @@ export function gist(input) {
 
 // Struck through only between `~~`: a single `~` is a home directory.
 const STRUCK = /^~~(?=[^\s~])([\s\S]*?[^\s~])~~(?!~)/;
-window.marked?.use({ tokenizer: { del(src) {
+marked.use({ tokenizer: { del(src) {
   const m = STRUCK.exec(src);
   return m ? { type: "del", raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) } : undefined;
 } } });
@@ -74,7 +78,6 @@ window.marked?.use({ tokenizer: { del(src) {
 export const homePath = (p) => p.replace(/^\/(home|Users)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/, "~");
 
 export function markdown(text) {
-  if (!window.marked || !window.DOMPurify) return el("div", "plain", text);
   const div = el("div", "prose");
   div.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }));
   for (const a of div.querySelectorAll("a")) { a.target = "_blank"; a.rel = "noopener"; }
@@ -82,7 +85,7 @@ export function markdown(text) {
   for (const code of div.querySelectorAll("pre > code")) {
     const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice(9);
     if (lang === "mermaid") diagram(code.parentElement, code.textContent);
-    else if (lang && window.hljs?.getLanguage(lang)) hljs.highlightElement(code);
+    else if (lang && hljs.getLanguage(lang)) hljs.highlightElement(code);
   }
   // Every passage keeps its source: Raw shows the Markdown as written.
   const raw = el("button", "raw-toggle", "Raw");
