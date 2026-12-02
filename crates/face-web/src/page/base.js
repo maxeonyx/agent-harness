@@ -133,8 +133,10 @@ export function markdown(text) {
   return div;
 }
 // A mermaid diagram where its source was. The library loads the first time
-// one is shown; a source it cannot draw stays as written.
-let mermaidLib = null, diagrams = 0;
+// one is shown; a source it cannot draw stays as written. A load that fails
+// is tried again for the next diagram, under a new URL, since the browser
+// keeps a failed module for the life of the page.
+let mermaidLib = null, mermaidTries = 0, diagrams = 0;
 // The node classes the page guide names, on every flowchart: what doesn't
 // exist yet dashed, what goes faint, and a heavier line for the states and
 // kinds sheet.css colours in the theme's tones (mermaid takes no CSS
@@ -191,13 +193,13 @@ export async function diagram(pre, source) {
     // that fails stays as its source, and mermaid takes away what it was
     // drawing in `<body>`, whose CSS is not yet filtered
     // (`suppressErrorRendering`).
-    mermaidLib ||= import("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs")
+    mermaidLib ||= import(`https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs${mermaidTries > 0 ? `?retry=${mermaidTries}` : ""}`)
       .then(({ default: m }) => {
         m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false,
           flowchart: { htmlLabels: false }, suppressErrorRendering: true,
           secure: ["secure", ...Object.keys(m.mermaidAPI.getSiteConfig())] });
         return m;
-      });
+      }, (e) => { mermaidLib = null; mermaidTries += 1; throw e; });
     const { svg } = await (await mermaidLib).render(`mermaid-${++diagrams}`, classed(source));
     // Labels drawn as SVG text come escaped twice ("A &amp;amp; B"): undo
     // the second, so `&` draws as written.

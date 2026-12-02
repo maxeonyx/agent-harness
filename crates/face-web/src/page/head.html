@@ -29,8 +29,17 @@
       .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); })
       .catch((e) => console.warn(`could not report to the brain: ${e}`));
   };
+  // A `<script>` or `<link>` that fails to load is one of the page's own
+  // files: no sanitiser lets an agent's text make either. Anything else that
+  // fails to load (a picture in a message, an `<image>` in a diagram) is the
+  // agent's content failing, not the page, and its URL is the agent's own
+  // text, so it stays out of the brain's log; Max sees it where it sits. A
+  // picture the brain holds reports itself (`image`, log.js).
   addEventListener("error", (e) => {
-    if (e.target !== window) return ship(`loading ${e.target.src ?? e.target.href}`, "it did not load");
+    if (e.target !== window) {
+      if (["script", "link"].includes(e.target.localName)) ship(`loading ${e.target.src || e.target.href}`, "it did not load");
+      return;
+    }
     ship(e.error?.doing ?? `running ${e.filename.replace(origin, "")}:${e.lineno}:${e.colno}`, text(e.error ?? e.message));
   }, true);
   addEventListener("unhandledrejection", (e) => {
