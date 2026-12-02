@@ -125,8 +125,8 @@ everything the reader needs in the report: they never see what you carried.",
     );
     if !crate::page::PAGES {
         said.push_str(
-            " Your report is the message itself, even where other instructions ask for a page: it carries what it \
-says, with no HTML page built for anyone to go and read and no link to one; an image may be linked as an image.",
+            " Your report is the message itself, even where other instructions ask for a page: say everything in it, \
+rather than building an HTML page and linking to it. An image may still be linked.",
         );
     }
     said.push_str(
