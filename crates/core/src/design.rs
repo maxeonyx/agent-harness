@@ -116,9 +116,10 @@ pub struct Design {
     pub keeper: RoleId,
     /// How long the face waits for a ground, on Max's own device, before it
     /// keeps the paper and reports a [`Fault`]. The page never waits for
-    /// its ground: dictation starts as a page opens, so the face paints off
-    /// the page's thread, shows the paper until the painting arrives, and
-    /// keeps each painting per task and window size.
+    /// its ground: dictation starts as a page opens, so the face paints in a
+    /// worker, off the page's thread, shows the paper until the painting
+    /// arrives, and keeps each painting by theme, identity, size and build,
+    /// in memory and in the browser's IndexedDB, so a reload paints nothing.
     pub paint_ms: u32,
     /// The files this version was read from.
     pub source: Option<Observation>,
@@ -127,7 +128,23 @@ pub struct Design {
 /// The themes the harness gives areas, by [`Theme::name`], in the order a
 /// new area takes them when none is worn more recently than another. Each
 /// is the page's `theme-<name>.js`.
-pub const THEMES: &[&str] = &["tussock", "harbour", "kauri", "paua", "marama", "puawai"];
+pub const THEMES: &[&str] = &[
+    "tussock",
+    "harbour",
+    "kauri",
+    "paua",
+    "marama",
+    "puawai",
+    "blueprint",
+    "deco",
+    "leadlight",
+    "pixel",
+    "marbled",
+    "bauhaus",
+    "engraving",
+    "papercut",
+    "illumination",
+];
 
 /// An art direction an agent's page wears.
 ///
@@ -169,7 +186,8 @@ pub struct Theme {
     /// again exactly what Max saw ([`Screen`]). Each part of the painting (the
     /// sun, the ridges, the coast) draws from its own stream of the seed, so
     /// revising one part leaves the rest of every agent's painting where it
-    /// was. Painted once for the task's chat window, never animated: it fills
+    /// was. It paints in a worker, with no page to touch, lettering only in
+    /// the theme's display face. Painted once for the task's chat window, never animated: it fills
     /// the window behind whatever it shows, the chat or a page, and holds
     /// still while the text scrolls over it, each block of text on a veil over
     /// the painting that keeps its ink at 7:1.

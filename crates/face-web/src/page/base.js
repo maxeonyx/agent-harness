@@ -1,3 +1,7 @@
+import hljs from "./highlight.js";
+import { marked } from "./marked.js";
+import DOMPurify from "./purify.js";
+
 // ─── Small things ──────────────────────────────────────────────────────────
 export const $ = (s, root = document) => root.querySelector(s);
 export const el = (tag, cls, text) => {
@@ -66,23 +70,55 @@ export function gist(input) {
 
 // Struck through only between `~~`: a single `~` is a home directory.
 const STRUCK = /^~~(?=[^\s~])([\s\S]*?[^\s~])~~(?!~)/;
-window.marked?.use({ tokenizer: { del(src) {
+marked.use({ tokenizer: { del(src) {
   const m = STRUCK.exec(src);
   return m ? { type: "del", raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) } : undefined;
 } } });
 // A path under the home directory, as Max writes it.
 export const homePath = (p) => p.replace(/^\/(home|Users)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/, "~");
 
+// An agent's Markdown as HTML that stays inside its message: nothing in it
+// can style, cover, submit, navigate or rename the page around it. DOMPurify
+// is that boundary: the elements Markdown makes and the HTML a README may
+// use (GitHub's list, the habit agents bring: `<details>`, `<img width>`,
+// `<br>`, `<sub>`, `<kbd>`…), with only the attributes they need. No `style`,
+// `id` or `name`, no `class` but a code block's language, no `align` that
+// floats a picture or a table over the messages below it, and every link
+// opens in a new tab.
+const KEPT = new Set(("h1 h2 h3 h4 h5 h6 br b i strong em a pre code img tt div ins del sup sub p ol ul table thead " +
+  "tbody tfoot blockquote dl dt dd kbd q samp var hr ruby rt rp li tr td th s strike summary details caption figure " +
+  "figcaption abbr bdo cite dfn mark small span time wbr").split(" "));
+const purify = DOMPurify(window);
+purify.addHook("uponSanitizeAttribute", (node, a) => {
+  if (a.attrName === "class") a.keepAttr = node.nodeName === "CODE" && /^language-\S+$/.test(a.attrValue);
+  if (a.attrName === "align") a.keepAttr = !["IMG", "TABLE", "INPUT"].includes(node.nodeName);
+});
+purify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.nodeName === "A") { node.setAttribute("target", "_blank"); node.setAttribute("rel", "noopener"); }
+});
+// Before that, what the agent meant as text shows as text: any other tag,
+// like the `<name>` in `pages/<name>/` or a `<style>`, keeps its `<`. Only
+// the tag's name is read, as a browser reads it (`<x<style>` is one tag,
+// named `x<style`), never where the tag ends.
+marked.use({ renderer: { html: (html) => html.replace(/<\/?([a-zA-Z][^\t\n\f\r />]*)/g, (tag, name) =>
+  KEPT.has(name.toLowerCase()) ? tag : tag.replaceAll("<", "&lt;")) } });
+const CONTAINED = {
+  ALLOWED_TAGS: [...KEPT, "input"],
+  ALLOWED_ATTR: ["href", "src", "alt", "title", "width", "height", "align", "open", "start", "colspan", "rowspan",
+    "type", "checked", "disabled", "class"],
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: false,
+};
+export const proseHtml = (text) => purify.sanitize(marked.parse(text, { gfm: true, breaks: false }), CONTAINED);
+
 export function markdown(text) {
-  if (!window.marked || !window.DOMPurify) return el("div", "plain", text);
   const div = el("div", "prose");
-  div.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }));
-  for (const a of div.querySelectorAll("a")) { a.target = "_blank"; a.rel = "noopener"; }
+  div.innerHTML = proseHtml(text);
   // Code in the colours of its language, when it names one; a diagram drawn.
   for (const code of div.querySelectorAll("pre > code")) {
     const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice(9);
     if (lang === "mermaid") diagram(code.parentElement, code.textContent);
-    else if (lang && window.hljs?.getLanguage(lang)) hljs.highlightElement(code);
+    else if (lang && hljs.getLanguage(lang)) hljs.highlightElement(code);
   }
   // Every passage keeps its source: Raw shows the Markdown as written.
   const raw = el("button", "raw-toggle", "Raw");
@@ -97,8 +133,13 @@ export function markdown(text) {
   return div;
 }
 // A mermaid diagram where its source was. The library loads the first time
-// one is shown; a source it cannot draw stays as written.
-let mermaidLib = null, diagrams = 0;
+// one is shown. A load that fails is tried again for the next diagram, under
+// a new URL, since the browser keeps a failed module for the life of the
+// page; only the first failure is reported, since each try's error names its
+// own URL. A chunk that fails after the library itself has loaded keeps
+// failing until a reload: the new URL changes only the library's own, not the
+// chunks' it imports.
+let mermaidLib = null, mermaidTries = 0, diagrams = 0;
 // The node classes the page guide names, on every flowchart: what doesn't
 // exist yet dashed, what goes faint, and a heavier line for the states and
 // kinds sheet.css colours in the theme's tones (mermaid takes no CSS
@@ -109,27 +150,72 @@ const CLASSES = [
   ...["failed", "yours", "working", "f1", "f2", "f3", "f4"].map((c) => `classDef ${c} stroke-width:2px`),
 ].join("\n");
 // An agent's figure keeps its shape and loses its own styling, since the
-// theme owns the look (harness-body lists it as styling): its frontmatter,
-// `%%{init}%%` directives and `style`, `classDef` and `linkStyle` lines.
+// theme owns the look (harness-body lists it as styling): the lines that
+// start with `style`, `classDef` or `linkStyle`, in any case, and its
+// frontmatter, found as mermaid finds it, with the title a figure doesn't
+// have. Some grammars take a `classDef` mid-line too, which changes only
+// the diagram's look, since `ownStyle` keeps its CSS inside it. The config
+// a diagram may set is refused by mermaid itself (`secure` in `diagram`).
 const unstyled = (source) => source
-  .replace(/^\s*---\n[\s\S]*?\n---[^\n]*\n/, "")
-  .replace(/%%\{[\s\S]*?\}%%/g, "")
-  .replace(/^[ \t]*(?:style|classDef|linkStyle)\b.*$/gm, "");
+  .replace(/^\s*-{3}\s*[\n\r][\s\S]*?[\n\r]-{3}\s*[\n\r]+/, "")
+  .replace(/^[^\S\n]*(?:style|classDef|linkStyle)\b.*$/gim, "");
 const classed = (source) => {
   const s = unstyled(source);
   return /^(?:\s*%%.*\n)*\s*(flowchart|graph)\b/.test(s) ? `${s}\n${CLASSES}` : s;
 };
+// An SVG's links keep their places and lose their targets: mermaid puts a
+// node's position on its `<a>`, and a link followed would take the page
+// away.
+export function unlinked(root) {
+  for (const a of root.querySelectorAll("a")) {
+    a.removeAttribute("href");
+    a.removeAttributeNS("http://www.w3.org/1999/xlink", "href");
+  }
+  return root;
+}
+// Mermaid's CSS for a diagram is a `<style>` in its SVG, which styles the
+// whole page: only the rules scoped to the diagram's own id stay (card.css
+// contains what they draw), so a class an agent defines can't restyle the
+// page, whichever of mermaid's grammars let it through. At-rules go too: an
+// agent's `@keyframes` or `@font-face` would replace the page's.
+function ownStyle(fig) {
+  const own = new RegExp(`^#${fig.querySelector("svg")?.id}(?![\\w-])[^~+]*$`);
+  for (const style of fig.querySelectorAll("style")) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(style.textContent);
+    style.textContent = [...sheet.cssRules]
+      .filter((r) => r.selectorText && !r.cssRules?.length && r.selectorText.split(",").every((s) => own.test(s.trim())))
+      .map((r) => r.cssText).join("\n");
+  }
+  return fig;
+}
 export async function diagram(pre, source) {
-  try {
-    mermaidLib ||= import("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs")
-      .then((m) => { m.default.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false, flowchart: { htmlLabels: false } }); return m.default; });
-    const { svg } = await (await mermaidLib).render(`mermaid-${++diagrams}`, classed(source));
-    // Labels drawn as SVG text come escaped twice ("A &amp;amp; B"): undo
-    // the second, so `&` draws as written.
-    const once = svg.replace(/&amp;(amp|lt|gt|quot|#\d+);/g, "&$1;");
-    const fig = el("div", "diagram");
-    fig.innerHTML = DOMPurify.sanitize(once, { USE_PROFILES: { svg: true, svgFilters: true, html: true } });
-    pre.replaceWith(fig);
-  } catch (e) { fail("drawing a mermaid diagram, which stays as its source", e); }
+  // A diagram sets no config: `secure` names every key, so no `themeCSS` in
+  // its frontmatter or `%%{init}%%` can style the page around it.
+  const m = await (mermaidLib ||= import(`https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs${mermaidTries > 0 ? `?retry=${mermaidTries}` : ""}`)
+    .then(({ default: m }) => {
+      m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false,
+        flowchart: { htmlLabels: false }, suppressErrorRendering: true,
+        secure: ["secure", ...Object.keys(m.mermaidAPI.getSiteConfig())] });
+      return m;
+    }, (e) => {
+      mermaidLib = null;
+      if (mermaidTries++ === 0) fail("loading mermaid, so diagrams stay as their source", e);
+    }));
+  if (!m) return;
+  // A source mermaid cannot draw (its grammar, a picture in it that fails)
+  // is the agent's content failing, not the page: it stays as written, where
+  // Max sees it, and its error, which quotes it, stays out of the brain's
+  // log. Mermaid takes away what it was drawing in `<body>`, whose CSS is not
+  // yet filtered (`suppressErrorRendering`).
+  const svg = await m.render(`mermaid-${++diagrams}`, classed(source))
+    .then((r) => r.svg, (e) => console.warn("a diagram stays as its source:", e));
+  if (svg === undefined) return;
+  // Labels drawn as SVG text come escaped twice ("A &amp;amp; B"): undo the
+  // second, so `&` draws as written.
+  const once = svg.replace(/&amp;(amp|lt|gt|quot|#\d+);/g, "&$1;");
+  const fig = el("div", "diagram");
+  fig.innerHTML = DOMPurify.sanitize(once, { USE_PROFILES: { svg: true, svgFilters: true, html: true } });
+  pre.replaceWith(unlinked(ownStyle(fig)));
 }
 

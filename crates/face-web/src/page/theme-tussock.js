@@ -30,6 +30,8 @@
 // Text sits on calm ground.
 
 
+import { canvas } from "./theme.js";
+
 const TAU = Math.PI * 2;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -191,8 +193,7 @@ function relief(ctx, { w, pts, base, noise, sunDir, cell, tones, snowAlt, haze, 
       d[k + 3] = foot > 0 ? Math.round(255 * smooth(-2, foot, alt)) : 255;
     }
   }
-  const tile = document.createElement("canvas");
-  tile.width = cw; tile.height = ch;
+  const tile = canvas(cw, ch);
   tile.getContext("2d").putImageData(img, 0, 0);
   ctx.save();
   tracePath(ctx, pts, base + 4, w);
