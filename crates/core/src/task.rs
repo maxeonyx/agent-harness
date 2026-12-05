@@ -580,14 +580,14 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// and what it did on earlier wakes is there in its effects, so a wake costs
 /// the same however many came before, and its context never fills. A
 /// user-facing task faces Max, and each of its roots holds the `max`
-/// set on top of its role's sets: the tools that reach him (its page,
-/// `ask`, `open_chat`) and the instructions for talking with him (say what
+/// set on top of its role's sets: the tools that reach him (its page
+/// tools and `open_chat`) and the instructions for talking with him (say what
 /// you take him to want, talk as you go, end your turn when you have
 /// answered him or need him). An autonomous task holds none of it, so it
 /// reaches Max only through whoever started it, and no call of its is
 /// refused for not having him: it has no such call. A fork or a resume
 /// continues a context, so it holds what that context's root holds: a fork
-/// of a chat can ask Max for the chat, and its own turn still ends its work.
+/// of a chat can write the chat's page, and its own turn still ends its work.
 /// A task that comes to face Max, such as a finished subagent he resumes,
 /// holds the set from its next root.
 ///

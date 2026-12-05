@@ -56,7 +56,7 @@ pub fn kind(set: &str) -> &str {
 }
 
 /// The tool set of a task facing Max: the tools that reach him
-/// (`open_chat`, and its page and `ask`, not built yet) and the
+/// (its page tools and `open_chat`) and the
 /// instructions for talking with him. The brain hosts it. No role names
 /// it: a task holds it because of its [`crate::task::Mode`], on top of its
 /// role's sets ([`crate::state::State::sets_of`]).

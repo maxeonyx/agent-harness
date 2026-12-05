@@ -343,6 +343,9 @@ pub struct Identity {
 /// keeper that wakes fresh reads what is open. The page he spoke on shows
 /// his words' state, from taken to answered.
 ///
+/// No agent holds `pass_on` now: it is off while pages are redone, and
+/// records holding feedback still load.
+///
 /// Serves: "if I give feedback on the styling, I'm going to give it to that
 /// agent, so it needs to be able to pass it on, even though it's not able
 /// to action it itself".
