@@ -975,7 +975,8 @@ pub struct Created {
     pub mode: Mode,
     pub mandate: Mandate,
     /// The model and effort it runs at, over its role's: chosen by
-    /// Max in the card that starts a chat. A fork, an aside or a resume
+    /// Max in the card that starts a chat, or the effort an agent's
+    /// `spawn` or `open_chat` names for it. A fork, an aside or a resume
     /// takes its source's where this says nothing.
     #[serde(default)]
     pub tuning: Tuning,

@@ -233,7 +233,8 @@ pub struct Route {
 /// effort are a dial Max turns while it works, as he does in any chat app.
 /// A field left `None` is the role's. Max sets it on a task
 /// ([`crate::task::TaskEvent::Tuned`]) or as he creates one
-/// ([`crate::task::Created::tuning`]), and it takes effect at the task's
+/// ([`crate::task::Created::tuning`]), as an agent sets the effort of one
+/// it starts, and it takes effect at the task's
 /// next request, mid-turn included; a fork, an aside and a resume start
 /// with their source's. The brain renders a new root with its model, and
 /// each request with its model ([`crate::model_call::ModelCall::model`]) and
