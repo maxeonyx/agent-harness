@@ -110,16 +110,16 @@ export function stateOf(t) {
   return "brain";
 }
 // What a task waits on that still runs, as its hollow node's number and in
-// words: its agents, its asks, its other background tasks (not those
-// passed on) and its other tool calls.
+// words: its agents, its background tasks (not those passed on) and its
+// other tool calls.
 export function waitingOn(t) {
   const w = t.waiting || {};
   const agents = view.tasks.filter((m) => m.owner === t.id && m.due && !isDone(m)).length;
   const out = held(t).filter((b) => b.running && b.due);
-  const asks = out.filter((b) => b.tool === "ask").length, background = out.length - asks;
+  const background = out.length;
   const tools = w.kind === "calls" ? w.calls.filter((c) => !c.children?.length && c.status !== "settled" && c.tool !== "wait").length : 0;
-  const n = agents + asks + background + tools;
-  const parts = [[agents, "agent"], [asks, "ask"], [background, "background task"], [tools, "tool call"]]
+  const n = agents + background + tools;
+  const parts = [[agents, "agent"], [background, "background task"], [tools, "tool call"]]
     .filter(([k]) => k).map(([k, what]) => `${k} ${what}${k === 1 ? "" : "s"}`);
   return { n, text: !n ? "" : parts.length === 1 ? `Waiting on ${parts[0]}` : `Waiting on ${n}: ${parts.join(", ")}` };
 }
@@ -192,15 +192,13 @@ export function derive(openId) {
     if (own && isDone(t)) own.end = { result: "green", failed: "red" }[t.outcome?.kind];
     for (const w of t.work || []) {
       const life = `w:${w.call}`;
-      // An ask is Max's from the start, as work handed to him is from
-      // when it was: his line throughout, and while it runs his card.
-      const ask = w.tool === "ask", his = ask || w.holder === "max";
-      // An ask opens on the page, at its question; other work at its call.
-      const open = ask ? w.call : w.at;
+      // Work handed to Max is his from when it was: his line, and while
+      // it runs his card. It opens at its call.
+      const his = w.holder === "max", open = w.at;
       let before = w.leg;
       (w.passed || []).forEach((p, i) => {
         const id = `${life}:${i}`;
-        add({ id, kind: "ring", t, life, line: ask || (i && w.passed[i - 1].to === "max") ? "max" : "tool", time: [p.at, p.at], open, deps: [before] });
+        add({ id, kind: "ring", t, life, line: i && w.passed[i - 1].to === "max" ? "max" : "tool", time: [p.at, p.at], open, deps: [before] });
         before = id;
       });
       add({ id: life, kind: "chip", t, life, line: his ? "max" : "tool", end: w.running ? null : w.stopped ? "faint" : w.failed ? "red" : "green",

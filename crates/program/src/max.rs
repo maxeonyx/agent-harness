@@ -2,9 +2,8 @@
 //! ([`State::faces_max`]) on top of its role's sets: the tools that reach
 //! him, and the instructions for talking with him.
 //!
-//! Its tools are `open_chat`, and while pages are on ([`crate::page::PAGES`])
-//! the page and ask tools ([`crate::page`]) with the guide to writing a
-//! page. `open_chat` opens a user-facing chat for
+//! Its tools are the page tools ([`crate::page`]), with the guide to
+//! writing a page, and `open_chat`, which opens a user-facing chat for
 //! him as background work of its caller: a background call whose scope's
 //! one member is that chat.
 
@@ -31,11 +30,7 @@ He often watches you work, so talk to him as you go. Open with a line echoing wh
 catches a misreading before you spend anything on it; when you move to a new step, say in a sentence what you're \
 doing next. That's for him to follow along, not a report: keep it short.";
 
-/// How Max reads a turn's answer while pages are off.
-const MESSAGES: &str = "Your turn's last message is your answer: he reads it in his chat window as markdown, and \
-replies by dictating while he reads.";
-
-/// How to write a page and ask Max things: the design system's guide.
+/// How to write a page for Max and show it to him.
 const GUIDE: &str = include_str!("page-guide.md");
 
 /// What `open_chat` adds to the instructions, for a task that can start
@@ -49,15 +44,8 @@ one when Max should talk to an agent himself, rather than through you.";
 /// starts `roles`; `dir` when the task has a working directory, which a
 /// chat it opens works in unless told otherwise.
 pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
-    let mut said = String::from(FACING);
-    said.push_str("\n\n");
-    let mut tools = Vec::new();
-    if crate::page::PAGES {
-        said.push_str(GUIDE);
-        tools = crate::page::tools();
-    } else {
-        said.push_str(MESSAGES);
-    }
+    let mut said = format!("{FACING}\n\n{GUIDE}");
+    let mut tools = crate::page::tools();
     if !roles.is_empty() {
         said.push_str("\n\n");
         said.push_str(OPENS);

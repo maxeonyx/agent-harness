@@ -5,7 +5,7 @@ import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending } from "./compose.js";
 import { layer, session } from "./blobs.js";
-import { askTop, placeSheet, renderSheet, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
+import { placeSheet, renderSheet, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
 const contexts = new Map();
@@ -54,22 +54,14 @@ function presentedIn(s, t) {
   if (!at || !s.head) return null;
   return s.rendered.find((r) => r.id === at)?.el ?? "start";
 }
-// Opened at an ask (`#TASK@CALL`, the ask's call): the page, at its
-// question, or for an ask the page does not hold, the entry that made the
-// call. Otherwise at an entry of the log.
+// Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
+// the entry that made the call.
 function land(s, t) {
   if (t.page) sheetSeen(t);
-  const top = askTop(t, s.at);
-  if (top == null) {
-    const w = t.work?.find((w) => w.call === s.at);
-    if (w) s.at = w.at;
-    return landAt(s);
-  }
-  s.at = null;
-  s.follow = pinned = false;
-  scrollTo(top);
+  const w = t.work?.find((w) => w.call === s.at);
+  if (w) s.at = w.at;
+  return landAt(s);
 }
-panel.addEventListener("sheet", () => { if (logState && byId[logState.id]) renderLog(byId[logState.id]); });
 
 // Opened at an entry (`#TASK@ENTRY`, card.js): the log scrolls to it and
 // marks it, drawing the earlier contexts it lies in as scrolling up would.

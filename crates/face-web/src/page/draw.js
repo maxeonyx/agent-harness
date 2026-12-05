@@ -90,7 +90,7 @@ export function drawMap() {
       else a.append(el("span", "hit"), el("span", "name"));
       if (kind === "work") {
         const g = el("span", "g");
-        g.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICON[graph.nodes.get(id).work.tool === "ask" ? "max" : "tools"].path}"/></svg>`;
+        g.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICON.tools.path}"/></svg>`;
         a.append(g);
         a.addEventListener("click", () => { if (!drag?.moved) openAt(graph.nodes.get(id)); });
       } else {

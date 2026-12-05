@@ -140,15 +140,6 @@ pub fn shown(state: &State, values: Values, queue: &[Queued], now: Timestamp, al
         if !all && q.why.is_some() {
             continue;
         }
-        let lead = (crate::page::PAGES)
-            .then(|| state.page(state.page_of(q.task)))
-            .flatten()
-            .and_then(|p| p.versions.last())
-            .map(|v| v.sheet.lead.title.as_str())
-            .filter(|l| !l.is_empty());
-        if let Some(lead) = lead {
-            said.push_str(&format!("\n   Its page's lead: {lead}"));
-        }
         if let Some(last) = last_said(state, values, q.task) {
             said.push_str(&format!("\n   It last said: {}", cut(&last, SAID)));
         }
