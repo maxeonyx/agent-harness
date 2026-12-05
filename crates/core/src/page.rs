@@ -1,103 +1,24 @@
-//! The agent's page: how an agent facing Max talks to him.
+//! The agent's page: how an agent facing Max shows him its work.
 //!
-//! **Concept.** A task's page is its standing report to Max, and the thing
-//! he answers. A task has one when it holds the `max` tool set: the tool
-//! review's model, in which a task facing Max holds that set, and holding
-//! it decides that the task's turns end on his move, that its result goes
-//! to him, and which tools reach him. Those tools are the page tools
-//! (`page_read`, `page_write`, `page_edit`, `page_look`, and `present`,
-//! which ends a turn), the ask tools (`ask`, `withdraw`, `cite`),
-//! `pass_on` and `open_chat`. A task
-//! without the set has no page and no way to ask him anything, so no call
-//! is ever refused for not having him. The page is what opens when he
-//! taps the task on the map, read top to bottom: the vision's "an agent
-//! answers with a page", and "a question is a page plus a node, answered
-//! by talking".
-//!
-//! **Information only.** Max's time is scarce and highly leveraged, so
-//! every line on a page is information he doesn't have and wants: a fact
-//! about the world, shown rather than told where a picture can carry it.
-//! Nothing on it refers to what is below it, asks him for something in
-//! prose (that is an ask), talks about the page or the agent's turn, or
-//! names a part. The form is built so that the parts hold facts: the only
-//! sentences it requires are the lead and the end's goal, and everything
-//! else is shown or is a few words in a typed place.
-//!
-//! **Always the same order.** A page brings Max's picture of the work level
-//! with the agent's, in the order he needs it: where the work is going,
-//! which he must agree with before anything else matters; where it stands
-//! now; and only then the plan for getting from one to the other, with what
-//! he must answer inside it. Set out by the harness, not the agent:
-//!
-//! ```mermaid
-//! flowchart TB
-//!   lead["The lead: the question of an ask, or the fact he most needs"] --> e["The end: his goal, the system as it will be, and what he does with it, each use marked with whether it works today"]
-//!   e --> n["The now: how things are, shown"]
-//!   n --> p["The plan: the steps, each with where it stands, and the open asks inside them"]
-//!   p --> w["Why this route"]
-//! ```
-//!
-//! 1. The lead ([`Lead`]): why he is reading this now, in one line.
-//! 2. The end ([`End`]): the eventual state, stepped back far enough that
-//!    he can tell the work is aimed at the right thing. If he doesn't agree
-//!    with it, he says so, and nothing below matters until the agent
-//!    changes it.
-//! 3. The now ([`Sheet::now`]): how things stand, shown.
-//! 4. The plan ([`Step`]): the work from the now to the end, each step with
-//!    where it stands in a few words, and each open ask
-//!    ([`crate::ask::Ask`]) drawn whole inside the step it unblocks. Last,
-//!    since a route means nothing until he shares where it starts and ends.
-//! 5. Why this route ([`Sheet::why`]), after the route it argues for.
-//!
-//! The end and the plan are the task's own ([`Description`]), drawn as
-//! they stand now and never retold. A part Max is done with shrinks: a lead
-//! he has read takes a short band, and steps behind him are one line each.
-//! What of the end changed since he agreed with it ([`Page::agreed`])
-//! carries a bar in the left gutter.
-//!
-//! **The agent writes content; the design system draws it.** The agent
-//! gives typed parts, and short markdown inside them ([`crate::body`]). It
-//! never sets type, colour or layout. The design system
-//! ([`crate::design::Design`]) draws every page in one language, so what
-//! marks a question for Max, a step or a live name is the same on every
-//! page, and the task's look ([`crate::design::Look`]) gives the page its
-//! theme's ground, palette and display face, painted for this agent. How
-//! to fill each part is the design system's guide, given with the `max`
-//! set. What Max says about how pages look or read, the agent passes on to
-//! the design system's keeper ([`crate::design::Feedback`]), since it has
-//! no say over either.
-//!
-//! **Current by construction.** Three rules keep the page Max reads
-//! current:
-//! - What a machine can know is bound, never written. A [`Ref`] draws its
-//!   thing's state now, whoever changed it; a plan step bound to one takes
-//!   its state from it; and the asks are drawn from the asks themselves.
-//! - A turn that ends on Max's move ends with `present`, which shows him
-//!   the page as it is now ([`Presented`]). Only a page that is not
-//!   current says so; a current one carries no line about itself.
-//! - While the task works, its chat opens at its progress (the summaries
-//!   of its calls, which the harness already holds), and the newest
-//!   version is one line above it, marked as from before.
-//!
-//! **A shape, not a refusal.** A page tool says no only when the world did:
-//! a write over a part another task changed since this one saw it, or an
-//! edit whose text is not in the page. Everything else is made impossible
-//! to get wrong, or drawn as well as it can be and listed for the agent as
-//! a [`crate::body::Problem`].
+//! **Concept.** A task's page is one markdown body ([`Sheet`]) that its
+//! agent writes for Max and he reads in its chat window, dictating back
+//! while he reads: the agent updates it and shows him again, over and over,
+//! until they are on the same page. A task has one when it holds the `max`
+//! tool set ([`crate::limb::MAX`]), whose page tools are `page_write`,
+//! `page_edit` and `present`, which shows him the page and ends the turn.
+//! The page has no enforced structure: what goes on it, and in what order,
+//! is the agent's, in the body language's small vocabulary
+//! ([`crate::body`]), and the design system ([`crate::design::Design`])
+//! draws it.
 //!
 //! **Folded so far.** A page is [`crate::fact::Fact::Page`], held by
-//! [`crate::state::State::page`]; a description is
-//! [`crate::task::TaskEvent::Described`], on [`crate::task::Task`]; feedback
-//! is [`crate::fact::Fact::Feedback`]; an ask is a call. A round that
-//! presents ends the turn on Max's move once its calls have settled.
-//! Every page tool, `describe` included, is the `max` set's.
+//! [`crate::state::State::page`]. A round that presents ends the turn on
+//! Max's move once its calls have settled.
 //!
-//! **Not yet folded.** `Fact::Kind(SourceKind)`, `Fact::Design(Design)`,
-//! `Phase::AwaitingMax` carrying an
-//! `Option<Presented>` and `Prompt::Present`, Max's words carrying his
-//! [`crate::ask::Press`]es and the [`crate::design::Screen`] he was
-//! reading, a `says` on `resource::Change`, and `attention::Ranked`
-//! naming an [`crate::ask::Owed`].
+//! **Kept for the records.** A task's [`Description`] (its end and plan),
+//! the asks a page held ([`crate::ask`]) and [`Page::agreed`] come from a
+//! page with fixed parts and answer pills, which Max rejected; no tool
+//! makes them now, and records holding them still load.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -113,15 +34,12 @@ use crate::source::{ItemKey, Whose};
 /// in every face's view like the rest of the brain's state, the same at
 /// work and at home, and versioned without git.
 ///
-/// **Where it sits.** In the task's chat, at the point each version was
-/// presented, so scrolling up from a page shows the chat that led to it.
-/// When the task waits on Max, its chat opens at the top of the first
-/// thing it said since he last looked, not at the bottom, with dictation
-/// on. While it works, its progress comes first, and the newest version is
-/// one line, marked as from before. A version a newer one replaced shrinks
-/// to one line.
+/// **Where it sits.** In the task's chat, after the response that last
+/// presented it, so scrolling up from the page shows the chat that led to
+/// it, and what came after it follows it. The chat opens at the page's top
+/// the first time it shows a new version.
 ///
-/// Serves: the deliverable is a page, never markdown in a chat; "the agent
+/// Serves: "the agent
 /// should get tools to edit, stage, test, iterate on these pages before it
 /// ends its turn"; "it should start me at the top of the report and not the
 /// bottom"; "if I scrolled above the page, I would get the chat".
@@ -129,35 +47,27 @@ use crate::source::{ItemKey, Whose};
 pub struct Page {
     pub task: TaskId,
     /// What the agent is editing, unseen by Max. `None` before its first
-    /// write. `page_look` draws it as Max would see it, at a phone's width
-    /// and a desktop's, and returns the screens and the problems, so the
-    /// agent looks at its page before he does.
+    /// write.
     pub stage: Option<Stage>,
     /// What Max was shown, oldest first, kept for the task's life.
     pub versions: Vec<Version>,
     /// The `present` call that last showed him the page: the response that
     /// made it holds the quick answer, the line above the page.
     pub presented: Option<CallId>,
-    /// The end as Max last agreed with it, copied when his words reach the
-    /// task after it has shown him a page ([`Page::agree`]). A reply that
-    /// disputes it leaves the agent to change the end. Its goal, its figure,
-    /// or a use that is no longer as he agreed with it or is new since,
-    /// carries the change bar ([`Page::changed`]). A use's mark or now
-    /// moving is progress, not a change.
+    /// The end as Max last agreed with it ([`Page::agree`]), kept for the
+    /// records.
     pub agreed: Option<End>,
-    /// The asks drawn on it, oldest first: the task's own and its forks',
-    /// open or settled, each a call of `ask` ([`crate::ask`]).
+    /// The asks it held, oldest first, each a call of `ask`
+    /// ([`crate::ask`]): kept for the records.
     pub asks: Vec<CallId>,
 }
 
 /// The page the agent is working on.
 ///
 /// **Concept.** The page's working copy. `page_write` states the whole
-/// sheet every time. `page_edit` applies each change to the one part its
-/// old text occurs in once, as file edits do, so two forks building one
-/// page merge by text. A write says no only over a part another task
-/// changed after this one last saw it, since that work would be lost. A
-/// body with problems is still taken: the call's result lists them, each
+/// body every time. `page_edit` changes text that occurs once in it, as
+/// file edits do, so two forks building one page merge by text. A body
+/// with problems is still taken: the call's result lists them, each
 /// saying how to write it instead, so the agent iterates rather than
 /// retries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,11 +79,9 @@ pub struct Stage {
 
 /// A page Max was shown.
 ///
-/// **Concept.** Immutable once presented. Its bodies are markdown in the
+/// **Concept.** Immutable once presented. Its body is markdown in the
 /// language's small vocabulary ([`crate::body`]), never CSS or colours, so
-/// an old version still draws after the design system changes. The plan
-/// and the asks are not in it: they are drawn live, as they stand now, so a
-/// version never shows a step as waiting that has finished.
+/// an old version still draws after the design system changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub n: u32,
@@ -189,48 +97,23 @@ pub struct Version {
     pub by: CallId,
 }
 
-/// What the agent writes on its page: the lead, the now, and why this
-/// route.
+/// What the agent writes on its page.
 ///
-/// **Concept.** The written half of a page, in parts the harness sets out
-/// in a fixed order, so every page reads the same way and the agent spends
-/// its words on content, never on arrangement, labels or emphasis. The
-/// other half is the task's own and drawn as it stands: the end
-/// ([`Description::end`]), the plan's steps ([`Description::plan`]), the
-/// asks, and the state of everything a [`Ref`] names. There is no section
-/// of detail: detail folds beside the sentence it backs
-/// ([`crate::body::Fold`]), so the why behind anything he reads is one
-/// press from it.
-///
-/// Serves: "I like the hero question, if it's a question. But then, we need
-/// facts. Just start with facts"; "information is best presented visually,
-/// not verbally"; "Then the current state ... Where are we now? What does
-/// the harness look like now? What does the things look like now?"; "the
-/// agent should be given quite a structured way to put its information
-/// in"; "more content, less noise".
+/// **Concept.** One body of markdown, free in structure: Max said "Pages
+/// should not have an enforced structure". Drawn whole in the chat window,
+/// where the response that presented it sits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
-    pub lead: Lead,
-    /// How things stand now, shown: the thing as it is today (a
-    /// screenshot, the page as it draws, the output), the real log line,
-    /// the count and where it was counted, the table of what the agent
-    /// checked and what each showed, the before and after. What backs the
-    /// lead and the uses' marks; what the agent couldn't find out is a fact
-    /// too. Not the end again, and not the plan, whose steps are drawn with
-    /// their state. Body markdown; told in paragraphs where a table or
-    /// figure would show it is listed as a problem. `None`: the uses' marks
-    /// and the plan say it all.
-    ///
-    /// Read from a version stored before it: its `facts`, or the body of
-    /// its `now` claim, the claim's sentence dropped.
-    #[serde(default, alias = "facts", deserialize_with = "stored_body")]
-    pub now: Option<ValueId>,
-    /// Why this route, drawn after the steps it argues for: what Max might
-    /// overturn. The routes he would think of and why not, the calls the
-    /// agent made for him, and where the plan stops short of the end, and
-    /// what that costs; a table where they line up. Body markdown. `None`:
-    /// nothing to overturn.
-    pub why: Option<ValueId>,
+    /// The body's markdown. `None` only on a page stored before pages had
+    /// one body: its `now`, or its older `facts`, is read as the body, and
+    /// its lead and why are dropped.
+    #[serde(
+        default,
+        alias = "now",
+        alias = "facts",
+        deserialize_with = "stored_body"
+    )]
+    pub body: Option<ValueId>,
 }
 
 /// A body as a version stored it: its value, or a claim, a sentence and
@@ -248,39 +131,6 @@ fn stored_body<'de, D: Deserializer<'de>>(stored: D) -> Result<Option<ValueId>, 
             Stored::Claim { shows } => shows,
         }),
     )
-}
-
-/// The lead: the one line Max reads first.
-///
-/// **Concept.** What hooks him: the question of an ask on this page, when
-/// the moment turns on one ("Should page art cover the whole page?"), or
-/// else the fact he most needs: the problem ("Your messages arrive without
-/// their first words") or the news since he last looked ("Pages now set
-/// text in Literata, Inter and Plex Mono"), bad news first. If his last
-/// words asked something, it answers them. Never a question with no ask
-/// behind it, since an open question asks him to do the agent's work;
-/// never a request, the task's title, the end's goal, a label, a count of
-/// what is below, or "nothing needs you": the harness says that, from the
-/// asks.
-///
-/// Drawn in the theme's display face at the lead size, upright and
-/// readable, on the ground, with the end starting on the same first
-/// screen; a short band once he has seen it. Bold while something on the
-/// page is his move; regular once nothing is, as on a finished task's page.
-/// It is also what the map's node and his queue say for the task, and what
-/// a parent's plan step bound to this task says it stands at, so a tap
-/// opens on what he tapped.
-///
-/// Serves: "I need the core framing, the core navigational aid. I need the
-/// question. I need the problem. Whatever hooks me"; "I like the hero
-/// question, if it's a question"; "the hero text is too big, unclearly
-/// worded, and italics is harder to read".
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Lead {
-    /// Plain text, one line on a desktop, two on a phone. Over 70
-    /// characters, or the task's title or the end's goal again, is drawn
-    /// and listed as a problem.
-    pub title: String,
 }
 
 /// Where the work ends: the eventual state Max agrees with before anything
@@ -463,8 +313,7 @@ impl PageEvent {
     /// The values it names.
     pub fn values(&self, out: &mut Vec<ValueId>) {
         if let PageEvent::Edited { sheet, by: _ } = self {
-            let Sheet { lead: _, now, why } = &**sheet;
-            out.extend(now.iter().chain(why));
+            out.extend(sheet.body);
         }
     }
 }
@@ -594,11 +443,7 @@ pub struct Description {
     /// (`TaskEvent::Renamed`) is shown over it, and `describe`'s result says
     /// so. The window's header, not the page's lead.
     pub title: Option<String>,
-    /// Where the work ends ([`End`]). Replaced whole. It is there so Max
-    /// can check the aim before he reads a plan: `describe` given a plan,
-    /// or `page_write` on a task with one, lists a missing end as a
-    /// problem, and a page with no plan, such as a one-off answer, needs
-    /// none.
+    /// Where the work ends ([`End`]). Replaced whole.
     #[serde(default)]
     pub end: Option<End>,
     /// The route from the now to the end: the steps that make it true,

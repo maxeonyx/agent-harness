@@ -123,12 +123,10 @@ your turn, and the report is your last message in the new context, right after w
 were started by another agent, it is your result, and what you read alongside it reaches that agent with it. Put \
 everything the reader needs in the report: they never see what you carried.",
     );
-    if !crate::page::PAGES {
-        said.push_str(
-            " Your report is the message itself, even where other instructions ask for a page: say everything in it, \
-rather than building an HTML page and linking to it. An image may still be linked.",
-        );
-    }
+    said.push_str(
+        " Your report is the message itself, even where other instructions ask for an HTML page: say everything in \
+it, rather than building one and linking to it. An image may still be linked.",
+    );
     said.push_str(
         "\n\nThe harness decides where a compaction starts from: your latest checkpoint, or, when your role, your \
 instructions or your model have changed or what your checkpoints keep has grown long, a new context from your role, \

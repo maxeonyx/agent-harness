@@ -1239,9 +1239,6 @@ impl Brain {
         };
         let task = self.state().task(task).expect("the calling task").clone();
         let input = self.arguments(call.input);
-        let next = self.decider.next();
-        let offset = batch.facts.len();
-        let mint = |i: usize| next.event((offset + i) as u32);
         let said = page::run(
             self.state(),
             &|v| self.value(v),
@@ -1249,7 +1246,6 @@ impl Brain {
             id,
             &call.tool,
             &input,
-            &mint,
         )
         .map(|done| {
             batch.values.extend(done.values);

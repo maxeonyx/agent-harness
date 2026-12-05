@@ -1,4 +1,4 @@
-//! A body: the markdown an agent writes inside a page's parts, as the
+//! A body: the markdown an agent writes on a page, as the
 //! design language reads it.
 //!
 //! **Concept.** The agent's whole vocabulary for content. A body is GFM
@@ -22,7 +22,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{DeliveryId, ValueId};
-use crate::page::{Ref, Spot};
+use crate::page::Ref;
 
 /// A parsed body: what the face draws.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,25 +208,10 @@ pub struct Fold {
     pub body: Vec<Block>,
 }
 
-/// Something in an agent's writing the language draws differently from how
-/// it was written, with where it is.
-///
-/// **Concept.** The language's rules, as the agent meets them. Each comes
-/// back in the result of the call that wrote it and of `page_look`, saying
-/// how to write it instead. Max never sees a problem: he sees the page
-/// drawn as well as it can be.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Spotted {
-    pub at: Spot,
-    /// The body's line, for a problem inside one.
-    pub line: Option<u32>,
-    pub problem: Problem,
-}
-
 /// A rule of the language an agent's writing broke.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Problem {
-    /// A heading: the page's parts are the only structure. Drawn as text.
+    /// A heading: the language has none. Drawn as text.
     Heading,
     /// Bold: bold is the language's, for what Max must answer. Drawn
     /// regular.
@@ -258,26 +243,8 @@ pub enum Problem {
     Nested,
     /// A fold's summary that is a label, not what is inside.
     Summary,
-    /// A lead over 70 characters, or the task's title or the end's goal
-    /// again.
-    Lead,
-    /// A body told rather than shown: over about 80 words of paragraphs,
-    /// with no table, figure, code or quote.
-    Told,
-    /// No end, or an end that shows no figure: Max can't see what the work
-    /// is aimed at.
-    Unseen,
-    /// A goal over about twenty words, or a use or a now over about
-    /// fifteen: the detail goes in a body.
-    Wordy,
-    /// A use that doesn't work yet, or a step done or in progress and bound
-    /// to nothing, with no now: where it stands is what Max reads it for.
-    NoNow,
     /// Line breaks that arrived as the two characters `\n`, so the body
     /// draws as one paragraph: it was escaped twice. Read in its prose
     /// only, since `\n` inside code is literal text.
     Escaped,
-    /// A step's now in the same words as a use's now: the use already says
-    /// where Max stands, so the step says where its own work stands.
-    Repeated,
 }

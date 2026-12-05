@@ -100,8 +100,7 @@ pub fn rows(
         row["cuts"] = (cuts.get(&t.id).into_iter().flatten())
             .map(|(after, text)| json!({"after": after.to_string(), "text": text}))
             .collect();
-        let page = harness_program::page::PAGES.then(|| crate::sheet::row(state, value, t));
-        row["page"] = json!(page.flatten());
+        row["page"] = json!(crate::sheet::row(state, value, t));
         rows.insert(FaceKey::Task(t.id), FaceRow::Task(row));
     }
     let queue: Vec<Value> = state
@@ -461,17 +460,13 @@ fn legs(task: TaskId, legs: &Legs) -> Value {
 }
 
 /// The task's background calls that are not spawns, on the legs that
-/// started them; while pages are off, not its asks either, which only a
-/// page answers.
+/// started them, but not an ask a record holds: no page draws one.
 fn work(state: &State, legs: &Legs) -> Value {
     let work = legs.work.iter();
     let rows = work
         .filter(|w| state.members(Scope::Spawn(w.call)).next().is_none())
         .map(|w| (w, state.call(w.call)))
-        .filter(|(_, record)| {
-            harness_program::page::PAGES
-                || record.is_none_or(|r| r.call.tool != harness_program::page::ASK)
-        })
+        .filter(|(_, record)| record.is_none_or(|r| r.call.tool != harness_program::page::ASK))
         .map(|(w, record)| {
             json!({
                 "call": w.call.to_string(),
