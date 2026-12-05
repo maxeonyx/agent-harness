@@ -16,6 +16,11 @@ maxs-voice
 notes-files
 walkthrough
 
+# How work is done, and checked: the flywheel (provisional)
+do-it-right
+check
+blank-agent
+
 # Code
 programming
 error-handling
