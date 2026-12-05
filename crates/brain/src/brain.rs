@@ -24,6 +24,7 @@ use harness_core::limb::{
 use harness_core::live::Live;
 use harness_core::message;
 use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Window};
+use harness_core::role::Tuning;
 use harness_core::schema::{self, Record};
 use harness_core::state::{State, Todo};
 use harness_core::task::{
@@ -1588,7 +1589,10 @@ comes to you as a message. `stop` it to close it.",
             let fresh = matches!(origin, Origin::Fresh { .. });
             let text = Bytes::from(member.mandate);
             let created = Created {
-                tuning: Default::default(),
+                tuning: Tuning {
+                    model: None,
+                    effort: member.effort,
+                },
                 name: member.name.clone(),
                 by: Some(call),
                 scope,

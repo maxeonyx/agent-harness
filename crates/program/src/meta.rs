@@ -29,7 +29,7 @@ use harness_core::id::{CallId, Digest, LimbId, TaskId, ValueId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
-use harness_core::role::Role;
+use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
 use harness_core::task::{Context, Outcome, Phase, Task};
 use harness_core::value::Bytes;
@@ -324,7 +324,7 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
     let mut properties = json!({
         "fork": list(
             "Forks of you, each continuing from this point of your context.".into(),
-            json!({ "name": name, "mandate": mandate }),
+            json!({ "name": name, "mandate": mandate, "effort": effort_field("yours") }),
             vec!["name", "mandate"],
         ),
         "resume": list(
@@ -332,7 +332,8 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
             json!({
                 "agent": { "type": "string", "description": "The name of the finished agent you started." },
                 "mandate": mandate,
-                "quotes": quotes("it, before its new mandate")
+                "quotes": quotes("it, before its new mandate"),
+                "effort": effort_field("what it last ran at")
             }),
             vec!["agent", "mandate"],
         ),
@@ -343,7 +344,8 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
             "quotes": quotes("every fresh agent, after the brief")
         });
         for role in roles {
-            let mut fields = json!({ "name": name, "mandate": mandate });
+            let mut fields =
+                json!({ "name": name, "mandate": mandate, "effort": effort_field("its role's") });
             let mut required = vec!["name", "mandate"];
             if role.works_in_a_directory() {
                 fields["dir"] = dir_field(dir, "Where it works");
@@ -361,6 +363,23 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
         });
     }
     json!({ "type": "object", "properties": properties })
+}
+
+/// A started agent's `effort` field, defaulting to `default`: the levels
+/// a face offers.
+pub(crate) fn effort_field(default: &str) -> Value {
+    json!({
+        "type": "string",
+        "enum": Effort::ALL.map(Effort::as_str),
+        "description": format!("How hard it thinks: `low` is fastest and cheapest, `xhigh` slowest and most thorough. Default: {default}.")
+    })
+}
+
+/// The `effort` `value` names, if any.
+pub(crate) fn effort(value: &Value) -> Result<Option<Effort>, String> {
+    string(value, "effort")?
+        .map(|text| text.parse().map_err(|e: UnknownEffort| e.to_string()))
+        .transpose()
 }
 
 /// A fresh agent's `dir` field, `what` it is: relative to the caller's
@@ -869,6 +888,8 @@ pub struct Member {
     pub name: String,
     pub mandate: String,
     pub how: How,
+    /// The effort its caller chose for it, over its role's or its source's.
+    pub effort: Option<Effort>,
 }
 
 pub enum How {
@@ -905,15 +926,21 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
     }
     let mut members = Vec::new();
     for item in items(&value["fork"], "`fork`")? {
-        let [name, mandate] = fields(item, "a fork", ["name", "mandate"], &[])?;
+        let [name, mandate] = fields(item, "a fork", ["name", "mandate"], &["effort"])?;
         members.push(Member {
             name,
             mandate,
             how: How::Fork,
+            effort: effort(item)?,
         });
     }
     for item in items(&value["resume"], "`resume`")? {
-        let [agent, mandate] = fields(item, "a resume", ["agent", "mandate"], &["quotes"])?;
+        let [agent, mandate] = fields(
+            item,
+            "a resume",
+            ["agent", "mandate"],
+            &["quotes", "effort"],
+        )?;
         members.push(Member {
             name: agent.clone(),
             mandate,
@@ -921,6 +948,7 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
                 agent,
                 quotes: labels(item)?,
             },
+            effort: effort(item)?,
         });
     }
     let start = &value["start"];
@@ -931,7 +959,8 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
             for (role, list) in roles.iter().filter(|(k, _)| !SHARED.contains(&k.as_str())) {
                 for item in items(list, &format!("`start.{role}`"))? {
                     let what = format!("a fresh `{role}`");
-                    let [name, mandate] = fields(item, &what, ["name", "mandate"], &["dir"])?;
+                    let [name, mandate] =
+                        fields(item, &what, ["name", "mandate"], &["dir", "effort"])?;
                     members.push(Member {
                         name,
                         mandate,
@@ -939,6 +968,7 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
                             role: role.clone(),
                             dir: string(item, "dir")?,
                         },
+                        effort: effort(item)?,
                     });
                 }
             }

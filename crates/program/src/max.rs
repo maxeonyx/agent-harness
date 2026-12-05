@@ -73,7 +73,8 @@ fn open_chat_tool(roles: &[&Role], dir: bool) -> Tool {
         "name": { "type": "string", "description": "Short and descriptive, such as `wordcount`." },
         "mandate": { "type": "string", "description": "What this agent is for and what Max needs from it: everything it needs, since it starts fresh." },
         "role": { "type": "string", "enum": roles.iter().map(|r| &r.name).collect::<Vec<_>>(), "description": "The role of the agent Max talks to." },
-        "quotes": { "type": "array", "items": { "type": "string" }, "description": "Labels of Max's words (`max-…`) to give it verbatim." }
+        "quotes": { "type": "array", "items": { "type": "string" }, "description": "Labels of Max's words (`max-…`) to give it verbatim." },
+        "effort": meta::effort_field("its role's")
     });
     if roles.iter().any(|r| r.works_in_a_directory()) {
         properties["dir"] =
@@ -105,7 +106,7 @@ pub fn open_chat(input: &[u8]) -> Result<Spawn, String> {
         &value,
         "`open_chat`",
         ["name", "mandate", "role"],
-        &["quotes", "dir"],
+        &["quotes", "dir", "effort"],
     )?;
     let member = Member {
         name,
@@ -114,6 +115,7 @@ pub fn open_chat(input: &[u8]) -> Result<Spawn, String> {
             role,
             dir: meta::string(&value, "dir")?,
         },
+        effort: meta::effort(&value)?,
     };
     Ok(Spawn {
         members: vec![member],
