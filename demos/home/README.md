@@ -8,7 +8,7 @@ Then open https://mx-hv-mj.local:4320. It is `dev/serve home 4320`: one long-liv
 
 What to do:
 
-1. **+** (bottom right; or double-click anywhere) opens a new chat. Pick its role (`chat` is the everyday one) and the directory it works in, then write, dictate or attach in the box as in any chat. **Send**, pressed twice (Enter, twice), starts it: your words are what it is for, and it is named from its first words unless you name it.
+1. **+** (bottom right; or double-click anywhere) opens a new chat, already listening. Tap its role under the box if it isn't `chat`, the everyday one; one that works in a directory starts in `~`. Say, write or attach what it is for, as in any chat. **Send**, pressed twice (Enter, twice), starts it: your words are what it is for, and it is named from its first words unless you name it.
 2. The chat opens and the agent works. It searches the web itself when the answer depends on anything current; each search shows as a step with what it found, and its answer links each source.
 3. The box is a staging area: nothing is sent until you send it, and Send (Enter) stages what is in the box above a divider, and Send with the box empty sends everything staged, to be read at the agent's next request; it is told how far into its work you wrote. Shift+Enter is a new line (on a phone, Enter is).
 4. A chat is done when you press **Done**. Until then it waits on you: the tab's title counts every chat whose move is yours, a mark at the screen's edge points to each one off screen, and with the page hidden each one is a notification.

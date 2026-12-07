@@ -21,7 +21,7 @@ trap 'cp .drive.ignore/build-reload/sheet.js "$page"' EXIT
 
 state='JSON.stringify({ build: document.querySelector("script[type=module]").src.split("/")[4], card: location.hash, box: document.querySelector(".compose textarea")?.value ?? null, focused: document.activeElement?.tagName })'
 node dev/drive.mjs page --brain build-reload \
-  chat orchestrator "$PWD/.drive.ignore/build-reload" "Say hello" reply sleep 2000 \
+  chat orchestrator "Say hello" reply sleep 2000 \
   eval "sessionStorage.setItem('firstBuild', document.querySelector('script[type=module]').src.split('/')[4]); $state" \
   type ".compose textarea" "half a thought" eval "$state" \
   sleep 35000 eval "$state" \

@@ -3,15 +3,18 @@ import { byId, graph, view } from "./map.js";
 import { fit } from "./camera.js";
 import { dot, drawMap } from "./draw.js";
 import { closeNode, go, mini, NEW, openId, start, title } from "./card.js";
-import { compose, drafts, giveBack, menu, newTuning, renderTune, say, takeWords } from "./compose.js";
+import { compose, dictate, dictation, drafts, giveBack, newTuning, renderTune, say, takeWords } from "./compose.js";
+import { can } from "./tab.js";
 
 // ─── A new chat, in Max's own scope ───────────────────────────────────────
 // A double click on the ground, or +, opens a small card there on a chat
-// that does not exist yet: the same staging box as every chat, beside the
-// send its role and, for a role that works in a directory, a field for
-// its working directory on this machine, its draft and attachments kept like theirs. Sending
-// starts it: the words are its mandate, what is attached reaches it with
-// them, and the card becomes the chat where it is.
+// that does not exist yet: the same staging box as every chat, listening
+// already, so he only has to say what it is for. Under the box, its role,
+// each one tap away; nothing else is asked. A role that works in a
+// directory starts in his home, `~`, on this machine: where the work is
+// can follow from what he says. Sending starts it: the words are its
+// mandate, what is attached reaches it with them, and the card becomes the
+// chat where it is.
 export function buildNew() {
   title.textContent = "New chat";
   title.title = "";
@@ -19,36 +22,27 @@ export function buildNew() {
   $(".ctx", panel).hidden = true;
   const picks = $(".picks", compose);
   if (!picks) return;
-  const role = el("button", "pick"); role.type = "button"; role.id = "n-role"; role.title = "Its role";
-  role.value = role.textContent = drafts.get("new:role") || (view.roles.some((r) => r.name === "chat") ? "chat" : view.roles[0]?.name);
-  role.hidden = view.roles.length < 2;
-  const dir = el("span");
-  dir.style.display = "contents";
-  const fill = () => dir.replaceChildren(...(roleNamed(role.value)?.workdir ? dirField() : []));
-  role.onclick = () => menu(role, view.roles.map((r) => ({ v: r.name, name: r.name, on: r.name === role.value })), (name) => {
-    role.value = role.textContent = name;
-    drafts.set("new:role", name); fill(); renderTune(null);
+  // `chat` first: the everyday one.
+  const roles = [...view.roles].sort((a, b) => (b.name === "chat") - (a.name === "chat"));
+  const tabs = roles.map((r) => {
+    const b = el("button", "pick role", r.name); b.type = "button";
+    b.onpointerdown = (e) => e.preventDefault();
+    b.onclick = () => { drafts.set("new:role", r.name); mark(); renderTune(null); };
+    return b;
   });
-  fill();
-  picks.replaceChildren(role, dir);
+  const mark = () => tabs.forEach((b) => {
+    const on = b.textContent === newRole()?.name;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on);
+  });
+  mark();
+  picks.replaceChildren(...(tabs.length > 1 ? tabs : []));
   renderTune(null);
+  if (can.dictation && !dictation) dictate(false);
 }
+// The role a new chat starts in: the one Max last tapped, or `chat`.
+export const newRole = () => roleNamed(drafts.get("new:role")) || roleNamed("chat") || view.roles[0];
 const roleNamed = (name) => view.roles.find((r) => r.name === name);
-const newest = () => view.tasks.filter((t) => (t.scope ?? "Max") === "Max" && t.workdir)
-  .reduce((a, t) => !a || t.created.at > a.created.at ? t : a, null)?.workdir || "";
-// The working directory's field: offered from the directories tasks work
-// in on this machine, and starting as the newest chat's, so a chat from a
-// phone needs no typing.
-function dirField() {
-  const f = el("input", "pick workdir"); f.id = "n-workdir";
-  f.placeholder = "directory"; f.title = "Its working directory";
-  f.value = drafts.get("new:workdir") || newest();
-  f.oninput = () => drafts.set("new:workdir", f.value);
-  const list = el("datalist"); list.id = "n-workdirs";
-  list.append(...view.workspaces.filter((w) => w.limb === view.local).map((w) => Object.assign(el("option"), { value: w.dir })));
-  f.setAttribute("list", list.id);
-  return [f, list];
-}
 // A name from a mandate: its first line with words, as plain text (no
 // heading, quote or list mark, code ticks, emphasis or link target), to its
 // first clause's end, at most six words. A clause ends at punctuation
@@ -66,14 +60,12 @@ const nameFrom = (text) => {
   return words.length > 40 ? `${words.slice(0, 39)}…` : words;
 };
 export async function startNew(text, files) {
-  const role = roleNamed($("#n-role").value);
-  if (!role) return say("Choose a role", true);
-  const dir = $("#n-workdir")?.value.trim();
-  if (role.workdir && !dir) return say("It needs its working directory", true);
+  const role = newRole();
+  if (!role) return say("This brain has no roles", true);
   if (role.workdir && !view.local) return say("This brain has no limb on its machine", true);
   if (!text.trim()) return say("Write what it is for", true);
   takeWords(NEW);
-  const workdir = role.workdir ? { limb: view.local, dir } : undefined;
+  const workdir = role.workdir ? { limb: view.local, dir: "~" } : undefined;
   const fresh = { Fresh: { role: role.id, workdir } };
   const why = await start({ name: nameFrom(text), scope: "Max", origin: fresh, tuning: newTuning() }, text, files);
   if (why) { giveBack(NEW, text, files); return say(`Not started: ${why}`, true); }
