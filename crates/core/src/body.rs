@@ -5,10 +5,10 @@
 //! markdown, stored as a value, and read by one parser, `harness-body`: the
 //! brain checks every edit with it, and parses each body for the view the
 //! face draws, so what was checked is what is drawn. The vocabulary is small and fixed:
-//! paragraphs, lists, quotes, code, and four components with rendering of
-//! their own (a figure, a table, a fold, a live name). There are no cards,
-//! grids, stat tiles, headings, bold, italic, colours or script, since the
-//! language owns emphasis and the theme owns the look. Whatever the agent
+//! headings, paragraphs, lists, quotes, code, bold, and four components with
+//! rendering of their own (a figure, a table, a fold, a live name). There
+//! are no cards, grids, stat tiles, italic, colours or script, since the
+//! theme owns the look. Whatever the agent
 //! writes outside the vocabulary is drawn as plain text and listed for it
 //! as a [`Problem`], never refused.
 //!
@@ -33,6 +33,9 @@ pub struct Body {
 /// One block of a body, in reading order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Block {
+    /// A heading, at any markdown level: every level is drawn alike, in the
+    /// theme's display face, opening a section.
+    Heading(Vec<Inline>),
     /// Reading text, in the one reading face and measure every theme shares.
     Para(Vec<Inline>),
     List {
@@ -76,6 +79,9 @@ pub struct Item {
 pub enum Inline {
     Text(String),
     Code(String),
+    /// The few words Max must read first: drawn at the theme's bold
+    /// weight ([`crate::design::Face::bold`]).
+    Strong(Vec<Inline>),
     /// A link out: drawn underlined in the theme's accent, never as a pill.
     Link {
         url: String,
@@ -211,11 +217,6 @@ pub struct Fold {
 /// A rule of the language an agent's writing broke.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Problem {
-    /// A heading: the language has none. Drawn as text.
-    Heading,
-    /// Bold: bold is the language's, for what Max must answer. Drawn
-    /// regular.
-    Bold,
     /// Italic: no text is italic, since it is harder to read. Drawn upright.
     Italic,
     /// HTML other than a fold, a colour, or a style. Drawn as text, or
