@@ -5,17 +5,17 @@
 //
 // For each theme (default: all of them, from crates/face-web/src/page/theme-*.js), in a headless
 // Chromium with shaders and 2D canvas on the CPU (SwiftShader: the slow case), painted for the chat
-// window a page is read in, laid out as the page lays out its lead and text column. Every painting
+// window a page is read in, laid out as the page lays out its text column. Every painting
 // comes from the painter (painter.js) in its worker, as the face's do, so a ground that touches
 // `document`, or letters in a face other than its display face, fails here as it would there:
-// - the lead's ink: the cover ink against every pixel of the ground behind the lead's box, at phone
+// - the cover ink: against every pixel of the ground behind the first text's box, at phone
 //   and desktop size, for every identity slot: 7:1 or better for 95% of it, never under 4.5:1;
 // - the art under the text: the painting stays still while the text scrolls over all of
 //   kit.textBox, the box the text covers, and each block's veil flattens there whatever would break
 //   its ink's bar, in lightness or in colour. Over PAGE_CHANGED of that box flattened misses: the
 //   art is loud where the text runs, and the reader sees a pale band slide over it as he scrolls;
-// - the window as drawn: a sample page (a lead, an end with its uses, facts with a table, a plan
-//   with every state's mark, an ask) and a plain chat under it (a note, Max's bubble, a thought, a
+// - the window as drawn: a sample page (headings, bold, a link, a table, a quote, a task list and
+//   a fold) and a plain chat under it (a note, Max's bubble, a thought, a
 //   tool call, a fold, and prose with a heading, link, table, list, quote and code, in a link and a
 //   quote too), laid out by base.css, card.css and sheet.css in a chat window wearing the theme as
 //   ground.js dresses it, on the painting, with the veil theme.js `veilStyle` sets, scrolled through
@@ -89,19 +89,14 @@ if (!args.length) {
 // The page every render runs in: a chat window as the face draws one, base.css, card.css and sheet.css
 // laying out a sample page and a plain chat over the theme's ground, in a scroll the window's size.
 const P = (s) => `<p>${s}</p>`;
-const STEP = (state, mark, title, now, body = "") => `<li class="step ${state}"><div class="head"><span class="mark">${mark}</span><span class="title">${title}</span><span class="now">${now}</span></div>${body}</li>`;
-const USE = (state, mark, what, stands) => `<li class="use ${state}"><span>${what}</span><span class="stands"><span class="mark">${mark}</span><span>${stands}</span></span></li>`;
-const SAMPLE = `<header class="lead new"><h1>A cold build takes 6 minutes; a shared cache makes it 52 s</h1></header>
-<section class="end"><p class="goal">Every clone on the VM builds warm, and CI reads the same cache.</p><ul class="uses">
-${USE("done", "✓", "A new clone builds in under a minute", "one clone on it: 52 s")}${USE("working", "◐", "CI builds read the cache", "half the jobs")}${USE("failed", "✕", "Release builds stay clean", "one cached by mistake")}</ul></section>
-<section class="now">${P("Every clone's cargo points <code>RUSTC_WRAPPER</code> at one sccache, so a new clone builds warm. The cache sits on the VM's disk, 4.1 GB after a week, and <a href=\"#\">its notes</a> say how to clear it.")}
+const SAMPLE = `<h2>A cold build takes 6 minutes; a shared cache makes it 52 s</h2>
+${P("Every clone's cargo points <code>RUSTC_WRAPPER</code> at one sccache, so a new clone builds warm. The cache sits on the VM's disk, <strong>4.1 GB after a week</strong>, and <a href=\"#\">its notes</a> say how to clear it.")}
 <table><tr><th>Build</th><th class="numeric">Without cache</th><th class="numeric">With cache</th></tr><tr><td>harness-brain</td><td class="numeric">6 min 12 s</td><td class="numeric">52 s</td></tr><tr><td>face-tab (wasm)</td><td class="numeric">1 min 40 s</td><td class="numeric">18 s</td></tr><tr><td>theme-check</td><td class="numeric">2 min 3 s</td><td class="numeric">31 s</td></tr></table>
-${P("A bigger VM halves the time but costs every month, and every clone still pays it once.")}<blockquote>Measured on the VM at 14:02, three cold builds each.</blockquote></section>
-<section class="plan"><ol class="steps">${STEP("done", "✓", "A cold build's time is known", "6 min 12 s, the slowest of three")}
-${STEP("working", "◐", "The VM's clones share one build cache", "one clone on it", P("Each clone's config points at the one cache; the rest follow as they are next opened."))}
-${STEP("yours", "●", "CI builds read the same cache", "CI builds cold: 6 min", `<div class="ask"><p class="question">Where should CI keep its build cache?</p><p class="now">GitHub's Actions cache holds 10 GB a repo; an S3 bucket costs a little every month.</p><p class="otherwise">Until you answer, I finish the VM side and the docs.</p></div>`)}
-${STEP("failed", "✕", "Release builds skip the cache", "one release build cached")}${STEP("", "○", "AGENTS.md says how to build", "AGENTS.md and the README each say part")}</ol></section>
-<section class="why">${P("Cold builds are most of an agent's first ten minutes in a new clone, and agents make a clone for every task.")}${P("One cache on the VM costs nothing more; CI's cache is the only choice that costs money, so it is yours.")}${P("Release builds stay out of the cache so what ships is built from nothing.")}</section>`;
+${P("A bigger VM halves the time but costs every month, and every clone still pays it once.")}<blockquote>Measured on the VM at 14:02, three cold builds each.</blockquote>
+<h2>Where CI keeps its build cache is yours to choose</h2>
+${P("GitHub's Actions cache holds 10 GB a repo; an S3 bucket costs a little every month.")}
+<ul><li class="holds">A new clone builds in under a minute</li><li class="fails">CI builds read the cache</li><li>Release builds stay out of the cache</li></ul>
+<details open><summary>Why release builds stay out of the cache</summary>${P("So what ships is built from nothing.")}</details>`;
 // A plain chat as log.js draws one (its classes and nesting), every kind of text in it, and code in
 // every colour base.css gives highlight.js's classes.
 const CODE = `<span class="hljs-comment">// Point every clone at one cache.</span>
@@ -272,13 +267,13 @@ async function tab(theme, size) {
   return { evaluate, capture, shot, close: () => send("Target.closeTarget", { targetId }) };
 }
 
-// In the page: paint one identity for the window, time it, measure the lead's ink against the
-// ground in its box and what the veil flattens in the box the text covers, paint it again to
+// In the page: paint one identity for the window, time it, measure the cover ink against the
+// ground in the first text's box and what the veil flattens in the box the text covers, paint it again to
 // compare, then lay the veil over it and hide the page's ink, ready to be measured as drawn.
 const COVER = (who, bars) => `(async () => {
   const { name, theme, sheet, panel, paint, draw, digest, quietOf, textBox, veilStyle, beyond, pageVeil } = window.__check;
-  const p = theme.palette, canvas = document.querySelector("canvas.ground"), h1 = sheet.querySelector(".lead h1").getBoundingClientRect();
-  const b = { l: h1.left, t: h1.top, r: h1.right, b: h1.bottom };
+  const p = theme.palette, canvas = document.querySelector("canvas.ground"), first = sheet.firstElementChild.getBoundingClientRect();
+  const b = { l: first.left, t: first.top, r: first.right, b: first.bottom };
   const log = document.querySelector(".log"), cs = getComputedStyle(log), pl = parseFloat(cs.paddingLeft), pr = parseFloat(cs.paddingRight);
   const column = { x: log.getBoundingClientRect().left + pl, w: log.clientWidth - pl - pr };
   const w = innerWidth, h = innerHeight, quiet = quietOf({ w, h }, column);
@@ -291,9 +286,9 @@ const COVER = (who, bars) => `(async () => {
   const hex = (c) => { const n = parseInt(c.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
   const ratio = (L, M) => (Math.max(L, M) + 0.05) / (Math.min(L, M) + 0.05);
   const pixels = (x, y, bw, bh) => ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), Math.round(bw * dpr), Math.round(bh * dpr)).data;
-  const ink = lum(...hex(p.cover_ink)), img = pixels(b.l, b.t, b.r - b.l, b.b - b.t), lead5 = [];
-  for (let i = 0; i < img.length; i += 16) lead5.push(ratio(lum(img[i], img[i + 1], img[i + 2]), ink));
-  lead5.sort((x, y) => x - y);
+  const ink = lum(...hex(p.cover_ink)), img = pixels(b.l, b.t, b.r - b.l, b.b - b.t), cover5 = [];
+  for (let i = 0; i < img.length; i += 16) cover5.push(ratio(lum(img[i], img[i + 1], img[i + 2]), ink));
+  cover5.sort((x, y) => x - y);
   // Where the text runs: the column, down the box the art keeps open; how much of it the veil flattens.
   const tb = textBox({ w, h, quiet, column });
   const veil = pageVeil(p, r.derived.tint);
@@ -311,7 +306,7 @@ const COVER = (who, bars) => `(async () => {
   document.head.append(hide);
   hide.disabled = true;
   const s = document.querySelector(".scroll");
-  return { script, ms, min: lead5[0], p5: lead5[Math.floor(lead5.length * 0.05)], changed, same, scroll: s.scrollHeight - s.clientHeight, lines: lines.length };
+  return { script, ms, min: cover5[0], p5: cover5[Math.floor(cover5.length * 0.05)], changed, same, scroll: s.scrollHeight - s.clientHeight, lines: lines.length };
 })()`;
 // In the page: scrolled to y, every line of text in the window, once the soft veils have caught up.
 const LINES = (y, bars) => `(async () => {
@@ -343,7 +338,7 @@ try {
   for (const name of themes) {
     const dir = path.join(OUT, name);
     fs.mkdirSync(dir, { recursive: true });
-    console.log(`${name}: paint ms (script / settled), the lead ink's contrast in its box (min / 5th pct), the text's box the veil flattens, the window as drawn (worst line: titles and body / quiet / links and code / marks), painted twice`);
+    console.log(`${name}: paint ms (script / settled), the cover ink's contrast in the first text's box (min / 5th pct), the text's box the veil flattens, the window as drawn (worst line: titles and body / quiet / links and code / marks), painted twice`);
     const probe = await tab(name, SIZES.desktop);
     const slots = await probe.evaluate("window.__check.theme.slots.length");
     await probe.close();
