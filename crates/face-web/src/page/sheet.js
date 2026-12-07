@@ -57,6 +57,7 @@ export function sheetTop() {
 // ─── The body language, as harness-body parses it ──────────────────────────
 function blocks(list) { return list.map(block); }
 function block(b) {
+  if (b.Heading) return inlines(b.Heading, "h2");
   if (b.Para) return inlines(b.Para, "p");
   if (b.List) {
     const l = el(b.List.ordered ? "ol" : "ul");
@@ -144,6 +145,7 @@ function inlines(list, tag, cls) {
     if (i === "Break") e.append(el("br"));
     else if (i.Text != null) e.append(i.Text);
     else if (i.Code != null) e.append(el("code", null, i.Code));
+    else if (i.Strong) e.append(inlines(i.Strong, "strong"));
     else if (i.Link) { const a = el("a", null, i.Link.words); a.href = i.Link.url; a.target = "_blank"; a.rel = "noopener"; e.append(a); }
     else if (i.Live) e.append(el("span", "live", i.Live.words || JSON.stringify(i.Live.of)));
   }
