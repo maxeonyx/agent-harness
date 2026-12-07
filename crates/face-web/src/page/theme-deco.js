@@ -12,8 +12,8 @@
 // foot, its crown against the sun and the rays above it, the two gutters mirrored like the leaves of a
 // screen round the panel the text lies on, each tower lit from that panel. A narrow window (a phone)
 // makes a frieze at its foot: the sun on a ground rule behind a tower, a ziggurat or twin towers, and
-// a skyline stepping down from it to both edges. A thumbnail makes the frieze under the lead, its
-// towers beside the lead rising to frame it.
+// a skyline stepping down from it to both edges. A thumbnail makes the frieze under the quiet box, its
+// towers beside the quiet box rising to frame it.
 //
 // Who each agent is. Its place `at` picks its lacquer and metal (LOOKS): jade with yellow gold (the
 // area's own), oxblood with gold, lapis with silver, ebony with champagne gold, aubergine with rose
@@ -55,7 +55,7 @@ function coloursOf(kit, at) {
 
 // The window's free space as one well: its box (x0..x1, top..foot) and over(l, r), the highest the
 // art may reach between l and r. With gutters, the left one, short of the column by a margin, drawn
-// again mirrored; on a narrow window, the foot under the text; in a thumbnail, below the lead, with
+// again mirrored; on a narrow window, the foot under the text; in a thumbnail, below the quiet box, with
 // the room beside it.
 function wellOf({ w, h, quiet: q }, tb) {
   let well;
@@ -140,7 +140,7 @@ function compose(well, stream) {
   }
   // Towers stepping out from the centre piece, the same each side, while they fit the well (past an
   // open side, the window's edge, by up to half their width), each lower than the last, but rising
-  // where the well leaves room beside the lead.
+  // where the well leaves room beside the quiet box.
   let off = half, prevH = centreH;
   for (let k = 0; k < 7; k++) {
     const tw = flankW * (1 - 0.05 * k), gap = Math.max(2, 0.2 * tw);

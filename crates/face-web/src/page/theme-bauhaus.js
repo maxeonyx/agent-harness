@@ -35,7 +35,7 @@
 // border or a scrollbar, so in a gutter every bar is short; on a phone's foot a rule across the
 // whole width read as a table's, so the one that stands highest is short there too. Text over the
 // black at a phone's foot read 6.95:1, since the veil holds the palest ink it serves at exactly 7:1
-// and lets a trace of the painting through: so reading text is a shade blacker than the lead, and
+// and lets a trace of the painting through: so reading text is a shade blacker than the cover ink, and
 // the hairlines are grey.
 
 const TAU = Math.PI * 2, PI = Math.PI;
@@ -52,8 +52,8 @@ export default {
   display: { family: "Jost", files: ["font-jost.woff2"], weights: "100 900", bold: 600, axes: null },
   palette: {
     paper: PAPER, tint: "#fbf9f4", line: "#e1ddd2",
-    // Reading text a shade blacker than the lead, so the veil (held at exactly the bar for the
-    // palest of the inks it serves, here the lead's) leaves the chat's text a margin over the
+    // Reading text a shade blacker than the cover ink, so the veil (held at exactly the bar for the
+    // palest of the inks it serves, here the cover ink) leaves the chat's text a margin over the
     // darkest ink under it.
     ink: "#151413", body: "#33312d", muted: "#79756c",
     accent: "#1f4a94", figure: ["#b8271f", "#1f4f9c", "#7a6a0c", "#45433e"], cover_ink: "#1a1918", cover_body: "#33312d",

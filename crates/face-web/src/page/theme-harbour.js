@@ -21,7 +21,7 @@
 // that world: the area's is the best of a few windows across the world, and a child's is aimed at
 // a point on its parent's coast, picked by the child's number with a golden-ratio step along the
 // coast, so siblings land far apart. Each window is chosen by scoring candidate placements on a
-// coarse grid: open water under the page lead, a share of land, plenty of coast, never land on
+// coarse grid: open water under the first text, a share of land, plenty of coast, never land on
 // three sides (a tray), and a kind of coast that changes from one chart to the next (open coast,
 // islands, a headland, a strait). Octaves are evaluated only as finely as their wavelength needs
 // and scaled up, so a deep look costs no more than the first. Depth comes from the distance to
@@ -31,9 +31,9 @@
 // scaled up smoothly; the paper's tooth is a multiplied tile, and the granulation a colour-burned
 // one. Every line is marching squares, smoothed and drawn as curves; the shallow isobaths and the
 // coast are lit as Kitiro Tanaka's illuminated contours, so the terraces stand up. The lines sit
-// on their own layer, erased softly round the lead.
+// on their own layer, erased softly round the quiet box.
 //
-// Stray text is noise, so the soundings keep well clear of the lead. The glazes, paper, relief and
+// Stray text is noise, so the soundings keep well clear of the quiet box. The glazes, paper, relief and
 // lit rings give it light and material, and the windows and their kinds keep every seed from being
 // the same composition, a clear pool ringed by coast.
 
@@ -85,7 +85,7 @@ export default {
 function paint(ctx, { w, h, dpr = 1, root, line = [], at = 0, stream, quiet, column, kit }) {
   const S = Math.max(w, h);
   const world = makeWorld(kit, root);
-  // On a page the text scrolls down the column over the chart: the column below the lead's top is
+  // On a page the text scrolls down the column over the chart: the column below the quiet box's top is
   // open water, and the land stands in the gutters, or at the foot of a narrow window.
   const tb = kit.textBox({ w, h, quiet, column }), keep = tb ? { x: tb.x, y: tb.y, w: tb.w, h: tb.h } : quiet;
   const view = chooseView(world, kit, root, line, w, h, keep);
@@ -98,7 +98,7 @@ function paint(ctx, { w, h, dpr = 1, root, line = [], at = 0, stream, quiet, col
   granulate(ctx, w, h, dpr);
   paperTooth(ctx, w, h, dpr);
   drawCoast(ctx, F);
-  // The line-work goes on its own layer, which fades out softly round the lead.
+  // The line-work goes on its own layer, which fades out softly round the quiet box.
   const layer = canvas(w * dpr, h * dpr);
   const lc = layer.getContext("2d");
   lc.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -212,7 +212,7 @@ function unionGrid(Wd, cx, cy, s, looks) {
   return { L, gw: UN, gh: UN, cw, X0, Y0, s };
 }
 
-// How good a window of nx by ny grid cells at (ox, oy) is: open water under the lead's box qb (in
+// How good a window of nx by ny grid cells at (ox, oy) is: open water under the quiet box qb (in
 // the window's cells), a fair share of land, plenty of coast, no tray, the wanted kind of coast,
 // and the target (if any) inside, not at the very edge.
 function scoreWindow(U, ox, oy, nx, ny, qb, kind, target) {
@@ -314,11 +314,11 @@ function coastPoints(U, win) {
 // The window this agent's chart shows: the area's chart is the best of a few placements across the
 // world; each step down the line zooms about three times closer on a point of the coast, the child's
 // number stepping it round the coast by the golden ratio. Every chart up the line is placed as a
-// square with the lead in its upper middle, so it doesn't depend on the device; only the last is
-// fitted to this screen and its lead.
+// square with the quiet box in its upper middle, so it doesn't depend on the device; only the last is
+// fitted to this screen and its quiet box.
 function chooseView(Wd, kit, root, line, w, h, quiet) {
   const S = Math.max(w, h), r = kit.rng(`harbour:${root}:view`), base = kit.hash(root);
-  const CQ = { x0: 3, y0: 3, x1: 12, y1: 7 }; // a square window's lead, in its 16 cells
+  const CQ = { x0: 3, y0: 3, x1: 12, y1: 7 }; // a square window's quiet box, in its 16 cells
   // The area's chart: the best of a spread of places in the world.
   let best = null;
   for (let c = 0; c < 40; c++) {
@@ -344,7 +344,7 @@ function chooseView(Wd, kit, root, line, w, h, quiet) {
     s /= rr.range(2.6, 3.8);
     looks.push({ c: target, s, sea: looks.at(-1)?.sea ?? 0 });
   }
-  // This screen's window: the same view of the world, panned so the lead sits on open water.
+  // This screen's window: the same view of the world, panned so the first text sits on open water.
   const U = unionGrid(Wd, cx, cy, s, looks), per = s / U.cw;
   if (target) target = snap(U, target);
   const nx = Math.max(4, Math.round((per * w) / S)), ny = Math.max(4, Math.round((per * h) / S));
@@ -371,7 +371,7 @@ function buildField(Wd, view, w, h, S, quiet, strict = false) {
   const gw = Math.ceil(w / cell) + 2 + 2 * mg, gh = Math.ceil(h / cell) + 2 + 2 * mg, N = gw * gh, ox = -mg * cell;
   const s = view.s, wpp = s / S, cw = cell * wpp; // world units per CSS px, per cell
   const X0 = view.X0 + ox * wpp, Y0 = view.Y0 + ox * wpp;
-  // The lead's box; a thumbnail is nearly all lead, so there it is only a preference. On a page
+  // The quiet box; a thumbnail is nearly all quiet box, so there it is only a preference. On a page
   // (strict) it is the box the text covers, kept open water right up to its sides.
   quiet ??= { x: w * 0.25, y: h * 0.2, w: w * 0.5, h: h * 0.3 };
   const qa = (quiet.w * quiet.h) / (w * h), qk = strict || qa <= 0.5 ? 1 : Math.max(0.3, 1 - (qa - 0.5) * 2);
@@ -390,7 +390,7 @@ function buildField(Wd, view, w, h, S, quiet, strict = false) {
   const fb = 2 / s;
   band(gw, gh, stepFor(1 / (4 * fb), cw), (i, j) => nz.n2(fb * (X0 + i * cw) + 71, fb * (Y0 + j * cw) - 33), B, 1);
   for (let k = 0; k < N; k++) if (e[k] > 0) e[k] += smooth(0, 0.3, e[k]) * 0.04 * R[k];
-  // The window keeps the coast's big shapes clear of the lead; the finer octaves can still raise an
+  // The window keeps the coast's big shapes clear of the quiet box; the finer octaves can still raise an
   // island under it, so the sea floor sinks there, and land right at the box sinks until none is left
   // inside it (on a thumbnail, where the box is only a preference, it sinks only a little). On a page
   // no land comes within 40 px of the text, where an islet would read as a stray glyph.
@@ -830,7 +830,7 @@ function drawLines(ctx, F, S) {
 }
 
 // The low-water line, dotted, round the drying flats; then the coast, heavier on its shadowed side.
-// Drawn on the chart itself, not the layer that fades round the lead: land never lacks its outline.
+// Drawn on the chart itself, not the layer that fades round the quiet box: land never lacks its outline.
 function drawCoast(ctx, F) {
   const seen = { a: new Int32Array(2 * F.gw * F.gh), b: new Int32Array(2 * F.gw * F.gh), g: new Int32Array(2 * F.gw * F.gh), gen: 0 };
   ctx.save();
@@ -871,7 +871,7 @@ function stippleShore(ctx, F, r) {
   ctx.restore();
 }
 
-// Soundings: small numerals in the water, densest near the shore and well away from the lead, where
+// Soundings: small numerals in the water, densest near the shore and well away from the quiet box, where
 // they would read as stray text; in decimetres where the chart is close enough for them to matter.
 function drawSoundings(ctx, F, r, S, rose) {
   ctx.save();

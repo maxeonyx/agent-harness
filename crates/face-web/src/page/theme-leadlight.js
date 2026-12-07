@@ -10,7 +10,7 @@
 // shows part of a rose, never a sticker of a whole one. On a window with gutters it rises from the side
 // into the gutter's outer part (a half rose, or the long arc of a larger one), with a thinner arc of a
 // second rose low or high on the other side for some agents; on a phone it rises from the foot under
-// the last text; on a thumbnail it rises from the foot under the cover's lead. The column stays the
+// the last text; on a thumbnail it rises from the foot under the cover's first text. The column stays the
 // plain dark of the nave.
 //
 // Who the agent is: its place `at` sets the glass, its field the colour that dominates: cobalt (the
@@ -243,7 +243,7 @@ function place({ w, h, quiet, column, kit }, pl) {
     }
     return roses;
   }
-  // Up from the foot, under the last text (or a cover's lead).
+  // Up from the foot, under the last text (or a cover's first text).
   const top = tb ? tb.y + tb.h : quiet.y + quiet.h + 0.04 * h;
   const D = Math.max(0.12 * h, h - top), R = D / pl.range(0.55, 1);
   return [{ cx: w * pl.range(0.3, 0.7), cy: h + R - D, R, normal: -Math.PI / 2 }];

@@ -49,7 +49,7 @@
 // flowers as a greeting card: blooms are few and clustered, and the plant leaves most of the sheet
 // empty. Wood painted as a chain of short strokes looked like a string of sticks, and lifting the
 // brush at each twig left white gaps at the joints; each branch is one stroke. A limb that ran at
-// the lead and bent round it hooked like a question mark; it is aimed past the lead, and ends if
+// the quiet box and bent round it hooked like a question mark; it is aimed past the quiet box, and ends if
 // it turns too far. A tide line where the dye stops read as a crack across the sheet; the dye
 // fades out instead. A turn made at a node in one step left a polyline kink, so the turn is
 // spread into an elbow, with a knuckle where the brush paused. Twigs tapered to needles read as
@@ -182,16 +182,16 @@ function veilMap(canvas, rd, w, h) {
 }
 
 // Where the plant comes into the page: from a side low down, from a bottom corner rising, from a
-// top corner hanging beside the lead, or up from the foot. e is the side (-1 left, 1 right), the
-// one with more room beside the lead, more often.
+// top corner hanging beside the quiet box, or up from the foot. e is the side (-1 left, 1 right), the
+// one with more room beside the quiet box, more often.
 function entry(kind, r, w, h, box, S, rd) {
   const roomL = Math.max(0, box.x0), roomR = Math.max(0, w - box.x1), cap = 760 * S;
   let e = r() * (roomL + roomR + 0.4 * w) < roomL + 0.2 * w ? -1 : 1;
-  // Hanging needs room beside the lead.
+  // Hanging needs room beside the quiet box.
   if (kind === "hang" && Math.max(roomL, roomR) < 0.18 * w) kind = "corner";
   if (kind === "hang" && (e < 0 ? roomL : roomR) < 0.18 * w) e = -e;
   const below = Math.max(box.y1, Math.min(rd.foot - 0.1 * rd.F, rd.avoid.y1));
-  // Aimed to pass the lead rather than run at it and bend round it: of a few tries at the angle,
+  // Aimed to pass the quiet box rather than run at it and bend round it: of a few tries at the angle,
   // the first whose line keeps well clear, or else the clearest.
   const aim = (x, y, lo, hi, len) => {
     let best = null;
@@ -474,7 +474,7 @@ function curve(ax, ay, bx, by, bow, n = 6) {
 
 // ---- Growth ---------------------------------------------------------------------------------
 
-// How far (x, y) is outside the lead's box; negative inside.
+// How far (x, y) is outside the quiet box; negative inside.
 function outside(x, y, b) {
   const dx = Math.max(b.x0 - x, 0, x - b.x1), dy = Math.max(b.y0 - y, 0, y - b.y1);
   if (dx > 0 || dy > 0) return Math.hypot(dx, dy);
@@ -484,7 +484,7 @@ function outside(x, y, b) {
 // A branch grown from a start {x, y, a, w, len}: it steps on, wanders and bends, turns at each
 // node (mostly to alternate sides, so it zigzags, as kōwhai and plum do) in an elbow about a width
 // long, forks at some nodes away from the turn, turns up (or droops) as its habit says, turns away
-// from the lead's box, and tapers. Some branches (H.back of them) grow behind, and are painted
+// from the quiet box, and tapers. Some branches (H.back of them) grow behind, and are painted
 // pale. Each branch is one stroke through its nodes, unless H.whole says the brush lifts at each
 // joint from that order on (kawakawa's jointed stems).
 // Returns {strokes, nodes, tips}.
@@ -507,7 +507,7 @@ function branch(pen, { x, y, a, w, len, back = false }, H, order, out) {
     if (Math.abs(Math.atan2(Math.sin(a - a0), Math.cos(a - a0))) > (order ? 2.2 : 1.2) && s > 40 * S) break;
     // Toward up (or down, for a droop): turn by the habit's share of the way to vertical.
     a = turn(a, -Math.PI / 2, H.up * 0.012);
-    // Away from the lead's box (and, in front, from the reading column): if the way ahead runs into
+    // Away from the quiet box (and, in front, from the reading column): if the way ahead runs into
     // it, turn whichever way clears it sooner.
     const shun = back ? box : pen.rd.avoid, ahead = outside(x + Math.cos(a) * look, y + Math.sin(a) * look, shun);
     if (ahead < 8 * S) {
@@ -517,7 +517,7 @@ function branch(pen, { x, y, a, w, len, back = false }, H, order, out) {
     x += Math.cos(a) * ds; y += Math.sin(a) * ds; s += ds;
     w = (w0 + (wEnd - w0) * Math.min(1, s / len) ** 0.7) * (0.92 + 0.16 * wob(bump + s / (14 * S)));
     pts.push({ x, y, w });
-    // It stops short of the lead by H.room, room for what grows at its tip.
+    // It stops short of the quiet box by H.room, room for what grows at its tip.
     if (outside(x, y, box) < (H.room ?? 2) * S) break;
     if ((x < -60 || x > pen.w + 60 || y < -60 || y > pen.h + 60) && s > 60) break;
     seg -= ds;
@@ -589,7 +589,7 @@ function wood(pen, g, { ink = INK, wash, dry = 0.5, moss = 0.5, washA = 0.3 }) {
   dots(pen.wet, md, INK, 0.92 * f);
 }
 
-// Whether a part of radius rad at (x, y) keeps clear of the lead and mostly on the page, and, if it
+// Whether a part of radius rad at (x, y) keeps clear of the quiet box and mostly on the page, and, if it
 // is a bloom, out of the reading column (leaves may stand there, laid pale).
 function clear(pen, x, y, rad, bloom = true) {
   return outside(x, y, pen.box) > rad + 4 * pen.S && x > -rad && x < pen.w + rad && y > -rad && y < pen.h + rad && (!bloom || veil(pen.rd, x, y) < 0.5);
