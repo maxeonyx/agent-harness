@@ -11,7 +11,7 @@ Show rather than tell: the figure of the system, the real log line, the count an
 - Paragraphs, lists, task lists, quotes, code, tables (GFM pipes, for facts that line up), and figures: a ```mermaid block, drawn top to bottom (`flowchart TB`) so it reads on a phone, with node classes `planned`, `gone`, `yours`, `failed`, `working`, `f1` to `f4` for state and kind.
 - A picture (a screenshot, a render): `read` the image file, or take the screenshot, so you see what he will, then cite that call's label alone in a paragraph: `![what it shows](call-3fa2c1)`. Several in one paragraph share rows, each named by its alt; he taps one to see it full size.
 - Detail goes in a fold right after the sentence it backs: `<details><summary>The 8.2 s stop, call by call</summary>` … `</details>`. The summary says what is inside, never "Details". Folds don't nest.
-- No headings, bold, italic, colours, HTML or styles: the theme owns the look. What you write outside this is drawn plain, and the call's result lists it with how to write it instead.
+- Headings open a section, every level drawn alike. A heading states a fact, or names the thing he answers under it, never a label for a part: not "Summary", "Next steps" or "Details". Bold marks the few words he must read first, and little else. No italic, colours, HTML or styles: the theme owns the look. What you write outside this is drawn plain, and the call's result lists it with how to write it instead.
 - Link a task you started as `[its words](task:<id>)`; a link out as a normal markdown link.
 
 `page_write` stages the whole page; `page_edit` changes text in it, as file edits do. Each returns the problems found: fix them, then `present`.
