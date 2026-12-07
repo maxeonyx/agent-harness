@@ -4,8 +4,7 @@
 //!
 //! ```mermaid
 //! flowchart LR
-//!   max["Max, reading X's page"] -->|"his words, with the Screen"| x["Agent X"]
-//!   x -->|pass_on| f[("Feedback, open")]
+//!   max["Max, reading a page"] -->|"his words, to whoever he tells"| f[("Feedback, open")]
 //!   tab["His tab"] -->|"a ground failed"| f
 //!   f -->|wakes| k["Design keeper"]
 //!   k --> art["Art agent: themes, grounds"]
@@ -29,44 +28,41 @@ use crate::resource::Observation;
 ///
 /// **Concept.** Everything about how a page looks and reads, owned in one
 /// place and by one agent ([`Design::keeper`]), read from files in the
-/// repo and versioned as a role is. Agents never style: they give typed
-/// parts and short markdown ([`crate::page::Sheet`], [`crate::body`],
-/// [`crate::ask::Ask`]), and the face draws them in the language, in the
-/// task's look ([`Look`]). A change here reaches every page, old versions
+/// repo and versioned as a role is. Agents never style: a page is one free
+/// markdown body, laid out the way its content reads best, in the body's
+/// vocabulary ([`crate::body`]), and the face draws it in the language, in
+/// the task's look ([`Look`]). A change here reaches every page, old versions
 /// included, from its next open: a page open on Max's screen is never
 /// redrawn under him.
 ///
 /// **The language is the same on every page.** It is what Max learns once,
 /// so that on any agent's page he knows where to look:
-/// - Order. The lead, the end, the now, the plan with the asks in its
-///   steps, why this route ([`crate::page`]). Nothing names a part: no headings over
-///   parts, no small labels above them, no cues to scroll, and no line
-///   about the page itself, such as whether it still holds.
-/// - Faces. The theme's display face for what is said once (the lead, the
-///   end's goal, a step's title, a question); one reading face for prose;
-///   one UI face for small text and data; one mono face for literal text.
-///   Only the display face varies by theme.
-/// - Sizes. Four, on one scale: the lead (34 px on a desktop, 28 on a
-///   phone), a step in play (22, 20), reading (17.5, 17), small
-///   (14.5, 14), for labels and data alike.
-/// - Weights. Regular, and bold only for what Max must read and answer
-///   now: the lead while something is his move, and a question that is
-///   his move. Nothing is italic, since italic is harder for him to read.
-///   Agents' markdown has no headings, bold or italic.
+/// - Labels. Nothing names a part with a label: a heading states a fact
+///   or names what Max answers under it. No small labels above things, no
+///   cues to scroll, and no line about the page itself, such as whether it
+///   still holds.
+/// - Faces. The theme's display face for headings and the window's
+///   titles; one reading face for prose; one UI face for small text and
+///   data; one mono face for literal text. Only the display face varies by
+///   theme.
+/// - Sizes. Three, on one scale: a heading (22 px on a desktop, 20 on a
+///   phone), every level alike; reading (17.5, 17); small (14.5, 14), for
+///   labels and data alike.
+/// - Weights. Regular, and bold for the few words the agent marks as what
+///   Max must read first, at the theme's bold ([`Face::bold`]). Nothing is
+///   italic, since italic is harder for him to read.
 /// - Measure and space. One column, 640 px; figures and tables that need
 ///   it break out to 820 px on a desktop, and scroll in their own frame on
-///   a phone. Space separates: 72 px between parts (56 on a phone), 28
-///   between blocks.
+///   a phone. Space separates: 28 px between blocks, and more above a
+///   heading, so it opens a section.
 /// - No cards. Nothing is boxed but literal text (code, a prepared call),
 ///   on the theme's tint. Hairlines separate the rows of a table and
 ///   nothing else.
-/// - A pill is an answer, and nothing else is a pill. Links, folds and live
-///   names are pressable too, but each looks like what it is. The pill the
-///   agent proposes is filled. "Wrong question" is always last, and as
-///   plain as the others.
+/// - Nothing pressable is a pill: links, folds and live names each look
+///   like what they are.
 /// - Marks. Filled is reached or true; hollow is not yet. Each state has
-///   one colour and one shape ([`Tone`]), the same on the page, the plan
-///   rail, the map and in figures. Lines say the same: solid exists, dashed
+///   one colour and one shape ([`Tone`]), the same on the page, the map
+///   and in figures. Lines say the same: solid exists, dashed
 ///   will exist, dotted and struck goes away.
 /// - Change. What changed since he last looked carries a bar in the left
 ///   gutter. Nothing else uses the gutter.
@@ -91,9 +87,9 @@ pub struct Design {
     pub language: ValueId,
     /// The themes offered, and those proposed to Max.
     pub themes: Vec<Theme>,
-    /// What a task holding the `max` set is told about its page: what each
-    /// part is for and how to fill it, what to cut, the body's vocabulary
-    /// ([`crate::body`]), how to ask, and an example page. One guide, so
+    /// What a task holding the `max` set is told about its page: what
+    /// earns a place, what to cut, the body's vocabulary ([`crate::body`]),
+    /// and how a turn ends. One guide, so
     /// how pages read has one owner and one address, as how they look does.
     pub guide: ValueId,
     /// The role of the standing agent that owns the design: the one address
@@ -196,8 +192,8 @@ pub struct Theme {
     /// since a ground is a program and a page body may hold none. Before a
     /// version is merged, its check paints every ground at phone,
     /// desktop and thumbnail sizes for a set of identities, and holds it to
-    /// its bars: the lead's ink on the ground in the lead's box at 7:1 for
-    /// 95% of it and never under 4.5:1; the body's ink at 7:1 over the box
+    /// its bars: the cover ink on the ground in the first text's box at 7:1
+    /// for 95% of it and never under 4.5:1; the body's ink at 7:1 over the box
     /// the text covers, with its veil; a thumbnail that reads as its
     /// theme; identities planned one after another told apart at a glance;
     /// the same pixels painted twice; and a phone's paint time.
@@ -224,11 +220,11 @@ pub struct Theme {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Palette {
     pub paper: Rgb,
-    /// Step titles, questions, the first column of a table.
+    /// Headings, bold, the first column of a table.
     pub ink: Rgb,
     /// Reading text.
     pub body: Rgb,
-    /// Small text that can wait: table headers, past steps, dates.
+    /// Small text that can wait: table headers, dates.
     pub muted: Rgb,
     /// Hairlines.
     pub line: Rgb,
@@ -238,7 +234,7 @@ pub struct Palette {
     pub accent: Rgb,
     /// Fills for up to four kinds of thing in a figure (`f1`..`f4`).
     pub figure: [Rgb; 4],
-    /// The lead's ink, on the ground.
+    /// Display text's ink, set straight on the ground.
     pub cover_ink: Rgb,
     /// Reading text's ink, on the ground.
     pub cover_body: Rgb,
@@ -250,8 +246,8 @@ pub struct Rgb(pub [u8; 3]);
 
 /// A theme's display face.
 ///
-/// **Concept.** The one typeface a theme chooses, for the lead, step
-/// titles and questions, upright only. Its bold is set per face so
+/// **Concept.** The one typeface a theme chooses, for headings and the
+/// window's titles, upright only. Its bold is set per face so
 /// that bold looks equally bold in every theme. The reading, UI and mono
 /// faces are the language's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,24 +323,15 @@ pub struct Identity {
 }
 
 /// What reaches the design keeper about how pages look or read: Max's
-/// words, passed on by the agent he said them to, or a ground that failed
-/// on his screen.
+/// words, or a ground that failed on his screen.
 ///
 /// **Concept.** Max gives his feedback to whichever agent he is reading,
-/// and that agent has no say over its look or its page's form. So it passes
-/// his words on with `pass_on`, declared with the `max` set whether or not a
-/// keeper runs: whole, never split or retold, since it is the least able
-/// to say which part is the ground's, the type's or the guide's. What he
-/// said about its own page's content, it acts on itself; a general rule
-/// ("no eyebrows") it acts on and passes on. Feedback is kept as a fact,
+/// and that agent has no say over its look or its page's form: his words
+/// reach the keeper through whoever he tells. Feedback is kept as a fact,
 /// open until the keeper answers it ([`FeedbackEvent`]), and addressed to
 /// the keeper's role rather than to a task: nothing he says is lost while
 /// no keeper runs, a second comment during a fix is never dropped, and a
-/// keeper that wakes fresh reads what is open. The page he spoke on shows
-/// his words' state, from taken to answered.
-///
-/// No agent holds `pass_on` now: it is off while pages are redone, and
-/// records holding feedback still load.
+/// keeper that wakes fresh reads what is open.
 ///
 /// Serves: "if I give feedback on the styling, I'm going to give it to that
 /// agent, so it needs to be able to pass it on, even though it's not able
@@ -354,7 +341,7 @@ pub enum Feedback {
     /// His words, which carry the [`Screen`] he was looking at.
     Words {
         words: DeliveryId,
-        /// The agent that passed them on.
+        /// The agent he said them to.
         by: TaskId,
         /// Its note: what on its page he seems to mean.
         note: String,
@@ -437,7 +424,7 @@ pub enum Failure {
 }
 
 /// The state tones: whose move a thing is, the same colour and shape on
-/// every page, the plan rail and the map, never a theme's, lightened only
+/// every page and the map, never a theme's, lightened only
 /// to read on a dark ground.
 ///
 /// **Concept.** One mark per state, told apart by shape as well as colour,
