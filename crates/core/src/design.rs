@@ -46,14 +46,15 @@ use crate::resource::Observation;
 ///   data; one mono face for literal text. Only the display face varies by
 ///   theme.
 /// - Sizes. Three, on one scale: a heading (22 px on a desktop, 20 on a
-///   phone), every level alike; reading (17.5, 17); small (14.5, 14), for
+///   phone), every level alike; reading (16.5, 16); small (14.5), for
 ///   labels and data alike.
 /// - Weights. Regular, and bold for the few words the agent marks as what
 ///   Max must read first, at the theme's bold ([`Face::bold`]). Nothing is
 ///   italic, since italic is harder for him to read.
-/// - Measure and space. One column, 640 px; figures and tables that need
-///   it break out to 820 px on a desktop, and scroll in their own frame on
-///   a phone. Space separates: 28 px between blocks, and more above a
+/// - Measure and space. One column, at most 768 px with its padding, or
+///   the log's width when the page sits in the log; literal text too wide
+///   for it scrolls in its own frame. Space separates: 0.7 em after a
+///   paragraph, 0.9 em after a table or figure, and 1.5 em above a
 ///   heading, so it opens a section.
 /// - No cards. Nothing is boxed but literal text (code, a prepared call),
 ///   on the theme's tint. Hairlines separate the rows of a table and
@@ -343,7 +344,8 @@ pub enum Feedback {
         words: DeliveryId,
         /// The agent he said them to.
         by: TaskId,
-        /// Its note: what on its page he seems to mean.
+        /// That agent's note on what he seems to mean, if it adds one:
+        /// empty when his words stand alone.
         note: String,
     },
     /// A ground that failed in his tab, reported by the face itself, once

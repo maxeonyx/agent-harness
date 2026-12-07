@@ -101,8 +101,7 @@ pub fn set(limb: LimbId, state: &State, values: Values, now: Timestamp) -> ToolS
 /// Max's queue in its current order at `now`, as the scheduler reads it:
 /// each chat's name, role and id, how long it has waited, its place's why
 /// or that it is unranked, and for each unranked chat, or each chat when
-/// `all`, the lead of the page it last showed him, what it last said, and
-/// what he first asked of it.
+/// `all`, what it last said and what he first asked of it.
 ///
 /// A notice shows a placed chat by its place alone: the scheduler read
 /// the rest when it placed it, and a chat that says more waits again,
