@@ -1,6 +1,6 @@
 // Tussock: Canterbury and Mackenzie high country in a low sun, seen across.
 //
-// What it depicts. A pale sky where the lead sits; snow ranges far off in blue-violet, their
+// What it depicts. A pale sky where the first text sits; snow ranges far off in blue-violet, their
 // sun-facing faces warm with alpenglow; sometimes a glacial lake, milky turquoise, at their foot
 // with the range mirrored in it; an ochre foothill stepping forward through haze; then golden
 // tussock, from a far stipple to near clumps, each a fountain of fine blades bent by one wind,
@@ -12,11 +12,11 @@
 // evening, rose dusk, lilac after sunset, a winter blue hour, a silver-green morning. Agents
 // on screen together wear lights far apart, so they are told apart at a glance. The seed (the
 // agent's id) chooses the layout, each part from its own stream: how high the horizon sits under
-// the lead, the form of the ranges (one great massif, an uneven chain, or two massifs framing the
+// the quiet box, the form of the ranges (one great massif, an uneven chain, or two massifs framing the
 // sky), the lake and its shore (long low spits, a shingle line that comes and goes), the foothills,
 // where the sun is (low beside the ranges, or below the horizon or off the frame with only its
 // glow), and how thick the clumps grow and where they mass. The sun's disc always keeps well clear
-// of the lead, and under the lead the ranges are scaled down, keeping their shape, so the sky stays
+// of the quiet box, and under the quiet box the ranges are scaled down, keeping their shape, so the sky stays
 // calm there; the mass and fine detail sit at the foot and the corners.
 //
 // Technique. A shin-hanga woodblock (Hiroshi Yoshida, Kawase Hasui): crisp key-block silhouettes,
@@ -109,7 +109,7 @@ function lightAt(u) {
 }
 
 // A ridgeline: y for every x step, ridged noise under an envelope of a few summits. Under the
-// lead the whole range is scaled down, keeping its shape, so no summit reaches the text.
+// quiet box the whole range is scaled down, keeping its shape, so no summit reaches the text.
 function ridgeline(noise, w, step, base, amp, peaks, quiet, floorY, off, sharp) {
   const xs = [], hs = [], ins = [];
   for (let x = -step; x <= w + step; x += step) {
@@ -330,7 +330,7 @@ export default {
   // The six lights round the ring, each next one as far round from those before as the ring allows.
   slots: [0, 3 / 6, 1 / 6, 4 / 6, 2 / 6, 5 / 6],
   paint(ctx, { w, h, at, stream, noise, quiet, column, veil, kit }) {
-    // Without a lead (a thumbnail, a swatch), keep the upper sky clear as if one sat there.
+    // Without a quiet box (a thumbnail, a swatch), keep the upper sky clear as if one sat there.
     quiet ||= { x: w / 2, y: 0, w: 0, h: h * 0.42 };
     const portrait = h > w, m = Math.min(w, h);
     const qb = quiet.y + quiet.h, qx0 = quiet.x, qx1 = quiet.x + quiet.w;
@@ -359,11 +359,11 @@ export default {
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
 
-    // The sun: low on one side, well clear of the lead. Where there is no room for it (a phone's
-    // lead spans the width), it is off the frame or under the horizon, and only its glow shows.
+    // The sun: low on one side, well clear of the quiet box. Where there is no room for it (a phone's
+    // quiet box spans the width), it is off the frame or under the horizon, and only its glow shows.
     const sr = m * 0.035 + 8;
     const gap = Math.max(110, m * 0.16) + sr;
-    // Clear means well away from the lead, and beside its lines only when far to the side, so the
+    // Clear means well away from the quiet box, and beside its lines only when far to the side, so the
     // disc never sits where the eye stops reading.
     const clear = (x, y) => {
       const dx = Math.max(qx0 - x, 0, x - qx1), dy = Math.max(quiet.y - y, 0, y - qb);

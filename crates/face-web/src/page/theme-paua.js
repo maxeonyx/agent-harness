@@ -5,7 +5,7 @@
 // as terraces, one layer each, some of them the shell's dark organic layer, under a clear
 // lacquer that holds a reflection of a window. One light falls low across it from that side, so the
 // nacre there burns with colour, while the rest lies in shadow: still nacre, dim and smooth, and that
-// shadow is where the page's lead sits. The page itself is the shadow's dark.
+// shadow is where the first text sits. The page itself is the shadow's dark.
 //
 // Who it is. Every pāua shell has its own colouring: blue, indigo, purple, rose, copper, gold, emerald,
 // teal. Each is a palette of six interference colours, and an agent's place `at`, planned by the
@@ -24,7 +24,7 @@
 // would alias. Then a sheen and glints where folds face the light, the window in the lacquer, bent
 // by the folds beneath, and now and then a warm flash on a steep fold.
 //
-// The colour is confined to the light, away from the lead, and everything near the lead is low and
+// The colour is confined to the light, away from the quiet box, and everything near the quiet box is low and
 // smooth.
 
 // The shells, round a ring: six interference colours each (deep, then round the loop). Each keeps a
@@ -154,7 +154,7 @@ void main(){
   // A deeper layer seen through the surface: larger and softer.
   float hd = fbm3((g + vec2(3.1, -1.7) + 0.4 * q) * vec2(0.15, 0.6)) + 0.13 * g.y;
 
-  // The light, and the calm the lead keeps round it.
+  // The light, and the calm the quiet box keeps round it.
   vec3 L = normalize(vec3(u_light - uv, 0.55));
   float lobe = exp(-pow(length(uv - u_light) / u_light_r, 2.0));
   float calm = min(smoothstep(0.0, 0.32, box(uv, u_quiet)), smoothstep(0.0, 0.2, box(uv, u_keep)));

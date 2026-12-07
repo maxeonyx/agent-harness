@@ -51,7 +51,7 @@ export default {
   display: { family: "Pixelify Sans", files: ["font-pixelify-sans.woff2"], weights: "400 700", bold: 600, axes: null },
   palette: {
     paper: "#f0f1ee", tint: "#f8f9f6", line: "#d8dcd9",
-    // The lead's ink and the quiet text's set the veil, a shade lighter than the reading ink, so
+    // The cover ink and the quiet text's set the veil, a shade lighter than the reading ink, so
     // the reading text keeps a margin over inline code's chip.
     ink: "#0e1117", body: "#2b313c", muted: "#686e78",
     accent: "#2456b0", figure: ["#2f7d4a", "#2a5cb8", "#b03a48", "#6b4fa0"], cover_ink: "#181b23", cover_body: "#2b313c",

@@ -18,6 +18,11 @@
   /* On a painted window the page is the painting's: no paper, no top rule. */
   #panel.painted .sheet { background: none; border-top-color: transparent; }
   .sheet p { margin: 0 0 .7em; }
+  /* A heading opens a section: every level alike, in the theme's display face. */
+  .sheet h2 { margin: 1.5em 0 .45em; font: var(--display-bold) 22px/1.25 var(--display); font-variation-settings: var(--display-var); color: var(--ink); }
+  .sheet h2:first-child { margin-top: 0; }
+  /* Bold at the theme's own bold, so it looks equally bold in every theme. */
+  .sheet strong { font-weight: var(--display-bold); color: var(--ink); }
   .sheet a { color: var(--accent); text-underline-offset: 2px; }
   .sheet code { font: .88em var(--mono); background: var(--tint); padding: .05em .3em; border-radius: 3px; }
   .sheet pre { background: var(--tint); padding: .8em 1em; border-radius: 6px; overflow: auto; }
@@ -44,4 +49,5 @@
   .sheet li.fails::marker { content: "☐  "; color: var(--muted); }
   @media (max-width: 760px) {
     .sheet { padding: 1.4em 1em .6em; font-size: 16px; }
+    .sheet h2 { font-size: 20px; }
   }

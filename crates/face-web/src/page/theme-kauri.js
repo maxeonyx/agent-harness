@@ -1,6 +1,6 @@
 // Kauri: inside the Waipoua forest, in lit mist. Great kauri trunks stand at every distance: the near
 // ones dark and close, their hammered bark catching the light along one edge; the further ones
-// narrower and paler, until they are ghosts in the mist behind the lead. Light comes through the
+// narrower and paler, until they are ghosts in the mist behind the quiet box. Light comes through the
 // canopy in shafts, high from one side, straight down through a gap, or low across the trunks; the
 // canopy's leaves hang dark along the top; the undergrowth lies in low banks, and the floor is mist.
 //
@@ -16,7 +16,7 @@
 // patches of paler fallen flakes, paling toward the mist by
 // its distance), nearer undergrowth, the shafts and the floor mist. The near ferns are 2D, drawn
 // small and blurred as foliage close to the eye is, each leaflet lit by how much light reaches it.
-// Then grain. The lead sits on the mist: near trunks and leaves keep out of its box, and what passes
+// Then grain. The first text sits on the mist: near trunks and leaves keep out of its box, and what passes
 // behind it is far enough off to be pale.
 // No rings and no contour lines, so it never looks like Harbour.
 
@@ -54,7 +54,7 @@ vec2 beams(vec2 px, float U, float m){
 }
 
 // The air: lit mist in drifting banks, brighter toward the light, deepening a little low in the
-// forest, and the canopy's leaves along the top. calm is 1 in the lead's box.
+// forest, and the canopy's leaves along the top. calm is 1 in the quiet box.
 vec3 air(vec2 px, vec2 uv, float U, float calm, out float m){
   vec2 q = px / (U * 1000.);
   m = fbm(q * vec2(1.1, 4.2) + vec2(u_seed, 0.) + vec2(1.3 * fbm(q * vec2(.5, 1.6) + 3.1), 0.));
@@ -129,7 +129,7 @@ vec4 trunk(vec2 px, vec4 T, float U, float calm, vec3 behind, float m, float bm)
   vec3 col = alb * (fill * (.17 + .14 * nz) + key * (dif * .5 + bm * 1.1 * nz));
   col += key * pow(clamp(u * side, 0., 1.), 6.) * .16;
   // Far off, a trunk keeps its shape and loses its bark, paling toward the mist behind it; in the
-  // lead's calm it pales further, to a ghost.
+  // quiet box's calm it pales further, to a ghost.
   float fog = pow(T.z, .95) * (.92 + .2 * (m - .5)) + .62 * calm * smoothstep(.15, .5, T.z);
   fog += .55 * smoothstep(u_floor, 1.04, yy);
   vec3 far = behind * (.74 + .16 * T.z + .12 * calm) * (.9 + .1 * nz);
@@ -139,7 +139,7 @@ vec4 trunk(vec2 px, vec4 T, float U, float calm, vec3 behind, float m, float bm)
 void main(){
   vec2 px = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y) / u_dpr, uv = px / u_size;
   float U = sqrt(u_size.x * u_size.y) / 1000.;
-  // The lead's calm: a rounded pool round its box, so no edge of the box shows.
+  // The quiet box's calm: a rounded pool round its box, so no edge of the box shows.
   vec2 qc = u_quiet.xy + u_quiet.zw * .5, qh = u_quiet.zw * .5 + 24. * U;
   vec2 qd = abs(px - qc) / qh;
   float sd = pow(pow(qd.x, 4.) + pow(qd.y, 4.), .25);
@@ -202,7 +202,7 @@ export default {
     const q = quiet || { x: w * 0.25, y: h * 0.2, w: w * 0.5, h: h * 0.3 };
     // On a page with gutters the text scrolls down the column over the whole window: the trunks,
     // the undergrowth and the ferns stand in the gutters, and the column is mist and light. A
-    // narrow window keeps them round the lead, as a thumbnail does.
+    // narrow window keeps them round the quiet box, as a thumbnail does.
     const tb = kit.textBox({ w, h, quiet: q, column });
     const keep = tb?.wide ? tb : q;
     const wide = !tb?.wide && q.w > w * 0.7;
@@ -256,7 +256,7 @@ export default {
 };
 
 // Where the trunks stand, far to near: [x at the foot, width, distance 0..1, seed]. The further, the
-// narrower and the more of them. Near trunks stand clear of the lead's box; where the box spans the
+// narrower and the more of them. Near trunks stand clear of the quiet box; where the box spans the
 // width, they show only an edge, in its margin.
 function placeTrunks({ w, h, U, q, r, vp, layout, giantSide, wide, fx }) {
   const at = (x, y) => x + (vp[0] - x) * ((h - y) / (h - vp[1]));
@@ -423,7 +423,7 @@ function blit(ctx, { c }, w, h, blur) {
   ctx.drawImage(b, 0, 0, w, h);
 }
 
-// Whether a frond would reach into the lead's box.
+// Whether a frond would reach into the quiet box.
 function reachesBox(f, q) {
   return spine(f, () => 0).some(([x, y]) => x > q.x - 20 && x < q.x + q.w + 20 && y > q.y - 20 && y < q.y + q.h + 40);
 }

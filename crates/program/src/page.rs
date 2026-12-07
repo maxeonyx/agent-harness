@@ -245,8 +245,6 @@ fn staged(state: &State, owner: TaskId, markdown: &str) -> String {
 /// What a problem means to the agent, and how to write it instead.
 pub fn explain(problem: &Problem) -> String {
     match problem {
-        Problem::Heading => "a heading, drawn as plain text: say it in a sentence.".into(),
-        Problem::Bold => "bold, drawn regular: bold is the harness's, for what Max must answer.".into(),
         Problem::Italic => "italic, drawn upright: nothing is italic, since it is harder to read.".into(),
         Problem::Styled => "HTML or styling, drawn as text or dropped: the theme owns the look.".into(),
         Problem::Kind { kind, kinds } if kinds.is_empty() => format!("`{kind}:` names no kind the harness reads, drawn as its words: there are no kinds yet, so link to its URL."),
