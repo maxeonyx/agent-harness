@@ -2,7 +2,7 @@
 //! shipped; the brain's rows for it, as they stand; and its tool sets.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,6 +14,7 @@ use harness_core::id::{CallId, LimbId, ReplicaId, Timestamp, ValueId};
 use harness_core::limb;
 use harness_core::limb::{Defined, Description, Instruction, LimbDown, LimbKey, LimbRow, Offer};
 use harness_core::live::Live;
+use harness_core::outside::{Prefix, Thing};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::schema::{Harness, Record};
 use harness_core::value::Bytes;
@@ -148,6 +149,65 @@ impl Voice {
         })
     }
 
+    /// What the limb has said that the brain standing at `rows` has not
+    /// included, in order: on its way, or held for the next link. What the
+    /// brain refused it included, so it is not here.
+    pub fn unincluded(&self, rows: &Rows) -> Vec<Batch> {
+        let upto = rows.standing.upto;
+        (lock(&self.log).records())
+            .filter(|r| r.at.n > upto)
+            .filter_map(|r| match &r.what {
+                What::Said(batch) => Some(batch.clone()),
+                What::Included(_) | What::Unread(_) => None,
+            })
+            .collect()
+    }
+
+    /// Where the brain's record stands on the outside things this limb
+    /// reads, as it will once what the limb has said is in: the brain's
+    /// `Watch` row (each thing at the version of its newest reading) and its
+    /// `Tail` rows (each log's watermark), each overtaken by a newer reading
+    /// or watermark the limb has said and the brain has not included. Those
+    /// will land or be refused, and a refusal counts as included, so this
+    /// never runs ahead of the record. Every reader takes its rows through
+    /// this, so a fact on its way is never stated twice, nor a log read
+    /// again from behind it.
+    pub fn outside(&self, rows: &Rows) -> Outside {
+        let mut outside = Outside::default();
+        for (key, row) in &rows.rows {
+            match (key, row) {
+                (LimbKey::Watch, LimbRow::Watch { known }) => {
+                    for seen in known {
+                        if let ResourceKey::Outside(thing) = &seen.resource {
+                            (outside.versions).insert(thing.clone(), seen.version);
+                        }
+                    }
+                }
+                (LimbKey::Tail(thing), LimbRow::Tail(upto)) => {
+                    outside.tails.insert(thing.clone(), *upto);
+                }
+                _ => {}
+            }
+        }
+        for batch in self.unincluded(rows) {
+            for fact in batch.facts {
+                match fact {
+                    Fact::Reading(reading) => {
+                        let version = Version::Is(reading.says.0);
+                        outside.pending.insert(reading.thing.clone());
+                        outside.versions.insert(reading.thing, version);
+                    }
+                    Fact::Tail(tail) => {
+                        outside.pending.insert(tail.thing.clone());
+                        outside.tails.insert(tail.thing, tail.upto);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        outside
+    }
+
     /// Say how the report's call ended.
     pub fn settle(&self, report: Report, outcome: Outcome) {
         match report.call {
@@ -189,6 +249,19 @@ impl Voice {
         };
         rows.rows.iter().filter_map(|(k, r)| row(k, r)).collect()
     }
+}
+
+/// Where the record stands, or will, on a limb's outside things
+/// ([`Voice::outside`]).
+#[derive(Clone, Debug, Default)]
+pub struct Outside {
+    /// Each thing at the version of its newest reading.
+    pub versions: BTreeMap<Thing, Version>,
+    /// Each log's watermark.
+    pub tails: BTreeMap<Thing, Prefix>,
+    /// The things a reading or watermark on its way is about: neither
+    /// included nor refused yet.
+    pub pending: BTreeSet<Thing>,
 }
 
 /// One call row, as a kind runs it.

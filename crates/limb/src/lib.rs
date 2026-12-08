@@ -73,7 +73,7 @@ mod voice;
 
 pub use calls::{Calls, Limit};
 pub use set::{Open, Opening, Running, ToolSet, offer, settings};
-pub use voice::{CallRow, Instance, Report, Rows, Voice, instant, lock, now};
+pub use voice::{CallRow, Instance, Outside, Report, Rows, Voice, instant, lock, now};
 
 use std::fs::File;
 use std::io;

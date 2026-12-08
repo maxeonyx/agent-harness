@@ -926,10 +926,7 @@ fn author(state: &State, task: TaskId, from: &Rendered) -> Author {
         },
         Rendered::Note(Note::Brief) => Author::Brief,
         Rendered::Note(Note::Kept { words }) => match state.said(*words) {
-            Some(mark) => Author::Max {
-                words: *words,
-                at: mark.at,
-            },
+            Some(at) => Author::Max { words: *words, at },
             None => Author::Harness,
         },
         Rendered::Note(_) => Author::Harness,
