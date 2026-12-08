@@ -1468,6 +1468,7 @@ impl State {
         let task = self.tasks.get(&id).ok_or(Rejected::Unknown)?;
         let mut root = None;
         let mut compacted = None;
+        let mut unasked = None;
         match event {
             TaskEvent::Moved(Move::Root(start)) => {
                 self.check_start(task, start)?;
@@ -1484,7 +1485,13 @@ impl State {
                 }
             }
             TaskEvent::Moving(Some(workdir)) => {
-                self.check_workdir(task.role, Some(workdir), &BTreeMap::new())?
+                self.check_workdir(task.role, Some(workdir), &BTreeMap::new())?;
+                // A directory its limb is not asked for now, it has forgotten,
+                // and makes ready afresh: what it found there before is stale.
+                let key = LimbKey::Workdir(workdir.dir.clone());
+                if !self.limb_rows(workdir.limb).contains_key(&key) {
+                    unasked = Some((workdir.limb, workdir.dir.clone()));
+                }
             }
             TaskEvent::Moved(Move::Back { to }) => {
                 if !self.been_at(task, *to) {
@@ -1543,6 +1550,9 @@ impl State {
         }
         if let Some(root) = root {
             self.entries.insert(root.id(), Entry::Root(root.clone()));
+        }
+        if let Some(dir) = unasked {
+            self.prepared.remove(&dir);
         }
         if let Some((carry, kept, report)) = compacted {
             let last = report.as_ref().unwrap_or(&carry).id();
@@ -2813,11 +2823,12 @@ impl State {
     /// dispatched to it and not settled, with its stop's deadline and its
     /// caller's working directory; each working directory a live agent
     /// works in there or an unsettled call runs in, with the agents working
-    /// there, and each one a live agent is moving to; the resources of its that live contexts embody, with every
-    /// version the brain holds of each (its current one where one is
-    /// recorded, otherwise each a live context embodies); the roles read
-    /// from its resources; and whether it is superseded. A limb from before
-    /// limbs were per machine holds only its old definition and its calls.
+    /// there, and each one a live agent is moving to; the resources of its
+    /// that live contexts embody, with every version the brain holds of
+    /// each (its current one where one is recorded, otherwise each a live
+    /// context embodies); the roles read from its resources; and whether it
+    /// is superseded. A limb from before limbs were per machine holds only
+    /// its old definition and its calls.
     /// The bytes of the values the call rows name ([`LimbRow::Value`]) are
     /// the store's, so the brain adds them.
     pub fn limb_rows(&self, limb: LimbId) -> BTreeMap<LimbKey, LimbRow> {
