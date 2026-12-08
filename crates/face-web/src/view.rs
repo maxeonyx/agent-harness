@@ -115,17 +115,6 @@ pub fn rows(
         })
         .collect();
     rows.insert(FaceKey::Queue, FaceRow::Queue(Value::Array(queue)));
-    // The directories tasks work in, each once: what a new task is offered.
-    let mut workspaces: Vec<Value> = Vec::new();
-    for workdir in state.tasks().filter_map(|t| state.workdir(t)) {
-        let row = json!({
-            "limb": workdir.limb.to_string(),
-            "dir": workdir.dir,
-        });
-        if !workspaces.contains(&row) {
-            workspaces.push(row);
-        }
-    }
     let roles: Vec<Value> = state
         .roles()
         .map(|r| {
@@ -146,7 +135,6 @@ pub fn rows(
             .map(|m| json!({"id": m.id, "name": m.name}))
             .collect::<Vec<_>>(),
         "efforts": Effort::ALL,
-        "workspaces": workspaces,
         // Where a new task's directory is: the limb on the brain's machine.
         "local": state.limbs().find(|l| l.host == Host::Local).map(|l| l.id.to_string()),
         "launch": state.launch().map(|(_, l)| l),

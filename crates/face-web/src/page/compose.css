@@ -71,7 +71,11 @@
   .compose .picks:empty { display: none; }
   .compose .pick { font: 12.5px var(--sans); color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 999px; padding: .25em .6em; max-width: 16em; outline: 0; cursor: pointer; }
   .compose .pick:hover, .compose .pick:focus { border-color: var(--line); color: var(--ink); }
-  .compose input.pick { field-sizing: content; min-width: 7em; max-width: 30em; text-overflow: ellipsis; }
+  /* A new chat's roles, a tap each, wrapping onto more lines as they need. */
+  .compose .row2:has(.role) { flex-wrap: wrap; }
+  .compose .picks:has(.role) { flex: 1 1 22em; flex-wrap: wrap; padding: .2em .45em; }
+  .compose .row2:has(.role) .tune { margin-left: auto; }
+  .compose .pick.role.on { border-color: var(--line); color: var(--ink); background: var(--white); }
   /* Model and effort: a section each, its own menu. */
   .compose .tune { display: flex; align-items: stretch; min-width: 0; }
   .compose .tune:empty { display: none; }

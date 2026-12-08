@@ -3,7 +3,7 @@ import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
 import { hear, renderLog, unmovable } from "./log.js";
-import { startNew } from "./newchat.js";
+import { newRole, startNew } from "./newchat.js";
 
 // ─── What Max writes ───────────────────────────────────────────────────────
 // One box per open node, and one Send. A press with words in the box
@@ -402,7 +402,7 @@ function finishedLine(t) {
 export const modelName = (id) => view.models?.find((m) => m.id === id)?.name || id;
 function tuneOf(t) {
   if (t) return { role: view.roles.find((r) => r.name === t.role), ...t.tuning };
-  const role = view.roles.find((r) => r.name === $("#n-role")?.value);
+  const role = newRole();
   return { role, model: drafts.get("new:model") || role?.model, effort: drafts.get("new:effort") || role?.effort, warm: null };
 }
 export function renderTune(t) {

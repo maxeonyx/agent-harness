@@ -22,7 +22,7 @@ kind() { curl -sk "https://localhost:$port/view" | jq -r --arg id "$1" '.rows[] 
 stop='[aria-label=Stop]'
 
 echo "== mid-stream: Stop while the reply that asks for a tool streams"
-out=$(drive page chat chat "$at/dir" "slow 1500 tool bash {\"command\":\"touch $at/dir/streamed-call-ran\",\"summary\":\"Touch a file\"}" \
+out=$(drive page chat chat "slow 1500 tool bash {\"command\":\"touch $at/dir/streamed-call-ran\",\"summary\":\"Touch a file\"}" \
   sleep 2500 shot "$at/1-streaming.png" click "$stop" sleep 1500 shot "$at/2-stopped-mid-stream.png")
 echo "$out"
 id=$(echo "$out" | sed -n 's/^chat //p')

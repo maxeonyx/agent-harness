@@ -56,9 +56,11 @@
 // `--mic WAV`, that recording played once from when it opens, and runs the
 // steps in order:
 //
-//   chat ROLE DIR WORDS  start a chat by the clicks Max makes: +, its
-//                        role, its working directory (- for none), the
-//                        words, send twice; prints its id
+//   chat ROLE WORDS      start a chat by the clicks Max makes: +, its
+//                        role (- for the one chosen), the words, send
+//                        twice; prints its id. Its dictation, which +
+//                        starts, is stopped first. A role that works in
+//                        a directory starts in ~.
 //   open ID              open a chat by its link
 //   click CSS / hover CSS / type CSS TEXT / key KEY (Enter, Escape, Tab, a letter)
 //                        (on a phone a click is a tap, and there is no hover)
@@ -611,23 +613,22 @@ const visible = (css) => `(${pick(css)} !== undefined)`;
 
 // Each step: how many words it takes, and what it does with them.
 const steps = {
-  async chat(b, role, dir, words) {
+  async chat(b, role, words) {
     await b.click("#new");
     await b.until("the new chat's card", visible(".compose textarea"));
-    if (await b.eval(visible("#n-role"))) {
-      await b.click("#n-role");
+    if (await b.eval(visible('.compose .mic.on'))) {
+      await b.click(".compose .mic");
+      await b.until("its dictation to finish", `document.querySelector('.compose .status').title !== "Finishing"`);
+    }
+    if (role !== "-") {
       const why = await b.eval(`(() => {
-        const all = [...document.querySelectorAll(".menu button")], it = all.find((o) => o.firstChild.textContent === ${JSON.stringify(role)});
-        if (!it) return "no role ${role} among " + all.map((o) => o.firstChild.textContent).join(", ");
-        it.click();
+        const all = [...document.querySelectorAll(".compose .role")], it = all.find((o) => o.textContent === ${JSON.stringify(role)});
+        if (it) return it.click();
+        if (all.length) return "no role ${role} among " + all.map((o) => o.textContent).join(", ");
+        return "there is no choice of role; use - for ${role}";
       })()`);
       if (why) fail(why);
     }
-    else if (role !== "-") fail(`there is no choice of role; use - for ${role}`);
-    const works = await b.eval(`!!document.querySelector(".compose .workdir")`);
-    if (works && dir === "-") fail(`${role} needs a working directory`);
-    if (!works && dir !== "-") fail(`${role} works in no directory: use -`);
-    if (works) await b.type(".compose .workdir", path.resolve(dir));
     await b.type(".compose textarea", words);
     await b.click(".compose .go.send");
     await b.click(".compose .go.send");
