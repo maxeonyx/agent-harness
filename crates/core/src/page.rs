@@ -23,7 +23,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::id::{CallId, TaskId, Timestamp, ValueId};
-use crate::source::{ItemKey, Whose};
+use crate::outside::{Party, Thing};
 
 /// A task's page: the stage its agent edits, and the versions Max was shown.
 ///
@@ -377,8 +377,8 @@ pub enum Presented {
 /// **Concept.** One pointer for every live thing: a name in a page's prose
 /// drawn with its state now, a plan step's subject, an ask's subject, an
 /// item node on the map, and what wakes an agent when it changes. In
-/// markdown it is a link's target: `task:<id>`, or `<kind>:<name>` for an
-/// item, such as `github.pr:maxeonyx/agent-harness#241`
+/// markdown it is a link's target: `task:<id>`, or `<source>/<kind>:<name>`
+/// for an outside thing, such as `github.com/pr:maxeonyx/agent-harness#241`
 /// ([`crate::body::Inline::Live`]). The brain resolves each when the stage
 /// is edited. One it cannot resolve is drawn as the link's plain words and
 /// listed as a problem, naming the kinds there are. A live name is drawn
@@ -395,7 +395,8 @@ pub enum Ref {
     /// is. An orchestrator's page names its children by these.
     Task(TaskId),
     /// A thing outside the harness that a source reads: a PR, a ticket.
-    Item(ItemKey),
+    /// Drawn through its [`crate::outside::Known`]: the state, and its age.
+    Thing(Thing),
 }
 
 /// Where on a page Max was reading when he spoke.
@@ -563,7 +564,7 @@ pub enum StepState {
         why: String,
     },
     /// Someone is moving it: drawn in that party's tone.
-    Moving(Whose),
+    Moving(Party),
     /// Not started; `until` when it can't start before a date.
     Planned {
         until: Option<Timestamp>,

@@ -34,8 +34,8 @@ pub use harness_core::ask::ASK;
 /// ([`pressed`]).
 pub const TOOLS: [&str; 4] = [PAGE_WRITE, PAGE_EDIT, PRESENT, ASK];
 
-/// Item kinds a live name may name: none has a source yet, so every item
-/// link is drawn as its words.
+/// Kinds of outside thing a live name may name, as `<source>/<kind>`: none
+/// has a reader yet, so every such link is drawn as its words.
 pub const KINDS: &[&str] = &[];
 
 /// What a call did: the values and facts to state with its settlement, and
