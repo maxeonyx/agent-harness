@@ -94,6 +94,11 @@ id!(
     /// brain, machine and user.
     LimbId
 );
+id!(
+    /// An item of Max's intent ([`crate::item`]): a goal, a value, a
+    /// ruling, a guess or an ask. The event of its first version.
+    ItemId
+);
 
 /// The position of one fact in its decider's timeline: the decider's record
 /// it took effect at ([`harness_substrate::Folding::here`]), and its index
