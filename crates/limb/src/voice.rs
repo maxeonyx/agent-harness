@@ -12,9 +12,7 @@ use harness_core::fact::{Batch, Fact, Refusal};
 use harness_core::id::Digest;
 use harness_core::id::{CallId, LimbId, ReplicaId, Timestamp, ValueId};
 use harness_core::limb;
-use harness_core::limb::{
-    Defined, Description, Instruction, LimbDown, LimbKey, LimbRow, Offer, Tool,
-};
+use harness_core::limb::{Defined, Description, Instruction, LimbDown, LimbKey, LimbRow, Offer};
 use harness_core::live::Live;
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::schema::{Harness, Record};
@@ -35,7 +33,7 @@ pub struct Voice {
     log: Mutex<Log<Harness, Store>>,
     out: Out,
     /// What it last described: what a set that changes describes itself
-    /// into.
+    /// into, and the tools calls are dispatched to.
     described: Mutex<Option<Description>>,
 }
 
@@ -76,28 +74,40 @@ impl Voice {
         *described = Some(description);
     }
 
-    /// Describe the limb again with one set as it now describes itself,
-    /// then say `then`: a set whose instructions change says so, and a root
-    /// built on hearing of the change renders them. Its tools keep the names
-    /// they were opened with. Nothing, before the limb has described itself.
+    /// Say `then`, after describing the limb again if `set` now describes
+    /// itself otherwise than the limb last said: a set whose instructions
+    /// change says so, and a root built on hearing of the change renders
+    /// them. It compares with what was said, so a description of the whole
+    /// limb made before an edit and said after this is corrected the next
+    /// time the set says how it is.
     pub fn redescribe(&self, set: limb::ToolSet, then: Vec<Fact>) {
         let mut described = lock(&self.described);
-        let Some(description) = described.as_mut() else {
-            return;
-        };
-        match description.sets.iter_mut().find(|s| s.name == set.name) {
-            Some(old) => *old = set,
-            None => return,
+        let mut facts = Vec::new();
+        if let Some(description) = described.as_mut()
+            && let Some(old) = description.sets.iter_mut().find(|s| s.name == set.name)
+            && *old != set
+        {
+            *old = set;
+            facts.push(Fact::Described {
+                limb: self.limb,
+                description: description.clone(),
+            });
         }
-        let mut facts = vec![Fact::Described {
-            limb: self.limb,
-            description: description.clone(),
-        }];
         facts.extend(then);
-        self.say(Batch {
-            values: Vec::new(),
-            facts,
-        });
+        if !facts.is_empty() {
+            self.say(Batch {
+                values: Vec::new(),
+                facts,
+            });
+        }
+    }
+
+    /// Whether the set `set`'s tool `tool`, as last described, is held;
+    /// `None` when it has no such tool.
+    fn held(&self, set: &str, tool: &str) -> Option<bool> {
+        let described = lock(&self.described);
+        let set = described.as_ref()?.set(set)?;
+        Some(set.tools.iter().find(|t| t.name == tool)?.held)
     }
 
     /// Ship what a running call has output so far.
@@ -279,8 +289,6 @@ pub struct Instance {
 struct Opened {
     config: String,
     set: Result<Arc<dyn ToolSet>, String>,
-    /// Its tools, as it last described them.
-    tools: Vec<Tool>,
 }
 
 impl Instance {
@@ -343,7 +351,7 @@ impl Instance {
             _ => false,
         };
         let sets = self.opened();
-        for (name, set, _) in &sets {
+        for (name, set) in &sets {
             if let Err(why) = guard(|| set.apply(view, connected)) {
                 eprintln!("the tool set `{name}`, taking the brain's rows: {why}");
             }
@@ -425,36 +433,29 @@ impl Instance {
                     guard(|| open(offer, &opening)).and_then(|r| r)
                 }),
         };
-        let tools = match &set {
-            Ok(set) => guard(|| set.describe())
-                .map(|d| d.tools)
-                .unwrap_or_default(),
-            Err(why) => {
-                eprintln!("the tool set `{}` cannot open: {why}", offer.set);
-                Vec::new()
-            }
-        };
+        if let Err(why) = &set {
+            eprintln!("the tool set `{}` cannot open: {why}", offer.set);
+        }
         Opened {
             config: offer.config.clone(),
             set,
-            tools,
         }
     }
 
-    /// The sets that opened, with their tools.
-    fn opened(&self) -> Vec<(String, Arc<dyn ToolSet>, Vec<Tool>)> {
+    /// The sets that opened.
+    fn opened(&self) -> Vec<(String, Arc<dyn ToolSet>)> {
         lock(&self.sets)
             .iter()
-            .filter_map(|(name, o)| Some((name.clone(), o.set.clone().ok()?, o.tools.clone())))
+            .filter_map(|(name, o)| Some((name.clone(), o.set.clone().ok()?)))
             .collect()
     }
 
     /// Say what the limb offers: each set as it describes itself, and a set
     /// that could not open or describe itself with why, and no tools.
     fn describe(&self) {
-        let mut sets = lock(&self.sets);
+        let sets = lock(&self.sets);
         let mut described = Vec::new();
-        for (name, opened) in sets.iter_mut() {
+        for (name, opened) in sets.iter() {
             let set = opened
                 .set
                 .as_ref()
@@ -464,7 +465,6 @@ impl Instance {
                 Ok(set) => set,
                 Err(why) => self.unavailable(name, &why),
             };
-            opened.tools = set.tools.clone();
             described.push(set);
         }
         drop(sets);
@@ -492,16 +492,13 @@ impl Instance {
     }
 
     /// Run a call row with the set that has its tool.
-    fn dispatch(&self, row: CallRow<'_>, sets: &[(String, Arc<dyn ToolSet>, Vec<Tool>)]) {
+    fn dispatch(&self, row: CallRow<'_>, sets: &[(String, Arc<dyn ToolSet>)]) {
         let tool = row.call.tool.clone();
         // The set the brain named, or the one set that has the tool: of
         // several (instances of a kind), none is guessed.
         let found: Vec<_> = (sets.iter())
-            .filter(|(name, _, _)| row.set.is_none_or(|s| s == name))
-            .filter_map(|(name, set, tools)| {
-                let held = tools.iter().find(|t| t.name == tool)?.held;
-                Some((name, set, held))
-            })
+            .filter(|(name, _)| row.set.is_none_or(|s| s == name))
+            .filter_map(|(name, set)| Some((name, set, self.voice.held(name, &tool)?)))
             .collect();
         let (set, held) = match found.as_slice() {
             [(_, set, held)] => (*set, *held),
@@ -553,7 +550,7 @@ impl Instance {
             || self
                 .opened()
                 .iter()
-                .any(|(_, set, _)| guard(|| set.holds()).unwrap_or(false))
+                .any(|(_, set)| guard(|| set.holds()).unwrap_or(false))
             || !harness_runtime::children().is_empty()
     }
 
@@ -566,7 +563,7 @@ impl Instance {
     /// Wait until every call has settled, then close every set.
     pub fn join(&self) {
         self.calls.join();
-        for (name, set, _) in self.opened() {
+        for (name, set) in self.opened() {
             if let Err(why) = guard(|| set.close()) {
                 eprintln!("the tool set `{name}`, closing: {why}");
             }

@@ -21,7 +21,7 @@ use harness_core::fact::{Batch, Fact};
 use harness_core::id::Digest;
 use harness_core::limb::{self, Audience, Instruction, LimbKey, LimbRow, Offer, Tool};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
-use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, lock};
+use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, guard, lock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -85,7 +85,6 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         voice: opening.voice.clone(),
         settings: Mutex::new(Settings::parse(&offer.config)?),
         watched: Mutex::default(),
-        described: Mutex::default(),
     });
     let set = Arc::downgrade(&config);
     thread::Builder::new()
@@ -100,7 +99,9 @@ fn look(set: &Weak<Config>) {
     loop {
         thread::sleep(LOOK);
         let Some(set) = set.upgrade() else { return };
-        set.refresh();
+        if let Err(why) = guard(|| set.refresh()) {
+            eprintln!("the tool set `{SET}`, looking for Max's edits: {why}");
+        }
     }
 }
 
@@ -110,15 +111,36 @@ struct Config {
     /// The resources the brain asked to hear about, at the version last
     /// reported.
     watched: Mutex<HashMap<ResourceKey, Version>>,
-    /// How it last described itself.
-    described: Mutex<Option<limb::ToolSet>>,
 }
 
 impl ToolSet for Config {
     fn describe(&self) -> limb::ToolSet {
-        let set = self.description();
-        *lock(&self.described) = Some(set.clone());
-        set
+        let root = self.root();
+        let skills = self.skills();
+        let mut instructions = Vec::new();
+        if let Ok(own) = fs::read_to_string(root.join(INSTRUCTIONS)) {
+            instructions.push(Instruction {
+                observes: Observation {
+                    resource: self.key(INSTRUCTIONS),
+                    version: Version::Is(Digest::of(own.as_bytes())),
+                },
+                text: format!("Max's own instructions, for every agent:\n\n{own}"),
+            });
+        }
+        if let Some(index) = index(&skills) {
+            instructions.push(Instruction {
+                observes: Observation {
+                    resource: self.key(INDEX),
+                    version: Version::Is(Digest::of(index.as_bytes())),
+                },
+                text: index,
+            });
+        }
+        limb::ToolSet {
+            name: SET.into(),
+            instructions,
+            tools: tool(&skills).into_iter().collect(),
+        }
     }
 
     fn define(&self, config: &str) -> Result<(), String> {
@@ -147,35 +169,6 @@ impl ToolSet for Config {
 }
 
 impl Config {
-    /// The set as Max's files make it now.
-    fn description(&self) -> limb::ToolSet {
-        let root = self.root();
-        let mut instructions = Vec::new();
-        if let Ok(own) = fs::read_to_string(root.join(INSTRUCTIONS)) {
-            instructions.push(Instruction {
-                observes: Observation {
-                    resource: self.key(INSTRUCTIONS),
-                    version: Version::Is(Digest::of(own.as_bytes())),
-                },
-                text: format!("Max's own instructions, for every agent:\n\n{own}"),
-            });
-        }
-        if let Some(index) = self.index() {
-            instructions.push(Instruction {
-                observes: Observation {
-                    resource: self.key(INDEX),
-                    version: Version::Is(Digest::of(index.as_bytes())),
-                },
-                text: index,
-            });
-        }
-        limb::ToolSet {
-            name: SET.into(),
-            instructions,
-            tools: self.tool().into_iter().collect(),
-        }
-    }
-
     fn root(&self) -> PathBuf {
         lock(&self.settings).dir.clone()
     }
@@ -201,7 +194,7 @@ impl Config {
         match (resource.kind.as_str(), resource.name.as_str()) {
             ("instructions", INSTRUCTIONS) => Some(text(&self.root().join(INSTRUCTIONS))),
             ("instructions", INDEX) => Some(
-                self.index()
+                index(&self.skills())
                     .map_or(Version::Gone, |i| Version::Is(Digest::of(i.as_bytes()))),
             ),
             (SKILL, name) => Some(text(&self.skill_file(name))),
@@ -252,19 +245,7 @@ impl Config {
                 changes.push(change(resource.clone(), version));
             }
         }
-        let now = self.description();
-        let mut described = lock(&self.described);
-        if described.as_ref().is_some_and(|was| *was != now) {
-            *described = Some(now.clone());
-            drop(described);
-            self.voice.redescribe(now, changes);
-        } else if !changes.is_empty() {
-            drop(described);
-            self.voice.say(Batch {
-                values: Vec::new(),
-                facts: changes,
-            });
-        }
+        self.voice.redescribe(self.describe(), changes);
     }
 
     /// The skills offered, by name, as the skills file says now; every one
@@ -310,47 +291,6 @@ impl Config {
         skills
     }
 
-    /// The skills index: each skill offered and when to load it; none when
-    /// none is.
-    fn index(&self) -> Option<String> {
-        let lines: Vec<String> = self
-            .skills()
-            .iter()
-            .map(|(name, when)| format!("- {name}: {when}"))
-            .collect();
-        if lines.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "Max's skills: load one with `skill` when its description says to, before doing what it covers.\n\n{}",
-            lines.join("\n")
-        ))
-    }
-
-    /// The `skill` tool, its `name` one of the skills offered; none when
-    /// none is.
-    fn tool(&self) -> Option<Tool> {
-        let names: Vec<String> = self.skills().into_iter().map(|(name, _)| name).collect();
-        if names.is_empty() {
-            return None;
-        }
-        let definition = json!({
-            "name": "skill",
-            "description": "Load one of Max's skills by name: its full instructions.",
-            "input_schema": {
-                "type": "object",
-                "properties": { "name": { "enum": names, "description": "The skill's name, as the index lists it." } },
-                "required": ["name"]
-            }
-        });
-        Some(Tool {
-            name: "skill".into(),
-            definition: definition.to_string(),
-            audience: Audience::Both,
-            held: false,
-        })
-    }
-
     fn skill(&self, input: &[u8], report: &mut Report) -> Outcome {
         #[derive(Deserialize)]
         struct Skill {
@@ -388,5 +328,45 @@ fn change(resource: ResourceKey, version: Version) -> Fact {
         by: None,
         content: None,
         wakes: false,
+    })
+}
+
+/// The skills index: each skill offered and when to load it; none when
+/// none is.
+fn index(skills: &[(String, String)]) -> Option<String> {
+    let lines: Vec<String> = skills
+        .iter()
+        .map(|(name, when)| format!("- {name}: {when}"))
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Max's skills: load one with `skill` when its description says to, before doing what it covers.\n\n{}",
+        lines.join("\n")
+    ))
+}
+
+/// The `skill` tool, its `name` one of the skills offered; none when
+/// none is.
+fn tool(skills: &[(String, String)]) -> Option<Tool> {
+    let names: Vec<&str> = skills.iter().map(|(name, _)| name.as_str()).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let definition = json!({
+        "name": "skill",
+        "description": "Load one of Max's skills by name: its full instructions.",
+        "input_schema": {
+            "type": "object",
+            "properties": { "name": { "enum": names, "description": "The skill's name, as the index lists it." } },
+            "required": ["name"]
+        }
+    });
+    Some(Tool {
+        name: "skill".into(),
+        definition: definition.to_string(),
+        audience: Audience::Both,
+        held: false,
     })
 }
