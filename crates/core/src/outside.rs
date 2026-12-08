@@ -2,32 +2,33 @@
 //!
 //! **Concept.** The read side of the outside world. A [`Thing`] is
 //! something an outside [`Source`] holds (a pull request, a ticket, a
-//! calendar event, a deploy, the usage meter, a transcript file), named
-//! the way the source names it. Code on a limb looks at the source and
-//! states what it found as facts in the brain's one record: a
-//! [`Reading`] when what the source says about a thing has changed, and a
-//! [`Looked`] after every pass, saying whether the source could be read at
-//! all and which things it confirmed unchanged. Everything Max sees is a
-//! view over those facts: [`Known`] (what a thing is, read when, true
-//! when, unchanged as of when, and why it may be stale) and [`Mismatch`]
-//! (what the harness holds to be so against what the source says).
+//! calendar event, a deploy, the usage meter, a transcript), named the way
+//! the source names it. Code on a limb looks at the source and states what
+//! it found as facts in the brain's one record: a [`Reading`] when what the
+//! source says about a thing has changed, and a [`Sweep`] after every pass,
+//! saying whether the source could be read at all and which things it
+//! confirmed unchanged. Everything Max sees is a view over those facts:
+//! [`Known`] (what a thing is, read when, unchanged as of when, and why it
+//! may be stale) and [`Mismatch`] (what the harness holds to be so against
+//! what the source says).
 //!
 //! The outside world is not a replica. GitHub, a calendar and the meter
 //! keep no log in the harness's order, so the harness holds only what it
 //! read, when, and from where, and says so wherever it shows it. Silence
 //! from a source is never taken as "nothing changed": a pass that could not
-//! read says why ([`Unseen`]), and a source no code can read is listed as
-//! blind ([`Sight::blind`]).
+//! read says why ([`Unseen`]), and a source no code reads is held as a
+//! known gap ([`Blind`]).
 //!
 //! ```mermaid
 //! flowchart LR
 //!   gh[GitHub] -->|ETag poll, GraphQL projection| set[reader set on the work limb]
 //!   cc[Claude Code transcript] -->|tail of new lines| set
-//!   set -->|Reading on change; Looked every pass| rec[(the brain's record)]
+//!   set -->|Reading on change; Sweep every pass| rec[(the brain's record)]
 //!   set -->|Said per typed message; Tail| rec
+//!   max[Max or an agent] -->|Blind: what nothing reads| rec
 //!   rec --> known[Known: says, read at, as of, stale]
 //!   rec --> sayings[sayings: find, context, labels]
-//!   known --> face[page marks, queue, mismatches]
+//!   known --> face[page marks, queue, can't-see list]
 //!   items[items that rest on readings] --> mm[Mismatch]
 //!   known --> mm
 //! ```
@@ -40,12 +41,12 @@
 //! ([`Watched`]).
 //!
 //! Serves: list 5.1 (nobody types state), 5.2 (every stated fact shows
-//! when it was last read and from where), 5.4 to 5.4.3 (picked up soon and
-//! cheaply by code; only what changed read again; an agent only for
-//! judgement), 5.6 (a regular check lists mismatches), 5.7 (what it cannot
-//! see, it says); the vision's "waiting on the outside world is code";
-//! Underview's "each fact has one writer" and "never write state the
-//! source owns".
+//! when it was last read and from where), 5.3 (done means something to
+//! look at), 5.4 to 5.4.3 (picked up soon and cheaply by code; only what
+//! changed read again; an agent only for judgement), 5.6 (a regular check
+//! lists mismatches), 5.7 (what it cannot see, it says); the vision's
+//! "waiting on the outside world is code"; Underview's "each fact has one
+//! writer" and "never write state the source owns".
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -63,9 +64,10 @@ use crate::id::{EventId, TaskId, Timestamp, ValueId};
 /// limited or blind as a whole: `github.com`, `tickets.example` (the ticket
 /// system through Max's MCP server), `calendar.example`, `claude.ai` (the
 /// usage meter), `claude-code.mc-wsl-fd` (one machine's Claude Code
-/// transcripts). The name is the system's, never the limb's or the
-/// reader's, so a thing keeps its identity when its reader moves to
-/// another limb (software concern 31). It contains no `/`.
+/// transcripts), `harness.home` (a brain's own chats). The name is the
+/// system's, never the limb's or the reader's, so a thing keeps its
+/// identity when its reader moves to another limb (software concern 31).
+/// Lower case, with a `.`, and no `/`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Source(pub String);
@@ -74,12 +76,13 @@ pub struct Source(pub String);
 ///
 /// **Concept.** The identity a reading is about, and what a page, an ask
 /// or an item names: `github.com/pr:octo-org/widgets#12` is pull request
-/// 12 in `octo-org/widgets`, in the case the API returns. `kind` is the
-/// source's kind of thing (`pr`, `ticket`, `event`, `transcript`,
-/// `meter`), and `name` is whatever the source uses to find it again, so a
-/// reader can look it up from the name alone. Two readings name the same
-/// thing exactly when they come from the same source with the same kind
-/// and name; nothing about who read it is in its identity.
+/// 12 in `octo-org/widgets`. `kind` is the source's kind of thing (`pr`,
+/// `ticket`, `event`, `session`, `meter`), and `name` is whatever the
+/// source uses to find it again, so a reader can look it up from the name
+/// alone; the reader that owns the source decides its canonical spelling.
+/// Two readings name the same thing exactly when they come from the same
+/// source with the same kind and name; nothing about who read it is in
+/// its identity.
 ///
 /// Its text form, `<source>/<kind>:<name>`, is how page markdown links to
 /// it ([`crate::page::Ref::Thing`]).
@@ -101,8 +104,12 @@ impl FromStr for Thing {
 
     /// Parses `<source>/<kind>:<name>`. The source must look like a
     /// domain (it has a `.` and does not start with one), so relative
-    /// links and URL schemes are never taken for things.
+    /// links and URL schemes are never taken for things; it is folded to
+    /// lower case, as domains are. Whitespace anywhere is refused.
     fn from_str(s: &str) -> Result<Thing, ParseThing> {
+        if s.chars().any(char::is_whitespace) {
+            return Err(ParseThing);
+        }
         let (source, rest) = s.split_once('/').ok_or(ParseThing)?;
         let (kind, name) = rest.split_once(':').ok_or(ParseThing)?;
         let domain = source.contains('.') && !source.starts_with('.');
@@ -110,7 +117,7 @@ impl FromStr for Thing {
             return Err(ParseThing);
         }
         Ok(Thing {
-            source: Source(source.to_owned()),
+            source: Source(source.to_ascii_lowercase()),
             kind: kind.to_owned(),
             name: name.to_owned(),
         })
@@ -129,22 +136,26 @@ impl fmt::Display for ParseThing {
 
 impl std::error::Error for ParseThing {}
 
-/// What produced a fact from outside input: the code and its rules, or a
-/// model and its prompt.
+/// Who or what produced a fact from its input: Max, code and its rules, or
+/// a model.
 ///
-/// **Concept.** An input of every fact made from outside input, so a
-/// change of reader, importer or model is visible in the record and old
-/// and new results are never mixed unseen. A reader whose `rules` change
-/// reads every watched thing again on its next pass (the brain's rows
-/// carry the rules each known reading was made by, [`Watched`]); an
-/// importer whose rules change imports again from the start of each
-/// transcript, and a saying the current rules no longer find after a full
-/// pass is shown as not confirmed by them.
+/// **Concept.** The one way to say who performed a reading, an import, a
+/// fix or a redaction. An input of each of those facts, so a change of
+/// reader, importer or model is visible in the record and old and new
+/// results are never mixed unseen. A reader whose `rules` change reads
+/// every watched thing again on its next pass (the brain's rows carry the
+/// rules each known reading was made by, [`Watched`]); an importer whose
+/// rules change imports again from the start of each transcript, and a
+/// saying the current rules no longer find after a full pass is shown as
+/// not confirmed by them. Max's own edit is `Max`, so "his words win over
+/// a rewrite" (list 1.2.2) can be decided from the fact alone.
 ///
 /// Serves: the attack on the ideal's "what performed a reading is an
 /// input of the fact"; software concern 45 (a version change is visible).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Performer {
+    /// Max himself: an edit of his words, a redaction he asked for.
+    Max,
     /// Code the harness runs: `github`, `claude-code`.
     Code {
         name: String,
@@ -154,12 +165,15 @@ pub enum Performer {
         /// The build it ran in.
         build: BuildId,
     },
-    /// A model, where the result needs judgement: the dictation fix.
+    /// A model, where the result needs judgement: the dictation fix, an
+    /// agent's redaction.
     Model {
         /// The model and its version, as the provider names it.
         model: String,
-        /// The instructions it was given.
-        prompt: ValueId,
+        /// The fixed instructions it was given, where there are some (the
+        /// dictation fixer's prompt); `None` for an agent acting in its
+        /// own chat, whose record says what it saw.
+        prompt: Option<ValueId>,
         /// The task whose model call made it.
         task: TaskId,
     },
@@ -184,15 +198,17 @@ pub struct Reading {
     /// The canonical bytes of the [`Says`], in the record's value table:
     /// the same state is the same id, so the id is the version.
     pub says: ValueId,
-    /// When the source says it became so, on the source's clock: GitHub's
-    /// `updatedAt`. `None` where the source does not say. When it was read
-    /// is the record's own time.
-    pub true_at: Option<Timestamp>,
+    /// When the source last changed anything about the thing, on the
+    /// source's clock: GitHub's `updatedAt`. Not when any one part of it
+    /// became so (a review request's time is its [`Involved::since`]).
+    /// `None` where the source does not say. When it was read is the
+    /// record's own time.
+    pub changed_at: Option<Timestamp>,
     pub by: Performer,
 }
 
 /// The end of what has been imported from an append-only outside log: a
-/// transcript file.
+/// transcript.
 ///
 /// **Fact.** Stated by the importer with the sayings it found up to this
 /// point, in the same batch, so a cursor can never run ahead of what the
@@ -205,8 +221,9 @@ pub struct Reading {
 /// new words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tail {
-    /// The log: `claude-code.mc-wsl-fd/transcript:<session id>`. A session
-    /// id, not a path, since Claude Code moves files.
+    /// The log, the same thing a [`crate::words::Place`] names:
+    /// `claude-code.mc-wsl-fd/session:<session id>`. A session id, not a
+    /// path, since Claude Code moves files.
     pub thing: Thing,
     pub upto: Prefix,
     pub by: Performer,
@@ -228,23 +245,23 @@ pub struct Prefix {
 /// One pass of a reader over a source, and what came of it.
 ///
 /// **Fact.** Stated by the reader after every pass, read or not. Only the
-/// newest per source is kept, except a look whose outcome is of another
+/// newest per source is kept, except a sweep whose outcome is of another
 /// kind than the one before (`turned`), which is kept: so the record holds
 /// when the source went dark and when it came back (the GitHub login that
 /// expired for a day), without a row per poll.
 ///
-/// **Derived from it.** A thing's "unchanged as of" (the newest look that
+/// **Derived from it.** A thing's "unchanged as of" (the newest sweep that
 /// confirmed it), whether a source is being seen at all, and since when it
 /// has not been ([`Stale`]).
 ///
 /// Serves: list 5.2 (as of when), 5.7 (what it cannot see, it says).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Looked {
+pub struct Sweep {
     pub source: Source,
     pub outcome: Outcome,
-    /// This outcome is of another kind than the previous look's: the
+    /// This outcome is of another kind than the previous sweep's: the
     /// source has gone dark or come back. Since when an outcome has held
-    /// is the time of the newest turned look.
+    /// is the time of the newest turned sweep.
     pub turned: bool,
     pub by: Performer,
 }
@@ -252,9 +269,11 @@ pub struct Looked {
 /// What one pass found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
-    /// The source answered. `confirmed` are the watched things it found
-    /// unchanged or stated a reading of in this pass; a watched thing
-    /// missing from it was not seen this time.
+    /// The source answered. `confirmed` are the watched things whose state
+    /// this pass looked at, found unchanged or stated a reading of; a
+    /// watched thing missing from it was not looked at this time. A
+    /// cheap "nothing changed" answer about a whole list (an ETag 304 on
+    /// the notifications) confirms only what that answer covers.
     Read {
         confirmed: BTreeSet<Thing>,
     },
@@ -282,25 +301,34 @@ pub enum Unseen {
     Malformed(String),
 }
 
-/// What a reader set can see, as its description says.
+/// What a reader set reads, as its description says.
 ///
-/// **Concept.** The coverage statement. `reads` makes the limb the one
-/// writer of those sources' facts; `blind` lists what no code here can
-/// read, so the harness says it does not know rather than showing
-/// nothing: calls, the hallway, Teams while sign-in is a barrier.
+/// **Concept.** The coverage statement of one limb's reader set: `reads`
+/// makes the limb the one writer of those sources' facts. What nothing
+/// reads is not here but in the brain, as [`Blind`], so it is said even
+/// when no limb is connected.
 ///
-/// Serves: list 5.7; software concern 18 (one writer per fact).
+/// Serves: software concern 18 (one writer per fact).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sight {
     pub reads: Vec<Source>,
-    pub blind: Vec<Blind>,
 }
 
-/// A source no code can read, and why.
+/// A source no code reads, and why: a known gap in what the harness sees.
+///
+/// **Fact.** Knowledge, stated by Max or an agent on his word, and seeded
+/// with list 5.7's cases: calls, the hallway, Teams while sign-in is a
+/// barrier. The newest per source holds; `why: None` says it is no longer
+/// a gap (a reader for it now exists).
+///
+/// **Derived from it.** The "can't see" list on the face, held by the
+/// brain, so it does not vanish when no limb is connected.
+///
+/// Serves: list 5.7 (what it cannot see, it says).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blind {
     pub source: Source,
-    pub why: String,
+    pub why: Option<String>,
 }
 
 /// A thing the brain wants read, as it tells the reading limb.
@@ -323,10 +351,10 @@ pub struct Watched {
 /// **Concept.** One envelope for every kind, so the face draws any thing
 /// and an ask or an item follows any thing without knowing the source's
 /// words. The reader encodes the source's rules (an approval stands
-/// through new commits; a PR with checks running is nobody's move yet), so
-/// `whose` is read, not guessed, and an action reaches Max when it is ready
-/// to do. Canonical: the reader fills it in a fixed order, so the same
-/// state is the same bytes and [`Reading::says`] is its version.
+/// through new commits; a PR with checks running is CI's move), so
+/// `whose` is read, not guessed, and an action reaches Max when it is
+/// ready to do. Canonical: the reader fills it in a fixed order, so the
+/// same state is the same bytes and [`Reading::says`] is its version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Says {
     /// What it is called in a line of text: "#12", "OPS-88".
@@ -336,6 +364,9 @@ pub struct Says {
     /// The source's own word for its state: "review requested",
     /// "approved, yours to merge".
     pub state: String,
+    /// Whose move it is once it can start. Never [`Party::Time`]: a
+    /// thing that cannot start yet says so in `not_before`, and
+    /// [`Says::whose_at`] derives the wait.
     pub whose: Party,
     /// Who is involved, as the source names them: the author, each
     /// requested reviewer, each reviewer with their verdict.
@@ -346,35 +377,55 @@ pub struct Says {
     pub ended: Option<Ended>,
     /// When it is due.
     pub due: Option<Timestamp>,
-    /// When it cannot start before.
+    /// When it cannot start before: an event's start, a ticket's start
+    /// date. The one home of "not yet".
     pub not_before: Option<Timestamp>,
     /// What else Max sees when he looks closer: "checks 14/14".
     pub details: Vec<Detail>,
 }
 
 impl Says {
-    /// Its mark: done, then Max's move, then failing, then whoever else's
-    /// move it is. One that ended without being done is quiet.
-    pub fn tone(&self) -> Tone {
-        match (&self.ended, &self.whose) {
-            (Some(Ended::Done), _) => Tone::Done,
+    /// Whose move it is at `now`: nobody's until `not_before`, then
+    /// `whose`.
+    pub fn whose_at(&self, now: Timestamp) -> Party {
+        match self.not_before {
+            Some(start) if self.ended.is_none() && now < start => Party::Time(start),
+            _ => self.whose.clone(),
+        }
+    }
+
+    /// Its mark at `now`: done, then Max's move, then failing, then
+    /// whoever else's move it is. One that ended without being done is
+    /// quiet.
+    pub fn tone(&self, now: Timestamp) -> Tone {
+        match (&self.ended, self.whose_at(now)) {
+            (Some(Ended::Done(_)), _) => Tone::Done,
             (Some(Ended::Dropped), _) => Tone::Quiet,
             (None, Party::Max) => Tone::Yours,
             (None, _) if self.failing => Tone::Failed,
-            (None, Party::Agent(_)) => Tone::Working,
+            (None, Party::Task(_)) => Tone::Working,
             (None, Party::Person(_) | Party::Outside(_)) => Tone::Others,
-            (None, Party::Nobody { .. }) => Tone::Quiet,
+            (None, Party::Time(_) | Party::Nobody) => Tone::Quiet,
         }
     }
 }
 
 /// How a thing ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Ended {
-    /// What it was for happened: merged, resolved, deployed.
-    Done,
+    /// What it was for happened: merged, resolved, deployed. With what
+    /// shows it, where the source gives one: the merge commit, the
+    /// deployed page.
+    Done(Option<Shown>),
     /// It stopped without that: closed unmerged, cancelled.
     Dropped,
+}
+
+/// Something Max can look at that shows a thing is done (list 5.3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Shown {
+    Url(String),
+    Thing(Thing),
 }
 
 /// One labelled fact about a thing, drawn when Max looks closer.
@@ -391,6 +442,8 @@ pub struct Involved {
     pub who: Handle,
     /// The source's word: "author", "review requested", "approved".
     pub relation: String,
+    /// When this relation began, on the source's clock: the review
+    /// request's `createdAt`, the review's `submittedAt`.
     pub since: Option<Timestamp>,
 }
 
@@ -398,20 +451,23 @@ pub struct Involved {
 ///
 /// **Concept.** The field the harness acts on: it derives Max's queue (a
 /// thing or ask is his only when it says so), hands an ask on and brings
-/// it back, and draws a node's mark. Max is a party of his own, decided by
+/// it back, and draws a node's mark. The one performer concept for a
+/// step, an ask and a thing alike. Max is a party of his own, decided by
 /// the reader (his login on that source), never a [`Handle`] to look up.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Party {
     Max,
-    Agent(TaskId),
+    /// A task in the tree, whatever performs it: an agent, or code the
+    /// harness runs as a task.
+    Task(TaskId),
     /// A colleague, by their handle on the source that named them.
     Person(Handle),
     /// A team, a machine or an outside party: a review team, CI, a vendor.
     Outside(Handle),
-    /// Nobody's move yet, and when that ends, if known.
-    Nobody {
-        until: Option<Timestamp>,
-    },
+    /// Nobody's move until then: a date, an event's start.
+    Time(Timestamp),
+    /// Nobody's move, with no end known.
+    Nobody,
 }
 
 /// Someone as one source names them: `sam-example` on `github.com`.
@@ -451,7 +507,7 @@ pub struct Person {
 /// What the harness knows about a thing now: derived, never stored.
 ///
 /// **View.** Folded from the thing's newest [`Reading`] and its source's
-/// newest [`Looked`]. Every page, ask and item that shows a thing shows it
+/// newest [`Sweep`]. Every page, ask and item that shows a thing shows it
 /// through this, so the age and the doubt travel with the state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
@@ -460,9 +516,9 @@ pub struct Known {
     pub says: Says,
     /// When it was read, by the record's clock.
     pub read_at: Timestamp,
-    /// When the source says it became so.
-    pub true_at: Option<Timestamp>,
-    /// Unchanged as of: the newest look that confirmed it, or `read_at`.
+    /// When the source last changed it, on the source's clock.
+    pub changed_at: Option<Timestamp>,
+    /// Unchanged as of: the newest sweep that confirmed it, or `read_at`.
     /// "Not read since T" is this.
     pub as_of: Timestamp,
     /// Why it may be out of date, if it may.
@@ -485,7 +541,9 @@ pub enum Stale {
 ///
 /// **Concept.** The seam to the intent model: an item that rests on an
 /// outside thing states what it expects of it, and the regular check
-/// compares that with the newest reading.
+/// compares that with the newest reading. A predicate only: what shows a
+/// thing done is the reading's [`Ended::Done`], and why the item believes
+/// it is what the item rests on (a span of Max's words).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expect {
     /// It has ended, done ("that's done").
@@ -497,12 +555,12 @@ pub enum Expect {
 }
 
 impl Expect {
-    /// Whether what the source says bears this out.
-    pub fn holds(&self, says: &Says) -> bool {
+    /// Whether what the source says bears this out at `now`.
+    pub fn holds(&self, says: &Says, now: Timestamp) -> bool {
         match self {
-            Expect::Done => says.ended == Some(Ended::Done),
+            Expect::Done => matches!(says.ended, Some(Ended::Done(_))),
             Expect::Open => says.ended.is_none(),
-            Expect::Whose(party) => says.ended.is_none() && &says.whose == party,
+            Expect::Whose(party) => says.ended.is_none() && &says.whose_at(now) == party,
         }
     }
 }
