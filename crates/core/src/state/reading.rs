@@ -54,18 +54,22 @@ struct Newest {
     at: Timestamp,
 }
 
-/// A source's newest sweep, and the newest one whose outcome turned: both
-/// are kept, so both survive a restart.
+/// A source's newest sweep, the newest one whose outcome turned, and the
+/// newest turned one that read it: each is kept, so each survives a
+/// restart. Since the sweeps between turns are collected, a thing whose
+/// source has gone dark was last confirmed, as far as the record holds,
+/// by the turned sweep that read it.
 #[derive(Clone, Debug, PartialEq)]
 struct Swept {
     newest: (Timestamp, Sweep),
     turned: Option<(Timestamp, Sweep)>,
+    read: Option<(Timestamp, Sweep)>,
 }
 
 impl Swept {
     /// The newest time a kept sweep confirmed `thing`.
     fn confirmed(&self, thing: &Thing) -> Option<Timestamp> {
-        [Some(&self.newest), self.turned.as_ref()]
+        [Some(&self.newest), self.read.as_ref()]
             .into_iter()
             .flatten()
             .filter(|(_, sweep)| {
@@ -84,19 +88,14 @@ impl State {
             Fact::Reading(reading) => self.read(reading, record)?,
             Fact::Sweep(sweep) => {
                 let entry = (record.at, sweep.clone());
-                let swept = match self.outside.sweeps.get(&sweep.source) {
-                    Some(before) => Swept {
-                        newest: entry.clone(),
-                        turned: if sweep.turned {
-                            Some(entry)
-                        } else {
-                            before.turned.clone()
-                        },
-                    },
-                    None => Swept {
-                        turned: sweep.turned.then(|| entry.clone()),
-                        newest: entry,
-                    },
+                let before = self.outside.sweeps.get(&sweep.source);
+                let read = matches!(sweep.outcome, Outcome::Read { .. });
+                let swept = Swept {
+                    turned: (sweep.turned.then(|| entry.clone()))
+                        .or_else(|| before.and_then(|b| b.turned.clone())),
+                    read: ((sweep.turned && read).then(|| entry.clone()))
+                        .or_else(|| before.and_then(|b| b.read.clone())),
+                    newest: entry,
                 };
                 self.outside.sweeps.insert(sweep.source.clone(), swept);
             }
@@ -252,11 +251,7 @@ impl State {
         if let Some((why, since)) = self.unseen(source) {
             return Some(Stale::Unseen { why, since });
         }
-        let every = self.described(limb).and_then(|d| {
-            (d.description.sets.iter()).find_map(|s| s.sight.of(source).map(|r| r.every))
-        })?;
-        let connected = self.connected(limb).map(|(_, mark)| mark.at)?;
-        let since = swept.map_or(connected, |s| s.newest.0.max(connected));
+        let (since, every) = self.sweep_owed(limb, source)?;
         if now.0 - since.0 > every as i64 {
             return Some(Stale::Late {
                 expected: every,
@@ -347,14 +342,38 @@ impl State {
         let starts = (self.outside.readings.values())
             .filter(|n| n.says.ended.is_none())
             .filter_map(|n| n.says.not_before);
-        let late = (self.outside.sweeps.iter()).filter_map(|(source, s)| {
-            let limb = self.reader(source, None)?;
-            let every = self.described(limb).and_then(|d| {
-                (d.description.sets.iter()).find_map(|set| set.sight.of(source).map(|r| r.every))
-            })?;
-            Some(Timestamp(s.newest.0.0 + every as i64 + 1))
+        let late = (self.outside.sweeps.keys()).filter_map(|source| {
+            let (since, every) = self.sweep_owed(self.reader(source, None)?, source)?;
+            Some(Timestamp(since.0 + every as i64 + 1))
         });
         limits.chain(starts).chain(late).collect()
+    }
+
+    /// Since when `limb` has owed a sweep of `source`, and how often its
+    /// sight says it sweeps: from its newest sweep, or from when it
+    /// connected if that is later.
+    fn sweep_owed(&self, limb: LimbId, source: &Source) -> Option<(Timestamp, u64)> {
+        let every = self.described(limb).and_then(|d| {
+            (d.description.sets.iter()).find_map(|s| s.sight.of(source).map(|r| r.every))
+        })?;
+        let connected = self.connected(limb).map(|(_, mark)| mark.at)?;
+        let swept = self.outside.sweeps.get(source);
+        Some((
+            swept.map_or(connected, |s| s.newest.0.max(connected)),
+            every,
+        ))
+    }
+
+    /// The limbs kept connected for what they read, with no task needing
+    /// them: those whose description reads a source, and those not yet
+    /// described, whose sight the brain cannot know until it hears them.
+    pub(super) fn reading_limbs(&self) -> impl Iterator<Item = LimbId> + '_ {
+        (self.limbs())
+            .filter(|l| {
+                self.described(l.id)
+                    .is_none_or(|d| (d.description.sets.iter()).any(|set| !set.sight.is_empty()))
+            })
+            .map(|l| l.id)
     }
 
     /// The sources no code reads, and why.

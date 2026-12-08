@@ -155,6 +155,7 @@ pub fn rows(
         },
         "brain": brain.map(|l| l.to_string()),
         "usage": usage(state, value, brain),
+        "outside": outside(state, now),
     });
     rows.insert(FaceKey::Harness, FaceRow::Harness(harness));
     // A sent draft is a delivery in its session; a discarded one is gone.
@@ -896,4 +897,19 @@ fn limb_name(state: &State, limb: LimbId) -> String {
     (state.limb(limb).map(|l| &l.name))
         .or(state.legacy(limb).map(|l| &l.name))
         .map_or_else(|| limb.to_string(), String::clone)
+}
+
+/// What the harness knows of outside things, each with its source and the
+/// time it was last confirmed, and the sources no code reads.
+fn outside(state: &State, now: Timestamp) -> Value {
+    let known: Vec<Value> = (state.things())
+        .filter_map(|t| Some(json!({"thing": t.to_string(), "known": state.known(t, now)?})))
+        .collect();
+    let sweeps: Vec<Value> = (state.sweeps())
+        .map(|(source, at, sweep)| json!({"source": source, "at": at.0, "sweep": sweep}))
+        .collect();
+    let blind: Vec<Value> = (state.blind())
+        .map(|(source, why)| json!({"source": source, "why": why}))
+        .collect();
+    json!({"known": known, "sweeps": sweeps, "blind": blind})
 }

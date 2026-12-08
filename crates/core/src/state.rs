@@ -3890,6 +3890,7 @@ impl State {
                 todo.push(Todo::Dispatch(*id));
             }
         }
+        needed.extend(self.reading_limbs());
         let connect = needed
             .into_iter()
             .filter(|l| self.runs(*l) == Some(Runs::Process) && self.connected(*l).is_none());
