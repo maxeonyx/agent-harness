@@ -112,6 +112,14 @@ pub(super) fn source(fact: &Fact) -> Option<&Source> {
     })
 }
 
+/// When a reader saw what `record` says: the limb's own clock when it
+/// stated it, so a backlog sent after the link was cut is as old as it is;
+/// but never later than the brain took it in, so a limb whose clock runs
+/// ahead cannot make a thing look fresher than the brain has it.
+fn seen_at(record: &Stated) -> Timestamp {
+    record.said_at.min(record.at)
+}
+
 impl State {
     /// Fold a fact about the outside world or Max's words said elsewhere.
     /// Who may state it was checked already ([`State::authorised`]).
@@ -119,7 +127,7 @@ impl State {
         match record.fact {
             Fact::Reading(reading) => self.read(reading, record)?,
             Fact::Sweep(sweep) => {
-                let entry = Some((record.at, sweep.clone()));
+                let entry = Some((seen_at(record), sweep.clone()));
                 let mut swept =
                     (self.outside.sweeps.get(&sweep.source).cloned()).unwrap_or_default();
                 match sweep.outcome {
@@ -164,9 +172,20 @@ impl State {
     /// the thing's resource moves to it, so a context that was shown the
     /// thing is told, as of any resource. A reading that says what the
     /// newest already says is refused: readings are stated on change.
+    /// A reading whose source says the thing changed before the held
+    /// reading's change is refused too: a stale answer must not replace
+    /// newer state. An equal change time is taken, since not every change
+    /// moves the source's own timestamp.
     fn read(&mut self, reading: &Reading, record: &Stated) -> Result<(), Rejected> {
-        if (self.outside.readings.get(&reading.thing)).is_some_and(|n| n.id == reading.says) {
-            return Err(Rejected::Unchanged);
+        if let Some(held) = self.outside.readings.get(&reading.thing) {
+            if held.id == reading.says {
+                return Err(Rejected::Unchanged);
+            }
+            if let (Some(held), Some(this)) = (held.changed_at, reading.changed_at)
+                && this < held
+            {
+                return Err(Rejected::Older);
+            }
         }
         let bytes = (record.values.iter())
             .find(|v| v.id() == reading.says)
@@ -180,7 +199,7 @@ impl State {
                 id: reading.says,
                 says,
                 changed_at: reading.changed_at,
-                at: record.at,
+                at: seen_at(record),
             },
         );
         self.outside.refused.remove(&reading.thing.to_string());
@@ -200,7 +219,9 @@ impl State {
     }
 
     /// A reader fact the brain refused: shown until one about the same
-    /// thing or source is taken.
+    /// thing or source is taken. A restated reading the brain holds already
+    /// is harmless, so it never hides the refusal that says why a newer
+    /// version was not taken.
     pub(super) fn refused_outside(&mut self, at: Timestamp, fact: &Fact, why: &Rejected) {
         let (about, kind) = match fact {
             Fact::Reading(r) => (r.thing.to_string(), "reading"),
@@ -209,6 +230,9 @@ impl State {
             Fact::Said(s) => (s.place.thing.to_string(), "saying"),
             _ => return,
         };
+        if *why == Rejected::Unchanged && self.outside.refused.contains_key(&about) {
+            return;
+        }
         let refused = Refused {
             at,
             fact: kind,
@@ -319,8 +343,12 @@ impl State {
 
     /// Why what the harness knows of `thing` may be out of date at `now`:
     /// no limb reads its source, its source cannot be read, the source has
-    /// moved on from the reading held, its reader has gone quiet, or
-    /// nothing watches it.
+    /// moved on from the reading held, its reader has gone quiet, or its
+    /// reader's newest pass did not look at the version held.
+    ///
+    /// The invariant: `None` only where the source's newest `Read` sweep
+    /// lists the thing at the version the brain holds. Every other way out
+    /// names a mark.
     fn stale_of(&self, thing: &Thing, newest: &Newest, now: Timestamp) -> Option<Stale> {
         let source = &thing.source;
         let Some(limb) = self.writer(source) else {
@@ -328,28 +356,27 @@ impl State {
                 since: self.unconnected_since(source),
             });
         };
-        let swept = self.outside.sweeps.get(source);
         if let Some((why, last_read)) = self.unseen(source) {
             return Some(Stale::Unseen { why, last_read });
         }
-        let found = swept.and_then(|s| s.found(thing));
+        let found = (self.outside.sweeps.get(source)).and_then(|s| s.found(thing));
+        // A sweep that found another version than the one held, and is not
+        // older than the reading: the source moved on and the brain did not
+        // take the change.
         if let Some((at, seen)) = found
             && seen != newest.id
-            && at > newest.at
+            && at >= newest.at
         {
             return Some(Stale::Untaken { seen });
         }
-        if let Some((due, expected)) = self.sweep_due(limb, source)
-            && now > due
-        {
+        if let Some((expected, last_swept)) = self.late(limb, source, now) {
             return Some(Stale::Late {
                 expected,
-                last_swept: swept.and_then(Swept::newest).map(|(at, _)| *at),
+                last_swept,
             });
         }
-        let named = self.named_things().contains(thing);
         let confirmed = found.is_some_and(|(_, version)| version == newest.id);
-        (!named && !confirmed).then_some(Stale::Unwatched)
+        (!confirmed).then_some(Stale::Unwatched)
     }
 
     /// Since when no limb has read `source`: when the last one that offered
@@ -382,18 +409,6 @@ impl State {
         })
     }
 
-    /// The things the brain names: in what a live context was shown. A
-    /// page's links to things join these when the face resolves them.
-    fn named_things(&self) -> BTreeSet<Thing> {
-        (self.live().filter_map(|t| t.context()))
-            .flat_map(|c| c.knows.keys())
-            .filter_map(|key| match key {
-                ResourceKey::Outside(thing) => Some(thing.clone()),
-                ResourceKey::Limb { .. } => None,
-            })
-            .collect()
-    }
-
     /// How far `log` has been imported.
     pub fn tail(&self, log: &Thing) -> Option<&Tail> {
         self.outside.tails.get(log)
@@ -415,22 +430,34 @@ impl State {
         let starts = (self.outside.readings.values())
             .filter(|n| n.says.ended.is_none())
             .filter_map(|n| n.says.not_before);
-        let late = (self.outside.writers.iter())
-            .filter_map(|(source, limb)| Some(Timestamp(self.sweep_due(*limb, source)?.0.0 + 1)));
+        let late = (self.outside.writers.iter()).filter_map(|(source, limb)| {
+            let every = self.offers(*limb, source)?;
+            Some(Timestamp(self.last_swept(source)?.0 + every as i64 + 1))
+        });
         limits.chain(starts).chain(late).collect()
     }
 
-    /// When `limb` falls late on sweeping `source`, and the interval its
-    /// sight declares: one interval after its newer kept sweep, or after it
-    /// connected if that is later.
-    fn sweep_due(&self, limb: LimbId, source: &Source) -> Option<(Timestamp, u64)> {
+    /// Whether `limb`, granted `source`, is late sweeping it at `now`: the
+    /// interval its sight declares, and the newest kept sweep, if more than
+    /// that has passed since it. Judged from the sweep facts alone, so a
+    /// sweep due while the brain was down or the link was cut shows late
+    /// until the next one lands; a source never swept is late from the
+    /// start, shown with no last sweep.
+    fn late(
+        &self,
+        limb: LimbId,
+        source: &Source,
+        now: Timestamp,
+    ) -> Option<(u64, Option<Timestamp>)> {
         let every = self.offers(limb, source)?;
-        let connected = self.connected(limb).map(|(_, mark)| mark.at)?;
-        let swept = (self.outside.sweeps.get(source))
-            .and_then(Swept::newest)
-            .map(|(at, _)| *at);
-        let from = swept.map_or(connected, |at| at.max(connected));
-        Some((Timestamp(from.0 + every as i64), every))
+        let last = self.last_swept(source);
+        (last.is_none_or(|at| now.0 > at.0 + every as i64)).then_some((every, last))
+    }
+
+    /// The newest kept sweep of `source`, of either kind.
+    fn last_swept(&self, source: &Source) -> Option<Timestamp> {
+        let swept = self.outside.sweeps.get(source)?;
+        swept.newest().map(|(at, _)| *at)
     }
 
     /// The limbs kept connected for what they read, with no task needing

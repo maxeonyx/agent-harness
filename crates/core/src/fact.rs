@@ -66,6 +66,11 @@ use crate::words::{Fix, Redacted, Said};
 pub struct Stated<'a> {
     pub seq: Seq,
     pub at: Timestamp,
+    /// When the replica that said it said it, on that replica's own clock:
+    /// `at`, for the brain's own. A limb's clock may run ahead of the
+    /// brain's or behind it, so only a fold that must say when something
+    /// was seen outside reads it ([`crate::outside::Reading`]).
+    pub said_at: Timestamp,
     pub by: Author,
     pub fact: &'a Fact,
     /// The fact's identity, and the id of whatever it creates. Its replica is
@@ -345,6 +350,10 @@ pub enum Rejected {
     /// States a reading of a thing that says what the brain's newest
     /// reading of it says: a reading is stated only when the thing changed.
     Unchanged,
+    /// States a reading of a thing whose source says it changed before the
+    /// brain's newest reading of it did: a stale answer from the source,
+    /// which must not replace newer state.
+    Older,
     /// Addresses a task that is done, a call that has settled, or a scope
     /// that has closed.
     Finished,
@@ -493,6 +502,7 @@ impl std::fmt::Display for Rejected {
             Rejected::Unheard => "quotes words Max did not say to the quoting task",
             Rejected::Author => "its author may not state it",
             Rejected::Unchanged => "the brain's newest reading of the thing says this already",
+            Rejected::Older => "the brain holds a later change of the thing than this reading",
             Rejected::Minted => "creates something under an id its event did not mint",
             Rejected::Idle => {
                 "the task would wait on nothing; mark it done, or say something with the change"

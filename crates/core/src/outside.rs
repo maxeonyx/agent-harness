@@ -217,7 +217,10 @@ pub struct Reading {
     /// source's clock: GitHub's `updatedAt`. Not when any one part of it
     /// became so (a review request's time is its [`Involved::since`]).
     /// `None` where the source does not say. When it was read is the
-    /// record's own time.
+    /// record's own time: the limb's clock when it stated it, never later
+    /// than the brain took it in. A reading whose `changed_at` is before the
+    /// held reading's is refused ([`crate::fact::Rejected::Older`]); an
+    /// equal one is taken.
     pub changed_at: Option<Timestamp>,
     pub by: Performer,
 }
@@ -280,9 +283,12 @@ pub struct Prefix {
 /// list heading 5 asks for more, and keeping it would need either a flag
 /// written by the reader or a row per poll.
 ///
-/// A thing that leaves the newest `Read` sweep's confirmed set shows the
-/// `as_of` of its newest reading, marked [`Stale::Unwatched`] if nothing
-/// watches it any more.
+/// A thing is fresh only where the newest `Read` sweep lists it at the
+/// version held. One that leaves its confirmed set shows the `as_of` of its
+/// newest reading, marked [`Stale::Unwatched`].
+///
+/// A sweep's time, like a reading's, is when the reader saw it: the limb's
+/// own clock, never later than the brain took it in.
 ///
 /// Serves: list 5.2 (as of when), 5.7 (what it cannot see, it says).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,7 +574,8 @@ pub struct Known {
     /// The newest reading, for citing.
     pub reading: EventId,
     pub says: Says,
-    /// When it was read, by the record's clock.
+    /// When it was read: the limb's clock when it stated the reading, or
+    /// when the brain took it in, whichever is earlier.
     pub read_at: Timestamp,
     /// When the source last changed it, on the source's clock.
     pub changed_at: Option<Timestamp>,
@@ -602,15 +609,18 @@ pub enum Stale {
     Untaken { seen: ValueId },
     /// Its reader has the grant but has not swept the source for longer
     /// than the `expected` milliseconds its [`Reads`] declares. Judged from
-    /// the newer of `last_swept` and the reader's connection, so a reader
-    /// just connected gets one interval; shown from `last_swept`, the
-    /// newest kept sweep of either kind, which a restart or reconnect does
-    /// not move: "GitHub: no sweep since 20:38:08".
+    /// `last_swept` alone, the newest kept sweep of either kind, which a
+    /// restart or reconnect does not move: a sweep due while the brain was
+    /// down shows late until the next lands. "GitHub: no sweep since
+    /// 20:38:08"; `None` is a source never swept, late from the start:
+    /// "GitHub: not swept yet".
     Late {
         expected: u64,
         last_swept: Option<Timestamp>,
     },
-    /// Its source reads fine, but no longer watches it: nothing names it.
+    /// Its source reads fine, but the newest `Read` sweep did not look at
+    /// the version held: the reader no longer watches it, or has not swept
+    /// since this reading.
     Unwatched,
 }
 

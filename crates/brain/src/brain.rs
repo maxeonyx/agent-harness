@@ -241,10 +241,12 @@ impl Opening {
             values: Vec::new(),
             facts: self.facts.clone(),
         };
+        let clock = now();
         let folding = Folding {
             here: at,
-            clock: now(),
+            clock,
             at,
+            said_clock: clock,
             said: &batch,
         };
         schema::Harness::fold(&mut state, folding)?;

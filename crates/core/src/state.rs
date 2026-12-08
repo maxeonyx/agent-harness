@@ -634,6 +634,7 @@ impl State {
             here,
             clock,
             at,
+            said_clock,
             said,
         } = folding;
         let refuse = |fact: usize, why| Refusal {
@@ -674,6 +675,7 @@ impl State {
                     i: i as u32,
                 },
                 at: clock,
+                said_at: said_clock,
                 by,
                 fact,
                 event: at.event(i as u32),
