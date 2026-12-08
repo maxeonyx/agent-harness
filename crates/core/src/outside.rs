@@ -218,6 +218,12 @@ pub struct Reading {
 /// old as the words, and the next pass imports the rest again. Kept when
 /// its batch carries sayings, otherwise only the newest per thing.
 ///
+/// The brain gives the newest one back to the limb granted its source as
+/// `LimbRow::Tail`: a position to resume from, which a reading's
+/// `Watch` version (a version to compare) is not. The limb runtime, not
+/// the importer, lays the limb's own said-but-unincluded facts over both
+/// rows: those land or are refused, and a refusal counts as included.
+///
 /// Serves: list 1.2 (every word kept), and the rule that an import of the
 /// same transcript twice, the second time longer, changes nothing but the
 /// new words.
@@ -426,7 +432,7 @@ impl Says {
     pub fn tone(&self, now: Timestamp) -> Tone {
         match (&self.ended, self.whose_at(now)) {
             (Some(Ended::Done(_)), _) => Tone::Done,
-            (Some(Ended::Dropped), _) => Tone::Quiet,
+            (Some(Ended::Dropped | Ended::Gone), _) => Tone::Quiet,
             (None, Party::Max) => Tone::Yours,
             (None, _) if self.failing => Tone::Failed,
             (None, Party::Task(_)) => Tone::Working,
@@ -445,6 +451,12 @@ pub enum Ended {
     Done(Option<Shown>),
     /// It stopped without that: closed unmerged, cancelled.
     Dropped,
+    /// The source no longer answers for it to this reader's account:
+    /// deleted, or access lost (GitHub answers both with null). A reading
+    /// of its own, so it leaves the watch like any ended thing, and a
+    /// mismatch view sees "expected open, found gone"; a later reading
+    /// that finds it again reopens it.
+    Gone,
 }
 
 /// Something Max can look at that shows a thing is done (list 5.3).
