@@ -18,8 +18,9 @@
 //! `withdraw` withdraws it. The `ask` call watches the goal: in the
 //! foreground the asker waits; in the background it carries on and the
 //! answer lands as the call's result, so an agent asks a block of questions
-//! and works on. A user-facing chat's turn end is the same gate without an
-//! ask: the goal it attempts is held by Max until he replies.
+//! and works on. A turn that ends waiting on him is an ask too: where the
+//! agent wrote none, code makes one from the turn end ([`Framed::TurnEnd`]),
+//! so nothing waits on him in a box at the end of a turn outside the order.
 //!
 //! **Outlives its asker.** The ask belongs to the goal, not to the call:
 //! his answer reaches the asker if it still runs, and otherwise the goal's
@@ -32,10 +33,17 @@
 //! the ask at once only if it stops something ([`stops`]); otherwise it is
 //! drawn as the ask with that answer filled, and goes ahead on his press.
 //!
-//! **Limit.** A plain message to the chat that will act ("yes, merge it",
-//! dictated) is that chat's to read, and is outside this model: nothing
-//! here stops an agent acting on words it mis-heard in its own chat. The
-//! read-back covers rulings and asks only.
+//! **Words in the chat that acts.** Only what can be undone acts on words
+//! he has not seen. Whether an act can be undone is code's to say, from the
+//! kind of act ([`Reach`]), never the asker's. An act that cannot be undone
+//! (merge, send, deploy, delete, anything outward) goes ahead on a
+//! [`GoAhead`]: words he typed or saw as text, a press, or a tier ruling
+//! for that kind of act. On words he dictated and did not see, the agent
+//! shows the filled-in act as an ask for one press (`Want::Approve` with the
+//! prepared call), which is not a new question each time: a tier ruling
+//! for the kind loosens it. Each outward call records the go-ahead it went
+//! on, so a check finds one that went on unseen words; the harness does not
+//! block the call, since a tool an agent holds always works (AGENTS.md).
 //!
 //! **Fact.** An ask, a hand-back and a dispute are items (`Fact::Item`); his
 //! answer rides in his delivery ([`Answer`]); other endings are
@@ -45,8 +53,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ask::{Verdict, Want};
-use crate::id::{EventId, ItemId, ValueId};
-use crate::item::Span;
+use crate::id::{DeliveryId, EventId, ItemId, ValueId};
+use crate::item::{How, Span};
 use crate::ruling::Stake;
 
 /// A question or an action for Max, framing one goal he holds.
@@ -70,12 +78,16 @@ pub struct Ask {
     pub shows: Option<ValueId>,
     /// The answers, with the recommendation filled.
     pub want: Want,
-    /// The kind of decision, by the name his tier rulings use
-    /// ([`crate::ruling::Scope::act`]), if it claims one.
+    /// The kind of act it decides, by the name code classifies acts by and
+    /// his tier rulings use ([`crate::ruling::Scope::act`]). Code gives it
+    /// its [`Reach`]; `None`, or a kind code does not know, reaches as far
+    /// as anything can.
     pub act: Option<String>,
-    /// What the decision puts at stake: decides whether it may take a
-    /// default and whether anyone may stand in.
+    /// What else the asker says it puts at stake (his name, a trade
+    /// between goals, money): these only add caution, never remove it.
     pub stakes: Vec<Stake>,
+    /// Whether an agent wrote it or code made it from a turn end.
+    pub framed: Framed,
     /// What happens without him, and after how long.
     pub otherwise: Option<Otherwise>,
     /// The asker is not sure this is his to decide, and says why: it is
@@ -84,12 +96,56 @@ pub struct Ask {
     pub unsure: Option<ValueId>,
 }
 
-impl Ask {
-    /// Whether the advocate may answer it for him while he is away: only
-    /// what can be undone, never anything with a stake. Every stand-in is
-    /// reviewed by him on his return, as one batch (12.12).
-    pub fn may_stand_in(&self) -> bool {
-        self.stakes.is_empty()
+/// Who framed an ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Framed {
+    /// The agent called `ask`.
+    Asked,
+    /// A turn ended waiting on him with no ask: code made this one from the
+    /// turn's last message, so it takes a place in his order.
+    TurnEnd(DeliveryId),
+}
+
+/// How far an act reaches, as code classifies its kind: never as an asker
+/// lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Reach {
+    /// It can be undone and stays inside: a branch, a draft, a local file.
+    Undoable,
+    /// It reaches another person: a review request, a message, a marked
+    /// ready PR, a change record's edit.
+    Outward,
+    /// It cannot be undone: a merge to a protected branch, a deploy, a
+    /// send, a delete.
+    Irreversible,
+}
+
+/// Whether the advocate may answer for him while he is away: only what can
+/// be undone. What reaches another person or cannot be undone waits for him.
+pub fn may_stand_in(reach: Reach) -> bool {
+    reach == Reach::Undoable
+}
+
+/// What an act that cannot be undone went ahead on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoAhead {
+    /// His words in the chat that acts, and how they reached it.
+    Words { words: Span, how: How },
+    /// His press on the ask that showed the filled-in act ([`Answer`]).
+    Press(ItemId),
+    /// His tier ruling for this kind of act: decide and tell.
+    Tier(ItemId),
+}
+
+impl GoAhead {
+    /// Whether an act of this reach may go ahead on it: anything undoable
+    /// may; otherwise a press, a tier, or words he saw as text.
+    pub fn suffices(&self, reach: Reach) -> bool {
+        match self {
+            _ if reach == Reach::Undoable => true,
+            GoAhead::Words { how, .. } => how.seen(),
+            GoAhead::Press(_) | GoAhead::Tier(_) => true,
+        }
     }
 }
 
@@ -133,7 +189,10 @@ pub enum Settlement {
     /// read-back, and goes ahead only on his press.
     Heard { words: Span, verdict: Verdict },
     /// While he was away, the advocate answered for him, only where
-    /// [`Ask::may_stand_in`]. Open for his review when he is back.
+    /// [`may_stand_in`]. On his return it arrives in the one summary as a
+    /// difference (what was decided for him, what it changed), and code
+    /// picks a sample of them to show in full (13.5.1); he reverses any
+    /// with a later answer, which scores the advocate (12.12).
     StoodIn {
         verdict: Verdict,
         words: Option<ValueId>,
@@ -201,9 +260,11 @@ pub enum Clash {
     /// for ever. The ways out: let the goal go too, resume the need, or
     /// restate the goal without it.
     NeedLetGo { goal: ItemId, need: ItemId },
-    /// A goal's clock passed with this need still open: was it done, or
-    /// missed?
-    Missed { goal: ItemId, need: ItemId },
+    /// A date passed with this goal open: a due, or a clock that something
+    /// open was needed by (`by`). Done, missed, or a new date? Nothing is
+    /// ever marked overdue; until this is settled, a band line orders by
+    /// how long they have waited.
+    Passed { goal: ItemId, by: Option<ItemId> },
     /// An agent disputes a statement of his.
     Disputed { dispute: ItemId },
     /// Two live statements are at odds: two rulings on one goal, a goal his

@@ -14,13 +14,20 @@
 //! urgent today, aimed at zero (6.9.1), with a cut line past which each
 //! comes as a choice.
 //!
-//! **Who waits.** A goal of his is in the band when a goal another party
-//! performs (a person, an outside party, or a clock nobody is named for)
-//! needs it, directly or through any chain of goals waiting on it, and a
-//! remake has placed it. "Performs" is the performer of the next step
-//! ([`crate::goal::Goal::by`]), not the position: a goal with an open need
-//! is always waiting, so position would never let a chain count. An outside
-//! party with a time (the change board at 11:00) counts: it is someone else's clock.
+//! **Who waits.** [`waited_on`] says it: a goal of his is in the band when
+//! a goal a named other party performs (a person, an outside body, or a
+//! clock somebody else holds: the change board at 11:00, a change window) needs it,
+//! directly or through any chain of open goals, and a remake has placed it.
+//! A date on a goal of his own, with nobody holding it, puts nothing in the
+//! band: it is an input to the numbers (a thing with a time today takes the
+//! first numbers).
+//!
+//! **Band order.** A date someone else holds that is still to come and
+//! within the horizon, soonest first; then how long they have waited
+//! (`waiting_since`, from evidence), longest first; then lines whose wait
+//! has no evidence, last, listed for the planner. A date that has passed
+//! does not sort first for ever: it is a clash
+//! ([`crate::gate::Clash::Passed`]) and the line orders by its wait.
 //!
 //! **Facts and weights.** His rulings apply at once
 //! ([`crate::ruling::Ruling`]): urgent today goes in the band now. His
@@ -38,6 +45,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::goal::By;
 use crate::id::{ItemId, Seq, Timestamp, ValueId};
 use crate::item::Party;
 
@@ -195,8 +205,102 @@ pub struct Line {
     pub waiting: Vec<Party>,
     /// The soonest date they hold: a `due` or a clock.
     pub due: Option<Timestamp>,
-    /// Since when they have waited.
-    pub since: Timestamp,
+    /// Since when they have waited, by evidence; `None`: nothing shows it.
+    pub since: Option<Timestamp>,
+}
+
+/// One goal as [`waited_on`] reads it: the fold builds these from items,
+/// readings and positions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub by: Option<By>,
+    pub needs: Vec<ItemId>,
+    /// Not met, parked or dropped. A clock that has passed is met.
+    pub open: bool,
+    /// Its position is `Held(Max)`.
+    pub his: bool,
+    /// Its `due`, or its clock's time.
+    pub due: Option<Timestamp>,
+    pub waiting_since: Option<Timestamp>,
+}
+
+/// A goal of his that someone else waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waited {
+    /// Who waits: each waiting goal's performer, or its clock's holder.
+    pub waiting: Vec<Party>,
+    /// The soonest date among the waiting goals.
+    pub due: Option<Timestamp>,
+    /// The earliest evidence of a wait among them.
+    pub since: Option<Timestamp>,
+    /// The longest chain found, from the waiting goal to his: the why a
+    /// band line shows ("Pat approves the change ← submit the change ← #7").
+    pub via: Vec<ItemId>,
+}
+
+/// Which goals of his someone else waits on, and who, through any chain of
+/// open needs. Build task 3 calls this from the fold; [`Order::new`] orders
+/// its lines.
+pub fn waited_on(nodes: &BTreeMap<ItemId, Node>) -> BTreeMap<ItemId, Waited> {
+    let mut band: BTreeMap<ItemId, Waited> = BTreeMap::new();
+    for (start, node) in nodes {
+        let Some(by) = node
+            .by
+            .as_ref()
+            .filter(|by| node.open && by.is_someone_else())
+        else {
+            continue;
+        };
+        let who = match by {
+            By::Clock(clock) => clock.holder.clone().map(Party::Outside),
+            other => other.party(),
+        };
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<(ItemId, Vec<ItemId>)> = node
+            .needs
+            .iter()
+            .map(|need| (*need, vec![*start, *need]))
+            .collect();
+        while let Some((at, path)) = stack.pop() {
+            let Some(need) = nodes.get(&at).filter(|need| need.open) else {
+                continue;
+            };
+            if !seen.insert(at) {
+                continue;
+            }
+            if need.his {
+                let line = band.entry(at).or_insert_with(|| Waited {
+                    waiting: Vec::new(),
+                    due: None,
+                    since: None,
+                    via: Vec::new(),
+                });
+                if let Some(who) = &who {
+                    if !line.waiting.contains(who) {
+                        line.waiting.push(who.clone());
+                    }
+                }
+                line.due = earliest(line.due, node.due);
+                line.since = earliest(line.since, node.waiting_since);
+                if path.len() > line.via.len() {
+                    line.via = path.clone();
+                }
+            }
+            for next in &need.needs {
+                let mut longer = path.clone();
+                longer.push(*next);
+                stack.push((*next, longer));
+            }
+        }
+    }
+    band
+}
+
+fn earliest(a: Option<Timestamp>, b: Option<Timestamp>) -> Option<Timestamp> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,19 +310,19 @@ pub struct Numbered {
 }
 
 impl Order {
-    /// The order from the band's lines, the horizon and the cut, today's
-    /// open tickets and the choices, each in any order.
+    /// The order from the band's lines, now, the horizon and the cut,
+    /// today's open tickets and the choices, each in any order.
     pub fn new(
         quiet: bool,
         mut band: Vec<Line>,
-        horizon: Timestamp,
+        (now, horizon): (Timestamp, Timestamp),
         cut: usize,
         mut open: Vec<Numbered>,
         choices: Vec<ItemId>,
     ) -> Order {
         band.sort_by_key(|line| {
-            let due = line.due.filter(|due| *due <= horizon);
-            (due.is_none(), due, line.since)
+            let due = line.due.filter(|due| *due > now && *due <= horizon);
+            (due.is_none(), due, line.since.is_none(), line.since)
         });
         let past_cut = band.split_off(cut.min(band.len()));
         open.sort_by_key(|numbered| numbered.number);

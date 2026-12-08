@@ -4,8 +4,8 @@
 //! five-minute piece, linked into a graph rather than nested: a goal
 //! `serves` goals and values (many to many) and `needs` goals. Every wait is
 //! a line to a node: a person's answer, a release window, a change board are
-//! goals of their own, performed by that person or outside party or ended
-//! by a clock, so the diagram draws a wait as a line ("prefer lines on
+//! goals of their own, performed by that person or outside party or by a
+//! clock someone holds ([`By::Clock`]), so the diagram draws a wait as a line ("prefer lines on
 //! graphs to words", 6.4). A [`Value`] never finishes; the why of a goal is
 //! the goals and values it feeds, ending at a terminal value. Every
 //! judgement about a goal (its size in each scarce thing, its importance,
@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ask::Verdict;
 use crate::id::{EventId, ItemId, TaskId, Timestamp, ValueId};
-use crate::item::{Party, Span, Thing};
+use crate::item::{Ground, Handle, Imported, Party, Span, Thing};
 use crate::order::{Day, Window};
 use crate::ruling::DropWhy;
 
@@ -65,25 +65,32 @@ pub struct Goal {
     pub tried_in: Vec<Thing>,
     /// The goals and values it feeds: its why (7, 7.1).
     pub serves: Vec<ItemId>,
-    /// The goals that must be met first (6.4). An attempt refused by
-    /// someone outside (an access it lacks, a policy that blocks it) adds a
-    /// need here on a goal that party performs, so a decision he has made
-    /// is not asked of him again.
+    /// The goals that must be met first (6.4). An act an attempt tried and
+    /// someone outside refused is not a need typed here: it is evidence
+    /// ([`crate::item::ItemEvent::Refused`]), and the goal is held by the
+    /// refuser until what would release it is met.
     pub needs: Vec<ItemId>,
-    /// Who performs its next step: `Max`, a `Person` or an `Outside` party.
-    /// `None`: the harness, an agent or code that the scheduler starts.
-    pub by: Option<Party>,
+    /// Who performs its next step. `None`: not yet known (unrefined), which
+    /// is nobody's until the planner refines it.
+    pub by: Option<By>,
     /// Why the step is his, when `by` is Max (13.1).
     pub why_me: Option<WhyMe>,
-    /// When the party performing it wants its needs met by: a date someone
-    /// else holds. Refused on a goal Max performs: "I love opportunities, I
-    /// hate obligations. No deadlines on my own work." A due on a goal whose
-    /// needs reach one of his rests on a reading, his words or an import,
-    /// never an agent's assumption, so no agent invents an obligation for
-    /// him.
-    pub due: Option<Timestamp>,
+    /// The time it is for. On a goal someone else performs, the date by
+    /// which they want its needs met: with a chain to a goal of his, the
+    /// band orders by it. On a goal of his, a time it happens at ("deploy at
+    /// 06:15"): an input to the numbers, never someone waiting and never
+    /// shown as overdue ("No deadlines on my own work"). A date that passes
+    /// with the goal open is one clash ([`crate::gate::Clash::Passed`]):
+    /// done, missed, or a new date.
+    pub due: Option<Date>,
     /// Not to be started before: "starts 10 Dec".
-    pub not_before: Option<Timestamp>,
+    pub not_before: Option<Date>,
+    /// When its performer began to need what it needs, on a goal someone
+    /// else performs: the request read from GitHub, the day he promised it,
+    /// the day he decided it. The band orders by it after dates; never the
+    /// time the goal was stated, so an import does not make a month-old
+    /// wait look new.
+    pub waiting_since: Option<Date>,
     /// When it comes round again. A recurring goal is never met: each
     /// occurrence is a goal serving it, stated by code when it falls due
     /// (2.10).
@@ -113,12 +120,113 @@ pub enum Sight {
     Check,
     /// Only his word ([`crate::ruling::Ruling::Met`]).
     Word,
-    /// It is over when the clock passes `at`, whatever anyone did: a change
-    /// window, a board meeting, a release slot, a date someone holds. Until
-    /// then a goal with no performer is held by the clock
-    /// ([`Party::Time`]). A need still open when it passes is listed as
-    /// missed ([`crate::gate::Clash::Missed`]).
-    Over { at: Timestamp },
+}
+
+/// Who performs a goal's next step.
+///
+/// **Concept.** Stated, unlike [`Position`], which is derived. The harness
+/// and a clock are different answers: a goal the harness performs is
+/// nobody's until the scheduler starts an attempt; a goal a clock performs
+/// is over when the clock passes, whatever anyone did. At the join with
+/// `MC-staff-outside` this maps onto its `Party` ([`By::party`]); it stays
+/// its own type because two of its answers (the harness, a clock and who
+/// holds it) are not parties.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum By {
+    Max,
+    /// A colleague, by their handle on the source that named them.
+    Person(Handle),
+    /// A team, a body or a system some source names: the change board, CI, a
+    /// vendor. Never an event's description: "the forwarder exclusion PR
+    /// is drafted" is a goal with its own performer, not a party.
+    Outside(Handle),
+    /// An agent or code the scheduler starts: an attempt, when there is
+    /// one, holds it.
+    Harness,
+    /// A clock: a change window, a change board sitting, a release slot, a date.
+    Clock(Clock),
+}
+
+/// A time that ends a goal by passing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clock {
+    pub at: Date,
+    /// Whose clock it is: a board's sitting, a change window.
+    /// `Some`: somebody else holds it, so a goal of his it needs is in the
+    /// band. `None`: nobody's but the clock's: it ends, and it puts
+    /// nothing in the band.
+    pub holder: Option<Handle>,
+}
+
+impl By {
+    /// The party it is, where it is one; a clock and the harness are
+    /// positions ([`position`]), not performers to name.
+    pub fn party(&self) -> Option<Party> {
+        match self {
+            By::Max => Some(Party::Max),
+            By::Person(h) => Some(Party::Person(h.clone())),
+            By::Outside(h) => Some(Party::Outside(h.clone())),
+            By::Harness | By::Clock(_) => None,
+        }
+    }
+
+    /// Someone other than Max is waiting when this performs a goal that
+    /// needs one of his: a person, an outside body, or a clock somebody
+    /// else holds (the change board at 11:00 is someone else's clock).
+    pub fn is_someone_else(&self) -> bool {
+        match self {
+            By::Person(_) | By::Outside(_) => true,
+            By::Clock(clock) => clock.holder.is_some(),
+            By::Max | By::Harness => false,
+        }
+    }
+}
+
+/// A date with what shows it.
+///
+/// **Concept.** No agent invents a date for him, so every date in an item
+/// rests on a reading, his words or an import line, and there is no other
+/// way to write one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Date {
+    pub at: Timestamp,
+    pub shown_by: Dated,
+}
+
+/// What shows a date.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Dated {
+    /// A reading: GitHub's review-requested time, a change's window.
+    Reading(EventId),
+    /// His words: "promised for the 9th", "decided on the 1st".
+    Words(Span),
+    /// An import line carrying the date: `commitment_to`, a decision's
+    /// `at`, the stand-up's "for others" at the time it was written.
+    Imported(Imported),
+}
+
+/// An act an attempt tried that someone outside refused: evidence, not a
+/// need anyone typed.
+///
+/// **Concept.** A decision he has made is never asked of him again because
+/// an act it led to was refused. The goal is held by the refuser
+/// ([`Holding::refused`]) and shows what would release it; when `release`
+/// is met, or a later attempt's act goes through, the refusal is spent.
+/// A hand-over: "These PRs go to Alex"; Claude Code's auto
+/// mode refused `gh pr edit … --add-assignee alex-example`: "only his words in
+/// the session that runs the command count".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    /// The act tried, by its kind's name: `gh pr edit --add-assignee`.
+    pub act: String,
+    pub by: Party,
+    pub at: Timestamp,
+    pub why: ValueId,
+    /// What shows it: the call's result, or a reading of a transcript.
+    pub shown_by: Ground,
+    /// The goal that would release it, where one is known: "one line in
+    /// your AGENTS.md so the session you ask runs the command itself".
+    pub release: Option<ItemId>,
 }
 
 /// Why a step needs Max rather than an agent (13.1).
@@ -200,6 +308,33 @@ pub struct Value {
     pub name: ValueId,
     pub terminal: bool,
     pub serves: Vec<ItemId>,
+    /// After this many days in which it got nothing ([`Got`]), it is
+    /// raised to him (7.4.3). He states it; `None`: never raised.
+    pub raise_after_days: Option<u16>,
+}
+
+/// What one value got in a period: derived, never stated (7.4.2: "we would
+/// definitely measure it").
+///
+/// **Concept.** No shares (7.4: no). Each attempt's usage and each
+/// stretch of his matched to a goal is charged in full to every value that
+/// goal reaches through `serves`, so a piece serving two values counts for
+/// both: this measures what each got, it does not split a budget. A value
+/// with nothing for its `raise_after_days` is raised as an ask on a goal he
+/// holds ("this has had nothing since …": do something, or let it be).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Got {
+    pub value: ItemId,
+    pub from: Day,
+    pub to: Day,
+    /// Attempts that ran for goals reaching it.
+    pub attempts: u32,
+    /// His minutes in stretches matched to goals reaching it.
+    pub his_minutes: u32,
+    /// Model usage, by scarce thing.
+    pub usage: Vec<Size>,
+    /// The last day anything reached it.
+    pub last: Option<Day>,
 }
 
 /// The two marks every piece carries (7.5.1), derived from what it serves:
@@ -338,15 +473,19 @@ pub enum Met {
     Checked(EventId),
     /// His ruling.
     Ruled(ItemId),
-    /// Its clock passed ([`Sight::Over`]).
+    /// Its clock passed ([`By::Clock`]).
     Over(Timestamp),
 }
 
 /// What moves a goal now: what "doing" means, so standing means something
 /// before the first remake.
 ///
-/// A sign of life is recent when it falls within a window the scheduler's
-/// policy sets (say a working day); the type records which it was.
+/// In flight is exactly these, derived: a harness task attempting it ran or
+/// acted within the window; an attempt elsewhere changed within it, by its
+/// reading; it is in the band or has an open number; or someone else holds
+/// it (a person, an outside body, a clock, a refuser). A goal of his with
+/// none of these is next or later, never doing by assumption. The window is
+/// policy (say a working day); the type records which sign it was.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InFlight {
     /// A harness task attempting it ran or acted recently.
@@ -450,16 +589,17 @@ pub struct Holding {
     /// Its first need not yet met.
     pub open_need: Option<ItemId>,
     pub not_before: Option<Timestamp>,
-    /// Its clock, if it is seen done by one ([`Sight::Over`]).
-    pub over: Option<Timestamp>,
     /// The clock of the record being folded: no wall clock in the fold.
     pub now: Timestamp,
     /// Whose move the latest reading of a thing it is about, or of an
     /// attempt elsewhere, says.
     pub reading: Option<Party>,
+    /// Who refused its latest act, while that refusal is not spent
+    /// ([`Refusal`]).
+    pub refused: Option<Party>,
     /// Its live attempt in the harness, if any.
     pub attempt: Option<Attempt>,
-    pub by: Option<Party>,
+    pub by: Option<By>,
 }
 
 /// A live task attempting a goal.
@@ -471,9 +611,11 @@ pub struct Attempt {
 }
 
 /// Who holds a goal: its open need first; then a date not yet come; then
-/// what an outside thing says (checked, not guessed); then its live
-/// attempt; then its performer; then its clock. A goal for the harness
-/// with no attempt is nobody's until the scheduler starts one.
+/// whoever refused its act; then what an outside thing says (checked, not
+/// guessed); then its live attempt; then its performer. A clock holds its
+/// goal until it passes, when the goal is met. A goal for the harness with
+/// no attempt, or with no performer yet, is nobody's until the scheduler
+/// starts or refines it.
 pub fn position(h: &Holding) -> Position {
     if let Some(on) = h.open_need {
         return Position::Waiting { on };
@@ -481,7 +623,7 @@ pub fn position(h: &Holding) -> Position {
     if let Some(until) = h.not_before.filter(|until| *until > h.now) {
         return Position::Held(Party::Time(until));
     }
-    if let Some(party) = &h.reading {
+    if let Some(party) = h.refused.as_ref().or(h.reading.as_ref()) {
         return Position::Held(party.clone());
     }
     if let Some(attempt) = h.attempt {
@@ -491,11 +633,9 @@ pub fn position(h: &Holding) -> Position {
             Party::Task(attempt.task)
         });
     }
-    if let Some(by) = &h.by {
-        return Position::Held(by.clone());
-    }
-    match h.over.filter(|at| *at > h.now) {
-        Some(at) => Position::Held(Party::Time(at)),
+    match &h.by {
+        Some(By::Clock(clock)) => Position::Held(Party::Time(clock.at.at)),
+        Some(by) => Position::Held(by.party().unwrap_or(Party::Nobody)),
         None => Position::Held(Party::Nobody),
     }
 }
@@ -508,7 +648,7 @@ pub fn position(h: &Holding) -> Position {
 /// that policy reads is here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// A clock: a date not yet come, a goal's `Over`, or a `Back` guess for
+    /// A clock: a date not yet come, a clock's time, or a `Back` guess for
     /// a person or outside party. The brain fires a wake at that time (a
     /// record at that time, so the fold reads its clock); the planner owns
     /// what happens then: chase, guess again, or list it.

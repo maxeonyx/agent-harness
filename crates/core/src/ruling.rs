@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{ItemId, ValueId};
+use crate::id::{ItemId, Timestamp, ValueId};
 use crate::item::{Circle, Known, Thing};
 use crate::order::Day;
 
@@ -46,17 +46,23 @@ pub enum Ruling {
     /// It goes in front today, in the band ("telling the system about an
     /// urgent task today is not arguing", 11.3).
     Urgent { goal: ItemId, day: Day },
-    /// He is away: every question and every default is held until he is
-    /// back, no numbers are issued, and default clocks stop, since they
-    /// count his working time. The advocate may stand in only for what can
-    /// be undone ([`crate::gate::Ask::may_stand_in`]). His return is a
-    /// planning remake, with what stood in for him as one batch to review
-    /// (12.12) and the choices on old things and on the band past its cut.
+    /// He is away. Each question goes to the advocate, whose answer stands
+    /// in only where code says the act can be undone
+    /// ([`crate::gate::may_stand_in`]); what cannot be undone or reaches
+    /// another person waits for him, and so does every default, since
+    /// default clocks count his working time. No numbers are issued. His
+    /// return is a planning remake; what stood in for him arrives in its one
+    /// summary as differences, with a sample code chose shown in full
+    /// (13.5.1), not as a pile to approve.
     Away { from: Day, until: Day },
-    /// He is in a meeting (`true`) or out of it (`false`): nothing is
-    /// pushed to him, and default clocks stop, until he says he is out.
-    /// No calendar can be read, so he says it.
-    Meeting { on: bool },
+    /// He is in a meeting until then: nothing is pushed to him, and default
+    /// clocks stop. It ends by itself at `until`: the first is now plus his
+    /// [`Ruling::MeetingLength`]; one press states it again with a later
+    /// `until`; his word ends it (`until` now). No calendar can be read, so
+    /// he says it.
+    Meeting { until: Timestamp },
+    /// How long a meeting lasts when he says he is in one, set once.
+    MeetingLength { minutes: u16 },
     /// How decisions of this kind reach him (10, 12.11, 13.6).
     Tier { scope: Scope, tier: Tier },
     /// Of two statements that disagree, this one is retired, by name, and
@@ -103,6 +109,7 @@ impl Ruling {
             Ruling::Urgent { .. }
             | Ruling::Away { .. }
             | Ruling::Meeting { .. }
+            | Ruling::MeetingLength { .. }
             | Ruling::Note { .. } => Early::Whole,
             Ruling::Tier { tier, .. } if *tier == Tier::Wait => Early::Whole,
             Ruling::Tier { .. } | Ruling::Resume { .. } | Ruling::Retire { .. } => Early::Nothing,
@@ -114,7 +121,7 @@ impl Ruling {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trigger {
     /// A date.
-    At(crate::id::Timestamp),
+    At(Timestamp),
     /// Another goal is met.
     Met(ItemId),
     /// An outside thing changes.

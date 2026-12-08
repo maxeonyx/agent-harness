@@ -49,7 +49,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::gate::{Ask, Dispute, HandBack, Settlement};
-use crate::goal::{Goal, Guess, Value};
+use crate::goal::{Goal, Guess, Refusal, Value};
 use crate::id::{EventId, ItemId, TaskId, Timestamp, ValueId};
 use crate::ruling::Ruling;
 
@@ -77,9 +77,12 @@ use crate::ruling::Ruling;
 ///   he confirms is [`Ruling::acts`]. This is how his yes travels with a
 ///   relayed ask: the relayer passes the item, whose words the harness
 ///   quotes, not its own say-so.
-/// - A stated performer (`Goal::by`) is never a task or a bare clock: an
-///   attempt names its goal, and a clock is how a goal is seen done
-///   ([`crate::goal::Sight::Over`]). A goal Max performs carries no `due`.
+/// - A stated performer (`Goal::by`) is never a task: an attempt names its
+///   goal. An `Outside` performer, or a clock's holder, is a handle some
+///   reading has named (the change board, by the change system that names it), never
+///   any string: an event's description is a goal of its own.
+/// - Every date rests on a reading, his words or an import line
+///   ([`crate::goal::Date`]): there is no way to write one that does not.
 /// - A guess's numbers are in range (`sure_percent` to 100, a month day 1
 ///   to 28), and a predicted answer is stated before his answer, by a task
 ///   other than the asker.
@@ -106,6 +109,10 @@ pub enum ItemEvent {
     },
     /// Whether a goal is met, as another task checked it ([`Check`]).
     Checked(Check),
+    /// An act an attempt at this goal tried was refused outside: stated by
+    /// code from the call's result or a transcript's reading, never by the
+    /// attempt's say-so alone ([`Refusal`]).
+    Refused(Refusal),
     /// An ask closed by something other than his press
     /// ([`crate::gate::Settlement`]).
     Settled(Settlement),
@@ -134,11 +141,11 @@ pub struct Version {
 /// so an agent's brief can cite a goal and a rule the same way.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Body {
-    Goal(Goal),
+    Goal(Box<Goal>),
     Value(Value),
     Ruling(Ruling),
     Guess(Guess),
-    Ask(Ask),
+    Ask(Box<Ask>),
     HandBack(HandBack),
     Dispute(Dispute),
 }
@@ -307,11 +314,11 @@ pub struct Handle {
     pub name: String,
 }
 
-/// Whose move: the one way to say who performs or holds something.
+/// Whose move: the one way to say who holds something.
 ///
-/// Copies `crate::outside::Party` exactly; the join deletes this. As a
-/// stated performer (`Goal::by`) only `Max`, `Person` and `Outside` are
-/// accepted; `Task`, `Time` and `Nobody` are positions, derived.
+/// Copies `crate::outside::Party` exactly; the join deletes this. A goal's
+/// stated performer is [`crate::goal::By`], which maps onto it; `Task`,
+/// `Time` and `Nobody` are positions, derived.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Party {
     Max,
@@ -320,7 +327,9 @@ pub enum Party {
     Task(TaskId),
     /// A colleague, by their handle on the source that named them.
     Person(Handle),
-    /// A team, a machine or an outside party: the change board, CI, a vendor.
+    /// A team, a machine or an outside body some source names: the change board, CI,
+    /// a vendor. Not an event: the fold refuses a handle no reading has
+    /// named.
     Outside(Handle),
     /// Nobody's move until then: a date, an event's start, a window.
     Time(Timestamp),
