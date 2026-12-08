@@ -90,7 +90,8 @@ pub struct Task {
     pub workdir: Option<Workdir>,
     /// Where its next compaction moves it ([`TaskEvent::Moving`]): the
     /// limb makes the directory ready meanwhile, and the compaction roots
-    /// it there afresh.
+    /// it there afresh. Max moving it back drops it with the round that
+    /// asked for it.
     pub moving: Option<Workdir>,
     pub scope: Scope,
     pub origin: Origin,
@@ -2110,7 +2111,12 @@ impl Task {
     /// has checked it has been at. What follows is read off the entry.
     fn back(&mut self, to: EntryId, at: Timestamp, world: &State) -> Result<(), Rejected> {
         let id = self.id;
-        let Task { pending, life, .. } = self;
+        let Task {
+            pending,
+            life,
+            moving,
+            ..
+        } = self;
         let Life::Live(live) = life else {
             return Err(Rejected::Finished);
         };
@@ -2168,6 +2174,8 @@ impl Task {
         context.move_to(to, id, world)?;
         context.moved = (!world.left(id, from, to).is_empty()).then_some(from);
         live.failures = 0;
+        // The move it asked for went with the round that asked for it.
+        *moving = None;
         if live.phase == Phase::Parked {
             return Ok(());
         }
