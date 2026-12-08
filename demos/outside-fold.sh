@@ -16,6 +16,9 @@
 #   stays, and the PR is marked `Unwatched`, never fresh;
 # - a reading of a state the source changed before the one held: skipped,
 #   the held state unchanged; then a newer one and its sweep: fresh again;
+# - a second pull request, then a pass that cannot read it: only it is
+#   marked `Unread` with GitHub's cause, keeping its reading, while the
+#   first stays fresh;
 # - the link cut while the reader reads: `read_at` is when the reader saw
 #   it, not when the brain got it;
 # - a sweep that reads the PR but reports two search results GitHub would
@@ -132,6 +135,17 @@ echo "$out" | known
 echo "$out" | jq -c '{refused}'
 
 echo
+echo "== A second PR, then a pass that reads the first and is refused the second"
+pr13=github.com/pr:octo-org/widgets#13
+say "{reading: {thing: \"$pr13\", says: $(says "review requested" "review requested" | sed 's/#12/#13/; s|pull/12|pull/13|'), changed_at: $t1}}"
+say "{sweep: {source: \"github.com\", read: [\"$pr\", \"$pr13\"]}}"
+until_view "[.known[] | select(.thing == \"$pr13\") | .known.stale] == [null]" >/dev/null
+say "{sweep: {source: \"github.com\", read: [\"$pr\"], unread: {\"$pr13\": {Forbidden: \"Resource protected by organization SAML enforcement.\"}}}}"
+out=$(until_view "[.known[] | select(.thing == \"$pr13\") | .known.stale.Unread] != [null]")
+echo "$out" | known
+echo "$out" | known "$pr13"
+
+echo
 echo "== The link is cut for 5 s while the reader reads the PR merged"
 pid=$(cat "$at/pid")
 kill -STOP "$pid"
@@ -149,7 +163,7 @@ echo "stated on the limb after $(when "$stated"), the brain took it in after $(w
 
 echo
 echo "== A sweep reads the PR, but GitHub withholds two results of a search"
-say "{sweep: {source: \"github.com\", read: [\"$pr\"], withheld: [{asked: \"review requested of the account\", count: 2, why: \"Resource protected by organization SAML enforcement\"}]}}"
+say "{sweep: {source: \"github.com\", read: [\"$pr\", \"$pr13\"], withheld: [{asked: \"review requested of the account\", count: 2, why: \"Resource protected by organization SAML enforcement\"}]}}"
 out=$(until_view '.health[] | select(.source == "github.com") | .withheld | length == 1')
 echo "$out" | jq -c '.health[] | select(.source == "github.com")'
 echo "$out" | known

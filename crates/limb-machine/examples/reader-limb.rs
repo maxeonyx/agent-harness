@@ -7,6 +7,7 @@
 //!   {"sweep": {"source": "github.com", "read": ["github.com/pr:octo-org/widgets#12"]}}
 //!   {"sweep": {"source": "github.com", "unseen": {"SignedOut": "gh: Bad credentials"}}}
 //!   {"sweep": {"source": "github.com", "read": [..], "withheld": [{"asked": "..", "count": 2, "why": ".."}]}}
+//!   {"sweep": {"source": "github.com", "read": [..], "unread": {"github.com/pr:octo-org/widgets#13": "NotFound"}}}
 //!   {"tail": {"log": "claude-code.mc-wsl-fd/session:0f1e2d3c", "said": [{"words": "..", "at": MS, "entry": ".."}]}}
 //!
 //! A reading's `says` is stated as given, so a line can carry bytes the
@@ -81,6 +82,9 @@ enum Line {
         read: BTreeSet<String>,
         #[serde(default)]
         withheld: Vec<outside::Withheld>,
+        /// Things asked for and not read, each with why.
+        #[serde(default)]
+        unread: BTreeMap<String, outside::Unread>,
         unseen: Option<Unseen>,
     },
     Tail {
@@ -209,12 +213,15 @@ fn batch(
                 source,
                 read,
                 withheld,
+                unread,
                 unseen,
             } => {
                 let outcome = match unseen {
                     Some(why) => outside::Outcome::Unseen(why),
                     None => outside::Outcome::Read {
-                        unread: Default::default(),
+                        unread: (unread.into_iter())
+                            .map(|(t, why)| Ok((parse(&t)?, why)))
+                            .collect::<Result<_, String>>()?,
                         withheld,
                         confirmed: (read.into_iter())
                             .map(|t| {
