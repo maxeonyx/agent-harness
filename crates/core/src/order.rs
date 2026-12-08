@@ -129,8 +129,8 @@ pub struct Day {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
     /// Goals held by Max that another person waits on (a promise to them,
-    /// or a goal of theirs that needs it), and goals he ruled urgent today.
-    /// Unnumbered and uncapped.
+    /// or a goal they hold that needs it, directly or through goals waiting
+    /// on it), and goals he ruled urgent today. Unnumbered and uncapped.
     pub band: Vec<Line>,
     /// The nine lowest open numbers, lowest first: the number is the place.
     pub numbered: Vec<Numbered>,
