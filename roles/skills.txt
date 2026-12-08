@@ -45,14 +45,10 @@ github-pr-wip
 github-pr-descs
 github-pr-ready
 github-merge
-pr-stacking
-git-merge
-no-worktrees
 
 # This machine
 linux-cleanup
 systemd-user-jobs
-no-nohup
 local-vm-tls
 hyper-dual-boot-setup
 immich
