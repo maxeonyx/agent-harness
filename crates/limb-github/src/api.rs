@@ -58,11 +58,13 @@ pub struct Error {
 }
 
 impl Error {
-    /// Why the source could not be read, from this error.
+    /// Why the source could not be read, from this error. `FORBIDDEN` is
+    /// signed out only for the whole query: under a part (one pull request,
+    /// one search) it says nothing about the token, so it is malformed.
     pub fn unseen(&self) -> Unseen {
         let said = format!("GitHub: {} ({})", self.message, self.kind);
         match self.kind.as_str() {
-            "FORBIDDEN" => Unseen::SignedOut(said),
+            "FORBIDDEN" if self.alias.is_empty() => Unseen::SignedOut(said),
             _ => Unseen::Malformed(said),
         }
     }

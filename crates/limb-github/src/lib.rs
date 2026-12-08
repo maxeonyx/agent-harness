@@ -30,7 +30,9 @@
 //!   for (deleted, hidden, or in an organisation the token is not
 //!   authorised for) goes in the sweep's `unread` with its cause, and stays
 //!   watched; a search result GitHub withholds as `FORBIDDEN` names no pull
-//!   request, so it is only counted in the log. A thing answered unread
+//!   request, so the sweep's `withheld` names the search, how many it
+//!   withheld and GitHub's message. `FORBIDDEN` means signed out only for
+//!   an error on the whole query. A thing answered unread
 //!   is tried again with the rest at the next projection, not sooner. A
 //!   pass that reads nothing (the token, the network, a rate limit, a
 //!   query that fails) states an `Unseen` sweep instead and nothing else,
@@ -70,7 +72,7 @@ use harness_core::id::{Timestamp, ValueId};
 use harness_core::limb::{self, LimbKey, LimbRow, Offer};
 use harness_core::outside::{
     Detail, Handle, Outcome, Performer, Reading, Reads, Says, Sight, Source, Sweep, Thing, Unread,
-    Unseen,
+    Unseen, Withheld,
 };
 use harness_core::resource::{ResourceKey, Version};
 use harness_core::value::Bytes;
@@ -442,7 +444,7 @@ impl Reader {
             found.remaining,
             batch.facts.len(),
             found.unread.len(),
-            found.withheld,
+            found.withheld.iter().map(|w| w.count).sum::<u32>(),
             found.unjudged,
         );
         let unjudged = found.unjudged;
@@ -454,6 +456,7 @@ impl Reader {
             Outcome::Read {
                 confirmed,
                 unread: found.unread,
+                withheld: found.withheld,
             },
             Some(account),
         ));
@@ -531,8 +534,9 @@ struct Found {
     things: BTreeMap<Thing, (Says, Option<Timestamp>)>,
     /// Each pull request asked for and not returned, and why.
     unread: BTreeMap<Thing, Unread>,
-    /// Search results GitHub withheld as `FORBIDDEN`, which name nothing.
-    withheld: usize,
+    /// Search results GitHub withheld as `FORBIDDEN`, which name nothing:
+    /// one entry per search that withheld any.
+    withheld: Vec<Withheld>,
     /// Pull requests GitHub has not yet judged for merging.
     unjudged: usize,
     account: String,
@@ -599,7 +603,7 @@ fn project(
     let mut found = Found {
         things: BTreeMap::new(),
         unread: BTreeMap::new(),
-        withheld: 0,
+        withheld: Vec::new(),
         unjudged: 0,
         account: String::new(),
         queries: Vec::new(),
@@ -627,8 +631,19 @@ fn project(
         let what = format!("{} searches", open.len());
         let answer = found.ask(api, what, &parts, &params, variables, "")?;
         for error in &answer.errors {
-            match error.kind.as_str() {
-                "FORBIDDEN" if error.alias.starts_with('s') && error.in_node => found.withheld += 1,
+            let search = (error.alias.strip_prefix('s')).and_then(|i| i.parse::<usize>().ok());
+            match (error.kind.as_str(), search) {
+                ("FORBIDDEN", Some(i)) if error.in_node && i < settings.searches.len() => {
+                    let asked = &settings.searches[i];
+                    match found.withheld.iter_mut().find(|w| &w.asked == asked) {
+                        Some(w) => w.count += 1,
+                        None => found.withheld.push(Withheld {
+                            asked: asked.clone(),
+                            count: 1,
+                            why: format!("GitHub: {}", error.message),
+                        }),
+                    }
+                }
                 _ => return Err(error.unseen()),
             }
         }

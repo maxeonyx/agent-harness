@@ -10,7 +10,7 @@ use harness_core::outside::{Detail, Ended, Handle, Involved, Party, Says, Shown,
 use serde::Deserialize;
 
 /// Bumped whenever the same answer from GitHub makes a different [`Says`].
-pub const RULES: u32 = 4;
+pub const RULES: u32 = 5;
 
 pub const SOURCE: &str = "github.com";
 
@@ -295,10 +295,11 @@ impl Pr {
     /// login is among the requested reviewers (a team's request alone is
     /// not his). On his own pull request: his while it is a draft, has
     /// changes requested that the reviewer has not been asked to look at
-    /// again, or a required check failing; the requested reviewer's while
-    /// one is asked and GitHub's decision is not `APPROVED`, whatever the
-    /// merge state; then by `mergeStateStatus`: his when it conflicts or is
-    /// behind its base, or GitHub would merge it (`CLEAN`, `UNSTABLE`,
+    /// again, a required check failing, or conflicts with its base (only he
+    /// can clear them; the reviewer stays among the parties); the requested
+    /// reviewer's while one is asked and GitHub's decision is not
+    /// `APPROVED`, whatever the merge state; then by `mergeStateStatus`:
+    /// his when it is behind its base, or GitHub would merge it (`CLEAN`, `UNSTABLE`,
     /// `HAS_HOOKS`); otherwise (`BLOCKED`, or `UNKNOWN`, not yet judged)
     /// CI's (the app running a required check, where GitHub names one)
     /// while required checks run, his to ask for a review GitHub requires,
@@ -436,16 +437,18 @@ impl Pr {
                 ("changes requested", Party::Max)
             } else if required_failed {
                 ("checks failing", Party::Max)
+            } else if conflicting {
+                // Only he can clear conflicts with the base, so they come
+                // before a pending reviewer, who stays among the parties.
+                ("conflicting", Party::Max)
             } else if let Some(reviewer) = waiting().filter(|_| decision != Some("APPROVED")) {
                 ("review requested", reviewer)
             } else {
                 match self.merge_state_status.as_str() {
-                    "DIRTY" => ("conflicting", Party::Max),
                     "BEHIND" => ("behind its base", Party::Max),
                     "CLEAN" | "UNSTABLE" | "HAS_HOOKS" if approved => ("approved", Party::Max),
                     "CLEAN" | "UNSTABLE" | "HAS_HOOKS" => ("ready to merge", Party::Max),
                     _ if required_running => ("checks running", ci_party),
-                    _ if conflicting => ("conflicting", Party::Max),
                     _ if decision == Some("REVIEW_REQUIRED") => ("review required", Party::Max),
                     // Not yet judged by GitHub: from the reviews alone.
                     "UNKNOWN" if approved => ("approved", Party::Max),
