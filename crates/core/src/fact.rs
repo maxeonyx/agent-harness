@@ -17,11 +17,13 @@ use crate::id::{
 };
 use crate::limb::{Defined, Description, Prepared, Reach};
 use crate::model_call::ModelCallEvent;
+use crate::outside::{Blind, Person, Reading, Sweep, Tail};
 use crate::page::PageEvent;
 use crate::resource::Change;
 use crate::role::Role;
 use crate::task::TaskEvent;
 use crate::value::Bytes;
+use crate::words::{Fix, Redacted, Said};
 
 /// One fact as its decider folds it: where it took effect, the decider's
 /// clock there, who stated it, and the fact's own identity.
@@ -72,6 +74,9 @@ pub struct Stated<'a> {
     /// The brain time the view on Max's screen was as of: the record's
     /// [`Fact::Seen`], for a record of his.
     pub seen: Option<Time>,
+    /// The bytes its record carries, for a fact whose value the fold parses
+    /// ([`Fact::Reading`]'s [`crate::outside::Says`]).
+    pub values: &'a [Bytes],
 }
 
 /// Who stated a fact, derived from the replica its record came from: never
@@ -170,6 +175,28 @@ pub enum Fact {
     /// Stated by the brain, in its opening, unless every role runs on the
     /// scripted model, which needs no login.
     SignedOut,
+    /// What an outside source says about a thing, now that it changed.
+    /// Stated by the limb whose description reads the source.
+    Reading(Reading),
+    /// One pass of a reader over a source. Stated as a reading is.
+    Sweep(Sweep),
+    /// How far an append-only outside log has been imported. Stated as a
+    /// reading is, with the sayings it passes.
+    Tail(Tail),
+    /// Max said these words in another tool. Stated as a reading is, by the
+    /// limb that reads the place's source.
+    Said(Said),
+    /// A correction of some words, range for range. Stated by no one until
+    /// the brain checks a fix against both texts.
+    Fix(Fix),
+    /// A value's bytes are purged. Stated by no one until every replica
+    /// purges them.
+    Redacted(Redacted),
+    /// A source no code reads, or no longer a gap. Stated by Max, or by the
+    /// brain for an agent.
+    Blind(Blind),
+    /// One person across sources. Stated as a blind is.
+    Person(Person),
 }
 
 impl Fact {
@@ -242,6 +269,42 @@ impl Fact {
             Fact::Focus(Focus { task: _ }) => {}
             Fact::Page(_, event) => event.values(&mut values),
             Fact::Feedback(_, _) => {}
+            Fact::Reading(Reading {
+                thing: _,
+                says,
+                changed_at: _,
+                by,
+            }) => {
+                values.push(*says);
+                by.values(&mut values);
+            }
+            Fact::Said(Said {
+                words,
+                at: _,
+                place: _,
+                by,
+            }) => {
+                values.push(*words);
+                by.values(&mut values);
+            }
+            Fact::Fix(Fix {
+                of,
+                to,
+                edits: _,
+                by,
+            }) => {
+                values.extend([*of, *to]);
+                by.values(&mut values);
+            }
+            Fact::Sweep(Sweep { by, .. })
+            | Fact::Tail(Tail { by, .. })
+            | Fact::Redacted(Redacted { by, .. }) => by.values(&mut values),
+            Fact::Blind(Blind { source: _, why: _ }) => {}
+            Fact::Person(Person {
+                id: _,
+                name: _,
+                handles: _,
+            }) => {}
         }
         values
     }
@@ -277,7 +340,8 @@ pub enum Rejected {
     /// Names an identity the brain has never seen.
     Unknown,
     /// Creates an identity that already exists, a second role or limb of
-    /// one name, or runs a call the brain runs a second time.
+    /// one name, or a second connected reader of one outside source, or
+    /// runs a call the brain runs a second time.
     Exists,
     /// Addresses a task that is done, a call that has settled, or a scope
     /// that has closed.
@@ -354,6 +418,10 @@ pub enum Rejected {
     Missing(ValueId),
     /// Names a value in its batch larger than [`Bytes::LIMIT`].
     TooLarge(ValueId),
+    /// Names a value, carried in its batch as it must be, whose bytes are
+    /// not what the fact says they are: a reading whose [`crate::outside::Says`] does not
+    /// parse.
+    Malformed(ValueId),
     /// The change would leave an autonomous task waiting on nothing, so it
     /// would never move again: mark it done ([`crate::delivery::Prompt::Done`]),
     /// or say something with the change.
@@ -372,6 +440,9 @@ impl std::fmt::Display for Rejected {
             }
             Rejected::TooLarge(value) => {
                 return write!(f, "value {value} is larger than the limit");
+            }
+            Rejected::Malformed(value) => {
+                return write!(f, "value {value} is not what its fact says it is");
             }
             Rejected::Unplaced(sets) if sets.is_empty() => {
                 "its role has no working directory, so none may be given"

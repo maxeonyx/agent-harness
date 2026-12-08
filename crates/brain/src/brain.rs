@@ -671,6 +671,7 @@ impl Brain {
             attention::SET => attention::set(self.brain, state, &|v| self.value(v), now()),
             // A set with nothing for an agent, such as `roles`.
             name => ToolSet {
+                sight: Default::default(),
                 name: name.to_owned(),
                 instructions: Vec::new(),
                 tools: Vec::new(),

@@ -44,7 +44,7 @@ and call nothing more: nothing you write reaches Max, only the order and the why
 pub fn set(limb: LimbId, state: &State, values: Values, now: Timestamp) -> ToolSet {
     let mut instructions = vec![Instruction {
         observes: Observation {
-            resource: ResourceKey {
+            resource: ResourceKey::Limb {
                 limb,
                 kind: "instructions".into(),
                 name: SET.into(),
@@ -87,6 +87,7 @@ pub fn set(limb: LimbId, state: &State, values: Values, now: Timestamp) -> ToolS
         }
     });
     ToolSet {
+        sight: Default::default(),
         name: SET.into(),
         instructions,
         tools: vec![Tool {

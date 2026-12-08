@@ -475,10 +475,11 @@ impl Instance {
     fn unavailable(&self, name: &str, why: &str) -> limb::ToolSet {
         let text = format!("The tool set `{name}` is not available here: {why}");
         limb::ToolSet {
+            sight: Default::default(),
             name: name.into(),
             instructions: vec![Instruction {
                 observes: Observation {
-                    resource: ResourceKey {
+                    resource: ResourceKey::Limb {
                         limb: self.voice.limb(),
                         kind: "instructions".into(),
                         name: name.into(),

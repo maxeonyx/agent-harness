@@ -115,10 +115,11 @@ agent's work would be lost.\n",
                 .unwrap_or("no systemd unit: it cannot be relaunched")
         );
         limb::ToolSet {
+            sight: Default::default(),
             name: SET.into(),
             instructions: vec![Instruction {
                 observes: Observation {
-                    resource: ResourceKey {
+                    resource: ResourceKey::Limb {
                         limb: self.voice.limb(),
                         kind: "instructions".into(),
                         name: SET.into(),
@@ -179,7 +180,7 @@ agent's work would be lost.\n",
 /// The service as running `commit`.
 fn observe(voice: &Voice, unit: &str, commit: &str) -> Observation {
     Observation {
-        resource: ResourceKey {
+        resource: ResourceKey::Limb {
             limb: voice.limb(),
             kind: SERVICE.into(),
             name: unit.into(),

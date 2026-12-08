@@ -17,6 +17,7 @@ use crate::build::BuildId;
 use crate::call::{Call, Owner};
 use crate::id::{CallId, LimbId, ParseError, ReplicaId, TaskId, Timestamp, ValueId};
 use crate::legacy;
+use crate::outside::{Sight, Thing, Watched};
 use crate::resource::Observation;
 use crate::role::{Role, RoleId};
 use crate::value::Bytes;
@@ -319,6 +320,10 @@ pub struct ToolSet {
     /// directory's own instructions are its [`Prepared::Ready`].
     pub instructions: Vec<Instruction>,
     pub tools: Vec<Tool>,
+    /// The outside sources it reads, which makes its limb their one writer
+    /// ([`crate::outside::Sight`]). Empty for a set that reads none.
+    #[serde(default, skip_serializing_if = "Sight::is_empty")]
+    pub sight: Sight,
 }
 
 /// Which row of a limb's view of the brain.
@@ -335,6 +340,8 @@ pub enum LimbKey {
     Role(RoleId),
     Superseded,
     Workdir(PathBuf),
+    /// A thing the brain wants read.
+    Thing(Thing),
 }
 
 /// One row of what a limb holds of the brain: what the brain wants of it,
@@ -385,6 +392,9 @@ pub enum LimbRow {
     /// [`crate::resource::Change`], each whose version is none of these,
     /// and from then on each change as it happens.
     Watch { known: Vec<Observation> },
+    /// Read this thing, which its limb's sight covers: what the brain
+    /// holds of it, so an unchanged state is not stated again.
+    Watched(Watched),
     /// A value's bytes.
     Value(Bytes),
     /// The limb's current definition, so a new version reaches the running
@@ -432,6 +442,7 @@ impl std::fmt::Display for LimbKey {
             LimbKey::Role(id) => write!(f, "role:{id}"),
             LimbKey::Superseded => f.write_str("superseded"),
             LimbKey::Workdir(dir) => write!(f, "workdir:{}", dir.display()),
+            LimbKey::Thing(thing) => write!(f, "thing:{thing}"),
         }
     }
 }
@@ -442,7 +453,7 @@ impl std::str::FromStr for LimbKey {
     /// Also reads `environment:{id}`, what a role's row was called before.
     fn from_str(text: &str) -> Result<LimbKey, ParseError> {
         let invalid = ParseError {
-            expected: "a row: call:{id}, value:{id}, watch, definition, superseded, role:{id} or workdir:{dir}",
+            expected: "a row: call:{id}, value:{id}, watch, definition, superseded, role:{id}, workdir:{dir} or thing:{thing}",
         };
         Ok(match text.split_once(':') {
             None if text == "watch" => LimbKey::Watch,
@@ -452,6 +463,7 @@ impl std::str::FromStr for LimbKey {
             Some(("value", id)) => LimbKey::Value(id.parse()?),
             Some(("role" | "environment", id)) => LimbKey::Role(id.parse()?),
             Some(("workdir", dir)) if !dir.is_empty() => LimbKey::Workdir(PathBuf::from(dir)),
+            Some(("thing", thing)) => LimbKey::Thing(thing.parse().map_err(|_| invalid)?),
             _ => return Err(invalid),
         })
     }

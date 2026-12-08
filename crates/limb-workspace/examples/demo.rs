@@ -110,7 +110,7 @@ fn main() {
     title(
         "A command changes a watched file: reported in its settlement, and B's next write is refused",
     );
-    let key = ResourceKey {
+    let key = ResourceKey::Limb {
         limb: LIMB,
         kind: "file".into(),
         name: work(&scratch).join("src/lib.rs").to_string_lossy().into(),
@@ -651,8 +651,8 @@ fn print_change(change: &Change) {
     };
     println!(
         "      Change: {} {} is now {}, {by}",
-        change.resource.kind,
-        change.resource.name,
+        change.resource.kind(),
+        change.resource.name(),
         version(&change.version)
     );
 }
@@ -674,7 +674,7 @@ fn show(
                 println!(
                     "    {} had seen {} at {had}; it is at {}",
                     context.name,
-                    o.resource.name,
+                    o.resource.name(),
                     version(&o.version)
                 );
             }
@@ -697,11 +697,11 @@ fn show(
                 .for_each(|line| println!("    │ {line}")),
         }
         for o in &output.observes {
-            if o.resource.kind == "file" {
+            if o.resource.kind() == "file" {
                 println!(
                     "    {} now knows {} at {}",
                     context.name,
-                    o.resource.name,
+                    o.resource.name(),
                     version(&o.version)
                 );
             }

@@ -137,6 +137,7 @@ impl ToolSet for Config {
             });
         }
         limb::ToolSet {
+            sight: Default::default(),
             name: SET.into(),
             instructions,
             tools: tool(&skills).into_iter().collect(),
@@ -174,7 +175,7 @@ impl Config {
     }
 
     fn key(&self, name: &str) -> ResourceKey {
-        ResourceKey {
+        ResourceKey::Limb {
             limb: self.voice.limb(),
             kind: "instructions".into(),
             name: name.into(),
@@ -184,14 +185,14 @@ impl Config {
     /// A resource of this set as it is now; `None` for one it does not
     /// keep.
     fn version_of(&self, resource: &ResourceKey) -> Option<Version> {
-        if resource.limb != self.voice.limb() {
+        if resource.limb() != Some(self.voice.limb()) {
             return None;
         }
         let text = |path: &Path| match fs::read(path) {
             Ok(bytes) => Version::Is(Digest::of(&bytes)),
             Err(_) => Version::Gone,
         };
-        match (resource.kind.as_str(), resource.name.as_str()) {
+        match (resource.kind(), resource.name()) {
             ("instructions", INSTRUCTIONS) => Some(text(&self.root().join(INSTRUCTIONS))),
             ("instructions", INDEX) => Some(
                 index(&self.skills())
@@ -309,7 +310,7 @@ impl Config {
             });
         match loaded {
             Ok((text, name, version)) => {
-                let resource = ResourceKey {
+                let resource = ResourceKey::Limb {
                     limb: self.voice.limb(),
                     kind: SKILL.into(),
                     name,

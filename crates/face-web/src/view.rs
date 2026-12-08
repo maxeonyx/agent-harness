@@ -13,6 +13,7 @@ use harness_core::fact::Fact;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
 use harness_core::model_call::{Ending, ModelCallEvent, Window};
+use harness_core::outside::Outcome as Swept;
 use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
 use harness_core::state::{Ended, Hold, State, Waiting};
@@ -790,11 +791,11 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Change(c) => match c.by {
             Some(by) => format!(
                 "{} {} changed by {}",
-                c.resource.kind,
-                c.resource.name,
+                c.resource.kind(),
+                c.resource.name(),
                 call_name(by)
             ),
-            None => format!("{} {} changed", c.resource.kind, c.resource.name),
+            None => format!("{} {} changed", c.resource.kind(), c.resource.name()),
         },
         Fact::Role(r) => format!("role {} defined", r.name),
         Fact::Limb(Defined::Limb(l)) => format!("limb {} defined", l.name),
@@ -842,6 +843,22 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Page(id, PageEvent::Asked { .. }) => format!("an ask on {}'s page", name(*id)),
         Fact::Feedback(_, _) => "feedback for the design keeper".into(),
         Fact::Face(replica) => format!("tab {replica} is Max's"),
+        Fact::Reading(r) => format!("read {}", r.thing),
+        Fact::Sweep(s) => match &s.outcome {
+            Swept::Read { confirmed } => {
+                format!("swept {}: {} unchanged", s.source.0, confirmed.len())
+            }
+            Swept::Unseen(why) => format!("swept {}: cannot read it, {why:?}", s.source.0),
+        },
+        Fact::Tail(t) => format!("imported {} up to byte {}", t.thing, t.upto.len),
+        Fact::Said(s) => format!("Max's words from {}", s.place.thing),
+        Fact::Fix(_) => "a fix of Max's words".into(),
+        Fact::Redacted(r) => format!("redacted: {}", r.why),
+        Fact::Blind(b) => match &b.why {
+            Some(why) => format!("nothing reads {}: {why}", b.source.0),
+            None => format!("{} is no longer a gap", b.source.0),
+        },
+        Fact::Person(p) => format!("{} is known by {} handles", p.name, p.handles.len()),
         Fact::Seen(at) => format!("as seen at {at}"),
         Fact::Draft(id, event) => {
             use harness_core::draft::DraftEvent as E;

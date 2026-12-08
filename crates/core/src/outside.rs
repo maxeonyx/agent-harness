@@ -179,6 +179,19 @@ pub enum Performer {
     },
 }
 
+impl Performer {
+    /// The values it names, which must be stored with its fact.
+    pub fn values(&self, values: &mut Vec<ValueId>) {
+        if let Performer::Model {
+            prompt: Some(prompt),
+            ..
+        } = self
+        {
+            values.push(*prompt);
+        }
+    }
+}
+
 /// What a source says about a thing, as stated once when it changed.
 ///
 /// **Fact.** Stated by the limb that reads the source, only when the
@@ -304,14 +317,35 @@ pub enum Unseen {
 /// What a reader set reads, as its description says.
 ///
 /// **Concept.** The coverage statement of one limb's reader set: `reads`
-/// makes the limb the one writer of those sources' facts. What nothing
-/// reads is not here but in the brain, as [`Blind`], so it is said even
-/// when no limb is connected.
+/// makes the limb the one writer of those sources' facts, and the brain
+/// refuses the description of a second connected limb that reads one of
+/// them. What nothing reads is not here but in the brain, as [`Blind`], so
+/// it is said even when no limb is connected.
 ///
 /// Serves: software concern 18 (one writer per fact).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sight {
-    pub reads: Vec<Source>,
+    pub reads: Vec<Reads>,
+}
+
+impl Sight {
+    pub fn is_empty(&self) -> bool {
+        self.reads.is_empty()
+    }
+
+    pub fn of(&self, source: &Source) -> Option<&Reads> {
+        self.reads.iter().find(|r| &r.source == source)
+    }
+}
+
+/// One source a reader set reads, and how often it sweeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reads {
+    pub source: Source,
+    /// The longest the reader goes between sweeps when all is well, in
+    /// milliseconds. A connected source with no sweep for longer is
+    /// [`Stale::Late`]: a reader that has gone quiet without saying why.
+    pub every: u64,
 }
 
 /// A source no code reads, and why: a known gap in what the harness sees.
@@ -342,8 +376,18 @@ pub struct Blind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Watched {
     pub thing: Thing,
-    /// The newest reading's version and the rules it was made by.
-    pub known: Option<(ValueId, u32)>,
+    /// The newest reading's version and the code that made it.
+    pub known: Option<Held>,
+}
+
+/// The version of a thing the brain holds, and which reader's rules made
+/// it: a reader re-reads a thing whose `reader` or `rules` are not its own,
+/// so a different reader starting at rules 1 still reads it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub says: ValueId,
+    pub reader: String,
+    pub rules: u32,
 }
 
 /// What a source says about one thing, in the harness's terms.
@@ -530,8 +574,12 @@ pub struct Known {
 pub enum Stale {
     /// Its source has not been readable since `since`.
     Unseen { why: Unseen, since: Timestamp },
-    /// The limb that reads its source has been disconnected since `since`.
+    /// The limb that reads its source has been disconnected since `since`,
+    /// or no limb that reads it has connected since the brain launched.
     Unconnected { since: Timestamp },
+    /// Its reader is connected but has not swept the source since `since`,
+    /// more than the `expected` milliseconds its sight declares.
+    Late { expected: u64, since: Timestamp },
     /// Its source reads fine, but no longer watches it: nothing names it.
     Unwatched,
 }
