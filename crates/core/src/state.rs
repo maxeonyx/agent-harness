@@ -1184,7 +1184,7 @@ impl State {
                     ),
                     TaskEvent::Expired => false,
                     TaskEvent::Moved(movement) => matches!(movement, Move::Back { .. }),
-                    TaskEvent::Described(_) | TaskEvent::Looked(_) => false,
+                    TaskEvent::Described(_) | TaskEvent::Looked(_) | TaskEvent::Moving(_) => false,
                     TaskEvent::ModeSet(_)
                     | TaskEvent::Renamed(_)
                     | TaskEvent::Tuned(_)
@@ -1468,15 +1468,29 @@ impl State {
         let task = self.tasks.get(&id).ok_or(Rejected::Unknown)?;
         let mut root = None;
         let mut compacted = None;
+        let mut unasked = None;
         match event {
             TaskEvent::Moved(Move::Root(start)) => {
                 self.check_start(task, start)?;
+                // A first root is where the task was created.
+                if start.workdir.is_some() {
+                    return Err(Rejected::NotForTask);
+                }
                 root = Some(&start.root);
             }
             TaskEvent::Moved(Move::Compact(compaction)) => {
                 compacted = Some(self.check_compaction(id, task, compaction)?);
                 if let Onto::Fresh(start) = &compaction.onto {
                     root = Some(&start.root);
+                }
+            }
+            TaskEvent::Moving(Some(workdir)) => {
+                self.check_workdir(task.role, Some(workdir), &BTreeMap::new())?;
+                // A directory its limb is not asked for now, it has forgotten,
+                // and makes ready afresh: what it found there before is stale.
+                let key = LimbKey::Workdir(workdir.dir.clone());
+                if !self.limb_rows(workdir.limb).contains_key(&key) {
+                    unasked = Some((workdir.limb, workdir.dir.clone()));
                 }
             }
             TaskEvent::Moved(Move::Back { to }) => {
@@ -1537,6 +1551,9 @@ impl State {
         if let Some(root) = root {
             self.entries.insert(root.id(), Entry::Root(root.clone()));
         }
+        if let Some(dir) = unasked {
+            self.prepared.remove(&dir);
+        }
         if let Some((carry, kept, report)) = compacted {
             let last = report.as_ref().unwrap_or(&carry).id();
             self.leg_carry(id, carry.id(), kept.from, &kept.renders, last, record.at);
@@ -1575,6 +1592,10 @@ impl State {
             Onto::Fresh(start) => {
                 self.check_start(task, start)?;
                 if !start.awaits.is_empty() {
+                    return Err(Rejected::NotForTask);
+                }
+                // It moves only where it asked to.
+                if start.workdir.is_some() && start.workdir != task.moving {
                     return Err(Rejected::NotForTask);
                 }
             }
@@ -2802,11 +2823,12 @@ impl State {
     /// dispatched to it and not settled, with its stop's deadline and its
     /// caller's working directory; each working directory a live agent
     /// works in there or an unsettled call runs in, with the agents working
-    /// there; the resources of its that live contexts embody, with every
-    /// version the brain holds of each (its current one where one is
-    /// recorded, otherwise each a live context embodies); the roles read
-    /// from its resources; and whether it is superseded. A limb from before
-    /// limbs were per machine holds only its old definition and its calls.
+    /// there, and each one a live agent is moving to; the resources of its
+    /// that live contexts embody, with every version the brain holds of
+    /// each (its current one where one is recorded, otherwise each a live
+    /// context embodies); the roles read from its resources; and whether it
+    /// is superseded. A limb from before limbs were per machine holds only
+    /// its old definition and its calls.
     /// The bytes of the values the call rows name ([`LimbRow::Value`]) are
     /// the store's, so the brain adds them.
     pub fn limb_rows(&self, limb: LimbId) -> BTreeMap<LimbKey, LimbRow> {
@@ -2867,6 +2889,7 @@ impl State {
         }
         for task in self.live() {
             working(self.workdir(task), Some(task));
+            working(task.moving.clone(), None);
         }
         rows.extend(
             workdirs

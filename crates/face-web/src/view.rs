@@ -690,9 +690,16 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                     Onto::Checkpoint(_) => "onto its latest checkpoint".to_string(),
                     Onto::Fresh(start) => format!("onto a new root, on {}", start.root.model),
                 };
-                format!("{} compacted {onto}{by}", name(*id))
+                let moved = match c.onto {
+                    Onto::Fresh(ref start) => start.workdir.as_ref(),
+                    Onto::Checkpoint(_) => None,
+                }
+                .map_or(String::new(), |w| format!(", in {}", w.dir.display()));
+                format!("{} compacted {onto}{moved}{by}", name(*id))
             }
             TaskEvent::Moved(Move::Back { to }) => format!("{} moved back to {to}", name(*id)),
+            TaskEvent::Moving(Some(w)) => format!("{} moves to {}", name(*id), w.dir.display()),
+            TaskEvent::Moving(None) => format!("{} stays where it is", name(*id)),
             TaskEvent::Drain(Drain::ToMax { .. }) => format!("{} interrupted", name(*id)),
             TaskEvent::Drain(Drain::Abandon { by, within: 0 }) => {
                 format!("{} abandoned by {by:?}, now", name(*id))

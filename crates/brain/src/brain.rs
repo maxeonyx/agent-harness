@@ -704,9 +704,10 @@ impl Brain {
     }
 
     /// A new root for the task from its role's current version, its tool
-    /// sets as their limbs describe them and its working directory's
-    /// instructions, with the bytes it names; `None` while a limb has not
-    /// described a set or the directory is not ready.
+    /// sets as their limbs describe them and the instructions of its working
+    /// directory, or of the one it is moving to, with the bytes it names;
+    /// `None` while a limb has not described a set or the directory is not
+    /// ready.
     fn start_of(&self, id: TaskId) -> Option<Result<(TaskStart, Vec<Bytes>), String>> {
         let state = self.state();
         let task = state.task(id)?;
@@ -718,7 +719,7 @@ impl Brain {
             sets.push((limb, self.tool_set(task, &name, limb)?));
         }
         let refs: Vec<(LimbId, &ToolSet)> = sets.iter().map(|(l, s)| (*l, s)).collect();
-        let workdir = match state.workdir(task) {
+        let workdir = match task.moving.clone().or_else(|| state.workdir(task)) {
             None => Vec::new(),
             Some(w) => match &state.prepared(w.limb, &w.dir)?.prepared {
                 Prepared::Ready { instructions } => instructions.clone(),
@@ -740,6 +741,7 @@ impl Brain {
                     binding: new.binding,
                     observes: role.source.iter().cloned().chain(new.observes).collect(),
                     awaits: Vec::new(),
+                    workdir: task.moving.clone(),
                 };
                 (start, new.values)
             }),
@@ -790,11 +792,30 @@ impl Brain {
         if task.ends() && !(ask.report.is_some() && task.tidying()) {
             return false;
         }
+        // A directory it cannot be moved to: it stays where it is, and its
+        // carry says why.
+        let unmoved = task.moving.as_ref().and_then(|w| {
+            match &self.state().prepared(w.limb, &w.dir)?.prepared {
+                Prepared::Failed { why } => Some((w.dir.clone(), why.clone())),
+                Prepared::Ready { .. } => None,
+            }
+        });
+        let refreshed;
+        let task = match unmoved {
+            Some(_) => {
+                self.fact(Fact::Task(task.id, TaskEvent::Moving(None)));
+                refreshed = self.state().task(task.id).cloned();
+                refreshed.as_ref().unwrap_or(task)
+            }
+            None => task,
+        };
         let window = (self.state().role(task.role)).map_or(0, |role| {
             harness_provider::context_window(task.tuning.model(role))
         });
-        let checkpoint = (self.state().checkpoint(task))
-            .filter(|_| policy::reroot(self.state(), task, window).is_none());
+        // A move is a new root in the new directory.
+        let checkpoint = (self.state().checkpoint(task)).filter(|_| {
+            task.moving.is_none() && policy::reroot(self.state(), task, window).is_none()
+        });
         let (onto, values, why) = match checkpoint {
             Some(at) => (Onto::Checkpoint(at), Vec::new(), render::Why::Checkpoint),
             None => match self.restart(task.id) {
@@ -808,6 +829,11 @@ impl Brain {
             why,
             words: &[],
             calls: &calls,
+            moved: match (&unmoved, &task.moving) {
+                (Some((dir, why)), _) => Some(render::Moved::Not { dir, why }),
+                (None, Some(w)) => Some(render::Moved::To(&w.dir)),
+                (None, None) => None,
+            },
         };
         let report = ask.report.map(|r| words(&r));
         if !self.compacted(task, Some(call), onto, carry, values, report) {
@@ -913,6 +939,7 @@ impl Brain {
                         why: render::Why::Full,
                         words: &[],
                         calls: &calls,
+                        moved: task.moving.as_ref().map(|w| render::Moved::To(&w.dir)),
                     };
                     let onto = Onto::Fresh(Box::new(start));
                     self.compacted(&task, None, onto, carry, values, None);
@@ -935,6 +962,7 @@ impl Brain {
                         why: render::Why::Woke,
                         words: &[],
                         calls: &[],
+                        moved: task.moving.as_ref().map(|w| render::Moved::To(&w.dir)),
                     };
                     let onto = Onto::Fresh(Box::new(start));
                     if !self.compacted(&task, None, onto, carry, values, None) {
@@ -1309,17 +1337,48 @@ Finish tidying up and end your turn with your report."
             )
         } else if meta::compacts(&call.tool) {
             // A compaction happens once its round is over ([`Brain::compact`]).
-            let asked = if call.tool == meta::COMPACT_AND_CONTINUE
-                && meta::repeats(self.state(), &parent)
-            {
-                Err("you compacted last and have made no other call since, so there is nothing to replace. \
+            // One that moves resolves its directory now, so the limb makes it
+            // ready meanwhile.
+            let directory =
+                (self.state().role(parent.role)).is_some_and(|r| r.works_in_a_directory());
+            let asked = meta::compaction(&call.tool, &input).and_then(|ask| match ask.dir {
+                Some(_) if !directory => {
+                    Err("your role works in no directory, so `dir` means nothing to you".to_string())
+                }
+                Some(dir) => self.workdir(&parent, Some(dir)).and_then(|to| {
+                    match self.state().workdir(&parent) {
+                        Some(now) if now.limb == to.limb && now.dir == to.dir => Err(format!(
+                            "you already work in `{}`",
+                            to.dir.display()
+                        )),
+                        _ => Ok(Some(to)),
+                    }
+                }),
+                None if call.tool == meta::COMPACT_AND_CONTINUE
+                    && meta::repeats(self.state(), &parent) =>
+                {
+                    Err("you compacted last and have made no other call since, so there is nothing to replace. \
 Carry on with your next step, or, if your work is done, call `compact_and_report`"
-                    .to_string())
-            } else {
-                meta::compaction(&call.tool, &input).map(|_| ())
-            };
+                        .to_string())
+                }
+                None => Ok(None),
+            });
             asked
-                .map(|()| words("Compacting once this round is over."))
+                .map(|moving| {
+                    let said = match &moving {
+                        Some(w) => format!(
+                            "Moving to `{}` and compacting once this round is over.",
+                            w.dir.display()
+                        ),
+                        None => "Compacting once this round is over.".to_owned(),
+                    };
+                    if moving.is_some() {
+                        batch
+                            .facts
+                            .push(Fact::Task(parent.id, TaskEvent::Moving(moving)));
+                    }
+                    words(&said)
+                })
                 .map_err(|why| format!("Not compacted: {why}."))
         } else if call.tool == meta::ATTACH {
             meta::attach(self.state(), &|v| self.value(v), &parent, &input)

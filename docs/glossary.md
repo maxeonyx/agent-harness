@@ -38,7 +38,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Capability | Something an agent can do because its role gives it: a tool set it holds, or a role it can start, which is how it delegates. A tool it holds always works, with no filter or prompt on top. An agent that needs more asks for it. | Partly: `role::Role::tools` and `role::Role::starts`; asking for more is not built. |
 | Sandbox | A smaller world given whole, such as a JS engine that reaches only its host's functions: full control of that world, not a filter on a bigger one. | Partly: `crates/script` runs one; no shell is sandboxed. |
 | Agent | The concrete one: a context, a working directory and a role. A model working in a loop toward a result. | `task::Task` |
-| Working directory | Where an agent's shell and file tools run, on one limb: given when the agent is created, fixed for its life, and shared by its forks. | `task::Task::workdir`, a `limb::Workdir` |
+| Working directory | Where an agent's shell and file tools run, on one limb: given when the agent is created and copied to its forks. The agent moves to another with `compact_and_continue`'s `dir`, which roots it afresh there, so its instructions are that directory's. | `task::Task::workdir`, a `limb::Workdir` |
 | Chat | An agent Max started or opened: user-facing. It waits on him whenever its turn ends, and only he says it is done. | `task::Mode::UserFacing`; `state::Waiting::Max` |
 | Request | One call to the model. | `model_call::ModelCall` |
 | Call | One tool call. | `call::Call` |
