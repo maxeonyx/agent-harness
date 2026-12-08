@@ -2991,6 +2991,11 @@ impl State {
                 }
             }
         }
+        for observation in self.still_open(limb) {
+            if !known.contains(&observation) {
+                known.push(observation);
+            }
+        }
         if !known.is_empty() {
             rows.insert(LimbKey::Watch, LimbRow::Watch { known });
         }

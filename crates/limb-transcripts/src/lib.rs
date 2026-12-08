@@ -173,6 +173,7 @@ impl ToolSet for Transcripts {
                 reads: vec![Reads {
                     source: self.0.source.clone(),
                     every: EVERY,
+                    folds_case: false,
                 }],
             },
         }
@@ -369,6 +370,7 @@ fn pass(
             source: shared.source.clone(),
             outcome,
             by: by.clone(),
+            account: None,
         })],
         values: Vec::new(),
     });

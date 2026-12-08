@@ -79,7 +79,7 @@ mod scripted;
 mod server_tool;
 
 pub use client::{Client, Counted, Finished, PING, Progress};
-pub use http::{Body, Response, TrustError, tls};
+pub use http::{Body, Response, TrustError, exchange, tls};
 pub use login::{Login, LoginError, Token};
 pub use request::{IDENTITY, RequestError};
 pub use response::{ToolUse, tool_uses};
