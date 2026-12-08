@@ -10,11 +10,19 @@
 #   second sweep, still unchanged as of it;
 # - a reading the brain cannot parse, then a sweep that finds that new
 #   state: `stale: Untaken`, never shown as fresh;
-# - the reading it holds, stated again: refused as unchanged, `read_at`
-#   where it was;
+# - the reading it holds, stated again, then a sweep that does not list the
+#   PR: the unchanged reading is refused but does not hide why the new state
+#   was not taken, and the PR is marked `Unwatched`, never fresh;
+# - a reading of a state the source changed before the one held: refused
+#   as older; then a newer one and its sweep: fresh again;
+# - the link cut while the reader reads: `read_at` is when the reader saw
+#   it, not when the brain got it;
 # - a transcript's watermark with the two sayings it passes, and a person
 #   Max states at the page;
-# - the brain restarting onto the same database: the same rows.
+# - the brain restarting onto the same database: the same rows;
+# - a second source, swept every 4 s, whose sweep falls due while the brain
+#   is down: `Late` from its last sweep as soon as the brain is back, until
+#   the next sweep lands.
 # Free: no model is called.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,7 +36,7 @@ mkdir -p "$at/limbs"
 ln -sf "$PWD/target/release/examples/reader-limb" "$at/limbs/harness-limb"
 inbox=$PWD/$at/inbox.jsonl
 : >"$inbox"
-reader=$(jq -cn --arg inbox "$inbox" '{reads: [{source: "github.com", every: 600000}, {source: "claude-code.mc-wsl-fd", every: 600000}], inbox: $inbox}')
+reader=$(jq -cn --arg inbox "$inbox" '{reads: [{source: "github.com", every: 600000}, {source: "claude-code.mc-wsl-fd", every: 600000}, {source: "tracker.example", every: 4000}], inbox: $inbox}')
 up() { drive up scripted --limbs "$PWD/$at/limbs" --offer "reader=$reader" >/dev/null; }
 
 view() {
@@ -52,19 +60,23 @@ until_view() {
 when() { TZ=Pacific/Auckland date -d "@$(($1 / 1000))" '+%H:%M:%S NZT'; }
 say() { jq -cn "$1" >>"$inbox"; }
 pr=github.com/pr:octo-org/widgets#12
-known() { jq -c '.known[0] | {thing, state: .known.says.state, read_at: .known.read_at, as_of: .known.as_of, stale: .known.stale}'; }
+known() { jq -c --arg t "${1:-$pr}" '.known[] | select(.thing == $t) | {thing, state: .known.says.state, changed_at: .known.changed_at, read_at: .known.read_at, as_of: .known.as_of, stale: .known.stale}'; }
 reads() { jq -c '[.sweeps[] | select(.sweep.outcome.Read) | .at]'; }
-says_v1="{
+t1=1796700000000
+says() { echo "{
   name: \"#12\", title: \"Retry a failed load\", url: \"https://github.com/octo-org/widgets/pull/12\",
-  state: \"review requested\", whose: {Person: {source: \"github.com\", name: \"sam-example\"}},
+  state: \"$1\", whose: {Person: {source: \"github.com\", name: \"sam-example\"}},
   parties: [{who: {source: \"github.com\", name: \"maxeonyx\"}, relation: \"author\", since: null},
-            {who: {source: \"github.com\", name: \"sam-example\"}, relation: \"review requested\", since: null}],
+            {who: {source: \"github.com\", name: \"sam-example\"}, relation: \"$2\", since: null}],
   failing: false, ended: null, due: null, not_before: null,
-  details: [{label: \"checks\", value: \"14/14\", tone: null}]}"
+  details: [{label: \"checks\", value: \"14/14\", tone: null}]}"; }
+says_v1=$(says "review requested" "review requested")
+says_v2=$(says "approved" "approved")
+says_v3=$(says "merged" "approved")
 
 echo "== The reader reads pull request 12, and two sweeps confirm it"
 up
-say "{reading: {thing: \"$pr\", says: $says_v1}}"
+say "{reading: {thing: \"$pr\", says: $says_v1, changed_at: $t1}}"
 say "{sweep: {source: \"github.com\", read: [\"$pr\"]}}"
 first=$(until_view '.sweeps | length == 1' | reads)
 sleep 1
@@ -93,12 +105,41 @@ echo "$out" | known
 echo "$out" | jq -c '.refused[]'
 
 echo
-echo "== The reading the brain holds, stated again"
+echo "== The reading the brain holds, stated again, then a sweep that does not list the PR"
 read_at=$(echo "$out" | jq '.known[0].known.read_at')
-say "{reading: {thing: \"$pr\", says: $says_v1}}"
-out=$(until_view '.refused[0].refused.why | test("says this already")')
+say "{reading: {thing: \"$pr\", says: $says_v1, changed_at: $t1}}"
+say '{sweep: {source: "github.com", read: []}}'
+out=$(until_view '.known[0].known.stale == "Unwatched"')
+echo "$out" | known
 echo "$out" | jq -c '.refused[]'
 echo "read_at before $(when "$read_at"), after $(when "$(echo "$out" | jq '.known[0].known.read_at')")"
+
+echo
+echo "== GitHub answers with a state older than the one held, then with the newer one"
+say "{reading: {thing: \"$pr\", says: $says_v2, changed_at: $((t1 - 60000))}}"
+out=$(until_view '.refused[0].refused.why | test("later change")')
+echo "$out" | jq -c '.refused[]'
+say "{reading: {thing: \"$pr\", says: $says_v2, changed_at: $((t1 + 60000))}}"
+say "{sweep: {source: \"github.com\", read: [\"$pr\"]}}"
+out=$(until_view '(.known[0].known.says.state == "approved") and (.known[0].known.stale == null)')
+echo "$out" | known
+echo "$out" | jq -c '{refused}'
+
+echo
+echo "== The link is cut for 5 s while the reader reads the PR merged"
+pid=$(cat "$at/pid")
+kill -STOP "$pid"
+stated=$(date +%s%3N)
+say "{reading: {thing: \"$pr\", says: $says_v3, changed_at: $((t1 + 120000))}}"
+say "{sweep: {source: \"github.com\", read: [\"$pr\"]}}"
+sleep 5
+resumed=$(date +%s%3N)
+kill -CONT "$pid"
+out=$(until_view '(.known[0].known.says.state == "merged") and (.known[0].known.stale == null)')
+echo "$out" | known
+read_at=$(echo "$out" | jq '.known[0].known.read_at')
+echo "stated on the limb after $(when "$stated"), the brain took it in after $(when "$resumed"), read_at $(when "$read_at")"
+[ "$read_at" -lt "$resumed" ] || { echo "read_at is the brain's intake time" >&2; exit 1; }
 
 echo
 echo "== A transcript's watermark with two of Max's sayings, and a person Max states"
@@ -116,7 +157,7 @@ echo
 echo "== The brain restarts onto the same database"
 drive down >/dev/null
 up
-after=$(until_view '(.people | length == 1) and (.readers | length == 2)')
+after=$(until_view '(.people | length == 1) and (.readers | length == 3)')
 echo "$after" | known
 if diff <(echo "$before" | jq -S .) <(echo "$after" | jq -S .); then
   echo "the same rows as before the restart"
@@ -124,3 +165,20 @@ else
   echo "the rows changed across the restart" >&2
   exit 1
 fi
+
+echo
+echo "== A source swept every 4 s; its sweep falls due while the brain is down"
+issue=tracker.example/issue:7
+say "{reading: {thing: \"$issue\", says: {name: \"#7\", title: \"Flaky upload\", url: null, state: \"open\", whose: {Person: {source: \"tracker.example\", name: \"maxeonyx\"}}, parties: [], failing: false, ended: null, due: null, not_before: null, details: []}}}"
+say "{sweep: {source: \"tracker.example\", read: [\"$issue\"]}}"
+out=$(until_view "[.known[] | select(.thing == \"$issue\") | .known.stale] == [null]")
+echo "$out" | known "$issue"
+drive down >/dev/null
+sleep 5
+up
+out=$(until_view "[.known[] | select(.thing == \"$issue\") | .known.stale.Late] | length == 1 and .[0] != null")
+echo "$out" | known "$issue"
+echo "last swept $(when "$(echo "$out" | jq ".known[] | select(.thing == \"$issue\") | .known.stale.Late.last_swept")"), late as soon as the brain is back"
+say "{sweep: {source: \"tracker.example\", read: [\"$issue\"]}}"
+out=$(until_view "[.known[] | select(.thing == \"$issue\") | .known.stale] == [null]")
+echo "$out" | known "$issue"

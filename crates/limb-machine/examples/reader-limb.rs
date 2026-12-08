@@ -3,7 +3,7 @@
 //! offers to read and a file; each line appended to the file is what one
 //! pass of code reading a source would find, and the set states it:
 //!
-//!   {"reading": {"thing": "github.com/pr:octo-org/widgets#12", "says": {..Says..}}}
+//!   {"reading": {"thing": "github.com/pr:octo-org/widgets#12", "says": {..Says..}, "changed_at": MS}}
 //!   {"sweep": {"source": "github.com", "read": ["github.com/pr:octo-org/widgets#12"]}}
 //!   {"sweep": {"source": "github.com", "unseen": {"SignedOut": "gh: Bad credentials"}}}
 //!   {"tail": {"log": "claude-code.mc-wsl-fd/session:0f1e2d3c", "said": [{"words": "..", "at": MS, "entry": ".."}]}}
@@ -71,6 +71,8 @@ enum Line {
     Reading {
         thing: String,
         says: serde_json::Value,
+        #[serde(default)]
+        changed_at: Option<Timestamp>,
     },
     Sweep {
         source: Source,
@@ -104,9 +106,9 @@ fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String> {
         rules: 1,
         build: BuildId::of(&bytes),
     };
-    let (inbox, mark) = (settings.inbox, opening.state.join("read-to"));
+    let (inbox, state) = (settings.inbox, opening.state.clone());
     let voice = opening.voice.clone();
-    std::thread::spawn(move || follow(&inbox, &mark, &voice, &by));
+    std::thread::spawn(move || follow(&inbox, &state, &voice, &by));
     Ok(Arc::new(Reader {
         sight: Sight {
             reads: settings.reads,
@@ -134,12 +136,17 @@ impl ToolSet for Reader {
 }
 
 /// State each line appended to `inbox` for as long as the limb runs, from
-/// where `mark` says the last instance got to. A line that does not parse
-/// is said on stderr and skipped.
-fn follow(inbox: &Path, mark: &Path, voice: &Voice, by: &Performer) {
-    let read = |m| std::fs::read_to_string(m).ok()?.trim().parse().ok();
-    let mut at: u64 = read(mark).unwrap_or(0);
-    let mut found = BTreeMap::new();
+/// where the last instance got to, with the versions it found: both kept
+/// in the set's `state` directory, so a sweep after a restart confirms
+/// what the last instance read. A line that does not parse is said on
+/// stderr and skipped.
+fn follow(inbox: &Path, state: &Path, voice: &Voice, by: &Performer) {
+    let (mark, kept) = (state.join("read-to"), state.join("found.json"));
+    let read = |m: &Path| std::fs::read_to_string(m).ok();
+    let mut at: u64 = read(&mark).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let mut found: BTreeMap<Thing, ValueId> = read(&kept)
+        .and_then(|s| serde_json::from_str::<Vec<(Thing, ValueId)>>(&s).ok())
+        .map_or_else(BTreeMap::new, |pairs| pairs.into_iter().collect());
     loop {
         if let Ok(mut file) = std::fs::File::open(inbox)
             && file.seek(SeekFrom::Start(at)).is_ok()
@@ -152,8 +159,12 @@ fn follow(inbox: &Path, mark: &Path, voice: &Voice, by: &Performer) {
                     Ok(batch) => voice.say(batch),
                     Err(why) => eprintln!("reader: {}: {why}", line.trim_end()),
                 }
-                if let Err(why) = std::fs::write(mark, at.to_string()) {
-                    eprintln!("reader: {}: {why}", mark.display());
+                let pairs: Vec<_> = found.iter().collect();
+                let pairs = serde_json::to_string(&pairs).unwrap_or_default();
+                for (file, text) in [(&mark, at.to_string()), (&kept, pairs)] {
+                    if let Err(why) = std::fs::write(file, text) {
+                        eprintln!("reader: {}: {why}", file.display());
+                    }
                 }
                 line.clear();
             }
@@ -172,7 +183,11 @@ fn batch(
     let by = by.clone();
     Ok(
         match serde_json::from_str(line).map_err(|e| e.to_string())? {
-            Line::Reading { thing, says } => {
+            Line::Reading {
+                thing,
+                says,
+                changed_at,
+            } => {
                 let thing = parse(&thing)?;
                 let bytes = serde_json::to_vec(&says).map_err(|e| e.to_string())?;
                 let says = ValueId::of(&bytes);
@@ -181,7 +196,7 @@ fn batch(
                     facts: vec![Fact::Reading(Reading {
                         thing,
                         says,
-                        changed_at: None,
+                        changed_at,
                         by,
                     })],
                     values: vec![Bytes(bytes)],
