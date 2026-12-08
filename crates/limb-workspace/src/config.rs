@@ -3,20 +3,25 @@
 //!
 //! Its instructions are his `CLAUDE.md` and the index of his skills, from
 //! his config directory (`~/.claude`); `skill` loads one skill and observes
-//! the version it returned, so when Max edits a skill or his `CLAUDE.md`,
-//! every context that read it is told at its next turn.
+//! the version it returned. It looks again every [`LOOK`] and after each
+//! call, so when Max edits a skill, his `CLAUDE.md` or the skills it
+//! offers, the set describes itself again and every context that read the
+//! old version is told at its next turn: the next root renders what he
+//! wrote.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::Duration;
 
 use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::Digest;
 use harness_core::limb::{self, Audience, Instruction, LimbKey, LimbRow, Offer, Tool};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
-use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, lock};
+use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, guard, lock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -24,6 +29,9 @@ use crate::absolute;
 
 /// The tool set's name.
 pub const SET: &str = "config";
+
+/// How often it looks for Max's edits between calls.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// The file of Max's own instructions, relative to the directory, and the
 /// name of the resource it is among the set's instructions.
@@ -73,11 +81,28 @@ impl Settings {
 
 /// Open the `config` set on its offer's settings.
 pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String> {
-    Ok(Arc::new(Config {
+    let config = Arc::new(Config {
         voice: opening.voice.clone(),
         settings: Mutex::new(Settings::parse(&offer.config)?),
         watched: Mutex::default(),
-    }))
+    });
+    let set = Arc::downgrade(&config);
+    thread::Builder::new()
+        .name("config-look".into())
+        .spawn(move || look(&set))
+        .map_err(|e| format!("cannot start looking for Max's edits: {e}"))?;
+    Ok(config)
+}
+
+/// Look for Max's edits every [`LOOK`] while the set is open.
+fn look(set: &Weak<Config>) {
+    loop {
+        thread::sleep(LOOK);
+        let Some(set) = set.upgrade() else { return };
+        if let Err(why) = guard(|| set.refresh()) {
+            eprintln!("the tool set `{SET}`, looking for Max's edits: {why}");
+        }
+    }
 }
 
 struct Config {
@@ -91,6 +116,7 @@ struct Config {
 impl ToolSet for Config {
     fn describe(&self) -> limb::ToolSet {
         let root = self.root();
+        let skills = self.skills();
         let mut instructions = Vec::new();
         if let Ok(own) = fs::read_to_string(root.join(INSTRUCTIONS)) {
             instructions.push(Instruction {
@@ -101,7 +127,7 @@ impl ToolSet for Config {
                 text: format!("Max's own instructions, for every agent:\n\n{own}"),
             });
         }
-        if let Some(index) = self.index() {
+        if let Some(index) = index(&skills) {
             instructions.push(Instruction {
                 observes: Observation {
                     resource: self.key(INDEX),
@@ -113,7 +139,7 @@ impl ToolSet for Config {
         limb::ToolSet {
             name: SET.into(),
             instructions,
-            tools: self.tool().into_iter().collect(),
+            tools: tool(&skills).into_iter().collect(),
         }
     }
 
@@ -137,7 +163,7 @@ impl ToolSet for Config {
             "skill" => self.skill(running.input, report),
             other => report.failed(&format!("Max's config has no tool `{other}`")),
         };
-        self.rescan(report);
+        self.refresh();
         outcome
     }
 }
@@ -168,7 +194,7 @@ impl Config {
         match (resource.kind.as_str(), resource.name.as_str()) {
             ("instructions", INSTRUCTIONS) => Some(text(&self.root().join(INSTRUCTIONS))),
             ("instructions", INDEX) => Some(
-                self.index()
+                index(&self.skills())
                     .map_or(Version::Gone, |i| Version::Is(Digest::of(i.as_bytes()))),
             ),
             (SKILL, name) => Some(text(&self.skill_file(name))),
@@ -206,17 +232,20 @@ impl Config {
         }
     }
 
-    /// After a call: add every watched resource that moved.
-    fn rescan(&self, report: &mut Report) {
-        let mut watched = lock(&self.watched);
-        for (resource, known) in watched.iter_mut() {
+    /// Say each watched resource that moved, after describing the set
+    /// again if what it says moved too: a root built on hearing of the
+    /// change renders the new version.
+    fn refresh(&self) {
+        let mut changes = Vec::new();
+        for (resource, known) in lock(&self.watched).iter_mut() {
             if let Some(version) = self.version_of(resource)
                 && version != *known
             {
                 *known = version;
-                report.changed(resource.clone(), version, false);
+                changes.push(change(resource.clone(), version));
             }
         }
+        self.voice.redescribe(self.describe(), changes);
     }
 
     /// The skills offered, by name, as the skills file says now; every one
@@ -262,47 +291,6 @@ impl Config {
         skills
     }
 
-    /// The skills index: each skill offered and when to load it; none when
-    /// none is.
-    fn index(&self) -> Option<String> {
-        let lines: Vec<String> = self
-            .skills()
-            .iter()
-            .map(|(name, when)| format!("- {name}: {when}"))
-            .collect();
-        if lines.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "Max's skills: load one with `skill` when its description says to, before doing what it covers.\n\n{}",
-            lines.join("\n")
-        ))
-    }
-
-    /// The `skill` tool, its `name` one of the skills offered; none when
-    /// none is.
-    fn tool(&self) -> Option<Tool> {
-        let names: Vec<String> = self.skills().into_iter().map(|(name, _)| name).collect();
-        if names.is_empty() {
-            return None;
-        }
-        let definition = json!({
-            "name": "skill",
-            "description": "Load one of Max's skills by name: its full instructions.",
-            "input_schema": {
-                "type": "object",
-                "properties": { "name": { "enum": names, "description": "The skill's name, as the index lists it." } },
-                "required": ["name"]
-            }
-        });
-        Some(Tool {
-            name: "skill".into(),
-            definition: definition.to_string(),
-            audience: Audience::Both,
-            held: false,
-        })
-    }
-
     fn skill(&self, input: &[u8], report: &mut Report) -> Outcome {
         #[derive(Deserialize)]
         struct Skill {
@@ -340,5 +328,45 @@ fn change(resource: ResourceKey, version: Version) -> Fact {
         by: None,
         content: None,
         wakes: false,
+    })
+}
+
+/// The skills index: each skill offered and when to load it; none when
+/// none is.
+fn index(skills: &[(String, String)]) -> Option<String> {
+    let lines: Vec<String> = skills
+        .iter()
+        .map(|(name, when)| format!("- {name}: {when}"))
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Max's skills: load one with `skill` when its description says to, before doing what it covers.\n\n{}",
+        lines.join("\n")
+    ))
+}
+
+/// The `skill` tool, its `name` one of the skills offered; none when
+/// none is.
+fn tool(skills: &[(String, String)]) -> Option<Tool> {
+    let names: Vec<&str> = skills.iter().map(|(name, _)| name.as_str()).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let definition = json!({
+        "name": "skill",
+        "description": "Load one of Max's skills by name: its full instructions.",
+        "input_schema": {
+            "type": "object",
+            "properties": { "name": { "enum": names, "description": "The skill's name, as the index lists it." } },
+            "required": ["name"]
+        }
+    });
+    Some(Tool {
+        name: "skill".into(),
+        definition: definition.to_string(),
+        audience: Audience::Both,
+        held: false,
     })
 }

@@ -280,10 +280,11 @@ pub fn normal(dir: &Path) -> PathBuf {
     parts.iter().collect()
 }
 
-/// What a limb says it offers, as a fact on each new link
-/// (`Fact::Described`): a [`ToolSet`] for each of its offers. The brain's
-/// own limb is described by the brain's code at each root instead, since
-/// what `meta` offers depends on the role holding it.
+/// What a limb says it offers, as a fact on each new link and whenever a
+/// set describes itself otherwise (`Fact::Described`): a [`ToolSet`] for
+/// each of its offers. The brain's own limb is described by the brain's
+/// code at each root instead, since what `meta` offers depends on the role
+/// holding it.
 ///
 /// A description from before limbs were per machine reads as offering no
 /// set: only a limb linked to settle its old calls states one, and nothing
