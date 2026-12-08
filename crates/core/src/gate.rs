@@ -35,7 +35,7 @@
 //!
 //! **Words in the chat that acts.** Only what can be undone acts on words
 //! he has not seen. Whether an act can be undone is code's to say, from the
-//! kind of act ([`Reach`]), never the asker's. An act that cannot be undone
+//! kind of act ([`ActReach`]), never the asker's. An act that cannot be undone
 //! (merge, send, deploy, delete, anything outward) goes ahead on a
 //! [`GoAhead`]: words he typed or saw as text, a press, or a tier ruling
 //! for that kind of act. On words he dictated and did not see, the agent
@@ -80,7 +80,7 @@ pub struct Ask {
     pub want: Want,
     /// The kind of act it decides, by the name code classifies acts by and
     /// his tier rulings use ([`crate::ruling::Scope::act`]). Code gives it
-    /// its [`Reach`]; `None`, or a kind code does not know, reaches as far
+    /// its [`ActReach`]; `None`, or a kind code does not know, reaches as far
     /// as anything can.
     pub act: Option<String>,
     /// What else the asker says it puts at stake (his name, a trade
@@ -109,7 +109,7 @@ pub enum Framed {
 /// How far an act reaches, as code classifies its kind: never as an asker
 /// lists it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Reach {
+pub enum ActReach {
     /// It can be undone and stays inside: a branch, a draft, a local file.
     Undoable,
     /// It reaches another person: a review request, a message, a marked
@@ -122,8 +122,8 @@ pub enum Reach {
 
 /// Whether the advocate may answer for him while he is away: only what can
 /// be undone. What reaches another person or cannot be undone waits for him.
-pub fn may_stand_in(reach: Reach) -> bool {
-    reach == Reach::Undoable
+pub fn may_stand_in(reach: ActReach) -> bool {
+    reach == ActReach::Undoable
 }
 
 /// What an act that cannot be undone went ahead on.
@@ -140,9 +140,9 @@ pub enum GoAhead {
 impl GoAhead {
     /// Whether an act of this reach may go ahead on it: anything undoable
     /// may; otherwise a press, a tier, or words he saw as text.
-    pub fn suffices(&self, reach: Reach) -> bool {
+    pub fn suffices(&self, reach: ActReach) -> bool {
         match self {
-            _ if reach == Reach::Undoable => true,
+            _ if reach == ActReach::Undoable => true,
             GoAhead::Words { how, .. } => how.seen(),
             GoAhead::Press(_) | GoAhead::Tier(_) => true,
         }

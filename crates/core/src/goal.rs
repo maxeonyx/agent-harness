@@ -216,7 +216,7 @@ pub enum Dated {
 /// mode refused `gh pr edit … --add-assignee alex-example`: "only his words in
 /// the session that runs the command count".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Refusal {
+pub struct Refused {
     /// The act tried, by its kind's name: `gh pr edit --add-assignee`.
     pub act: String,
     pub by: Party,
@@ -595,7 +595,7 @@ pub struct Holding {
     /// attempt elsewhere, says.
     pub reading: Option<Party>,
     /// Who refused its latest act, while that refusal is not spent
-    /// ([`Refusal`]).
+    /// ([`Refused`]).
     pub refused: Option<Party>,
     /// Its live attempt in the harness, if any.
     pub attempt: Option<Attempt>,

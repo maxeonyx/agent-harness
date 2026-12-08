@@ -49,7 +49,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::gate::{Ask, Dispute, HandBack, Settlement};
-use crate::goal::{Goal, Guess, Refusal, Value};
+use crate::goal::{Goal, Guess, Refused, Value};
 use crate::id::{EventId, ItemId, TaskId, Timestamp, ValueId};
 use crate::ruling::Ruling;
 
@@ -111,8 +111,8 @@ pub enum ItemEvent {
     Checked(Check),
     /// An act an attempt at this goal tried was refused outside: stated by
     /// code from the call's result or a transcript's reading, never by the
-    /// attempt's say-so alone ([`Refusal`]).
-    Refused(Refusal),
+    /// attempt's say-so alone ([`Refused`]).
+    Refused(Refused),
     /// An ask closed by something other than his press
     /// ([`crate::gate::Settlement`]).
     Settled(Settlement),
