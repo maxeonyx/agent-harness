@@ -314,6 +314,10 @@ pub struct Sweep {
     pub source: Source,
     pub outcome: Outcome,
     pub by: Performer,
+    /// Who the reader read as: Max's handle on this source, where it has
+    /// one, so "others waiting on him" knows which handle is his.
+    #[serde(default)]
+    pub account: Option<Handle>,
 }
 
 /// What one pass found.
@@ -459,6 +463,12 @@ pub struct Reads {
     /// milliseconds. A granted source with no sweep for longer is
     /// [`Stale::Late`].
     pub every: u64,
+    /// The source's names ignore case (`github.com`'s owners, repos and
+    /// logins), so a link to one of its things is folded to lower case,
+    /// the reader's canonical spelling, without the brain knowing the
+    /// source.
+    #[serde(default)]
+    pub folds_case: bool,
 }
 
 /// A source no code reads, and why: a known gap in what the harness sees.

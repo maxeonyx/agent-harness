@@ -19,7 +19,7 @@ use crate::outside::{
     Handle, Health, Known, Outcome, Performer, Person, PersonId, Reading, Says, Source, Stale,
     Sweep, Tail, Thing, Unread, Unseen,
 };
-use crate::resource::{Change, ResourceKey, Version};
+use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::words::{Place, Saying, SayingId};
 
 /// What the brain holds of the outside world.
@@ -427,6 +427,23 @@ impl State {
                 .flatten()
                 .map(move |(at, sweep)| (source, *at, sweep))
         })
+    }
+
+    /// The things whose held reading is from a source `limb` is granted
+    /// and has not ended, at the version the brain holds: watched until
+    /// the brain holds a reading that ends them, so a pull request that
+    /// leaves the reader's searches is still read when it is merged, and
+    /// one a pass missed is still read on the next.
+    pub(super) fn still_open(&self, limb: LimbId) -> Vec<Observation> {
+        (self.outside.readings.iter())
+            .filter(|(thing, held)| {
+                held.says.ended.is_none() && self.writer(&thing.source) == Some(limb)
+            })
+            .map(|(thing, held)| Observation {
+                resource: ResourceKey::Outside(thing.clone()),
+                version: Version::Is(held.id.0),
+            })
+            .collect()
     }
 
     /// How far `log` has been imported.
