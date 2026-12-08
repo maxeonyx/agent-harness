@@ -34,6 +34,9 @@ pub struct Voice {
     limb: LimbId,
     log: Mutex<Log<Harness, Store>>,
     out: Out,
+    /// What it last described: what a set that changes describes itself
+    /// into.
+    described: Mutex<Option<Description>>,
 }
 
 impl Voice {
@@ -60,12 +63,40 @@ impl Voice {
 
     /// Describe the limb: what a new link hears first.
     pub fn describe(&self, description: Description) {
+        // Held while it says, so a set describing itself again says its
+        // change after this, not before.
+        let mut described = lock(&self.described);
         self.say(Batch {
             values: Vec::new(),
             facts: vec![Fact::Described {
                 limb: self.limb,
-                description,
+                description: description.clone(),
             }],
+        });
+        *described = Some(description);
+    }
+
+    /// Describe the limb again with one set as it now describes itself,
+    /// then say `then`: a set whose instructions change says so, and a root
+    /// built on hearing of the change renders them. Its tools keep the names
+    /// they were opened with. Nothing, before the limb has described itself.
+    pub fn redescribe(&self, set: limb::ToolSet, then: Vec<Fact>) {
+        let mut described = lock(&self.described);
+        let Some(description) = described.as_mut() else {
+            return;
+        };
+        match description.sets.iter_mut().find(|s| s.name == set.name) {
+            Some(old) => *old = set,
+            None => return,
+        }
+        let mut facts = vec![Fact::Described {
+            limb: self.limb,
+            description: description.clone(),
+        }];
+        facts.extend(then);
+        self.say(Batch {
+            values: Vec::new(),
+            facts,
         });
     }
 
@@ -266,6 +297,7 @@ impl Instance {
             limb,
             log: Mutex::new(log),
             out,
+            described: Mutex::default(),
         });
         Ok(Instance {
             calls: Calls::open(voice.clone(), &state.join("calls/started"))?,

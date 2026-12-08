@@ -3,13 +3,18 @@
 //!
 //! Its instructions are his `CLAUDE.md` and the index of his skills, from
 //! his config directory (`~/.claude`); `skill` loads one skill and observes
-//! the version it returned, so when Max edits a skill or his `CLAUDE.md`,
-//! every context that read it is told at its next turn.
+//! the version it returned. It looks again every [`LOOK`] and after each
+//! call, so when Max edits a skill, his `CLAUDE.md` or the skills it
+//! offers, the set describes itself again and every context that read the
+//! old version is told at its next turn: the next root renders what he
+//! wrote.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::Duration;
 
 use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
@@ -24,6 +29,9 @@ use crate::absolute;
 
 /// The tool set's name.
 pub const SET: &str = "config";
+
+/// How often it looks for Max's edits between calls.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// The file of Max's own instructions, relative to the directory, and the
 /// name of the resource it is among the set's instructions.
@@ -73,11 +81,27 @@ impl Settings {
 
 /// Open the `config` set on its offer's settings.
 pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String> {
-    Ok(Arc::new(Config {
+    let config = Arc::new(Config {
         voice: opening.voice.clone(),
         settings: Mutex::new(Settings::parse(&offer.config)?),
         watched: Mutex::default(),
-    }))
+        described: Mutex::default(),
+    });
+    let set = Arc::downgrade(&config);
+    thread::Builder::new()
+        .name("config-look".into())
+        .spawn(move || look(&set))
+        .map_err(|e| format!("cannot start looking for Max's edits: {e}"))?;
+    Ok(config)
+}
+
+/// Look for Max's edits every [`LOOK`] while the set is open.
+fn look(set: &Weak<Config>) {
+    loop {
+        thread::sleep(LOOK);
+        let Some(set) = set.upgrade() else { return };
+        set.refresh();
+    }
 }
 
 struct Config {
@@ -86,10 +110,45 @@ struct Config {
     /// The resources the brain asked to hear about, at the version last
     /// reported.
     watched: Mutex<HashMap<ResourceKey, Version>>,
+    /// How it last described itself.
+    described: Mutex<Option<limb::ToolSet>>,
 }
 
 impl ToolSet for Config {
     fn describe(&self) -> limb::ToolSet {
+        let set = self.description();
+        *lock(&self.described) = Some(set.clone());
+        set
+    }
+
+    fn define(&self, config: &str) -> Result<(), String> {
+        *lock(&self.settings) = Settings::parse(config)?;
+        Ok(())
+    }
+
+    fn apply(&self, rows: &Rows, _connected: bool) {
+        if let Some(LimbRow::Watch { known }) = rows.rows.get(&LimbKey::Watch) {
+            self.watch(known);
+        }
+    }
+
+    fn rerun(&self, _tool: &str) -> bool {
+        true
+    }
+
+    fn run(&self, running: &Running<'_>, report: &mut Report) -> Outcome {
+        let outcome = match running.call.tool.as_str() {
+            "skill" => self.skill(running.input, report),
+            other => report.failed(&format!("Max's config has no tool `{other}`")),
+        };
+        self.refresh();
+        outcome
+    }
+}
+
+impl Config {
+    /// The set as Max's files make it now.
+    fn description(&self) -> limb::ToolSet {
         let root = self.root();
         let mut instructions = Vec::new();
         if let Ok(own) = fs::read_to_string(root.join(INSTRUCTIONS)) {
@@ -117,32 +176,6 @@ impl ToolSet for Config {
         }
     }
 
-    fn define(&self, config: &str) -> Result<(), String> {
-        *lock(&self.settings) = Settings::parse(config)?;
-        Ok(())
-    }
-
-    fn apply(&self, rows: &Rows, _connected: bool) {
-        if let Some(LimbRow::Watch { known }) = rows.rows.get(&LimbKey::Watch) {
-            self.watch(known);
-        }
-    }
-
-    fn rerun(&self, _tool: &str) -> bool {
-        true
-    }
-
-    fn run(&self, running: &Running<'_>, report: &mut Report) -> Outcome {
-        let outcome = match running.call.tool.as_str() {
-            "skill" => self.skill(running.input, report),
-            other => report.failed(&format!("Max's config has no tool `{other}`")),
-        };
-        self.rescan(report);
-        outcome
-    }
-}
-
-impl Config {
     fn root(&self) -> PathBuf {
         lock(&self.settings).dir.clone()
     }
@@ -206,16 +239,31 @@ impl Config {
         }
     }
 
-    /// After a call: add every watched resource that moved.
-    fn rescan(&self, report: &mut Report) {
-        let mut watched = lock(&self.watched);
-        for (resource, known) in watched.iter_mut() {
+    /// Say each watched resource that moved, after describing the set
+    /// again if what it says moved too: a root built on hearing of the
+    /// change renders the new version.
+    fn refresh(&self) {
+        let mut changes = Vec::new();
+        for (resource, known) in lock(&self.watched).iter_mut() {
             if let Some(version) = self.version_of(resource)
                 && version != *known
             {
                 *known = version;
-                report.changed(resource.clone(), version, false);
+                changes.push(change(resource.clone(), version));
             }
+        }
+        let now = self.description();
+        let mut described = lock(&self.described);
+        if described.as_ref().is_some_and(|was| *was != now) {
+            *described = Some(now.clone());
+            drop(described);
+            self.voice.redescribe(now, changes);
+        } else if !changes.is_empty() {
+            drop(described);
+            self.voice.say(Batch {
+                values: Vec::new(),
+                facts: changes,
+            });
         }
     }
 
