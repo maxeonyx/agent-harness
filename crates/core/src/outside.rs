@@ -244,25 +244,36 @@ pub struct Prefix {
 
 /// One pass of a reader over a source, and what came of it.
 ///
-/// **Fact.** Stated by the reader after every pass, read or not. Only the
-/// newest per source is kept, except a sweep whose outcome is of another
-/// kind than the one before (`turned`), which is kept: so the record holds
-/// when the source went dark and when it came back (the GitHub login that
-/// expired for a day), without a row per poll.
+/// **Fact.** Stated by the reader after every pass that confirms things (a
+/// projection) and after every pass that fails. The record keeps the newest
+/// per source and outcome kind: the newest `Read` and the newest `Unseen`,
+/// two rows per source however long it polls. The schema decides this from
+/// the fact alone, so no writer flags anything and the brain trusts no
+/// writer's claim about the sweep before.
 ///
-/// **Derived from it.** A thing's "unchanged as of" (the newest sweep that
-/// confirmed it), whether a source is being seen at all, and since when it
-/// has not been ([`Stale`]).
+/// **Derived from it**, from exactly those two kept rows, so the answer is
+/// the same live and after a restart:
+/// - whether the source is seen now: whichever of the two is newer;
+/// - a thing's "unchanged as of": the newest `Read` sweep, if it confirmed
+///   the thing. Because an `Unseen` sweep never replaces it, the day the
+///   GitHub login expires every PR still shows the last time it was really
+///   confirmed;
+/// - while unseen, when it was last read ([`Stale::Unseen`]).
+///
+/// The record keeps no outage history: when a source went dark is not
+/// shown, only when it was last read and that it still fails. Nothing on
+/// list heading 5 asks for more, and keeping it would need either a flag
+/// written by the reader or a row per poll.
+///
+/// A thing that leaves the newest `Read` sweep's confirmed set shows the
+/// `as_of` of its newest reading, marked [`Stale::Unwatched`] if nothing
+/// watches it any more.
 ///
 /// Serves: list 5.2 (as of when), 5.7 (what it cannot see, it says).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sweep {
     pub source: Source,
     pub outcome: Outcome,
-    /// This outcome is of another kind than the previous sweep's: the
-    /// source has gone dark or come back. Since when an outcome has held
-    /// is the time of the newest turned sweep.
-    pub turned: bool,
     pub by: Performer,
 }
 
@@ -507,7 +518,7 @@ pub struct Person {
 /// What the harness knows about a thing now: derived, never stored.
 ///
 /// **View.** Folded from the thing's newest [`Reading`] and its source's
-/// newest [`Sweep`]. Every page, ask and item that shows a thing shows it
+/// two kept [`Sweep`]s. Every page, ask and item that shows a thing shows it
 /// through this, so the age and the doubt travel with the state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
@@ -518,8 +529,9 @@ pub struct Known {
     pub read_at: Timestamp,
     /// When the source last changed it, on the source's clock.
     pub changed_at: Option<Timestamp>,
-    /// Unchanged as of: the newest sweep that confirmed it, or `read_at`.
-    /// "Not read since T" is this.
+    /// Unchanged as of: the newest `Read` sweep, if it confirmed this
+    /// thing, else `read_at`. "Not read since T" is this. It never moves
+    /// back when the source goes dark.
     pub as_of: Timestamp,
     /// Why it may be out of date, if it may.
     pub stale: Option<Stale>,
@@ -528,8 +540,13 @@ pub struct Known {
 /// Why a known thing may no longer be so.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stale {
-    /// Its source has not been readable since `since`.
-    Unseen { why: Unseen, since: Timestamp },
+    /// Its source's newest sweep could not read it. `last_read` is the
+    /// newest `Read` sweep of that source (none if it was never read):
+    /// "GitHub: signed out; last read 10:02".
+    Unseen {
+        why: Unseen,
+        last_read: Option<Timestamp>,
+    },
     /// The limb that reads its source has been disconnected since `since`.
     Unconnected { since: Timestamp },
     /// Its source reads fine, but no longer watches it: nothing names it.
