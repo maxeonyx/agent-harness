@@ -37,8 +37,8 @@
 //! the source ([`Sight::reads`]): one writer per source, so the newest
 //! reading of a thing is newest in that writer's own order. No agent
 //! states a reading. The brain opens no file and calls no outside API: it
-//! only names, in the limb's rows, the things it wants watched
-//! ([`Watched`]).
+//! only names, in the limb's one watch row ([`crate::limb::LimbRow::Watch`]),
+//! the things it wants watched, each at the version it holds.
 //!
 //! Serves: list 5.1 (nobody types state), 5.2 (every stated fact shows
 //! when it was last read and from where), 5.3 (done means something to
@@ -48,7 +48,7 @@
 //! "waiting on the outside world is code"; Underview's "each fact has one
 //! writer" and "never write state the source owns".
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -142,9 +142,9 @@ impl std::error::Error for ParseThing {}
 /// **Concept.** The one way to say who performed a reading, an import, a
 /// fix or a redaction. An input of each of those facts, so a change of
 /// reader, importer or model is visible in the record and old and new
-/// results are never mixed unseen. A reader whose `rules` change reads
-/// every watched thing again on its next pass (the brain's rows carry the
-/// rules each known reading was made by, [`Watched`]); an importer whose
+/// results are never mixed unseen. A reader whose `rules` change states
+/// a reading wherever its new rules make a different [`Says`], and its
+/// next [`Sweep`] says which rules confirmed the rest; an importer whose
 /// rules change imports again from the start of each transcript, and a
 /// saying the current rules no longer find after a full pass is shown as
 /// not confirmed by them. Max's own edit is `Max`, so "his words win over
@@ -183,9 +183,11 @@ pub enum Performer {
 ///
 /// **Fact.** Stated by the limb that reads the source, only when the
 /// canonical [`Says`] differs from the newest reading the brain holds of
-/// that thing (or the performer's rules changed). Kept for ever, so an
-/// item that rests on a reading can cite it by its [`EventId`] and still
-/// find it after the thing has moved on.
+/// that thing. The brain owns that rule: it refuses a reading whose
+/// `says` is the one it already holds, so a reader that restates cannot
+/// move `read_at` or grow the record. Kept for ever, so an item that
+/// rests on a reading can cite it by its [`EventId`] and still find it
+/// after the thing has moved on.
 ///
 /// **Derived from it.** [`Known`], the age marks on every page, and
 /// [`Mismatch`].
@@ -254,7 +256,7 @@ pub struct Prefix {
 /// **Derived from it**, from exactly those two kept rows, so the answer is
 /// the same live and after a restart:
 /// - whether the source is seen now: whichever of the two is newer;
-/// - a thing's "unchanged as of": the newest `Read` sweep, if it confirmed
+/// - a thing's "unchanged as of": the newest `Read` sweep, if it confirmed the held version of
 ///   the thing. Because an `Unseen` sweep never replaces it, the day the
 ///   GitHub login expires every PR still shows the last time it was really
 ///   confirmed;
@@ -280,13 +282,20 @@ pub struct Sweep {
 /// What one pass found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
-    /// The source answered. `confirmed` are the watched things whose state
-    /// this pass looked at, found unchanged or stated a reading of; a
-    /// watched thing missing from it was not looked at this time. A
-    /// cheap "nothing changed" answer about a whole list (an ETag 304 on
-    /// the notifications) confirms only what that answer covers.
+    /// The source answered. `confirmed` maps each watched thing this pass
+    /// looked at to the version of [`Says`] it found; a watched thing
+    /// missing from it was not looked at this time. Only a pass that read
+    /// each thing's state (a projection) lists it: a cheap "nothing
+    /// changed" answer about a whole list (an ETag 304) is no look at any
+    /// one thing.
+    ///
+    /// The brain counts a thing confirmed only where the version found is
+    /// the one it holds. Where they differ, the reading of the new state
+    /// was refused or lost, and the thing shows [`Stale::Untaken`] rather
+    /// than fresh.
     Read {
-        confirmed: BTreeSet<Thing>,
+        #[serde(with = "pairs")]
+        confirmed: BTreeMap<Thing, ValueId>,
     },
     Unseen(Unseen),
 }
@@ -314,15 +323,36 @@ pub enum Unseen {
 
 /// What a reader set reads, as its description says.
 ///
-/// **Concept.** The coverage statement of one limb's reader set: `reads`
-/// makes the limb the one writer of those sources' facts. What nothing
-/// reads is not here but in the brain, as [`Blind`], so it is said even
-/// when no limb is connected.
+/// **Concept.** The coverage statement of one limb's reader set: what it
+/// offers to read. What nothing reads is not here but in the brain, as
+/// [`Blind`], so it is said even when no limb is connected.
+///
+/// **The one writer.** Offering is not writing. Among the connected limbs
+/// that offer a source, the brain grants it to one, the incumbent: the
+/// first to offer it, kept until it disconnects or describes itself
+/// without the source, then passed to the longest-connected other offer.
+/// A reader fact is accepted only from the limb that holds the grant when
+/// it arrives. A description is never refused for offering a source
+/// someone else holds: its other sets work, its offer waits, and the face
+/// shows the source with every limb offering it and which one is used.
+/// The grant is a live gate on acceptance; replaying the record does not
+/// re-run it (what the record holds was accepted), and only the
+/// order-free part, a limb's fact made by code, is checked again.
 ///
 /// Serves: software concern 18 (one writer per fact).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sight {
-    pub reads: Vec<Source>,
+    pub reads: Vec<Reads>,
+}
+
+/// One source a reader set offers to read, and how often it sweeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reads {
+    pub source: Source,
+    /// The longest the reader goes between sweeps when all is well, in
+    /// milliseconds. A granted source with no sweep for longer is
+    /// [`Stale::Late`].
+    pub every: u64,
 }
 
 /// A source no code reads, and why: a known gap in what the harness sees.
@@ -340,21 +370,6 @@ pub struct Sight {
 pub struct Blind {
     pub source: Source,
     pub why: Option<String>,
-}
-
-/// A thing the brain wants read, as it tells the reading limb.
-///
-/// **Concept.** The brain's half of "only what changed is read again": a
-/// row in the limb's view, never a fact. The watch list is derived: the
-/// reader's configured queries (review requested of Max, authored by him)
-/// plus every thing a live item, page or ask names. `known` lets the
-/// reader skip writing an unchanged reading, and re-read when its rules
-/// moved on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Watched {
-    pub thing: Thing,
-    /// The newest reading's version and the rules it was made by.
-    pub known: Option<(ValueId, u32)>,
 }
 
 /// What a source says about one thing, in the harness's terms.
@@ -506,7 +521,12 @@ pub struct PersonId(pub EventId);
 /// knows only handles. Today's `people.json` in Underview is the seed.
 ///
 /// **Derived from it.** "This waits on Sam" across sources: a party's
-/// handle maps to the person who holds it.
+/// handle maps to the person who holds it. The lookup reads only each
+/// person's newest statement, the same rows a restart keeps, so it answers
+/// the same live and after one: of the people whose newest statement
+/// holds a handle, the one stated most recently. A handle two people hold
+/// is a mistake shown on the face for Max or an agent to correct, never
+/// resolved by which statement happened to be collected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
     pub id: PersonId,
@@ -529,7 +549,7 @@ pub struct Known {
     pub read_at: Timestamp,
     /// When the source last changed it, on the source's clock.
     pub changed_at: Option<Timestamp>,
-    /// Unchanged as of: the newest `Read` sweep, if it confirmed this
+    /// Unchanged as of: the newest `Read` sweep, if it confirmed the held version of this
     /// thing, else `read_at`. "Not read since T" is this. It never moves
     /// back when the source goes dark.
     pub as_of: Timestamp,
@@ -549,6 +569,23 @@ pub enum Stale {
     },
     /// The limb that reads its source has been disconnected since `since`.
     Unconnected { since: Timestamp },
+    /// The source holds a newer state than the brain took: its newest
+    /// `Read` sweep found version `seen`, not the held reading's. The
+    /// reading of it was refused (it did not parse in this build, was too
+    /// large, came from a reader build ahead of the brain) or lost. Shown
+    /// as "GitHub has changed since 20:38; this harness could not take the
+    /// change", never as fresh. It clears when a reading of `seen` lands.
+    Untaken { seen: ValueId },
+    /// Its reader has the grant but has not swept the source for longer
+    /// than the `expected` milliseconds its [`Reads`] declares. Judged from
+    /// the newer of `last_swept` and the reader's connection, so a reader
+    /// just connected gets one interval; shown from `last_swept`, the
+    /// newest kept sweep of either kind, which a restart or reconnect does
+    /// not move: "GitHub: no sweep since 20:38:08".
+    Late {
+        expected: u64,
+        last_swept: Option<Timestamp>,
+    },
     /// Its source reads fine, but no longer watches it: nothing names it.
     Unwatched,
 }
@@ -597,4 +634,30 @@ pub struct Mismatch<C> {
     pub expected: Expect,
     /// The reading that contradicts it; `None` when it has never been read.
     pub found: Option<EventId>,
+}
+
+/// A map keyed by [`Thing`], kept as a list of pairs, since JSON keys are
+/// strings and a thing is a struct.
+mod pairs {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::Thing;
+    use crate::id::ValueId;
+
+    pub fn serialize<S: Serializer>(
+        map: &BTreeMap<Thing, ValueId>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_seq(map.iter())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<Thing, ValueId>, D::Error> {
+        Ok(Vec::<(Thing, ValueId)>::deserialize(d)?
+            .into_iter()
+            .collect())
+    }
 }
