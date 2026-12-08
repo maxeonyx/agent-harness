@@ -8,7 +8,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 node dev/drive.mjs down --brain phone --wipe
-node dev/drive.mjs up --brain phone --sample demos/home/sample.wav
+node dev/drive.mjs up --brain phone
 node dev/drive.mjs page --brain phone --size phone chat chat "say Hello from the first chat." reply
 node dev/drive.mjs page --brain phone --size phone --mic demos/home/sample.wav \
   click "#new" sleep 500 shot demos/phone/new.ignore.png \
