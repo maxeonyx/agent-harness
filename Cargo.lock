@@ -463,6 +463,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-limb-github"
+version = "0.0.0"
+dependencies = [
+ "harness-core",
+ "harness-limb",
+ "harness-provider",
+ "harness-runtime",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "harness-limb-machine"
 version = "0.0.0"
 dependencies = [
@@ -470,6 +483,7 @@ dependencies = [
  "harness-limb",
  "harness-limb-browser",
  "harness-limb-builds",
+ "harness-limb-github",
  "harness-limb-transcripts",
  "harness-limb-workspace",
  "harness-substrate",

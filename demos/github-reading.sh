@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Code reading GitHub into a test brain, with no agent and no model: the
+# limb's `github` set reads this repository's open pull requests, with
+# Max's `gh` login, on the test brain `github` (dev/drive.mjs). /view shows:
+# - pull request 344 as a reading: its state, whose move, as of when;
+# - the next projection: nothing new stated, the same reading unchanged
+#   as of a later time;
+# - a bad token: GitHub `Unseen` (signed out), last read where it was,
+#   the reading still there;
+# - the token restored: read again at once, unchanged as of now.
+# Then the GraphQL calls and rate-limit points it used, from the limb's log.
+# The token is `gh auth token`'s output, run by the limb before each pass
+# and sent only in the Authorization header. Free: no model is called.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+drive() { node dev/drive.mjs "$1" --brain github "${@:2}"; }
+at=.drive.ignore/github
+trap 'drive down --wipe >/dev/null' EXIT
+drive down --wipe >/dev/null
+gh auth token >/dev/null || { echo "needs a gh login: gh auth login" >&2; exit 1; }
+
+pr=github.com/pr:maxeonyx/agent-harness#344
+# A projection every 20 s, so the demo need not wait ten minutes.
+settings() { jq -cn --argjson token "$1" '{searches: ["repo:maxeonyx/agent-harness is:pr is:open"], every: 20000, token: $token}'; }
+up() { drive up scripted --offer "github=$(settings "$1")" >/dev/null; }
+view() { curl -sk "https://127.0.0.1:$(cat "$at/port")/view" | jq '.rows.harness.Harness.outside'; }
+# The outside row, once the jq test `$1` holds of it.
+until_view() {
+  for _ in $(seq 300); do
+    if view | jq -e "$1" >/dev/null 2>&1; then
+      view
+      return
+    fi
+    sleep 0.2
+  done
+  echo "timed out waiting for: $1" >&2
+  view >&2
+  exit 1
+}
+when() { TZ=Pacific/Auckland date -d "@$(($1 / 1000))" '+%H:%M:%S NZT'; }
+it() { jq -c --arg pr "$pr" '.known[] | select(.thing == $pr) | {thing, name: .known.says.name, title: .known.says.title, state: .known.says.state, whose: .known.says.whose, read_at: .known.read_at, as_of: .known.as_of, stale: .known.stale}'; }
+read_sweep() { jq '[.sweeps[] | select(.sweep.outcome.Read) | .at] | max // 0'; }
+
+echo "== The github set reads this repository's open pull requests"
+up '["gh", "auth", "token"]'
+out=$(until_view "[.known[].thing] | index(\"$pr\") != null")
+echo "$out" | it
+echo "$out" | jq -c '{readers, read: (.known | length), account: [.sweeps[].sweep.account.name]}'
+first=$(echo "$out" | read_sweep)
+echo "read at $(when "$(echo "$out" | it | jq .read_at)"), unchanged as of $(when "$(echo "$out" | it | jq .as_of)")"
+
+echo
+echo "== The next projection, 20 s later: nothing new is stated"
+out=$(until_view "([.sweeps[] | select(.sweep.outcome.Read) | .at] | max) > $first")
+echo "$out" | it
+echo "read at $(when "$(echo "$out" | it | jq .read_at)") still, unchanged as of $(when "$(echo "$out" | it | jq .as_of)"); refused: $(echo "$out" | jq -c .refused)"
+
+echo
+echo "== The token goes bad (the brain relaunches with the set given 'bad')"
+up '["printf", "bad"]'
+out=$(until_view '.sweeps[] | select(.sweep.outcome.Unseen) | .sweep.outcome.Unseen.SignedOut != null')
+echo "$out" | it
+echo "signed out: $(echo "$out" | jq -r '.sweeps[] | select(.sweep.outcome.Unseen) | .sweep.outcome.Unseen.SignedOut'); last read $(when "$(echo "$out" | it | jq .stale.Unseen.last_read)"), unchanged as of $(when "$(echo "$out" | it | jq .as_of)")"
+
+echo
+echo "== The token is restored: read again at once"
+before=$(echo "$out" | read_sweep)
+up '["gh", "auth", "token"]'
+out=$(until_view "(([.sweeps[] | select(.sweep.outcome.Read) | .at] | max) > $before) and ([.known[] | select(.thing == \"$pr\") | .known.stale] == [null])")
+echo "$out" | it
+echo "unchanged as of $(when "$(echo "$out" | it | jq .as_of)")"
+
+echo
+echo "== What it cost, from the limb's log"
+grep -h "^github: " "$at"/state/harness/limbs/*/log | sed 's/^/  /'

@@ -1,0 +1,21 @@
+[package]
+name = "harness-limb-github"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+description = "The github tool set: reads Max's pull requests from GitHub into the brain's record, as code, with no model."
+
+[dependencies]
+harness-core = { path = "../core" }
+harness-limb = { path = "../limb" }
+harness-provider = { path = "../provider" }
+harness-runtime = { path = "../runtime" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"

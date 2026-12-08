@@ -28,6 +28,7 @@ const SETS: &[(&str, Open)] = &[
         harness_limb_workspace::config::open,
     ),
     (harness_limb_browser::SET, harness_limb_browser::open),
+    (harness_limb_github::SET, harness_limb_github::open),
     (harness_limb_builds::SET, harness_limb_builds::open),
     (
         harness_limb_transcripts::SET,
