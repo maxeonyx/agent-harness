@@ -167,7 +167,9 @@ pub struct Order {
     /// looks, and nothing is pushed.
     pub quiet: bool,
     /// What others wait on him for, and what he ruled urgent today, up to
-    /// the cut: soonest date first, then longest waiting.
+    /// the cut: soonest date first, then longest waiting. A date beyond the
+    /// horizon (policy) orders as none, so a certificate due in seven weeks
+    /// does not go in front of a reply someone has waited on for a month.
     pub band: Vec<Line>,
     /// The band past its cut (a limit policy sets): each comes as the
     /// choice of decline, hand on or give a date.
@@ -204,16 +206,20 @@ pub struct Numbered {
 }
 
 impl Order {
-    /// The order from the band's lines, the cut, today's open tickets and
-    /// the choices, each in any order.
+    /// The order from the band's lines, the horizon and the cut, today's
+    /// open tickets and the choices, each in any order.
     pub fn new(
         quiet: bool,
         mut band: Vec<Line>,
+        horizon: Timestamp,
         cut: usize,
         mut open: Vec<Numbered>,
         choices: Vec<ItemId>,
     ) -> Order {
-        band.sort_by_key(|line| (line.due.is_none(), line.due, line.since));
+        band.sort_by_key(|line| {
+            let due = line.due.filter(|due| *due <= horizon);
+            (due.is_none(), due, line.since)
+        });
         let past_cut = band.split_off(cut.min(band.len()));
         open.sort_by_key(|numbered| numbered.number);
         let beyond = open.len().saturating_sub(SHOWN);
