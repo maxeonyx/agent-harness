@@ -253,7 +253,7 @@ const SOURCE: &str = env!("HARNESS_SOURCE");
 /// What `harness-brain --help` prints. `--model scripted` is
 /// [`harness_provider::SCRIPTED`].
 const USAGE: &str = "\
-usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR] [--browser SET=REACH]... [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
+usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR] [--browser SET=REACH]... [--offer SET=CONFIG]... [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
        harness-brain --check DB [--serve] [--login DB] [--roles DIR] [--port PORT] [--cap FIVE_HOUR/WEEK]
        harness-brain --version
 
@@ -273,6 +273,10 @@ usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR
                    Edge whose account or name is PROFILE, through the Edge
                    keeper at `ssh DEST`). `browser` is `launch` unless
                    named
+  --offer SET=CONFIG
+                   one more tool set of the machine's limb, with its
+                   settings as JSON, repeatable: a set only a limb named by
+                   --limbs has, such as the scripted `reader` a demo uses
   --model MODEL[/EFFORT]
                    run every role on MODEL (and at EFFORT) over its file's:
                    `sonnet/low`; `scripted` costs nothing (it answers from a
@@ -361,7 +365,7 @@ fn run() -> Result<(), Failed> {
     let (mut db, mut port, mut roles, mut sample, mut model) = (None, None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
     let mut keep_serving = false;
-    let mut browsers = Vec::new();
+    let mut sets = Vec::new();
     let mut cap = Cap::default();
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -370,8 +374,15 @@ fn run() -> Result<(), Failed> {
             "--port" => port = Some(value()?.parse().map_err(|e| format!("--port: {e}"))?),
             "--roles" => roles = Some(PathBuf::from(value()?)),
             "--browser" => {
-                browsers.push(brain::browser(&value()?).map_err(|e| format!("--browser: {e}"))?)
+                sets.push(brain::browser(&value()?).map_err(|e| format!("--browser: {e}"))?)
             }
+            "--offer" => match value()?.split_once('=') {
+                Some((set, config)) if !set.is_empty() => sets.push(harness_core::limb::Offer {
+                    set: set.into(),
+                    config: config.into(),
+                }),
+                _ => return Err("--offer needs SET=CONFIG".into()),
+            },
             "--sample" => sample = Some(PathBuf::from(value()?)),
             "--model" => model = Some(value()?),
             "--cap" => cap = Cap::parse(&value()?).map_err(|e| format!("--cap: {e}"))?,
@@ -504,7 +515,7 @@ fn run() -> Result<(), Failed> {
             &db,
             &client,
             roles.as_deref(),
-            &browsers,
+            &sets,
             signed_out,
             cap,
             gate::Listen::Port(port),
@@ -530,7 +541,7 @@ fn run() -> Result<(), Failed> {
                 decider.state(),
                 decider.next(),
                 roles.as_deref(),
-                &browsers,
+                &sets,
                 signed_out,
                 cap,
             )?;
@@ -543,7 +554,7 @@ fn run() -> Result<(), Failed> {
                 &db,
                 &client,
                 roles.as_deref(),
-                &browsers,
+                &sets,
                 signed_out,
                 cap,
                 listen,

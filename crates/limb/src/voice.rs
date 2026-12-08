@@ -350,14 +350,17 @@ impl Instance {
             Some(LimbRow::Definition(definition)) => self.define(definition, connected),
             _ => false,
         };
+        // Described before the sets act on the rows, so what a reader set
+        // states on them comes after the description that makes the limb
+        // its sources' writer.
+        if connected || changed {
+            self.describe();
+        }
         let sets = self.opened();
         for (name, set) in &sets {
             if let Err(why) = guard(|| set.apply(view, connected)) {
                 eprintln!("the tool set `{name}`, taking the brain's rows: {why}");
             }
-        }
-        if connected || changed {
-            self.describe();
         }
         for row in self.voice.calls(view) {
             self.dispatch(row, &sets);

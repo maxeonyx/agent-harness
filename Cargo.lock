@@ -472,6 +472,7 @@ dependencies = [
  "harness-limb-builds",
  "harness-limb-workspace",
  "harness-substrate",
+ "serde",
  "serde_json",
 ]
 
