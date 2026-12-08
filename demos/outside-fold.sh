@@ -11,12 +11,16 @@
 # - a reading the brain cannot parse, then a sweep that finds that new
 #   state: `stale: Untaken`, never shown as fresh;
 # - the reading it holds, stated again, then a sweep that does not list the
-#   PR: the unchanged reading is refused but does not hide why the new state
-#   was not taken, and the PR is marked `Unwatched`, never fresh;
-# - a reading of a state the source changed before the one held: refused
-#   as older; then a newer one and its sweep: fresh again;
+#   PR: the restated reading is skipped and counted (`skipped` in the
+#   source's `health`), the refusal that says why the new state was not taken
+#   stays, and the PR is marked `Unwatched`, never fresh;
+# - a reading of a state the source changed before the one held: skipped,
+#   the held state unchanged; then a newer one and its sweep: fresh again;
 # - the link cut while the reader reads: `read_at` is when the reader saw
 #   it, not when the brain got it;
+# - a sweep that reads the PR but reports two search results GitHub would
+#   not show: the source's `health` lists them (partly seen), and the PR
+#   stays fresh;
 # - a transcript's watermark with the two sayings it passes, and a person
 #   Max states at the page;
 # - the brain restarting onto the same database: the same rows;
@@ -112,13 +116,15 @@ say '{sweep: {source: "github.com", read: []}}'
 out=$(until_view '.known[0].known.stale == "Unwatched"')
 echo "$out" | known
 echo "$out" | jq -c '.refused[]'
+echo "$out" | jq -c '{skipped: (.health[] | select(.source == "github.com") | .skipped)}'
 echo "read_at before $(when "$read_at"), after $(when "$(echo "$out" | jq '.known[0].known.read_at')")"
 
 echo
 echo "== GitHub answers with a state older than the one held, then with the newer one"
 say "{reading: {thing: \"$pr\", says: $says_v2, changed_at: $((t1 - 60000))}}"
-out=$(until_view '.refused[0].refused.why | test("later change")')
-echo "$out" | jq -c '.refused[]'
+out=$(until_view '.health[] | select(.source == "github.com") | .skipped == 2')
+echo "$out" | known
+echo "$out" | jq -c '{skipped: (.health[] | select(.source == "github.com") | .skipped)}'
 say "{reading: {thing: \"$pr\", says: $says_v2, changed_at: $((t1 + 60000))}}"
 say "{sweep: {source: \"github.com\", read: [\"$pr\"]}}"
 out=$(until_view '(.known[0].known.says.state == "approved") and (.known[0].known.stale == null)')
@@ -140,6 +146,16 @@ echo "$out" | known
 read_at=$(echo "$out" | jq '.known[0].known.read_at')
 echo "stated on the limb after $(when "$stated"), the brain took it in after $(when "$resumed"), read_at $(when "$read_at")"
 [ "$read_at" -lt "$resumed" ] || { echo "read_at is the brain's intake time" >&2; exit 1; }
+
+echo
+echo "== A sweep reads the PR, but GitHub withholds two results of a search"
+say "{sweep: {source: \"github.com\", read: [\"$pr\"], withheld: [{asked: \"review requested of the account\", count: 2, why: \"Resource protected by organization SAML enforcement\"}]}}"
+out=$(until_view '.health[] | select(.source == "github.com") | .withheld | length == 1')
+echo "$out" | jq -c '.health[] | select(.source == "github.com")'
+echo "$out" | known
+echo "$out" | jq -e '[.known[] | select(.thing | startswith("github.com/")) | .known.stale] | all(. == null)' >/dev/null ||
+  { echo "a withheld result marked a thing" >&2; exit 1; }
+echo "github.com partly seen; every thing it holds still fresh"
 
 echo
 echo "== A transcript's watermark with two of Max's sayings, and a person Max states"

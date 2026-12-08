@@ -846,9 +846,17 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Face(replica) => format!("tab {replica} is Max's"),
         Fact::Reading(r) => format!("read {}", r.thing),
         Fact::Sweep(s) => match &s.outcome {
-            Swept::Read { confirmed } => {
-                format!("swept {}: {} unchanged", s.source.0, confirmed.len())
-            }
+            Swept::Read {
+                confirmed,
+                unread,
+                withheld,
+            } => format!(
+                "swept {}: {} unchanged, {} unread, {} withheld",
+                s.source.0,
+                confirmed.len(),
+                unread.len(),
+                withheld.iter().map(|w| w.count).sum::<u32>()
+            ),
             Swept::Unseen(why) => format!("swept {}: cannot read it, {why:?}", s.source.0),
         },
         Fact::Tail(t) => format!("imported {} up to byte {}", t.thing, t.upto.len),
@@ -901,7 +909,8 @@ fn limb_name(state: &State, limb: LimbId) -> String {
 
 /// What the harness knows of outside things, each with its source and the
 /// time it was last confirmed; the kept sweeps; which limb is granted each
-/// source and which others offer it; the reader facts refused; the sources
+/// source and which others offer it; how well each source is seen (its
+/// health); the reader facts refused; the sources
 /// no code reads; each import's watermark; the people and any handle two
 /// of them hold; and how many sayings of Max's it holds.
 fn outside(state: &State, now: Timestamp) -> Value {
@@ -940,6 +949,7 @@ fn outside(state: &State, now: Timestamp) -> Value {
         "known": known,
         "sweeps": sweeps,
         "readers": readers,
+        "health": state.health(),
         "refused": refused,
         "blind": blind,
         "tails": tails,

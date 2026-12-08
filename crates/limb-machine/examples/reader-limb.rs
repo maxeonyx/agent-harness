@@ -6,6 +6,7 @@
 //!   {"reading": {"thing": "github.com/pr:octo-org/widgets#12", "says": {..Says..}, "changed_at": MS}}
 //!   {"sweep": {"source": "github.com", "read": ["github.com/pr:octo-org/widgets#12"]}}
 //!   {"sweep": {"source": "github.com", "unseen": {"SignedOut": "gh: Bad credentials"}}}
+//!   {"sweep": {"source": "github.com", "read": [..], "withheld": [{"asked": "..", "count": 2, "why": ".."}]}}
 //!   {"tail": {"log": "claude-code.mc-wsl-fd/session:0f1e2d3c", "said": [{"words": "..", "at": MS, "entry": ".."}]}}
 //!
 //! A reading's `says` is stated as given, so a line can carry bytes the
@@ -14,7 +15,7 @@
 //! not, as a real reader's pass finds the source's state. It states every
 //! line, unlike a real reader, which states a reading only when it differs
 //! from the version in the brain's watch row: so a demo can show the brain
-//! refusing a restated one. A tail line states the watermark and the
+//! skipping a restated one. A tail line states the watermark and the
 //! sayings it passes in one batch.
 //!
 //! A brain meets it as its machine's limb with `--limbs DIR`, where
@@ -78,6 +79,8 @@ enum Line {
         source: Source,
         #[serde(default)]
         read: BTreeSet<String>,
+        #[serde(default)]
+        withheld: Vec<outside::Withheld>,
         unseen: Option<Unseen>,
     },
     Tail {
@@ -205,11 +208,14 @@ fn batch(
             Line::Sweep {
                 source,
                 read,
+                withheld,
                 unseen,
             } => {
                 let outcome = match unseen {
                     Some(why) => outside::Outcome::Unseen(why),
                     None => outside::Outcome::Read {
+                        unread: Default::default(),
+                        withheld,
                         confirmed: (read.into_iter())
                             .map(|t| {
                                 let t = parse(&t)?;

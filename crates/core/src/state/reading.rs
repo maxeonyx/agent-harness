@@ -16,8 +16,8 @@ use super::{Mark, State};
 use crate::fact::{Author, Fact, Rejected, Stated};
 use crate::id::{EventId, LimbId, TaskId, Timestamp, ValueId};
 use crate::outside::{
-    Handle, Known, Outcome, Performer, Person, PersonId, Reading, Says, Source, Stale, Sweep, Tail,
-    Thing, Unseen,
+    Handle, Health, Known, Outcome, Performer, Person, PersonId, Reading, Says, Source, Stale,
+    Sweep, Tail, Thing, Unread, Unseen,
 };
 use crate::resource::{Change, ResourceKey, Version};
 use crate::words::{Place, Saying, SayingId};
@@ -45,6 +45,9 @@ pub(super) struct Outside {
     /// The newest refused reader fact about each thing or source, until
     /// one about it is taken.
     refused: OrdMap<String, Refused>,
+    /// How many readings of each source were skipped: restated, or older
+    /// than the one held.
+    skipped: OrdMap<Source, u64>,
 }
 
 /// A thing's newest reading, with its [`Says`] parsed once, on ingest.
@@ -86,7 +89,15 @@ impl Swept {
     fn found(&self, thing: &Thing) -> Option<(Timestamp, ValueId)> {
         let (at, sweep) = self.read.as_ref()?;
         match &sweep.outcome {
-            Outcome::Read { confirmed } => Some((*at, *confirmed.get(thing)?)),
+            Outcome::Read { confirmed, .. } => Some((*at, *confirmed.get(thing)?)),
+            Outcome::Unseen(_) => None,
+        }
+    }
+
+    /// Why the newest `Read` sweep asked for `thing` and could not read it.
+    fn unread(&self, thing: &Thing) -> Option<&Unread> {
+        match &self.read.as_ref()?.1.outcome {
+            Outcome::Read { unread, .. } => unread.get(thing),
             Outcome::Unseen(_) => None,
         }
     }
@@ -171,20 +182,21 @@ impl State {
     /// A new reading of a thing: its parsed state becomes the newest, and
     /// the thing's resource moves to it, so a context that was shown the
     /// thing is told, as of any resource. A reading that says what the
-    /// newest already says is refused: readings are stated on change.
-    /// A reading whose source says the thing changed before the held
-    /// reading's change is refused too: a stale answer must not replace
-    /// newer state. An equal change time is taken, since not every change
-    /// moves the source's own timestamp.
+    /// newest already says is skipped, and so is one whose source says the
+    /// thing changed before the held reading's change (a stale answer must
+    /// not replace newer state): nothing about the thing moves, the rest of
+    /// its record lands, and the skip is counted for its source. An equal
+    /// change time is taken, since not every change moves the source's own
+    /// timestamp.
     fn read(&mut self, reading: &Reading, record: &Stated) -> Result<(), Rejected> {
         if let Some(held) = self.outside.readings.get(&reading.thing) {
-            if held.id == reading.says {
-                return Err(Rejected::Unchanged);
-            }
-            if let (Some(held), Some(this)) = (held.changed_at, reading.changed_at)
-                && this < held
-            {
-                return Err(Rejected::Older);
+            let older = matches!((held.changed_at, reading.changed_at),
+                (Some(held), Some(this)) if this < held);
+            if held.id == reading.says || older {
+                let source = &reading.thing.source;
+                let skipped = self.outside.skipped.get(source).copied().unwrap_or(0);
+                self.outside.skipped.insert(source.clone(), skipped + 1);
+                return Ok(());
             }
         }
         let bytes = (record.values.iter())
@@ -219,9 +231,7 @@ impl State {
     }
 
     /// A reader fact the brain refused: shown until one about the same
-    /// thing or source is taken. A restated reading the brain holds already
-    /// is harmless, so it never hides the refusal that says why a newer
-    /// version was not taken.
+    /// thing or source is taken.
     pub(super) fn refused_outside(&mut self, at: Timestamp, fact: &Fact, why: &Rejected) {
         let (about, kind) = match fact {
             Fact::Reading(r) => (r.thing.to_string(), "reading"),
@@ -230,9 +240,6 @@ impl State {
             Fact::Said(s) => (s.place.thing.to_string(), "saying"),
             _ => return,
         };
-        if *why == Rejected::Unchanged && self.outside.refused.contains_key(&about) {
-            return;
-        }
         let refused = Refused {
             at,
             fact: kind,
@@ -359,7 +366,14 @@ impl State {
         if let Some((why, last_read)) = self.unseen(source) {
             return Some(Stale::Unseen { why, last_read });
         }
-        let found = (self.outside.sweeps.get(source)).and_then(|s| s.found(thing));
+        let swept = self.outside.sweeps.get(source);
+        if let Some(why) = swept.and_then(|s| s.unread(thing)) {
+            return Some(Stale::Unread {
+                why: why.clone(),
+                last_read: newest.at,
+            });
+        }
+        let found = swept.and_then(|s| s.found(thing));
         // A sweep that found another version than the one held, and is not
         // older than the reading: the source moved on and the brain did not
         // take the change.
@@ -470,6 +484,36 @@ impl State {
                     .is_none_or(|d| (d.description.sets.iter()).any(|set| !set.sight.is_empty()))
             })
             .map(|l| l.id)
+    }
+
+    /// How well each source is seen now: every source swept, skipped or
+    /// offered, from its two kept sweeps and its count of skipped readings.
+    pub fn health(&self) -> Vec<Health> {
+        let sources: BTreeSet<Source> = (self.outside.sweeps.keys())
+            .chain(self.outside.skipped.keys())
+            .cloned()
+            .chain(self.offering().into_keys())
+            .collect();
+        (sources.into_iter())
+            .map(|source| {
+                let swept = self.outside.sweeps.get(&source);
+                let read = swept.and_then(|s| s.read.as_ref());
+                let (withheld, unread) = match read.map(|(_, sweep)| &sweep.outcome) {
+                    Some(Outcome::Read {
+                        withheld, unread, ..
+                    }) => (withheld.clone(), unread.len() as u32),
+                    _ => (Vec::new(), 0),
+                };
+                Health {
+                    last_read: read.map(|(at, _)| *at),
+                    unseen: swept.and_then(|s| s.why()).cloned(),
+                    withheld,
+                    unread,
+                    skipped: self.outside.skipped.get(&source).copied().unwrap_or(0),
+                    source,
+                }
+            })
+            .collect()
     }
 
     /// The reader facts refused, newest per thing or source, until one about
