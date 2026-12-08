@@ -38,6 +38,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Standing tasks under an owner.** Only Max's scope may hold a standing task (`core/src/task.rs:1249`, `Rejected::WrongScope`), so an area's main agent, or a service under it, can't stand.
 - **Root tasks held after a long outage** ([vision](vision.md#a-harness-that-keeps-going-and-improves-itself)). A restart carries every task on however long the brain was down; how long counts as long is open. He wrote "Perhaps if it's been more than an hour", then "Actually - I don't think that's so clear. Probably this should be optional too."
 - **Rough edges.** `Caller::Meta` and `Start.awaits` are never created; `Rejected::CannotStart` carries no names (`core/src/fact.rs:274`); passed calls can clash by name; `end(mark)` is duplicated (`limb-builds/src/relaunch.rs:362`); an unexplained 180 s pause was seen once.
+- **Words written during a `wait` don't come back in its output.** Max's first test chat on the work brain (8 Dec): a fork waiting got only "`<chat>` wrote to you: answer, then `wait` again." without the text; the words came as a new turn marked "written before your last 2 tool calls", though they were queued before the fork's `bash` call. The role prompt says words end a wait and its output carries them. Max: "I don't see why wait on any tool call shouldn't work the same as that tool call."
 
 ## Contexts (S3)
 
@@ -57,6 +58,9 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Compaction warning wording** compared with his OpenCode fork's ([opencode-fork.md](opencode-fork.md)); check it doesn't warn a context that a compaction started already over the threshold.
 - **`Note::Stale.shown` is always empty** (`program/src/render.rs:307`).
 - **Prompt length** from web search result blocks (`program/src/web.rs:51`).
+- **The turn's opening line doesn't say when the agent will be asked to compact**: below the offer it gives only the time and "Your context: 35k of 1M tokens" (`program/src/render.rs:510`), and names the limit only once the context is within 50k of it. Max: "It's probably important information for the model": "You will be asked but not required to compact at 300K". That is `policy::limit` (300k, or 80% of a smaller window), with the offer from 50k before it (`policy::offer_at`).
+- **The system prompt opens "You are Claude Code, Anthropic's official CLI for Claude."** (`provider/src/request.rs`, `IDENTITY`), so an agent can't tell whether the Claude Code-only rules in Max's instructions apply to it. Max: the very next line should say it runs in this harness, agent-harness, since "Claude Code only rules in fact don't apply. They only apply to Claude Code." Keeping them out of a harness agent's instructions is his config's part (his skills sync).
+- **Prompts name Max's home machine's paths.** `program/src/page-guide.md` names `~/agent-harness-workspace/pages/` and `roles/engineer.md` names `~/agent-harness-workspace/ah-<branch>`; neither exists on the work machine. Max: the engineer prompt is "way over specified to the harness".
 
 ## Roles, agents and limbs (S4)
 
@@ -83,6 +87,11 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Skills per role,** and which `CLAUDE.md` lines the harness loads (Max: "later"). `AGENTS.md` discovery up to the git superproject root, as his OpenCode fork does.
 - **A generic parallel tool.** Max: "listen to the model [...] tool calls in order, spawn together in parallel, or maybe better just a generic parallel tool that can be used for any tool." Today parallelism is `spawn` only.
 - **A JS tool for tool plumbing.** Measure how many turns go to plumbing (filtering big output, chaining calls) before deciding on a tool that runs a short JS program over the other tools.
+- **An engineer's `meta` instructions contradict themselves** (`program/src/meta.rs:91`): they describe starting fresh agents with `start` under a role, then, for a role that starts none (`starts: []` in `roles/engineer.md`), say "You cannot start fresh agents, only forks of yourself." Max: "some sort of rot."
+- **`add_sibling`** (`program/src/meta.rs`) is offered to an agent inside a `spawn` (`brain.rs:665`) but not to one in Max's scope, such as his chat; its one-line explanation sits at the end of the `meta` instructions. Max: "that's a weird tool. I don't get that. Why does that even exist?"
+- **The `config` tool set holds only Max's `CLAUDE.md`, the skills index and `skill`** (`limb-workspace/src/config.rs`); the tools for an agent's own chat and environment aren't there. The meta tools an agent would use on its own chat and environment (its chat's title, items on the graph) aren't built yet, so Max: "we shouldn't also be mentioning them yet."
+- **The built-in `grep` tool.** His `tools` skill says to prefer `rg`. Max: "why not call it RG then? ... But also, do we even need a built-in tool for grep? Why don't we just let the agent use shell?"
+- **The browser role has no browser on the work machine.** `tab` said: "no browser: name one to launch in the set's settings (Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright)". Before that it said "`tab` runs only in the background", which the browser prompt doesn't make clear. Max: expected for now, "but should be fixed. In the work context, there should be two browsers, browser max and browser work", and no `browser-kibra`. Every brain has the same roles today.
 
 ## Replicas and versions (S5)
 
@@ -149,6 +158,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Dictation recognition hints.** The speech endpoint takes `x-config-keyterms` (comma-separated, at most 1024 characters), which could carry project words like "limb" and "brain". Only `linear16` audio returned text.
 - **An image the harness can't decode is sent as is:** a `read` of a `.png` that is a PNG header and random bytes was refused, `400: messages.1.content.1.image.source.base64.data: At least one of the image dimensions exceed max allowed size: 8000 pixels`, failing the task (`provider/src/image.rs`).
 - **An image over 10 MB of base64 is still sent as is,** and the API refuses it: `provider/src/image.rs` shrinks by dimensions only.
+- **Web search fails on every query** ("Invalid tool input for web_search", Max's first test chat on the work brain (8 Dec)), and `web_fetch` refuses any URL not in a user message or an earlier result ("Only URLs that have appeared in user messages or prior search/fetch results can be fetched"), so with search broken nothing can be fetched. Neither failed call got a call label, so neither can be attached. Max: "I have a feeling that it is trying to use the provider's web search rather than our own. I think we may not have built our own yet."
 - **The provider's web fetch tool.** `web_fetch` is the provider's server tool (`program/src/web.rs`, `provider/src/server_tool.rs`); once it left an unanswered tool use in a stored context (fixed in #183). Max (31 Oct): "I don't think we should be using the providers fetch tool. We should be providing our own web fetch tool, most likely? Although if it's working it's working."
 - **Agent-run tuning.** Tunables as settings with recorded outcomes, so a background agent could tune them by A/B test, compaction instructions included (Max, 2026-08).
 
