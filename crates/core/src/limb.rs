@@ -17,6 +17,7 @@ use crate::build::BuildId;
 use crate::call::{Call, Owner};
 use crate::id::{CallId, LimbId, ParseError, ReplicaId, TaskId, Timestamp, ValueId};
 use crate::legacy;
+use crate::outside::Sight;
 use crate::resource::Observation;
 use crate::role::{Role, RoleId};
 use crate::value::Bytes;
@@ -319,6 +320,10 @@ pub struct ToolSet {
     /// directory's own instructions are its [`Prepared::Ready`].
     pub instructions: Vec<Instruction>,
     pub tools: Vec<Tool>,
+    /// The outside sources it reads, which makes its limb their one writer
+    /// ([`crate::outside::Sight`]). Empty for a set that reads none.
+    #[serde(default, skip_serializing_if = "Sight::is_empty")]
+    pub sight: Sight,
 }
 
 /// Which row of a limb's view of the brain.
@@ -383,7 +388,10 @@ pub enum LimbRow {
     },
     /// Watch these resources: what live contexts embody. Report, as a
     /// [`crate::resource::Change`], each whose version is none of these,
-    /// and from then on each change as it happens.
+    /// and from then on each change as it happens. An outside thing
+    /// ([`ResourceKey::Outside`](crate::resource::ResourceKey::Outside)) is
+    /// here, at the version of its newest reading, for the limb granted its
+    /// source: it reports a change as a [`crate::outside::Reading`].
     Watch { known: Vec<Observation> },
     /// A value's bytes.
     Value(Bytes),

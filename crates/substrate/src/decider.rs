@@ -203,18 +203,20 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
             // A receipt this build cannot read still includes its record,
             // as accepted: the verdict it holds is not this build's to know.
             let read;
-            let (at, what, included) = match &record.what {
-                What::Said(said) => (record.at, Some(Ok(said)), None),
-                What::Unread(u) if u.of.is_none() => (record.at, Some(Err(u)), None),
+            let (at, said_clock, what, included) = match &record.what {
+                What::Said(said) => (record.at, record.clock, Some(Ok(said)), None),
+                What::Unread(u) if u.of.is_none() => (record.at, record.clock, Some(Err(u)), None),
                 What::Included(included) => {
-                    let what = held.get(&included.of).map(|r| &r.what);
-                    (included.of, what.and_then(said), Some(included))
+                    let held = held.get(&included.of);
+                    let what = held.map(|r| &r.what);
+                    let said_clock = held.map_or(record.clock, |r| r.clock);
+                    (included.of, said_clock, what.and_then(said), Some(included))
                 }
                 What::Unread(u) => {
                     divergences.push(unread(record.at, &u.why));
                     let of = u.of.expect("a receipt names what it includes");
                     read = Included { of, refused: None };
-                    (of, None, Some(&read))
+                    (of, record.clock, None, Some(&read))
                 }
             };
             let said = match what {
@@ -231,6 +233,7 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
                     here: record.at,
                     clock: record.clock,
                     at,
+                    said_clock,
                     said,
                 };
                 match included.and_then(|i| i.refused.as_ref()) {
@@ -331,6 +334,7 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
             here: at,
             clock,
             at,
+            said_clock: clock,
             said: &said,
         };
         S::fold(&mut state, folding).map_err(Error::Refused)?;
@@ -376,6 +380,7 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
                     here,
                     clock,
                     at: record.at,
+                    said_clock: record.clock,
                     said,
                 };
                 match S::admit(&self.state, folding).and_then(|()| S::fold(&mut state, folding)) {

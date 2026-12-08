@@ -38,6 +38,10 @@ use crate::task::{
 };
 use crate::value::Bytes;
 
+mod reading;
+
+pub use reading::Refused;
+
 /// Everything the brain's records say is true now.
 ///
 /// **Concept.** The fold of every record the brain holds, and the only door
@@ -126,8 +130,11 @@ pub struct State {
     /// What each limb last found in each working directory.
     prepared: OrdMap<(LimbId, PathBuf), Readied>,
     resources: OrdMap<ResourceKey, Current>,
-    /// Max's words, each with when he first said them and to which task.
+    /// Max's words, each with when he first said them here and to which
+    /// task.
     said: OrdMap<ValueId, (Mark, TaskId)>,
+    /// The outside world as read, and Max's words said elsewhere.
+    outside: reading::Outside,
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
@@ -627,6 +634,7 @@ impl State {
             here,
             clock,
             at,
+            said_clock,
             said,
         } = folding;
         let refuse = |fact: usize, why| Refusal {
@@ -667,10 +675,12 @@ impl State {
                     i: i as u32,
                 },
                 at: clock,
+                said_at: said_clock,
                 by,
                 fact,
                 event: at.event(i as u32),
                 seen,
+                values: &said.values,
             };
             self.apply(&stated).map_err(|why| refuse(i, why))?;
         }
@@ -684,8 +694,21 @@ impl State {
     /// that hold when Max asks, not on every later fold, so a record
     /// accepted under older rules folds as it did. Max continues what
     /// faced him; an autonomous task's result went to its owner, which
-    /// alone continues it.
+    /// alone continues it. A reader's fact comes from the limb that holds
+    /// its source's grant ([`crate::outside::Sight`]).
     pub(crate) fn admit(&self, folding: Folding<'_, Harness>) -> Result<(), Refusal> {
+        let by = self.author(folding.here.replica, folding.at.replica);
+        for (i, fact) in folding.said.facts.iter().enumerate() {
+            if let Some(source) = reading::source(fact)
+                && (self.writer(source))
+                    .is_none_or(|w| !matches!(by, Some(Author::Limb(l)) if l == w))
+            {
+                return Err(Refusal {
+                    fact: i as u32,
+                    why: Rejected::Author,
+                });
+            }
+        }
         for (i, fact) in folding.said.facts.iter().enumerate() {
             let Fact::Task(_, TaskEvent::Created(created)) = fact else {
                 continue;
@@ -706,7 +729,12 @@ impl State {
     /// another face's becomes a draft of its own, named by its event, with
     /// its words, beside the one it raced.
     pub(crate) fn refused(&mut self, folding: Folding<'_, Harness>, why: &Refusal) {
-        let Folding { at, said, .. } = folding;
+        let Folding {
+            at, said, clock, ..
+        } = folding;
+        if let Some(fact) = said.facts.get(why.fact as usize) {
+            self.refused_outside(clock, fact, &why.why);
+        }
         let Some(Fact::Draft(from, DraftEvent::Text(text))) = said.facts.get(why.fact as usize)
         else {
             return;
@@ -738,6 +766,7 @@ impl State {
         self.shutdown = None;
         // A connection belongs to the brain that made it.
         self.reach.clear();
+        self.regrant();
     }
 
     /// Who speaks from `from` to the brain at `here`: the brain itself, the
@@ -888,7 +917,7 @@ impl State {
                 let mut task = self.tasks.get(&session).ok_or(Rejected::Unknown)?.clone();
                 task.mandate.text = *words;
                 self.put(task);
-                self.say(*words, session, Mark::of(record));
+                self.say(*words, session, record);
                 Ok(())
             }
             _ => self.deliver(delivery, record),
@@ -934,6 +963,14 @@ impl State {
                 self.deliver(delivery, record)?
             }
             Fact::Change(change) => self.change(change, record)?,
+            Fact::Reading(_)
+            | Fact::Sweep(_)
+            | Fact::Tail(_)
+            | Fact::Said(_)
+            | Fact::Fix(_)
+            | Fact::Redacted(_)
+            | Fact::Blind(_)
+            | Fact::Person(_) => self.fold_outside(record)?,
             Fact::Role(role) => {
                 if !self.roles.contains_key(&role.id) {
                     minted(role.id.0, record)?;
@@ -988,6 +1025,7 @@ impl State {
                         at: mark,
                     },
                 );
+                self.regrant();
             }
             Fact::Workdir {
                 limb,
@@ -1019,6 +1057,7 @@ impl State {
                         at: mark,
                     },
                 );
+                self.regrant();
             }
             Fact::Ranking(ranking) => {
                 let mut seen = BTreeSet::new();
@@ -1101,6 +1140,17 @@ impl State {
     /// definitions of roles and limbs; never what a model or a limb did.
     fn authorised(&self, by: &Author, fact: &Fact) -> bool {
         let brains = |limb: LimbId| self.runs(limb) == Some(Runs::Brain);
+        if let Fact::Reading(_)
+        | Fact::Sweep(_)
+        | Fact::Tail(_)
+        | Fact::Said(_)
+        | Fact::Fix(_)
+        | Fact::Redacted(_)
+        | Fact::Blind(_)
+        | Fact::Person(_) = fact
+        {
+            return self.authorised_outside(by, fact);
+        }
         match by {
             Author::Brain => match fact {
                 Fact::Delivery(Delivery {
@@ -1144,7 +1194,7 @@ impl State {
                         }
                     })
                 }
-                Fact::Change(change) => brains(change.resource.limb),
+                Fact::Change(change) => change.resource.limb().is_some_and(brains),
                 _ => true,
             },
             Author::Limb(limb) => match fact {
@@ -1153,7 +1203,7 @@ impl State {
                     .get(id)
                     .is_some_and(|c| c.limb == Some(*limb) && c.dispatched.is_some()),
                 Fact::Change(change) => {
-                    change.resource.limb == *limb
+                    change.resource.limb() == Some(*limb)
                         && change.by.is_none_or(|call| {
                             self.calls.get(&call).is_some_and(|c| c.limb == Some(*limb))
                         })
@@ -1164,7 +1214,7 @@ impl State {
                 Fact::Role(role) => role
                     .source
                     .as_ref()
-                    .is_some_and(|s| s.resource.limb == *limb),
+                    .is_some_and(|s| s.resource.limb() == Some(*limb)),
                 _ => false,
             },
             Author::Max => match fact {
@@ -1212,15 +1262,32 @@ impl State {
                 | Fact::Workdir { .. }
                 | Fact::Reach { .. }
                 | Fact::Face(_) => false,
+                Fact::Reading(_)
+                | Fact::Sweep(_)
+                | Fact::Tail(_)
+                | Fact::Said(_)
+                | Fact::Fix(_)
+                | Fact::Redacted(_)
+                | Fact::Blind(_)
+                | Fact::Person(_) => unreachable!("decided above"),
             },
         }
     }
 
-    /// Max said `words` to `to`.
-    fn say(&mut self, words: ValueId, to: TaskId, at: Mark) {
+    /// Max said `words` to `to` first-hand, in the fact `record`: a saying
+    /// at its time, which `to` has heard.
+    fn say(&mut self, words: ValueId, to: TaskId, record: &Stated) {
+        let mark = Mark::of(record);
         if !self.said.contains_key(&words) {
-            self.said.insert(words, (at, to));
+            self.said.insert(words, (mark, to));
         }
+        self.spoke(words, to, mark, record.event);
+        self.hear(to, words);
+    }
+
+    /// `to` has heard Max's `words`, carried to it by something other than
+    /// his saying them: a quote, a scope's result. No saying of its own.
+    fn hear(&mut self, to: TaskId, words: ValueId) {
         self.heard.entry(to).or_default().insert(words);
     }
 
@@ -1284,7 +1351,7 @@ impl State {
         }
         if creator.is_none() {
             // A mandate Max gives is his words.
-            self.say(created.mandate.text, id, mark);
+            self.say(created.mandate.text, id, record);
         }
         for quote in &created.mandate.quotes {
             self.heard.entry(id).or_default().insert(*quote);
@@ -2359,7 +2426,7 @@ impl State {
                 .map(|(_, words)| words)
                 .collect();
             for words in late {
-                self.say(words, owner, mark);
+                self.hear(owner, words);
             }
         }
         // A settlement Max authors is his words, heard by the caller's task.
@@ -2367,7 +2434,7 @@ impl State {
             && let Some(output) = outcome.output()
             && let Some(asker) = self.call_owner(id)
         {
-            self.say(output.model, asker, mark);
+            self.say(output.model, asker, record);
         }
         let settlement = Settlement {
             outcome: outcome.clone(),
@@ -2403,11 +2470,11 @@ impl State {
             // It has heard what the message hands on.
             Content::Message(message) => {
                 for quote in &message.quotes {
-                    self.say(*quote, delivery.to, mark);
+                    self.hear(delivery.to, *quote);
                 }
             }
             Content::Words(words) => {
-                self.say(*words, delivery.to, mark);
+                self.say(*words, delivery.to, record);
                 // His reply to a page agrees with its end, unless the agent
                 // changes that after it.
                 let end = (self.tasks.get(&delivery.to)).and_then(|t| t.description.end.as_ref());
@@ -2463,8 +2530,11 @@ impl State {
         Ok(())
     }
 
+    /// A limb's resource moved: only a limb's resource is changed by a
+    /// fact, since an outside thing's version is its newest reading.
     fn change(&mut self, change: &Change, record: &Stated) -> Result<(), Rejected> {
-        if self.runs(change.resource.limb).is_none() {
+        let limb = change.resource.limb().ok_or(Rejected::NotForTask)?;
+        if self.runs(limb).is_none() {
             return Err(Rejected::Unknown);
         }
         if let Some(by) = change.by
@@ -2475,6 +2545,12 @@ impl State {
         if let Some(by) = change.by {
             self.open.changed.insert(self.agent_call(by));
         }
+        self.moved(change, record)
+    }
+
+    /// A resource is at a new version: wake each task its change wakes, and
+    /// hold the version for every context's notices.
+    fn moved(&mut self, change: &Change, record: &Stated) -> Result<(), Rejected> {
         let mut woken = Vec::new();
         for task in self.live() {
             if task.woken_by(change) {
@@ -2647,9 +2723,10 @@ impl State {
         self.said.get(&words).map(|(at, _)| *at)
     }
 
-    /// Every one of Max's words, with when he first said them and the task
-    /// he said them to.
-    pub fn sayings(&self) -> impl Iterator<Item = (ValueId, Mark, TaskId)> + '_ {
+    /// Every one of Max's words said in this brain, with when he first said
+    /// them here and the task he said them to. Every saying, here and
+    /// elsewhere, is [`State::sayings`].
+    pub fn said_here(&self) -> impl Iterator<Item = (ValueId, Mark, TaskId)> + '_ {
         self.said.iter().map(|(words, (at, to))| (*words, *at, *to))
     }
 
@@ -2898,7 +2975,13 @@ impl State {
         );
         let mut known: Vec<Observation> = Vec::new();
         for context in self.live().filter_map(Task::context) {
-            for (resource, embodied) in context.knows.iter().filter(|(r, _)| r.limb == limb) {
+            // Its own resources, and the outside things whose source it
+            // holds the grant for, at their newest reading.
+            let watches = |r: &ResourceKey| match r {
+                ResourceKey::Limb { limb: of, .. } => *of == limb,
+                ResourceKey::Outside(thing) => self.writer(&thing.source) == Some(limb),
+            };
+            for (resource, embodied) in (context.knows.iter()).filter(|(r, _)| watches(r)) {
                 let version = self.resource(resource).map_or(embodied.has, |c| c.version);
                 let observation = Observation {
                     resource: resource.clone(),
@@ -2919,7 +3002,7 @@ impl State {
             if role
                 .source
                 .as_ref()
-                .is_some_and(|s| s.resource.limb == limb)
+                .is_some_and(|s| s.resource.limb() == Some(limb))
             {
                 rows.insert(LimbKey::Role(role.id), LimbRow::Role(role.clone()));
             }
@@ -3643,7 +3726,7 @@ impl State {
     /// The resource of Max's queue, on the brain's limb, once it has one:
     /// what the attention scheduler observes ([`crate::attention::unplaced`]).
     pub fn queue_resource(&self) -> Option<ResourceKey> {
-        Some(ResourceKey {
+        Some(ResourceKey::Limb {
             limb: self.brain()?.id,
             kind: crate::attention::QUEUE.into(),
             name: "Max's queue".into(),
@@ -3822,6 +3905,7 @@ impl State {
                 todo.push(Todo::Dispatch(*id));
             }
         }
+        needed.extend(self.reading_limbs());
         let connect = needed
             .into_iter()
             .filter(|l| self.runs(*l) == Some(Runs::Process) && self.connected(*l).is_none());

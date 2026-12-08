@@ -383,6 +383,7 @@ dependencies = [
  "harness-substrate",
  "imbl",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -471,6 +472,7 @@ dependencies = [
  "harness-limb-builds",
  "harness-limb-workspace",
  "harness-substrate",
+ "serde",
  "serde_json",
 ]
 

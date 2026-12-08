@@ -13,6 +13,7 @@ use harness_core::fact::Fact;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
 use harness_core::model_call::{Ending, ModelCallEvent, Window};
+use harness_core::outside::{Outcome as Swept, Source};
 use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
 use harness_core::state::{Ended, Hold, State, Waiting};
@@ -154,6 +155,7 @@ pub fn rows(
         },
         "brain": brain.map(|l| l.to_string()),
         "usage": usage(state, value, brain),
+        "outside": outside(state, now),
     });
     rows.insert(FaceKey::Harness, FaceRow::Harness(harness));
     // A sent draft is a delivery in its session; a discarded one is gone.
@@ -790,11 +792,11 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Change(c) => match c.by {
             Some(by) => format!(
                 "{} {} changed by {}",
-                c.resource.kind,
-                c.resource.name,
+                c.resource.kind(),
+                c.resource.name(),
                 call_name(by)
             ),
-            None => format!("{} {} changed", c.resource.kind, c.resource.name),
+            None => format!("{} {} changed", c.resource.kind(), c.resource.name()),
         },
         Fact::Role(r) => format!("role {} defined", r.name),
         Fact::Limb(Defined::Limb(l)) => format!("limb {} defined", l.name),
@@ -842,6 +844,30 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Page(id, PageEvent::Asked { .. }) => format!("an ask on {}'s page", name(*id)),
         Fact::Feedback(_, _) => "feedback for the design keeper".into(),
         Fact::Face(replica) => format!("tab {replica} is Max's"),
+        Fact::Reading(r) => format!("read {}", r.thing),
+        Fact::Sweep(s) => match &s.outcome {
+            Swept::Read {
+                confirmed,
+                unread,
+                withheld,
+            } => format!(
+                "swept {}: {} unchanged, {} unread, {} withheld",
+                s.source.0,
+                confirmed.len(),
+                unread.len(),
+                withheld.iter().map(|w| w.count).sum::<u32>()
+            ),
+            Swept::Unseen(why) => format!("swept {}: cannot read it, {why:?}", s.source.0),
+        },
+        Fact::Tail(t) => format!("imported {} up to byte {}", t.thing, t.upto.len),
+        Fact::Said(s) => format!("Max's words from {}", s.place.thing),
+        Fact::Fix(_) => "a fix of Max's words".into(),
+        Fact::Redacted(r) => format!("redacted: {}", r.why),
+        Fact::Blind(b) => match &b.why {
+            Some(why) => format!("nothing reads {}: {why}", b.source.0),
+            None => format!("{} is no longer a gap", b.source.0),
+        },
+        Fact::Person(p) => format!("{} is known by {} handles", p.name, p.handles.len()),
         Fact::Seen(at) => format!("as seen at {at}"),
         Fact::Draft(id, event) => {
             use harness_core::draft::DraftEvent as E;
@@ -879,4 +905,56 @@ fn limb_name(state: &State, limb: LimbId) -> String {
     (state.limb(limb).map(|l| &l.name))
         .or(state.legacy(limb).map(|l| &l.name))
         .map_or_else(|| limb.to_string(), String::clone)
+}
+
+/// What the harness knows of outside things, each with its source and the
+/// time it was last confirmed; the kept sweeps; which limb is granted each
+/// source and which others offer it; how well each source is seen (its
+/// health); the reader facts refused; the sources
+/// no code reads; each import's watermark; the people and any handle two
+/// of them hold; and how many sayings of Max's it holds.
+fn outside(state: &State, now: Timestamp) -> Value {
+    let known: Vec<Value> = (state.things())
+        .filter_map(|t| Some(json!({"thing": t.to_string(), "known": state.known(t, now)?})))
+        .collect();
+    let sweeps: Vec<Value> = (state.sweeps())
+        .map(|(source, at, sweep)| json!({"source": source, "at": at.0, "sweep": sweep}))
+        .collect();
+    let readers: Vec<Value> = (state.offering().into_iter())
+        .map(|(source, offers)| {
+            let name = |limb| limb_name(state, limb);
+            json!({
+                "source": source,
+                "granted": state.writer(&source).map(name),
+                "offered": offers.into_iter().map(|(limb, _)| name(limb)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let refused: Vec<Value> = (state.refused_outside_facts())
+        .map(|(about, refused)| json!({"about": about, "refused": refused}))
+        .collect();
+    let blind: Vec<Value> = (state.blind())
+        .map(|(source, why)| json!({"source": source, "why": why}))
+        .collect();
+    let tails: Vec<Value> = (state.tails())
+        .map(|t| json!({"log": t.thing.to_string(), "upto": t.upto.len, "by": t.by}))
+        .collect();
+    let shared: Vec<Value> = (state.shared_handles().into_iter())
+        .map(|(handle, people)| json!({"handle": handle, "people": people}))
+        .collect();
+    // How many there are does not depend on what this brain is called as a
+    // source, which only names where its own are.
+    let sayings = state.sayings(&Source("harness".into())).len();
+    json!({
+        "known": known,
+        "sweeps": sweeps,
+        "readers": readers,
+        "health": state.health(),
+        "refused": refused,
+        "blind": blind,
+        "tails": tails,
+        "people": state.people().collect::<Vec<_>>(),
+        "shared": shared,
+        "sayings": sayings,
+    })
 }

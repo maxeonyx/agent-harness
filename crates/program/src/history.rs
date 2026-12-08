@@ -64,10 +64,11 @@ pub fn set(limb: LimbId) -> ToolSet {
         held: false,
     };
     ToolSet {
+        sight: Default::default(),
         name: SET.into(),
         instructions: vec![Instruction {
             observes: Observation {
-                resource: ResourceKey {
+                resource: ResourceKey::Limb {
                     limb,
                     kind: "instructions".into(),
                     name: SET.into(),
@@ -235,7 +236,7 @@ pub fn find(
     }
     let query = lower(words);
     let mut found: Vec<Found> = state
-        .sayings()
+        .said_here()
         .filter_map(|(value, mark, to)| {
             let (text, at) = index.matches(value, &query, read)?;
             Some(Found {
@@ -290,7 +291,7 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
     let input: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let at = input["at"].as_str().unwrap_or("").trim();
     if at.starts_with("max-") {
-        let (value, mark, to) = (state.sayings())
+        let (value, mark, to) = (state.said_here())
             .find(|(v, _, _)| label(*v) == at)
             .ok_or(format!("none of Max's words are labelled `{at}`"))?;
         let words = read(value).map(|b| said(&b)).unwrap_or_default();

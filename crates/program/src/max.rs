@@ -52,10 +52,11 @@ pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
         tools.push(open_chat_tool(roles, dir));
     }
     ToolSet {
+        sight: Default::default(),
         name: SET.into(),
         instructions: vec![Instruction {
             observes: Observation {
-                resource: ResourceKey {
+                resource: ResourceKey::Limb {
                     limb,
                     kind: "instructions".into(),
                     name: SET.into(),

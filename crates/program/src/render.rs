@@ -86,6 +86,7 @@ pub fn root(
             (
                 *limb,
                 ToolSet {
+                    sight: Default::default(),
                     tools,
                     ..(*set).clone()
                 },
@@ -390,7 +391,7 @@ pub fn turn(
         let in_root = |s: &&Stale| crate::policy::rooted(&s.resource);
         let (rooted, names): (Vec<_>, Vec<_>) = stale.iter().partition(in_root);
         let mut said = Vec::new();
-        if rooted.iter().any(|s| s.resource.kind == "role") {
+        if rooted.iter().any(|s| s.resource.kind() == "role") {
             said.push(text(
                 "[harness] Your role's definition changed. Your request parameters follow it now; \
 its prompt and tools take effect when you next compact.",
@@ -398,11 +399,12 @@ its prompt and tools take effect when you next compact.",
         }
         let mut limbs: Vec<_> = rooted
             .iter()
-            .filter(|s| s.resource.kind == "instructions")
-            .map(|s| {
+            .filter(|s| s.resource.kind() == "instructions")
+            .filter_map(|s| s.resource.limb())
+            .map(|limb| {
                 state
-                    .limb(s.resource.limb)
-                    .map_or_else(|| s.resource.limb.to_string(), |l| format!("`{}`", l.name))
+                    .limb(limb)
+                    .map_or_else(|| limb.to_string(), |l| format!("`{}`", l.name))
             })
             .collect();
         limbs.sort();
@@ -416,7 +418,7 @@ its prompt and tools take effect when you next compact.",
         // What comes with its content is shown below, not announced.
         let names: Vec<_> = (names.iter())
             .filter(|s| s.content.is_none())
-            .map(|s| s.resource.name.as_str())
+            .map(|s| s.resource.name())
             .collect();
         if !names.is_empty() {
             said.push(text(&format!(
@@ -429,7 +431,7 @@ its prompt and tools take effect when you next compact.",
             if let Some(content) = s.content {
                 said.push(text(&format!(
                     "[harness] {}: {}",
-                    s.resource.name,
+                    s.resource.name(),
                     self::said(values, content)
                 )));
             }
@@ -1031,7 +1033,7 @@ fn outcome_content(values: Values, outcome: &Outcome) -> (Value, bool) {
         Outcome::Completed(output) => (blocks(output.model), false),
         Outcome::Failed(output) => (blocks(output.model), true),
         Outcome::Refused { current, shown } => {
-            let names: Vec<_> = current.iter().map(|o| o.resource.name.as_str()).collect();
+            let names: Vec<_> = current.iter().map(|o| o.resource.name()).collect();
             let why = format!(
                 "Refused, with no effect: {} changed since you last saw it.",
                 names.join(", ")

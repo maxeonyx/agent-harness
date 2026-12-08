@@ -278,6 +278,10 @@ pub struct Folding<'a, S: Schema> {
     /// The record's own time: who said it, and the identity of what it
     /// creates.
     pub at: Time,
+    /// The clock of the replica that said it, when it said it: `clock`,
+    /// for the decider's own. A follower's clock is its own, and may run
+    /// ahead of the decider's or behind it.
+    pub said_clock: Timestamp,
     pub said: &'a S::Said,
 }
 

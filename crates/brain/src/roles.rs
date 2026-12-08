@@ -267,7 +267,7 @@ pub fn batch(
         });
         let params = Bytes::from(params.to_string());
         let source = Observation {
-            resource: ResourceKey {
+            resource: ResourceKey::Limb {
                 limb: owner,
                 kind: "role".into(),
                 name: f.path.clone(),

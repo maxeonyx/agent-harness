@@ -148,6 +148,9 @@ pub struct Brain {
     links: HashMap<LimbId, Link>,
     /// The next number for a link, counting up from 1.
     attached: Conn,
+    /// When the loop last looked for a wake: a time after which what the
+    /// brain shows changes with no new fact.
+    woke: Timestamp,
     /// The model and context of each request without a first byte yet:
     /// fan-out gating.
     cold: HashMap<ModelCallId, (String, HashSet<EntryId>)>,
@@ -188,7 +191,7 @@ impl Opening {
         state: &State,
         at: Time,
         roles: Option<&Path>,
-        browsers: &[Offer],
+        offered: &[Offer],
         signed_out: bool,
         cap: Cap,
     ) -> Result<Opening, String> {
@@ -222,7 +225,7 @@ impl Opening {
         let limb = brain_limb(id(&facts, state.brain()), roles.as_deref());
         let brain = define(state, &mut facts, limb);
         let found = state.limbs().find(|l| l.host == Host::Local);
-        let limb = local_limb(id(&facts, found), found, roles.as_deref(), browsers)?;
+        let limb = local_limb(id(&facts, found), found, roles.as_deref(), offered)?;
         define(state, &mut facts, limb);
         Ok(Opening {
             facts,
@@ -238,10 +241,12 @@ impl Opening {
             values: Vec::new(),
             facts: self.facts.clone(),
         };
+        let clock = now();
         let folding = Folding {
             here: at,
-            clock: now(),
+            clock,
             at,
+            said_clock: clock,
             said: &batch,
         };
         schema::Harness::fold(&mut state, folding)?;
@@ -280,6 +285,7 @@ impl Brain {
             moving: HashSet::new(),
             links: HashMap::new(),
             attached: 1,
+            woke: now(),
             cold: HashMap::new(),
             requests: HashMap::new(),
             root: None,
@@ -334,6 +340,7 @@ impl Brain {
             }
             self.reap();
             self.work();
+            self.wake();
             self.report();
             match self.inbox.recv_timeout(TICK) {
                 Ok(event) => self.handle(event),
@@ -348,6 +355,20 @@ impl Brain {
 
     fn state(&self) -> &State {
         self.decider.state()
+    }
+
+    /// Show the state again when one of its wakes has passed since the last
+    /// look, so a rate limit ending or a sweep falling late reaches the face
+    /// and the limbs with no new fact.
+    fn wake(&mut self) {
+        let now = now();
+        let passed = (self.state().wakes().range(Timestamp(self.woke.0 + 1)..=now))
+            .next()
+            .is_some();
+        self.woke = now;
+        if passed {
+            self.publish();
+        }
     }
 
     fn work(&mut self) {
@@ -671,6 +692,7 @@ impl Brain {
             attention::SET => attention::set(self.brain, state, &|v| self.value(v), now()),
             // A set with nothing for an agent, such as `roles`.
             name => ToolSet {
+                sight: Default::default(),
                 name: name.to_owned(),
                 instructions: Vec::new(),
                 tools: Vec::new(),
@@ -2407,14 +2429,14 @@ fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
 /// The limb on the brain's machine, as its user, named for the machine,
 /// with the tool sets it offers and their settings: `workspace`; `config`
 /// over Max's config directory, with the skills `skills.txt` beside the
-/// role files names; the browser sets `browsers` (`--browser`), with
+/// role files names; the sets `offered` (`--browser`, `--offer`), with
 /// `browser` launching Playwright's headless shell unless they name it; and
 /// `builds`, relaunching the brain's own service.
 fn local_limb(
     id: LimbId,
     found: Option<&Limb>,
     roles: Option<&Path>,
-    browsers: &[Offer],
+    offered: &[Offer],
 ) -> Result<Limb, String> {
     let home = std::env::var("HOME").map_err(|e| format!("$HOME: {e}"))?;
     let mut config = serde_json::json!({ "dir": PathBuf::from(home).join(".claude") });
@@ -2426,13 +2448,13 @@ fn local_limb(
         None => "{}".to_owned(),
     };
     let mut offers = vec![offer(WORKSPACE, "{}"), offer("config", &config.to_string())];
-    if !browsers.iter().any(|o| o.set == BROWSER) {
+    if !offered.iter().any(|o| o.set == BROWSER) {
         offers.push(offer(
             BROWSER,
             &serde_json::json!({ "launch": {} }).to_string(),
         ));
     }
-    offers.extend(browsers.iter().cloned());
+    offers.extend(offered.iter().cloned());
     offers.push(offer("builds", &builds));
     Ok(Limb {
         id,

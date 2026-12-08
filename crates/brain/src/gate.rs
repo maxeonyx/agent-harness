@@ -86,7 +86,7 @@ pub fn gate(
     db: &Path,
     client: &Client,
     roles: Option<&Path>,
-    browsers: &[Offer],
+    offered: &[Offer],
     signed_out: bool,
     cap: Cap,
     listen: Listen,
@@ -110,7 +110,7 @@ pub fn gate(
     check(Pathway::Fold, skipped, started);
 
     let started = Instant::now();
-    let opening = decide(&decider, roles, browsers, signed_out, cap);
+    let opening = decide(&decider, roles, offered, signed_out, cap);
     let decided = opening
         .as_ref()
         .map(|_| ())
@@ -167,13 +167,13 @@ fn fold(db: &Path) -> Result<(schema::Brain<Store>, Result<(), Vec<String>>), Ve
 fn decide(
     decider: &schema::Brain<Store>,
     roles: Option<&Path>,
-    browsers: &[Offer],
+    offered: &[Offer],
     signed_out: bool,
     cap: Cap,
 ) -> Result<Opening, String> {
     caught(|| {
         let at = decider.next();
-        let opening = Opening::of(decider.state(), at, roles, browsers, signed_out, cap)?;
+        let opening = Opening::of(decider.state(), at, roles, offered, signed_out, cap)?;
         let state = (opening.said(decider.state(), at))
             .map_err(|why| format!("the state refuses its launch: {why:?}"))?;
         let now = now();

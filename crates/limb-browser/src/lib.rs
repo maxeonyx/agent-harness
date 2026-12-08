@@ -477,7 +477,7 @@ impl Inner {
     }
 
     fn key(&self, target: &str) -> ResourceKey {
-        ResourceKey {
+        ResourceKey::Limb {
             limb: self.voice.limb(),
             kind: TAB.into(),
             name: target.into(),
@@ -503,10 +503,13 @@ impl Inner {
         let mut watched = lock(&self.watched);
         watched.retain(|resource, _| known.iter().any(|o| o.resource == *resource));
         for o in known {
-            if o.resource.kind != TAB || watched.contains_key(&o.resource) {
+            if o.resource.limb().is_none()
+                || o.resource.kind() != TAB
+                || watched.contains_key(&o.resource)
+            {
                 continue;
             }
-            let version = self.version_of(&o.resource.name);
+            let version = self.version_of(o.resource.name());
             watched.insert(o.resource.clone(), version);
             if known
                 .iter()
@@ -533,10 +536,11 @@ impl Inner {
     fn describe(&self) -> limb::ToolSet {
         let text = tools::instructions(&lock(&self.reach).place());
         limb::ToolSet {
+            sight: Default::default(),
             name: self.set.clone(),
             instructions: vec![Instruction {
                 observes: Observation {
-                    resource: ResourceKey {
+                    resource: ResourceKey::Limb {
                         limb: self.voice.limb(),
                         kind: "instructions".into(),
                         name: self.set.clone(),

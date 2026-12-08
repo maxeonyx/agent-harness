@@ -290,10 +290,11 @@ and returns at once: the agent that started you gets their results with yours.",
         tools.push(tool(ADD_SIBLING, sibling));
     }
     ToolSet {
+        sight: Default::default(),
         name: SET.into(),
         instructions: vec![Instruction {
             observes: Observation {
-                resource: ResourceKey {
+                resource: ResourceKey::Limb {
                     limb,
                     kind: "instructions".into(),
                     name: String::new(),
@@ -1121,7 +1122,7 @@ pub fn expects(state: &State, context: &Context, limb: Option<LimbId>) -> Vec<Ob
     context
         .knows
         .iter()
-        .filter(|(r, _)| Some(r.limb) == limb)
+        .filter(|(r, _)| r.limb() == limb)
         .map(|(resource, known)| Observation {
             resource: resource.clone(),
             version: known.has,
