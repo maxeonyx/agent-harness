@@ -183,9 +183,16 @@ pub enum Performer {
 ///
 /// **Fact.** Stated by the limb that reads the source, only when the
 /// canonical [`Says`] differs from the newest reading the brain holds of
-/// that thing. The brain owns that rule: it refuses a reading whose
-/// `says` is the one it already holds, so a reader that restates cannot
-/// move `read_at` or grow the record. Kept for ever, so an item that
+/// that thing. The brain owns that rule, and restating is safe to repeat:
+/// a reading whose `says` is the one held, or whose `changed_at` is
+/// earlier than the held one's, is skipped, not refused. The fold leaves
+/// that thing as it is (no `read_at` moved, nothing kept) and the rest of
+/// its batch lands, sweep included, so one stale or repeated reading never
+/// costs a pass. After a skipped older reading the sweep confirms a
+/// version other than the one held, and the thing shows
+/// [`Stale::Untaken`], which is true. Skips are counted per source in
+/// `/view`; refusal is kept for what is malformed or not the writer's to
+/// state. Kept for ever, so an item that
 /// rests on a reading can cite it by its [`EventId`] and still find it
 /// after the thing has moved on.
 ///
@@ -274,8 +281,13 @@ pub struct Prefix {
 /// written by the reader or a row per poll.
 ///
 /// A thing that leaves the newest `Read` sweep's confirmed set shows the
-/// `as_of` of its newest reading, marked [`Stale::Unwatched`] if nothing
+/// `as_of` of its newest reading, marked [`Stale::Unread`] if the sweep
+/// asked for it and could not read it, or [`Stale::Unwatched`] if nothing
 /// watches it any more.
+///
+/// A fault is contained to what it concerns: one thing the source will not
+/// show is that thing's `unread` entry, never the whole source's `Unseen`.
+/// `Unseen` is only for a pass that read nothing.
 ///
 /// Serves: list 5.2 (as of when), 5.7 (what it cannot see, it says).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,11 +311,34 @@ pub enum Outcome {
     /// the one it holds. Where they differ, the reading of the new state
     /// was refused or lost, and the thing shows [`Stale::Untaken`] rather
     /// than fresh.
+    ///
+    /// `unread` maps each watched thing the pass asked for and could not
+    /// read to why. Unread is never ended: the thing keeps its held
+    /// reading and whose move, shows [`Stale::Unread`], and stays watched,
+    /// so it is asked for again. Letting go of a thing nobody can read is
+    /// a person's act, not the reader's.
     Read {
         #[serde(with = "pairs")]
         confirmed: BTreeMap<Thing, ValueId>,
+        #[serde(default, with = "pairs")]
+        unread: BTreeMap<Thing, Unread>,
     },
     Unseen(Unseen),
+}
+
+/// Why one thing could not be read in a pass that read its source.
+///
+/// The source cannot tell deleted from hidden (GitHub answers both with
+/// null or `NOT_FOUND`), so neither may the record: both say "cannot see
+/// it", with the cause the source gave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unread {
+    /// The source says there is no such thing for this account: deleted,
+    /// access lost, a mistyped name, or a transient miss.
+    NotFound,
+    /// The source refused this account for this thing, with its message
+    /// ("Resource protected by organization SAML enforcement").
+    Forbidden(String),
 }
 
 /// Why a source could not be read, typed so the harness can act on it.
@@ -312,6 +347,10 @@ pub enum Outcome {
 /// know". Each variant says what the reader does next and what Max is
 /// shown: `SignedOut` is his to fix and is asked once, not on every poll;
 /// `Limited` waits for the reset by itself.
+///
+/// Each string is the source's own message (status and text), never the
+/// reader's command line, arguments or environment: a sweep is kept, and a
+/// credential echoed into it would stay in the record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unseen {
     /// The credentials are missing, expired or refused (`gh: Bad
@@ -432,7 +471,7 @@ impl Says {
     pub fn tone(&self, now: Timestamp) -> Tone {
         match (&self.ended, self.whose_at(now)) {
             (Some(Ended::Done(_)), _) => Tone::Done,
-            (Some(Ended::Dropped | Ended::Gone), _) => Tone::Quiet,
+            (Some(Ended::Dropped), _) => Tone::Quiet,
             (None, Party::Max) => Tone::Yours,
             (None, _) if self.failing => Tone::Failed,
             (None, Party::Task(_)) => Tone::Working,
@@ -449,14 +488,9 @@ pub enum Ended {
     /// shows it, where the source gives one: the merge commit, the
     /// deployed page.
     Done(Option<Shown>),
-    /// It stopped without that: closed unmerged, cancelled.
+    /// It stopped without that: closed unmerged, cancelled. Never "the
+    /// source no longer shows it": that is [`Unread`], not an ending.
     Dropped,
-    /// The source no longer answers for it to this reader's account:
-    /// deleted, or access lost (GitHub answers both with null). A reading
-    /// of its own, so it leaves the watch like any ended thing, and a
-    /// mismatch view sees "expected open, found gone"; a later reading
-    /// that finds it again reopens it.
-    Gone,
 }
 
 /// Something Max can look at that shows a thing is done (list 5.3).
@@ -598,6 +632,13 @@ pub enum Stale {
         expected: u64,
         last_swept: Option<Timestamp>,
     },
+    /// Its source reads fine, but the newest `Read` sweep asked for it and
+    /// could not read it. `last_read` is the held reading's `read_at`: a
+    /// lower bound, never fresher than the truth (the sweeps that later
+    /// confirmed it are replaced, and keeping each thing's last
+    /// confirmation would cost a row per thing per pass). "Cannot see
+    /// #12: not found for this account; last read 09:14".
+    Unread { why: Unread, last_read: Timestamp },
     /// Its source reads fine, but no longer watches it: nothing names it.
     Unwatched,
 }
@@ -656,20 +697,17 @@ mod pairs {
     use serde::{Deserialize, Deserializer, Serializer};
 
     use super::Thing;
-    use crate::id::ValueId;
 
-    pub fn serialize<S: Serializer>(
-        map: &BTreeMap<Thing, ValueId>,
+    pub fn serialize<S: Serializer, V: serde::Serialize>(
+        map: &BTreeMap<Thing, V>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         s.collect_seq(map.iter())
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
+    pub fn deserialize<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
         d: D,
-    ) -> Result<BTreeMap<Thing, ValueId>, D::Error> {
-        Ok(Vec::<(Thing, ValueId)>::deserialize(d)?
-            .into_iter()
-            .collect())
+    ) -> Result<BTreeMap<Thing, V>, D::Error> {
+        Ok(Vec::<(Thing, V)>::deserialize(d)?.into_iter().collect())
     }
 }
