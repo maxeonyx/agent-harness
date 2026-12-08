@@ -8,13 +8,16 @@
 //! - **Change detection.** Every minute (GitHub's `X-Poll-Interval`) it
 //!   polls the account's notifications with `If-Modified-Since`; a 304
 //!   costs no rate limit and says nothing about any one pull request.
-//! - **The projection.** One GraphQL query reads every watched pull
-//!   request, and those its searches find (by default Max's open ones,
-//!   the open ones asking his review and the open ones he has reviewed).
-//!   It runs when change detection fires, when the brain names a pull
-//!   request it has not read, on the first rows after connecting, and
-//!   every ten minutes regardless, since a notification announces no
-//!   approval.
+//! - **The projection.** The searches (by default Max's open pull
+//!   requests, the open ones asking his review and the open ones he has
+//!   reviewed) return names only, page by page; then every watched pull
+//!   request and every one found is read whole, ten to a GraphQL query,
+//!   so each query finishes well inside GitHub's ten-second limit. It runs
+//!   when change detection fires, when the brain names a pull request it
+//!   has not read, on the first rows after connecting, a few times soon
+//!   after while GitHub has not yet judged one for merging, and every ten
+//!   minutes regardless, since a notification announces no approval.
+//!   Whatever wakes it, two passes start at least five seconds apart.
 //! - **What it states.** In one batch, a [`Reading`] of each pull request
 //!   whose [`harness_core::outside::Says`] differs from the version in the
 //!   limb's watch row, with GitHub's `updatedAt` as when it changed, and
@@ -27,17 +30,19 @@
 //!   for (deleted, hidden, or in an organisation the token is not
 //!   authorised for) goes in the sweep's `unread` with its cause, and stays
 //!   watched; a search result GitHub withholds as `FORBIDDEN` names no pull
-//!   request, so it is only counted in the log. A pass that reads nothing
-//!   (the token, the network, a rate limit, a query that fails) states an
-//!   `Unseen` sweep instead and nothing else, and tries again at the
-//!   notification poll's interval, or at a rate limit's reset.
+//!   request, so it is only counted in the log. A thing answered unread
+//!   is tried again with the rest at the next projection, not sooner. A
+//!   pass that reads nothing (the token, the network, a rate limit, a
+//!   query that fails) states an `Unseen` sweep instead and nothing else,
+//!   and tries again at the notification poll's interval, or at a rate
+//!   limit's reset.
 //!
 //! ```mermaid
 //! flowchart LR
 //!   rows[watch row: things at the versions held] --> set
 //!   n[GET /notifications, If-Modified-Since] -->|200| p
 //!   t[every 10 min, a new thing, after Unseen] --> p
-//!   p[one GraphQL projection] --> set[rules.rs: Says per PR]
+//!   p[searches: names only] --> q[pull requests, 10 a query] --> set[rules.rs: Says per PR]
 //!   set -->|Reading where Says differs| rec[(brain)]
 //!   set -->|Sweep: confirmed, unread, account| rec
 //!   n -->|401, 403, rate limit, network| u[Sweep: Unseen] --> rec
@@ -86,9 +91,16 @@ pub const SET: &str = "github";
 const POLL: Duration = Duration::from_secs(60);
 /// How long the token command may take.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
-/// Watched pull requests per GraphQL query, so one query stays well
-/// inside GitHub's node limit.
-const PER_QUERY: usize = 50;
+/// Pull requests read whole per GraphQL query, so one query finishes well
+/// inside GitHub's ten-second limit.
+const PER_QUERY: usize = 10;
+/// The least time between the starts of two passes, whatever wakes the
+/// reader, so no cause can make it loop.
+const FLOOR: Duration = Duration::from_secs(5);
+/// How soon a pull request GitHub has not yet judged for merging
+/// (`UNKNOWN`) is read again, and how many times in a row.
+const RECHECK: Duration = Duration::from_secs(10);
+const RECHECKS: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -174,7 +186,8 @@ struct Inner {
     /// Read now: the settings changed, or the brain named a pull request
     /// it has not read.
     woken: bool,
-    /// What the last projection returned.
+    /// What the last projection answered for: read, or unread with why.
+    /// A watched thing outside it wakes the reader.
     read: BTreeSet<Thing>,
     stopped: bool,
 }
@@ -282,6 +295,10 @@ struct Pace {
     project_at: Instant,
     /// The last pass could not read GitHub.
     unseen: bool,
+    /// Read again soon: GitHub had not judged a pull request; and how many
+    /// times in a row that has been.
+    recheck: bool,
+    rechecks: u32,
 }
 
 impl Reader {
@@ -291,6 +308,8 @@ impl Reader {
             poll: POLL,
             project_at: Instant::now(),
             unseen: false,
+            recheck: false,
+            rechecks: 0,
         };
         loop {
             let (settings, watched, woken) = {
@@ -305,11 +324,26 @@ impl Reader {
                 (inner.settings.clone(), inner.watched.clone(), woken)
             };
             let watched = watched.unwrap_or_default();
+            let started = Instant::now();
+            // The least wait, however woken: a rate limit's is to its reset.
+            let mut hold = FLOOR;
             let next = match self.pass(&settings, &watched, woken, &mut pace) {
-                Ok(()) => {
+                Ok(unjudged) => {
                     pace.unseen = false;
                     let projection = pace.project_at.saturating_duration_since(Instant::now());
-                    pace.poll.min(projection)
+                    let next = pace.poll.min(projection);
+                    match unjudged {
+                        Some(0) => pace.rechecks = 0,
+                        Some(_) if pace.rechecks < RECHECKS => {
+                            pace.rechecks += 1;
+                            pace.recheck = true;
+                        }
+                        _ => {}
+                    }
+                    match pace.recheck {
+                        true => next.min(RECHECK),
+                        false => next,
+                    }
                 }
                 Err(why) => {
                     pace.unseen = true;
@@ -318,7 +352,10 @@ impl Reader {
                         // this is never a busy loop; a reset already past
                         // (negative) is no further wait.
                         Unseen::Limited { until } => {
-                            Duration::from_millis(u64::try_from(until.0 - now().0).unwrap_or(0))
+                            hold = Duration::from_millis(
+                                u64::try_from(until.0 - now().0).unwrap_or(0),
+                            );
+                            hold
                         }
                         _ => pace.poll,
                     };
@@ -327,10 +364,13 @@ impl Reader {
                     wait
                 }
             };
-            let until = Instant::now() + next;
+            // Woken early, it still waits out the floor.
+            let floor = started + hold;
+            let until = (Instant::now() + next).max(floor);
             let mut inner = lock(&self.shared.inner);
-            while !inner.woken && !inner.stopped {
-                let left = until.saturating_duration_since(Instant::now());
+            while !inner.stopped {
+                let at = if inner.woken { floor } else { until };
+                let left = at.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
                 }
@@ -341,14 +381,14 @@ impl Reader {
     }
 
     /// One pass: poll the notifications, and project if anything calls
-    /// for it.
+    /// for it; how many pull requests GitHub had not judged, if it did.
     fn pass(
         &self,
         settings: &Settings,
         watched: &BTreeMap<Thing, Option<ValueId>>,
         woken: bool,
         pace: &mut Pace,
-    ) -> Result<(), Unseen> {
+    ) -> Result<Option<usize>, Unseen> {
         let token = token(&settings.token, &self.shared.cancel)?;
         let api = Api {
             tls: &self.tls,
@@ -360,12 +400,18 @@ impl Reader {
         pace.last_modified = polled.last_modified;
         pace.poll = polled.every.map_or(POLL, Duration::from_secs);
         let due = Instant::now() >= pace.project_at;
-        if !(polled.changed || woken || pace.unseen || due) {
-            return Ok(());
+        if !(polled.changed || woken || pace.unseen || due || pace.recheck) {
+            return Ok(None);
         }
+        pace.recheck = false;
         let found = project(&api, settings, watched)?;
         pace.project_at = Instant::now() + Duration::from_millis(settings.every);
-        lock(&self.shared.inner).read = found.things.keys().cloned().collect();
+        // An unread thing is answered for this pass, and tried again with
+        // the rest, not sooner.
+        lock(&self.shared.inner).read = (found.things.keys())
+            .chain(found.unread.keys())
+            .cloned()
+            .collect();
         let mut batch = Batch {
             facts: Vec::new(),
             values: Vec::new(),
@@ -388,17 +434,18 @@ impl Reader {
             batch.values.push(Bytes(bytes));
         }
         eprintln!(
-            "github: read {} pull requests as {} in {} GraphQL calls costing {} points \
-             ({} left this hour); {} changed, {} unread, {} search results withheld",
+            "github: read {} pull requests as {} ({}; {} points left this hour); \
+             {} changed, {} unread, {} search results withheld, {} not yet judged",
             confirmed.len(),
             found.account,
-            found.calls,
-            found.cost,
+            found.queries.join(", "),
             found.remaining,
             batch.facts.len(),
             found.unread.len(),
             found.withheld,
+            found.unjudged,
         );
+        let unjudged = found.unjudged;
         let account = Handle {
             source: Source(SOURCE.into()),
             name: found.account,
@@ -411,7 +458,7 @@ impl Reader {
             Some(account),
         ));
         self.voice.say(batch);
-        Ok(())
+        Ok(Some(unjudged))
     }
 
     fn state(&self, outcome: Outcome, account: Option<Handle>) {
@@ -482,24 +529,68 @@ fn token(command: &[String], cancel: &Cancel) -> Result<String, Unseen> {
 struct Found {
     /// Each pull request returned, with what it says and when it changed.
     things: BTreeMap<Thing, (Says, Option<Timestamp>)>,
-    /// Each watched pull request asked for and not returned, and why.
+    /// Each pull request asked for and not returned, and why.
     unread: BTreeMap<Thing, Unread>,
     /// Search results GitHub withheld as `FORBIDDEN`, which name nothing.
     withheld: usize,
+    /// Pull requests GitHub has not yet judged for merging.
+    unjudged: usize,
     account: String,
-    calls: u32,
-    cost: u64,
+    /// Each query: what it read, its time and its points.
+    queries: Vec<String>,
     remaining: u64,
 }
 
-/// Read every watched pull request and every one the searches find. A
-/// watched one GitHub will not show goes in `unread` with why; a search
-/// result it withholds is counted. Anything else that fails (a query, a
-/// search, a part of an answer that cannot be parsed) fails the projection
-/// with its first cause, so a sweep never confirms what a failed or
-/// unfinished query did not return. A pull request that comes back under
-/// another name (its repository was renamed) is also stated under the name
-/// watched, with a `moved to` detail.
+impl Found {
+    /// Run one query of `parts`, with the account and the rate limit beside
+    /// them, and keep what it cost.
+    fn ask(
+        &mut self,
+        api: &Api,
+        what: String,
+        parts: &[String],
+        params: &[String],
+        variables: serde_json::Map<String, Value>,
+        fragment: &str,
+    ) -> Result<api::Answer, Unseen> {
+        let head = "rateLimit { cost remaining resetAt } viewer { login }";
+        let params = match params.is_empty() {
+            true => String::new(),
+            false => format!("({})", params.join(", ")),
+        };
+        let query = format!(
+            "query{params} {{ {head}\n{} }}\n{fragment}",
+            parts.join("\n")
+        );
+        let started = Instant::now();
+        let answer = api.graphql(&query, Value::Object(variables))?;
+        self.queries.push(format!(
+            "{what} in {} ms, {} points",
+            started.elapsed().as_millis(),
+            answer.cost
+        ));
+        self.remaining = answer.remaining;
+        if let Some(login) = answer.data["viewer"]["login"].as_str() {
+            self.account = login.to_owned();
+        }
+        Ok(answer)
+    }
+}
+
+/// Search results per query: names only, so a page is cheap.
+const PER_SEARCH: usize = 100;
+
+/// Read every watched pull request and every one the searches find. The
+/// searches return names only, page by page; then every pull request is
+/// read whole, [`PER_QUERY`] to a query, so each query finishes well inside
+/// GitHub's time limit. One GitHub will not show (null, `NOT_FOUND`,
+/// `FORBIDDEN`) goes in `unread` with why; a search result it withholds is
+/// counted. Anything else that fails (a query, a search, a part of an
+/// answer that cannot be parsed) fails the projection with its first cause,
+/// so a sweep never confirms what a failed or unfinished query did not
+/// return. A pull request that comes back under another name (its
+/// repository was renamed) is also stated under the name asked for, with a
+/// `moved to` detail.
 fn project(
     api: &Api,
     settings: &Settings,
@@ -509,77 +600,41 @@ fn project(
         things: BTreeMap::new(),
         unread: BTreeMap::new(),
         withheld: 0,
+        unjudged: 0,
         account: String::new(),
-        calls: 0,
-        cost: 0,
+        queries: Vec::new(),
         remaining: 0,
     };
-    let mut nodes: Vec<(Option<&Thing>, Value)> = Vec::new();
+    let mut wanted: BTreeSet<Thing> = watched.keys().cloned().collect();
 
-    // The searches, page by page, beside the watched pull requests in
-    // chunks.
+    // The searches, names only, page by page.
     let mut after: Vec<Option<String>> = vec![None; settings.searches.len()];
     let mut open: Vec<usize> = (0..settings.searches.len()).collect();
-    let watched: Vec<&Thing> = watched.keys().collect();
-    let mut chunks = watched.chunks(PER_QUERY);
-    let mut first = true;
-    loop {
-        let chunk = chunks.next().unwrap_or_default();
-        if !first && open.is_empty() && chunk.is_empty() {
-            break;
-        }
-        let mut parts = vec!["rateLimit { cost remaining resetAt } viewer { login }".to_owned()];
+    while !open.is_empty() {
+        let mut parts = Vec::new();
         let mut params = Vec::new();
         let mut variables = serde_json::Map::new();
         for &i in &open {
             parts.push(format!(
-                "s{i}: search(query: $q{i}, type: ISSUE, first: 50, after: $a{i}) \
-                 {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ...pr }} }}"
+                "s{i}: search(query: $q{i}, type: ISSUE, first: {PER_SEARCH}, after: $a{i}) \
+                 {{ pageInfo {{ hasNextPage endCursor }} \
+                 nodes {{ ... on PullRequest {{ number repository {{ nameWithOwner }} }} }} }}"
             ));
             params.push(format!("$q{i}: String!, $a{i}: String"));
             variables.insert(format!("q{i}"), json!(settings.searches[i]));
             variables.insert(format!("a{i}"), json!(after[i]));
         }
-        for (j, thing) in chunk.iter().enumerate() {
-            let (owner, repo, number) = parts_of(thing)?;
-            parts.push(format!(
-                "t{j}: repository(owner: $o{j}, name: $r{j}) {{ pullRequest(number: $n{j}) {{ ...pr }} }}"
-            ));
-            params.push(format!("$o{j}: String!, $r{j}: String!, $n{j}: Int!"));
-            variables.insert(format!("o{j}"), json!(owner));
-            variables.insert(format!("r{j}"), json!(repo));
-            variables.insert(format!("n{j}"), json!(number));
-        }
-        let query = match params.is_empty() {
-            true => format!("query {{ {} }}", parts.join("\n")),
-            false => format!("query({}) {{ {} }}", params.join(", "), parts.join("\n")),
-        };
-        let answer = api.graphql(&format!("{query}\n{FRAGMENT}"), Value::Object(variables))?;
-        found.calls += 1;
-        found.cost += answer.cost;
-        found.remaining = answer.remaining;
-        let data = answer.data;
-        if let Some(login) = data["viewer"]["login"].as_str() {
-            found.account = login.to_owned();
-        }
-        // Each watched pull request's own error, by alias; one under a
-        // search's node is withheld; any other fails the pass.
-        let mut faults: BTreeMap<&str, &api::Error> = BTreeMap::new();
+        let what = format!("{} searches", open.len());
+        let answer = found.ask(api, what, &parts, &params, variables, "")?;
         for error in &answer.errors {
-            let watched = error.alias.starts_with('t');
-            let searched = error.alias.starts_with('s') && error.in_node;
             match error.kind.as_str() {
-                "NOT_FOUND" | "FORBIDDEN" if watched => {
-                    faults.entry(&error.alias).or_insert(error);
-                }
-                "FORBIDDEN" if searched => found.withheld += 1,
+                "FORBIDDEN" if error.alias.starts_with('s') && error.in_node => found.withheld += 1,
                 _ => return Err(error.unseen()),
             }
         }
-        first = false;
         let mut still = Vec::new();
         for &i in &open {
-            let search = &data[format!("s{i}")];
+            let search = &answer.data[format!("s{i}")];
             if search.is_null() {
                 return Err(Unseen::Malformed(format!(
                     "the search {:?} returned nothing",
@@ -590,7 +645,9 @@ fn project(
                 // A search for pull requests can still find issues, which
                 // come back empty, and withheld results come back null.
                 if node.get("number").is_some() {
-                    nodes.push((None, node.clone()));
+                    let ident: rules::Ident = serde_json::from_value(node.clone())
+                        .map_err(|e| Unseen::Malformed(format!("a search result: {e}")))?;
+                    wanted.insert(ident.thing());
                 }
             }
             if search["pageInfo"]["hasNextPage"].as_bool() == Some(true) {
@@ -599,11 +656,44 @@ fn project(
             }
         }
         open = still;
+    }
+
+    // Every pull request wanted, read whole.
+    let wanted: Vec<Thing> = wanted.into_iter().collect();
+    let mut nodes: Vec<(&Thing, Value)> = Vec::new();
+    for chunk in wanted.chunks(PER_QUERY) {
+        let mut parts = Vec::new();
+        let mut params = Vec::new();
+        let mut variables = serde_json::Map::new();
+        for (j, thing) in chunk.iter().enumerate() {
+            let (owner, repo, number) = parts_of(thing)?;
+            parts.push(format!(
+                "t{j}: repository(owner: $o{j}, name: $r{j}) \
+                 {{ pullRequest(number: $n{j}) {{ ...pr {} }} }}",
+                rules::checks(&format!("n{j}"))
+            ));
+            params.push(format!("$o{j}: String!, $r{j}: String!, $n{j}: Int!"));
+            variables.insert(format!("o{j}"), json!(owner));
+            variables.insert(format!("r{j}"), json!(repo));
+            variables.insert(format!("n{j}"), json!(number));
+        }
+        let what = format!("{} pull requests", chunk.len());
+        let answer = found.ask(api, what, &parts, &params, variables, FRAGMENT)?;
+        // Each pull request's own error, by alias; any other fails the pass.
+        let mut faults: BTreeMap<&str, &api::Error> = BTreeMap::new();
+        for error in &answer.errors {
+            match error.kind.as_str() {
+                "NOT_FOUND" | "FORBIDDEN" if error.alias.starts_with('t') => {
+                    faults.entry(&error.alias).or_insert(error);
+                }
+                _ => return Err(error.unseen()),
+            }
+        }
         for (j, thing) in chunk.iter().enumerate() {
             let alias = format!("t{j}");
-            let node = &data[&alias]["pullRequest"];
+            let node = &answer.data[&alias]["pullRequest"];
             if !node.is_null() {
-                nodes.push((Some(thing), node.clone()));
+                nodes.push((thing, node.clone()));
                 continue;
             }
             // Null with no error is GitHub's answer for no such pull
@@ -612,19 +702,28 @@ fn project(
                 Some(e) if e.kind == "FORBIDDEN" => Unread::Forbidden(e.message.clone()),
                 _ => Unread::NotFound,
             };
-            found.unread.insert((*thing).clone(), why);
+            found.unread.insert(thing.clone(), why);
         }
+    }
+    if found.queries.is_empty() {
+        found.ask(
+            api,
+            "the account".into(),
+            &[],
+            &[],
+            serde_json::Map::new(),
+            "",
+        )?;
     }
 
     for (asked, node) in nodes {
         let pr: Pr = serde_json::from_value(node)
             .map_err(|e| Unseen::Malformed(format!("a pull request: {e}")))?;
         let thing = pr.thing();
+        found.unjudged += usize::from(pr.unjudged());
         let says = pr.says(&found.account).map_err(Unseen::Malformed)?;
         let changed_at = Some(pr.changed_at().map_err(Unseen::Malformed)?);
-        if let Some(asked) = asked
-            && *asked != thing
-        {
+        if *asked != thing {
             let mut moved = says.clone();
             moved.details.push(Detail {
                 label: "moved to".into(),
@@ -635,7 +734,7 @@ fn project(
         }
         found.things.insert(thing, (says, changed_at));
     }
-    // One a search found is read, whatever its own alias said.
+    // One read under its new name is read, whatever its old name said.
     found
         .unread
         .retain(|thing, _| !found.things.contains_key(thing));
