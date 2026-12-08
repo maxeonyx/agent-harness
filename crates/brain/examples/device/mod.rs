@@ -34,6 +34,8 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::json;
 use tungstenite::{Message, WebSocket};
 
+/// The face's name in its certificate: `$DRIVE_HOST`, on a machine whose
+/// certificate names it otherwise (`localhost`).
 const HOST: &str = "mx-hv-mj.local";
 
 pub fn now() -> Timestamp {
@@ -489,9 +491,10 @@ fn link(replica: ReplicaId, port: u16) -> Result<WebSocket<Tls>, String> {
     let tcp = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     tcp.set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
-    let name = ServerName::try_from(HOST).unwrap();
+    let host = env::var("DRIVE_HOST").unwrap_or_else(|_| HOST.to_owned());
+    let name = ServerName::try_from(host.clone()).unwrap();
     let tls = StreamOwned::new(ClientConnection::new(Arc::new(config), name).unwrap(), tcp);
-    let url = format!("wss://{HOST}:{port}/link?replica={replica}");
+    let url = format!("wss://{host}:{port}/link?replica={replica}");
     let mut attempt = tungstenite::client::client(url.as_str(), tls);
     loop {
         match attempt {

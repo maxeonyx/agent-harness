@@ -318,13 +318,18 @@ fn pass(
         let not: Vec<String> = (counts.not.iter())
             .map(|(why, n)| format!("{why} {n}"))
             .collect();
+        let not = if not.is_empty() {
+            "none".to_owned()
+        } else {
+            not.join(", ")
+        };
         eprintln!(
             "transcripts: {} lines read in {:.1} s, {} of Max's words, {} logs read again from the start; not his: {}",
             counts.lines,
             began.elapsed().as_secs_f64(),
             counts.sayings,
             counts.restarted,
-            not.join(", ")
+            not
         );
     }
     let ok = files.is_ok();
