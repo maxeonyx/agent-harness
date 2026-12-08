@@ -5,12 +5,22 @@
 //! conversation (6.8, 11.3): each morning before he arrives, at a planning
 //! sitting he holds, and on a change (a piece finished or slipped, a
 //! request arrived, an estimate was wrong, a goal changed, he came back:
-//! 6.7.1). The brain gives each batch placed today that is his a number
-//! ([`Ticket`]), dense from 1 each day and never reused, so number 4 is
-//! number 4 all day. He sees the nine lowest open numbers; as he finishes,
-//! 10, 11, 12 come into view (13.3). Above them, unnumbered and uncapped,
+//! 6.7.1). A request someone adds gets its place this way, from the refit
+//! its arrival starts (1.6.1). The brain gives each of today's batches of
+//! his a number ([`Ticket`]), dense from 1 each day and never reused, so
+//! number 4 is number 4 all day. He sees the nine lowest open numbers; as
+//! he finishes, 10, 11, 12 come into view (13.3). Above them, unnumbered,
 //! is the band: what other people wait on him for, and what he ruled
-//! urgent today, aimed at zero (6.9.1).
+//! urgent today, aimed at zero (6.9.1), with a cut line past which each
+//! comes as a choice.
+//!
+//! **Who waits.** A goal of his is in the band when a goal another party
+//! performs (a person, an outside party, or a clock nobody is named for)
+//! needs it, directly or through any chain of goals waiting on it, and a
+//! remake has placed it. "Performs" is the performer of the next step
+//! ([`crate::goal::Goal::by`]), not the position: a goal with an open need
+//! is always waiting, so position would never let a chain count. An outside
+//! party with a time (the change board at 11:00) counts: it is someone else's clock.
 //!
 //! **Facts and weights.** His rulings apply at once
 //! ([`crate::ruling::Ruling`]): urgent today goes in the band now. His
@@ -28,25 +38,35 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::goal::Party;
-use crate::id::{ItemId, Seq, TaskId};
+use crate::id::{ItemId, Seq, Timestamp, ValueId};
+use crate::item::Party;
 
 /// At most this many numbers are shown.
 pub const SHOWN: usize = 9;
 
-/// The scheduler's plan for what needs Max, as one fact.
+/// The scheduler's change to the plan, as one fact.
 ///
-/// **Concept.** Each place carries its why. `moved` says in a sentence what
-/// changed since the last remake, so he reads the difference, not the whole.
-/// It is stated by the scheduler's task, read from the record's author.
+/// **Concept.** It records only what moved, each with why; why a goal
+/// stayed where it was is put together when someone asks, not written on
+/// every remake ("sounds like building up noise", 2.4.1). Where every goal
+/// stands is the fold of all remakes. Stated by the scheduler's task, read
+/// from the record's author.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remake {
     pub sitting: Sitting,
+    /// The day it plans, in his zone: what "today" means for its tickets
+    /// and for urgent rulings, so the fold needs no zone.
+    pub day: Day,
     /// The brain's position the scheduler read: every guess before it was
     /// in view, every weight after it waits for the next planning remake.
     pub read: Seq,
-    pub placed: Vec<Placed>,
-    pub moved: String,
+    /// The goals whose window changed, each with why.
+    pub moved: Vec<Placed>,
+    /// Today's batches of his to be numbered, in order: a refit lists only
+    /// new ones, numbered after the day's last.
+    pub number: Vec<Batch>,
+    /// What changed, in a sentence or two, so he reads the difference.
+    pub summary: ValueId,
 }
 
 /// Which kind of remake.
@@ -60,24 +80,23 @@ pub enum Sitting {
     Refit,
 }
 
-/// One batch's place in a remake, and why.
+/// One goal's new window, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placed {
-    pub batch: Batch,
+    pub goal: ItemId,
     pub window: Window,
-    /// Why here: "blocks the most: #7 must merge before the change can be
-    /// submitted for tomorrow's 10:00 release". Every remake also places
-    /// the later and parked goals and says why each stayed (2.4).
-    pub why: String,
+    /// "Blocks the most: #7 must merge before the change can be submitted
+    /// for Wednesday's 10:00 release."
+    pub why: ValueId,
 }
 
-/// When a placed batch is to be done.
+/// When a goal is to be done.
 ///
-/// **Concept.** Admission. A goal is started only once placed `Today` or
-/// `Next` (where work is admitted, 8.6's rewrite); at the limit of a
-/// scarce thing, the scheduler asks him to park something before something
-/// new starts (2.6.2). Both are the scheduler's policy over this; which one
-/// he wants is open.
+/// **Concept.** Admission. Two policies use it, and which he wants is open:
+/// work is started only once placed `Today` or `Next` (the unanswered
+/// rewrite of 8.6), or, at the limit of a scarce thing, something is parked
+/// before something new starts (his yes to 2.6.2), which the scheduler
+/// raises as an ask with no default, since it trades goals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Window {
     Today,
@@ -85,27 +104,29 @@ pub enum Window {
     Later,
 }
 
-/// What one number covers: similar work done in one go (13.4).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Batch {
-    /// One goal.
-    One(ItemId),
-    /// Every ask one agent has open: answered as one block.
-    Asker(TaskId),
-    /// His steps under one goal.
-    Under(ItemId),
+/// Similar work done in one go, under one number (13.4: "it's about
+/// batching similar work").
+///
+/// **Concept.** Open: the scheduler groups what is alike (one agent's
+/// questions, his steps under one goal, five assignments for Alex, the
+/// reviews that spoke for him while he was away) and names the group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    pub title: ValueId,
+    pub goals: Vec<ItemId>,
 }
 
 /// A number for a batch, for the day.
 ///
 /// **Concept.** Stated by the brain, the one decider: in the batch of the
-/// remake that placed it `Today`, or later in the day when a placed batch
+/// remake that numbered it, or later in the day when a placed batch
 /// becomes his. The fold refuses a number that is not the day's next, so
-/// numbers are dense, never reused and never renumbered. A ticket is open
-/// while any goal in its batch is held by Max and not in the band; it
-/// closes by itself when they are done or move to someone else, and opens
-/// again with the same number if one comes back that day. None is issued
-/// while he is away.
+/// numbers are dense, never reused and never renumbered; a ticket stated
+/// again with the same day and number may only add goals. It is open while
+/// any goal in it is held by Max and not in the band; it closes by itself
+/// when they are done or move to someone else, and opens again with the
+/// same number if one comes back that day. None is issued while he is
+/// away.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
     pub day: Day,
@@ -121,33 +142,59 @@ pub struct Day {
     pub day: u8,
 }
 
-/// What needs Max now: derived from today's open tickets, the band and the
-/// latest remake.
+/// What a thing he has held too long, or a request past the band's cut,
+/// comes back as: one choice, answered in a press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Disposal {
+    /// Do it: it takes a number.
+    Do,
+    /// Hand it on: to an agent, or to the person who should do it.
+    HandOn,
+    /// Give a date: to the person waiting, or to himself as a not-before.
+    Date,
+    /// Decline or drop it, with why; whoever waits is told.
+    Decline,
+}
+
+/// What needs Max now: derived from the remakes, today's open tickets and
+/// who waits.
 ///
 /// **Concept.** What the face draws as his list: the band first, then the
-/// numbers in order, then how many more are open.
+/// numbers in order, then how many more are open, then the choices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
-    /// Goals held by Max that another person waits on (a promise to them,
-    /// or a goal they hold that needs it, directly or through goals waiting
-    /// on it), and goals he ruled urgent today. Unnumbered and uncapped.
+    /// He ruled he is in a meeting or away: the list is there when he
+    /// looks, and nothing is pushed.
+    pub quiet: bool,
+    /// What others wait on him for, and what he ruled urgent today, up to
+    /// the cut: soonest date first, then longest waiting.
     pub band: Vec<Line>,
+    /// The band past its cut (a limit policy sets): each comes as the
+    /// choice of decline, hand on or give a date.
+    pub past_cut: Vec<Line>,
     /// The nine lowest open numbers, lowest first: the number is the place.
     pub numbered: Vec<Numbered>,
     /// How many more numbers are open beyond them.
     pub beyond: usize,
+    /// Goals he has held past the limit: each comes as one choice
+    /// ([`Disposal`]).
+    pub choices: Vec<ItemId>,
 }
 
-/// One line of the order: a batch and what it holds.
+/// One line of the band or the numbers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
-    pub batch: Batch,
+    pub title: ValueId,
     /// Its goals held by Max.
     pub goals: Vec<ItemId>,
-    /// The latest remake's why for it; `None` until a remake places it.
-    pub why: Option<String>,
-    /// Who else waits on it.
+    /// The latest remake's why for it.
+    pub why: Option<ValueId>,
+    /// Who waits on it: the performers of the goals that need it.
     pub waiting: Vec<Party>,
+    /// The soonest date they hold: a `due` or a clock.
+    pub due: Option<Timestamp>,
+    /// Since when they have waited.
+    pub since: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,15 +204,27 @@ pub struct Numbered {
 }
 
 impl Order {
-    /// The order from the band and today's open tickets, in any order.
-    pub fn new(band: Vec<Line>, mut open: Vec<Numbered>) -> Order {
+    /// The order from the band's lines, the cut, today's open tickets and
+    /// the choices, each in any order.
+    pub fn new(
+        quiet: bool,
+        mut band: Vec<Line>,
+        cut: usize,
+        mut open: Vec<Numbered>,
+        choices: Vec<ItemId>,
+    ) -> Order {
+        band.sort_by_key(|line| (line.due.is_none(), line.due, line.since));
+        let past_cut = band.split_off(cut.min(band.len()));
         open.sort_by_key(|numbered| numbered.number);
         let beyond = open.len().saturating_sub(SHOWN);
         open.truncate(SHOWN);
         Order {
+            quiet,
             band,
+            past_cut,
             numbered: open,
             beyond,
+            choices,
         }
     }
 }

@@ -202,24 +202,25 @@
 //! A goal ([`goal::Goal`]) at any size serves goals and values and needs
 //! goals; a task attempts a goal; a goal held by Max is at his gate, framed
 //! by an ask ([`gate::Ask`]) or drawn as an action from the goal alone. His
-//! rulings ([`ruling::Ruling`]) apply at once; his weights, like every
-//! judgement, are guesses ([`goal::Guess`]), scored once the truth is
-//! known. The scheduler's remake ([`order::Remake`]) places batches of what
-//! needs him, and the brain numbers today's ([`order::Ticket`]). Where a
-//! goal stands, who holds it and the order are derived, never typed.
+//! rulings ([`ruling::Ruling`]) apply at once, as far as can be undone
+//! until he confirms what was heard; his weights, like every judgement, are
+//! guesses ([`goal::Guess`]), scored once the truth is known. The
+//! scheduler's remake ([`order::Remake`]) records what moved, and the brain
+//! numbers today's batches ([`order::Ticket`]). Where a goal stands, who
+//! holds it, when it is next looked at, what clashes and the order are
+//! derived, never typed.
 //!
 //! ```mermaid
-//! flowchart LR
+//! flowchart TB
 //!   value([Value])
 //!   year[Goal] -- serves --> value
 //!   piece[Goal] -- serves --> year
-//!   piece -- needs --> theirs[Goal a person holds]
-//!   piece -- needs --> his[Goal Max holds]
+//!   theirs[Goal a person performs] -- needs --> his[Goal Max performs]
+//!   piece -- needs --> his
 //!   task[Task] -. attempts .-> piece
 //!   ask[Ask] -- frames --> his
 //!   ruling[Ruling] -- parks, drops, meets --> piece
 //!   guess[Guess] -- sizes, weighs --> piece
-//!   remake[Remake] -- places --> his
 //!   ticket[Ticket 4] -- numbers --> his
 //! ```
 //!
