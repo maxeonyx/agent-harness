@@ -618,7 +618,7 @@ const steps = {
     await b.until("the new chat's card", visible(".compose textarea"));
     if (await b.eval(visible('.compose .mic.on'))) {
       await b.click(".compose .mic");
-      await b.until("its dictation to stop", `!document.querySelector('.compose .mic.on')`);
+      await b.until("its dictation to finish", `document.querySelector('.compose .status').title !== "Finishing"`);
     }
     if (role !== "-") {
       const why = await b.eval(`(() => {
