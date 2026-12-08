@@ -91,7 +91,8 @@
 //!   the tool sets its agents hold, by name, and what it can start. It
 //!   names no limb and no directory. A task is in one for life, and has a
 //!   [working directory](limb::Workdir) when its role holds the
-//!   `workspace` set, which moves only with a compaction onto a fresh root; its sets are found on limbs when it is rooted
+//!   `workspace` set, which moves only with a compaction onto a fresh
+//!   root; its sets are found on limbs when it is rooted
 //!   ([`state::State::sets_of`]). A fresh task is created before its
 //!   directory exists and is rooted once the limbs hosting its sets have
 //!   connected and described themselves and its directory is ready, so the

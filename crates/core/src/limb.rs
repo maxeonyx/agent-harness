@@ -204,17 +204,19 @@ pub enum Host {
 ///
 /// **Concept.** Max (29 Oct): "An agent has a context and a working
 /// directory and a role." Given when the agent is created
-/// ([`crate::task::Origin::Fresh`]) and fixed for its life; its forks share
-/// it. A fresh agent works in its parent's directory, or the one its spawn
-/// names; a clone of its own is one its parent made first. Several agents may work in one
-/// directory, as forks and siblings do: the stale-write refusal and the
+/// ([`crate::task::Origin::Fresh`]) and copied to its forks; it moves to
+/// another only with a compaction onto a fresh root there
+/// ([`crate::task::Start::workdir`]). A fresh agent works in its parent's
+/// directory, or the one its spawn names; a clone of its own is one its
+/// parent made first. Several agents may work in one directory, as forks
+/// and siblings do: the stale-write refusal and the
 /// notices are how they coordinate, and those are the limb's, by absolute
 /// path, so they also reach an agent working in a directory that nests in
 /// another's.
 ///
-/// The limb makes a directory ready before an agent's first root (makes it,
-/// or clones it) and says what it found ([`Prepared`]), when the brain asks
-/// for it ([`LimbRow::Workdir`]).
+/// The limb makes a directory ready before an agent's first root there
+/// (makes it, or clones it) and says what it found ([`Prepared`]), when the
+/// brain asks for it ([`LimbRow::Workdir`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Workdir {
     pub limb: LimbId,
