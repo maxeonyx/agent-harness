@@ -503,7 +503,10 @@ impl Inner {
         let mut watched = lock(&self.watched);
         watched.retain(|resource, _| known.iter().any(|o| o.resource == *resource));
         for o in known {
-            if o.resource.kind() != TAB || watched.contains_key(&o.resource) {
+            if o.resource.limb().is_none()
+                || o.resource.kind() != TAB
+                || watched.contains_key(&o.resource)
+            {
                 continue;
             }
             let version = self.version_of(o.resource.name());

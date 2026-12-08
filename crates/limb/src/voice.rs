@@ -35,6 +35,11 @@ pub struct Voice {
     /// What it last described: what a set that changes describes itself
     /// into, and the tools calls are dispatched to.
     described: Mutex<Option<Description>>,
+    /// What its sets said before it first described itself, said right
+    /// after that: `None` once it has. So whatever a set says, however
+    /// early it starts, comes after the description that offers it, on
+    /// every connection.
+    early: Mutex<Option<Vec<Batch>>>,
 }
 
 impl Voice {
@@ -48,8 +53,17 @@ impl Voice {
         lock(&self.log).here()
     }
 
-    /// Say a batch at the limb's replica: stored, then shipped.
+    /// Say a batch at the limb's replica: stored, then shipped, or, before
+    /// the limb has first described itself, held until it has.
     pub fn say(&self, batch: Batch) {
+        if let Some(early) = lock(&self.early).as_mut() {
+            early.push(batch);
+            return;
+        }
+        self.store(batch);
+    }
+
+    fn store(&self, batch: Batch) {
         let record = lock(&self.log).say(now(), |_| batch);
         match record {
             Ok(record) => (self.out)(Up::Record(record)),
@@ -64,7 +78,7 @@ impl Voice {
         // Held while it says, so a set describing itself again says its
         // change after this, not before.
         let mut described = lock(&self.described);
-        self.say(Batch {
+        self.store(Batch {
             values: Vec::new(),
             facts: vec![Fact::Described {
                 limb: self.limb,
@@ -72,6 +86,10 @@ impl Voice {
             }],
         });
         *described = Some(description);
+        let mut early = lock(&self.early);
+        for batch in early.take().unwrap_or_default() {
+            self.store(batch);
+        }
     }
 
     /// Say `then`, after describing the limb again if `set` now describes
@@ -306,6 +324,7 @@ impl Instance {
             log: Mutex::new(log),
             out,
             described: Mutex::default(),
+            early: Mutex::new(Some(Vec::new())),
         });
         Ok(Instance {
             calls: Calls::open(voice.clone(), &state.join("calls/started"))?,
@@ -350,9 +369,9 @@ impl Instance {
             Some(LimbRow::Definition(definition)) => self.define(definition, connected),
             _ => false,
         };
-        // Described before the sets act on the rows, so what a reader set
-        // states on them comes after the description that makes the limb
-        // its sources' writer.
+        // Described on every connection before any set acts on the rows,
+        // and before anything a set said since it opened ([`Voice::say`]):
+        // the description offers the sources a reader set states about.
         if connected || changed {
             self.describe();
         }

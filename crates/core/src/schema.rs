@@ -6,7 +6,7 @@ use harness_substrate::{Decider, Durability, Folding, Schema, Time};
 use crate::draft::DraftEvent;
 use crate::fact::{Batch, Fact, Refusal};
 use crate::id::{DeliveryId, ReplicaId};
-use crate::outside::{PersonId, Source, Thing};
+use crate::outside::{Outcome, PersonId, Source, Thing};
 use crate::state::State;
 
 /// The harness's [`Schema`]: every replica says a [`Batch`] of [`Fact`]s, the
@@ -39,7 +39,7 @@ pub type Record = harness_substrate::Record<Harness>;
 /// Only facts no rule reads the history of are here, since after
 /// collection the brain folds only the newest: which task a face shows, a
 /// draft's text (a Send carries the words it sends), a clock moving on, a
-/// reader's pass that found the source as the one before did, an import's
+/// reader's pass over a source (the newest of each outcome kind), an import's
 /// watermark that passed no words, what Max knows of a gap or a person.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
@@ -49,14 +49,32 @@ pub enum Key {
     Draft(DeliveryId),
     /// A record that says nothing but its place's clock.
     Clock(ReplicaId),
-    /// A source's newest sweep whose outcome kind did not turn.
-    Sweep(Source),
+    /// A source's newest sweep of one outcome kind: the last that read it,
+    /// and the last that could not.
+    Sweep(Source, SweepKind),
     /// A log's newest watermark whose batch carries no sayings.
     Tail(Thing),
     /// What is known of a source no code reads.
     Blind(Source),
     /// One person.
     Person(PersonId),
+}
+
+/// The kind of a [`crate::outside::Sweep`]'s outcome, which its record is the
+/// newest of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SweepKind {
+    Read,
+    Unseen,
+}
+
+impl SweepKind {
+    pub fn of(outcome: &Outcome) -> SweepKind {
+        match outcome {
+            Outcome::Read { .. } => SweepKind::Read,
+            Outcome::Unseen(_) => SweepKind::Unseen,
+        }
+    }
 }
 
 impl Schema for Harness {
@@ -76,7 +94,9 @@ impl Schema for Harness {
                 Fact::Seen(_) => continue,
                 Fact::Focus(_) => Key::Focus(at.replica),
                 Fact::Draft(id, DraftEvent::Text(_)) => Key::Draft(*id),
-                Fact::Sweep(sweep) if !sweep.turned => Key::Sweep(sweep.source.clone()),
+                Fact::Sweep(sweep) => {
+                    Key::Sweep(sweep.source.clone(), SweepKind::of(&sweep.outcome))
+                }
                 Fact::Tail(tail) => Key::Tail(tail.thing.clone()),
                 Fact::Blind(blind) => Key::Blind(blind.source.clone()),
                 Fact::Person(person) => Key::Person(person.id),

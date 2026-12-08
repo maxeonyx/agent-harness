@@ -17,7 +17,7 @@ use crate::build::BuildId;
 use crate::call::{Call, Owner};
 use crate::id::{CallId, LimbId, ParseError, ReplicaId, TaskId, Timestamp, ValueId};
 use crate::legacy;
-use crate::outside::{Sight, Thing, Watched};
+use crate::outside::Sight;
 use crate::resource::Observation;
 use crate::role::{Role, RoleId};
 use crate::value::Bytes;
@@ -340,8 +340,6 @@ pub enum LimbKey {
     Role(RoleId),
     Superseded,
     Workdir(PathBuf),
-    /// A thing the brain wants read.
-    Thing(Thing),
 }
 
 /// One row of what a limb holds of the brain: what the brain wants of it,
@@ -390,11 +388,11 @@ pub enum LimbRow {
     },
     /// Watch these resources: what live contexts embody. Report, as a
     /// [`crate::resource::Change`], each whose version is none of these,
-    /// and from then on each change as it happens.
+    /// and from then on each change as it happens. An outside thing
+    /// ([`ResourceKey::Outside`](crate::resource::ResourceKey::Outside)) is
+    /// here, at the version of its newest reading, for the limb granted its
+    /// source: it reports a change as a [`crate::outside::Reading`].
     Watch { known: Vec<Observation> },
-    /// Read this thing, which its limb's sight covers: what the brain
-    /// holds of it, so an unchanged state is not stated again.
-    Watched(Watched),
     /// A value's bytes.
     Value(Bytes),
     /// The limb's current definition, so a new version reaches the running
@@ -442,7 +440,6 @@ impl std::fmt::Display for LimbKey {
             LimbKey::Role(id) => write!(f, "role:{id}"),
             LimbKey::Superseded => f.write_str("superseded"),
             LimbKey::Workdir(dir) => write!(f, "workdir:{}", dir.display()),
-            LimbKey::Thing(thing) => write!(f, "thing:{thing}"),
         }
     }
 }
@@ -453,7 +450,7 @@ impl std::str::FromStr for LimbKey {
     /// Also reads `environment:{id}`, what a role's row was called before.
     fn from_str(text: &str) -> Result<LimbKey, ParseError> {
         let invalid = ParseError {
-            expected: "a row: call:{id}, value:{id}, watch, definition, superseded, role:{id}, workdir:{dir} or thing:{thing}",
+            expected: "a row: call:{id}, value:{id}, watch, definition, superseded, role:{id} or workdir:{dir}",
         };
         Ok(match text.split_once(':') {
             None if text == "watch" => LimbKey::Watch,
@@ -463,7 +460,6 @@ impl std::str::FromStr for LimbKey {
             Some(("value", id)) => LimbKey::Value(id.parse()?),
             Some(("role" | "environment", id)) => LimbKey::Role(id.parse()?),
             Some(("workdir", dir)) if !dir.is_empty() => LimbKey::Workdir(PathBuf::from(dir)),
-            Some(("thing", thing)) => LimbKey::Thing(thing.parse().map_err(|_| invalid)?),
             _ => return Err(invalid),
         })
     }

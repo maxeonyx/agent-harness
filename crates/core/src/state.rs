@@ -40,6 +40,8 @@ use crate::value::Bytes;
 
 mod reading;
 
+pub use reading::Refused;
+
 /// Everything the brain's records say is true now.
 ///
 /// **Concept.** The fold of every record the brain holds, and the only door
@@ -690,8 +692,21 @@ impl State {
     /// that hold when Max asks, not on every later fold, so a record
     /// accepted under older rules folds as it did. Max continues what
     /// faced him; an autonomous task's result went to its owner, which
-    /// alone continues it.
+    /// alone continues it. A reader's fact comes from the limb that holds
+    /// its source's grant ([`crate::outside::Sight`]).
     pub(crate) fn admit(&self, folding: Folding<'_, Harness>) -> Result<(), Refusal> {
+        let by = self.author(folding.here.replica, folding.at.replica);
+        for (i, fact) in folding.said.facts.iter().enumerate() {
+            if let Some(source) = reading::source(fact)
+                && (self.writer(source))
+                    .is_none_or(|w| !matches!(by, Some(Author::Limb(l)) if l == w))
+            {
+                return Err(Refusal {
+                    fact: i as u32,
+                    why: Rejected::Author,
+                });
+            }
+        }
         for (i, fact) in folding.said.facts.iter().enumerate() {
             let Fact::Task(_, TaskEvent::Created(created)) = fact else {
                 continue;
@@ -712,7 +727,12 @@ impl State {
     /// another face's becomes a draft of its own, named by its event, with
     /// its words, beside the one it raced.
     pub(crate) fn refused(&mut self, folding: Folding<'_, Harness>, why: &Refusal) {
-        let Folding { at, said, .. } = folding;
+        let Folding {
+            at, said, clock, ..
+        } = folding;
+        if let Some(fact) = said.facts.get(why.fact as usize) {
+            self.refused_outside(clock, fact, &why.why);
+        }
         let Some(Fact::Draft(from, DraftEvent::Text(text))) = said.facts.get(why.fact as usize)
         else {
             return;
@@ -744,6 +764,7 @@ impl State {
         self.shutdown = None;
         // A connection belongs to the brain that made it.
         self.reach.clear();
+        self.regrant();
     }
 
     /// Who speaks from `from` to the brain at `here`: the brain itself, the
@@ -995,17 +1016,6 @@ impl State {
                 if self.connected(*limb).is_none() {
                     return Err(Rejected::Unreached);
                 }
-                // One writer per source: a second connected limb that reads
-                // one is refused until the first is gone.
-                let sources = (description.sets.iter()).flat_map(|s| s.sight.reads.iter());
-                for reads in sources {
-                    if let Some(reader) = self.reader(&reads.source, Some(*limb)) {
-                        return Err(Rejected::Read {
-                            source: reads.source.clone(),
-                            reader,
-                        });
-                    }
-                }
                 self.described.insert(
                     *limb,
                     Described {
@@ -1013,6 +1023,7 @@ impl State {
                         at: mark,
                     },
                 );
+                self.regrant();
             }
             Fact::Workdir {
                 limb,
@@ -1044,6 +1055,7 @@ impl State {
                         at: mark,
                     },
                 );
+                self.regrant();
             }
             Fact::Ranking(ranking) => {
                 let mut seen = BTreeSet::new();
@@ -2961,9 +2973,13 @@ impl State {
         );
         let mut known: Vec<Observation> = Vec::new();
         for context in self.live().filter_map(Task::context) {
-            for (resource, embodied) in
-                (context.knows.iter()).filter(|(r, _)| r.limb() == Some(limb))
-            {
+            // Its own resources, and the outside things whose source it
+            // holds the grant for, at their newest reading.
+            let watches = |r: &ResourceKey| match r {
+                ResourceKey::Limb { limb: of, .. } => *of == limb,
+                ResourceKey::Outside(thing) => self.writer(&thing.source) == Some(limb),
+            };
+            for (resource, embodied) in (context.knows.iter()).filter(|(r, _)| watches(r)) {
                 let version = self.resource(resource).map_or(embodied.has, |c| c.version);
                 let observation = Observation {
                     resource: resource.clone(),
@@ -2988,12 +3004,6 @@ impl State {
             {
                 rows.insert(LimbKey::Role(role.id), LimbRow::Role(role.clone()));
             }
-        }
-        for watched in self.watched(limb) {
-            rows.insert(
-                LimbKey::Thing(watched.thing.clone()),
-                LimbRow::Watched(watched),
-            );
         }
         rows
     }

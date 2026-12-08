@@ -13,7 +13,7 @@ use harness_core::fact::Fact;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
 use harness_core::model_call::{Ending, ModelCallEvent, Window};
-use harness_core::outside::Outcome as Swept;
+use harness_core::outside::{Outcome as Swept, Source};
 use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
 use harness_core::state::{Ended, Hold, State, Waiting};
@@ -900,7 +900,10 @@ fn limb_name(state: &State, limb: LimbId) -> String {
 }
 
 /// What the harness knows of outside things, each with its source and the
-/// time it was last confirmed, and the sources no code reads.
+/// time it was last confirmed; the kept sweeps; which limb is granted each
+/// source and which others offer it; the reader facts refused; the sources
+/// no code reads; each import's watermark; the people and any handle two
+/// of them hold; and how many sayings of Max's it holds.
 fn outside(state: &State, now: Timestamp) -> Value {
     let known: Vec<Value> = (state.things())
         .filter_map(|t| Some(json!({"thing": t.to_string(), "known": state.known(t, now)?})))
@@ -908,8 +911,40 @@ fn outside(state: &State, now: Timestamp) -> Value {
     let sweeps: Vec<Value> = (state.sweeps())
         .map(|(source, at, sweep)| json!({"source": source, "at": at.0, "sweep": sweep}))
         .collect();
+    let readers: Vec<Value> = (state.offering().into_iter())
+        .map(|(source, offers)| {
+            let name = |limb| limb_name(state, limb);
+            json!({
+                "source": source,
+                "granted": state.writer(&source).map(name),
+                "offered": offers.into_iter().map(|(limb, _)| name(limb)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let refused: Vec<Value> = (state.refused_outside_facts())
+        .map(|(about, refused)| json!({"about": about, "refused": refused}))
+        .collect();
     let blind: Vec<Value> = (state.blind())
         .map(|(source, why)| json!({"source": source, "why": why}))
         .collect();
-    json!({"known": known, "sweeps": sweeps, "blind": blind})
+    let tails: Vec<Value> = (state.tails())
+        .map(|t| json!({"log": t.thing.to_string(), "upto": t.upto.len, "by": t.by}))
+        .collect();
+    let shared: Vec<Value> = (state.shared_handles().into_iter())
+        .map(|(handle, people)| json!({"handle": handle, "people": people}))
+        .collect();
+    // How many there are does not depend on what this brain is called as a
+    // source, which only names where its own are.
+    let sayings = state.sayings(&Source("harness".into())).len();
+    json!({
+        "known": known,
+        "sweeps": sweeps,
+        "readers": readers,
+        "refused": refused,
+        "blind": blind,
+        "tails": tails,
+        "people": state.people().collect::<Vec<_>>(),
+        "shared": shared,
+        "sayings": sayings,
+    })
 }

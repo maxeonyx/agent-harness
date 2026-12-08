@@ -342,12 +342,9 @@ pub enum Rejected {
     /// Creates an identity that already exists, a second role or limb of
     /// one name, or runs a call the brain runs a second time.
     Exists,
-    /// Describes a limb as reading `source`, which the connected limb
-    /// `reader` reads already: each source has one writer.
-    Read {
-        source: crate::outside::Source,
-        reader: LimbId,
-    },
+    /// States a reading of a thing that says what the brain's newest
+    /// reading of it says: a reading is stated only when the thing changed.
+    Unchanged,
     /// Addresses a task that is done, a call that has settled, or a scope
     /// that has closed.
     Finished,
@@ -447,10 +444,10 @@ impl std::fmt::Display for Rejected {
                 return write!(f, "value {value} is larger than the limit");
             }
             Rejected::Malformed(value) => {
-                return write!(f, "value {value} is not what its fact says it is");
-            }
-            Rejected::Read { source, reader } => {
-                return write!(f, "reads {}, which limb {reader} reads already", source.0);
+                return write!(
+                    f,
+                    "value {value} does not parse as what its fact says it is"
+                );
             }
             Rejected::Unplaced(sets) if sets.is_empty() => {
                 "its role has no working directory, so none may be given"
@@ -495,6 +492,7 @@ impl std::fmt::Display for Rejected {
             Rejected::NotForTask => "does not concern what it is routed to",
             Rejected::Unheard => "quotes words Max did not say to the quoting task",
             Rejected::Author => "its author may not state it",
+            Rejected::Unchanged => "the brain's newest reading of the thing says this already",
             Rejected::Minted => "creates something under an id its event did not mint",
             Rejected::Idle => {
                 "the task would wait on nothing; mark it done, or say something with the change"
