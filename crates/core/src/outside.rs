@@ -317,11 +317,23 @@ pub enum Outcome {
     /// reading and whose move, shows [`Stale::Unread`], and stays watched,
     /// so it is asked for again. Letting go of a thing nobody can read is
     /// a person's act, not the reader's.
+    ///
+    /// `withheld` is what the pass could not read and cannot name: results
+    /// a list or search said exist but would not show this account. It
+    /// makes the source partly seen (see [`Health`]), because a thing that
+    /// waits on Max may be among them, but marks no thing.
+    ///
+    /// What the reader leaves out by its rules (a tool result, an injected
+    /// block, a peer's message in a transcript) is not here: the bytes and
+    /// `by.rules` decide it again on every re-read, so recording it says
+    /// nothing new. Counts of it, if wanted, belong in the limb's log.
     Read {
         #[serde(with = "pairs")]
         confirmed: BTreeMap<Thing, ValueId>,
         #[serde(default, with = "pairs")]
         unread: BTreeMap<Thing, Unread>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        withheld: Vec<Withheld>,
     },
     Unseen(Unseen),
 }
@@ -339,6 +351,26 @@ pub enum Unread {
     /// The source refused this account for this thing, with its message
     /// ("Resource protected by organization SAML enforcement").
     Forbidden(String),
+    /// The reader got the thing but could not take all of it: parts that
+    /// did not parse, in counts by reason ("a line that is not an entry:
+    /// 2; an entry with no readable time: 1"). What it did take stands;
+    /// the thing shows doubt until a pass takes it whole. A last line
+    /// still being written is not malformed until a later pass finds it
+    /// unchanged and unfinished.
+    Malformed(String),
+}
+
+/// Results a pass could not read and the source would not name.
+///
+/// `asked` is the reader's own name for the list it asked for ("review
+/// requested of the account"), `count` how many results were withheld,
+/// and `why` the source's message, never the reader's command line. "2
+/// results of 'review requested' withheld: SAML enforcement".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Withheld {
+    pub asked: String,
+    pub count: u32,
+    pub why: String,
 }
 
 /// Why a source could not be read, typed so the harness can act on it.
@@ -601,6 +633,34 @@ pub struct Known {
     pub as_of: Timestamp,
     /// Why it may be out of date, if it may.
     pub stale: Option<Stale>,
+}
+
+/// How well a source is seen now: its line on the face's source health
+/// list, and its row in `/view`.
+///
+/// **View.** Folded from the source's two kept [`Sweep`]s, its grant and
+/// the brain's own skips; the same live and after a restart, except
+/// `skipped`, which counts what this run of the brain has folded.
+///
+/// - `unseen`: the newest sweep read nothing. The source is dark.
+/// - `withheld`: from the newest `Read` sweep. Non-empty means the source
+///   is partly seen, shown as doubt on the source, not on any thing.
+/// - `unread`: how many things the newest `Read` sweep could not read;
+///   each also carries its own [`Stale::Unread`].
+/// - `skipped`: readings the brain set aside because they restated the
+///   held version or were older than it. Harmless and never doubt: a
+///   restatement changes nothing, and an older reading already shows its
+///   thing as [`Stale::Untaken`]. A diagnostic count, nothing more.
+///
+/// Serves: list 5.2, 5.7 (what it cannot see, it says).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    pub source: Source,
+    pub last_read: Option<Timestamp>,
+    pub unseen: Option<Unseen>,
+    pub withheld: Vec<Withheld>,
+    pub unread: u32,
+    pub skipped: u64,
 }
 
 /// Why a known thing may no longer be so.
