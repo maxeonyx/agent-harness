@@ -152,6 +152,7 @@ impl State {
             }
             Fact::Tail(tail) => {
                 self.outside.tails.insert(tail.thing.clone(), tail.clone());
+                self.outside.refused.remove(&tail.thing.to_string());
             }
             Fact::Said(said) => {
                 let id = SayingId {
@@ -564,9 +565,9 @@ impl State {
 
     /// Everything Max said, here and elsewhere, as one set keyed by when and
     /// what: each place an importer found it, and each of this brain's own
-    /// deliveries of it as a chat of `here` (this brain, as a source:
-    /// `harness.home`).
-    pub fn sayings(&self, here: &Source) -> Vec<Saying> {
+    /// deliveries of it as a chat of [`Source::here`].
+    pub fn sayings(&self) -> Vec<Saying> {
+        let here = Source::here();
         let mut all: OrdMap<SayingId, OrdSet<Place>> = self.outside.imported.clone();
         for (id, (task, event)) in &self.outside.spoken {
             let place = Place {

@@ -13,7 +13,7 @@ use harness_core::fact::Fact;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
 use harness_core::model_call::{Ending, ModelCallEvent, Window};
-use harness_core::outside::{Outcome as Swept, Source};
+use harness_core::outside::Outcome as Swept;
 use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
 use harness_core::state::{Ended, Hold, State, Waiting};
@@ -942,9 +942,7 @@ fn outside(state: &State, now: Timestamp) -> Value {
     let shared: Vec<Value> = (state.shared_handles().into_iter())
         .map(|(handle, people)| json!({"handle": handle, "people": people}))
         .collect();
-    // How many there are does not depend on what this brain is called as a
-    // source, which only names where its own are.
-    let sayings = state.sayings(&Source("harness".into())).len();
+    let sayings = state.sayings().len();
     json!({
         "known": known,
         "sweeps": sweeps,

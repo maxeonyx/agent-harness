@@ -10,17 +10,26 @@
 //! of Max's entries becomes a `Said`, stated in one batch with the
 //! [`Tail`] that passes it, so the record never holds a watermark ahead of
 //! its words. The session id names the log, not the file's path, since
-//! Claude Code moves files.
+//! Claude Code moves files. Which entries are his: [`claude`].
 //!
-//! **Where it resumes.** From the brain's own watermark for each log
-//! ([`LimbRow::Tail`]), or a newer one this limb has said and the brain
-//! has not yet included ([`harness_limb::Voice::unincluded`]); then only
-//! if the 64 KiB before it still digest to the watermark's `last`, and
-//! otherwise from the start, which adds no saying the record holds, since
-//! sayings are a union keyed by when and what. A watermark the brain
-//! refused, or lost to a restore, puts the log back where the record
-//! holds it, and the lines after are read again. A refused batch is tried
-//! again once, then not until the file changes.
+//! **No watermark passes words of his the record does not hold.** A log
+//! has at most one batch on its way: the next is said only once the brain
+//! has taken or refused it, so a later batch can never carry the log past
+//! a refused one. Where the record holds each log comes from the brain's
+//! rows through [`Voice::outside`], which counts a batch on its way as
+//! taken until the brain says otherwise. A batch the brain did not take is
+//! read again, at most half as many entries at a time until the log is
+//! past it, so a refusal costs only the entry that caused it. A batch of
+//! one entry the brain did not take **holds** the log at that entry: the
+//! record's watermark stays just before it, the brain's `/view` shows why
+//! under `outside.refused` for that log, and nothing after it is read.
+//! The hold lasts until the bytes up to the end of that entry change (the
+//! file is rewritten), or the limb starts again, which tries it once more.
+//!
+//! **Where it resumes.** From the record's watermark, only if the 64 KiB
+//! before it still digest to the watermark's `last`; otherwise from the
+//! start, which adds no saying the record holds, since sayings are a
+//! union keyed by when and what.
 //!
 //! **What it states, and how often.** A batch for each run of up to 200 of
 //! Max's entries or 1 MiB of his words. A log that grew with no words of
@@ -28,14 +37,19 @@
 //! agents' work in a session costs the brain one record per log per sweep;
 //! a restart reads at most that much again. The sweep says the source
 //! could be read (`Read`, confirming no things: sessions have no
-//! readings), or why not (`Unseen`).
+//! readings), or why not (`Unseen`). A `Read` sweep marks each log where
+//! it met something that did not parse `Unread::Malformed`, in counts by
+//! reason: a line that is not an entry, an entry of his with no readable
+//! time, a last line left unfinished since the sweep before. Each pass
+//! that drops something of his, an entry with no text of his included,
+//! says so on the limb's log.
 //!
-//! What it counts and prints on its limb's log is numbers only: never a
-//! word of Max's, which lives only in values a redaction can purge.
+//! What it counts and prints is numbers only: never a word of Max's, which
+//! lives only in values a redaction can purge.
 
 mod claude;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
@@ -48,8 +62,10 @@ use harness_core::build::BuildId;
 use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{Digest, ValueId};
-use harness_core::limb::{self, LimbKey, LimbRow, Offer};
-use harness_core::outside::{self, Performer, Prefix, Reads, Sight, Source, Tail, Thing, Unseen};
+use harness_core::limb::{self, Offer};
+use harness_core::outside::{
+    self, Performer, Prefix, Reads, Sight, Source, Tail, Thing, Unread, Unseen,
+};
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Said};
 use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, lock};
@@ -74,7 +90,7 @@ const BATCH_WORDS: usize = 200;
 const BATCH_BYTES: usize = 1 << 20;
 /// Which rules the importer reads transcripts by: bumped whenever what it
 /// makes of the same lines changes.
-const RULES: u32 = 1;
+const RULES: u32 = 2;
 
 /// Its offer's settings, each with a default from the machine.
 #[derive(Default, Deserialize)]
@@ -117,7 +133,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         voice: opening.voice.clone(),
         source,
         said: AtomicU64::new(0),
-        held: Mutex::new(None),
+        standing: Mutex::new(None),
     });
     let weak = Arc::downgrade(&shared);
     std::thread::spawn(move || import(&weak, &projects, &by));
@@ -130,19 +146,21 @@ struct Transcripts(Arc<Shared>);
 struct Shared {
     voice: Arc<Voice>,
     source: Source,
-    /// How many batches the importer has begun to say: a count each
-    /// watermark the brain holds is taken against, so the importer never
-    /// takes one older than its own.
+    /// How many batches the importer has said: counted once each is
+    /// stored, so a standing taken at a count knows of every batch up to
+    /// it.
     said: AtomicU64,
-    /// The newest watermarks the record holds or will, as of a count of
-    /// batches said: the brain's, and those said that it has not yet
-    /// included.
-    held: Mutex<Option<Held>>,
+    /// The newest standing the brain's rows gave, not yet taken.
+    standing: Mutex<Option<Standing>>,
 }
 
-struct Held {
+/// Where the record holds each log, or will, as of a count of batches
+/// said.
+struct Standing {
     said: u64,
     tails: BTreeMap<Thing, Prefix>,
+    /// The logs with a batch on its way.
+    pending: BTreeSet<Thing>,
 }
 
 impl ToolSet for Transcripts {
@@ -160,31 +178,20 @@ impl ToolSet for Transcripts {
         }
     }
 
-    /// Take how far the record holds each log: the brain's watermark,
-    /// overtaken by any this limb said that the brain has not included.
-    /// The count is read first, so a batch said while this runs is newer
-    /// than what it takes.
+    /// Take where the record holds each log. The count is read first, so a
+    /// batch said while this runs is newer than what it takes.
     fn apply(&self, rows: &Rows, _connected: bool) {
         let said = self.0.said.load(Ordering::SeqCst);
+        let outside = self.0.voice.outside(rows);
         let ours = |thing: &Thing| thing.source == self.0.source;
-        let mut tails: BTreeMap<Thing, Prefix> = (rows.rows.iter())
-            .filter_map(|(key, row)| match (key, row) {
-                (LimbKey::Tail(thing), LimbRow::Tail(upto)) if ours(thing) => {
-                    Some((thing.clone(), *upto))
-                }
-                _ => None,
-            })
-            .collect();
-        for batch in self.0.voice.unincluded(rows) {
-            for fact in batch.facts {
-                if let Fact::Tail(tail) = fact
-                    && ours(&tail.thing)
-                {
-                    tails.insert(tail.thing, tail.upto);
-                }
-            }
-        }
-        *lock(&self.0.held) = Some(Held { said, tails });
+        let standing = Standing {
+            said,
+            tails: (outside.tails.into_iter())
+                .filter(|(thing, _)| ours(thing))
+                .collect(),
+            pending: outside.pending.into_iter().filter(ours).collect(),
+        };
+        *lock(&self.0.standing) = Some(standing);
     }
 
     fn run(&self, _call: &Running<'_>, report: &mut Report) -> Outcome {
@@ -200,33 +207,35 @@ struct Stat {
 }
 
 /// What the importer knows of one log.
+#[derive(Default)]
 struct Log {
-    /// Where the record holds it, or will once what was said is included.
-    stated: Option<Prefix>,
-    /// How far this instance has read it: past `stated` only over lines
-    /// with no words of Max's.
-    read: Prefix,
-    /// The count of batches as of the newest this log said: 0 for none.
-    said: u64,
-    /// The file as last read to its end, when nothing has moved since.
-    done: Option<Stat>,
-    /// The file as it was when the record last went back on this log: a
-    /// second time at the same file, the log waits for the file to change.
-    retried: Option<Stat>,
-    held: Option<Stat>,
+    /// Its batch on its way, until the brain has taken or refused it.
+    sent: Option<Sent>,
+    /// How far it has read past where the record held it (the first),
+    /// over lines with no words of Max's: stated with the sweep.
+    ahead: Option<(Option<Prefix>, Prefix)>,
+    /// At most this many entries a batch until the read passes this
+    /// offset: set by a batch the brain did not take.
+    cap: Option<(usize, u64)>,
+    /// Held at a lone entry the brain did not take: the watermark just
+    /// past it, which the record does not hold.
+    held: Option<Prefix>,
+    /// The file as last read to its end, and where that left the log.
+    done: Option<(Stat, Prefix)>,
+    /// A last line not yet finished: where it starts, and the file's
+    /// length then; and the same as of the sweep before.
+    unfinished: Option<(u64, u64)>,
+    unfinished_swept: Option<(u64, u64)>,
+    /// What it could not take, by where in the file.
+    lost: BTreeMap<u64, Not>,
 }
 
-impl Log {
-    fn new(stated: Option<Prefix>) -> Log {
-        Log {
-            stated,
-            read: stated.unwrap_or_else(start),
-            said: 0,
-            done: None,
-            retried: None,
-            held: None,
-        }
-    }
+/// A batch said for a log.
+struct Sent {
+    /// Its count among the batches said.
+    said: u64,
+    upto: Prefix,
+    entries: usize,
 }
 
 /// The watermark of nothing read.
@@ -244,54 +253,28 @@ struct Counts {
     sayings: u64,
     not: BTreeMap<Not, u64>,
     restarted: u64,
+    untaken: u64,
+    held: u64,
 }
 
 /// Import for as long as the set is open.
 fn import(shared: &Weak<Shared>, projects: &Path, by: &Performer) {
     let mut logs: BTreeMap<Thing, Log> = BTreeMap::new();
     let mut swept: Option<(Instant, bool)> = None;
-    let mut heard = false;
+    let mut standing: Option<Standing> = None;
     loop {
         std::thread::sleep(PASS);
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        if let Some(held) = lock(&shared.held).take() {
-            take(&mut logs, held);
-            heard = true;
+        if let Some(newer) = lock(&shared.standing).take() {
+            standing = Some(newer);
         }
         // Until the brain's rows say where its record holds each log,
         // every log would be read from its start.
-        if heard {
-            pass(&shared, projects, by, &mut logs, &mut swept);
+        if let Some(standing) = &standing {
+            pass(&shared, projects, by, standing, &mut logs, &mut swept);
         }
-    }
-}
-
-/// Take how far the record holds each log, for each log whose own newest
-/// batch the record had begun to hear of then. A log the record holds
-/// less of than this instance said goes back to it.
-fn take(logs: &mut BTreeMap<Thing, Log>, held: Held) {
-    for (thing, log) in logs.iter_mut() {
-        if log.said != 0 && log.said >= held.said {
-            continue;
-        }
-        let now = held.tails.get(thing).copied();
-        if now == log.stated {
-            continue;
-        }
-        if log.stated.is_some() {
-            if log.retried.is_some() && log.retried == log.done {
-                log.held = log.done;
-            }
-            log.retried = log.done;
-        }
-        log.stated = now;
-        log.read = now.unwrap_or_else(start);
-        log.done = None;
-    }
-    for (thing, upto) in held.tails {
-        logs.entry(thing).or_insert_with(|| Log::new(Some(upto)));
     }
 }
 
@@ -300,6 +283,7 @@ fn pass(
     shared: &Shared,
     projects: &Path,
     by: &Performer,
+    standing: &Standing,
     logs: &mut BTreeMap<Thing, Log>,
     swept: &mut Option<(Instant, bool)>,
 ) {
@@ -308,13 +292,15 @@ fn pass(
     let files = sessions(projects, &shared.source);
     if let Ok(files) = &files {
         for (thing, path) in files {
-            let log = logs.entry(thing.clone()).or_insert_with(|| Log::new(None));
-            if let Err(e) = read(shared, by, thing, path, log, &mut counts) {
+            let log = logs.entry(thing.clone()).or_default();
+            if let Err(e) = read(shared, by, standing, thing, path, log, &mut counts) {
                 eprintln!("transcripts: {}: {e}", path.display());
             }
         }
     }
-    if counts.sayings > 0 || began.elapsed() > Duration::from_secs(1) {
+    let lost = counts.not.keys().any(Not::lost);
+    if counts.sayings > 0 || lost || counts.untaken > 0 || began.elapsed() > Duration::from_secs(1)
+    {
         let not: Vec<String> = (counts.not.iter())
             .map(|(why, n)| format!("{why} {n}"))
             .collect();
@@ -324,11 +310,13 @@ fn pass(
             not.join(", ")
         };
         eprintln!(
-            "transcripts: {} lines read in {:.1} s, {} of Max's words, {} logs read again from the start; not his: {}",
+            "transcripts: {} lines read in {:.1} s, {} of Max's words, {} logs read again from the start, {} batches not taken, {} logs held; not his: {}",
             counts.lines,
             began.elapsed().as_secs_f64(),
             counts.sayings,
             counts.restarted,
+            counts.untaken,
+            counts.held,
             not
         );
     }
@@ -340,18 +328,36 @@ fn pass(
     *swept = Some((Instant::now(), ok));
     let outcome = match files {
         Ok(_) => {
+            let mut unread = BTreeMap::new();
             for (thing, log) in logs.iter_mut() {
-                if log.stated != Some(log.read) {
+                let record = standing.tails.get(thing).copied();
+                if let (None, None, Some((base, upto))) = (&log.sent, log.held, log.ahead)
+                    && base == record
+                {
                     let tail = Fact::Tail(Tail {
                         thing: thing.clone(),
-                        upto: log.read,
+                        upto,
                         by: by.clone(),
                     });
-                    say(shared, log, Vec::new(), vec![tail]);
+                    say(
+                        shared,
+                        log,
+                        upto,
+                        0,
+                        Batch {
+                            facts: vec![tail],
+                            values: Vec::new(),
+                        },
+                    );
+                }
+                if let Some(why) = malformed(log) {
+                    unread.insert(thing.clone(), Unread::Malformed(why));
                 }
             }
             outside::Outcome::Read {
                 confirmed: Default::default(),
+                unread,
+                withheld: Vec::new(),
             }
         }
         Err(e) => {
@@ -366,6 +372,24 @@ fn pass(
         })],
         values: Vec::new(),
     });
+}
+
+/// What of a log did not parse, as of this sweep, in counts by reason:
+/// `None` for nothing. What the importer leaves out by its rules (an
+/// injected block, a peer's message) is not here: the limb's log counts it.
+fn malformed(log: &mut Log) -> Option<String> {
+    let mut why: BTreeMap<String, u64> = BTreeMap::new();
+    for not in log.lost.values() {
+        if matches!(not, Not::Unparsed | Not::Time) {
+            *why.entry(not.to_string()).or_default() += 1;
+        }
+    }
+    if log.unfinished.is_some() && log.unfinished == log.unfinished_swept {
+        why.insert("a last line left unfinished".into(), 1);
+    }
+    log.unfinished_swept = log.unfinished;
+    let why: Vec<String> = why.iter().map(|(why, n)| format!("{why}: {n}")).collect();
+    (!why.is_empty()).then(|| why.join("; "))
 }
 
 /// Each session's transcript: `<projects>/*/<session id>.jsonl`. A session
@@ -406,31 +430,64 @@ fn sessions(projects: &Path, source: &Source) -> io::Result<BTreeMap<Thing, Path
     Ok(found.into_iter().map(|(t, (_, p))| (t, p)).collect())
 }
 
-/// Read the complete lines of `path` past `log.read`, stating Max's words
-/// in batches, each with its watermark.
+/// Read the complete lines of `path` past where the record holds the log,
+/// and state the first batch of Max's words in them, with its watermark:
+/// once the log's batch on its way, if any, has been taken or refused.
 fn read(
     shared: &Shared,
     by: &Performer,
+    standing: &Standing,
     thing: &Thing,
     path: &Path,
     log: &mut Log,
     counts: &mut Counts,
 ) -> io::Result<()> {
+    let record = standing.tails.get(thing).copied();
+    if let Some(sent) = &log.sent {
+        if sent.said > standing.said || standing.pending.contains(thing) {
+            return Ok(());
+        }
+        if record != Some(sent.upto) {
+            counts.untaken += 1;
+            if sent.entries > 1 {
+                let until = log.cap.map_or(0, |(_, until)| until).max(sent.upto.len);
+                log.cap = Some((sent.entries / 2, until));
+            } else {
+                eprintln!(
+                    "transcripts: {thing}: held at its entry ending at byte {}, which the brain did not take",
+                    sent.upto.len
+                );
+                log.held = Some(sent.upto);
+            }
+        }
+        log.sent = None;
+    }
     let file = File::open(path)?;
     let meta = file.metadata()?;
     let stat = Stat {
         len: meta.len(),
         modified: meta.modified()?,
     };
-    if log.done == Some(stat) || log.held == Some(stat) {
+    if let Some(held) = log.held {
+        if held.len <= stat.len && window(&file, held.len)? == held.last {
+            counts.held += 1;
+            return Ok(());
+        }
+        log.held = None;
+    }
+    let mut from = match log.ahead {
+        Some((base, upto)) if base == record => upto,
+        _ => record.unwrap_or_else(start),
+    };
+    if log.done == Some((stat, from)) {
         return Ok(());
     }
-    log.held = None;
-    let mut from = log.read;
     if from.len > stat.len || window(&file, from.len)? != from.last {
         from = start();
+        log.lost.clear();
         counts.restarted += 1;
     }
+    let most = log.cap.map_or(BATCH_WORDS, |(n, _)| n);
     let mut lines = BufReader::new(&file);
     lines.seek(SeekFrom::Start(from.len))?;
     let mut at = from.len;
@@ -441,10 +498,16 @@ fn read(
     loop {
         line.clear();
         let n = lines.read_until(b'\n', &mut line)?;
-        // A line still being written ends no read.
-        if n == 0 || line.last() != Some(&b'\n') {
+        if n == 0 {
+            log.unfinished = None;
             break;
         }
+        // A line still being written ends the read.
+        if line.last() != Some(&b'\n') {
+            log.unfinished = Some((at, stat.len));
+            break;
+        }
+        let begun = at;
         at += n as u64;
         counts.lines += 1;
         match claude::line(&line) {
@@ -464,66 +527,54 @@ fn read(
                 }));
                 values.push(bytes);
             }
-            Err(not) => *counts.not.entry(not).or_default() += 1,
+            Err(not) => {
+                if not.lost() {
+                    log.lost.insert(begun, not.clone());
+                }
+                *counts.not.entry(not).or_default() += 1;
+            }
         }
-        if facts.len() >= BATCH_WORDS || size >= BATCH_BYTES {
-            let upto = Prefix {
-                len: at,
-                last: window(&file, at)?,
-            };
-            state(shared, by, thing, log, upto, &mut facts, &mut values);
-            size = 0;
+        if facts.len() >= most || size >= BATCH_BYTES {
+            break;
         }
     }
     let upto = Prefix {
         len: at,
         last: window(&file, at)?,
     };
-    if facts.is_empty() {
-        log.read = upto;
+    if log.cap.is_some_and(|(_, until)| at >= until) {
+        log.cap = None;
+    }
+    let entries = facts.len();
+    if entries == 0 {
+        log.ahead = (upto != record.unwrap_or_else(start)).then_some((record, upto));
     } else {
-        state(shared, by, thing, log, upto, &mut facts, &mut values);
+        facts.push(Fact::Tail(Tail {
+            thing: thing.clone(),
+            upto,
+            by: by.clone(),
+        }));
+        values.sort_by_key(Bytes::id);
+        values.dedup_by_key(|v| v.id());
+        say(shared, log, upto, entries, Batch { facts, values });
     }
     if at == stat.len {
-        log.done = Some(stat);
+        log.done = Some((stat, upto));
     }
     Ok(())
 }
 
-/// State the sayings in `facts` with the watermark `upto` that passes
-/// them, in one batch.
-fn state(
-    shared: &Shared,
-    by: &Performer,
-    thing: &Thing,
-    log: &mut Log,
-    upto: Prefix,
-    facts: &mut Vec<Fact>,
-    values: &mut Vec<Bytes>,
-) {
-    let mut facts = std::mem::take(facts);
-    facts.push(Fact::Tail(Tail {
-        thing: thing.clone(),
+/// Say `batch` for `log`, carrying it to `upto` with `entries` of Max's
+/// entries: its batch on its way.
+fn say(shared: &Shared, log: &mut Log, upto: Prefix, entries: usize, batch: Batch) {
+    shared.voice.say(batch);
+    let said = shared.said.fetch_add(1, Ordering::SeqCst) + 1;
+    log.sent = Some(Sent {
+        said,
         upto,
-        by: by.clone(),
-    }));
-    let mut values = std::mem::take(values);
-    values.sort_by_key(Bytes::id);
-    values.dedup_by_key(|v| v.id());
-    say(shared, log, values, facts);
-}
-
-/// Say one batch for `log`, whose last fact is its watermark, and take
-/// that watermark as where the record holds it.
-fn say(shared: &Shared, log: &mut Log, values: Vec<Bytes>, facts: Vec<Fact>) {
-    let Some(Fact::Tail(tail)) = facts.last() else {
-        return;
-    };
-    let upto = tail.upto;
-    log.said = shared.said.fetch_add(1, Ordering::SeqCst) + 1;
-    shared.voice.say(Batch { facts, values });
-    log.stated = Some(upto);
-    log.read = upto;
+        entries,
+    });
+    log.ahead = None;
 }
 
 /// The digest of the (up to) 64 KiB of `file` before `len`.

@@ -240,7 +240,7 @@ pub fn find(
         return Err("`words` must say what to find".into());
     }
     let query = lower(words);
-    let mut found: Vec<Found> = (state.sayings(&here()).into_iter())
+    let mut found: Vec<Found> = (state.sayings().into_iter())
         .filter_map(|saying| {
             let (text, at) = index.matches(saying.id.words, &query, read)?;
             Some(Found {
@@ -299,7 +299,7 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
     let input: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let at = input["at"].as_str().unwrap_or("").trim();
     if at.starts_with("max-") {
-        let sayings: Vec<Saying> = (state.sayings(&here()).into_iter())
+        let sayings: Vec<Saying> = (state.sayings().into_iter())
             .filter(|s| label(s.id.words) == at)
             .collect();
         let first = sayings
@@ -364,16 +364,10 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
     Ok(blocks(&[text(&said), text(&shown.join("\n\n"))]))
 }
 
-/// This brain as a source, in the places of the words Max said in it,
-/// which are shown as its chats.
-fn here() -> Source {
-    Source("harness".into())
-}
-
 /// Where Max said some words: to each chat of this brain, and in each
 /// session of another tool, with its entry and directory.
 fn places(state: &State, saying: &Saying) -> String {
-    let here = here();
+    let here = Source::here();
     let place = |p: &Place| match p.thing.name.parse::<TaskId>() {
         Ok(task) if p.thing.source == here => format!("to {}", chat(state, task)),
         _ => match &p.cwd {

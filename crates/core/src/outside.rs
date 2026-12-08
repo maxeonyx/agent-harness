@@ -64,13 +64,22 @@ use crate::id::{EventId, TaskId, Timestamp, ValueId};
 /// limited or blind as a whole: `github.com`, `tickets.example` (the ticket
 /// system through Max's MCP server), `calendar.example`, `claude.ai` (the
 /// usage meter), `claude-code.mc-wsl-fd` (one machine's Claude Code
-/// transcripts), `harness.home` (a brain's own chats). The name is the
+/// transcripts), `harness.local` (a brain's own chats, [`Source::here`]). The name is the
 /// system's, never the limb's or the reader's, so a thing keeps its
 /// identity when its reader moves to another limb (software concern 31).
 /// Lower case, with a `.`, and no `/`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Source(pub String);
+
+impl Source {
+    /// The brain itself, as the source of the words Max said to its chats:
+    /// `harness.local` in every brain, since a brain does not know its own
+    /// name and no brain's sayings reach another.
+    pub fn here() -> Source {
+        Source("harness.local".into())
+    }
+}
 
 /// A thing an outside source holds, by the source's own name for it.
 ///

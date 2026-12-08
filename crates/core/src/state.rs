@@ -28,7 +28,6 @@ use crate::limb::{
     Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir, kind,
 };
 use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
-use crate::outside::Tail;
 use crate::page::Page;
 use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::role::Role;
@@ -2995,14 +2994,10 @@ impl State {
         if !known.is_empty() {
             rows.insert(LimbKey::Watch, LimbRow::Watch { known });
         }
-        if let Some(described) = self.described.get(&limb) {
-            let reads = |tail: &&Tail| {
-                (described.description.sets.iter())
-                    .any(|s| s.sight.of(&tail.thing.source).is_some())
-            };
-            for tail in self.tails().filter(reads) {
-                rows.insert(LimbKey::Tail(tail.thing.clone()), LimbRow::Tail(tail.upto));
-            }
+        // Each log's watermark, to the one limb that holds its source's
+        // grant: where it resumes.
+        for tail in (self.tails()).filter(|t| self.writer(&t.thing.source) == Some(limb)) {
+            rows.insert(LimbKey::Tail(tail.thing.clone()), LimbRow::Tail(tail.upto));
         }
         if let Some(by) = self.superseded(limb) {
             rows.insert(LimbKey::Superseded, LimbRow::Superseded { by });

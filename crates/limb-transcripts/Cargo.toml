@@ -9,7 +9,7 @@ description = "The transcripts tool set: Max's words typed in Claude Code on the
 harness-core = { path = "../core" }
 harness-limb = { path = "../limb" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 
 [lints.clippy]
 unwrap_used = "deny"
