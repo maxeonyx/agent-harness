@@ -1,4 +1,8 @@
 //! Attention: Max's queue, the order it is in, and what he is looking at.
+//!
+//! **Superseded** except [`Focus`]: the order over everything that needs
+//! him is [`crate::order`], over goals rather than chats, and build task 3
+//! deletes [`Ranking`], [`Ranked`], [`Queued`] and [`unplaced`].
 
 use serde::{Deserialize, Serialize};
 
