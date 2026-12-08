@@ -17,7 +17,7 @@ drive() { node dev/drive.mjs "$1" --brain stop-marks "${@:2}"; }
 at=$PWD/.drive.ignore/stop-marks
 drive down --wipe
 drive up
-mkdir -p "$at/dir"
+mkdir -p "$at"
 stop='[aria-label=Stop]'
 failed=0
 # Each check is an eval printing `"name: what it saw"`; it passes when
@@ -32,7 +32,7 @@ row='(() => { const s = [...document.querySelectorAll(".log .fold .st")].at(-1);
 cut='`reply: ${document.querySelector(".log").innerText.includes("Line 3 of 30") ? "kept" : "gone"}`'
 
 echo "== mid-stream: Stop while the reply streams"
-out=$(drive page chat chat "$at/dir" "slow 300 long 30" sleep 6000 click "$stop" sleep 1200 \
+out=$(drive page chat chat "slow 300 long 30" sleep 6000 click "$stop" sleep 1200 \
   shot "$at/1-stopped-mid-stream.png" eval "$cut")
 id=$(echo "$out" | sed -n 's/^chat //p')
 check "$out" reply kept

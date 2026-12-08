@@ -9,8 +9,7 @@ cd "$(dirname "$0")/../.."
 long=$(i=0; while [ $i -lt 30 ]; do printf 'Line %s of a draft long enough that the box scrolls. ' $i; i=$((i + 1)); done)
 node dev/drive.mjs down --brain composer --wipe
 node dev/drive.mjs up --brain composer
-mkdir -p .drive.ignore/composer-work
-out=$(node dev/drive.mjs page --brain composer chat chat .drive.ignore/composer-work "say Hello." reply sleep 500 \
+out=$(node dev/drive.mjs page --brain composer chat chat "say Hello." reply sleep 500 \
   type ".compose textarea" "$long" shot demos/composer/draft.ignore.png \
   hover ".tune .pick" sleep 700 shot demos/composer/hint.ignore.png \
   click ".tune .pick" sleep 200 shot demos/composer/menu.ignore.png)
