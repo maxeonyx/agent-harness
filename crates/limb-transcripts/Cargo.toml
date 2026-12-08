@@ -1,0 +1,18 @@
+[package]
+name = "harness-limb-transcripts"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+description = "The transcripts tool set: Max's words typed in Claude Code on the limb's machine, imported as sayings."
+
+[dependencies]
+harness-core = { path = "../core" }
+harness-limb = { path = "../limb" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"

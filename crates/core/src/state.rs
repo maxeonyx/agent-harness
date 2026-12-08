@@ -28,6 +28,7 @@ use crate::limb::{
     Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir, kind,
 };
 use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
+use crate::outside::Tail;
 use crate::page::Page;
 use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::role::Role;
@@ -130,9 +131,8 @@ pub struct State {
     /// What each limb last found in each working directory.
     prepared: OrdMap<(LimbId, PathBuf), Readied>,
     resources: OrdMap<ResourceKey, Current>,
-    /// Max's words, each with when he first said them here and to which
-    /// task.
-    said: OrdMap<ValueId, (Mark, TaskId)>,
+    /// Max's words, each with when he first said them here.
+    said: OrdMap<ValueId, Timestamp>,
     /// The outside world as read, and Max's words said elsewhere.
     outside: reading::Outside,
     /// Which of Max's words each task has heard. A task continuing another's
@@ -1279,7 +1279,7 @@ impl State {
     fn say(&mut self, words: ValueId, to: TaskId, record: &Stated) {
         let mark = Mark::of(record);
         if !self.said.contains_key(&words) {
-            self.said.insert(words, (mark, to));
+            self.said.insert(words, mark.at);
         }
         self.spoke(words, to, mark, record.event);
         self.hear(to, words);
@@ -1315,7 +1315,7 @@ impl State {
         for quote in &created.mandate.quotes {
             let heard = match creator {
                 Some(creator) => self.heard(creator, *quote),
-                None => self.said.contains_key(quote),
+                None => self.said(*quote).is_some(),
             };
             if !heard {
                 return Err(Rejected::Unheard);
@@ -2718,23 +2718,22 @@ impl State {
         self.deliveries.values()
     }
 
-    /// When Max first said `words`, if they are his.
-    pub fn said(&self, words: ValueId) -> Option<Mark> {
-        self.said.get(&words).map(|(at, _)| *at)
-    }
-
-    /// Every one of Max's words said in this brain, with when he first said
-    /// them here and the task he said them to. Every saying, here and
-    /// elsewhere, is [`State::sayings`].
-    pub fn said_here(&self) -> impl Iterator<Item = (ValueId, Mark, TaskId)> + '_ {
-        self.said.iter().map(|(words, (at, to))| (*words, *at, *to))
+    /// When Max first said `words`, here or elsewhere, if they are his. Each
+    /// time he said them is in [`State::sayings`].
+    pub fn said(&self, words: ValueId) -> Option<Timestamp> {
+        let here = self.said.get(&words).copied();
+        let elsewhere = self.said_elsewhere(words);
+        here.into_iter().chain(elsewhere).min()
     }
 
     /// Whether `task` has heard Max say `words`: sent to it, given to it as
-    /// its mandate, answered to its question, or quoted in its mandate. What
-    /// it may quote on.
+    /// its mandate, answered to its question, or quoted in its mandate; or
+    /// said in another tool, which reaches an agent only by `find` and
+    /// `context`, open to any agent that holds them, as all of his words
+    /// are. What it may quote on.
     pub fn heard(&self, task: TaskId, words: ValueId) -> bool {
         self.heard.get(&task).is_some_and(|w| w.contains(&words))
+            || self.said_elsewhere(words).is_some()
     }
 
     pub fn role(&self, id: RoleId) -> Option<&Role> {
@@ -2903,7 +2902,8 @@ impl State {
     /// there, and each one a live agent is moving to; the resources of its
     /// that live contexts embody, with every version the brain holds of
     /// each (its current one where one is recorded, otherwise each a live
-    /// context embodies); the roles read from its resources; and whether it
+    /// context embodies); how far the record holds each log of a source
+    /// its description reads; the roles read from its resources; and whether it
     /// is superseded. A limb from before limbs were per machine holds only
     /// its old definition and its calls.
     /// The bytes of the values the call rows name ([`LimbRow::Value`]) are
@@ -2994,6 +2994,15 @@ impl State {
         }
         if !known.is_empty() {
             rows.insert(LimbKey::Watch, LimbRow::Watch { known });
+        }
+        if let Some(described) = self.described.get(&limb) {
+            let reads = |tail: &&Tail| {
+                (described.description.sets.iter())
+                    .any(|s| s.sight.of(&tail.thing.source).is_some())
+            };
+            for tail in self.tails().filter(reads) {
+                rows.insert(LimbKey::Tail(tail.thing.clone()), LimbRow::Tail(tail.upto));
+            }
         }
         if let Some(by) = self.superseded(limb) {
             rows.insert(LimbKey::Superseded, LimbRow::Superseded { by });

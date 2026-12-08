@@ -33,6 +33,8 @@ pub(super) struct Outside {
     tails: OrdMap<Thing, Tail>,
     /// Max's words said elsewhere, with every place each is recorded.
     imported: OrdMap<SayingId, OrdSet<Place>>,
+    /// The same words by what was said: when each was first said elsewhere.
+    elsewhere: OrdMap<ValueId, Timestamp>,
     /// Max's words said first-hand in this brain: to which task, by which
     /// event.
     spoken: OrdMap<SayingId, (TaskId, EventId)>,
@@ -159,6 +161,9 @@ impl State {
                 let mut places = self.outside.imported.get(&id).cloned().unwrap_or_default();
                 places.insert(said.place.clone());
                 self.outside.imported.insert(id, places);
+                let first = self.outside.elsewhere.get(&said.words).copied();
+                let first = first.map_or(said.at, |first| first.min(said.at));
+                self.outside.elsewhere.insert(said.words, first);
             }
             Fact::Blind(blind) => match &blind.why {
                 Some(why) => {
@@ -583,6 +588,16 @@ impl State {
                 places: places.into_iter().collect(),
             })
             .collect()
+    }
+
+    /// When Max first said `words` in another tool, if he did.
+    pub(super) fn said_elsewhere(&self, words: ValueId) -> Option<Timestamp> {
+        self.outside.elsewhere.get(&words).copied()
+    }
+
+    /// Every one of Max's words said in another tool, once each.
+    pub fn words_elsewhere(&self) -> impl Iterator<Item = ValueId> + '_ {
+        self.outside.elsewhere.keys().copied()
     }
 
     /// Max said `words` first-hand to `to`, as the fact at `mark` delivered

@@ -17,7 +17,7 @@ use crate::build::BuildId;
 use crate::call::{Call, Owner};
 use crate::id::{CallId, LimbId, ParseError, ReplicaId, TaskId, Timestamp, ValueId};
 use crate::legacy;
-use crate::outside::Sight;
+use crate::outside::{Prefix, Sight, Thing};
 use crate::resource::Observation;
 use crate::role::{Role, RoleId};
 use crate::value::Bytes;
@@ -340,6 +340,8 @@ pub enum LimbKey {
     Role(RoleId),
     Superseded,
     Workdir(PathBuf),
+    /// An append-only log of a source the limb's description reads.
+    Tail(Thing),
 }
 
 /// One row of what a limb holds of the brain: what the brain wants of it,
@@ -393,6 +395,11 @@ pub enum LimbRow {
     /// here, at the version of its newest reading, for the limb granted its
     /// source: it reports a change as a [`crate::outside::Reading`].
     Watch { known: Vec<Observation> },
+    /// How far the brain's record holds a log of a source the limb's
+    /// description reads: its newest [`crate::outside::Tail`]. An importer
+    /// resumes from here, so it never runs ahead of the record: after a
+    /// restore from an old backup it imports the lost part again.
+    Tail(Prefix),
     /// A value's bytes.
     Value(Bytes),
     /// The limb's current definition, so a new version reaches the running
@@ -440,6 +447,7 @@ impl std::fmt::Display for LimbKey {
             LimbKey::Role(id) => write!(f, "role:{id}"),
             LimbKey::Superseded => f.write_str("superseded"),
             LimbKey::Workdir(dir) => write!(f, "workdir:{}", dir.display()),
+            LimbKey::Tail(log) => write!(f, "tail:{log}"),
         }
     }
 }
@@ -450,7 +458,7 @@ impl std::str::FromStr for LimbKey {
     /// Also reads `environment:{id}`, what a role's row was called before.
     fn from_str(text: &str) -> Result<LimbKey, ParseError> {
         let invalid = ParseError {
-            expected: "a row: call:{id}, value:{id}, watch, definition, superseded, role:{id} or workdir:{dir}",
+            expected: "a row: call:{id}, value:{id}, watch, definition, superseded, role:{id}, workdir:{dir} or tail:{thing}",
         };
         Ok(match text.split_once(':') {
             None if text == "watch" => LimbKey::Watch,
@@ -460,6 +468,7 @@ impl std::str::FromStr for LimbKey {
             Some(("value", id)) => LimbKey::Value(id.parse()?),
             Some(("role" | "environment", id)) => LimbKey::Role(id.parse()?),
             Some(("workdir", dir)) if !dir.is_empty() => LimbKey::Workdir(PathBuf::from(dir)),
+            Some(("tail", log)) => LimbKey::Tail(log.parse().map_err(|_| invalid)?),
             _ => return Err(invalid),
         })
     }

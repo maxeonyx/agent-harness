@@ -148,6 +148,20 @@ impl Voice {
         })
     }
 
+    /// What the limb has said that the brain standing at `rows` has not
+    /// included, in order: on its way, or held for the next link. What the
+    /// brain refused it included, so it is not here.
+    pub fn unincluded(&self, rows: &Rows) -> Vec<Batch> {
+        let upto = rows.standing.upto;
+        (lock(&self.log).records())
+            .filter(|r| r.at.n > upto)
+            .filter_map(|r| match &r.what {
+                What::Said(batch) => Some(batch.clone()),
+                What::Included(_) | What::Unread(_) => None,
+            })
+            .collect()
+    }
+
     /// Say how the report's call ended.
     pub fn settle(&self, report: Report, outcome: Outcome) {
         match report.call {

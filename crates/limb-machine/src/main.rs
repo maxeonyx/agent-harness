@@ -29,6 +29,10 @@ const SETS: &[(&str, Open)] = &[
     ),
     (harness_limb_browser::SET, harness_limb_browser::open),
     (harness_limb_builds::SET, harness_limb_builds::open),
+    (
+        harness_limb_transcripts::SET,
+        harness_limb_transcripts::open,
+    ),
 ];
 
 const USAGE: &str = "usage: harness-limb relaunch UNIT TARGET [--one-way] [-- ARG...] | install CLONE | start UNIT ARGV...";

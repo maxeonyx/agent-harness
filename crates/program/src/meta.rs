@@ -1168,7 +1168,8 @@ pub fn background_call(
 }
 
 /// Max's words a label names, among those `parent` has heard: his messages,
-/// the mandates he gave, his answers, and what briefs and messages quoted.
+/// the mandates he gave, his answers, what briefs and messages quoted, and
+/// what he said in other tools.
 pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, String> {
     let words = state.deliveries().flat_map(|d| match &d.delivery.content {
         Content::Words(words) => vec![*words],
@@ -1184,6 +1185,7 @@ pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, Stri
     words
         .chain(mandates)
         .chain(answers)
+        .chain(state.words_elsewhere())
         .filter(|v| state.heard(parent.id, *v))
         .find(|v| crate::render::label(*v) == label)
         .ok_or(format!(

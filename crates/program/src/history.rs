@@ -7,8 +7,11 @@
 //! tool inputs and results are not what was said. Each task is searched in
 //! the entries it added itself: a fork's inherited prefix is its parent's,
 //! so a match there names the chat it was said in, once. Max's words are
-//! also searched as he said them, so a hit in them names him, his label
-//! and the chat he said them to.
+//! also searched as he said them, each time he said them, here or in
+//! another tool ([`State::sayings`]), so a hit in them names him, his label
+//! and each place: the chat he said them to, or the other tool's session,
+//! entry and directory. Times from another machine are on its clock, so
+//! the order across machines is as good as their clocks agree.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -16,9 +19,11 @@ use std::sync::{Arc, Mutex};
 use harness_core::context::{Entry, EntryId};
 use harness_core::id::{Digest, LimbId, TaskId, Timestamp, ValueId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
+use harness_core::outside::Source;
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::State;
 use harness_core::value::Bytes;
+use harness_core::words::{Place, Saying};
 use serde_json::{Value, json};
 
 use crate::render::{blocks, label, text};
@@ -39,7 +44,7 @@ const PAGE: usize = 40_000;
 const TOOL: usize = 400;
 
 /// What the set says of itself in an agent's `system`.
-const INSTRUCTIONS: &str = "`find` and `context` read the harness's chats: every agent's work, and Max's words in them. \
+const INSTRUCTIONS: &str = "`find` and `context` read the harness's chats: every agent's work, and Max's words in them and in other tools. \
 `find` lists where some words were said, newest first, with when: each chat with the entry they were last said at, and \
 Max's own words under their `max-…` labels; `max_only` narrows it to his words. `context` shows one chat as text, its \
 latest entries first up to a page: `at` a task for the chat as it is now, an entry for the chat up to it, or one of \
@@ -235,13 +240,16 @@ pub fn find(
         return Err("`words` must say what to find".into());
     }
     let query = lower(words);
-    let mut found: Vec<Found> = state
-        .said_here()
-        .filter_map(|(value, mark, to)| {
-            let (text, at) = index.matches(value, &query, read)?;
+    let mut found: Vec<Found> = (state.sayings(&here()).into_iter())
+        .filter_map(|saying| {
+            let (text, at) = index.matches(saying.id.words, &query, read)?;
             Some(Found {
-                at: Some(mark.at),
-                said: format!("Max (`{}`) to {}", label(value), chat(state, to)),
+                at: Some(saying.id.at),
+                said: format!(
+                    "Max (`{}`) {}",
+                    label(saying.id.words),
+                    places(state, &saying)
+                ),
                 snippet: snippet(&text.text, at, query.chars().count()),
             })
         })
@@ -291,15 +299,17 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
     let input: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let at = input["at"].as_str().unwrap_or("").trim();
     if at.starts_with("max-") {
-        let (value, mark, to) = (state.said_here())
-            .find(|(v, _, _)| label(*v) == at)
+        let sayings: Vec<Saying> = (state.sayings(&here()).into_iter())
+            .filter(|s| label(s.id.words) == at)
+            .collect();
+        let first = sayings
+            .first()
             .ok_or(format!("none of Max's words are labelled `{at}`"))?;
-        let words = read(value).map(|b| said(&b)).unwrap_or_default();
-        let head = format!(
-            "Max wrote this to {} on {} (`{at}`):",
-            chat(state, to),
-            local(mark.at)
-        );
+        let words = read(first.id.words).map(|b| said(&b)).unwrap_or_default();
+        let when: Vec<String> = (sayings.iter())
+            .map(|s| format!("{} on {}", places(state, s), local(s.id.at)))
+            .collect();
+        let head = format!("Max wrote this {} (`{at}`):", when.join("; and "));
         return Ok(blocks(&[text(&head), text(&words)]));
     }
     let (task, head) = match (at.parse::<TaskId>(), at.parse::<EntryId>()) {
@@ -352,6 +362,29 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
         ));
     }
     Ok(blocks(&[text(&said), text(&shown.join("\n\n"))]))
+}
+
+/// This brain as a source, in the places of the words Max said in it,
+/// which are shown as its chats.
+fn here() -> Source {
+    Source("harness".into())
+}
+
+/// Where Max said some words: to each chat of this brain, and in each
+/// session of another tool, with its entry and directory.
+fn places(state: &State, saying: &Saying) -> String {
+    let here = here();
+    let place = |p: &Place| match p.thing.name.parse::<TaskId>() {
+        Ok(task) if p.thing.source == here => format!("to {}", chat(state, task)),
+        _ => match &p.cwd {
+            Some(cwd) => format!("in {}, entry {}, in {cwd}", p.thing, p.entry),
+            None => format!("in {}, entry {}", p.thing, p.entry),
+        },
+    };
+    (saying.places.iter())
+        .map(place)
+        .collect::<Vec<_>>()
+        .join(", and ")
 }
 
 /// A chat as an agent names it: `name` (role, task id).
@@ -431,15 +464,16 @@ fn cut(s: &str, n: usize) -> String {
 }
 
 /// A value's text: a message's text blocks joined, or, for words that are
-/// not blocks (a mandate Max gave), the words themselves.
+/// not blocks (a mandate Max gave, words said in another tool), the words
+/// themselves.
 fn said(bytes: &[u8]) -> String {
     match serde_json::from_slice::<Vec<Value>>(bytes) {
-        Ok(blocks) => (blocks.iter())
+        Ok(blocks) if blocks.iter().all(|b| b["type"].is_string()) => (blocks.iter())
             .filter(|b| b["type"] == "text")
             .filter_map(|b| b["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n"),
-        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 
