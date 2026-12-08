@@ -24,7 +24,6 @@ use harness_core::limb::{
 use harness_core::live::Live;
 use harness_core::message;
 use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Window};
-use harness_core::resource::{ResourceKey, Version};
 use harness_core::role::Tuning;
 use harness_core::schema::{self, Record};
 use harness_core::state::{State, Todo};
@@ -2048,20 +2047,11 @@ comes to you as a message. `stop` it to close it.",
         let store = self.decider.storage();
         for (limb, link) in &mut self.links {
             let mut rows = state.limb_rows(*limb);
-            // Each call's input, and each watched thing's held reading, so
-            // a reader can keep what it last said.
             let inputs: Vec<ValueId> = rows
                 .values()
-                .flat_map(|r| match r {
-                    LimbRow::Call { call, .. } => vec![call.input],
-                    LimbRow::Watch { known } => (known.iter())
-                        .filter(|o| matches!(o.resource, ResourceKey::Outside(_)))
-                        .filter_map(|o| match o.version {
-                            Version::Is(digest) => Some(ValueId(digest)),
-                            Version::Gone => None,
-                        })
-                        .collect(),
-                    _ => Vec::new(),
+                .filter_map(|r| match r {
+                    LimbRow::Call { call, .. } => Some(call.input),
+                    _ => None,
                 })
                 .collect();
             for id in inputs {

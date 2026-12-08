@@ -11,11 +11,15 @@ use harness_runtime::Cancel;
 use rustls::ClientConfig;
 use serde_json::{Value, json};
 
-const HOST: &str = "api.github.com";
+/// The shortest wait for a rate limit: a reset already past, or one
+/// GitHub did not give, is waited for this long, never not at all.
+pub const FLOOR: i64 = 60_000;
 
 /// GitHub, as one account sees it.
 pub struct Api<'a> {
     pub tls: &'a Arc<ClientConfig>,
+    /// `host` or `host:port`, spoken to over HTTPS: `api.github.com`.
+    pub host: &'a str,
     pub token: &'a str,
     pub cancel: &'a Cancel,
 }
@@ -49,6 +53,8 @@ pub struct Error {
     /// The alias the error is under: `t0` for a watched pull request,
     /// `s0` for a search; empty for the whole query.
     pub alias: String,
+    /// Under one of a search's nodes, not the search itself.
+    pub in_node: bool,
 }
 
 impl Error {
@@ -89,7 +95,7 @@ impl Api<'_> {
     pub fn graphql(&self, query: &str, variables: Value) -> Result<Answer, Unseen> {
         let body = json!({"query": query, "variables": variables}).to_string();
         let headers = [("content-type", "application/json")];
-        let (_, _, body) = self.send("POST", "/graphql", &headers, body.as_bytes())?;
+        let (_, headers, body) = self.send("POST", "/graphql", &headers, body.as_bytes())?;
         let mut answer: Value = serde_json::from_slice(&body)
             .map_err(|e| Unseen::Malformed(format!("GitHub's GraphQL answer: {e}")))?;
         // An error with no type or message is still an error: it fails
@@ -99,15 +105,13 @@ impl Api<'_> {
                 kind: e["type"].as_str().unwrap_or_default().to_owned(),
                 message: e["message"].as_str().unwrap_or_default().to_owned(),
                 alias: e["path"][0].as_str().unwrap_or_default().to_owned(),
+                in_node: e["path"][1].as_str() == Some("nodes"),
             })
             .collect();
-        if let Some(Error { message, .. }) = errors.iter().find(|e| e.kind == "RATE_LIMITED") {
-            let until = (answer["data"]["rateLimit"]["resetAt"].as_str())
-                .and_then(|at| crate::rules::iso(at).ok());
-            return Err(match until {
-                Some(until) => Unseen::Limited { until },
-                None => Unseen::Malformed(format!("rate limited with no reset time: {message}")),
-            });
+        // GraphQL's own limit comes as a 200 with no data; its reset is in
+        // the headers.
+        if errors.iter().any(|e| e.kind == "RATE_LIMITED") {
+            return Err(limited(reset(&headers)));
         }
         let data = answer["data"].take();
         if data.is_null() {
@@ -144,9 +148,10 @@ impl Api<'_> {
             ("x-github-api-version", "2022-11-28"),
         ];
         all.extend_from_slice(headers);
-        let unreachable = |e: std::io::Error| Unseen::Unreachable(format!("{HOST}: {e}"));
+        let host = self.host;
+        let unreachable = |e: std::io::Error| Unseen::Unreachable(format!("{host}: {e}"));
         let mut response =
-            exchange(self.tls, method, HOST, path, &all, body, self.cancel).map_err(unreachable)?;
+            exchange(self.tls, method, host, path, &all, body, self.cancel).map_err(unreachable)?;
         let mut bytes = Vec::new();
         (response.body.read_to_end(&mut bytes)).map_err(unreachable)?;
         let status = response.status;
@@ -157,22 +162,39 @@ impl Api<'_> {
             format!("GitHub: {} (HTTP {status})", said.unwrap_or("no message"))
         };
         let exhausted = header("x-ratelimit-remaining").as_deref() == Some("0");
+        let after = header("retry-after").and_then(|s| s.parse::<i64>().ok());
+        // A secondary limit is a 403 that says so in its message, and may
+        // come with neither header.
+        let says_limit = message().to_lowercase().contains("rate limit");
         match status {
             200..=299 | 304 => Ok((status, response.headers, bytes)),
             401 => Err(Unseen::SignedOut(message())),
-            403 | 429 if exhausted || header("retry-after").is_some() => {
-                let reset = header("x-ratelimit-reset").and_then(|s| s.parse::<i64>().ok());
-                let after = header("retry-after").and_then(|s| s.parse::<i64>().ok());
-                let until = match (reset, after) {
-                    (Some(reset), _) if exhausted => Timestamp(reset * 1000),
-                    (_, Some(after)) => Timestamp(harness_limb::now().0 + after * 1000),
-                    _ => Timestamp(harness_limb::now().0 + 60_000),
+            403 | 429 if exhausted || after.is_some() || says_limit || status == 429 => {
+                let until = match after {
+                    Some(after) if !exhausted => {
+                        Some(Timestamp(harness_limb::now().0 + after * 1000))
+                    }
+                    _ => reset(&response.headers),
                 };
-                Err(Unseen::Limited { until })
+                Err(limited(until))
             }
             403 => Err(Unseen::SignedOut(message())),
             500..=599 => Err(Unseen::Unreachable(message())),
             _ => Err(Unseen::Malformed(message())),
         }
     }
+}
+
+/// When the rate limit resets, from GitHub's `x-ratelimit-reset` (seconds
+/// since the epoch), if it gave one.
+fn reset(headers: &[(String, String)]) -> Option<Timestamp> {
+    let (_, at) = headers.iter().find(|(k, _)| k == "x-ratelimit-reset")?;
+    Some(Timestamp(at.parse::<i64>().ok()? * 1000))
+}
+
+/// Limited until `until`, but never less than [`FLOOR`] from now.
+fn limited(until: Option<Timestamp>) -> Unseen {
+    let floor = harness_limb::now().0 + FLOOR;
+    let until = Timestamp(until.map_or(floor, |t| t.0.max(floor)));
+    Unseen::Limited { until }
 }

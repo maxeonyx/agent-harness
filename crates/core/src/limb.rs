@@ -333,7 +333,7 @@ pub struct ToolSet {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LimbKey {
     Call(CallId),
-    /// The bytes of a value a call row or the watch row names.
+    /// The bytes of a value a call row names.
     Value(ValueId),
     Watch,
     Definition,

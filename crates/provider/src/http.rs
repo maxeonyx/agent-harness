@@ -96,7 +96,8 @@ pub fn tls() -> Result<Arc<ClientConfig>, TrustError> {
     Ok(Arc::new(tls))
 }
 
-/// Send `method` with `body` to `https://{host}{path}` with `headers`, and
+/// Send `method` with `body` to `https://{host}{path}` with `headers`
+/// (`host` may name a port), and
 /// read the response's head. Every wait ends in [`harness_runtime::Cancelled`]
 /// once `cancel` is requested, and so does every read of the body.
 pub fn exchange(
@@ -108,8 +109,13 @@ pub fn exchange(
     body: &[u8],
     cancel: &Cancel,
 ) -> io::Result<Response> {
-    let socket = Socket::connect(host, 443, cancel, CONNECT, IDLE)?;
-    let name = ServerName::try_from(host.to_owned()).map_err(io::Error::other)?;
+    // `host` or `host:port`; the `host` header keeps the port, as HTTP asks.
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) => (name, port.parse().map_err(io::Error::other)?),
+        None => (host, 443),
+    };
+    let socket = Socket::connect(name, port, cancel, CONNECT, IDLE)?;
+    let name = ServerName::try_from(name.to_owned()).map_err(io::Error::other)?;
     let connection = ClientConnection::new(Arc::clone(tls), name).map_err(io::Error::other)?;
     let mut stream = StreamOwned::new(connection, socket);
     let mut head = format!(

@@ -9,26 +9,28 @@
 //!   polls the account's notifications with `If-Modified-Since`; a 304
 //!   costs no rate limit and says nothing about any one pull request.
 //! - **The projection.** One GraphQL query reads every watched pull
-//!   request, and those its searches find (by default Max's open ones and
-//!   the open ones asking his review). A watched one GitHub answers null
-//!   for (deleted, or hidden from this account) is read as ended `Gone`;
-//!   any other part of an answer that could not be read fails the pass. It runs when change detection
-//!   fires, when the brain names a pull request it has not read, at once
-//!   after a pass that could not read GitHub, and every ten minutes
-//!   regardless, since a notification announces no approval.
+//!   request, and those its searches find (by default Max's open ones,
+//!   the open ones asking his review and the open ones he has reviewed).
+//!   It runs when change detection fires, when the brain names a pull
+//!   request it has not read, on the first rows after connecting, and
+//!   every ten minutes regardless, since a notification announces no
+//!   approval.
 //! - **What it states.** In one batch, a [`Reading`] of each pull request
 //!   whose [`harness_core::outside::Says`] differs from the version in the
-//!   limb's watch row, with GitHub's `updatedAt` as when it changed (the
-//!   brain refuses one older than it holds), and one [`Sweep`] confirming
-//!   every pull request the projection returned, at the version it found,
-//!   with the account it read as. A pass that cannot read GitHub states an
-//!   `Unseen` sweep instead and nothing else, and tries again in ten
-//!   minutes (or at a rate limit's reset, or as soon as its settings
-//!   change).
-//!
-//! Until the limb runtime lays the set's own unincluded facts over its
-//! rows, a reading restated in the moment before the brain's rows show the
-//! last one is refused as `Unchanged`, which changes nothing.
+//!   limb's watch row, with GitHub's `updatedAt` as when it changed, and
+//!   one [`Sweep`] confirming every pull request the projection returned,
+//!   at the version it found, with the account it read as. A reading the
+//!   brain already holds, or older than the one it holds, is skipped by
+//!   the brain and the rest of the batch lands.
+//! - **What it cannot read.** A fault is kept to what it concerns. A
+//!   watched pull request GitHub answers null, `NOT_FOUND` or `FORBIDDEN`
+//!   for (deleted, hidden, or in an organisation the token is not
+//!   authorised for) goes in the sweep's `unread` with its cause, and stays
+//!   watched; a search result GitHub withholds as `FORBIDDEN` names no pull
+//!   request, so it is only counted in the log. A pass that reads nothing
+//!   (the token, the network, a rate limit, a query that fails) states an
+//!   `Unseen` sweep instead and nothing else, and tries again at the
+//!   notification poll's interval, or at a rate limit's reset.
 //!
 //! ```mermaid
 //! flowchart LR
@@ -37,16 +39,17 @@
 //!   t[every 10 min, a new thing, after Unseen] --> p
 //!   p[one GraphQL projection] --> set[rules.rs: Says per PR]
 //!   set -->|Reading where Says differs| rec[(brain)]
-//!   set -->|Sweep: confirmed, account| rec
+//!   set -->|Sweep: confirmed, unread, account| rec
 //!   n -->|401, 403, rate limit, network| u[Sweep: Unseen] --> rec
 //! ```
 //!
 //! The token is the output of a command (`gh auth token` by default),
 //! run before each pass, so signing in again with `gh` is picked up
-//! without a restart. It goes only into the `Authorization` header.
+//! within a poll, without a restart. It goes only into the
+//! `Authorization` header.
 //!
-//! Offered as `github={"searches": [...], "token": [...], "every": MS}`,
-//! every field optional.
+//! Offered as `github={"searches": [...], "token": [...], "every": MS,
+//! "endpoint": "HOST[:PORT]"}`, every field optional.
 
 mod api;
 mod rules;
@@ -61,7 +64,8 @@ use harness_core::fact::{Batch, Fact};
 use harness_core::id::{Timestamp, ValueId};
 use harness_core::limb::{self, LimbKey, LimbRow, Offer};
 use harness_core::outside::{
-    Detail, Handle, Outcome, Performer, Reading, Reads, Says, Sight, Source, Sweep, Thing, Unseen,
+    Detail, Handle, Outcome, Performer, Reading, Reads, Says, Sight, Source, Sweep, Thing, Unread,
+    Unseen,
 };
 use harness_core::resource::{ResourceKey, Version};
 use harness_core::value::Bytes;
@@ -72,15 +76,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use api::Api;
-use rules::{FRAGMENT, Pr, RULES, SOURCE, gone};
+use rules::{FRAGMENT, Pr, RULES, SOURCE};
 
 /// The set's name in a limb's offers.
 pub const SET: &str = "github";
 
-/// How long after a pass that could not read GitHub it tries again.
-const RETRY: Duration = Duration::from_secs(600);
-/// How long between notification polls until GitHub says.
+/// How long between notification polls until GitHub says, and between
+/// tries while GitHub cannot be read.
 const POLL: Duration = Duration::from_secs(60);
+/// How long the token command may take.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// Watched pull requests per GraphQL query, so one query stays well
 /// inside GitHub's node limit.
 const PER_QUERY: usize = 50;
@@ -91,11 +96,15 @@ struct Settings {
     /// GitHub searches whose pull requests are read besides those the
     /// brain watches.
     searches: Vec<String>,
-    /// The command that prints the token on stdout.
+    /// The command that prints the token on stdout, run with no shell.
+    /// It names where the token is, never the token itself: settings are
+    /// kept in the brain's record.
     token: Vec<String>,
     /// How often every watched pull request is read again, whatever the
     /// notifications say, in milliseconds.
     every: u64,
+    /// The API's host, with a port if not 443, spoken to over HTTPS.
+    endpoint: String,
 }
 
 impl Default for Settings {
@@ -104,9 +113,11 @@ impl Default for Settings {
             searches: vec![
                 "is:pr is:open archived:false author:@me".into(),
                 "is:pr is:open archived:false review-requested:@me".into(),
+                "is:pr is:open archived:false reviewed-by:@me".into(),
             ],
             token: vec!["gh".into(), "auth".into(), "token".into()],
             every: 600_000,
+            endpoint: "api.github.com".into(),
         }
     }
 }
@@ -157,9 +168,9 @@ struct Shared {
 
 struct Inner {
     settings: Settings,
-    /// The pull requests the brain watches, each with the reading it
-    /// holds; `None` until the brain's rows first arrive.
-    watched: Option<BTreeMap<Thing, Option<Held>>>,
+    /// The pull requests the brain watches, each with the version of the
+    /// reading it holds; `None` until the brain's rows first arrive.
+    watched: Option<BTreeMap<Thing, Option<ValueId>>>,
     /// Read now: the settings changed, or the brain named a pull request
     /// it has not read.
     woken: bool,
@@ -178,14 +189,6 @@ impl Shared {
         self.wake(|inner| inner.stopped = true);
         self.cancel.now();
     }
-}
-
-/// The reading the brain holds of a watched pull request.
-#[derive(Clone)]
-struct Held {
-    id: ValueId,
-    /// What it says, where the brain shipped its bytes.
-    says: Option<Says>,
 }
 
 struct Github {
@@ -233,15 +236,7 @@ impl ToolSet for Github {
                     && thing.kind == "pr"
                 {
                     let held = match observation.version {
-                        Version::Is(digest) => Some(Held {
-                            id: ValueId(digest),
-                            says: match rows.rows.get(&LimbKey::Value(ValueId(digest))) {
-                                Some(LimbRow::Value(bytes)) => {
-                                    serde_json::from_slice(&bytes.0).ok()
-                                }
-                                _ => None,
-                            },
-                        }),
+                        Version::Is(digest) => Some(ValueId(digest)),
                         Version::Gone => None,
                     };
                     watched.insert(thing.clone(), held);
@@ -319,12 +314,13 @@ impl Reader {
                 Err(why) => {
                     pace.unseen = true;
                     let wait = match &why {
+                        // A limit's `until` is at least a floor away, so
+                        // this is never a busy loop; a reset already past
+                        // (negative) is no further wait.
                         Unseen::Limited { until } => {
-                            // A reset already past is no wait.
-                            let left = u64::try_from(until.0 - now().0).unwrap_or(0);
-                            RETRY.min(Duration::from_millis(left))
+                            Duration::from_millis(u64::try_from(until.0 - now().0).unwrap_or(0))
                         }
-                        _ => RETRY,
+                        _ => pace.poll,
                     };
                     eprintln!("github: cannot read: {why:?}");
                     self.state(Outcome::Unseen(why), None);
@@ -349,13 +345,14 @@ impl Reader {
     fn pass(
         &self,
         settings: &Settings,
-        watched: &BTreeMap<Thing, Option<Held>>,
+        watched: &BTreeMap<Thing, Option<ValueId>>,
         woken: bool,
         pace: &mut Pace,
     ) -> Result<(), Unseen> {
-        let token = token(&settings.token)?;
+        let token = token(&settings.token, &self.shared.cancel)?;
         let api = Api {
             tls: &self.tls,
+            host: &settings.endpoint,
             token: &token,
             cancel: &self.shared.cancel,
         };
@@ -379,7 +376,7 @@ impl Reader {
                 .map_err(|e| Unseen::Malformed(format!("{thing}: {e}")))?;
             let id = ValueId::of(&bytes);
             confirmed.insert(thing.clone(), id);
-            if watched.get(&thing).and_then(|h| h.as_ref()).map(|h| h.id) == Some(id) {
+            if watched.get(&thing).copied().flatten() == Some(id) {
                 continue;
             }
             batch.facts.push(Fact::Reading(Reading {
@@ -392,22 +389,27 @@ impl Reader {
         }
         eprintln!(
             "github: read {} pull requests as {} in {} GraphQL calls costing {} points \
-             ({} left this hour); {} changed, {} gone",
+             ({} left this hour); {} changed, {} unread, {} search results withheld",
             confirmed.len(),
             found.account,
             found.calls,
             found.cost,
             found.remaining,
             batch.facts.len(),
-            found.gone,
+            found.unread.len(),
+            found.withheld,
         );
         let account = Handle {
             source: Source(SOURCE.into()),
             name: found.account,
         };
-        batch
-            .facts
-            .push(self.sweep(Outcome::Read { confirmed }, Some(account)));
+        batch.facts.push(self.sweep(
+            Outcome::Read {
+                confirmed,
+                unread: found.unread,
+            },
+            Some(account),
+        ));
         self.voice.say(batch);
         Ok(())
     }
@@ -429,81 +431,95 @@ impl Reader {
     }
 }
 
-/// The token, from the settings' command.
-fn token(command: &[String]) -> Result<String, Unseen> {
-    let (program, args) = command
-        .split_first()
-        .ok_or_else(|| Unseen::SignedOut("no token command is set".into()))?;
-    let shown = command.join(" ");
-    let out = std::process::Command::new(program)
+/// The token, from the settings' command: run with no shell and no input,
+/// stopped after [`TOKEN_TIMEOUT`] or when the set closes. Why it gave none
+/// is a fixed text: never the command, its arguments, what it printed or
+/// the environment, since a sweep is kept for ever.
+fn token(command: &[String], cancel: &Cancel) -> Result<String, Unseen> {
+    use std::process::{Command, Stdio};
+    let failed = |why: &str| Unseen::SignedOut(format!("token command {why}"));
+    let (program, args) = (command.split_first()).ok_or_else(|| failed("is not set"))?;
+    let mut child = Command::new(program)
         .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| Unseen::SignedOut(format!("`{shown}`: {e}")))?;
-    let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if !out.status.success() || token.is_empty() {
-        let said = String::from_utf8_lossy(&out.stderr);
-        return Err(Unseen::SignedOut(format!(
-            "`{shown}` gave no token: {}",
-            said.trim()
-        )));
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| failed(&format!("could not start ({})", e.kind())))?;
+    let deadline = Instant::now() + TOKEN_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline && !cancel.is_due() => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                // Killing one that has just exited is harmless.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed("timed out or was stopped"));
+            }
+            Err(e) => return Err(failed(&format!("could not be waited for ({})", e.kind()))),
+        }
+    };
+    if !status.success() {
+        let code = status.code().map_or("a signal".into(), |c| c.to_string());
+        return Err(failed(&format!("failed (exit {code})")));
     }
-    Ok(token)
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::io::Read::read_to_string(&mut stdout, &mut out)
+            .map_err(|e| failed(&format!("output unreadable ({})", e.kind())))?;
+    }
+    let token = out.trim();
+    match token.is_empty() {
+        true => Err(failed("printed no token")),
+        false => Ok(token.to_owned()),
+    }
 }
 
 /// What one projection read.
 struct Found {
     /// Each pull request returned, with what it says and when it changed.
     things: BTreeMap<Thing, (Says, Option<Timestamp>)>,
+    /// Each watched pull request asked for and not returned, and why.
+    unread: BTreeMap<Thing, Unread>,
+    /// Search results GitHub withheld as `FORBIDDEN`, which name nothing.
+    withheld: usize,
     account: String,
     calls: u32,
     cost: u64,
     remaining: u64,
-    /// Watched pull requests GitHub answered null for.
-    gone: usize,
 }
 
-/// Read every watched pull request and every one the searches find, all
-/// or nothing: any query that fails, or any part of an answer that could
-/// not be read but a watched pull request GitHub does not find, fails the
-/// projection with its first cause, so a sweep never confirms what a
-/// failed or unfinished query did not return. A pull
-/// request that comes back under another name (its repository was
-/// renamed) is also stated under the name watched, with a `moved to`
-/// detail.
+/// Read every watched pull request and every one the searches find. A
+/// watched one GitHub will not show goes in `unread` with why; a search
+/// result it withholds is counted. Anything else that fails (a query, a
+/// search, a part of an answer that cannot be parsed) fails the projection
+/// with its first cause, so a sweep never confirms what a failed or
+/// unfinished query did not return. A pull request that comes back under
+/// another name (its repository was renamed) is also stated under the name
+/// watched, with a `moved to` detail.
 fn project(
     api: &Api,
     settings: &Settings,
-    watched: &BTreeMap<Thing, Option<Held>>,
+    watched: &BTreeMap<Thing, Option<ValueId>>,
 ) -> Result<Found, Unseen> {
     let mut found = Found {
         things: BTreeMap::new(),
+        unread: BTreeMap::new(),
+        withheld: 0,
         account: String::new(),
         calls: 0,
         cost: 0,
         remaining: 0,
-        gone: 0,
     };
     let mut nodes: Vec<(Option<&Thing>, Value)> = Vec::new();
-    let ask = |query: String, variables: Value, found: &mut Found| {
-        let answer = api.graphql(&format!("{query}\n{FRAGMENT}"), variables)?;
-        found.calls += 1;
-        found.cost += answer.cost;
-        found.remaining = answer.remaining;
-        let watched_missing = |e: &&api::Error| e.kind == "NOT_FOUND" && e.alias.starts_with('t');
-        if let Some(error) = answer.errors.iter().find(|e| !watched_missing(e)) {
-            return Err(error.unseen());
-        }
-        if let Some(login) = answer.data["viewer"]["login"].as_str() {
-            found.account = login.to_owned();
-        }
-        Ok::<Value, Unseen>(answer.data)
-    };
 
-    // The searches, page by page.
+    // The searches, page by page, beside the watched pull requests in
+    // chunks.
     let mut after: Vec<Option<String>> = vec![None; settings.searches.len()];
     let mut open: Vec<usize> = (0..settings.searches.len()).collect();
-    let held = watched;
     let watched: Vec<&Thing> = watched.keys().collect();
     let mut chunks = watched.chunks(PER_QUERY);
     let mut first = true;
@@ -517,7 +533,7 @@ fn project(
         let mut variables = serde_json::Map::new();
         for &i in &open {
             parts.push(format!(
-                "s{i}: search(query: $q{i}, type: ISSUE, first: 100, after: $a{i}) \
+                "s{i}: search(query: $q{i}, type: ISSUE, first: 50, after: $a{i}) \
                  {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ...pr }} }}"
             ));
             params.push(format!("$q{i}: String!, $a{i}: String"));
@@ -538,7 +554,28 @@ fn project(
             true => format!("query {{ {} }}", parts.join("\n")),
             false => format!("query({}) {{ {} }}", params.join(", "), parts.join("\n")),
         };
-        let data = ask(query, Value::Object(variables), &mut found)?;
+        let answer = api.graphql(&format!("{query}\n{FRAGMENT}"), Value::Object(variables))?;
+        found.calls += 1;
+        found.cost += answer.cost;
+        found.remaining = answer.remaining;
+        let data = answer.data;
+        if let Some(login) = data["viewer"]["login"].as_str() {
+            found.account = login.to_owned();
+        }
+        // Each watched pull request's own error, by alias; one under a
+        // search's node is withheld; any other fails the pass.
+        let mut faults: BTreeMap<&str, &api::Error> = BTreeMap::new();
+        for error in &answer.errors {
+            let watched = error.alias.starts_with('t');
+            let searched = error.alias.starts_with('s') && error.in_node;
+            match error.kind.as_str() {
+                "NOT_FOUND" | "FORBIDDEN" if watched => {
+                    faults.entry(&error.alias).or_insert(error);
+                }
+                "FORBIDDEN" if searched => found.withheld += 1,
+                _ => return Err(error.unseen()),
+            }
+        }
         first = false;
         let mut still = Vec::new();
         for &i in &open {
@@ -551,7 +588,7 @@ fn project(
             }
             for node in search["nodes"].as_array().into_iter().flatten() {
                 // A search for pull requests can still find issues, which
-                // come back empty.
+                // come back empty, and withheld results come back null.
                 if node.get("number").is_some() {
                     nodes.push((None, node.clone()));
                 }
@@ -563,16 +600,19 @@ fn project(
         }
         open = still;
         for (j, thing) in chunk.iter().enumerate() {
-            let node = &data[format!("t{j}")]["pullRequest"];
-            if node.is_null() {
-                let last = (held.get(*thing)).and_then(|h| h.as_ref()?.says.as_ref());
-                found
-                    .things
-                    .insert((*thing).clone(), (gone(thing, last), None));
-                found.gone += 1;
-            } else {
+            let alias = format!("t{j}");
+            let node = &data[&alias]["pullRequest"];
+            if !node.is_null() {
                 nodes.push((Some(thing), node.clone()));
+                continue;
             }
+            // Null with no error is GitHub's answer for no such pull
+            // request in a repository it shows.
+            let why = match faults.get(alias.as_str()) {
+                Some(e) if e.kind == "FORBIDDEN" => Unread::Forbidden(e.message.clone()),
+                _ => Unread::NotFound,
+            };
+            found.unread.insert((*thing).clone(), why);
         }
     }
 
@@ -595,6 +635,10 @@ fn project(
         }
         found.things.insert(thing, (says, changed_at));
     }
+    // One a search found is read, whatever its own alias said.
+    found
+        .unread
+        .retain(|thing, _| !found.things.contains_key(thing));
     Ok(found)
 }
 

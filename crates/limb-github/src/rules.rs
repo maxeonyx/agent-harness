@@ -10,20 +10,26 @@ use harness_core::outside::{Detail, Ended, Handle, Involved, Party, Says, Shown,
 use serde::Deserialize;
 
 /// Bumped whenever the same answer from GitHub makes a different [`Says`].
-pub const RULES: u32 = 2;
+pub const RULES: u32 = 3;
 
 pub const SOURCE: &str = "github.com";
 
 /// The fields a pull request is projected with, as a GraphQL fragment.
+///
+/// Whether a check is required (`isRequired`) takes the pull request's own
+/// number as an argument, which one fragment shared by a search's nodes
+/// cannot give, so it is not read: GitHub's `mergeStateStatus` judges the
+/// required checks instead, and the checks themselves are read only to
+/// name what blocks a merge.
 pub const FRAGMENT: &str = "fragment pr on PullRequest {
-  number url title state isDraft mergeable reviewDecision updatedAt
+  number url title state isDraft mergeable mergeStateStatus reviewDecision updatedAt
   repository { nameWithOwner }
   author { login }
   mergeCommit { url }
   reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { combinedSlug } } } }
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
   reviews(last: 50) { nodes { author { login } state submittedAt } }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 50) { nodes { __typename ... on CheckRun { status checkSuite { app { slug } } } } } } } } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 50) { nodes { __typename ... on CheckRun { status conclusion checkSuite { app { slug } } } ... on StatusContext { state } } } } } } }
 }";
 
 /// One pull request, as [`FRAGMENT`] asks for it.
@@ -38,6 +44,11 @@ pub struct Pr {
     is_draft: bool,
     /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN`.
     mergeable: String,
+    /// GitHub's own judgement of whether it can be merged now: `CLEAN`,
+    /// `UNSTABLE` (optional checks failing), `HAS_HOOKS`, `BLOCKED` (a
+    /// required review or check, or a ruleset), `BEHIND`, `DIRTY`
+    /// (conflicts), `DRAFT` or `UNKNOWN` (not yet computed).
+    merge_state_status: String,
     /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`; `None` where
     /// the base branch requires no review.
     review_decision: Option<String>,
@@ -138,21 +149,52 @@ struct HeadCommit {
 struct Rollup {
     /// `SUCCESS`, `FAILURE`, `ERROR`, `PENDING` or `EXPECTED`.
     state: String,
-    contexts: Nodes<Check>,
+    contexts: Nodes<Probe>,
 }
 
-/// One check of the head commit. A commit status names no app.
+/// One check of the head commit: a check run (an app's) or a commit
+/// status (which names no app).
 #[derive(Deserialize)]
 #[serde(tag = "__typename")]
-enum Check {
-    #[serde(rename_all = "camelCase")]
+enum Probe {
     CheckRun {
         /// `COMPLETED` once it has a conclusion.
         status: String,
+        /// `SUCCESS`, `FAILURE`, `CANCELLED`, `SKIPPED`, `NEUTRAL`,
+        /// `TIMED_OUT`, `ACTION_REQUIRED`, `STALE` or `STARTUP_FAILURE`.
+        conclusion: Option<String>,
+        #[serde(rename = "checkSuite")]
         check_suite: Option<Suite>,
+    },
+    StatusContext {
+        /// `SUCCESS`, `FAILURE`, `ERROR`, `PENDING` or `EXPECTED`.
+        state: String,
     },
     #[serde(other)]
     Other,
+}
+
+impl Probe {
+    fn running(&self) -> bool {
+        match self {
+            Probe::CheckRun { status, .. } => status != "COMPLETED",
+            Probe::StatusContext { state } => matches!(state.as_str(), "PENDING" | "EXPECTED"),
+            Probe::Other => false,
+        }
+    }
+
+    /// Failed, as opposed to cancelled, skipped or neutral: a cancelled run
+    /// is usually one superseded by a rerun.
+    fn failed(&self) -> bool {
+        match self {
+            Probe::CheckRun { conclusion, .. } => matches!(
+                conclusion.as_deref(),
+                Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED")
+            ),
+            Probe::StatusContext { state } => matches!(state.as_str(), "FAILURE" | "ERROR"),
+            Probe::Other => false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -185,19 +227,31 @@ impl Pr {
         iso(&self.updated_at)
     }
 
-    /// What it says, for the account `me` (Max's login).
+    /// What it says, for the account `me` (Max's login). Each rule rests on
+    /// GitHub's own judgement where it gives one (`reviewDecision`,
+    /// `mergeStateStatus`) before deriving it from the reviews and checks.
     ///
     /// Whose move it is: nobody's once it has ended; Max's while his own
     /// login is among the requested reviewers (a team's request alone is
-    /// not his); then CI's (the app running a check, where GitHub names
-    /// one) while its checks run; then, on his own pull request, his while
-    /// it is a draft, failing, conflicting or has changes requested; his
-    /// to merge once GitHub's review decision is approved, even with
-    /// another reviewer still asked, since an approved pull request left
-    /// unmerged is his; the reviewer's while one is asked; his once
-    /// approved where the branch requires no review (an approval stands
-    /// through new commits), or when no reviewer is asked. On someone
-    /// else's, the author's once he has reviewed it.
+    /// not his). On his own pull request: his while it is a draft, or has
+    /// changes requested that the reviewer has not been asked to look at
+    /// again; then by `mergeStateStatus`: his when it conflicts or is
+    /// behind its base; when GitHub would merge it (`CLEAN`, `UNSTABLE`,
+    /// `HAS_HOOKS`, whatever optional checks say), the requested
+    /// reviewer's until it is approved, then his to merge, even with
+    /// another reviewer still asked; when `BLOCKED`, CI's (the app running
+    /// a check, where GitHub names one) while checks run, his while they
+    /// fail, the requested reviewer's until approved, his to ask for a
+    /// review GitHub requires, and otherwise his, shown as blocked with the
+    /// cause unread. Where GitHub has not yet judged it, the same order
+    /// from the checks and reviews alone. On someone else's: the author's
+    /// once he has asked for changes; any other requested reviewer's while
+    /// one is asked; the author's once he has approved.
+    ///
+    /// A reviewer's standing review is the newest that carries a decision
+    /// (approved, changes requested, dismissed), so a comment after it does
+    /// not hide it. Only the last 50 reviews are read: past that, an older
+    /// decision is seen only through GitHub's `reviewDecision`.
     pub fn says(&self, me: &str) -> Result<Says, String> {
         let me = me.to_lowercase();
         let is_me = |login: &str| login.to_lowercase() == me;
@@ -213,46 +267,67 @@ impl Pr {
         }
         users.sort();
         teams.sort();
-        let mut asked: BTreeMap<&str, &str> = BTreeMap::new();
+        // When each user was last asked for a review.
+        let mut asked: BTreeMap<&str, Timestamp> = BTreeMap::new();
         for event in self.timeline_items.iter() {
             if let (Some(at), Some(login)) = (
                 &event.created_at,
                 (event.requested_reviewer.as_ref()).and_then(|r| r.login.as_deref()),
             ) {
-                asked.insert(login, at);
+                asked.insert(login, iso(at)?);
             }
         }
-        // Each person's newest submitted review, oldest first as GitHub
-        // lists them, so the last one per person wins.
-        let mut reviewed: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+        // Each reviewer's newest submitted review, and newest that carries a
+        // decision, oldest first as GitHub lists them, so the last wins.
+        let mut latest: BTreeMap<&str, (&str, Timestamp)> = BTreeMap::new();
+        let mut decided: BTreeMap<&str, (&str, Timestamp)> = BTreeMap::new();
         for review in self.reviews.iter() {
             if let (Some(by), Some(at)) = (&review.author, &review.submitted_at)
                 && review.state != "PENDING"
             {
-                reviewed.insert(&by.login, (&review.state, at));
+                let entry = (review.state.as_str(), iso(at)?);
+                latest.insert(&by.login, entry);
+                if matches!(
+                    review.state.as_str(),
+                    "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
+                ) {
+                    decided.insert(&by.login, entry);
+                }
             }
         }
-        let checks = (self.commits.iter().last())
-            .and_then(|h| h.commit.status_check_rollup.as_ref())
-            .map(|r| r.state.as_str());
-        let running = matches!(checks, Some("PENDING" | "EXPECTED"));
-        let ci = (self.commits.iter().last())
-            .and_then(|h| h.commit.status_check_rollup.as_ref())
-            .and_then(|r| {
-                r.contexts.iter().find_map(|c| match c {
-                    Check::CheckRun {
-                        status,
-                        check_suite: Some(Suite { app: Some(app) }),
-                    } if status != "COMPLETED" => Some(app.slug.as_str()),
-                    _ => None,
-                })
+        decided.retain(|_, (state, _)| *state != "DISMISSED");
+        let other = |by: &str| !is_me(by) && by != author;
+        // Asked to look again since their decision.
+        let asked_again =
+            |by: &str, at: Timestamp| users.iter().any(|u| u == by) && asked.get(by) > Some(&at);
+        let mut changes_seen = false;
+        let mut changes = false;
+        for (by, (state, at)) in &decided {
+            if *state == "CHANGES_REQUESTED" && other(by) {
+                changes_seen = true;
+                changes |= !asked_again(by, *at);
+            }
+        }
+        // A decision older than the reviews read is GitHub's alone to know.
+        let decision = self.review_decision.as_deref();
+        changes |= decision == Some("CHANGES_REQUESTED") && !changes_seen;
+        let approved = decision == Some("APPROVED")
+            || (decided.iter()).any(|(by, (s, _))| *s == "APPROVED" && other(by));
+
+        let rollup =
+            (self.commits.iter().last()).and_then(|h| h.commit.status_check_rollup.as_ref());
+        let contexts = || rollup.into_iter().flat_map(|r| r.contexts.iter());
+        let running = contexts().any(Probe::running);
+        let failed = contexts().any(Probe::failed);
+        let ci = contexts()
+            .find_map(|c| match c {
+                Probe::CheckRun {
+                    check_suite: Some(Suite { app: Some(app) }),
+                    ..
+                } if c.running() => Some(app.slug.as_str()),
+                _ => None,
             })
             .unwrap_or("checks");
-        let failing_checks = matches!(checks, Some("FAILURE" | "ERROR"));
-        let conflicting = self.mergeable == "CONFLICTING";
-        let by_others = |state: &str| {
-            (reviewed.iter()).any(|(by, (s, _))| *s == state && !is_me(by) && *by != author)
-        };
         let handle = |name: &str| Handle {
             source: Source(SOURCE.into()),
             name: name.into(),
@@ -264,11 +339,12 @@ impl Pr {
                 Party::Person(handle(name))
             }
         };
-        let waiting = || match (users.first(), teams.first()) {
+        let waiting = || match (users.iter().find(|u| !is_me(u)), teams.first()) {
             (Some(user), _) => Some(person(user)),
             (None, Some(team)) => Some(Party::Outside(handle(team))),
             (None, None) => None,
         };
+        let ci_party = Party::Outside(handle(ci));
 
         let ended = match self.state.as_str() {
             "MERGED" => Some(Ended::Done(
@@ -278,49 +354,78 @@ impl Pr {
             "OPEN" => None,
             other => return Err(format!("{}: unknown state {other:?}", self.url)),
         };
+        let mut blocked_unread = false;
         let (state, whose) = if let Some(ended) = &ended {
             let word = match ended {
                 Ended::Done(_) => "merged",
                 Ended::Dropped => "closed",
-                Ended::Gone => "gone",
             };
             (word, Party::Nobody)
         } else if users.iter().any(|u| is_me(u)) {
             ("review requested", Party::Max)
         } else if is_me(author) {
+            let reviewer = || waiting().filter(|_| !approved);
             if self.is_draft {
                 ("draft", Party::Max)
-            } else if running {
-                ("checks running", Party::Outside(handle(ci)))
-            } else if failing_checks {
-                ("checks failing", Party::Max)
-            } else if conflicting {
-                ("conflicting", Party::Max)
-            } else if by_others("CHANGES_REQUESTED") {
+            } else if changes {
                 ("changes requested", Party::Max)
-            } else if self.review_decision.as_deref() == Some("APPROVED") {
-                ("approved", Party::Max)
-            } else if let Some(reviewer) = waiting() {
-                ("review requested", reviewer)
-            } else if by_others("APPROVED") {
-                ("approved", Party::Max)
             } else {
-                ("no review asked", Party::Max)
+                match self.merge_state_status.as_str() {
+                    "DIRTY" => ("conflicting", Party::Max),
+                    "BEHIND" => ("behind its base", Party::Max),
+                    "CLEAN" | "UNSTABLE" | "HAS_HOOKS" => match reviewer() {
+                        Some(reviewer) => ("review requested", reviewer),
+                        None if approved => ("approved", Party::Max),
+                        None => ("ready to merge", Party::Max),
+                    },
+                    "BLOCKED" => {
+                        if running {
+                            ("checks running", ci_party)
+                        } else if failed {
+                            ("checks failing", Party::Max)
+                        } else if let Some(reviewer) = reviewer() {
+                            ("review requested", reviewer)
+                        } else if decision == Some("REVIEW_REQUIRED") {
+                            ("review required", Party::Max)
+                        } else {
+                            blocked_unread = true;
+                            ("blocked", Party::Max)
+                        }
+                    }
+                    // Not yet judged by GitHub: from the checks and reviews.
+                    _ => {
+                        if running {
+                            ("checks running", ci_party)
+                        } else if failed {
+                            ("checks failing", Party::Max)
+                        } else if self.mergeable == "CONFLICTING" {
+                            ("conflicting", Party::Max)
+                        } else if let Some(reviewer) = reviewer() {
+                            ("review requested", reviewer)
+                        } else if approved {
+                            ("approved", Party::Max)
+                        } else {
+                            ("no review asked", Party::Max)
+                        }
+                    }
+                }
             }
         } else if self.is_draft {
             ("draft", person(author))
         } else if running {
-            ("checks running", Party::Outside(handle(ci)))
+            ("checks running", ci_party)
         } else {
-            match reviewed.iter().find(|(by, _)| is_me(by)).map(|(_, r)| r.0) {
-                Some("APPROVED") => ("approved", person(author)),
-                Some("CHANGES_REQUESTED") => ("changes requested", person(author)),
-                _ => match waiting() {
-                    Some(reviewer) => ("review requested", reviewer),
-                    None => ("open", person(author)),
-                },
+            let mine = (decided.iter())
+                .find(|(by, _)| is_me(by))
+                .map(|(_, (s, _))| *s);
+            match (mine, waiting()) {
+                (Some("CHANGES_REQUESTED"), _) => ("changes requested", person(author)),
+                (_, Some(reviewer)) => ("review requested", reviewer),
+                (Some("APPROVED"), None) => ("approved", person(author)),
+                _ => ("open", person(author)),
             }
         };
+        let failing = matches!(state, "checks failing" | "conflicting");
 
         let mut parties = vec![Involved {
             who: handle(author),
@@ -328,11 +433,10 @@ impl Pr {
             since: None,
         }];
         for user in &users {
-            let since = asked.get(user.as_str()).map(|at| iso(at)).transpose()?;
             parties.push(Involved {
                 who: handle(user),
                 relation: "review requested".into(),
-                since,
+                since: asked.get(user.as_str()).copied(),
             });
         }
         for team in &teams {
@@ -342,27 +446,35 @@ impl Pr {
                 since: None,
             });
         }
-        for (by, (state, at)) in &reviewed {
+        for (by, newest) in &latest {
+            let (state, at) = decided.get(by).unwrap_or(newest);
             parties.push(Involved {
                 who: handle(by),
                 relation: state.to_lowercase().replace('_', " "),
-                since: Some(iso(at)?),
+                since: Some(*at),
             });
         }
 
         let mut details = Vec::new();
-        if let Some(checks) = checks {
+        if let Some(rollup) = rollup {
             details.push(Detail {
                 label: "checks".into(),
-                value: checks.to_lowercase(),
-                tone: failing_checks.then_some(Tone::Failed),
+                value: rollup.state.to_lowercase(),
+                tone: (failing && failed).then_some(Tone::Failed),
             });
         }
-        if conflicting && ended.is_none() {
+        if ended.is_none() && state == "conflicting" {
             details.push(Detail {
                 label: "conflicts".into(),
                 value: "with its base".into(),
                 tone: Some(Tone::Failed),
+            });
+        }
+        if blocked_unread {
+            details.push(Detail {
+                label: "blocked by".into(),
+                value: "a rule GitHub's answer does not name".into(),
+                tone: None,
             });
         }
 
@@ -373,35 +485,12 @@ impl Pr {
             state: state.into(),
             whose,
             parties,
-            failing: ended.is_none() && (failing_checks || conflicting),
+            failing,
             ended,
             due: None,
             not_before: None,
             details,
         })
-    }
-}
-
-/// What a watched pull request says once GitHub answers null for it
-/// (deleted, or hidden from this account): ended `Gone`, keeping the name,
-/// title and URL of `last`, the reading held, where there is one.
-pub fn gone(thing: &Thing, last: Option<&Says>) -> Says {
-    let (repo, number) = thing.name.split_once('#').unwrap_or((&thing.name, ""));
-    Says {
-        name: last.map_or_else(|| format!("#{number}"), |l| l.name.clone()),
-        title: last.map(|l| l.title.clone()).unwrap_or_default(),
-        url: last.map_or_else(
-            || Some(format!("https://github.com/{repo}/pull/{number}")),
-            |l| l.url.clone(),
-        ),
-        state: "gone".into(),
-        whose: Party::Nobody,
-        parties: Vec::new(),
-        failing: false,
-        ended: Some(Ended::Gone),
-        due: None,
-        not_before: None,
-        details: Vec::new(),
     }
 }
 

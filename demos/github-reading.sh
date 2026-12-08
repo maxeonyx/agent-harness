@@ -10,27 +10,34 @@
 #   watched;
 # - a bad token: GitHub `Unseen` (signed out), last read where it was,
 #   the reading still there;
-# - the token restored: read again at once, unchanged as of now.
+# - the token restored: read again at the next try (within GitHub's poll
+#   interval, a minute), unchanged as of now, with no relaunch.
 # Then the GraphQL calls and rate-limit points it used, from the limb's log.
 # The token is `gh auth token`'s output, run by the limb before each pass
-# and sent only in the Authorization header. Free: no model is called.
+# and sent only in the Authorization header; while the file `$bad` exists
+# the demo's token command prints `bad` instead, so the token goes bad and
+# comes back with the brain and its settings untouched. Free: no model is
+# called.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 drive() { node dev/drive.mjs "$1" --brain github "${@:2}"; }
 at=.drive.ignore/github
-trap 'drive down --wipe >/dev/null' EXIT
+bad=$PWD/.drive.ignore/github-token-bad
+trap 'drive down --wipe >/dev/null; rm -f "$bad"' EXIT
 drive down --wipe >/dev/null
+rm -f "$bad"
 gh auth token >/dev/null || { echo "needs a gh login: gh auth login" >&2; exit 1; }
 
 pr=github.com/pr:maxeonyx/agent-harness#344
 # A projection every 20 s, so the demo need not wait ten minutes.
 search='["repo:maxeonyx/agent-harness is:pr is:open"]'
+token=$(jq -cn --arg bad "$bad" '["sh", "-c", "if [ -e \"$1\" ]; then printf bad; else gh auth token; fi", "token", $bad]')
 settings() { jq -cn --argjson token "$1" --argjson searches "$2" '{searches: $searches, every: 20000, token: $token}'; }
 up() { drive up scripted --offer "github=$(settings "$1" "${2:-$search}")" >/dev/null; }
 view() { curl -sk "https://127.0.0.1:$(cat "$at/port")/view" | jq '.rows.harness.Harness.outside'; }
 # The outside row, once the jq test `$1` holds of it.
 until_view() {
-  for _ in $(seq 300); do
+  for _ in $(seq 600); do
     if view | jq -e "$1" >/dev/null 2>&1; then
       view
       return
@@ -46,7 +53,7 @@ it() { jq -c --arg pr "$pr" '.known[] | select(.thing == $pr) | {thing, name: .k
 read_sweep() { jq '[.sweeps[] | select(.sweep.outcome.Read) | .at] | max // 0'; }
 
 echo "== The github set reads this repository's open pull requests"
-up '["gh", "auth", "token"]'
+up "$token"
 out=$(until_view "[.known[].thing] | index(\"$pr\") != null")
 echo "$out" | it
 echo "$out" | jq -c '{readers, read: (.known | length), account: [.sweeps[].sweep.account.name]}'
@@ -63,25 +70,26 @@ echo
 echo "== The search is dropped: what the brain holds is still read, by name"
 held=$(echo "$out" | jq '.known | length')
 before=$(echo "$out" | read_sweep)
-up '["gh", "auth", "token"]' '[]'
+up "$token" '[]'
 out=$(until_view "([.sweeps[] | select(.sweep.outcome.Read) | .at] | max) > $before")
 echo "$out" | it
 echo "$held held; the sweep with no search confirmed $(echo "$out" | jq '[.sweeps[] | select(.sweep.outcome.Read) | .sweep.outcome.Read.confirmed | length] | max'); stale: $(echo "$out" | jq -c '[.known[].known.stale] | unique')"
 
 echo
-echo "== The token goes bad (the brain relaunches with the set given 'bad')"
-up '["printf", "bad"]'
+echo "== The token goes bad"
+touch "$bad"
 out=$(until_view '.sweeps[] | select(.sweep.outcome.Unseen) | .sweep.outcome.Unseen.SignedOut != null')
 echo "$out" | it
 echo "signed out: $(echo "$out" | jq -r '.sweeps[] | select(.sweep.outcome.Unseen) | .sweep.outcome.Unseen.SignedOut'); last read $(when "$(echo "$out" | it | jq .stale.Unseen.last_read)"), unchanged as of $(when "$(echo "$out" | it | jq .as_of)")"
 
 echo
-echo "== The token is restored: read again at once"
+echo "== The token is restored: read again at the next try"
 before=$(echo "$out" | read_sweep)
-up '["gh", "auth", "token"]'
+rm "$bad"
+restored=$(date +%s%3N)
 out=$(until_view "(([.sweeps[] | select(.sweep.outcome.Read) | .at] | max) > $before) and ([.known[] | select(.thing == \"$pr\") | .known.stale] == [null])")
 echo "$out" | it
-echo "unchanged as of $(when "$(echo "$out" | it | jq .as_of)")"
+echo "restored at $(when "$restored"), unchanged as of $(when "$(echo "$out" | it | jq .as_of)")"
 
 echo
 echo "== What it cost, from the limb's log"
