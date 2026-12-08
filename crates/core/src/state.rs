@@ -1184,7 +1184,7 @@ impl State {
                     ),
                     TaskEvent::Expired => false,
                     TaskEvent::Moved(movement) => matches!(movement, Move::Back { .. }),
-                    TaskEvent::Described(_) | TaskEvent::Looked(_) => false,
+                    TaskEvent::Described(_) | TaskEvent::Looked(_) | TaskEvent::Moving(_) => false,
                     TaskEvent::ModeSet(_)
                     | TaskEvent::Renamed(_)
                     | TaskEvent::Tuned(_)
@@ -1471,6 +1471,10 @@ impl State {
         match event {
             TaskEvent::Moved(Move::Root(start)) => {
                 self.check_start(task, start)?;
+                // A first root is where the task was created.
+                if start.workdir.is_some() {
+                    return Err(Rejected::NotForTask);
+                }
                 root = Some(&start.root);
             }
             TaskEvent::Moved(Move::Compact(compaction)) => {
@@ -1478,6 +1482,9 @@ impl State {
                 if let Onto::Fresh(start) = &compaction.onto {
                     root = Some(&start.root);
                 }
+            }
+            TaskEvent::Moving(Some(workdir)) => {
+                self.check_workdir(task.role, Some(workdir), &BTreeMap::new())?
             }
             TaskEvent::Moved(Move::Back { to }) => {
                 if !self.been_at(task, *to) {
@@ -1575,6 +1582,10 @@ impl State {
             Onto::Fresh(start) => {
                 self.check_start(task, start)?;
                 if !start.awaits.is_empty() {
+                    return Err(Rejected::NotForTask);
+                }
+                // It moves only where it asked to.
+                if start.workdir.is_some() && start.workdir != task.moving {
                     return Err(Rejected::NotForTask);
                 }
             }
@@ -2802,7 +2813,7 @@ impl State {
     /// dispatched to it and not settled, with its stop's deadline and its
     /// caller's working directory; each working directory a live agent
     /// works in there or an unsettled call runs in, with the agents working
-    /// there; the resources of its that live contexts embody, with every
+    /// there, and each one a live agent is moving to; the resources of its that live contexts embody, with every
     /// version the brain holds of each (its current one where one is
     /// recorded, otherwise each a live context embodies); the roles read
     /// from its resources; and whether it is superseded. A limb from before
@@ -2867,6 +2878,7 @@ impl State {
         }
         for task in self.live() {
             working(self.workdir(task), Some(task));
+            working(task.moving.clone(), None);
         }
         rows.extend(
             workdirs

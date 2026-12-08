@@ -132,8 +132,17 @@ it, rather than building one and linking to it. An image may still be linked.",
 instructions or your model have changed or what your checkpoints keep has grown long, a new context from your role, \
 your mandate, Max's words and what you carry alone. Your turn's opening line says when your next compaction will, so \
 what you carry then holds everything else you need. A `compact_and_continue` right after another compaction, with no other \
-call since or alongside it, is refused: there is nothing to replace.\n\n\
-Each result of a call you make ends with its label, such as `[call-3fa2c1]`. `attach` gives back the outputs of the \
+call since or alongside it, is refused: there is nothing to replace.",
+    );
+    if dir {
+        said.push_str(
+            "\n\nWhen the work belongs in another directory (a clone you made, a workspace Max names, a directory he \
+tells you to work in), move there by giving `compact_and_continue` its `dir`. A move always starts a new context there, \
+from your role, that directory's instructions and what you carry, and is allowed right after another compaction.",
+        );
+    }
+    said.push_str(
+        "\n\nEach result of a call you make ends with its label, such as `[call-3fa2c1]`. `attach` gives back the outputs of the \
 calls you name by label, exactly as the harness recorded them, so whoever reads your work sees the real output (the \
 log line, the command's output) rather than your retelling of it. Attach alongside `compact_and_report`, or alone \
 right before a report you end your turn with, and the outputs follow your report to whoever reads it; attach \
@@ -165,12 +174,16 @@ and returns at once: the agent that started you gets their results with yours.",
         "input_schema": members
     });
     let carry = json!({ "type": "string", "description": "What you carry: what you did since the checkpoint, what you found and decided and why, and what is left: everything you need to carry on, and everything your report will need (friction, evidence, decisions), including what earlier compactions carried." });
+    let mut continues = json!({ "carry": carry });
+    if dir {
+        continues["dir"] = json!({ "type": "string", "description": "Move to this directory: your new context starts there, with its instructions, and your shell and files work there from then on. Relative to yours, absolute, or `~/…`; made if it does not exist." });
+    }
     let compact_and_continue = json!({
         "name": COMPACT_AND_CONTINUE,
         "description": "Replace your work since your latest checkpoint with what you carry from it, and carry on from that in the same turn, with your next step. The results of other calls in the same response are carried with it: read a file alongside it to keep it as it is now.",
         "input_schema": {
             "type": "object",
-            "properties": { "carry": carry },
+            "properties": continues,
             "required": ["carry"]
         }
     });
@@ -408,6 +421,9 @@ pub struct Compact {
     pub summary: String,
     /// `compact_and_report`'s report, which ends the turn.
     pub report: Option<String>,
+    /// `compact_and_continue`'s `dir`: where the new context starts, as the
+    /// agent named it.
+    pub dir: Option<String>,
 }
 
 /// Whether a compaction by `task` now would only repeat its last one: its
@@ -454,9 +470,17 @@ pub fn compaction(tool: &str, input: &[u8]) -> Result<Compact, String> {
     } else {
         None
     };
+    let dir = match tool {
+        COMPACT_AND_CONTINUE => field("dir"),
+        _ => None,
+    };
     // A `fresh` an older root's tools offered is the agent's guess at what
     // the harness decides ([`crate::policy::reroot`]), so it goes unread.
-    Ok(Compact { summary, report })
+    Ok(Compact {
+        summary,
+        report,
+        dir,
+    })
 }
 
 /// An `attach` call's output: each call its input names, headed by what it

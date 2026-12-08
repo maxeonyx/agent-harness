@@ -573,6 +573,20 @@ pub struct Carry<'a> {
     pub words: &'a [Kept],
     /// Settled calls whose tool uses it replaced: the round's other results.
     pub calls: &'a [CallId],
+    /// Where it moved with this compaction, or why it could not.
+    pub moved: Option<Moved<'a>>,
+}
+
+/// A compaction's move to another directory ([`harness_core::task::Task::moving`]).
+#[derive(Clone, Copy)]
+pub enum Moved<'a> {
+    /// The new context is rooted there.
+    To(&'a std::path::Path),
+    /// The limb could not make it, so the task stays where it was.
+    Not {
+        dir: &'a std::path::Path,
+        why: &'a str,
+    },
 }
 
 /// Who compacted, and onto what.
@@ -613,6 +627,17 @@ carrying on."
 mandate. Your instructions show what you watch as it is now, with what you did before as it left it."
             .to_owned(),
     };
+    match carry.moved {
+        Some(Moved::To(dir)) => framing.push_str(&format!(
+            " You now work in `{}`: your shell and file tools run there.",
+            dir.display()
+        )),
+        Some(Moved::Not { dir, why }) => framing.push_str(&format!(
+            " You could not move to `{}` ({why}), so you work where you did.",
+            dir.display()
+        )),
+        None => {}
+    }
     if !carry.words.is_empty() {
         framing.push_str(
             " Max's words and your owner's messages from that work follow, as they were written.",

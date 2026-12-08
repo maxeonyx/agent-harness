@@ -30,7 +30,7 @@
 //! | Max's message | [`id::DeliveryId`]: a [`draft::Draft`], then the [`delivery::Delivery`] it becomes | [`draft::DraftEvent`], from any of his faces | [`state::State::draft`], [`state::State::fate`], the task's pending inputs |
 //! | A role | [`role::Role`], unique by name | each new version | [`state::State::role`], [`state::State::sets_of`] |
 //! | A limb: the brain, or a process on a machine as one user | [`limb::Limb`], unique by name, one per brain and [`limb::Host`]; one from before limbs were per machine, [`legacy::Limb`] | each new version, never on another host; [`fact::Fact::Described`]; [`limb::Reach`], which names the replica speaking for it and its build | [`state::State::limb`], [`state::State::brain`], [`state::State::resolve`], [`state::State::described`], [`state::State::connected`], [`state::State::limb_rows`] |
-//! | A working directory | [`limb::Workdir`]: a limb and a directory, given with a task for life | [`fact::Fact::Workdir`], what its limb found making it ready | [`state::State::workdir`], [`state::State::prepared`] |
+//! | A working directory | [`limb::Workdir`]: a limb and a directory, given with a task and moved by a compaction onto a fresh root | [`fact::Fact::Workdir`], what its limb found making it ready | [`state::State::workdir`], [`state::State::prepared`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
 //! | Max's attention | [`attention::Ranking`], [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`], and its resource [`state::State::queue_resource`] |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
@@ -90,8 +90,8 @@
 //!   each a [`role::Role`]: a role prompt, a model and request parameters,
 //!   the tool sets its agents hold, by name, and what it can start. It
 //!   names no limb and no directory. A task is in one for life, and has a
-//!   [working directory](limb::Workdir) for life when its role holds the
-//!   `workspace` set; its sets are found on limbs when it is rooted
+//!   [working directory](limb::Workdir) when its role holds the
+//!   `workspace` set, which moves only with a compaction onto a fresh root; its sets are found on limbs when it is rooted
 //!   ([`state::State::sets_of`]). A fresh task is created before its
 //!   directory exists and is rooted once the limbs hosting its sets have
 //!   connected and described themselves and its directory is ready, so the

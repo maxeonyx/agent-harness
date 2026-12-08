@@ -26,7 +26,7 @@ use crate::state::{Mark, State};
 /// Max watches, talks to, and is asked to attend to. It has a [`Mandate`],
 /// a [`Scope`] that owns it, a [`Mode`] that says what the end of a turn
 /// means, a [role](crate::role::Role) for life, a
-/// [working directory](Workdir) for life if its role works in one, and a
+/// [working directory](Workdir) if its role works in one, and a
 /// [`Life`]: starting, live in a [`Context`], or done. A task is an
 /// identity; its context is a value. The head moves through the context tree
 /// (a fork starts a task on its parent's response, a compaction replaces
@@ -82,10 +82,16 @@ pub struct Task {
     /// version of the role reaches it at its next root.
     pub role: RoleId,
     /// Where its shell and file tools run, if its role works in a
-    /// directory. Fixed for life, and shared by its forks. A task from
+    /// directory. Copied to its forks when they are made. It moves only
+    /// with a fresh root that names another ([`Start::workdir`]), so the
+    /// context always describes the directory it works in. A task from
     /// before limbs were per machine has its workspace limb's directory,
     /// naming that old limb, which [`State::workdir`] resolves.
     pub workdir: Option<Workdir>,
+    /// Where its next compaction moves it ([`TaskEvent::Moving`]): the
+    /// limb makes the directory ready meanwhile, and the compaction roots
+    /// it there afresh.
+    pub moving: Option<Workdir>,
     pub scope: Scope,
     pub origin: Origin,
     /// The meta call that created it; `None` when Max did. Whoever made
@@ -521,6 +527,11 @@ pub struct Start {
     /// shared by every member that names them, so N siblings share one read
     /// and one cache prefix.
     pub awaits: Vec<CallId>,
+    /// The directory a compaction moves the task to, which the root's
+    /// instructions describe: its [`Task::moving`]. `None` keeps the one it
+    /// works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<Workdir>,
 }
 
 impl Start {
@@ -530,6 +541,7 @@ impl Start {
             binding: _,
             observes: _,
             awaits: _,
+            workdir: _,
         } = self;
         let Root {
             model: _,
@@ -849,6 +861,11 @@ pub enum TaskEvent {
     /// ([`Tuning`]), the whole setting at once.
     Tuned(Tuning),
     Moved(Move),
+    /// Its agent asked to move to another directory with its compaction
+    /// (`compact_and_continue`'s `dir`), as the brain resolved it; `None`
+    /// when the directory could not be made, so the compaction stays where
+    /// it is. Stated by the brain.
+    Moving(Option<Workdir>),
     Drain(Drain),
     /// The deadline of the task's abandonment has come: from now nothing
     /// more of its own runs, and everything it owns is stopped at once. The
@@ -943,6 +960,7 @@ impl TaskEvent {
                 out.extend(report);
             }
             TaskEvent::Moved(Move::Back { to: _ })
+            | TaskEvent::Moving(_)
             | TaskEvent::Tuned(_)
             | TaskEvent::ModeSet(_)
             | TaskEvent::Renamed(_)
@@ -1142,7 +1160,9 @@ pub enum Onto {
     /// A new root, rendered from the role's current version, where a
     /// changed role, model, instructions or tool set takes effect: the
     /// harness's choice when the old root is stale or the checkpoints have
-    /// grown long. It has no attachments of its own: they are in the carry.
+    /// grown long, and always when the task moves to another directory
+    /// ([`Start::workdir`]). It has no attachments of its own: they are in
+    /// the carry.
     Fresh(Box<Start>),
 }
 
@@ -1218,6 +1238,7 @@ impl Task {
             name: created.name.clone(),
             role,
             workdir,
+            moving: None,
             scope: created.scope,
             origin: created.origin.clone(),
             by: created.by,
@@ -1445,6 +1466,10 @@ impl Task {
                 self.compact(compaction, at, world)?;
             }
             TaskEvent::Moved(Move::Back { to }) => self.back(*to, at, world)?,
+            TaskEvent::Moving(workdir) => {
+                self.live_mut()?;
+                self.moving.clone_from(workdir);
+            }
             TaskEvent::Drain(drain) => match &mut self.life {
                 Life::Starting => match drain {
                     Drain::ToMax { .. } => return Err(Rejected::Starting),
@@ -1580,6 +1605,12 @@ impl Task {
         learn(&mut context, &compaction.renders, carry, world)?;
         live.context = context;
         pending.retain(|p| !matches!(p, Input::Result(_)));
+        if let Onto::Fresh(start) = &compaction.onto
+            && let Some(workdir) = &start.workdir
+        {
+            self.workdir = Some(workdir.clone());
+        }
+        self.moving = None;
         if let Some(report) = compaction.report_entry() {
             let entry = report.id();
             self.live_mut()?.context.head = entry;

@@ -137,8 +137,9 @@ impl Role {
 }
 
 /// Whether an agent of a role works in a directory
-/// ([`crate::limb::Workdir`]), given when it is created and fixed for its
-/// life.
+/// ([`crate::limb::Workdir`]), given when it is created. It moves to
+/// another with `compact_and_continue`'s `dir`, onto a fresh root whose
+/// instructions are that directory's.
 ///
 /// **Concept.** The directory is where an agent's files are: for a
 /// [`crate::limb::WORKSPACE`] holder, where its shell and file tools work;
