@@ -1,30 +1,43 @@
 //! `harness-limb` with one more tool set, `reader`: a scripted reader of
 //! outside sources, for demos. Its offer's config names the sources it
-//! reads and a file; each line appended to the file is one reading or
-//! sweep, which the set states as code reading a source would:
+//! offers to read and a file; each line appended to the file is what one
+//! pass of code reading a source would find, and the set states it:
 //!
 //!   {"reading": {"thing": "github.com/pr:octo-org/widgets#12", "says": {..Says..}}}
-//!   {"sweep": {"source": "github.com", "outcome": {"Read": {"confirmed": [..]}}, "turned": true}}
+//!   {"sweep": {"source": "github.com", "read": ["github.com/pr:octo-org/widgets#12"]}}
+//!   {"sweep": {"source": "github.com", "unseen": {"SignedOut": "gh: Bad credentials"}}}
+//!   {"tail": {"log": "claude-code.mc-wsl-fd/session:0f1e2d3c", "said": [{"words": "..", "at": MS, "entry": ".."}]}}
+//!
+//! A reading's `says` is stated as given, so a line can carry bytes the
+//! brain cannot parse as a [`harness_core::outside::Says`]. A `read` sweep confirms each thing at
+//! the version of the newest reading this instance stated of it, taken or
+//! not, as a real reader's pass finds the source's state. It states every
+//! line, unlike a real reader, which states a reading only when it differs
+//! from the version in the brain's watch row: so a demo can show the brain
+//! refusing a restated one. A tail line states the watermark and the
+//! sayings it passes in one batch.
 //!
 //! A brain meets it as its machine's limb with `--limbs DIR`, where
 //! `DIR/harness-limb` is this example, and offers it with
 //! `--offer 'reader={"reads": [{"source": "github.com", "every": 60000}], "inbox": PATH}'`.
 //! `demos/outside-fold.sh` is how.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use harness_core::build::BuildId;
 use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
-use harness_core::id::ValueId;
+use harness_core::id::{Digest, Timestamp, ValueId};
 use harness_core::limb::{self, Offer};
-use harness_core::outside::{self, Performer, Reading, Says, Sight, Source, Thing};
+use harness_core::outside::{self, Performer, Prefix, Reading, Sight, Source, Thing, Unseen};
 use harness_core::value::Bytes;
-use harness_limb::{Open, Opening, Report, Rows, Running, ToolSet, Voice};
+use harness_core::words::{Place, Said};
+use harness_limb::{Open, Opening, Report, Running, ToolSet, Voice};
 use serde::Deserialize;
 
 const SETS: &[(&str, Open)] = &[
@@ -55,17 +68,32 @@ struct Settings {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Line {
-    Reading { thing: String, says: Box<Says> },
-    Sweep(Swept),
+    Reading {
+        thing: String,
+        says: serde_json::Value,
+    },
+    Sweep {
+        source: Source,
+        #[serde(default)]
+        read: BTreeSet<String>,
+        unseen: Option<Unseen>,
+    },
+    Tail {
+        log: String,
+        said: Vec<Words>,
+    },
 }
 
 #[derive(Deserialize)]
-struct Swept {
-    source: Source,
-    outcome: outside::Outcome,
-    turned: bool,
+struct Words {
+    words: String,
+    at: Timestamp,
+    entry: String,
 }
 
+/// Opens the set and starts following its inbox. The limb's runtime holds
+/// what it says until the limb has described itself, so its description,
+/// which offers the source, comes first.
 fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String> {
     let settings: Settings =
         serde_json::from_str(&offer.config).map_err(|e| format!("its settings: {e}"))?;
@@ -76,25 +104,18 @@ fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String> {
         rules: 1,
         build: BuildId::of(&bytes),
     };
+    let (inbox, mark) = (settings.inbox, opening.state.join("read-to"));
+    let voice = opening.voice.clone();
+    std::thread::spawn(move || follow(&inbox, &mark, &voice, &by));
     Ok(Arc::new(Reader {
         sight: Sight {
             reads: settings.reads,
         },
-        inbox: settings.inbox,
-        mark: opening.state.join("read-to"),
-        voice: opening.voice.clone(),
-        by,
-        following: Once::new(),
     }))
 }
 
 struct Reader {
     sight: Sight,
-    inbox: PathBuf,
-    mark: PathBuf,
-    voice: Arc<Voice>,
-    by: Performer,
-    following: Once,
 }
 
 impl ToolSet for Reader {
@@ -105,16 +126,6 @@ impl ToolSet for Reader {
             tools: Vec::new(),
             sight: self.sight.clone(),
         }
-    }
-
-    /// Starts reading once a brain has linked, so the limb's description,
-    /// which makes it the writer of its sources, comes before its readings.
-    fn apply(&self, _rows: &Rows, _connected: bool) {
-        self.following.call_once(|| {
-            let (inbox, mark) = (self.inbox.clone(), self.mark.clone());
-            let (voice, by) = (self.voice.clone(), self.by.clone());
-            std::thread::spawn(move || follow(&inbox, &mark, &voice, &by));
-        });
     }
 
     fn run(&self, _call: &Running<'_>, report: &mut Report) -> Outcome {
@@ -128,6 +139,7 @@ impl ToolSet for Reader {
 fn follow(inbox: &Path, mark: &Path, voice: &Voice, by: &Performer) {
     let read = |m| std::fs::read_to_string(m).ok()?.trim().parse().ok();
     let mut at: u64 = read(mark).unwrap_or(0);
+    let mut found = BTreeMap::new();
     loop {
         if let Ok(mut file) = std::fs::File::open(inbox)
             && file.seek(SeekFrom::Start(at)).is_ok()
@@ -136,7 +148,7 @@ fn follow(inbox: &Path, mark: &Path, voice: &Voice, by: &Performer) {
             let mut line = String::new();
             while lines.read_line(&mut line).is_ok_and(|n| n > 0) && line.ends_with('\n') {
                 at += line.len() as u64;
-                match batch(&line, by) {
+                match batch(&line, by, &mut found) {
                     Ok(batch) => voice.say(batch),
                     Err(why) => eprintln!("reader: {}: {why}", line.trim_end()),
                 }
@@ -150,36 +162,89 @@ fn follow(inbox: &Path, mark: &Path, voice: &Voice, by: &Performer) {
     }
 }
 
-fn batch(line: &str, by: &Performer) -> Result<Batch, String> {
+/// The batch one line states. `found` is the version of each thing's
+/// newest reading stated.
+fn batch(
+    line: &str,
+    by: &Performer,
+    found: &mut BTreeMap<Thing, ValueId>,
+) -> Result<Batch, String> {
     let by = by.clone();
     Ok(
         match serde_json::from_str(line).map_err(|e| e.to_string())? {
             Line::Reading { thing, says } => {
-                let thing: Thing = thing.parse().map_err(|e| format!("{e}"))?;
+                let thing = parse(&thing)?;
                 let bytes = serde_json::to_vec(&says).map_err(|e| e.to_string())?;
+                let says = ValueId::of(&bytes);
+                found.insert(thing.clone(), says);
                 Batch {
                     facts: vec![Fact::Reading(Reading {
                         thing,
-                        says: ValueId::of(&bytes),
+                        says,
                         changed_at: None,
                         by,
                     })],
                     values: vec![Bytes(bytes)],
                 }
             }
-            Line::Sweep(Swept {
+            Line::Sweep {
                 source,
-                outcome,
-                turned,
-            }) => Batch {
-                facts: vec![Fact::Sweep(outside::Sweep {
-                    source,
-                    outcome,
-                    turned,
+                read,
+                unseen,
+            } => {
+                let outcome = match unseen {
+                    Some(why) => outside::Outcome::Unseen(why),
+                    None => outside::Outcome::Read {
+                        confirmed: (read.into_iter())
+                            .map(|t| {
+                                let t = parse(&t)?;
+                                let version = *found.get(&t).ok_or(format!("{t} is unread"))?;
+                                Ok((t, version))
+                            })
+                            .collect::<Result<_, String>>()?,
+                    },
+                };
+                Batch {
+                    facts: vec![Fact::Sweep(outside::Sweep {
+                        source,
+                        outcome,
+                        by,
+                    })],
+                    values: Vec::new(),
+                }
+            }
+            Line::Tail { log, said } => {
+                let log = parse(&log)?;
+                let mut facts = Vec::new();
+                let mut values = Vec::new();
+                let mut len = 0;
+                for words in said {
+                    let bytes = words.words.into_bytes();
+                    len += bytes.len() as u64;
+                    facts.push(Fact::Said(Said {
+                        words: ValueId::of(&bytes),
+                        at: words.at,
+                        place: Place {
+                            thing: log.clone(),
+                            entry: words.entry,
+                            cwd: None,
+                        },
+                        by: by.clone(),
+                    }));
+                    values.push(Bytes(bytes));
+                }
+                let last = values.last().map_or(Digest::of(&[]), |b| Digest::of(b));
+                facts.push(Fact::Tail(outside::Tail {
+                    thing: log,
+                    upto: Prefix { len, last },
                     by,
-                })],
-                values: Vec::new(),
-            },
+                }));
+                Batch { facts, values }
+            }
         },
     )
+}
+
+fn parse(thing: &str) -> Result<Thing, String> {
+    thing.parse().map_err(|e| format!("{thing}: {e}"))
 }
