@@ -11,7 +11,8 @@
 # - a bad token: GitHub `Unseen` (signed out), last read where it was,
 #   the reading still there;
 # - the token restored: read again at the next try (within GitHub's poll
-#   interval, a minute), unchanged as of now, with no relaunch.
+#   interval after the failed pass: a minute unless GitHub asks for
+#   longer, plus the pass's own time), unchanged as of now, with no relaunch.
 # Then the GraphQL calls and rate-limit points it used, from the limb's log.
 # The token is `gh auth token`'s output, run by the limb before each pass
 # and sent only in the Authorization header; while the file `$bad` exists
