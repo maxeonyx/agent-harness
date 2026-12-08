@@ -1,5 +1,13 @@
 //! What an agent needs from Max: questions and actions.
 //!
+//! **Superseded in part** by [`crate::gate`]: an ask is an item framing a
+//! goal, so it outlives its asker. Build task 2 deletes [`Ask`],
+//! [`Settled`], [`AskState`] and [`Owed`], [`Press`] for
+//! [`crate::gate::Answer`], and [`Otherwise`] for
+//! [`crate::gate::Otherwise`], which counts his working time rather than
+//! the wall clock; [`Want`], [`Choice`], [`Link`], [`Prepared`] and
+//! [`Verdict`] stay, as the gate's parts.
+//!
 //! **Concept.** An ask is a call of the `ask` tool, in the `max` set: its
 //! input is an [`Ask`], its identity is the call's ([`crate::id::CallId`]),
 //! and its result is how it settled ([`Settled`]). So an ask needs no

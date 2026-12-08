@@ -1,5 +1,11 @@
 //! The agent's page: how an agent facing Max shows him its work.
 //!
+//! **Superseded in part** by goals ([`crate::goal::Goal`]): a task's end and
+//! its plan are the goal it attempts and that goal's needs, which outlive
+//! the task. Build task 5 deletes [`Description::end`],
+//! [`Description::plan`], [`End`], [`Step`], [`Said`] and [`StepState`],
+//! keeping a decoder for old records.
+//!
 //! **Concept.** A task's page is one markdown body ([`Sheet`]) that its
 //! agent writes for Max and he reads in its chat window, dictating back
 //! while he reads: the agent updates it and shows him again, over and over,

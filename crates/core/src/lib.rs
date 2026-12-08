@@ -32,7 +32,9 @@
 //! | A limb: the brain, or a process on a machine as one user | [`limb::Limb`], unique by name, one per brain and [`limb::Host`]; one from before limbs were per machine, [`legacy::Limb`] | each new version, never on another host; [`fact::Fact::Described`]; [`limb::Reach`], which names the replica speaking for it and its build | [`state::State::limb`], [`state::State::brain`], [`state::State::resolve`], [`state::State::described`], [`state::State::connected`], [`state::State::limb_rows`] |
 //! | A working directory | [`limb::Workdir`]: a limb and a directory, given with a task and moved by a compaction onto a fresh root | [`fact::Fact::Workdir`], what its limb found making it ready | [`state::State::workdir`], [`state::State::prepared`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
-//! | Max's attention | [`attention::Ranking`], [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`], and its resource [`state::State::queue_resource`] |
+//! | Max's attention | [`attention::Ranking`] (superseded by [`order`]: build task 3 deletes it), [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`], and its resource [`state::State::queue_resource`] |
+//! | Max's intent: a goal, a value, a ruling, a guess, an ask | [`id::ItemId`], one envelope [`item::Version`] | [`item::ItemEvent`], to become `Fact::Item` (build task 1) | derived: [`goal::Signals::standing`], [`goal::position`], [`goal::Position::look`] |
+//! | What needs Max, in order | [`order::Remake`], [`order::Ticket`] | each new one, to become `Fact::Remake` and `Fact::Ticket`, in one batch (build task 3) | derived: [`order::Order`] |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
 //!
 //! A scope is not an identity: it is the spawn call that owns it
@@ -192,6 +194,35 @@
 //!   and refused in the brain's [`harness_substrate::Included`]. A refused
 //!   record of the brain's own is a bug and is never written. A face offers
 //!   Max only acts its view says are possible; the brain decides the races.
+//!
+//! # Intent: what Max wants, and what needs him
+//!
+//! Beside the task tree, which records what runs, is the graph of what Max
+//! wants: items ([`item`]), each one statement, replaced and never edited.
+//! A goal ([`goal::Goal`]) at any size serves goals and values and needs
+//! goals; a task attempts a goal; a goal held by Max is at his gate, framed
+//! by an ask ([`gate::Ask`]) or drawn as an action from the goal alone. His
+//! rulings ([`ruling::Ruling`]) apply at once, as far as can be undone
+//! until he confirms what was heard; his weights, like every judgement, are
+//! guesses ([`goal::Guess`]), scored once the truth is known. The
+//! scheduler's remake ([`order::Remake`]) records what moved, and the brain
+//! numbers today's batches ([`order::Ticket`]). Where a goal stands, who
+//! holds it, when it is next looked at, what clashes and the order are
+//! derived, never typed.
+//!
+//! ```mermaid
+//! flowchart TB
+//!   value([Value])
+//!   year[Goal] -- serves --> value
+//!   piece[Goal] -- serves --> year
+//!   theirs[Goal a person performs] -- needs --> his[Goal Max performs]
+//!   piece -- needs --> his
+//!   task[Task] -. attempts .-> piece
+//!   ask[Ask] -- frames --> his
+//!   ruling[Ruling] -- parks, drops, meets --> piece
+//!   guess[Guess] -- sizes, weighs --> piece
+//!   ticket[Ticket 4] -- numbers --> his
+//! ```
 //!
 //! # Lifecycle of a task
 //!
@@ -391,11 +422,12 @@
 //!   waits on its own background work again with a `wait` call
 //!   ([`call::Wait`]), which his words end at once rather than move to the
 //!   background. Work it does not own it reads; it never waits on it.
-//! - An agent needing Max faces him: a user-facing task ends its turn
-//!   with what it needs in its message ([`state::Waiting::Max`]); an
-//!   autonomous one tells its owner, which faces him or carries it up.
-//!   There is no question separate from a message, and no agent
-//!   interrupts him mid-turn.
+//! - An agent needing Max asks through the gate ([`gate`]): its `ask`
+//!   call states an ask framing a goal he holds, in the foreground or the
+//!   background, and the ask outlives the call. A user-facing task's turn
+//!   end is the same gate without an ask: the goal it attempts is his until
+//!   he replies ([`state::Waiting::Max`]). No agent interrupts him
+//!   mid-turn.
 //! - An autonomous turn that ends with background work running: it
 //!   lingers, told once
 //!   ([`delivery::Prompt::Lingering`]), and decides whether to `wait` for
@@ -437,15 +469,20 @@ pub mod delivery;
 pub mod design;
 pub mod draft;
 pub mod fact;
+pub mod gate;
+pub mod goal;
 pub mod id;
+pub mod item;
 pub mod legacy;
 pub mod limb;
 pub mod live;
 pub mod message;
 pub mod model_call;
+pub mod order;
 pub mod page;
 pub mod resource;
 pub mod role;
+pub mod ruling;
 pub mod schema;
 pub mod source;
 pub mod state;
