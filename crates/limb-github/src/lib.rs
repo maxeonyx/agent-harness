@@ -10,17 +10,25 @@
 //!   costs no rate limit and says nothing about any one pull request.
 //! - **The projection.** One GraphQL query reads every watched pull
 //!   request, and those its searches find (by default Max's open ones and
-//!   the open ones asking his review). It runs when change detection
+//!   the open ones asking his review). A watched one GitHub answers null
+//!   for (deleted, or hidden from this account) is read as ended `Gone`;
+//!   any other part of an answer that could not be read fails the pass. It runs when change detection
 //!   fires, when the brain names a pull request it has not read, at once
 //!   after a pass that could not read GitHub, and every ten minutes
 //!   regardless, since a notification announces no approval.
-//! - **What it states.** A [`Reading`] of each pull request whose
-//!   [`harness_core::outside::Says`] differs from the version in the
-//!   limb's watch row, then one [`Sweep`] confirming every pull request
-//!   the projection returned, at the version it found, with the account
-//!   it read as. A pass that cannot read GitHub states an `Unseen` sweep
-//!   instead and nothing else, and tries again in ten minutes (or at a
-//!   rate limit's reset, or as soon as its settings change).
+//! - **What it states.** In one batch, a [`Reading`] of each pull request
+//!   whose [`harness_core::outside::Says`] differs from the version in the
+//!   limb's watch row, with GitHub's `updatedAt` as when it changed (the
+//!   brain refuses one older than it holds), and one [`Sweep`] confirming
+//!   every pull request the projection returned, at the version it found,
+//!   with the account it read as. A pass that cannot read GitHub states an
+//!   `Unseen` sweep instead and nothing else, and tries again in ten
+//!   minutes (or at a rate limit's reset, or as soon as its settings
+//!   change).
+//!
+//! Until the limb runtime lays the set's own unincluded facts over its
+//! rows, a reading restated in the moment before the brain's rows show the
+//! last one is refused as `Unchanged`, which changes nothing.
 //!
 //! ```mermaid
 //! flowchart LR
@@ -64,7 +72,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use api::Api;
-use rules::{FRAGMENT, Pr, RULES, SOURCE};
+use rules::{FRAGMENT, Pr, RULES, SOURCE, gone};
 
 /// The set's name in a limb's offers.
 pub const SET: &str = "github";
@@ -149,9 +157,9 @@ struct Shared {
 
 struct Inner {
     settings: Settings,
-    /// The pull requests the brain watches, each at the version it holds;
-    /// `None` until the brain's rows first arrive.
-    watched: Option<BTreeMap<Thing, Option<ValueId>>>,
+    /// The pull requests the brain watches, each with the reading it
+    /// holds; `None` until the brain's rows first arrive.
+    watched: Option<BTreeMap<Thing, Option<Held>>>,
     /// Read now: the settings changed, or the brain named a pull request
     /// it has not read.
     woken: bool,
@@ -170,6 +178,14 @@ impl Shared {
         self.wake(|inner| inner.stopped = true);
         self.cancel.now();
     }
+}
+
+/// The reading the brain holds of a watched pull request.
+#[derive(Clone)]
+struct Held {
+    id: ValueId,
+    /// What it says, where the brain shipped its bytes.
+    says: Option<Says>,
 }
 
 struct Github {
@@ -217,7 +233,15 @@ impl ToolSet for Github {
                     && thing.kind == "pr"
                 {
                     let held = match observation.version {
-                        Version::Is(digest) => Some(ValueId(digest)),
+                        Version::Is(digest) => Some(Held {
+                            id: ValueId(digest),
+                            says: match rows.rows.get(&LimbKey::Value(ValueId(digest))) {
+                                Some(LimbRow::Value(bytes)) => {
+                                    serde_json::from_slice(&bytes.0).ok()
+                                }
+                                _ => None,
+                            },
+                        }),
                         Version::Gone => None,
                     };
                     watched.insert(thing.clone(), held);
@@ -263,9 +287,6 @@ struct Pace {
     project_at: Instant,
     /// The last pass could not read GitHub.
     unseen: bool,
-    /// When GitHub said each pull request this reader last read changed,
-    /// so an answer older than one already stated is never stated over it.
-    stated: BTreeMap<Thing, Timestamp>,
 }
 
 impl Reader {
@@ -275,7 +296,6 @@ impl Reader {
             poll: POLL,
             project_at: Instant::now(),
             unseen: false,
-            stated: BTreeMap::new(),
         };
         loop {
             let (settings, watched, woken) = {
@@ -300,7 +320,8 @@ impl Reader {
                     pace.unseen = true;
                     let wait = match &why {
                         Unseen::Limited { until } => {
-                            let left = (until.0 - now().0).max(0) as u64;
+                            // A reset already past is no wait.
+                            let left = u64::try_from(until.0 - now().0).unwrap_or(0);
                             RETRY.min(Duration::from_millis(left))
                         }
                         _ => RETRY,
@@ -328,7 +349,7 @@ impl Reader {
     fn pass(
         &self,
         settings: &Settings,
-        watched: &BTreeMap<Thing, Option<ValueId>>,
+        watched: &BTreeMap<Thing, Option<Held>>,
         woken: bool,
         pace: &mut Pace,
     ) -> Result<(), Unseen> {
@@ -348,63 +369,63 @@ impl Reader {
         let found = project(&api, settings, watched)?;
         pace.project_at = Instant::now() + Duration::from_millis(settings.every);
         lock(&self.shared.inner).read = found.things.keys().cloned().collect();
-        let mut stated = 0;
+        let mut batch = Batch {
+            facts: Vec::new(),
+            values: Vec::new(),
+        };
         let mut confirmed = BTreeMap::new();
         for (thing, (says, changed_at)) in found.things {
-            if let Some(newer) = pace.stated.get(&thing).filter(|n| changed_at < Some(**n)) {
-                // GitHub served an answer from before one already read:
-                // neither stated nor confirmed.
-                eprintln!("github: {thing}: an answer older than the one read at {newer:?}");
-                continue;
-            }
             let bytes = serde_json::to_vec(&says)
                 .map_err(|e| Unseen::Malformed(format!("{thing}: {e}")))?;
             let id = ValueId::of(&bytes);
             confirmed.insert(thing.clone(), id);
-            if let Some(at) = changed_at {
-                pace.stated.insert(thing.clone(), at);
-            }
-            if watched.get(&thing).copied().flatten() == Some(id) {
+            if watched.get(&thing).and_then(|h| h.as_ref()).map(|h| h.id) == Some(id) {
                 continue;
             }
-            stated += 1;
-            self.voice.say(Batch {
-                facts: vec![Fact::Reading(Reading {
-                    thing,
-                    says: id,
-                    changed_at,
-                    by: self.by.clone(),
-                })],
-                values: vec![Bytes(bytes)],
-            });
+            batch.facts.push(Fact::Reading(Reading {
+                thing,
+                says: id,
+                changed_at,
+                by: self.by.clone(),
+            }));
+            batch.values.push(Bytes(bytes));
         }
         eprintln!(
             "github: read {} pull requests as {} in {} GraphQL calls costing {} points \
-             ({} left this hour); {stated} changed",
+             ({} left this hour); {} changed, {} gone",
             confirmed.len(),
             found.account,
             found.calls,
             found.cost,
             found.remaining,
+            batch.facts.len(),
+            found.gone,
         );
         let account = Handle {
             source: Source(SOURCE.into()),
             name: found.account,
         };
-        self.state(Outcome::Read { confirmed }, Some(account));
+        batch
+            .facts
+            .push(self.sweep(Outcome::Read { confirmed }, Some(account)));
+        self.voice.say(batch);
         Ok(())
     }
 
     fn state(&self, outcome: Outcome, account: Option<Handle>) {
         self.voice.say(Batch {
-            facts: vec![Fact::Sweep(Sweep {
-                source: Source(SOURCE.into()),
-                outcome,
-                by: self.by.clone(),
-                account,
-            })],
+            facts: vec![self.sweep(outcome, account)],
             values: Vec::new(),
         });
+    }
+
+    fn sweep(&self, outcome: Outcome, account: Option<Handle>) -> Fact {
+        Fact::Sweep(Sweep {
+            source: Source(SOURCE.into()),
+            outcome,
+            by: self.by.clone(),
+            account,
+        })
     }
 }
 
@@ -438,18 +459,22 @@ struct Found {
     calls: u32,
     cost: u64,
     remaining: u64,
+    /// Watched pull requests GitHub answered null for.
+    gone: usize,
 }
 
 /// Read every watched pull request and every one the searches find, all
-/// or nothing: any query that fails fails the projection, so a sweep never
-/// confirms what a failed or unfinished query did not return. A pull
+/// or nothing: any query that fails, or any part of an answer that could
+/// not be read but a watched pull request GitHub does not find, fails the
+/// projection with its first cause, so a sweep never confirms what a
+/// failed or unfinished query did not return. A pull
 /// request that comes back under another name (its repository was
 /// renamed) is also stated under the name watched, with a `moved to`
 /// detail.
 fn project(
     api: &Api,
     settings: &Settings,
-    watched: &BTreeMap<Thing, Option<ValueId>>,
+    watched: &BTreeMap<Thing, Option<Held>>,
 ) -> Result<Found, Unseen> {
     let mut found = Found {
         things: BTreeMap::new(),
@@ -457,6 +482,7 @@ fn project(
         calls: 0,
         cost: 0,
         remaining: 0,
+        gone: 0,
     };
     let mut nodes: Vec<(Option<&Thing>, Value)> = Vec::new();
     let ask = |query: String, variables: Value, found: &mut Found| {
@@ -464,8 +490,9 @@ fn project(
         found.calls += 1;
         found.cost += answer.cost;
         found.remaining = answer.remaining;
-        for error in &answer.errors {
-            eprintln!("github: part of a query could not be read: {error}");
+        let watched_missing = |e: &&api::Error| e.kind == "NOT_FOUND" && e.alias.starts_with('t');
+        if let Some(error) = answer.errors.iter().find(|e| !watched_missing(e)) {
+            return Err(error.unseen());
         }
         if let Some(login) = answer.data["viewer"]["login"].as_str() {
             found.account = login.to_owned();
@@ -476,6 +503,7 @@ fn project(
     // The searches, page by page.
     let mut after: Vec<Option<String>> = vec![None; settings.searches.len()];
     let mut open: Vec<usize> = (0..settings.searches.len()).collect();
+    let held = watched;
     let watched: Vec<&Thing> = watched.keys().collect();
     let mut chunks = watched.chunks(PER_QUERY);
     let mut first = true;
@@ -536,8 +564,13 @@ fn project(
         open = still;
         for (j, thing) in chunk.iter().enumerate() {
             let node = &data[format!("t{j}")]["pullRequest"];
-            // Gone, or not visible to this account: not confirmed.
-            if !node.is_null() {
+            if node.is_null() {
+                let last = (held.get(*thing)).and_then(|h| h.as_ref()?.says.as_ref());
+                found
+                    .things
+                    .insert((*thing).clone(), (gone(thing, last), None));
+                found.gone += 1;
+            } else {
                 nodes.push((Some(thing), node.clone()));
             }
         }

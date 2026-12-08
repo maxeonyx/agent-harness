@@ -10,20 +10,20 @@ use harness_core::outside::{Detail, Ended, Handle, Involved, Party, Says, Shown,
 use serde::Deserialize;
 
 /// Bumped whenever the same answer from GitHub makes a different [`Says`].
-pub const RULES: u32 = 1;
+pub const RULES: u32 = 2;
 
 pub const SOURCE: &str = "github.com";
 
 /// The fields a pull request is projected with, as a GraphQL fragment.
 pub const FRAGMENT: &str = "fragment pr on PullRequest {
-  number url title state isDraft mergeable updatedAt
+  number url title state isDraft mergeable reviewDecision updatedAt
   repository { nameWithOwner }
   author { login }
   mergeCommit { url }
   reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { combinedSlug } } } }
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
   reviews(last: 50) { nodes { author { login } state submittedAt } }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 50) { nodes { __typename ... on CheckRun { status checkSuite { app { slug } } } } } } } } }
 }";
 
 /// One pull request, as [`FRAGMENT`] asks for it.
@@ -38,6 +38,9 @@ pub struct Pr {
     is_draft: bool,
     /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN`.
     mergeable: String,
+    /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`; `None` where
+    /// the base branch requires no review.
+    review_decision: Option<String>,
     updated_at: String,
     repository: Repo,
     /// `None` for a deleted account.
@@ -135,6 +138,31 @@ struct HeadCommit {
 struct Rollup {
     /// `SUCCESS`, `FAILURE`, `ERROR`, `PENDING` or `EXPECTED`.
     state: String,
+    contexts: Nodes<Check>,
+}
+
+/// One check of the head commit. A commit status names no app.
+#[derive(Deserialize)]
+#[serde(tag = "__typename")]
+enum Check {
+    #[serde(rename_all = "camelCase")]
+    CheckRun {
+        /// `COMPLETED` once it has a conclusion.
+        status: String,
+        check_suite: Option<Suite>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Suite {
+    app: Option<App>,
+}
+
+#[derive(Deserialize)]
+struct App {
+    slug: String,
 }
 
 impl Pr {
@@ -161,11 +189,15 @@ impl Pr {
     ///
     /// Whose move it is: nobody's once it has ended; Max's while his own
     /// login is among the requested reviewers (a team's request alone is
-    /// not his); then CI's while its checks run; then, on his own pull
-    /// request, his while it is a draft, failing, conflicting, has changes
-    /// requested or has no reviewer asked, the reviewer's while one is
-    /// asked, and his again once approved (an approval stands through new
-    /// commits); on someone else's, the author's once he has reviewed it.
+    /// not his); then CI's (the app running a check, where GitHub names
+    /// one) while its checks run; then, on his own pull request, his while
+    /// it is a draft, failing, conflicting or has changes requested; his
+    /// to merge once GitHub's review decision is approved, even with
+    /// another reviewer still asked, since an approved pull request left
+    /// unmerged is his; the reviewer's while one is asked; his once
+    /// approved where the branch requires no review (an approval stands
+    /// through new commits), or when no reviewer is asked. On someone
+    /// else's, the author's once he has reviewed it.
     pub fn says(&self, me: &str) -> Result<Says, String> {
         let me = me.to_lowercase();
         let is_me = |login: &str| login.to_lowercase() == me;
@@ -204,6 +236,18 @@ impl Pr {
             .and_then(|h| h.commit.status_check_rollup.as_ref())
             .map(|r| r.state.as_str());
         let running = matches!(checks, Some("PENDING" | "EXPECTED"));
+        let ci = (self.commits.iter().last())
+            .and_then(|h| h.commit.status_check_rollup.as_ref())
+            .and_then(|r| {
+                r.contexts.iter().find_map(|c| match c {
+                    Check::CheckRun {
+                        status,
+                        check_suite: Some(Suite { app: Some(app) }),
+                    } if status != "COMPLETED" => Some(app.slug.as_str()),
+                    _ => None,
+                })
+            })
+            .unwrap_or("checks");
         let failing_checks = matches!(checks, Some("FAILURE" | "ERROR"));
         let conflicting = self.mergeable == "CONFLICTING";
         let by_others = |state: &str| {
@@ -238,6 +282,7 @@ impl Pr {
             let word = match ended {
                 Ended::Done(_) => "merged",
                 Ended::Dropped => "closed",
+                Ended::Gone => "gone",
             };
             (word, Party::Nobody)
         } else if users.iter().any(|u| is_me(u)) {
@@ -246,13 +291,15 @@ impl Pr {
             if self.is_draft {
                 ("draft", Party::Max)
             } else if running {
-                ("checks running", Party::Outside(handle("checks")))
+                ("checks running", Party::Outside(handle(ci)))
             } else if failing_checks {
                 ("checks failing", Party::Max)
             } else if conflicting {
                 ("conflicting", Party::Max)
             } else if by_others("CHANGES_REQUESTED") {
                 ("changes requested", Party::Max)
+            } else if self.review_decision.as_deref() == Some("APPROVED") {
+                ("approved", Party::Max)
             } else if let Some(reviewer) = waiting() {
                 ("review requested", reviewer)
             } else if by_others("APPROVED") {
@@ -263,7 +310,7 @@ impl Pr {
         } else if self.is_draft {
             ("draft", person(author))
         } else if running {
-            ("checks running", Party::Outside(handle("checks")))
+            ("checks running", Party::Outside(handle(ci)))
         } else {
             match reviewed.iter().find(|(by, _)| is_me(by)).map(|(_, r)| r.0) {
                 Some("APPROVED") => ("approved", person(author)),
@@ -335,6 +382,29 @@ impl Pr {
     }
 }
 
+/// What a watched pull request says once GitHub answers null for it
+/// (deleted, or hidden from this account): ended `Gone`, keeping the name,
+/// title and URL of `last`, the reading held, where there is one.
+pub fn gone(thing: &Thing, last: Option<&Says>) -> Says {
+    let (repo, number) = thing.name.split_once('#').unwrap_or((&thing.name, ""));
+    Says {
+        name: last.map_or_else(|| format!("#{number}"), |l| l.name.clone()),
+        title: last.map(|l| l.title.clone()).unwrap_or_default(),
+        url: last.map_or_else(
+            || Some(format!("https://github.com/{repo}/pull/{number}")),
+            |l| l.url.clone(),
+        ),
+        state: "gone".into(),
+        whose: Party::Nobody,
+        parties: Vec::new(),
+        failing: false,
+        ended: Some(Ended::Gone),
+        due: None,
+        not_before: None,
+        details: Vec::new(),
+    }
+}
+
 /// `2026-12-08T03:13:17Z`, as milliseconds since the epoch.
 pub fn iso(s: &str) -> Result<Timestamp, String> {
     let bad = || format!("not a UTC time: {s:?}");
@@ -347,7 +417,14 @@ pub fn iso(s: &str) -> Result<Timestamp, String> {
         return Err(bad());
     };
     let (y, m, d) = (num(y)?, num(m)?, num(d)?);
-    let secs: f64 = ss.parse().map_err(|_| bad())?;
+    // Whole seconds, then up to milliseconds of any fraction.
+    let (secs, fraction) = ss.split_once('.').unwrap_or((ss, ""));
+    let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+    if !digits(fraction) {
+        return Err(bad());
+    }
+    let millis = format!("{:0<3}", &fraction[..fraction.len().min(3)]);
+    let (secs, millis) = (num(secs)?, num(&millis)?);
     // Days from the civil date (Howard Hinnant's algorithm).
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -355,6 +432,6 @@ pub fn iso(s: &str) -> Result<Timestamp, String> {
     let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    let ms = ((days * 24 + num(hh)?) * 60 + num(mm)?) * 60_000 + (secs * 1000.0).round() as i64;
+    let ms = (((days * 24 + num(hh)?) * 60 + num(mm)?) * 60 + secs) * 1000 + millis;
     Ok(Timestamp(ms))
 }

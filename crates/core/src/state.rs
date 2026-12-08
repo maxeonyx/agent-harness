@@ -2905,7 +2905,8 @@ impl State {
     /// its description reads; the roles read from its resources; and whether it
     /// is superseded. A limb from before limbs were per machine holds only
     /// its old definition and its calls.
-    /// The bytes of the values the call rows name ([`LimbRow::Value`]) are
+    /// The bytes of the values the call rows and the watch row name
+    /// ([`LimbRow::Value`]) are
     /// the store's, so the brain adds them.
     pub fn limb_rows(&self, limb: LimbId) -> BTreeMap<LimbKey, LimbRow> {
         let mut workdirs: BTreeMap<PathBuf, LimbRow> = BTreeMap::new();

@@ -34,10 +34,32 @@ pub struct Polled {
 /// that could not be read, such as a pull request that no longer exists).
 pub struct Answer {
     pub data: Value,
-    pub errors: Vec<String>,
+    pub errors: Vec<Error>,
     /// Rate-limit points this query cost, and those left this hour.
     pub cost: u64,
     pub remaining: u64,
+}
+
+/// A part of a GraphQL answer that could not be read.
+pub struct Error {
+    /// `NOT_FOUND`, `FORBIDDEN` (a SAML organisation the token is not
+    /// authorised for), and so on; empty where GitHub gives none.
+    pub kind: String,
+    pub message: String,
+    /// The alias the error is under: `t0` for a watched pull request,
+    /// `s0` for a search; empty for the whole query.
+    pub alias: String,
+}
+
+impl Error {
+    /// Why the source could not be read, from this error.
+    pub fn unseen(&self) -> Unseen {
+        let said = format!("GitHub: {} ({})", self.message, self.kind);
+        match self.kind.as_str() {
+            "FORBIDDEN" => Unseen::SignedOut(said),
+            _ => Unseen::Malformed(said),
+        }
+    }
 }
 
 impl Api<'_> {
@@ -70,14 +92,16 @@ impl Api<'_> {
         let (_, _, body) = self.send("POST", "/graphql", &headers, body.as_bytes())?;
         let mut answer: Value = serde_json::from_slice(&body)
             .map_err(|e| Unseen::Malformed(format!("GitHub's GraphQL answer: {e}")))?;
-        let errors: Vec<(String, String)> = (answer["errors"].as_array().into_iter().flatten())
-            .map(|e| {
-                let kind = e["type"].as_str().unwrap_or_default().to_owned();
-                let message = e["message"].as_str().unwrap_or_default().to_owned();
-                (kind, message)
+        // An error with no type or message is still an error: it fails
+        // what it is under with what GitHub did say.
+        let errors: Vec<Error> = (answer["errors"].as_array().into_iter().flatten())
+            .map(|e| Error {
+                kind: e["type"].as_str().unwrap_or_default().to_owned(),
+                message: e["message"].as_str().unwrap_or_default().to_owned(),
+                alias: e["path"][0].as_str().unwrap_or_default().to_owned(),
             })
             .collect();
-        if let Some((_, message)) = errors.iter().find(|(kind, _)| kind == "RATE_LIMITED") {
+        if let Some(Error { message, .. }) = errors.iter().find(|e| e.kind == "RATE_LIMITED") {
             let until = (answer["data"]["rateLimit"]["resetAt"].as_str())
                 .and_then(|at| crate::rules::iso(at).ok());
             return Err(match until {
@@ -87,17 +111,18 @@ impl Api<'_> {
         }
         let data = answer["data"].take();
         if data.is_null() {
-            let said: Vec<&str> = errors.iter().map(|(_, m)| m.as_str()).collect();
+            let said: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
             return Err(Unseen::Malformed(format!(
                 "GitHub's GraphQL answer has no data: {}",
                 said.join("; ")
             )));
         }
+        // The points feed only the log line, so a missing figure shows 0.
         let limit = &data["rateLimit"];
         Ok(Answer {
             cost: limit["cost"].as_u64().unwrap_or_default(),
             remaining: limit["remaining"].as_u64().unwrap_or_default(),
-            errors: errors.into_iter().map(|(_, m)| m).collect(),
+            errors,
             data,
         })
     }

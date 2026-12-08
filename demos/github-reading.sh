@@ -5,6 +5,9 @@
 # - pull request 344 as a reading: its state, whose move, as of when;
 # - the next projection: nothing new stated, the same reading unchanged
 #   as of a later time;
+# - the search dropped from the settings: every pull request held is
+#   still read, by name, since a held reading that has not ended stays
+#   watched;
 # - a bad token: GitHub `Unseen` (signed out), last read where it was,
 #   the reading still there;
 # - the token restored: read again at once, unchanged as of now.
@@ -21,8 +24,9 @@ gh auth token >/dev/null || { echo "needs a gh login: gh auth login" >&2; exit 1
 
 pr=github.com/pr:maxeonyx/agent-harness#344
 # A projection every 20 s, so the demo need not wait ten minutes.
-settings() { jq -cn --argjson token "$1" '{searches: ["repo:maxeonyx/agent-harness is:pr is:open"], every: 20000, token: $token}'; }
-up() { drive up scripted --offer "github=$(settings "$1")" >/dev/null; }
+search='["repo:maxeonyx/agent-harness is:pr is:open"]'
+settings() { jq -cn --argjson token "$1" --argjson searches "$2" '{searches: $searches, every: 20000, token: $token}'; }
+up() { drive up scripted --offer "github=$(settings "$1" "${2:-$search}")" >/dev/null; }
 view() { curl -sk "https://127.0.0.1:$(cat "$at/port")/view" | jq '.rows.harness.Harness.outside'; }
 # The outside row, once the jq test `$1` holds of it.
 until_view() {
@@ -54,6 +58,15 @@ echo "== The next projection, 20 s later: nothing new is stated"
 out=$(until_view "([.sweeps[] | select(.sweep.outcome.Read) | .at] | max) > $first")
 echo "$out" | it
 echo "read at $(when "$(echo "$out" | it | jq .read_at)") still, unchanged as of $(when "$(echo "$out" | it | jq .as_of)"); refused: $(echo "$out" | jq -c .refused)"
+
+echo
+echo "== The search is dropped: what the brain holds is still read, by name"
+held=$(echo "$out" | jq '.known | length')
+before=$(echo "$out" | read_sweep)
+up '["gh", "auth", "token"]' '[]'
+out=$(until_view "([.sweeps[] | select(.sweep.outcome.Read) | .at] | max) > $before")
+echo "$out" | it
+echo "$held held; the sweep with no search confirmed $(echo "$out" | jq '[.sweeps[] | select(.sweep.outcome.Read) | .sweep.outcome.Read.confirmed | length] | max'); stale: $(echo "$out" | jq -c '[.known[].known.stale] | unique')"
 
 echo
 echo "== The token goes bad (the brain relaunches with the set given 'bad')"
