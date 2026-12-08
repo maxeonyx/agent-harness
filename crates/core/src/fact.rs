@@ -340,9 +340,14 @@ pub enum Rejected {
     /// Names an identity the brain has never seen.
     Unknown,
     /// Creates an identity that already exists, a second role or limb of
-    /// one name, or a second connected reader of one outside source, or
-    /// runs a call the brain runs a second time.
+    /// one name, or runs a call the brain runs a second time.
     Exists,
+    /// Describes a limb as reading `source`, which the connected limb
+    /// `reader` reads already: each source has one writer.
+    Read {
+        source: crate::outside::Source,
+        reader: LimbId,
+    },
     /// Addresses a task that is done, a call that has settled, or a scope
     /// that has closed.
     Finished,
@@ -443,6 +448,9 @@ impl std::fmt::Display for Rejected {
             }
             Rejected::Malformed(value) => {
                 return write!(f, "value {value} is not what its fact says it is");
+            }
+            Rejected::Read { source, reader } => {
+                return write!(f, "reads {}, which limb {reader} reads already", source.0);
             }
             Rejected::Unplaced(sets) if sets.is_empty() => {
                 "its role has no working directory, so none may be given"

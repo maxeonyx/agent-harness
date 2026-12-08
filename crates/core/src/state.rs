@@ -999,8 +999,11 @@ impl State {
                 // one is refused until the first is gone.
                 let sources = (description.sets.iter()).flat_map(|s| s.sight.reads.iter());
                 for reads in sources {
-                    if self.reader(&reads.source, Some(*limb)).is_some() {
-                        return Err(Rejected::Exists);
+                    if let Some(reader) = self.reader(&reads.source, Some(*limb)) {
+                        return Err(Rejected::Read {
+                            source: reads.source.clone(),
+                            reader,
+                        });
                     }
                 }
                 self.described.insert(
