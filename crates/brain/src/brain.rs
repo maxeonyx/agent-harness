@@ -1335,11 +1335,19 @@ impl Brain {
     }
 
     /// A reading of the plan's usage: Max's call settles with it, and room
-    /// in every window ends a limit's wait early.
+    /// in the plan's windows ends a limit's wait early.
     fn read(&mut self, id: Option<CallId>, reading: Result<BTreeMap<String, Window>, String>) {
-        let lifted = (reading.as_ref().ok())
-            .is_some_and(|r| !r.is_empty() && r.values().all(|w| w.used < 1.0))
-            && self.state().limited(now()).is_some();
+        // The plan's own windows, as a response's quota names them: a
+        // per-model window at its end limits only that model.
+        let room = |r: &BTreeMap<String, Window>| {
+            let plan: Vec<_> = ["five_hour", "seven_day"]
+                .iter()
+                .filter_map(|n| r.get(*n))
+                .collect();
+            !plan.is_empty() && plan.iter().all(|w| w.used < 1.0)
+        };
+        let lifted =
+            reading.as_ref().ok().is_some_and(room) && self.state().limited(now()).is_some();
         let mut batch = Batch {
             values: Vec::new(),
             facts: Vec::new(),
