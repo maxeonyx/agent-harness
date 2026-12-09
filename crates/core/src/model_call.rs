@@ -205,7 +205,8 @@ pub enum Ending {
         retry: Option<Timestamp>,
     },
     /// The subscription's limit refused it: every task on the account waits
-    /// until `until`. Not the task's failure, so it never counts towards
+    /// until `until`, or until a reading of the plan's usage shows room
+    /// ([`crate::fact::Fact::LimitLifted`]). Not the task's failure, so it never counts towards
     /// giving up on it.
     Limited { until: Timestamp },
     /// Nothing was sent: the harness has no claude.ai login, never signed in

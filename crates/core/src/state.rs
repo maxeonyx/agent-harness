@@ -421,7 +421,8 @@ pub struct Stale {
 /// it never counts towards giving up on one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
-    /// The subscription's limit, until it resets ([`Ending::Limited`]).
+    /// The subscription's limit, until it resets ([`Ending::Limited`]) or
+    /// a reading shows it reset early ([`Fact::LimitLifted`]).
     Limited { until: Timestamp },
     /// No claude.ai login since `since`, found by a request
     /// ([`Ending::SignedOut`]) or at a launch ([`Fact::SignedOut`]): until
@@ -1080,6 +1081,13 @@ impl State {
             Fact::SignedOut => {
                 self.signed_out.get_or_insert(record.at);
             }
+            // The reset made the last response's reading of the plan's
+            // usage stale: kept, it would hold every task at Max's cap
+            // until the window's old reset.
+            Fact::LimitLifted => {
+                self.limited_until = None;
+                self.open.quota = None;
+            }
             Fact::Draft(id, event) => self.fold_draft(*id, event, record)?,
             Fact::Page(task, event) => {
                 if !self.tasks.contains_key(task) {
@@ -1254,6 +1262,7 @@ impl State {
                 | Fact::Shutdown { .. }
                 | Fact::SignedIn
                 | Fact::SignedOut
+                | Fact::LimitLifted
                 | Fact::ModelCall(..)
                 | Fact::Call(..)
                 | Fact::Change(_)
@@ -3256,7 +3265,8 @@ impl State {
     /// report it: 0.57 * 100.0 is 56.99999999999999, so a window at
     /// exactly 57% would pass a cap of 57 compared in percent. Only a
     /// response's headers are a reading here, not the usage Max asks for
-    /// at the gauges, and nothing sends while every task waits.
+    /// at the gauges, and nothing sends while every task waits. A
+    /// [`Fact::LimitLifted`] drops the reading, which the reset made stale.
     pub fn capped(&self, now: Timestamp) -> Option<Timestamp> {
         let cap = self.cap();
         let ended = self.quota()?;

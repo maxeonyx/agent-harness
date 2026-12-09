@@ -54,14 +54,19 @@ const TICK: Duration = Duration::from_millis(250);
 /// reach.
 const RESTART: Duration = Duration::from_secs(30);
 
+/// How often the brain reads the plan's usage while the account's limit
+/// holds every task, to learn of a reset before its time.
+const LIMIT_CHECK: Duration = Duration::from_secs(10 * 60);
+
 /// What reaches the loop from the threads it started, from its limbs'
 /// links, and from faces.
 pub enum Event {
     Link(Conn, link::Said),
     FirstByte(ModelCallId),
     Finished(ModelCallId, Result<Finished, harness_provider::Error>),
-    /// A reading of the plan's usage, for Max's call.
-    Usage(CallId, Result<BTreeMap<String, Window>, String>),
+    /// A reading of the plan's usage, for Max's call, or for the brain's
+    /// own while the account's limit holds.
+    Usage(Option<CallId>, Result<BTreeMap<String, Window>, String>),
     /// A signal asking the brain's process to stop.
     Signal(libc::c_int),
     /// The role files as they read now, or why they cannot be read.
@@ -151,6 +156,9 @@ pub struct Brain {
     /// When the loop last looked for a wake: a time after which what the
     /// brain shows changes with no new fact.
     woke: Timestamp,
+    /// When the brain last asked for the plan's usage itself, while the
+    /// account's limit held every task.
+    checked: Option<Instant>,
     /// The model and context of each request without a first byte yet:
     /// fan-out gating.
     cold: HashMap<ModelCallId, (String, HashSet<EntryId>)>,
@@ -286,6 +294,7 @@ impl Brain {
             links: HashMap::new(),
             attached: 1,
             woke: now(),
+            checked: None,
             cold: HashMap::new(),
             requests: HashMap::new(),
             root: None,
@@ -341,6 +350,7 @@ impl Brain {
             self.reap();
             self.work();
             self.wake();
+            self.check_limit();
             self.report();
             match self.inbox.recv_timeout(TICK) {
                 Ok(event) => self.handle(event),
@@ -1191,7 +1201,7 @@ impl Brain {
         let events = self.events.clone();
         thread::spawn(move || {
             let reading = client.usage(&Cancel::new());
-            let _ = events.send(Event::Usage(id, reading));
+            let _ = events.send(Event::Usage(Some(id), reading));
         });
     }
 
@@ -1307,16 +1317,65 @@ impl Brain {
         self.answer(id, batch)
     }
 
-    fn read(&mut self, id: CallId, reading: Result<BTreeMap<String, Window>, String>) {
-        match reading {
-            Ok(reading) => {
+    /// While the account's limit holds every task, read the plan's usage
+    /// every [`LIMIT_CHECK`], so a reset before its time ends the wait.
+    fn check_limit(&mut self) {
+        if self.state().limited(now()).is_none()
+            || self.checked.is_some_and(|at| at.elapsed() < LIMIT_CHECK)
+        {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        let client = self.client.clone();
+        let events = self.events.clone();
+        thread::spawn(move || {
+            let reading = client.usage(&Cancel::new());
+            let _ = events.send(Event::Usage(None, reading));
+        });
+    }
+
+    /// A reading of the plan's usage: Max's call settles with it, and room
+    /// in the plan's windows ends a limit's wait early.
+    fn read(&mut self, id: Option<CallId>, reading: Result<BTreeMap<String, Window>, String>) {
+        // Room in the plan's own windows, as a response's quota names them,
+        // and no full window that resets when the wait ends: that one, even
+        // a per-model window, is the window that refused. A per-model
+        // window full until another time limits only its own model.
+        let room = |r: &BTreeMap<String, Window>, until: Timestamp| {
+            let plan: Vec<_> = ["five_hour", "seven_day"]
+                .iter()
+                .filter_map(|n| r.get(*n))
+                .collect();
+            let refusing = |w: &Window| {
+                w.used >= 1.0 && w.resets.is_some_and(|at| (at.0 - until.0).abs() < 60_000)
+            };
+            !plan.is_empty() && plan.iter().all(|w| w.used < 1.0) && !r.values().any(refusing)
+        };
+        let lifted = (self.state().limited(now()))
+            .is_some_and(|until| reading.as_ref().is_ok_and(|r| room(r, until)));
+        let mut batch = Batch {
+            values: Vec::new(),
+            facts: Vec::new(),
+        };
+        if lifted {
+            batch.facts.push(Fact::LimitLifted);
+        }
+        match (id, reading) {
+            (Some(id), Ok(reading)) => {
                 let (values, outcome) = web::usage(&reading, now());
-                self.append(Batch {
-                    values,
-                    facts: vec![Fact::Call(id, CallEvent::Settled(outcome))],
-                });
+                batch.values = values;
+                batch
+                    .facts
+                    .push(Fact::Call(id, CallEvent::Settled(outcome)));
             }
-            Err(why) => self.fail_call(id, &format!("Could not read the plan's usage: {why}")),
+            (Some(id), Err(why)) => {
+                return self.fail_call(id, &format!("Could not read the plan's usage: {why}"));
+            }
+            (None, Err(why)) => errln!("harness-brain: reading the plan's usage: {why}"),
+            (None, Ok(_)) => {}
+        }
+        if !batch.facts.is_empty() {
+            self.append(batch);
         }
     }
 
