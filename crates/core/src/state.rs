@@ -421,7 +421,8 @@ pub struct Stale {
 /// it never counts towards giving up on one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
-    /// The subscription's limit, until it resets ([`Ending::Limited`]).
+    /// The subscription's limit, until it resets ([`Ending::Limited`]) or
+    /// a reading shows it reset early ([`Fact::LimitLifted`]).
     Limited { until: Timestamp },
     /// No claude.ai login since `since`, found by a request
     /// ([`Ending::SignedOut`]) or at a launch ([`Fact::SignedOut`]): until
@@ -1080,6 +1081,9 @@ impl State {
             Fact::SignedOut => {
                 self.signed_out.get_or_insert(record.at);
             }
+            Fact::LimitLifted => {
+                self.limited_until = None;
+            }
             Fact::Draft(id, event) => self.fold_draft(*id, event, record)?,
             Fact::Page(task, event) => {
                 if !self.tasks.contains_key(task) {
@@ -1254,6 +1258,7 @@ impl State {
                 | Fact::Shutdown { .. }
                 | Fact::SignedIn
                 | Fact::SignedOut
+                | Fact::LimitLifted
                 | Fact::ModelCall(..)
                 | Fact::Call(..)
                 | Fact::Change(_)

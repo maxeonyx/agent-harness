@@ -180,6 +180,11 @@ pub enum Fact {
     /// Stated by the brain, in its opening, unless every role runs on the
     /// scripted model, which needs no login.
     SignedOut,
+    /// A reading of the plan's usage shows room in every window while a
+    /// [`crate::model_call::Ending::Limited`] wait has not reached its end:
+    /// the plan was reset early, so the wait ends now. Stated by the brain,
+    /// from Max's reading at the gauges or its own while it waits.
+    LimitLifted,
     /// What an outside source says about a thing, now that it changed.
     /// Stated by the limb whose description reads the source.
     Reading(Reading),
@@ -220,7 +225,8 @@ impl Fact {
             })
             | Fact::Shutdown { within: _ }
             | Fact::SignedIn
-            | Fact::SignedOut => {}
+            | Fact::SignedOut
+            | Fact::LimitLifted => {}
             Fact::Task(_, event) => event.values(&mut values),
             Fact::ModelCall(_, event) => event.values(&mut values),
             Fact::Call(_, event) => event.values(&mut values),
