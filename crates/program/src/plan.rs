@@ -221,11 +221,12 @@ fn shown(state: &State, owing: &Owing, now: Timestamp) -> String {
             said.push_str(&format!("\n- {} `{}` ({kind}{dropped})", g.name, g.id));
         }
     }
-    let open = state.proposals(now);
-    if !open.is_empty() {
+    let open = (state.proposals(now).iter())
+        .filter(|o| o.became.is_none())
+        .count();
+    if open > 0 {
         said.push_str(&format!(
-            "\n\n{} proposals wait on him to accept or decline.",
-            open.len()
+            "\n\n{open} proposals wait on him to accept or decline."
         ));
     }
     said.push_str(&format!(

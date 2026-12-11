@@ -40,6 +40,20 @@
   #owed .n.gold.late .gl u { background: linear-gradient(90deg, #6a0a0640, #6a0a0600 9%, #6a0a0600 91%, #6a0a0640), radial-gradient(130% 55% at 50% 0%, #ffd9cf70, #ffd9cf00 60%), linear-gradient(#e0644d, #cc4330 30%, #b8341f 58%, #a02818 80%, #b8402c); }
   #owed .n.gold.late b, #owed .n.gold.late .due, #owed .n.gold.late .num, #owed .n.gold.late .ic, #owed .n.gold.late .av { color: #fff; text-shadow: 0 1px 1px #4a0603b0, 0 0 2px #4a060360; filter: drop-shadow(0 1px 1px #4a0603b0); }
 
+  /* Read long enough ago that it may have moved: its age on the line, the gold dimmed. */
+  #owed .n .aged { display: block; font-size: 11.5px; font-weight: 600; color: #7a4c00b0; }
+  #owed .n.stale .gl i, #owed .n.stale .gl u { filter: saturate(.45) brightness(1.04); }
+  #owed .gone-group { border: 1.5px dashed #c9b98f; border-radius: 9px; padding: 6px 8px; }
+  #owed .gone-group summary { display: flex; align-items: center; gap: 10px; cursor: pointer; color: #5a4c33; }
+  #owed .gone-group summary b { flex: 1; font-size: 13.5px; }
+  #owed .gone-group[open] summary { margin-bottom: 8px; }
+  #owed .gone-group .n { margin-bottom: 8px; }
+  #owed .gone-card { border-left: 5px solid #8aa6a8; }
+  #owed .earlier { margin-top: 14px; }
+  #owed .earlier summary { cursor: pointer; color: var(--muted); margin: 4px 6px; }
+  #owed .earlier .row { flex-wrap: wrap; }
+  #owed .earlier .row small { color: var(--muted); }
+
   /* Who waits, by initials. */
   #owed .av { flex: none; margin-left: auto; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font: 700 10.5px var(--sans); letter-spacing: .02em; background: #efe6d2; color: #5a4c33; box-shadow: inset 0 0 0 1px #d8cbb0; }
 

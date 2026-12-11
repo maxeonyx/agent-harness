@@ -10,11 +10,16 @@
 //! - a [`Reading`] of each open item, as the thing
 //!   `<source>/item:<stream>/<id>`, whose [`Says`] differs from the version
 //!   in the limb's watch row;
-//! - a reading that ends each item the brain holds open and the streams no
-//!   longer hold open: kind `done` is done, and an item gone from its
-//!   stream is closed, as underview closes it. Its words are the last ones
-//!   this set read, kept in its state directory;
-//! - one [`Sweep`] confirming everything it read, at the version it found.
+//! - a reading that ends each item the brain holds open whose kind is now
+//!   `done`: underview's own word that it is done;
+//! - one [`Sweep`] confirming everything it read, at the version it found,
+//!   and naming each held item it could not read ([`Unread`]).
+//!
+//! Gone from its stream is never done (agents edit these files, and an
+//! item can vanish in a rewrite): an item missing from a stream that read
+//! whole is [`Unread::NotFound`], and an item whose stream file is gone or
+//! does not parse is [`Unread::Unreachable`]. Either keeps its line, marked
+//! since when, until it is read again or Max lets it go.
 //!
 //! An item whose url is a pull request on GitHub stands for it
 //! ([`Says::about`]): what Max owes is keyed by the pull request, and once
@@ -35,15 +40,21 @@
 //! read: agents write these files, and a line's age orders what Max owes,
 //! so an item's age is when the brain first read it.
 //!
-//! A stream that cannot be read or parsed makes the pass a [`Sweep`] that
-//! saw nothing ([`Unseen`]), so no item ends by the reader failing.
+//! A streams directory that cannot be read makes the pass a [`Sweep`] that
+//! saw nothing ([`Unseen`]). An item that does not parse (a day that is not
+//! a day) is that item's [`Unread::Malformed`], and the rest of its stream
+//! stands.
+//!
+//! It keeps nothing of its own: what it has stated is the brain's watch
+//! row, so a kill mid-pass is a pass not finished, and the next one states
+//! what the brain does not hold.
 //!
 //! Offered as `underview={"dir": PATH, "source": "underview.HOST",
 //! "every": MS, "zone": "+13:00"}`; `every` defaults to thirty seconds and
 //! `zone`, the zone its days are in, to UTC.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,7 +65,7 @@ use harness_core::id::{Timestamp, ValueId};
 use harness_core::limb::{self, LimbKey, LimbRow, Offer};
 use harness_core::outside::{
     Ended, Handle, Outcome, Party, Performer, Reading, Reads, Says, Sight, Source, Sweep, Thing,
-    Unseen,
+    Unread, Unseen,
 };
 use harness_core::resource::{ResourceKey, Version};
 use harness_core::value::Bytes;
@@ -115,7 +126,6 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
             rules: RULES,
             build: BuildId::of(&bytes),
         },
-        kept: opening.state.join("last.json"),
     };
     std::thread::spawn(move || reader.run());
     Ok(Arc::new(Underview {
@@ -222,17 +232,10 @@ struct Reader {
     shared: Arc<Shared>,
     voice: Arc<Voice>,
     by: Performer,
-    /// The last words read of each open item, so an item gone from its
-    /// stream ends with them.
-    kept: PathBuf,
 }
 
 impl Reader {
     fn run(&self) {
-        let mut last: BTreeMap<Thing, Says> = std::fs::read(&self.kept)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Vec<(Thing, Says)>>(&b).ok())
-            .map_or_else(BTreeMap::new, |pairs| pairs.into_iter().collect());
         loop {
             let (settings, watched) = {
                 let mut inner = lock(&self.shared.inner);
@@ -248,7 +251,7 @@ impl Reader {
                 )
             };
             let outcome = match read(&settings) {
-                Ok(read) => self.state(read, &watched, &mut last),
+                Ok(read) => self.state(read, &watched),
                 Err(why) => Outcome::Unseen(why),
             };
             if let Outcome::Unseen(why) = &outcome {
@@ -273,24 +276,31 @@ impl Reader {
     }
 
     /// States the readings of one pass, before its sweep: each open item
-    /// that changed, and each held one that ended. What it confirms.
-    fn state(
-        &self,
-        read: BTreeMap<Thing, Says>,
-        watched: &BTreeMap<Thing, Option<ValueId>>,
-        last: &mut BTreeMap<Thing, Says>,
-    ) -> Outcome {
+    /// that changed, and each held one that is done. What it confirms, and
+    /// each held item it could not read.
+    fn state(&self, read: Read, watched: &BTreeMap<Thing, Option<ValueId>>) -> Outcome {
         let mut batch = Batch {
             facts: Vec::new(),
             values: Vec::new(),
         };
         let mut confirmed = BTreeMap::new();
-        let gone: Vec<_> = (watched.iter())
-            .filter(|(thing, held)| held.is_some() && !read.contains_key(*thing))
-            .map(|(thing, _)| (thing.clone(), closed(thing, last.get(thing))))
-            .collect();
-        for (thing, says) in read.into_iter().chain(gone) {
+        let mut unread = BTreeMap::new();
+        for (thing, held) in watched {
+            if held.is_some() && !read.items.contains_key(thing) {
+                unread.insert(thing.clone(), read.why_missing(thing));
+            }
+        }
+        for (thing, says) in read.items {
             let held = watched.get(&thing).copied().flatten();
+            let says = match says {
+                Ok(says) => says,
+                Err(why) => {
+                    if held.is_some() {
+                        unread.insert(thing, Unread::Malformed(why));
+                    }
+                    continue;
+                }
+            };
             if says.ended.is_some() && held.is_none() {
                 // Ended before the brain ever held it open: nothing to end.
                 continue;
@@ -300,10 +310,6 @@ impl Reader {
             };
             let id = ValueId::of(&bytes);
             confirmed.insert(thing.clone(), id);
-            match says.ended {
-                Some(_) => last.remove(&thing),
-                None => last.insert(thing.clone(), says),
-            };
             if held == Some(id) {
                 continue;
             }
@@ -321,18 +327,11 @@ impl Reader {
                 batch.facts.len(),
                 confirmed.len()
             );
-            let pairs: Vec<_> = last.iter().collect();
-            if let Err(why) = serde_json::to_vec(&pairs)
-                .map_err(|e| e.to_string())
-                .and_then(|b| std::fs::write(&self.kept, b).map_err(|e| e.to_string()))
-            {
-                eprintln!("underview: {}: {why}", self.kept.display());
-            }
             self.voice.say(batch);
         }
         Outcome::Read {
             confirmed,
-            unread: BTreeMap::new(),
+            unread,
             withheld: Vec::new(),
         }
     }
@@ -367,34 +366,71 @@ struct Item {
     starts: Option<String>,
 }
 
-/// Every item of every stream.
-fn read(settings: &Settings) -> Result<BTreeMap<Thing, Says>, Unseen> {
+/// What one pass read: every item of every stream that parsed, each with
+/// what it says or why it does not parse, the streams read whole, and the
+/// files that could not be read.
+struct Read {
+    items: BTreeMap<Thing, Result<Says, String>>,
+    streams: BTreeSet<String>,
+    failed: Vec<String>,
+}
+
+impl Read {
+    /// Why a held item is not among those read: gone from a stream that
+    /// read whole, or its stream not read.
+    fn why_missing(&self, thing: &Thing) -> Unread {
+        let stream = thing.name.split_once('/').map_or("", |(s, _)| s);
+        if self.streams.contains(stream) {
+            Unread::NotFound
+        } else if self.failed.is_empty() {
+            Unread::Unreachable(format!("no stream file holds the stream {stream:?}"))
+        } else {
+            Unread::Unreachable(self.failed.join("; "))
+        }
+    }
+}
+
+/// Every item of every stream. Only the directory itself failing is the
+/// whole pass's failure; a file that fails is its own items' only.
+fn read(settings: &Settings) -> Result<Read, Unseen> {
     let dir = settings.dir.join("streams");
-    let unreachable =
-        |p: &Path, e: std::io::Error| Unseen::Unreachable(format!("{}: {e}", p.display()));
-    let malformed = |p: &Path, e: String| Unseen::Malformed(format!("{}: {e}", p.display()));
-    let mut found = BTreeMap::new();
-    for entry in std::fs::read_dir(&dir).map_err(|e| unreachable(&dir, e))? {
-        let path = entry.map_err(|e| unreachable(&dir, e))?.path();
+    let mut read = Read {
+        items: BTreeMap::new(),
+        streams: BTreeSet::new(),
+        failed: Vec::new(),
+    };
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| Unseen::Unreachable(format!("{}: {e}", dir.display())))?;
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => return Err(Unseen::Unreachable(format!("{}: {e}", dir.display()))),
+        };
         if path.extension().is_none_or(|e| e != "json") {
             continue;
         }
-        let bytes = std::fs::read(&path).map_err(|e| unreachable(&path, e))?;
-        let stream: Stream =
-            serde_json::from_slice(&bytes).map_err(|e| malformed(&path, e.to_string()))?;
+        let stream = std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice::<Stream>(&bytes).map_err(|e| e.to_string()));
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(why) => {
+                read.failed.push(format!("{}: {why}", path.display()));
+                continue;
+            }
+        };
         for item in stream.items {
             let key = format!("{}/{}", stream.id, item.id);
-            let says =
-                says(settings, &item).map_err(|e| malformed(&path, format!("{key}: {e}")))?;
             let thing = Thing {
                 source: settings.source.clone(),
                 kind: "item".into(),
                 name: key,
             };
-            found.insert(thing, says);
+            read.items.insert(thing, says(settings, &item));
         }
+        read.streams.insert(stream.id);
     }
-    Ok(found)
+    Ok(read)
 }
 
 /// What one item says: the table in this crate's doc.
@@ -434,34 +470,6 @@ fn says(settings: &Settings, item: &Item) -> Result<Says, String> {
         waits: Vec::new(),
         since: None,
     })
-}
-
-/// An item the streams no longer hold: closed, with the last words read of
-/// it, or with only its name if this set never read it.
-fn closed(thing: &Thing, last: Option<&Says>) -> Says {
-    let name = thing.name.rsplit('/').next().unwrap_or(&thing.name);
-    let says = last.cloned().unwrap_or_else(|| Says {
-        name: name.into(),
-        title: name.into(),
-        url: None,
-        state: String::new(),
-        whose: Party::Nobody,
-        parties: Vec::new(),
-        failing: false,
-        ended: None,
-        due: None,
-        not_before: None,
-        details: Vec::new(),
-        about: None,
-        waits: Vec::new(),
-        since: None,
-    });
-    Says {
-        state: "closed".into(),
-        whose: Party::Nobody,
-        ended: Some(Ended::Done(None)),
-        ..says
-    }
 }
 
 /// A time (`2026-12-03T10:00:00+13:00`), or a day (`2026-12-01`) in

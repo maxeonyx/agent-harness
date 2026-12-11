@@ -10,6 +10,9 @@
 # - He takes up the chat's reply: it replaces the take.
 # - #52 leaves (he reviewed it in GitHub's page): taking it again is
 #   refused, and so is saying a chat is done (his words are its check).
+# - He takes #51, and Ana merges it underneath him: it stays what he has
+#   taken, listed as left with "merged" by Ana and when, and no code takes
+#   the next line for him.
 brain=one-taken
 source "$(dirname "$0")/owed-lib.sh"
 up
@@ -58,4 +61,17 @@ check "[[ \$(attention | jq -r .taken) == 'reply:$chat' ]]" "the chat's reply is
 done=$(max finished "reply:$chat" | tail -1 || true)
 echo "  saying the chat is done at the face: $done"
 check "[[ '$done' == refused:* ]]" "a chat is not finished from the face: his words are its check"
+
+echo
+echo "== He takes #51; Ana merges it underneath him"
+max took "$(thing 51)" | tail -1
+until_owed ".taken == \"$(thing 51)\""
+merged="[{who: $ana, relation: \"merged\", since: $((t0 + 12000))}]"
+read_pr 51 "$(pr 51 "Split the fold" merged '"Nobody"' '[]' null '{Done: null}' | sed "s/parties: \[\]/parties: $merged/")" $((t0 + 12000))
+until_owed '.lines | length == 1'
+owed
+attention | jq -r '.left[] | "  left: \(.owed)  \(.known.says.state) by \(.by.who.name) at \(.by.since)"'
+check "[[ \$(attention | jq -r .taken) == '$(thing 51)' ]]" "#51 is still what he has taken, though it left: his page says how"
+check "[[ \$(attention | jq -r '.left[0] | \"\\(.owed) \\(.known.says.state) \\(.by.who.name) \\(.by.since)\"') == '$(thing 51) merged ana-example $((t0 + 12000))' ]]" "it is listed as left: merged, by Ana, and when"
+check "[[ \$(attention | jq -r '.taken as \$t | [.lines[].owed] | index(\$t)') == null ]]" "no line is taken for him: the next waits for him to take it"
 echo "PASS"

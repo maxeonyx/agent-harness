@@ -11,6 +11,8 @@
 #   still says it is his: it stays, marked said-done, never gone.
 # - GitHub's login expires: #23 stays, aged (stale: Unseen). Nothing
 #   leaves by silence.
+# - He says #21 is done after it left: kept, never refused (a word of his
+#   that does not apply now is a view's to judge), and nothing moves.
 brain=ask-leaves
 source "$(dirname "$0")/owed-lib.sh"
 up
@@ -56,5 +58,9 @@ owed
 check "[[ \$(attention | jq '.lines | length') == 1 ]]" "#23 stays while the reader cannot read"
 
 echo
-echo "== Finishing what has left is refused"
-max finished "$(thing 21)" || true
+echo "== He says #21 is done after it left: kept, never refused, and nothing moves"
+said=$(max finished "$(thing 21)" | tail -1 || true)
+echo "  $said"
+check "[[ '$said' == included ]]" "his word is not refused for a reason that can change"
+check "[[ \$(attention | jq -c '[.lines[].owed]') == '[\"$(thing 23)\"]' ]]" "#21 does not come back; #23 is still the one line"
+echo "PASS"

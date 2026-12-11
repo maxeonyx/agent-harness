@@ -9,12 +9,13 @@ use imbl::{OrdMap, OrdSet};
 
 use super::{State, minted};
 use crate::attention::{
-    Goal, GoalId, GoalOrder, Line, Owed, Owing, Place, Plan, Proposal, Subject,
+    Became, Goal, GoalId, GoalOrder, LeftLine, Line, Offered, Owed, Owing, Place, Plan, Proposal,
+    Subject,
 };
 use crate::delivery::Content;
 use crate::fact::{Author, Fact, Rejected, Stated};
 use crate::id::{TaskId, Timestamp};
-use crate::outside::{Party, Thing};
+use crate::outside::{Stale, Thing};
 use crate::task::{Abandoner, Mode, Outcome, Task};
 
 /// What the brain holds of Max's attention.
@@ -29,9 +30,10 @@ pub(super) struct Attention {
     serves: OrdMap<Owed, GoalId>,
     /// What each owed thing waits on.
     needs: OrdMap<Owed, OrdSet<Owed>>,
-    /// Each agent's newest proposal about each subject that he has not
-    /// declined, and when it was made.
-    proposals: OrdMap<(Subject, TaskId), (Proposal, Timestamp)>,
+    /// Each agent's proposals about each subject that he has not declined,
+    /// each with when it was made, oldest first: the last is open, each
+    /// earlier one was replaced by the next, and is kept a day after that.
+    proposals: OrdMap<(Subject, TaskId), Vec<(Proposal, Timestamp)>>,
     /// Chats that stopped while he and they were mid-conversation, and
     /// since when: each stays a line he owes until he dismisses it or the
     /// chat is live again.
@@ -70,13 +72,13 @@ impl State {
                 }
                 self.attention.taken = Some(took.owed.clone());
             }
+            // Never refused for a thing: a word of his that does not apply
+            // now (it left as he pressed) is kept, and the view decides when
+            // it counts.
             Fact::Finished(finished) => {
                 let Owed::Thing(thing) = &finished.owed else {
                     return self.dismiss(&finished.owed);
                 };
-                if self.owed(now).get(&finished.owed).is_none() {
-                    return Err(Rejected::NotOwed);
-                }
                 self.attention.said_done.insert(thing.clone(), now);
                 if self.attention.taken.as_ref() == Some(&finished.owed) {
                     self.attention.taken = None;
@@ -155,19 +157,40 @@ impl State {
                     }
                 }
                 let key = (proposal.plan.subject(), proposal.by);
-                (self.attention.proposals).insert(key, (proposal.clone(), now));
+                let mut kept = (self.attention.proposals.get(&key).cloned()).unwrap_or_default();
+                // The same proposal again is no change.
+                if kept.last().is_some_and(|(p, _)| p == proposal) {
+                    return Ok(());
+                }
+                kept.push((proposal.clone(), now));
+                // A replaced one is kept a day after its replacement.
+                let since = Timestamp(now.0 - DAY);
+                let replaced_at = |i: usize, kept: &[(Proposal, Timestamp)]| kept[i + 1].1;
+                let keep_from = (0..kept.len() - 1)
+                    .find(|&i| replaced_at(i, &kept) >= since)
+                    .unwrap_or(kept.len() - 1);
+                kept.drain(..keep_from);
+                self.attention.proposals.insert(key, kept);
             }
-            // He declines what he saw: every proposal of exactly this plan,
-            // whoever made it. One that has since been replaced is gone
-            // already, and its replacement stands for him to see.
+            // He declines what he saw, and it never fails: an open proposal
+            // of exactly this plan goes with its history; a replaced one of
+            // it goes alone, and its replacement stays open for him to see.
             Fact::Declined(plan) => {
                 let proposals = &mut self.attention.proposals;
-                let seen: Vec<_> = (proposals.iter())
-                    .filter(|(_, (proposal, _))| &proposal.plan == plan)
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for key in seen {
-                    proposals.remove(&key);
+                let keys: Vec<_> = proposals.keys().cloned().collect();
+                for key in keys {
+                    let Some(kept) = proposals.get(&key) else {
+                        continue;
+                    };
+                    if kept.last().is_some_and(|(p, _)| &p.plan == plan) {
+                        proposals.remove(&key);
+                    } else if kept.iter().any(|(p, _)| &p.plan == plan) {
+                        let rest = (kept.iter())
+                            .filter(|(p, _)| &p.plan != plan)
+                            .cloned()
+                            .collect();
+                        proposals.insert(key, rest);
+                    }
                 }
             }
             Fact::Ranking(_) | Fact::Focus(_) => {}
@@ -193,26 +216,23 @@ impl State {
     }
 
     /// A task changes to `new`, from a task that was `done` and owed him
-    /// a word since `owed`. A chat that fails, or is stopped
-    /// by the task that owns it, while it owed him a word or faced him
-    /// stays owed: what was between them did not end. One that is live
-    /// again owes him by its own state.
+    /// a word since `owed`. A chat that ends while it owed him a word or
+    /// faced him (it failed, its owner stopped it, it finished) stays owed:
+    /// what was between them did not end. Only his own stop of it ends it
+    /// with it. One that is live again owes him by its own state.
     pub(super) fn chat_changed(&mut self, done: bool, owed: Option<Timestamp>, new: &Task) {
         if !new.is_done() {
             self.attention.stopped.remove(&new.id);
             return;
         }
-        let broke = matches!(
+        let his = matches!(
             new.outcome(),
-            Some(
-                Outcome::Failed { .. }
-                    | Outcome::Abandoned {
-                        by: Abandoner::Owner,
-                        ..
-                    }
-            )
+            Some(Outcome::Abandoned {
+                by: Abandoner::Max,
+                ..
+            })
         );
-        if !done && broke && (owed.is_some() || new.mode == Mode::UserFacing) {
+        if !done && !his && (owed.is_some() || new.mode == Mode::UserFacing) {
             let since = owed.unwrap_or(new.since);
             self.attention.stopped.insert(new.id, since);
         }
@@ -224,35 +244,46 @@ impl State {
             || (self.attention.proposals.keys()).any(|(s, _)| s == &Subject::Goal(*id))
     }
 
-    /// The proposals he has not declined that would change something if
-    /// he accepted them, oldest first, with when each was made. One about
-    /// a thing he no longer owes is not shown.
-    pub fn proposals(&self, now: Timestamp) -> Vec<(&Proposal, Timestamp)> {
+    /// The proposals he has not declined, oldest first, with what became
+    /// of each: open while it would change something if he accepted it,
+    /// replaced by its agent's newer one (kept a day), or about a thing he
+    /// no longer owes. One he has made so himself is not listed.
+    pub fn proposals(&self, now: Timestamp) -> Vec<Offered<'_>> {
         let a = &self.attention;
         let owing = self.owed(now);
         let owed = |o: &Owed| owing.get(o).is_some();
-        let mut open: Vec<(&Proposal, Timestamp)> = (a.proposals.values())
-            .filter(|(p, _)| match &p.plan {
-                Plan::Serves(serves) => owed(&serves.owed),
-                Plan::Needs(needs) => owed(&needs.owed),
-                Plan::Goal(_) | Plan::GoalOrder(_) => true,
-            })
-            .filter(|(p, _)| match &p.plan {
-                Plan::Goal(goal) => a.goals.get(&goal.id) != Some(goal),
-                Plan::GoalOrder(order) => a.order.as_ref() != Some(order),
-                Plan::Serves(serves) => a.serves.get(&serves.owed).copied() != serves.goal,
-                Plan::Needs(needs) => {
-                    let holds = a
-                        .needs
-                        .get(&needs.owed)
-                        .is_some_and(|on| on.contains(&needs.on));
-                    holds != needs.holds
-                }
-            })
-            .map(|(p, at)| (p, *at))
-            .collect();
-        open.sort_by_key(|(_, at)| *at);
-        open
+        let holds = |plan: &Plan| match plan {
+            Plan::Goal(goal) => a.goals.get(&goal.id) == Some(goal),
+            Plan::GoalOrder(order) => a.order.as_ref() == Some(order),
+            Plan::Serves(serves) => a.serves.get(&serves.owed).copied() == serves.goal,
+            Plan::Needs(needs) => {
+                let on = a.needs.get(&needs.owed);
+                on.is_some_and(|on| on.contains(&needs.on)) == needs.holds
+            }
+        };
+        let mut listed = Vec::new();
+        for kept in a.proposals.values() {
+            for (i, (proposal, at)) in kept.iter().enumerate() {
+                let about = match &proposal.plan {
+                    Plan::Serves(serves) => Some(&serves.owed),
+                    Plan::Needs(needs) => Some(&needs.owed),
+                    Plan::Goal(_) | Plan::GoalOrder(_) => None,
+                };
+                let became = match kept.get(i + 1) {
+                    Some((_, then)) => Some(Became::Replaced(*then)),
+                    None if about.is_some_and(|o| !owed(o)) => Some(Became::NotOwed),
+                    None if holds(&proposal.plan) => continue,
+                    None => None,
+                };
+                listed.push(Offered {
+                    proposal,
+                    at: *at,
+                    became,
+                });
+            }
+        }
+        listed.sort_by_key(|o| o.at);
+        listed
     }
 
     /// Whether `from` waits on `to`, directly or through others.
@@ -286,7 +317,7 @@ impl State {
                 continue;
             };
             let says = &known.says;
-            if says.ended.is_some() || says.whose_at(now) != Party::Max {
+            if !says.his_at(now) {
                 continue;
             }
             let key = match &says.about {
@@ -295,6 +326,17 @@ impl State {
                 None => thing.clone(),
             };
             let entered = (says.since.or(known.changed_at)).unwrap_or(known.first_read);
+            // Gone from its source, or not readable there: where nothing
+            // can be read, his word that it is done is its check.
+            if let Some(Stale::Unread { since, .. }) = &known.stale
+                && self
+                    .attention
+                    .said_done
+                    .get(&key)
+                    .is_some_and(|at| at >= since)
+            {
+                continue;
+            }
             let owed = Owed::Thing(key);
             if lines.get(&owed).is_some_and(|l| l.entered <= entered) {
                 continue;
@@ -350,8 +392,14 @@ impl State {
             let on = self.attention.needs.get(&line.owed).into_iter().flatten();
             line.needs = on.filter(|on| !self.done(on, now)).cloned().collect();
             line.serves = self.attention.serves.get(&line.owed).copied();
+            let unread = matches!(
+                line.known.as_ref().and_then(|k| k.stale.as_ref()),
+                Some(Stale::Unread { .. })
+            );
             line.place = if !line.waits.is_empty() {
                 Place::Person
+            } else if unread {
+                Place::Unplaced
             } else {
                 match line.serves.as_ref().and_then(position) {
                     Some(at) => Place::Goal(at),
@@ -375,14 +423,48 @@ impl State {
                 }
             }
         }
+        let left = self.taken_off(now, &lines);
         let mut lines: Vec<Line> = lines.into_values().collect();
         lines.sort_by(|a, b| a.key().cmp(&b.key()));
-        let taken = (self.attention.taken.clone()).filter(|t| lines.iter().any(|l| &l.owed == t));
+        let taken = (self.attention.taken.clone())
+            .filter(|t| lines.iter().any(|l| &l.owed == t) || left.iter().any(|l| &l.owed == t));
         Owing {
             lines,
+            left,
             taken,
             ordered: order.is_some(),
         }
+    }
+
+    /// What readings took off his list in the last day and he does not owe
+    /// again, newest first, keyed as his lines are.
+    fn taken_off(&self, now: Timestamp, lines: &BTreeMap<Owed, Line>) -> Vec<LeftLine> {
+        let mut left = Vec::new();
+        for thing in self.things() {
+            let Some(known) = self.known(thing, now) else {
+                continue;
+            };
+            let Some(at) = known.left.filter(|at| at.0 >= now.0 - DAY) else {
+                continue;
+            };
+            let key = match &known.says.about {
+                Some(about) if about != thing && self.known(about, now).is_some() => continue,
+                Some(about) => about.clone(),
+                None => thing.clone(),
+            };
+            let owed = Owed::Thing(key);
+            if lines.contains_key(&owed) {
+                continue;
+            }
+            left.push(LeftLine {
+                owed,
+                title: known.says.title.clone(),
+                at,
+                known,
+            });
+        }
+        left.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.owed.cmp(&b.owed)));
+        left
     }
 
     /// Whether what an owed thing waits on is done: an outside thing whose
@@ -411,6 +493,8 @@ impl State {
         self.attention.order.as_ref()
     }
 }
+
+const DAY: i64 = 86_400_000;
 
 /// An order names only goals `known` knows, each once.
 fn distinct(order: &GoalOrder, known: impl Fn(&GoalId) -> bool) -> Result<(), Rejected> {

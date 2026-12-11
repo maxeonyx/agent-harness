@@ -2,7 +2,8 @@
 # Underview's streams, read by code into the record: an item that is
 # Max's move is a line he owes; one about a pull request is that pull
 # request's line, and GitHub's reading decides it once there is one; an
-# item that leaves its stream leaves what he owes by itself. The streams
+# item underview marks done leaves what he owes by itself (one that only
+# vanishes does not: demos/old-list-gone.sh). The streams
 # are a scratch directory of synthetic items; the reader never writes to
 # it. Scripted model, no cost.
 brain=underview-reads
@@ -31,15 +32,15 @@ owed
 check "[[ \$(attention | jq -r '.lines[0].owed') == '$item1' ]]" "only the seed potatoes are left"
 
 echo
-echo "== The seed potatoes leave their stream; the gate latch becomes his"
-streams "$(item 2 "Fix the gate latch" '"max"' null 4), $(item 3 "Review the irrigation change" '"max"' '"https://github.com/Octo-Org/widgets/pull/40"' 3)"
+echo "== The stream marks the seed potatoes done; the gate latch becomes his"
+streams "{id: \"1\", kind: \"done\", title: \"Order the seed potatoes\", move: \"max\"}, $(item 2 "Fix the gate latch" '"max"' null 4), $(item 3 "Review the irrigation change" '"max"' '"https://github.com/Octo-Org/widgets/pull/40"' 3)"
 until_owed '[.lines[].owed] == ["underview.example/item:garden/2"]'
 owed
-check "[[ \$(attention | jq -r '[.lines[].owed] | index(\"$item1\")') == null ]]" "the seed potatoes left by themselves, with nobody saying done"
+check "[[ \$(attention | jq -r '[.lines[].owed] | index(\"$item1\")') == null ]]" "the seed potatoes left by themselves, done by the stream's own word, with nobody saying done at the face"
 
 echo
 echo "== An agent adds an item and backdates it in the files: it stays below what was read before it"
-streams "$(item 2 "Fix the gate latch" '"max"' null 4), $(item 3 "Review the irrigation change" '"max"' '"https://github.com/Octo-Org/widgets/pull/40"' 3), {id: \"4\", kind: \"task\", title: \"Paint the shed\", move: \"max\", updated: \"2020-01-01T00:00:00Z\"}"
+streams "{id: \"1\", kind: \"done\", title: \"Order the seed potatoes\", move: \"max\"}, $(item 2 "Fix the gate latch" '"max"' null 4), $(item 3 "Review the irrigation change" '"max"' '"https://github.com/Octo-Org/widgets/pull/40"' 3), {id: \"4\", kind: \"task\", title: \"Paint the shed\", move: \"max\", updated: \"2020-01-01T00:00:00Z\"}"
 echo '{"garden/4": {"since": "2020-01-01T00:00:00Z"}}' >"$uv/item-state.json"
 until_owed '.lines | length == 2'
 owed

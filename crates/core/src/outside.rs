@@ -381,6 +381,11 @@ pub enum Unread {
     /// still being written is not malformed until a later pass finds it
     /// unchanged and unfinished.
     Malformed(String),
+    /// The part of the source that holds it could not be read this pass:
+    /// a file that is gone or does not parse, while the rest of the source
+    /// read ("streams/garden.json: no such file"). Not "no such thing":
+    /// the source has not said so.
+    Unreachable(String),
 }
 
 /// Results a pass could not read and the source would not name.
@@ -511,7 +516,9 @@ pub struct Says {
     /// [`Says::whose_at`] derives the wait.
     pub whose: Party,
     /// Who is involved, as the source names them: the author, each
-    /// requested reviewer, each reviewer with their verdict.
+    /// requested reviewer, each reviewer with their verdict. Once it has
+    /// ended, the party whose relation is the state it ended in ended it:
+    /// "merged" by whom, and when ([`Says::ended_by`]).
     pub parties: Vec<Involved>,
     /// Something on it is broken: checks failed, a deploy errored.
     pub failing: bool,
@@ -550,6 +557,18 @@ impl Says {
             Some(start) if self.ended.is_none() && now < start => Party::Time(start),
             _ => self.whose.clone(),
         }
+    }
+
+    /// Whether it is a thing Max owes at `now`: open, and his move.
+    pub fn his_at(&self, now: Timestamp) -> bool {
+        self.ended.is_none() && self.whose_at(now) == Party::Max
+    }
+
+    /// Who ended it, and when, where the source names them: the party
+    /// whose relation is the state it ended in ("merged").
+    pub fn ended_by(&self) -> Option<&Involved> {
+        (self.ended.as_ref())?;
+        self.parties.iter().find(|p| p.relation == self.state)
     }
 
     /// Its mark at `now`: done, then Max's move, then failing, then
@@ -692,6 +711,10 @@ pub struct Known {
     pub as_of: Timestamp,
     /// Why it may be out of date, if it may.
     pub stale: Option<Stale>,
+    /// When a reading took it off what Max owes, on the brain's record,
+    /// while it is still not his: the reading before said it was his move
+    /// (or a thing standing for it did), this one or a later one does not.
+    pub left: Option<Timestamp>,
 }
 
 /// How well a source is seen now: its line on the face's source health
@@ -758,8 +781,14 @@ pub enum Stale {
     /// lower bound, never fresher than the truth (the sweeps that later
     /// confirmed it are replaced, and keeping each thing's last
     /// confirmation would cost a row per thing per pass). "Cannot see
-    /// #12: not found for this account; last read 09:14".
-    Unread { why: Unread, last_read: Timestamp },
+    /// #12: not found for this account; last read 09:14". `since` is when
+    /// a sweep first could not read it, since it was last read: "gone from
+    /// the old list on Tuesday".
+    Unread {
+        why: Unread,
+        last_read: Timestamp,
+        since: Timestamp,
+    },
     /// Its source reads fine, but the newest `Read` sweep did not look at
     /// the version held: the reader no longer watches it, or has not swept
     /// since this reading.

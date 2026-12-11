@@ -925,9 +925,10 @@ fn limb_name(state: &State, limb: LimbId) -> String {
 /// health); the reader facts refused; the sources
 /// no code reads; each import's watermark; the people and any handle two
 /// of them hold; and how many sayings of Max's it holds.
-/// What Max owes, in order, what he has taken, his goals, and what agents
-/// propose of them, each with the words of his it cites: the Actions and
-/// Waiting pages' row. A proposal's `plan` is the fact he states to accept
+/// What Max owes, in order, what readings took off it in the last day
+/// (with who put each where it is), what he has taken, his goals, and what
+/// agents propose of them, each with the words of his it cites and what
+/// became of it: the Actions and Waiting pages' row. A proposal's `plan` is the fact he states to accept
 /// it.
 fn attention(state: &State, value: Text, now: Timestamp) -> Value {
     let owing = state.owed(now);
@@ -976,7 +977,8 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
         })
         .collect();
     let proposals: Vec<Value> = (state.proposals(now).into_iter())
-        .map(|(p, at)| {
+        .map(|o| {
+            let p = o.proposal;
             let words =
                 (p.words.and_then(|d| state.delivery(d))).and_then(|d| match d.delivery.content {
                     Content::Words(words) => text(value, words),
@@ -984,15 +986,28 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
                 });
             json!({
                 "by": p.by.to_string(),
-                "at": at.0,
+                "at": o.at.0,
                 "words": words,
                 "plan": p.plan,
+                "became": o.became,
+            })
+        })
+        .collect();
+    let left: Vec<Value> = (owing.left.iter())
+        .map(|l| {
+            json!({
+                "owed": l.owed.to_string(),
+                "title": l.title,
+                "at": l.at.0,
+                "known": l.known,
+                "by": l.known.says.ended_by(),
             })
         })
         .collect();
     let order = state.goal_order();
     json!({
         "lines": lines,
+        "left": left,
         "taken": owing.taken.map(|t| t.to_string()),
         "goals": goals,
         "ordered": order.map(|o| o.order.iter().map(ToString::to_string).collect::<Vec<_>>()),

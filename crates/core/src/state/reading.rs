@@ -50,6 +50,9 @@ pub(super) struct Outside {
     /// How many readings of each source were skipped: restated, or older
     /// than the one held.
     skipped: OrdMap<Source, u64>,
+    /// Each thing a `Read` sweep could not read, since when, until a sweep
+    /// confirms it or a reading of it lands.
+    unread_since: OrdMap<Thing, Timestamp>,
 }
 
 /// A thing's newest reading, with its [`Says`] parsed once, on ingest.
@@ -63,6 +66,8 @@ struct Newest {
     /// When the brain first held a reading of it, or of its current life
     /// if an earlier one had ended.
     first: Timestamp,
+    /// When a reading took it off what Max owes ([`Known::left`]).
+    left: Option<Timestamp>,
 }
 
 /// A source's two kept sweeps: the newest that read it and the newest that
@@ -143,11 +148,23 @@ impl State {
         match record.fact {
             Fact::Reading(reading) => self.read(reading, record)?,
             Fact::Sweep(sweep) => {
-                let entry = Some((seen_at(record), sweep.clone()));
+                let at = seen_at(record);
+                let entry = Some((at, sweep.clone()));
                 let mut swept =
                     (self.outside.sweeps.get(&sweep.source).cloned()).unwrap_or_default();
-                match sweep.outcome {
-                    Outcome::Read { .. } => swept.read = entry,
+                match &sweep.outcome {
+                    Outcome::Read {
+                        confirmed, unread, ..
+                    } => {
+                        swept.read = entry;
+                        let since = &mut self.outside.unread_since;
+                        for thing in confirmed.keys() {
+                            since.remove(thing);
+                        }
+                        for thing in unread.keys() {
+                            since.entry(thing.clone()).or_insert(at);
+                        }
+                    }
                     Outcome::Unseen(_) => swept.unseen = entry,
                 }
                 self.outside.sweeps.insert(sweep.source.clone(), swept);
@@ -214,10 +231,25 @@ impl State {
         let says: Says =
             serde_json::from_slice(bytes).map_err(|_| Rejected::Malformed(reading.says))?;
         let at = seen_at(record);
-        let first = match self.outside.readings.get(&reading.thing) {
+        let held = self.outside.readings.get(&reading.thing);
+        let first = match held {
             Some(held) if held.says.ended.is_none() => held.first,
             _ => at,
         };
+        // Whether this reading takes it off what Max owes: the one before
+        // said it was his, or, where it is read for the first time, a thing
+        // standing for it did.
+        let was_his = match held {
+            Some(held) => held.says.his_at(at),
+            None => (self.outside.readings.values())
+                .any(|n| n.says.about.as_ref() == Some(&reading.thing) && n.says.his_at(at)),
+        };
+        let left = match (says.his_at(at), was_his) {
+            (true, _) => None,
+            (false, true) => Some(at),
+            (false, false) => held.and_then(|h| h.left),
+        };
+        self.outside.unread_since.remove(&reading.thing);
         self.outside.readings.insert(
             reading.thing.clone(),
             Newest {
@@ -227,6 +259,7 @@ impl State {
                 changed_at: reading.changed_at,
                 at,
                 first,
+                left,
             },
         );
         self.outside.refused.remove(&reading.thing.to_string());
@@ -354,6 +387,7 @@ impl State {
             read_at: newest.at,
             changed_at: newest.changed_at,
             first_read: newest.first,
+            left: newest.left,
             as_of,
             stale: self.stale_of(thing, newest, now),
         })
@@ -387,6 +421,7 @@ impl State {
             return Some(Stale::Unread {
                 why: why.clone(),
                 last_read: newest.at,
+                since: (self.outside.unread_since.get(thing).copied()).unwrap_or(newest.at),
             });
         }
         let found = swept.and_then(|s| s.found(thing));

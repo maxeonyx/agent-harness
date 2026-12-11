@@ -10,7 +10,13 @@ import { go } from "./card.js";
 // (`Took`); Done says he finished a thing (`Finished`); his goals, in his
 // order, move up and down (`GoalOrder`); what agents propose of his plan
 // shows as theirs, beside his words it cites, and changes nothing until he
-// accepts it (stating its plan as his own fact) or declines it. `#waiting`: what is someone
+// accepts it (stating its plan as his own fact) or declines it. When the
+// thing he took leaves underneath him, its card says how and by whom, with
+// the next line below it, untaken; what left in the last day, and what
+// became of proposals he did not decide, are one step down. A line read
+// long enough ago that it may have moved says its age on the line itself;
+// one gone from its source says since when, and those nobody waits on
+// gather by day, to let go of together. `#waiting`: what is someone
 // else's move: outside things whose move is not his, what he said is done
 // until its source says so too, and what cannot be done before something
 // else, each with who it waits on and for how long. Every number is the
@@ -38,7 +44,19 @@ async function state(fact, doing) {
 // Who a party is, in a word, and their initials for a badge.
 const partyName = (p) => !p ? "nobody" : p === "Max" ? "you" : p.Task ? byId[p.Task]?.name || "an agent" : (p.Person || p.Outside).name;
 const initials = (name) => name.split(/[^A-Za-z0-9]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
-const sourceName = (source) => ({ "github.com": "GitHub" })[source] || source;
+const sourceName = (source) => source === "github.com" ? "GitHub" : source.startsWith("underview") ? "the old list" : source;
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const dayName = (ms) => new Date(ms).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+// Why a line's reading may be out of date, in a few words for the line
+// itself: gone from its source since a day, unreadable, or its age.
+function aged(l) {
+  const k = l.known, st = k?.stale;
+  if (!st) return null;
+  const source = sourceName(l.from || l.thing.split("/")[0]);
+  if (st.Unread) return st.Unread.why === "NotFound" ? `gone from ${source} ${dayName(st.Unread.since)}` : `cannot read since ${dayName(st.Unread.since)}`;
+  return `as of ${ago(k.as_of)} ago`;
+}
+const gone = (l) => l.known?.stale?.Unread?.why === "NotFound" && !l.waits.length;
 // A line's chat, or its thing's name ("#61").
 const named = (l) => l.task ? byId[l.task]?.name || "a chat" : l.known?.says.name || l.title;
 // What doing it is, as a verb on his side of its state.
@@ -66,6 +84,8 @@ function tile(l, n, on) {
   const tx = el("span", "tx");
   tx.append(el("b", "", l.task ? named(l) : `${named(l)} ${l.title}`));
   if (l.known?.says.due != null) tx.append(el("span", "due", new Date(l.known.says.due).toLocaleDateString([], { day: "numeric", month: "short" })));
+  const age = aged(l);
+  if (age) { tx.append(el("small", "aged", age)); b.classList.add("stale"); }
   b.append(gl, el("span", "num", String(n)), glyph(l), tx);
   const who = l.waits[0];
   if (who) { const av = el("span", "av", initials(who.name)); av.title = `${who.name} waits on you`; b.append(av); }
@@ -75,8 +95,8 @@ function tile(l, n, on) {
 }
 
 // The line in front: what to do, where, and why.
-function front(l, n, goals) {
-  const card = el("article", "ask");
+function front(l, n, goals, untaken) {
+  const card = el("article", `ask${untaken ? " next" : ""}`);
   const head = el("div", "head");
   head.append(el("h1", "", `${verb(l)} ${named(l)}?`));
   const who = l.waits[0];
@@ -99,7 +119,7 @@ function front(l, n, goals) {
   if (l.waits.length) why.append(el("li", "", `${l.waits.map((w) => w.name).join(", ")} ${l.waits.length > 1 ? "wait" : "waits"} on you`));
   const goal = l.serves && goals.find((g) => g.id === l.serves);
   if (goal) why.append(el("li", "", `For ${goal.name}`));
-  why.append(el("li", "quiet", `Yours for ${ago(l.entered)}${l.known?.stale ? `; last read ${ago(l.known.read_at)} ago, so it may have moved` : ""}`));
+  why.append(el("li", "quiet", `Yours for ${ago(l.entered)}${aged(l) ? `; ${aged(l)}, so it may have moved` : ""}`));
   card.append(why);
   const acts = el("div", "side");
   if (l.thing) {
@@ -115,6 +135,13 @@ function front(l, n, goals) {
     dismiss.title = "Nothing is left to do with it";
     dismiss.onclick = () => state({ Finished: { owed: owedJson(l.owed) } }, "dismiss it");
     acts.append(dismiss);
+  }
+  if (untaken) {
+    const take = el("button", "btn", "Take it");
+    take.type = "button";
+    take.title = "Make this the one you are on";
+    take.onclick = () => state({ Took: { owed: owedJson(l.owed) } }, "take it");
+    acts.prepend(take);
   }
   acts.append(el("span", "", `Number ${n} of what you owe`));
   card.append(acts);
@@ -154,13 +181,16 @@ function wordsText(words) {
 // What agents propose of his plan, oldest first: what each would change,
 // whose it is, the words of his it rests on, and his Accept and Decline.
 function proposals(a, lines) {
+  const open = (a.proposals || []).filter((p) => !p.became), settled = (a.proposals || []).filter((p) => p.became);
   if (!a.proposals?.length) return [];
   const his = (id) => a.goals.find((g) => g.id === id && !g.dropped);
   const goalName = (id) => his(id)?.name || a.proposals.find((p) => p.plan.Goal?.id === id)?.plan.Goal.name || "a goal";
   const owedName = (o) => { const x = lines.find((x) => x.l.owed === owedText(o)); return x ? `${x.n}. ${named(x.l)}` : owedText(o); };
   const box = el("section", "glazed goals proposals");
   box.append(el("h2", "", "Proposed by agents, until you accept"));
-  for (const p of a.proposals) {
+  const earlier = el("details", "earlier");
+  earlier.append(el("summary", "", `${settled.length} earlier ${settled.length === 1 ? "proposal" : "proposals"}`));
+  for (const p of [...open, ...settled]) {
     const { Goal: g, GoalOrder: o, Serves: sv, Needs: nd } = p.plan;
     let what, missing = [];
     if (g) {
@@ -178,6 +208,16 @@ function proposals(a, lines) {
     const row = el("div", "row proposal"), tx = el("span", "tx");
     tx.append(el("b", "", what), el("small", "", `Proposed by ${byId[p.by]?.name || "an agent"} ${ago(p.at)} ago`));
     if (p.words) tx.append(el("q", "", wordsText(p.words)));
+    if (p.became) {
+      // One step down: what became of it, and his Clear, which declines it.
+      tx.append(el("small", "first", p.became.Replaced ? `Replaced by its agent's newer proposal at ${clock(p.became.Replaced)}` : "About something you no longer owe"));
+      const clear = el("button", "btn", "Clear");
+      clear.type = "button";
+      clear.onclick = () => state({ Declined: p.plan }, "clear it");
+      row.append(tx, clear);
+      earlier.append(row);
+      continue;
+    }
     const yes = el("button", "btn", "Accept"), no = el("button", "btn", "Decline");
     yes.type = no.type = "button";
     yes.disabled = missing.length > 0;
@@ -187,21 +227,67 @@ function proposals(a, lines) {
     row.append(tx, yes, no);
     box.append(row);
   }
+  if (!open.length) box.append(el("p", "none", "None open"));
+  if (settled.length) box.append(earlier);
   return [box];
 }
 
+// How a thing left his list, from its reading: "Merged by Ana 14:03", or
+// whose move it is now.
+function how(x) {
+  const s = x.known.says, by = x.by;
+  const word = s.state.charAt(0).toUpperCase() + s.state.slice(1);
+  if (s.ended != null) return by ? `${word} by ${by.who.name} ${clock(by.since ?? x.at)}` : `${word} ${clock(x.at)}`;
+  return `${partyName(s.whose).replace(/^./, (c) => c.toUpperCase())}'s move now: ${s.state}, ${clock(x.at)}`;
+}
+// The thing he took, which left underneath him: how, and by whom.
+function leftCard(x) {
+  const card = el("article", "ask gone-card");
+  card.append(el("h1", "", how(x)));
+  const why = el("ul", "why");
+  why.append(el("li", "", `${x.known.says.name} ${x.title}`), el("li", "quiet", "It left your list; the next is below, for you to take"));
+  card.append(why);
+  return card;
+}
+// Lines gone from a source that nobody waits on, by the day they went:
+// one tile to let them go together, or open.
+function goneGroup(rows) {
+  const box = el("details", "gone-group");
+  const first = rows[0].l, source = sourceName(first.from || first.thing.split("/")[0]);
+  const sum = el("summary");
+  sum.append(el("b", "", `${rows.length} left ${source} ${dayName(first.known.stale.Unread.since)}`));
+  const go = el("button", "btn", "Let them go");
+  go.type = "button";
+  go.title = "Gone from where they were kept: say each is done";
+  go.onclick = (e) => { e.preventDefault(); state(rows.map((x) => ({ Finished: { owed: owedJson(x.l.owed) } })), "let them go"); };
+  sum.append(go);
+  box.append(sum);
+  for (const x of rows) box.append(tile(x.l, x.n, false));
+  return box;
+}
 function actions(a, lines) {
   const doing = lines.filter((x) => x.l.ready && !x.l.said_done);
-  const taken = doing.find((x) => x.l.owed === a.taken) || doing[0];
+  const leftTaken = (a.left || []).find((x) => x.owed === a.taken);
+  const taken = leftTaken ? null : doing.find((x) => x.l.owed === a.taken);
+  const shown = taken || doing[0];
   const left = el("div", "col left"), right = el("div", "col right");
   const list = el("div", "tiles");
-  for (const x of doing) list.append(tile(x.l, x.n, x === taken && x.l.owed === a.taken));
+  const groups = new Map();
+  for (const x of doing) {
+    if (gone(x.l)) {
+      const key = `${x.l.from || x.l.thing.split("/")[0]} ${dayName(x.l.known.stale.Unread.since)}`;
+      if (!groups.has(key)) { groups.set(key, []); list.append(groups.get(key).box = el("div")); }
+      groups.get(key).push(x);
+    } else list.append(tile(x.l, x.n, x === taken));
+  }
+  for (const rows of groups.values()) rows.box.replaceWith(goneGroup(rows));
   if (!doing.length) list.append(el("p", "none", "Nothing you owe now"));
   left.append(list);
-  if (taken) {
-    right.append(front(taken.l, taken.n, a.goals));
-    const goal = taken.l.serves && a.goals.find((g) => g.id === taken.l.serves);
-    const more = goal && doing.filter((x) => x !== taken && x.l.serves === goal.id);
+  if (leftTaken) right.append(leftCard(leftTaken));
+  if (shown) {
+    right.append(front(shown.l, shown.n, a.goals, !taken));
+    const goal = shown.l.serves && a.goals.find((g) => g.id === shown.l.serves);
+    const more = goal && doing.filter((x) => x !== shown && x.l.serves === goal.id);
     if (more?.length) {
       const box = el("section", "more");
       box.append(el("h2", "", `More for ${goal.name}`));
@@ -210,6 +296,16 @@ function actions(a, lines) {
     }
   }
   right.append(goalList(a), ...proposals(a, lines));
+  if (a.left?.length) {
+    const box = el("details", "glazed goals earlier");
+    box.append(el("summary", "", `${a.left.length} left your list in the last day`));
+    for (const x of a.left) {
+      const row = el("div", "row");
+      row.append(el("span", "name", `${x.known.says.name} ${x.title}`), el("small", "", how(x)));
+      box.append(row);
+    }
+    right.append(box);
+  }
   return [left, right];
 }
 

@@ -28,6 +28,8 @@ pub const FRAGMENT: &str = "fragment pr on PullRequest {
   repository { nameWithOwner }
   author { login }
   mergeCommit { url }
+  mergedBy { login } mergedAt
+  closings: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { createdAt actor { login } } } }
   reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { combinedSlug } } } }
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 10) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
   latestOpinionatedReviews(first: 20) { nodes { author { login } state submittedAt } }
@@ -76,6 +78,14 @@ pub struct Pr {
     /// `None` for a deleted account.
     author: Option<Login>,
     merge_commit: Option<Url>,
+    /// Who merged it, and when.
+    #[serde(default)]
+    merged_by: Option<Login>,
+    #[serde(default)]
+    merged_at: Option<String>,
+    /// Who closed it last, and when.
+    #[serde(default)]
+    closings: Option<Nodes<Closing>>,
     review_requests: Nodes<Request>,
     timeline_items: Nodes<Asked>,
     latest_opinionated_reviews: Nodes<Review>,
@@ -139,6 +149,14 @@ struct Asked {
     created_at: Option<String>,
     /// Empty for a team.
     requested_reviewer: Option<MaybeLogin>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Closing {
+    created_at: Option<String>,
+    /// `None` for a deleted account.
+    actor: Option<Login>,
 }
 
 #[derive(Deserialize)]
@@ -562,6 +580,27 @@ impl Pr {
                 who: handle(by),
                 relation: state.to_lowercase().replace('_', " "),
                 since: Some(*at),
+            });
+        }
+        // Who ended it, as `Says::ended_by` reads it: merged by whom, or
+        // closed by whom, and when.
+        let ender = match self.state.as_str() {
+            "MERGED" => (self.merged_by.as_ref())
+                .map(|by| (by.login.as_str(), self.merged_at.as_deref(), "merged")),
+            "CLOSED" => (self.closings.iter().flat_map(Nodes::iter).last()).and_then(|c| {
+                Some((
+                    c.actor.as_ref()?.login.as_str(),
+                    c.created_at.as_deref(),
+                    "closed",
+                ))
+            }),
+            _ => None,
+        };
+        if let Some((by, at, relation)) = ender {
+            parties.push(Involved {
+                who: handle(by),
+                relation: relation.into(),
+                since: at.map(Timestamp::iso).transpose()?,
             });
         }
 

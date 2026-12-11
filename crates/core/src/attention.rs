@@ -33,7 +33,15 @@
 //! ends the last, so two faces taking at once are decided by the order
 //! the brain includes them, and the other face shows the move. He can say
 //! he did it ([`Finished`]): until a reading confirms it, the thing waits
-//! as said-done, never as gone.
+//! as said-done, never as gone. When the thing he took leaves underneath
+//! him, it stays taken, shown with how it left ([`LeftLine`]), until he takes
+//! the next.
+//!
+//! **Gone from its source** is never done: a thing its source no longer
+//! shows keeps its line, marked since when ([`crate::outside::Unread`]),
+//! in the last row unless someone waits on it, and leaves only when he
+//! says it is done ([`Finished`]): where nothing can be read, his word is
+//! its check.
 //!
 //! Serves: plan invariants I6 (every ask carries a check read by code), I9
 //! (his order from facts and his goal order alone), I10 (at most one thing
@@ -171,9 +179,9 @@ pub struct Needs {
 /// declines it with [`Fact::Declined`](crate::fact::Fact::Declined), which
 /// declines every open proposal of that plan and never fails. An agent's
 /// newer proposal about the same thing (the same goal, his order, one
-/// owed thing's goal, one pair's wait) replaces its own older one; another
-/// agent's stands beside it. One about a thing he no longer owes is not
-/// shown.
+/// owed thing's goal, one pair's wait) replaces its own older one, which
+/// stays listed for a day as replaced; another agent's stands beside it.
+/// One about a thing he no longer owes is listed as such ([`Became`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposal {
     pub by: TaskId,
@@ -269,27 +277,54 @@ impl Line {
     }
 }
 
-/// Everything Max owes now, in order, and what he has taken.
+/// Everything Max owes now, in order, what left it in the last day, and
+/// what he has taken.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Owing {
     /// In order; the ready ones are his to do, the rest wait.
     pub lines: Vec<Line>,
-    /// What he has taken, while he still owes it.
+    /// What readings took off his list in the last day, newest first.
+    pub left: Vec<LeftLine>,
+    /// What he has taken, while it is a line or has just left: one that
+    /// left underneath him stays taken, so his page says how and by whom,
+    /// until he takes the next. No code takes for him.
     pub taken: Option<Owed>,
     /// Whether his goal order has been stated.
     pub ordered: bool,
 }
 
-impl Owing {
-    /// The one thing in front of him: what he took, else the first ready
-    /// line.
-    pub fn front(&self) -> Option<&Line> {
-        match &self.taken {
-            Some(taken) => self.lines.iter().find(|l| &l.owed == taken),
-            None => self.lines.iter().find(|l| l.ready()),
-        }
-    }
+/// A thing a reading took off what Max owes: merged, closed, someone
+/// else's move now. What its newest reading says, and who put it there
+/// ([`crate::outside::Says::ended_by`]), is how it left.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LeftLine {
+    pub owed: Owed,
+    pub title: String,
+    /// When the reading that took it off landed, on the brain's record.
+    pub at: Timestamp,
+    pub known: Known,
+}
 
+/// What became of a proposal he did not decide: still open, replaced by
+/// its agent's newer one, or about a thing he no longer owes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Became {
+    /// Its agent replaced it with a newer proposal about the same thing.
+    Replaced(Timestamp),
+    /// It is about a thing he no longer owes.
+    NotOwed,
+}
+
+/// A proposal as his page lists it: open (`became` is `None`), or one step
+/// down with what became of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offered<'a> {
+    pub proposal: &'a Proposal,
+    pub at: Timestamp,
+    pub became: Option<Became>,
+}
+
+impl Owing {
     pub fn get(&self, owed: &Owed) -> Option<&Line> {
         self.lines.iter().find(|l| &l.owed == owed)
     }

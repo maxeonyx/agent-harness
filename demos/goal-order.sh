@@ -17,8 +17,10 @@
 # - #41 cannot be done before #43: #43 takes #41's place, and #41 waits.
 #   #43 waiting on #41 would close a cycle: refused.
 # - Two chats propose what #43 serves: both stand, each with its author.
-#   His decline of one the first chat has since replaced is taken, and
-#   the newer ones stay. Once #42 merges, the proposal about it goes.
+#   The one the first chat replaced is listed one step down as replaced.
+#   His decline of it is taken, and the newer ones stay open. Once #42
+#   merges, the proposal about it is listed as about a thing he no longer
+#   owes, not open.
 brain=goal-order
 source "$(dirname "$0")/owed-lib.sh"
 up
@@ -104,7 +106,8 @@ check "[[ \$(first) == '$(thing 42)' ]]" "#42 first, once he accepted the order"
 
 echo
 echo "== Both chats propose what #43 serves; the first replaces its own; he declines what he saw"
-serves43() { attention | jq -c "[.proposals[] | select(.plan.Serves.owed.Thing.name == \"octo-org/widgets#43\")]"; }
+serves43() { attention | jq -c "[.proposals[] | select(.plan.Serves.owed.Thing.name == \"octo-org/widgets#43\" and .became == null)]"; }
+replaced43() { attention | jq -c "[.proposals[] | select(.plan.Serves.owed.Thing.name == \"octo-org/widgets#43\" and .became.Replaced)]"; }
 max say "$chat" "And #43?
 tool serves {\"owed\": \"$(thing 43)\", \"goal\": \"$leave\"}
 say Proposed." | tail -1
@@ -119,20 +122,25 @@ third=$(drive chat chat "$dir" "Me too.
 tool serves {\"owed\": \"$(thing 43)\", \"goal\": \"$reader\"}
 say Done.")
 drive settle "$third" >/dev/null
-until_owed "[.proposals[] | select(.plan.Serves.owed.Thing.name == \"octo-org/widgets#43\")] | length == 2"
+until_owed "[.proposals[] | select(.plan.Serves.owed.Thing.name == \"octo-org/widgets#43\" and .became == null)] | length == 2"
 serves43 | jq -r '.[] | "  proposed by \(.by): \(.plan.Serves | tostring)"'
+replaced43 | jq -r '.[] | "  one step down, by \(.by): \(.plan.Serves | tostring), replaced at \(.became.Replaced)"'
+check "[[ \$(replaced43 | jq -c '[.[].plan]') == '[$seen]' ]]" "the proposal the first chat replaced is listed as replaced, with its author"
 check "[[ \$(serves43 | jq '[.[].by] | unique | length') == 2 ]]" "another chat's proposal stands beside the first chat's, each with its author"
 declined=$(max fact "{\"Declined\": $seen}" | tail -1)
 echo "  he declines what he saw (since replaced): $declined"
 check "[[ '$declined' != refused* ]]" "his decline of a replaced proposal is not refused"
 check "[[ \$(serves43 | jq 'length') == 2 ]]" "the newer proposals stay for him to see"
+check "[[ \$(replaced43 | jq 'length') == 0 ]]" "the replaced one he declined is gone"
 
 echo
-echo "== #42 merges: the proposal that #42 serves his reader goal goes with it"
-check "[[ \$(attention | jq '[.proposals[] | select(.plan.Serves.owed.Thing.name == \"octo-org/widgets#42\")] | length') == 1 ]]" "shown while he owes #42"
+echo "== #42 merges: the proposal that #42 serves his reader goal is listed as about a thing he no longer owes"
+about42() { attention | jq -c '[.proposals[] | select(.plan.Serves.owed.Thing.name == "octo-org/widgets#42") | .became]'; }
+check "[[ \$(about42) == '[null]' ]]" "open while he owes #42"
 read_pr 42 "$(pr 42 "Write the handover" merged '"Nobody"' '[]' null '{Done: null}')" $((t0 + 20000))
 until_owed '[.lines[].owed] | index("'"$(thing 42)"'") == null'
-check "[[ \$(attention | jq '[.proposals[] | select(.plan.Serves.owed.Thing.name == \"octo-org/widgets#42\")] | length') == 0 ]]" "a proposal about a thing he no longer owes is not shown"
+echo "  now: $(about42)"
+check "[[ \$(about42) == '[\"NotOwed\"]' ]]" "a proposal about a thing he no longer owes is listed as such, not open, not hidden"
 
 echo
 echo "== #41 cannot be done before #43; #43 waiting on #41 would close a cycle"
