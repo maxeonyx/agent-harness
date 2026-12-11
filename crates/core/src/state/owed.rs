@@ -358,6 +358,9 @@ impl State {
             }
             tell
         });
+        if let Some(tell) = &tell {
+            tell.soonest(&mut lines);
+        }
         self.ordered(lines, now, tell)
     }
 
@@ -403,6 +406,7 @@ impl State {
                 needs: Vec::new(),
                 serves: None,
                 stopped: None,
+                by: None,
                 owed: owed.clone(),
             };
             lines.insert(owed, line);
@@ -422,6 +426,7 @@ impl State {
                 needs: Vec::new(),
                 serves: None,
                 stopped,
+                by: None,
                 owed: owed.clone(),
             };
             lines.insert(owed, line);
@@ -473,19 +478,24 @@ impl State {
                 }
             };
         }
-        // A thing others wait on takes the best place of what waits on it.
-        // Places only rise and the edges hold no cycle, so this ends.
+        // A thing others wait on takes the best rank of what waits on it, its
+        // place and the date expected of it. Ranks only rise and the edges
+        // hold no cycle, so this ends.
         loop {
-            let lifts: Vec<(Owed, Place)> = (lines.values())
-                .flat_map(|l| l.needs.iter().map(move |on| (on.clone(), l.place)))
-                .filter(|(on, place)| lines.get(on).is_some_and(|p| p.place > *place))
+            let lifts: Vec<(Owed, Place, Option<Timestamp>)> = (lines.values())
+                .flat_map(|l| (l.needs.iter()).map(move |on| (on.clone(), l.place, l.by, l.rank())))
+                .filter(|(on, .., rank)| lines.get(on).is_some_and(|p| p.rank() > *rank))
+                .map(|(on, place, by, _)| (on, place, by))
                 .collect();
             if lifts.is_empty() {
                 break;
             }
-            for (on, place) in lifts {
-                if let Some(line) = lines.get_mut(&on) {
-                    line.place = line.place.min(place);
+            for (on, place, by) in lifts {
+                if let Some(line) = lines.get_mut(&on)
+                    && (place, by.is_none(), by) < line.rank()
+                {
+                    line.place = place;
+                    line.by = by;
                 }
             }
         }

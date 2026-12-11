@@ -350,6 +350,11 @@ pub struct Line {
     /// it and he were mid-conversation. It stays until he dismisses it
     /// ([`Finished`]) or the chat is live again.
     pub stopped: Option<Timestamp>,
+    /// The soonest date anyone waiting expects it by, as the forecast
+    /// computes it ([`crate::state::State::owed`]), or that of what waits on
+    /// it: the first row's order, so the order he works in and the telling
+    /// of what won't fit agree. `None` where no date is known.
+    pub by: Option<Timestamp>,
 }
 
 impl Line {
@@ -359,9 +364,15 @@ impl Line {
         self.needs.is_empty() && self.said_done.is_none()
     }
 
-    /// Its key in the order.
-    pub fn key(&self) -> (Place, Timestamp, &Owed) {
-        (self.place, self.entered, &self.owed)
+    /// Its rank in the order: its place, then soonest expected first, those
+    /// with no date after those with one.
+    pub fn rank(&self) -> (Place, bool, Option<Timestamp>) {
+        (self.place, self.by.is_none(), self.by)
+    }
+
+    /// Its key in the order: its rank, then oldest first.
+    pub fn key(&self) -> ((Place, bool, Option<Timestamp>), Timestamp, &Owed) {
+        (self.rank(), self.entered, &self.owed)
     }
 }
 

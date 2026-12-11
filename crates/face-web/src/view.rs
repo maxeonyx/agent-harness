@@ -974,6 +974,7 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
                 "title": l.title,
                 "place": place,
                 "entered": l.entered.0,
+                "by": l.by.map(|t| t.0),
                 "waits": l.waits,
                 "known": l.known,
                 "said_done": l.said_done.map(|t| t.0),

@@ -156,6 +156,7 @@ impl State {
             needs: Vec::new(),
             serves: None,
             stopped: None,
+            by: None,
         };
         Some((
             Tell {
@@ -255,4 +256,31 @@ fn open_wait(says: &Says) -> Option<(i64, Option<i64>)> {
     let mut open = asked.range((after, Bound::Unbounded));
     let start = *open.next()?;
     Some((start, open.next_back().copied()))
+}
+
+impl Tell {
+    /// Gives each line the soonest date anyone waiting on it expects it by,
+    /// as the forecast computed it, and the tell line the soonest of the
+    /// promises it holds: the first row's order.
+    pub(super) fn soonest(&self, lines: &mut BTreeMap<Owed, Line>) {
+        let Ok(f) = &self.forecast else {
+            return;
+        };
+        let expected = |p: &forecast::Dated| p.expected.as_ref().map(|e| Timestamp(e.at));
+        let mut by: BTreeMap<&str, Timestamp> = BTreeMap::new();
+        for (id, at) in (f.promises.iter()).filter_map(|p| Some((p.id.as_str(), expected(p)?))) {
+            let soonest = by.entry(id).or_insert(at);
+            *soonest = (*soonest).min(at);
+        }
+        for line in lines.values_mut() {
+            line.by = match &line.owed {
+                Owed::Thing(thing) => by.get(thing.to_string().as_str()).copied(),
+                Owed::Tell => (f.promises.iter())
+                    .filter(|p| p.verdict.line())
+                    .filter_map(expected)
+                    .min(),
+                Owed::Reply(_) => None,
+            };
+        }
+    }
 }
