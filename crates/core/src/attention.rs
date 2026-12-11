@@ -262,6 +262,9 @@ pub struct Line {
     /// it and he were mid-conversation. It stays until he dismisses it
     /// ([`Finished`]) or the chat is live again.
     pub stopped: Option<Timestamp>,
+    /// He let it go while its source could not read it, and the source has
+    /// read it again since this time: owed again, not done.
+    pub back: Option<Timestamp>,
 }
 
 impl Line {
@@ -283,7 +286,8 @@ impl Line {
 pub struct Owing {
     /// In order; the ready ones are his to do, the rest wait.
     pub lines: Vec<Line>,
-    /// What readings took off his list in the last day, newest first.
+    /// What left his list in the last day, by a reading or by his word,
+    /// newest first.
     pub left: Vec<LeftLine>,
     /// What he has taken, while it is a line or has just left: one that
     /// left underneath him stays taken, so his page says how and by whom,
@@ -293,16 +297,21 @@ pub struct Owing {
     pub ordered: bool,
 }
 
-/// A thing a reading took off what Max owes: merged, closed, someone
-/// else's move now. What its newest reading says, and who put it there
-/// ([`crate::outside::Says::ended_by`]), is how it left.
+/// A line that left what Max owes: a reading took it off (merged,
+/// closed, someone else's move now), and its newest reading, with who put
+/// it there ([`crate::outside::Says::ended_by`]), is how; or his own word
+/// did, where nothing else could check it (`let_go`: he let a gone or
+/// unreadable thing go, or dismissed a stopped chat), and
+/// [`Fact::Retracted`](crate::fact::Fact::Retracted) puts it back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LeftLine {
     pub owed: Owed,
     pub title: String,
-    /// When the reading that took it off landed, on the brain's record.
+    /// When it left, on the brain's record.
     pub at: Timestamp,
-    pub known: Known,
+    /// What its source says, for a thing.
+    pub known: Option<Known>,
+    pub let_go: bool,
 }
 
 /// What became of a proposal he did not decide: still open, replaced by

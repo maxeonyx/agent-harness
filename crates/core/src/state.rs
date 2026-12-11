@@ -606,11 +606,12 @@ impl State {
             self.open.interrupted.insert(head);
         }
         let was = self.tasks.get(&task.id);
-        let (done, owed) = (
+        let (done, owed, closing) = (
             was.is_some_and(Task::is_done),
             was.and_then(Task::owed_since),
+            was.and_then(Task::live).is_some_and(|l| l.closing),
         );
-        self.chat_changed(done, owed, &task);
+        self.chat_changed(done, owed, closing, &task);
         if task.is_done() {
             self.open.tasks.remove(&task.id);
         } else {
@@ -1060,6 +1061,7 @@ impl State {
             }
             Fact::Took(_)
             | Fact::Finished(_)
+            | Fact::Retracted(_)
             | Fact::Goal(_)
             | Fact::GoalOrder(_)
             | Fact::Serves(_)
@@ -1268,6 +1270,7 @@ impl State {
                 | Fact::Person(_)
                 | Fact::Took(_)
                 | Fact::Finished(_)
+                | Fact::Retracted(_)
                 | Fact::Goal(_)
                 | Fact::GoalOrder(_)
                 | Fact::Serves(_)

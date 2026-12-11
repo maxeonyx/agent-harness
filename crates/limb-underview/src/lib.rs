@@ -41,9 +41,13 @@
 //! so an item's age is when the brain first read it.
 //!
 //! A streams directory that cannot be read makes the pass a [`Sweep`] that
-//! saw nothing ([`Unseen`]). An item that does not parse (a day that is not
-//! a day) is that item's [`Unread::Malformed`], and the rest of its stream
-//! stands.
+//! saw nothing ([`Unseen`]). Nothing else is held back unsaid: an item
+//! that does not parse is that item's [`Unread::Malformed`], and the rest
+//! of its stream stands. One the brain holds keeps its last reading. A new
+//! one whose fault is a field (a day that is not a day) is read without
+//! that field, so it is a line from its first pass, marked unreadable. A
+//! new one with no id, or too broken to say whose it is, and a stream file
+//! that does not parse, are counted in the sweep as [`Withheld`].
 //!
 //! It keeps nothing of its own: what it has stated is the brain's watch
 //! row, so a kill mid-pass is a pass not finished, and the next one states
@@ -65,7 +69,7 @@ use harness_core::id::{Timestamp, ValueId};
 use harness_core::limb::{self, LimbKey, LimbRow, Offer};
 use harness_core::outside::{
     Ended, Handle, Outcome, Party, Performer, Reading, Reads, Says, Sight, Source, Sweep, Thing,
-    Unread, Unseen,
+    Unread, Unseen, Withheld,
 };
 use harness_core::resource::{ResourceKey, Version};
 use harness_core::value::Bytes;
@@ -285,22 +289,34 @@ impl Reader {
         };
         let mut confirmed = BTreeMap::new();
         let mut unread = BTreeMap::new();
+        let mut withheld = read.withheld.clone();
         for (thing, held) in watched {
             if held.is_some() && !read.items.contains_key(thing) {
                 unread.insert(thing.clone(), read.why_missing(thing));
             }
         }
-        for (thing, says) in read.items {
+        for (thing, (says, fault)) in read.items {
             let held = watched.get(&thing).copied().flatten();
-            let says = match says {
-                Ok(says) => says,
-                Err(why) => {
-                    if held.is_some() {
-                        unread.insert(thing, Unread::Malformed(why));
-                    }
+            if let Some(why) = fault {
+                // Held, it keeps its last whole reading; new, it is read
+                // as far as it parses. Either way it is marked.
+                unread.insert(thing.clone(), Unread::Malformed(why.clone()));
+                if held.is_some() {
                     continue;
                 }
-            };
+                let Some(says) = says else {
+                    unread.remove(&thing);
+                    withheld.push(Withheld {
+                        asked: format!("item {}", thing.name),
+                        count: 1,
+                        why,
+                    });
+                    continue;
+                };
+                self.state_reading(&mut batch, thing, &says);
+                continue;
+            }
+            let Some(says) = says else { continue };
             if says.ended.is_some() && held.is_none() {
                 // Ended before the brain ever held it open: nothing to end.
                 continue;
@@ -313,13 +329,7 @@ impl Reader {
             if held == Some(id) {
                 continue;
             }
-            batch.facts.push(Fact::Reading(Reading {
-                thing,
-                says: id,
-                changed_at: None,
-                by: self.by.clone(),
-            }));
-            batch.values.push(Bytes(bytes));
+            self.state_reading(&mut batch, thing, &says);
         }
         if !batch.facts.is_empty() {
             eprintln!(
@@ -332,8 +342,21 @@ impl Reader {
         Outcome::Read {
             confirmed,
             unread,
-            withheld: Vec::new(),
+            withheld,
         }
+    }
+
+    fn state_reading(&self, batch: &mut Batch, thing: Thing, says: &Says) {
+        let Ok(bytes) = serde_json::to_vec(says) else {
+            return;
+        };
+        batch.facts.push(Fact::Reading(Reading {
+            thing,
+            says: ValueId::of(&bytes),
+            changed_at: None,
+            by: self.by.clone(),
+        }));
+        batch.values.push(Bytes(bytes));
     }
 
     fn sweep(&self, source: &Source, outcome: Outcome) -> Fact {
@@ -351,7 +374,7 @@ impl Reader {
 struct Stream {
     id: String,
     #[serde(default)]
-    items: Vec<Item>,
+    items: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -367,12 +390,14 @@ struct Item {
 }
 
 /// What one pass read: every item of every stream that parsed, each with
-/// what it says or why it does not parse, the streams read whole, and the
-/// files that could not be read.
+/// what it says as far as it parses and why not all of it does, the
+/// streams read whole, the files that could not be read, and what could
+/// not be named.
 struct Read {
-    items: BTreeMap<Thing, Result<Says, String>>,
+    items: BTreeMap<Thing, (Option<Says>, Option<String>)>,
     streams: BTreeSet<String>,
     failed: Vec<String>,
+    withheld: Vec<Withheld>,
 }
 
 impl Read {
@@ -398,6 +423,7 @@ fn read(settings: &Settings) -> Result<Read, Unseen> {
         items: BTreeMap::new(),
         streams: BTreeSet::new(),
         failed: Vec::new(),
+        withheld: Vec::new(),
     };
     let entries = std::fs::read_dir(&dir)
         .map_err(|e| Unseen::Unreachable(format!("{}: {e}", dir.display())))?;
@@ -415,26 +441,47 @@ fn read(settings: &Settings) -> Result<Read, Unseen> {
         let stream = match stream {
             Ok(stream) => stream,
             Err(why) => {
-                read.failed.push(format!("{}: {why}", path.display()));
+                let why = format!("{}: {why}", path.display());
+                read.withheld.push(Withheld {
+                    asked: "the items of a stream file that does not parse".into(),
+                    count: 1,
+                    why: why.clone(),
+                });
+                read.failed.push(why);
                 continue;
             }
         };
-        for item in stream.items {
-            let key = format!("{}/{}", stream.id, item.id);
+        for value in stream.items {
+            let Some(id) = value.get("id").and_then(|id| id.as_str()) else {
+                read.withheld.push(Withheld {
+                    asked: format!("an item of the stream {:?} with no id", stream.id),
+                    count: 1,
+                    why: "an item with no id cannot be named".into(),
+                });
+                continue;
+            };
             let thing = Thing {
                 source: settings.source.clone(),
                 kind: "item".into(),
-                name: key,
+                name: format!("{}/{id}", stream.id),
             };
-            read.items.insert(thing, says(settings, &item));
+            let parsed = match serde_json::from_value::<Item>(value) {
+                Ok(item) => {
+                    let (says, fault) = says(settings, &item);
+                    (Some(says), fault)
+                }
+                Err(e) => (None, Some(e.to_string())),
+            };
+            read.items.insert(thing, parsed);
         }
         read.streams.insert(stream.id);
     }
     Ok(read)
 }
 
-/// What one item says: the table in this crate's doc.
-fn says(settings: &Settings, item: &Item) -> Result<Says, String> {
+/// What one item says: the table in this crate's doc. A field that does
+/// not parse is left out, and named.
+fn says(settings: &Settings, item: &Item) -> (Says, Option<String>) {
     let handle = |name: &str| Handle {
         source: settings.source.clone(),
         name: name.into(),
@@ -449,12 +496,20 @@ fn says(settings: &Settings, item: &Item) -> Result<Says, String> {
         Some(mover) => format!("{}, move: {mover}", item.kind),
         None => item.kind.clone(),
     };
-    let on = |date: &Option<String>, end| {
-        (date.as_deref())
-            .map(|d| day(d, &settings.zone, end))
-            .transpose()
+    let mut faults = Vec::new();
+    let mut on = |field: &str, date: &Option<String>, end| {
+        let parsed = (date.as_deref()).map(|d| day(d, &settings.zone, end));
+        match parsed.transpose() {
+            Ok(at) => at,
+            Err(why) => {
+                faults.push(format!("{field}: {why}"));
+                None
+            }
+        }
     };
-    Ok(Says {
+    let due = on("due", &item.due, true);
+    let not_before = on("starts", &item.starts, false);
+    let says = Says {
         name: item.id.clone(),
         title: item.title.clone(),
         url: item.url.clone(),
@@ -463,13 +518,14 @@ fn says(settings: &Settings, item: &Item) -> Result<Says, String> {
         parties: Vec::new(),
         failing: false,
         ended: (item.kind == "done").then_some(Ended::Done(None)),
-        due: on(&item.due, true)?,
-        not_before: on(&item.starts, false)?,
+        due,
+        not_before,
         details: Vec::new(),
         about: item.url.as_deref().and_then(pull_request),
         waits: Vec::new(),
         since: None,
-    })
+    };
+    (says, (!faults.is_empty()).then(|| faults.join("; ")))
 }
 
 /// A time (`2026-12-03T10:00:00+13:00`), or a day (`2026-12-01`) in

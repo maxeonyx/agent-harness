@@ -56,6 +56,8 @@ function aged(l) {
   if (st.Unread) return st.Unread.why === "NotFound" ? `gone from ${source} ${dayName(st.Unread.since)}` : `cannot read since ${dayName(st.Unread.since)}`;
   return `as of ${ago(k.as_of)} ago`;
 }
+// A line he let go whose source has it again: owed again, saying so.
+const backText = (l) => `back in ${sourceName(l.from || l.thing.split("/")[0])} ${dayName(l.back)}, after you let it go`;
 const gone = (l) => l.known?.stale?.Unread?.why === "NotFound" && !l.waits.length;
 // A line's chat, or its thing's name ("#61").
 const named = (l) => l.task ? byId[l.task]?.name || "a chat" : l.known?.says.name || l.title;
@@ -86,6 +88,7 @@ function tile(l, n, on) {
   if (l.known?.says.due != null) tx.append(el("span", "due", new Date(l.known.says.due).toLocaleDateString([], { day: "numeric", month: "short" })));
   const age = aged(l);
   if (age) { tx.append(el("small", "aged", age)); b.classList.add("stale"); }
+  if (l.back) tx.append(el("small", "aged", backText(l)));
   b.append(gl, el("span", "num", String(n)), glyph(l), tx);
   const who = l.waits[0];
   if (who) { const av = el("span", "av", initials(who.name)); av.title = `${who.name} waits on you`; b.append(av); }
@@ -116,6 +119,7 @@ function front(l, n, goals, untaken) {
   const why = el("ul", "why");
   if (!l.task) why.append(el("li", "", l.title));
   if (l.stopped) why.append(el("li", "", `It stopped ${ago(l.stopped)} ago, mid-way with you`));
+  if (l.back) why.append(el("li", "", backText(l).replace(/^./, (c) => c.toUpperCase())));
   if (l.waits.length) why.append(el("li", "", `${l.waits.map((w) => w.name).join(", ")} ${l.waits.length > 1 ? "wait" : "waits"} on you`));
   const goal = l.serves && goals.find((g) => g.id === l.serves);
   if (goal) why.append(el("li", "", `For ${goal.name}`));
@@ -232,9 +236,10 @@ function proposals(a, lines) {
   return [box];
 }
 
-// How a thing left his list, from its reading: "Merged by Ana 14:03", or
-// whose move it is now.
+// How a thing left his list: by his word ("You let it go 14:03"), or
+// from its reading: "Merged by Ana 14:03", or whose move it is now.
 function how(x) {
+  if (x.let_go) return `You ${x.known ? "let it go" : "dismissed it"} ${clock(x.at)}`;
   const s = x.known.says, by = x.by;
   const word = s.state.charAt(0).toUpperCase() + s.state.slice(1);
   if (s.ended != null) return by ? `${word} by ${by.who.name} ${clock(by.since ?? x.at)}` : `${word} ${clock(x.at)}`;
@@ -258,7 +263,7 @@ function goneGroup(rows) {
   sum.append(el("b", "", `${rows.length} left ${source} ${dayName(first.known.stale.Unread.since)}`));
   const go = el("button", "btn", "Let them go");
   go.type = "button";
-  go.title = "Gone from where they were kept: say each is done";
+  go.title = "Gone from where they were kept: let each go. Each can be put back for a day, one step down";
   go.onclick = (e) => { e.preventDefault(); state(rows.map((x) => ({ Finished: { owed: owedJson(x.l.owed) } })), "let them go"); };
   sum.append(go);
   box.append(sum);
@@ -301,7 +306,14 @@ function actions(a, lines) {
     box.append(el("summary", "", `${a.left.length} left your list in the last day`));
     for (const x of a.left) {
       const row = el("div", "row");
-      row.append(el("span", "name", `${x.known.says.name} ${x.title}`), el("small", "", how(x)));
+      row.append(el("span", "name", x.known ? `${x.known.says.name} ${x.title}` : x.title), el("small", "", how(x)));
+      if (x.let_go) {
+        const back = el("button", "btn", "Put back");
+        back.type = "button";
+        back.title = "Owe it again, as it was";
+        back.onclick = () => state({ Retracted: { owed: owedJson(x.owed) } }, "put it back");
+        row.append(back);
+      }
       box.append(row);
     }
     right.append(box);

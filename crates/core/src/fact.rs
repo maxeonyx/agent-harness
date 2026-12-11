@@ -165,6 +165,10 @@ pub enum Fact {
     Took(Took),
     /// Max says he did an outside thing he owes. From his face.
     Finished(Finished),
+    /// He takes back his word that ended a line ([`Fact::Finished`]): a
+    /// thing he let go or said is done, a stopped chat he dismissed. It is
+    /// owed again as it was. From his face; never refused.
+    Retracted(Finished),
     /// One of his goals or values. His alone.
     Goal(Goal),
     /// His goals in order. His alone.
@@ -293,7 +297,9 @@ impl Fact {
                 DraftEvent::Text(text) | DraftEvent::Send { text, .. } => values.push(*text),
                 DraftEvent::Opened { session: _, at: _ } | DraftEvent::Discarded => {}
             },
-            Fact::Took(Took { owed: _ }) | Fact::Finished(Finished { owed: _ }) => {}
+            Fact::Took(Took { owed: _ })
+            | Fact::Finished(Finished { owed: _ })
+            | Fact::Retracted(Finished { owed: _ }) => {}
             Fact::Goal(Goal {
                 id: _,
                 name: _,

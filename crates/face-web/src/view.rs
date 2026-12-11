@@ -832,6 +832,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         }
         Fact::Took(t) => format!("Max took up {}", t.owed),
         Fact::Finished(f) => format!("Max said {} is done", f.owed),
+        Fact::Retracted(f) => format!("Max put {} back", f.owed),
         Fact::Goal(g) => format!("goal {}: {}", g.id, g.name),
         Fact::GoalOrder(o) => format!("Max's goals ordered: {} of them", o.order.len()),
         Fact::Serves(s) => format!(
@@ -959,6 +960,7 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
                 "known": l.known,
                 "said_done": l.said_done.map(|t| t.0),
                 "stopped": l.stopped.map(|t| t.0),
+                "back": l.back.map(|t| t.0),
                 "from": from(l).map(|t| t.source.clone()),
                 "needs": l.needs.iter().map(Owed::to_string).collect::<Vec<_>>(),
                 "serves": l.serves.map(|g| g.to_string()),
@@ -1000,7 +1002,8 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
                 "title": l.title,
                 "at": l.at.0,
                 "known": l.known,
-                "by": l.known.says.ended_by(),
+                "by": l.known.as_ref().and_then(|k| k.says.ended_by()),
+                "let_go": l.let_go,
             })
         })
         .collect();

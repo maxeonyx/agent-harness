@@ -715,6 +715,9 @@ pub struct Known {
     /// while it is still not his: the reading before said it was his move
     /// (or a thing standing for it did), this one or a later one does not.
     pub left: Option<Timestamp>,
+    /// When a sweep or a reading last read it again after a sweep could
+    /// not ([`Stale::Unread`]): back in its source since then.
+    pub back: Option<Timestamp>,
 }
 
 /// How well a source is seen now: its line on the face's source health

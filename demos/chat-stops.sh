@@ -6,13 +6,17 @@
 #   his words are its check.
 # - He answers; the provider rejects the request and the chat fails. Its
 #   line stays, marked stopped, instead of vanishing.
-# - He takes it and dismisses it: only then it leaves.
+# - He takes it and dismisses it: only then it leaves, listed one step
+#   down as dismissed by him; he puts it back in one act, and dismisses it
+#   again.
+# - A chat he marks Done, and one he stops, leave his list: each is his
+#   own act.
 brain=chat-stops
 source "$(dirname "$0")/owed-lib.sh"
 up
 dir=$PWD/$at/dir
 mkdir -p "$dir"
-line() { attention | jq -c "[.lines[] | select(.owed == \"reply:$chat\") | {owed, stopped: (.stopped != null)}]"; }
+line() { attention | jq -c "[.lines[] | select(.owed == \"reply:${1:-$chat}\") | {owed, stopped: (.stopped != null)}]"; }
 
 echo "== A chat ends its turn facing him"
 chat=$(drive chat chat "$dir" "Hello.
@@ -38,4 +42,35 @@ max finished "reply:$chat" | tail -1
 until_owed "[.lines[].owed] | index(\"reply:$chat\") == null"
 owed
 check "[[ \$(line) == '[]' ]]" "it leaves only when he dismisses it"
+check "[[ \$(attention | jq -r '.left[] | select(.owed == \"reply:$chat\") | .let_go') == true ]]" "listed one step down as dismissed by him"
+max retracted "reply:$chat" | tail -1
+until_owed "[.lines[] | select(.owed == \"reply:$chat\") | .stopped != null] == [true]"
+echo "  put back: $(line)"
+max finished "reply:$chat" >/dev/null
+until_owed "[.lines[].owed] | index(\"reply:$chat\") == null"
+
+# A chat that faces him, settled; prints its id.
+facing() {
+  local c
+  c=$(drive chat chat "$dir" "$1
+say Over to you.")
+  drive settle "$c" >/dev/null
+  until_owed "[.lines[].owed] | index(\"reply:$c\") != null"
+  echo "$c"
+}
+echo
+echo "== He marks a chat that faces him Done"
+done_chat=$(facing "Tidy up.")
+max done "$done_chat" | tail -1
+drive settle "$done_chat" >/dev/null || true
+sleep 2
+check "[[ \$(line $done_chat) == '[]' ]]" "it leaves: Done is his act"
+
+echo
+echo "== He stops a chat that faces him"
+stop_chat=$(facing "Never mind.")
+max abandon "$stop_chat" 0 | tail -1
+drive settle "$stop_chat" >/dev/null || true
+sleep 2
+check "[[ \$(line $stop_chat) == '[]' ]]" "it leaves: stopping it is his act"
 echo "PASS"

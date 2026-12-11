@@ -29,6 +29,7 @@
 //! act PORT took OWED      Take up OWED, a thing (`github.com/pr:o/r#1`) or
 //!                         a chat's reply (`reply:TASK`)
 //! act PORT finished OWED  Say the thing OWED is done
+//! act PORT retracted OWED Take back his word that ended OWED: put it back
 //! act PORT goal NAME      State a goal of his; prints `goal <id>`
 //! act PORT order GOAL...  Order his goals, most important first
 //! act PORT serves OWED GOAL
@@ -55,7 +56,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT took OWED | act PORT finished OWED | act PORT goal NAME | act PORT order GOAL... | act PORT serves OWED GOAL | act PORT needs OWED ON | act PORT fact JSON"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT took OWED | act PORT finished OWED | act PORT retracted OWED | act PORT goal NAME | act PORT order GOAL... | act PORT serves OWED GOAL | act PORT needs OWED ON | act PORT fact JSON"
         );
         exit(2)
     };
@@ -197,6 +198,11 @@ fn attention(
         },
         "finished" => |a, _| {
             Some(Fact::Finished(Finished {
+                owed: a.first()?.parse().ok()?,
+            }))
+        },
+        "retracted" => |a, _| {
+            Some(Fact::Retracted(Finished {
                 owed: a.first()?.parse().ok()?,
             }))
         },

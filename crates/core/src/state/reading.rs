@@ -9,6 +9,7 @@
 //! view after a restart is the view before it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::discriminant;
 
 use imbl::{OrdMap, OrdSet};
 
@@ -50,9 +51,12 @@ pub(super) struct Outside {
     /// How many readings of each source were skipped: restated, or older
     /// than the one held.
     skipped: OrdMap<Source, u64>,
-    /// Each thing a `Read` sweep could not read, since when, until a sweep
-    /// confirms it or a reading of it lands.
-    unread_since: OrdMap<Thing, Timestamp>,
+    /// Each thing a `Read` sweep could not read, since when and why, until
+    /// a sweep confirms it or a reading of it lands. Another reason (an
+    /// unreadable file, then gone from it) starts again from then.
+    unread_since: OrdMap<Thing, (Timestamp, Unread)>,
+    /// When each thing was last read again after a sweep could not read it.
+    back: OrdMap<Thing, Timestamp>,
 }
 
 /// A thing's newest reading, with its [`Says`] parsed once, on ingest.
@@ -157,12 +161,16 @@ impl State {
                         confirmed, unread, ..
                     } => {
                         swept.read = entry;
-                        let since = &mut self.outside.unread_since;
                         for thing in confirmed.keys() {
-                            since.remove(thing);
+                            self.read_again(thing, at);
                         }
-                        for thing in unread.keys() {
-                            since.entry(thing.clone()).or_insert(at);
+                        let since = &mut self.outside.unread_since;
+                        for (thing, why) in unread {
+                            let kept = (since.get(thing))
+                                .filter(|(_, was)| discriminant(was) == discriminant(why));
+                            if kept.is_none() {
+                                since.insert(thing.clone(), (at, why.clone()));
+                            }
                         }
                     }
                     Outcome::Unseen(_) => swept.unseen = entry,
@@ -249,7 +257,7 @@ impl State {
             (false, true) => Some(at),
             (false, false) => held.and_then(|h| h.left),
         };
-        self.outside.unread_since.remove(&reading.thing);
+        self.read_again(&reading.thing, at);
         self.outside.readings.insert(
             reading.thing.clone(),
             Newest {
@@ -276,6 +284,14 @@ impl State {
             ..record.clone()
         };
         self.moved(&change, &as_change)
+    }
+
+    /// A sweep or a reading read `thing` at `at`: if one could not read it
+    /// before, it is back since then.
+    fn read_again(&mut self, thing: &Thing, at: Timestamp) {
+        if self.outside.unread_since.remove(thing).is_some() {
+            self.outside.back.insert(thing.clone(), at);
+        }
     }
 
     /// A reader fact the brain refused: shown until one about the same
@@ -388,6 +404,7 @@ impl State {
             changed_at: newest.changed_at,
             first_read: newest.first,
             left: newest.left,
+            back: self.outside.back.get(thing).copied(),
             as_of,
             stale: self.stale_of(thing, newest, now),
         })
@@ -421,7 +438,8 @@ impl State {
             return Some(Stale::Unread {
                 why: why.clone(),
                 last_read: newest.at,
-                since: (self.outside.unread_since.get(thing).copied()).unwrap_or(newest.at),
+                since: (self.outside.unread_since.get(thing))
+                    .map_or(newest.at, |(since, _)| *since),
             });
         }
         let found = swept.and_then(|s| s.found(thing));

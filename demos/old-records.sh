@@ -2,14 +2,16 @@
 # A brain from before Max's order was computed replays in this build, on
 # the scratch brain `old-records`. Free: no model is called, and the gate
 # runs signed out.
-# - Two chats run; the brain stops.
+# - Two chats run, and three more that he closes or that end: one he marks
+#   Done, one he stops, one that fails; the brain stops.
 # - Records as the old builds wrote them are added to its database: the
 #   brain's scheduler stating a Ranking in the same record as a rename of
 #   the first chat, and his face stating a Focus in the same record as a
 #   rename of the second.
 # - The gate on a copy of the database folds every record and skips none.
 # - The brain starts on it: both renames stand beside the old facts, which
-#   fold to nothing.
+#   fold to nothing; the refold adds no line for a chat he closed, and the
+#   one that failed stays, marked stopped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 brain=old-records
@@ -27,6 +29,18 @@ second=$(drive chat chat "$PWD/$at/dir" "Hello.
 say Hello.")
 drive settle "$first" >/dev/null
 drive settle "$second" >/dev/null
+nice -n 19 cargo build -q --release -p harness-brain --example act
+max() { "$PWD/target/release/examples/act" "$(cat "$at/port")" "$@" | tail -1; }
+facing() { local c; c=$(drive chat chat "$PWD/$at/dir" "$1
+say Over to you."); drive settle "$c" >/dev/null; echo "$c"; }
+done_chat=$(facing "Tidy up.")
+stop_chat=$(facing "Never mind.")
+fail_chat=$(facing "Try this.")
+max done "$done_chat" >/dev/null
+max abandon "$stop_chat" 0 >/dev/null
+max say "$fail_chat" "error 400 the request is malformed" >/dev/null
+for c in "$done_chat" "$stop_chat" "$fail_chat"; do drive settle "$c" >/dev/null || true; done
+sleep 2
 drive down >/dev/null
 
 echo "== Records as the old builds wrote them"
@@ -69,4 +83,7 @@ port=$(cat "$at/port")
 names=$(curl -sk "https://127.0.0.1:$port/view" | jq -r --arg a "$first" --arg b "$second" '[.rows | to_entries[] | .value.Task? // empty | select(.id == $a or .id == $b) | .name] | sort | join(" / ")')
 echo "  $names"
 check "[[ '$names' == 'Renamed beside a focus / Renamed beside a ranking' ]]" "both renames stand beside the old facts"
+replies=$(curl -sk "https://127.0.0.1:$port/view" | jq -c --arg d "reply:$done_chat" --arg s "reply:$stop_chat" --arg f "reply:$fail_chat" '[.rows.attention.Attention.lines[] | select(.owed == $d or .owed == $s or .owed == $f) | {done: (.owed == $d), stop: (.owed == $s), stopped: (.stopped != null)}]')
+echo "  closed chats' lines: $replies"
+check "[[ '$replies' == '[{\"done\":false,\"stop\":false,\"stopped\":true}]' ]]" "no line for a chat he closed; the failed one stays, stopped"
 echo "PASS"

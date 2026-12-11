@@ -23,8 +23,15 @@ use crate::task::{Abandoner, Mode, Outcome, Task};
 pub(super) struct Attention {
     /// What he took last. Shown only while he still owes it.
     taken: Option<Owed>,
-    /// When he last said each thing was done.
+    /// When he last said each thing was done while its source could read
+    /// it: the reading is still its check.
     said_done: OrdMap<Thing, Timestamp>,
+    /// When he last let each thing go while its source could not read it
+    /// (gone from it, or unreadable there): his word is its check, until
+    /// the source reads it again.
+    let_go: OrdMap<Thing, Timestamp>,
+    /// Stopped chats he dismissed: when, and since when each had stopped.
+    dismissed: OrdMap<TaskId, (Timestamp, Timestamp)>,
     goals: OrdMap<GoalId, Goal>,
     order: Option<GoalOrder>,
     serves: OrdMap<Owed, GoalId>,
@@ -51,6 +58,7 @@ impl State {
         Some(match fact {
             Fact::Took(_)
             | Fact::Finished(_)
+            | Fact::Retracted(_)
             | Fact::Goal(_)
             | Fact::GoalOrder(_)
             | Fact::Serves(_)
@@ -74,16 +82,39 @@ impl State {
             }
             // Never refused for a thing: a word of his that does not apply
             // now (it left as he pressed) is kept, and the view decides when
-            // it counts.
+            // it counts. Said of a line its source cannot read, it lets the
+            // line go; else the reading stays its check.
             Fact::Finished(finished) => {
                 let Owed::Thing(thing) = &finished.owed else {
-                    return self.dismiss(&finished.owed);
+                    return self.dismiss(&finished.owed, now);
                 };
-                self.attention.said_done.insert(thing.clone(), now);
+                let unread = (self.owed(now).get(&finished.owed))
+                    .and_then(|line| line.known.as_ref()?.stale.as_ref())
+                    .is_some_and(|stale| matches!(stale, Stale::Unread { .. }));
+                let word = if unread {
+                    &mut self.attention.let_go
+                } else {
+                    &mut self.attention.said_done
+                };
+                word.insert(thing.clone(), now);
                 if self.attention.taken.as_ref() == Some(&finished.owed) {
                     self.attention.taken = None;
                 }
             }
+            // His word taken back: owed again as it was. Never refused.
+            Fact::Retracted(finished) => match &finished.owed {
+                Owed::Thing(thing) => {
+                    self.attention.let_go.remove(thing);
+                    self.attention.said_done.remove(thing);
+                }
+                Owed::Reply(task) => {
+                    if let Some((_, since)) = self.attention.dismissed.remove(task)
+                        && (self.tasks.get(task)).is_some_and(Task::is_done)
+                    {
+                        self.attention.stopped.insert(*task, since);
+                    }
+                }
+            },
             Fact::Goal(goal) => {
                 if !self.goal_named(&goal.id) {
                     minted(goal.id.0, record)?;
@@ -201,37 +232,51 @@ impl State {
 
     /// He dismisses a chat that stopped mid-conversation: refused for any
     /// other reply, whose check is his words reaching it.
-    fn dismiss(&mut self, owed: &Owed) -> Result<(), Rejected> {
+    fn dismiss(&mut self, owed: &Owed, now: Timestamp) -> Result<(), Rejected> {
         let Owed::Reply(task) = owed else {
             return Err(Rejected::NotOwed);
         };
-        let stopped = (self.tasks.get(task)).is_some_and(Task::is_done);
-        if !stopped || self.attention.stopped.remove(task).is_none() {
+        if !(self.tasks.get(task)).is_some_and(Task::is_done) {
             return Err(Rejected::NotOwed);
         }
+        let since = self
+            .attention
+            .stopped
+            .remove(task)
+            .ok_or(Rejected::NotOwed)?;
+        self.attention.dismissed.insert(*task, (now, since));
         if self.attention.taken.as_ref() == Some(owed) {
             self.attention.taken = None;
         }
         Ok(())
     }
 
-    /// A task changes to `new`, from a task that was `done` and owed him
-    /// a word since `owed`. A chat that ends while it owed him a word or
-    /// faced him (it failed, its owner stopped it, it finished) stays owed:
-    /// what was between them did not end. Only his own stop of it ends it
-    /// with it. One that is live again owes him by its own state.
-    pub(super) fn chat_changed(&mut self, done: bool, owed: Option<Timestamp>, new: &Task) {
+    /// A task changes to `new`, from a task that was `done`, owed him a
+    /// word since `owed`, and was `closing` (he marked it done). A chat
+    /// that ends by itself while it owed him a word or faced him (it
+    /// failed, its owner stopped it, it finished) stays owed: what was
+    /// between them did not end. One he closed, by Done or by stopping it,
+    /// ends with it. One that is live again owes him by its own state.
+    pub(super) fn chat_changed(
+        &mut self,
+        done: bool,
+        owed: Option<Timestamp>,
+        closing: bool,
+        new: &Task,
+    ) {
         if !new.is_done() {
             self.attention.stopped.remove(&new.id);
+            self.attention.dismissed.remove(&new.id);
             return;
         }
-        let his = matches!(
-            new.outcome(),
-            Some(Outcome::Abandoned {
-                by: Abandoner::Max,
-                ..
-            })
-        );
+        let his = closing
+            || matches!(
+                new.outcome(),
+                Some(Outcome::Abandoned {
+                    by: Abandoner::Max,
+                    ..
+                })
+            );
         if !done && !his && (owed.is_some() || new.mode == Mode::UserFacing) {
             let since = owed.unwrap_or(new.since);
             self.attention.stopped.insert(new.id, since);
@@ -270,6 +315,7 @@ impl State {
                     Plan::Goal(_) | Plan::GoalOrder(_) => None,
                 };
                 let became = match kept.get(i + 1) {
+                    Some((_, then)) if then.0 < now.0 - DAY => continue,
                     Some((_, then)) => Some(Became::Replaced(*then)),
                     None if about.is_some_and(|o| !owed(o)) => Some(Became::NotOwed),
                     None if holds(&proposal.plan) => continue,
@@ -312,6 +358,8 @@ impl State {
     /// best place of what waits on it; within a place, oldest first.
     pub fn owed(&self, now: Timestamp) -> Owing {
         let mut lines: BTreeMap<Owed, Line> = BTreeMap::new();
+        let mut let_go = Vec::new();
+        let day_ago = Timestamp(now.0 - DAY);
         for thing in self.things() {
             let Some(known) = self.known(thing, now) else {
                 continue;
@@ -327,16 +375,29 @@ impl State {
             };
             let entered = (says.since.or(known.changed_at)).unwrap_or(known.first_read);
             // Gone from its source, or not readable there: where nothing
-            // can be read, his word that it is done is its check.
-            if let Some(Stale::Unread { since, .. }) = &known.stale
-                && self
-                    .attention
-                    .said_done
-                    .get(&key)
-                    .is_some_and(|at| at >= since)
+            // can be read, his word is its check. Read again, it is back.
+            let word = self.attention.let_go.get(&key).copied();
+            let unread = match &known.stale {
+                Some(Stale::Unread { since, .. }) => Some(*since),
+                _ => None,
+            };
+            if let (Some(at), Some(since)) = (word, unread)
+                && at >= since
             {
+                if at >= day_ago {
+                    let_go.push(LeftLine {
+                        owed: Owed::Thing(key),
+                        title: says.title.clone(),
+                        at,
+                        known: Some(known.clone()),
+                        let_go: true,
+                    });
+                }
                 continue;
             }
+            let back = word
+                .filter(|_| unread.is_none())
+                .map(|at| known.back.unwrap_or(at));
             let owed = Owed::Thing(key);
             if lines.get(&owed).is_some_and(|l| l.entered <= entered) {
                 continue;
@@ -351,6 +412,7 @@ impl State {
                 needs: Vec::new(),
                 serves: None,
                 stopped: None,
+                back,
                 owed: owed.clone(),
             };
             lines.insert(owed, line);
@@ -370,6 +432,7 @@ impl State {
                 needs: Vec::new(),
                 serves: None,
                 stopped,
+                back: None,
                 owed: owed.clone(),
             };
             lines.insert(owed, line);
@@ -423,7 +486,22 @@ impl State {
                 }
             }
         }
-        let left = self.taken_off(now, &lines);
+        let dismissed = (self.attention.dismissed.iter())
+            .filter(|(_, (at, _))| *at >= day_ago)
+            .filter_map(|(id, (at, _))| {
+                Some(LeftLine {
+                    owed: Owed::Reply(*id),
+                    title: self.tasks.get(id)?.name.clone(),
+                    at: *at,
+                    known: None,
+                    let_go: true,
+                })
+            });
+        let mut left = self.taken_off(now, &lines);
+        left.extend(let_go.into_iter().chain(dismissed));
+        left.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.owed.cmp(&b.owed)));
+        let mut seen = OrdSet::new();
+        left.retain(|l| seen.insert(l.owed.clone()).is_none());
         let mut lines: Vec<Line> = lines.into_values().collect();
         lines.sort_by(|a, b| a.key().cmp(&b.key()));
         let taken = (self.attention.taken.clone())
@@ -437,7 +515,7 @@ impl State {
     }
 
     /// What readings took off his list in the last day and he does not owe
-    /// again, newest first, keyed as his lines are.
+    /// again, keyed as his lines are.
     fn taken_off(&self, now: Timestamp, lines: &BTreeMap<Owed, Line>) -> Vec<LeftLine> {
         let mut left = Vec::new();
         for thing in self.things() {
@@ -460,10 +538,10 @@ impl State {
                 owed,
                 title: known.says.title.clone(),
                 at,
-                known,
+                known: Some(known),
+                let_go: false,
             });
         }
-        left.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.owed.cmp(&b.owed)));
         left
     }
 
