@@ -120,6 +120,13 @@ impl Zone {
         self.offsets[i]
     }
 
+    /// Each `(transition, offset)`, in order.
+    pub fn each(&self, mut f: impl FnMut(Ms, Ms)) {
+        for (&s, &o) in self.starts.iter().zip(&self.offsets) {
+            f(s, o);
+        }
+    }
+
     pub fn day(&self, t: Ms) -> Day {
         Day((t + self.offset(t)).div_euclid(DAY))
     }
@@ -161,7 +168,18 @@ impl Zone {
 pub enum Rounded {
     HalfDay(Day, bool),
     Day(Day),
+    /// The week starting that Monday.
     Week(Day),
+}
+
+impl Rounded {
+    /// The last day it covers: "week of 11 Jan" runs to Sun 17 Jan.
+    pub fn last(self) -> Day {
+        match self {
+            Rounded::HalfDay(d, _) | Rounded::Day(d) => d,
+            Rounded::Week(monday) => Day(monday.0 + 6),
+        }
+    }
 }
 
 /// Time counted on working days only: weekdays, less the days in `off`.

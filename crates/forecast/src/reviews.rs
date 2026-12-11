@@ -7,6 +7,7 @@
 //! from the history.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -223,43 +224,44 @@ enum Outcome {
     NotYetKnown,
 }
 
+/// One morning's 85% date for one ask then open: its length of wait, the
+/// ask, and the date (`None` where none could be given).
+#[derive(Clone)]
+struct Dated {
+    wait: Wait,
+    ask: usize,
+    when: Option<Ms>,
+}
+
+/// The dates of every weekday 09:00 before `until`, over `asks`.
+type Mornings = Arc<Vec<Dated>>;
+
+/// The mornings' dates last computed, and what they were computed from:
+/// every call between two mornings over the same history asks for the
+/// same dates, and computing them is nearly all of a forecast's cost.
+/// Remembering them changes no result.
+static LAST: Mutex<Option<(blake3::Hash, Mornings)>> = Mutex::new(None);
+
 /// Each weekday at 09:00 since the history began, the 85% date given for
-/// every ask then open, against when it was answered.
+/// every ask then open, against when it was answered by `now`.
 pub fn replay(asks: &[Ask], now: Ms, cal: &Calendar) -> Replay {
+    let mornings = mornings(asks, now, cal);
     let mut rows: Vec<(Wait, &str, Outcome)> = Vec::new();
-    if let Some(first) = asks.first() {
-        let mut d = cal.zone.day(first.asked).next();
-        while cal.zone.midnight(d) + 9 * HOUR < now {
-            let t = cal.zone.midnight(d) + 9 * HOUR;
-            let weekday = d.weekday();
-            d = d.next();
-            if weekday >= 5 {
-                continue;
+    for d in mornings.iter() {
+        let a = &asks[d.ask];
+        let outcome = match d.when {
+            None => Outcome::NoDate,
+            Some(when) if a.answered.is_some_and(|x| x <= when) => Outcome::Kept,
+            Some(when)
+                if a.gone
+                    .is_some_and(|g| g <= when && a.answered.is_none_or(|x| x > g)) =>
+            {
+                Outcome::Gone
             }
-            let at = At::new(asks, t, cal);
-            for a in asks {
-                if a.asked >= t
-                    || a.answered.is_some_and(|x| x <= t)
-                    || a.gone.is_some_and(|x| x <= t)
-                {
-                    continue;
-                }
-                let wait = Wait::of(cal.between(a.asked, t));
-                let outcome = match at.date(a.asked, Q, cal) {
-                    Err(_) => Outcome::NoDate,
-                    Ok(when) if a.answered.is_some_and(|x| x <= when) => Outcome::Kept,
-                    Ok(when)
-                        if a.gone
-                            .is_some_and(|g| g <= when && a.answered.is_none_or(|x| x > g)) =>
-                    {
-                        Outcome::Gone
-                    }
-                    Ok(when) if when > now => Outcome::NotYetKnown,
-                    Ok(_) => Outcome::Missed,
-                };
-                rows.push((wait, &a.pr, outcome));
-            }
-        }
+            Some(when) if when > now => Outcome::NotYetKnown,
+            Some(_) => Outcome::Missed,
+        };
+        rows.push((d.wait, &a.pr, outcome));
     }
     let tally = |rows: &mut dyn Iterator<Item = &(Wait, &str, Outcome)>| {
         let mut t = Tally::default();
@@ -292,6 +294,66 @@ pub fn replay(asks: &[Ask], now: Ms, cal: &Calendar) -> Replay {
             .map(|w| (w, tally(&mut rows.iter().filter(|r| r.0 == w))))
             .collect(),
     }
+}
+
+/// The 85% dates of every weekday 09:00 before `now`, remembered while
+/// the history, the calendar and the last morning are the same.
+fn mornings(asks: &[Ask], now: Ms, cal: &Calendar) -> Mornings {
+    let first = asks.first().map(|a| cal.zone.day(a.asked).next());
+    let mut ts = Vec::new();
+    if let Some(mut d) = first {
+        while cal.zone.midnight(d) + 9 * HOUR < now {
+            if d.weekday() < 5 {
+                ts.push(cal.zone.midnight(d) + 9 * HOUR);
+            }
+            d = d.next();
+        }
+    }
+    let mut key = blake3::Hasher::new();
+    let put = |key: &mut blake3::Hasher, n: i64| {
+        key.update(&n.to_le_bytes());
+    };
+    put(&mut key, ts.last().copied().unwrap_or(i64::MIN));
+    for a in asks {
+        put(&mut key, a.asked);
+        put(&mut key, a.answered.unwrap_or(i64::MIN));
+        put(&mut key, a.gone.unwrap_or(i64::MIN));
+        key.update(a.pr.as_bytes());
+        key.update(&[0]);
+    }
+    for d in cal.off {
+        put(&mut key, d.0);
+    }
+    put(&mut key, i64::MIN);
+    cal.zone.each(|start, offset| {
+        put(&mut key, start);
+        put(&mut key, offset);
+    });
+    let key = key.finalize();
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((k, m)) = last.as_ref()
+        && *k == key
+    {
+        return m.clone();
+    }
+    let mut dated = Vec::new();
+    for t in ts {
+        let at = At::new(asks, t, cal);
+        for (i, a) in asks.iter().enumerate() {
+            if a.asked >= t || a.answered.is_some_and(|x| x <= t) || a.gone.is_some_and(|x| x <= t)
+            {
+                continue;
+            }
+            dated.push(Dated {
+                wait: Wait::of(cal.between(a.asked, t)),
+                ask: i,
+                when: at.date(a.asked, Q, cal).ok(),
+            });
+        }
+    }
+    let m = Arc::new(dated);
+    *last = Some((key, m.clone()));
+    m
 }
 
 /// A replay passes when 85 kept in 100 is still believable from what it

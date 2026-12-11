@@ -13,7 +13,10 @@
 //! his working time from every review asked of him ([`reviews`]). A date is
 //! given only while the replay of like asks (those that had waited as long)
 //! passes, and that replay runs inside the same call, so it is never older
-//! than the date it gates. Every other promise has no date yet, only the
+//! than the date it gates. Its mornings' dates are remembered between calls
+//! while the history and the last morning stay the same, which changes no
+//! result and leaves a forecast between two mornings a fraction of a
+//! millisecond. Every other promise has no date yet, only the
 //! date its holder expects.
 //!
 //! **Expected.** The date last told to the holder; else the day they began
@@ -25,9 +28,9 @@
 //! date is at or before the date expected, and is at risk when it is after
 //! it: the 85% date is computed over his working days, so a miss that would
 //! run into his leave puts the 85% date after the leave, and the cost of the
-//! leave is in the test with no number of its own. A promise at risk in the
-//! forecast before (`Inputs::at_risk`) stays at risk until he tells its
-//! holder something, so a line does not flicker. A promise with no such
+//! leave is in the test with no number of its own. Each promise is one
+//! person waiting on one thing: two people waiting on one pull request are
+//! two promises, each told on its own. A promise with no such
 //! date is never said to fit: it is a line until he tells its holder
 //! something (a date, or that there is none yet), since telling is what
 //! ends his part; then it is shown as told but unchecked, and is a line
@@ -73,8 +76,6 @@ pub struct Inputs {
     pub promises: Vec<Promise>,
     /// Dates he told, from his words.
     pub told: Vec<Told>,
-    /// The promises at risk in the forecast before this one.
-    pub at_risk: BTreeSet<String>,
 }
 
 /// Max is away from `from` until `back`, the day he is back. Serves: leave.
@@ -127,13 +128,14 @@ pub enum Since {
     Before(Ms),
 }
 
-/// Max told the holder of `promise` it would be done by `date`, or, with
-/// no `date`, that he cannot give one yet, at `at`; what he told after
-/// `Inputs::as_of` is not known to the forecast.
+/// Max told `person`, who waits on `promise`, it would be done by `date`,
+/// or, with no `date`, that he cannot give one yet, at `at`; what he told
+/// after `Inputs::as_of` is not known to the forecast.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Told {
     pub promise: String,
+    pub person: String,
     pub date: Option<Day>,
     pub at: Ms,
 }
@@ -185,6 +187,8 @@ pub enum Dating {
         p85: Ms,
         words: String,
         p85_words: String,
+        /// The last day `p85_words` covers: what telling it promises.
+        by: Day,
     },
     NoDate(NoDate),
 }
@@ -214,8 +218,6 @@ pub enum Verdict {
     Fits,
     /// Its 85% date is after the date expected.
     Late,
-    /// At risk in the forecast before, and no date told since.
-    StillAtRisk,
     /// The date expected has passed.
     Passed,
     /// No date can be given, and nobody has told them anything.
@@ -332,33 +334,35 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
         };
         key(a).cmp(&key(b))
     });
-    let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut times: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for p in &listed {
-        *times.entry(&p.id).or_default() += 1;
+        *times.entry((&p.id, &p.person)).or_default() += 1;
     }
     listed.dedup();
-    for (id, n) in times.into_iter().filter(|&(_, n)| n > 1) {
-        let distinct = listed.iter().filter(|p| p.id == id).count();
+    for ((id, person), n) in times.into_iter().filter(|&(_, n)| n > 1) {
+        let distinct = (listed.iter())
+            .filter(|p| p.id == id && p.person == person)
+            .count();
         set_aside.push(if distinct == 1 {
-            format!("{id}: listed {n} times; counted once")
+            format!("{id}, for {person}: listed {n} times; counted once")
         } else {
-            format!("{id}: listed {n} times with different details; each is forecast")
+            format!("{id}, for {person}: listed {n} times with different details; each is forecast")
         });
     }
 
     // The latest date told by `as_of`; one told later was not known then.
-    let mut told: BTreeMap<&str, &Told> = BTreeMap::new();
+    let mut told: BTreeMap<(&str, &str), &Told> = BTreeMap::new();
     for t in inputs.told.iter().filter(|t| t.at <= as_of) {
-        let latest = told.entry(&t.promise).or_insert(t);
+        let latest = told.entry((&t.promise, &t.person)).or_insert(t);
         if (t.at, t.date) > (latest.at, latest.date) {
             *latest = t;
         }
     }
-    told.retain(|&id, t| {
-        let waited_on = listed.iter().any(|p| p.id == id);
+    told.retain(|&(id, person), t| {
+        let waited_on = listed.iter().any(|p| p.id == id && p.person == person);
         if !waited_on {
             set_aside.push(format!(
-                "{id}, told {}: nobody waits on it now",
+                "{id}, told {person} {}: {person} does not wait on it now",
                 told_words(Some(t.date))
             ));
         }
@@ -372,7 +376,9 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
     let promises: Vec<Dated> = listed
         .iter()
         .map(|p| {
-            let told = told.get(p.id.as_str()).map(|t| t.date);
+            let told = told
+                .get(&(p.id.as_str(), p.person.as_str()))
+                .map(|t| t.date);
             let turnaround = match p.kind {
                 Kind::Review => inputs.turnaround.review,
                 Kind::Answer => inputs.turnaround.answer,
@@ -396,9 +402,6 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
             let verdict = match (expected, p85) {
                 (Some(e), _) if e <= as_of => Verdict::Passed,
                 (Some(e), Some(p85)) if p85 > e => Verdict::Late,
-                (Some(_), Some(_)) if told.is_none() && inputs.at_risk.contains(&p.id) => {
-                    Verdict::StillAtRisk
-                }
                 (Some(_), Some(_)) => Verdict::Fits,
                 (e, None) if told.is_some() => {
                     let act_by = e.map(|e| his.last_working(zone.day(e - 1)));
@@ -485,12 +488,16 @@ fn review(
     }
     let chance = expected.and_then(|e| curve.chance_by(waited, his.between(asked, e)));
     let date = match (now.date(asked, 0.5, his), now.date(asked, Q, his)) {
-        (Ok(p50), Ok(p85)) => Dating::Range {
-            p50,
-            p85,
-            words: his.zone.range_words(p50, p85, as_of),
-            p85_words: his.zone.rounded(p85, as_of).1,
-        },
+        (Ok(p50), Ok(p85)) => {
+            let (rounded, p85_words) = his.zone.rounded(p85, as_of);
+            Dating::Range {
+                p50,
+                p85,
+                words: his.zone.range_words(p50, p85, as_of),
+                p85_words,
+                by: rounded.last(),
+            }
+        }
         (_, Err(short)) | (Err(short), _) => Dating::NoDate(NoDate::History(short)),
     };
     (date, chance)
@@ -742,7 +749,6 @@ impl Verdict {
         match self {
             Verdict::Fits => "fits".to_string(),
             Verdict::Late => "its 85% date is after the date expected".to_string(),
-            Verdict::StillAtRisk => "at risk before, and no date told since".to_string(),
             Verdict::Passed => "the date expected has passed".to_string(),
             Verdict::CantTell(Due::NotKnown) => {
                 "no date can be given, and when they began waiting is not known".to_string()

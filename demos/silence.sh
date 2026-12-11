@@ -37,7 +37,7 @@ week=$(jq '.away = []' "$inputs")
 out=$(forecast --words <<<"$week" | action)
 echo "$out" | grep -E '^  [A-Z][a-z]*: '
 must_not '  Fay: question/cache-design (' "Fay, told Wed 13 Jan, is not told again"
-told_all='.told += [{promise: "question/deploy-checklist", date: null, at: .as_of}, {promise: "request/staging-access", date: null, at: .as_of}, {promise: "tools#141", date: "2027-01-29", at: .as_of}, {promise: "web#88", date: "2027-01-29", at: .as_of}, {promise: "web#90", date: "2027-01-29", at: .as_of}]'
+told_all='.told += [{promise: "question/deploy-checklist", person: "Dan", date: null, at: .as_of}, {promise: "request/staging-access", person: "Eve", date: null, at: .as_of}, {promise: "tools#141", person: "Ana", date: "2027-01-29", at: .as_of}, {promise: "web#88", person: "Ben", date: "2027-01-29", at: .as_of}, {promise: "web#90", person: "Cleo", date: "2027-01-29", at: .as_of}]'
 echo "   ... then he tells Dan and Eve he has no date yet, and Ana, Ben and Cleo Fri 29 Jan"
 out=$(jq "$told_all" <<<"$week" | forecast --words | action)
 echo "$out"
@@ -48,13 +48,13 @@ must '  Ana: tools#141, told Fri 29 Jan; back Fri 29 Jan' "what no date can chec
 
 echo
 echo "== Only Cleo, told Fri 29 Jan, after her 85% date: the one case that may say \"fits\""
-out=$(only web#90 | jq '.told = [{promise: "web#90", date: "2027-01-29", at: .as_of}]' | forecast --words)
+out=$(only web#90 | jq '.told = [{promise: "web#90", person: "Cleo", date: "2027-01-29", at: .as_of}]' | forecast --words)
 echo "$out" | sed '/^Replay/,$d'
 must 'Nothing to tell: every promise fits.' "every promise has a date that fits"
 
 echo
 echo "== Told a date before the 85% date: Cleo told Wed 30 Dec, 85% by the week of 11 Jan"
-out=$(jq '.told += [{promise: "web#90", date: "2026-12-30", at: .as_of}]' "$inputs" | forecast --words)
+out=$(jq '.told += [{promise: "web#90", person: "Cleo", date: "2026-12-30", at: .as_of}]' "$inputs" | forecast --words)
 echo "$out" | grep -E '^  (Cleo|web#90)'
 must '  Cleo: web#90 (its 85% date is after the date expected)' "a told date is tested against the 85% date"
 
@@ -67,7 +67,7 @@ must '  Cleo: web#90 (its 85% date is after the date expected)' "her 85% date is
 echo
 echo "== The leave's edges, on Dan's question (no date can check what he tells him)"
 for told in 2026-12-23 2027-01-10 2027-01-11; do
-  out=$(jq --arg d "$told" '.told += [{promise: "question/deploy-checklist", date: $d, at: .as_of}]' "$inputs" | forecast --words)
+  out=$(jq --arg d "$told" '.told += [{promise: "question/deploy-checklist", person: "Dan", date: $d, at: .as_of}]' "$inputs" | forecast --words)
   echo "  told $told: $(grep '^  Dan: question/deploy-checklist' <<<"$out")"
   case $told in
   2026-12-23) must "Dan: question/deploy-checklist, told Wed 23 Dec; back Wed 23 Dec" "Wed 23 Dec, his last working day, comes back that day" ;;
@@ -76,7 +76,7 @@ for told in 2026-12-23 2027-01-10 2027-01-11; do
   esac
 done
 wed_9=1797969600000 # Wed 23 Dec 09:00
-out=$(jq --argjson t "$wed_9" '.as_of = $t | .told += [{promise: "question/deploy-checklist", date: "2027-01-10", at: 1797796800000}]' "$inputs" | forecast --words)
+out=$(jq --argjson t "$wed_9" '.as_of = $t | .told += [{promise: "question/deploy-checklist", person: "Dan", date: "2027-01-10", at: 1797796800000}]' "$inputs" | forecast --words)
 echo "  told Sun 10 Jan, as of Wed 23 Dec: $(grep '^  Dan: ' <<<"$out")"
 must "Dan: question/deploy-checklist (no date can check what you told them, and Wed 23 Dec is your last working day by then)" "on Wed 23 Dec it is a line again, before he goes"
 
@@ -98,20 +98,31 @@ echo
 echo "== A told date for a promise nobody waits on any more (answered, gone from the list)"
 out=$(jq '.promises |= map(select(.id != "question/cache-design"))' "$inputs" | forecast --words)
 echo "$out" | sed '/^Every promise/,$d'
-must 'question/cache-design, told Wed 13 Jan: nobody waits on it now' "it is shown as set aside"
+must 'question/cache-design, told Fay Wed 13 Jan: Fay does not wait on it now' "it is shown as set aside"
 must '  Ana: tools#141' "and every other line is still there"
 
 echo
 echo "== Ben's review listed twice, the second time with a later start"
 out=$(jq '.promises += [.promises[] | select(.id == "web#88") | .since.at += 3600000]' "$inputs" | forecast --words)
 echo "$out" | sed '/^Every promise/,$d'
-must 'web#88: listed 2 times with different details' "it is shown as wrong"
+must 'web#88, for Ben: listed 2 times with different details' "it is shown as wrong"
 must '  Ana: tools#141' "and every other line is still there"
 must '  Ben: web#88' "and Ben still has his line"
 
 echo
+echo "== Ben and Hal both wait on web#88: two promises, each told on its own"
+two=$(jq '.promises += [.promises[] | select(.id == "web#88") | .person = "Hal"]' "$inputs")
+out=$(forecast --words <<<"$two" | action)
+must_not 'listed 2 times' "not set aside: two people are two promises"
+must '  Ben: web#88' "Ben has his line"
+must '  Hal: web#88' "and Hal has his"
+out=$(jq '.told += [{promise: "web#88", person: "Ben", date: "2027-01-29", at: .as_of}]' <<<"$two" | forecast --words | action)
+must_not '  Ben: web#88' "telling Ben clears Ben"
+must '  Hal: web#88' "and not Hal, who has not been told"
+
+echo
 echo "== A date told a day after the forecast's moment is not known yet"
-out=$(jq '.told += [{promise: "web#88", date: "2027-01-29", at: (.as_of + 86400000)}]' "$inputs" | forecast --words)
+out=$(jq '.told += [{promise: "web#88", person: "Ben", date: "2027-01-29", at: (.as_of + 86400000)}]' "$inputs" | forecast --words)
 must '  Ben: web#88' "Ben's line stays: that date was told after this forecast's moment"
 
 verdict

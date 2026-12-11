@@ -10,8 +10,7 @@
 #   his whole leave, so her 85% date is the week of 11 Jan: a line.
 # - Fay's question, told Wed 13 Jan: no line; told, and nothing can check it.
 # Then: telling Ben a date at or after his 85% date clears his line, and
-# telling Ana a date already passed does not; and a promise at risk before
-# stays so until he tells its holder a date, so it does not flicker.
+# telling Ana a date already passed does not.
 . "$(dirname "$0")/forecast/lib.sh"
 
 echo "== The action, as of Mon 21 Dec 09:00"
@@ -29,7 +28,7 @@ echo "$out" | grep -c '^  [A-Z][a-z]*: ' | xargs -I{} echo "  {} lines, one per 
 
 echo
 echo "== Ben told Fri 29 Jan, after his 85% date; Ana told Wed 16 Dec, a date already passed"
-out=$(jq '.told += [{promise: "web#88", date: "2027-01-29", at: .as_of}, {promise: "tools#141", date: "2026-12-16", at: .as_of}]' "$inputs" |
+out=$(jq '.told += [{promise: "web#88", person: "Ben", date: "2027-01-29", at: .as_of}, {promise: "tools#141", person: "Ana", date: "2026-12-16", at: .as_of}]' "$inputs" |
   forecast --words)
 echo "$out" | grep -E 'web#88|tools#141'
 out=$(action <<<"$out")
@@ -41,10 +40,5 @@ echo "== With no leave and a 4-day turnaround, Cleo's review fits (87% by Tue 29
 fits=$(jq '.away = [] | .turnaround.review = 4' "$inputs")
 out=$(forecast --words <<<"$fits" | action)
 must_not 'Cleo' "no line for Cleo"
-echo "   ... but it was at risk in the forecast before, and she has not been told a date"
-out=$(jq '.at_risk = ["web#90"]' <<<"$fits" | forecast --words | action)
-must '  Cleo: web#90 (at risk before, and no date told since)' "it stays at risk until he tells her a date"
-out=$(jq '.at_risk = ["web#90"] | .told = [{promise: "web#90", date: "2026-12-29", at: .as_of}]' <<<"$fits" | forecast --words | action)
-must_not 'Cleo' "and a date told that holds clears it"
 
 verdict
