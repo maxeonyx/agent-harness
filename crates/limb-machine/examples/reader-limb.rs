@@ -257,8 +257,10 @@ fn batch(
                             thing: log.clone(),
                             entry: words.entry,
                             cwd: None,
+                            copy: false,
                         },
                         by: by.clone(),
+                        whose: Default::default(),
                     }));
                     values.push(Bytes(bytes));
                 }
@@ -267,6 +269,7 @@ fn batch(
                     thing: log,
                     upto: Prefix { len, last },
                     by,
+                    unreadable: Vec::new(),
                 }));
                 Batch { facts, values }
             }

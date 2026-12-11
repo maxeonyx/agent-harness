@@ -258,6 +258,27 @@ pub struct Tail {
     pub thing: Thing,
     pub upto: Prefix,
     pub by: Performer,
+    /// Every entry before `upto` the importer could not take: a line that
+    /// is not an entry, or a send of Max's with no readable time or no
+    /// text. A log is append-only, so an entry once unreadable stays so;
+    /// each `Tail` carries all of them, and a restarted importer resumes
+    /// with them, so none leaves the record without a trace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<Unreadable>,
+}
+
+/// An entry of a log its importer could not take.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unreadable {
+    /// Where its line starts in the log, in bytes: in a Claude Code
+    /// transcript, the file's own offset; in an OpenCode session, the
+    /// importer's rendering of its rows, so `entry` is what to look for.
+    pub at: u64,
+    /// The source's own id for it, when its line says one: a Claude Code
+    /// entry's `uuid`, an OpenCode message's `id`.
+    pub entry: Option<String>,
+    /// Why: "not an entry", "his, with no readable time".
+    pub why: String,
 }
 
 /// How much of an append-only log has been read, checkably.

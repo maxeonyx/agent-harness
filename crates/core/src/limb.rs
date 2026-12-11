@@ -17,7 +17,7 @@ use crate::build::BuildId;
 use crate::call::{Call, Owner};
 use crate::id::{CallId, LimbId, ParseError, ReplicaId, TaskId, Timestamp, ValueId};
 use crate::legacy;
-use crate::outside::{Prefix, Sight, Thing};
+use crate::outside::{Sight, Tail, Thing};
 use crate::resource::Observation;
 use crate::role::{Role, RoleId};
 use crate::value::Bytes;
@@ -396,10 +396,12 @@ pub enum LimbRow {
     /// source: it reports a change as a [`crate::outside::Reading`].
     Watch { known: Vec<Observation> },
     /// How far the brain's record holds a log of a source the limb's
-    /// description reads: its newest [`crate::outside::Tail`]. An importer
-    /// resumes from here, so it never runs ahead of the record: after a
-    /// restore from an old backup it imports the lost part again.
-    Tail(Prefix),
+    /// description reads, and by which code's rules: its newest
+    /// [`crate::outside::Tail`]. An importer resumes from here, so it never
+    /// runs ahead of the record: after a restore from an old backup it
+    /// imports the lost part again, and after its rules change it reads
+    /// the log again from the start.
+    Tail(Tail),
     /// A value's bytes.
     Value(Bytes),
     /// The limb's current definition, so a new version reaches the running

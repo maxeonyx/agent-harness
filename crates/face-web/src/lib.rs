@@ -450,6 +450,15 @@ impl<S: Source> Face<S> {
                 )
             }
             "/view" => self.view(&mut stream),
+            "/words" => {
+                let held = view::held(&self.read(), &|id| self.source.value(id));
+                http::respond(
+                    &mut stream,
+                    "application/json",
+                    held.to_string().as_bytes(),
+                    false,
+                )
+            }
             "/link" => self.link(stream, &request),
             "/dictation" => self.dictate(stream, &request),
             "/find" => {

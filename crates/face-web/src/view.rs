@@ -20,6 +20,7 @@ use harness_core::state::{Ended, Hold, State, Waiting};
 use harness_core::task::{
     Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Scope, Task, TaskEvent,
 };
+use harness_core::words::Who;
 use harness_face_tab::{DraftRow, FaceKey, FaceRow};
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
@@ -862,7 +863,11 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             Swept::Unseen(why) => format!("swept {}: cannot read it, {why:?}", s.source.0),
         },
         Fact::Tail(t) => format!("imported {} up to byte {}", t.thing, t.upto.len),
-        Fact::Said(s) => format!("Max's words from {}", s.place.thing),
+        Fact::Said(s) => format!("words sent in {}", s.place.thing),
+        Fact::Attributed(a) => match &a.entry {
+            Some(entry) => format!("Max says whose {entry} in {} is", a.session),
+            None => format!("Max says whose {} is", a.session),
+        },
         Fact::Fix(_) => "a fix of Max's words".into(),
         Fact::Redacted(r) => format!("redacted: {}", r.why),
         Fact::Blind(b) => match &b.why {
@@ -944,7 +949,24 @@ fn outside(state: &State, now: Timestamp) -> Value {
     let shared: Vec<Value> = (state.shared_handles().into_iter())
         .map(|(handle, people)| json!({"handle": handle, "people": people}))
         .collect();
-    let sayings = state.sayings().len();
+    // What is recorded, by the source of its first place and whose it is:
+    // `Max` is his sayings; the rest is held out of them, kept for a later
+    // word to move, and listed with why at `/words`.
+    let mut whose: BTreeMap<String, BTreeMap<&str, usize>> = BTreeMap::new();
+    for (source, who, n) in state.whose_counts() {
+        let who = match who {
+            Who::Max => "Max",
+            Who::Program(_) => "Program",
+            Who::Agent => "Agent",
+            Who::Unknown => "Unknown",
+        };
+        *whose
+            .entry(source.0.clone())
+            .or_default()
+            .entry(who)
+            .or_default() += n;
+    }
+    let sayings = state.sayings_count();
     json!({
         "known": known,
         "sweeps": sweeps,
@@ -956,5 +978,67 @@ fn outside(state: &State, now: Timestamp) -> Value {
         "people": state.people().collect::<Vec<_>>(),
         "shared": shared,
         "sayings": sayings,
+        "whose": whose,
+        "held": "/words",
     })
+}
+
+/// Every send found in another tool that is not his words, oldest hold
+/// first: where and when it was sent, its words (the first 300 bytes),
+/// whose it is and what says so, since when it has been held out and, if
+/// it was his before, the session whose send moved it; and the `act`
+/// line that says it is his. `value` reads a value's bytes.
+pub fn held(state: &State, value: &dyn Fn(ValueId) -> Option<Vec<u8>>) -> Value {
+    let held: Vec<Value> = (state.held_out().into_iter())
+        .map(|h| {
+            let saying = &h.saying;
+            let words = value(saying.id.words).map(|bytes| {
+                let cut = &bytes[..bytes.len().min(300)];
+                String::from_utf8_lossy(cut).into_owned()
+            });
+            let place = saying
+                .places
+                .iter()
+                .find(|p| !p.copy)
+                .or(saying.places.first());
+            let correct = place.map(|p| format!("act PORT attribute {} {} max", p.thing, p.entry));
+            json!({
+                "at": saying.id.at.0,
+                "words": words,
+                "places": saying.places,
+                "whose": saying.whose,
+                "since": h.since.0,
+                "because": h.because.as_ref().map(ToString::to_string),
+                "was_his": h.was_his,
+                "correct": correct,
+            })
+        })
+        .collect();
+    // What the importers could not take: each entry of a log, by where it
+    // starts and the store's id for it, and each log the newest sweep of a
+    // source of his words could not read whole (a copy unreadable, a last
+    // line left unfinished).
+    let unreadable: Vec<Value> = (state.tails())
+        .flat_map(|t| t.unreadable.iter().map(move |u| (t, u)))
+        .map(|(t, u)| {
+            json!({
+                "source": t.thing.source,
+                "session": t.thing.to_string(),
+                "at": u.at,
+                "entry": u.entry,
+                "why": u.why,
+            })
+        })
+        .collect();
+    let sources: std::collections::BTreeSet<_> = state.tails().map(|t| &t.thing.source).collect();
+    let unread: Vec<Value> = (state.sweeps())
+        .filter(|(source, ..)| sources.contains(source))
+        .flat_map(|(_, at, sweep)| match &sweep.outcome {
+            Swept::Read { unread, .. } => (unread.iter())
+                .map(|(thing, why)| json!({"log": thing.to_string(), "swept": at.0, "why": why}))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    json!({ "held": held, "unreadable": unreadable, "unread": unread })
 }

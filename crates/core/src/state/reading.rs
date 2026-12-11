@@ -1,5 +1,6 @@
 //! The folds of the outside world and of Max's words said elsewhere: what
 //! [`Fact::Reading`], [`Fact::Sweep`], [`Fact::Tail`], [`Fact::Said`],
+//! [`Fact::Attributed`],
 //! [`Fact::Blind`] and [`Fact::Person`] make true now, and which limb is
 //! granted each source.
 //!
@@ -10,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use imbl::{OrdMap, OrdSet};
+use imbl::OrdMap;
 
 use super::{Mark, State};
 use crate::fact::{Author, Fact, Rejected, Stated};
@@ -20,7 +21,7 @@ use crate::outside::{
     Sweep, Tail, Thing, Unread, Unseen,
 };
 use crate::resource::{Change, Observation, ResourceKey, Version};
-use crate::words::{Place, Saying, SayingId};
+use crate::words::SayingId;
 
 /// What the brain holds of the outside world.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -31,13 +32,8 @@ pub(super) struct Outside {
     sweeps: OrdMap<Source, Swept>,
     /// Each log's newest watermark.
     tails: OrdMap<Thing, Tail>,
-    /// Max's words said elsewhere, with every place each is recorded.
-    imported: OrdMap<SayingId, OrdSet<Place>>,
-    /// The same words by what was said: when each was first said elsewhere.
-    elsewhere: OrdMap<ValueId, Timestamp>,
-    /// Max's words said first-hand in this brain: to which task, by which
-    /// event.
-    spoken: OrdMap<SayingId, (TaskId, EventId)>,
+    /// Max's words found in other tools, and whose each send is.
+    pub(super) words: super::sayings::Sayings,
     /// Sources no code reads, and why.
     blind: OrdMap<Source, String>,
     /// Each person's newest statement, and when it was made.
@@ -154,18 +150,8 @@ impl State {
                 self.outside.tails.insert(tail.thing.clone(), tail.clone());
                 self.outside.refused.remove(&tail.thing.to_string());
             }
-            Fact::Said(said) => {
-                let id = SayingId {
-                    at: said.at,
-                    words: said.words,
-                };
-                let mut places = self.outside.imported.get(&id).cloned().unwrap_or_default();
-                places.insert(said.place.clone());
-                self.outside.imported.insert(id, places);
-                let first = self.outside.elsewhere.get(&said.words).copied();
-                let first = first.map_or(said.at, |first| first.min(said.at));
-                self.outside.elsewhere.insert(said.words, first);
-            }
+            Fact::Said(said) => self.outside.words.found(said, record),
+            Fact::Attributed(attributed) => self.outside.words.attribute(attributed, record.at),
             Fact::Blind(blind) => match &blind.why {
                 Some(why) => {
                     self.outside.blind.insert(blind.source.clone(), why.clone());
@@ -271,6 +257,7 @@ impl State {
             Fact::Tail(t) => read(&t.by),
             Fact::Said(s) => read(&s.by),
             Fact::Blind(_) | Fact::Person(_) => matches!(by, Author::Max | Author::Brain),
+            Fact::Attributed(a) => matches!(by, Author::Max) && a.by == Performer::Max,
             Fact::Fix(_) | Fact::Redacted(_) => false,
             _ => unreachable!("authorised_outside is given only the outside's facts"),
         }
@@ -580,48 +567,10 @@ impl State {
         holders
     }
 
-    /// Everything Max said, here and elsewhere, as one set keyed by when and
-    /// what: each place an importer found it, and each of this brain's own
-    /// deliveries of it as a chat of [`Source::here`].
-    pub fn sayings(&self) -> Vec<Saying> {
-        let here = Source::here();
-        let mut all: OrdMap<SayingId, OrdSet<Place>> = self.outside.imported.clone();
-        for (id, (task, event)) in &self.outside.spoken {
-            let place = Place {
-                thing: Thing {
-                    source: here.clone(),
-                    kind: "chat".into(),
-                    name: task.to_string(),
-                },
-                entry: event.to_string(),
-                cwd: None,
-            };
-            let mut places = all.get(id).cloned().unwrap_or_default();
-            places.insert(place);
-            all.insert(*id, places);
-        }
-        (all.into_iter())
-            .map(|(id, places)| Saying {
-                id,
-                places: places.into_iter().collect(),
-            })
-            .collect()
-    }
-
-    /// When Max first said `words` in another tool, if he did.
-    pub(super) fn said_elsewhere(&self, words: ValueId) -> Option<Timestamp> {
-        self.outside.elsewhere.get(&words).copied()
-    }
-
-    /// Every one of Max's words said in another tool, once each.
-    pub fn words_elsewhere(&self) -> impl Iterator<Item = ValueId> + '_ {
-        self.outside.elsewhere.keys().copied()
-    }
-
     /// Max said `words` first-hand to `to`, as the fact at `mark` delivered
     /// them: a saying of its own, whatever else carried the same words.
     pub(super) fn spoke(&mut self, words: ValueId, to: TaskId, mark: Mark, event: EventId) {
         let id = SayingId { at: mark.at, words };
-        self.outside.spoken.insert(id, (to, event));
+        self.outside.words.spoke(id, to, event);
     }
 }

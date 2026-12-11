@@ -23,7 +23,7 @@ use crate::resource::Change;
 use crate::role::Role;
 use crate::task::TaskEvent;
 use crate::value::Bytes;
-use crate::words::{Fix, Redacted, Said};
+use crate::words::{Attributed, Fix, Redacted, Said};
 
 /// One fact as its decider folds it: where it took effect, the decider's
 /// clock there, who stated it, and the fact's own identity.
@@ -207,6 +207,8 @@ pub enum Fact {
     Blind(Blind),
     /// One person across sources. Stated as a blind is.
     Person(Person),
+    /// Whose a session's sends, or one send's, are. Stated by Max.
+    Attributed(Attributed),
 }
 
 impl Fact {
@@ -294,6 +296,7 @@ impl Fact {
                 at: _,
                 place: _,
                 by,
+                whose: _,
             }) => {
                 values.push(*words);
                 by.values(&mut values);
@@ -309,7 +312,8 @@ impl Fact {
             }
             Fact::Sweep(Sweep { by, .. })
             | Fact::Tail(Tail { by, .. })
-            | Fact::Redacted(Redacted { by, .. }) => by.values(&mut values),
+            | Fact::Redacted(Redacted { by, .. })
+            | Fact::Attributed(Attributed { by, .. }) => by.values(&mut values),
             Fact::Blind(Blind { source: _, why: _ }) => {}
             Fact::Person(Person {
                 id: _,

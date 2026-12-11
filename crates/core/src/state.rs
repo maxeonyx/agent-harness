@@ -39,6 +39,7 @@ use crate::task::{
 use crate::value::Bytes;
 
 mod reading;
+mod sayings;
 
 pub use reading::Refused;
 
@@ -970,7 +971,8 @@ impl State {
             | Fact::Fix(_)
             | Fact::Redacted(_)
             | Fact::Blind(_)
-            | Fact::Person(_) => self.fold_outside(record)?,
+            | Fact::Person(_)
+            | Fact::Attributed(_) => self.fold_outside(record)?,
             Fact::Role(role) => {
                 if !self.roles.contains_key(&role.id) {
                     minted(role.id.0, record)?;
@@ -1154,7 +1156,8 @@ impl State {
         | Fact::Fix(_)
         | Fact::Redacted(_)
         | Fact::Blind(_)
-        | Fact::Person(_) = fact
+        | Fact::Person(_)
+        | Fact::Attributed(_) = fact
         {
             return self.authorised_outside(by, fact);
         }
@@ -1277,7 +1280,8 @@ impl State {
                 | Fact::Fix(_)
                 | Fact::Redacted(_)
                 | Fact::Blind(_)
-                | Fact::Person(_) => unreachable!("decided above"),
+                | Fact::Person(_)
+                | Fact::Attributed(_) => unreachable!("decided above"),
             },
         }
     }
@@ -3011,7 +3015,10 @@ impl State {
         // Each log's watermark, to the one limb that holds its source's
         // grant: where it resumes.
         for tail in (self.tails()).filter(|t| self.writer(&t.thing.source) == Some(limb)) {
-            rows.insert(LimbKey::Tail(tail.thing.clone()), LimbRow::Tail(tail.upto));
+            rows.insert(
+                LimbKey::Tail(tail.thing.clone()),
+                LimbRow::Tail(tail.clone()),
+            );
         }
         if let Some(by) = self.superseded(limb) {
             rows.insert(LimbKey::Superseded, LimbRow::Superseded { by });
