@@ -203,17 +203,19 @@ async function endRename(keep) {
   if (why) { title.textContent = t.name; say(`Not renamed: ${why}`, true); }
 }
 
-// How full a task's context was at its last request, of its model's window.
+// How full a task's context is after its last response, of its model's window.
 const fullness = (t) => t.tokens && t.window ? Math.min(1, t.tokens.context / t.window) : 0;
 
-// What a context holds: its last request's token count, split by what each
-// part of the context is, in proportion to its size (an estimate: the
-// provider counts only the whole).
+// What a context holds: its token count after its last response, split by
+// what each part of the context is, in proportion to its size (an estimate:
+// the provider counts only the whole). A thinking block's size includes its
+// signature, which grows with the whole thinking, not just the summary shown.
 const MIX = [
   ["system", "System prompt", "#141413"], ["tools", "Tool definitions", "#6b6a64"],
   ["mandate", "Mandate and brief", "#a19f96"], ["max", "Your words", "#7a1f22"],
   ["notes", "Harness notes", "#c9c4b4"], ["said", "Its words", "#4f6d8a"],
-  ["calls", "Its tool calls", "#8aa1b8"], ["results", "Tool results", "#6c8f5e"],
+  ["thinking", "Its thinking", "#b8a1c9"], ["calls", "Its tool calls", "#8aa1b8"],
+  ["results", "Tool results", "#6c8f5e"],
 ];
 function mixOf(chain) {
   const m = Object.fromEntries(MIX.map(([k]) => [k, 0]));
@@ -223,7 +225,7 @@ function mixOf(chain) {
     blocksOf(e).forEach((b, k) => {
       const who = e.role === "user" ? (e.by || [])[k]?.by || "harness" : null;
       const into = b.type === "tool_result" ? "results" : b.type === "tool_use" ? "calls"
-        : b.type === "thinking" ? null
+        : b.type === "thinking" || b.type === "redacted_thinking" ? "thinking"
         : e.role === "assistant" ? "said" : who === "max" || who === "prompt" ? "max"
         : who === "mandate" || who === "brief" ? "mandate" : "notes";
       if (into) m[into] += size(b);
@@ -249,7 +251,7 @@ async function renderMix(t) {
     table.append(tr);
   }
   const head = el("div", "sum");
-  head.title = "At its last request";
+  head.title = "After its last response";
   const fact = (label, value, rest) => { const s = el("span", null, `${label} `); s.append(el("b", null, value), rest); return s; };
   head.append(fact("Context", kTokens(tokens), ` of ${kTokens(t.window)}, ${Math.round(fullness(t) * 100)}%`), fact("Output", kTokens(t.tokens?.output), ""));
   const exact = el("button", `btn${logState?.exact ? " armed" : ""}`, "As sent");
