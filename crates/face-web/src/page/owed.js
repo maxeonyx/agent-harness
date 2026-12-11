@@ -1,0 +1,241 @@
+import { $, ago, el, icon } from "./base.js";
+import { act } from "./tab.js";
+import { byId, view } from "./map.js";
+import { go } from "./card.js";
+
+// ─── What Max owes, as pages over the map ──────────────────────────────────
+// `#actions`: what he owes, in his order (the view's `attention` row), as
+// numbered gold tiles, with the one in front large beside them: what to do,
+// a button to where it is done, and who waits. A click on a tile takes it
+// (`Took`); Done says he finished a thing (`Finished`); his goals, in his
+// order, move up and down (`GoalOrder`). `#waiting`: what is someone
+// else's move: outside things whose move is not his, what he said is done
+// until its source says so too, and what cannot be done before something
+// else, each with who it waits on and for how long. Every number is the
+// line's place in his whole order, as on the map's gold list.
+const PAGES = { actions: "Actions", waiting: "Waiting" };
+const page = el("section", "owed");
+page.id = "owed";
+page.hidden = true;
+document.body.append(page);
+let said = "";
+
+// An owed line's text as the fact names it: `reply:<task id>`, or a thing's
+// `<source>/<kind>:<name>`.
+function owedJson(text) {
+  if (text.startsWith("reply:")) return { Reply: text.slice(6) };
+  const slash = text.indexOf("/"), colon = text.indexOf(":", slash);
+  return { Thing: { source: text.slice(0, slash), kind: text.slice(slash + 1, colon), name: text.slice(colon + 1) } };
+}
+async function state(fact, doing) {
+  said = "";
+  const why = await act(fact);
+  if (why) { said = `Could not ${doing}: ${why}`; renderOwed(); }
+}
+
+// Who a party is, in a word, and their initials for a badge.
+const partyName = (p) => !p ? "nobody" : p === "Max" ? "you" : p.Task ? byId[p.Task]?.name || "an agent" : (p.Person || p.Outside).name;
+const initials = (name) => name.split(/[^A-Za-z0-9]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+const sourceName = (source) => ({ "github.com": "GitHub" })[source] || source;
+// A line's chat, or its thing's name ("#61").
+const named = (l) => l.task ? byId[l.task]?.name || "a chat" : l.known?.says.name || l.title;
+// What doing it is, as a verb on his side of its state.
+function verb(l) {
+  if (l.task) return "Reply to";
+  const s = (l.known?.says.state || "").toLowerCase();
+  return s.includes("review") ? "Review" : s.includes("approved") ? "Merge" : s.includes("changes") ? "Revise" : "Do";
+}
+const late = (l) => l.known?.says.due != null && l.known.says.due < Date.now();
+
+const PR = '<circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="18.5" r="2.2"/><path d="M6 7.7v8.6M18 16.3V9.5a3 3 0 0 0-3-3h-4"/><path d="M13 4l-2.5 2.5L13 9"/>';
+const CHAT = '<circle cx="12" cy="12" r="8.5"/><path d="M10 8.5v7l5.5-3.5z"/>';
+const glyph = (l) => { const s = el("span", "ic"); s.innerHTML = `<svg viewBox="0 0 24 24">${l.task ? CHAT : PR}</svg>`; return s; };
+
+// A gold tile: its number, what it is, its title, who waits.
+function tile(l, n, on) {
+  const b = el("button", `n gold${late(l) ? " late" : ""}${on ? " on" : ""}`);
+  b.type = "button";
+  b.style.setProperty("--delay", `${-n * 1.7}s`);
+  const gl = el("span", "gl"), s = el("s");
+  s.append(el("i"), el("u"));
+  gl.append(s);
+  const tx = el("span", "tx");
+  tx.append(el("b", "", l.task ? named(l) : `${named(l)} ${l.title}`));
+  if (l.known?.says.due != null) tx.append(el("span", "due", new Date(l.known.says.due).toLocaleDateString([], { day: "numeric", month: "short" })));
+  b.append(gl, el("span", "num", String(n)), glyph(l), tx);
+  const who = l.waits[0];
+  if (who) { const av = el("span", "av", initials(who.name)); av.title = `${who.name} waits on you`; b.append(av); }
+  b.title = on ? "You are on this" : "Take this one";
+  b.onclick = () => { if (!on) state({ Took: { owed: owedJson(l.owed) } }, "take it"); };
+  return b;
+}
+
+// The line in front: what to do, where, and why.
+function front(l, n, goals) {
+  const card = el("article", "ask");
+  const head = el("div", "head");
+  head.append(el("h1", "", `${verb(l)} ${named(l)}?`));
+  const who = l.waits[0];
+  if (who) { const by = el("span", "by"); by.append(el("span", "av", initials(who.name)), `${who.name} waits`); head.append(by); }
+  card.append(head);
+  if (l.task) {
+    const open = el("button", "big to-chat", `Open ${named(l)}`);
+    open.type = "button";
+    open.onclick = () => go(l.task);
+    card.append(open);
+  } else {
+    const url = l.known?.says.url;
+    const open = el(url ? "a" : "span", "big to-github", url ? `${verb(l)} ${named(l)} on ${sourceName(l.thing.split("/")[0])}` : "Nowhere to open it");
+    if (url) { open.href = url; open.target = "_blank"; open.rel = "noopener"; open.append(icon("open").firstChild); }
+    card.append(open);
+  }
+  const why = el("ul", "why");
+  if (!l.task) why.append(el("li", "", l.title));
+  if (l.waits.length) why.append(el("li", "", `${l.waits.map((w) => w.name).join(", ")} ${l.waits.length > 1 ? "wait" : "waits"} on you`));
+  const goal = l.serves && goals.find((g) => g.id === l.serves);
+  if (goal) why.append(el("li", "", `For ${goal.name}`));
+  why.append(el("li", "quiet", `Yours for ${ago(l.entered)}${l.known?.stale ? `; last read ${ago(l.known.read_at)} ago, so it may have moved` : ""}`));
+  card.append(why);
+  const acts = el("div", "side");
+  if (l.thing) {
+    const done = el("button", "btn", "Done");
+    done.type = "button";
+    done.title = "You finished it: it waits until its source says so too";
+    done.onclick = () => state({ Finished: { owed: owedJson(l.owed) } }, "say it is done");
+    acts.append(done);
+  }
+  acts.append(el("span", "", `Number ${n} of what you owe`));
+  card.append(acts);
+  return card;
+}
+
+// His goals, in his order: the order he set, then any he has not placed.
+function goalList(a) {
+  const live = a.goals.filter((g) => !g.dropped);
+  const order = [...(a.ordered || []).filter((id) => live.some((g) => g.id === id)), ...live.map((g) => g.id).filter((id) => !(a.ordered || []).includes(id))];
+  const box = el("section", "glazed goals");
+  box.append(el("h2", "", order.length ? "Your goals, in order" : "No goals yet"));
+  order.forEach((id, i) => {
+    const g = live.find((x) => x.id === id), row = el("div", "row");
+    const move = (to) => {
+      const next = [...order];
+      [next[i], next[to]] = [next[to], next[i]];
+      state({ GoalOrder: { order: next, words: null } }, "order your goals");
+    };
+    const up = icon("up", "", "Move up"), down = icon("down", "", "Move down");
+    up.disabled = i === 0; down.disabled = i === order.length - 1;
+    up.onclick = () => move(i - 1); down.onclick = () => move(i + 1);
+    row.append(el("span", "num", String(i + 1)), el("span", "name", g.name), up, down);
+    if (!a.ordered?.includes(id)) row.title = "Not placed in your order yet";
+    box.append(row);
+  });
+  return box;
+}
+
+function actions(a, lines) {
+  const doing = lines.filter((x) => x.l.ready && !x.l.said_done);
+  const taken = doing.find((x) => x.l.owed === a.taken) || doing[0];
+  const left = el("div", "col left"), right = el("div", "col right");
+  const list = el("div", "tiles");
+  for (const x of doing) list.append(tile(x.l, x.n, x === taken && x.l.owed === a.taken));
+  if (!doing.length) list.append(el("p", "none", "Nothing you owe now"));
+  left.append(list);
+  if (taken) {
+    right.append(front(taken.l, taken.n, a.goals));
+    const goal = taken.l.serves && a.goals.find((g) => g.id === taken.l.serves);
+    const more = goal && doing.filter((x) => x !== taken && x.l.serves === goal.id);
+    if (more?.length) {
+      const box = el("section", "more");
+      box.append(el("h2", "", `More for ${goal.name}`));
+      for (const x of more) box.append(tile(x.l, x.n, false));
+      right.append(box);
+    }
+  }
+  right.append(goalList(a));
+  return [left, right];
+}
+
+// One row of the Waiting page: what, who it waits on, since when.
+function waitRow(title, on, since, note) {
+  const r = el("div", "wait");
+  const tx = el("span", "tx");
+  tx.append(el("b", "", title));
+  if (note) tx.append(el("small", "", note));
+  r.append(el("span", "av", initials(on)), tx, el("span", "age", since ? ago(since) : ""));
+  r.title = `Waits on ${on}`;
+  return r;
+}
+function waiting(a, lines) {
+  const groups = new Map();
+  const put = (on, row) => { if (!groups.has(on)) groups.set(on, []); groups.get(on).push(row); };
+  for (const { thing, known } of view.outside?.known || []) {
+    const s = known.says;
+    if (s.ended != null || s.whose === "Max") continue;
+    put(partyName(s.whose), waitRow(`${s.name} ${s.title}`, partyName(s.whose), s.since ?? known.changed_at, s.state));
+  }
+  for (const { l, n } of lines) {
+    if (l.said_done) {
+      const on = l.thing ? sourceName(l.thing.split("/")[0]) : "the chat";
+      put(on, waitRow(`${n}. ${l.task ? named(l) : `${named(l)} ${l.title}`}`, on, l.said_done, `You said it is done; ${on} has not said so yet`));
+    } else if (!l.ready) {
+      const first = l.needs.map((o) => lines.find((x) => x.l.owed === o)).filter(Boolean);
+      put("You, first", waitRow(`${n}. ${l.task ? named(l) : `${named(l)} ${l.title}`}`, "You, first", l.entered, `After ${first.map((x) => `${x.n}. ${named(x.l)}`).join(", ") || "what it needs"}`));
+    }
+  }
+  const col = el("div", "col wide");
+  if (!groups.size) col.append(el("p", "none", "Nothing waits on anyone else"));
+  for (const [on, rows] of groups) {
+    const g = el("section", "group");
+    const h = el("h2");
+    h.append(el("span", "av", initials(on)), el("b", "", on), el("span", "", `· ${rows.length} waiting`));
+    const box = el("div", "glazed");
+    box.append(...rows);
+    g.append(h, box);
+    col.append(g);
+  }
+  return [col];
+}
+
+// The page the hash names, drawn again from the view.
+const shown = () => PAGES[location.hash.slice(1)] ? location.hash.slice(1) : null;
+export function renderOwed() {
+  const which = shown();
+  page.hidden = !which;
+  document.body.classList.toggle("owed-open", !!which);
+  const a = view?.attention;
+  counts(a);
+  if (!which || !a) return;
+  const lines = a.lines.map((l, i) => ({ l, n: i + 1 }));
+  const nav = el("nav", "tabs");
+  for (const [k, name] of Object.entries(PAGES)) {
+    const t = el("a", k === which ? "on" : "", name);
+    t.href = `#${k}`;
+    nav.append(t);
+  }
+  const back = el("a", "map", "Map");
+  back.href = "#";
+  nav.append(back);
+  const body = el("div", "cols");
+  body.append(...(which === "actions" ? actions(a, lines) : waiting(a, lines)));
+  page.replaceChildren(nav, ...(said ? [el("p", "said", said)] : []), body);
+}
+
+// Reach: a button for each page in the chrome, Actions with how many he owes now.
+const reach = Object.fromEntries(Object.entries(PAGES).map(([k, name]) => {
+  const b = el("a", "icon owed-go");
+  b.href = `#${k}`;
+  b.title = name;
+  b.setAttribute("aria-label", name);
+  b.innerHTML = `<svg viewBox="0 0 24 24">${k === "actions" ? CHAT : '<path d="M7 4h10M7 20h10M8 4c0 5 8 5 8 8s-8 3-8 8M16 4c0 5-8 5-8 8"/>'}</svg><span class="count"></span>`;
+  return [k, b];
+}));
+$("#bottom").prepend(reach.actions, reach.waiting);
+function counts(a) {
+  const n = a ? a.lines.filter((l) => l.ready && !l.said_done).length : 0;
+  $(".count", reach.actions).textContent = n ? String(n) : "";
+}
+addEventListener("hashchange", () => { said = ""; renderOwed(); });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && shown()) location.hash = ""; });
+// Ages grow as the minutes pass.
+setInterval(() => { if (shown()) renderOwed(); }, 30_000);
+renderOwed();
