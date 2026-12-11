@@ -23,6 +23,10 @@ pub struct His {
     pub at: Timestamp,
     /// The store's own id for the entry.
     pub entry: String,
+    /// The session the entry says it was said in, where that is not the
+    /// session it was read from: a copy of a session's history that still
+    /// names the session it came from.
+    pub session: Option<String>,
     pub cwd: Option<String>,
     pub text: String,
 }
@@ -37,8 +41,11 @@ pub enum Not {
     /// A sub-agent's conversation: its prompts are an agent's words.
     Sidechain,
     /// From something other than Max: a peer, a hook, a compaction, the
-    /// tool itself.
+    /// tool itself, a program that started the session.
     Origin(String),
+    /// His, copied into this session from the one he said it in, which
+    /// holds it as his.
+    Copy,
     /// His, holding no text of his: only an injected block, an image or a
     /// file.
     NoText,
@@ -62,6 +69,7 @@ impl std::fmt::Display for Not {
             Not::Type(kind) => write!(f, "a `{kind}` entry"),
             Not::Sidechain => f.write_str("a sidechain"),
             Not::Origin(kind) => write!(f, "from `{kind}`"),
+            Not::Copy => f.write_str("his, copied from the session he said it in"),
             Not::NoText => f.write_str("his, with no text"),
             Not::Time => f.write_str("his, with an unreadable time"),
         }

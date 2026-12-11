@@ -8,27 +8,43 @@
 //! its `data`. A message in both has one id, and is read from `message`.
 //!
 //! The store renders each session's user messages as JSON lines, in the
-//! order they were created, so a session's lines only grow as it goes on:
-//! the edge reads rows, and [`line`] decides from those bytes alone. A
-//! line is `{"layer", "id", "parent", "directory", "data", "parts"}`: the
-//! layer it was read from, the message's id, its session's parent session
-//! and directory, and the message's `data` and its parts' `data` as
-//! OpenCode stored them.
+//! order they were created: the edge reads rows, and [`line`] decides from
+//! those bytes alone. A line holds only what a message's words, time and
+//! session are, nothing OpenCode writes to a message later (its `summary`,
+//! a minute after the turn), so a line once rendered stays the same and a
+//! session's lines only grow:
+//! `{"layer", "id", "created", "role", "text", "parts", "session"}`, where
+//! `parts` are the message's parts' `type`, `text`, `synthetic` and
+//! `ignored`, and `session` is its session's `parent`, `directory`,
+//! `created` and `permission`.
 //!
 //! Max's words are a user message's text parts that are neither
 //! `synthetic` (OpenCode's own: a file read for an `@` mention, a
 //! "continue", a context warning) nor `ignored` (a plugin's notice), or a
-//! `session_message` `user` row's `text`, in a session with no parent. Not
-//! his: anything in a sub-agent's session (it has a parent; its prompts
-//! are an agent's), and a message holding a `compaction` part (the request
-//! to compact) or a `subtask` part (a command's template run as a
-//! sub-agent). A slash command's template expanded into a user message has
-//! no mark in either layer, so it reads as his.
+//! `session_message` `user` row's `text`. Not his:
+//!
+//! - anything in a sub-agent's session (it has a parent): an agent's;
+//! - a message holding a `compaction` part (the request to compact) or a
+//!   `subtask` part (a command's template run as a sub-agent);
+//! - anything in a session a program started. OpenCode does not record who
+//!   typed a message, but it marks the sessions its headless `opencode run`
+//!   starts, by a `permission` that denies `question` (since April 2026,
+//!   kept in the `session` table and not carried into `session_v2`), and
+//!   the sessions programs start in a temporary directory (`/tmp`), where
+//!   agents test OpenCode and copy sessions to test with. A session a
+//!   program started anywhere else before the mark existed reads as his;
+//! - a message created before its session: a fork's copy of a message he
+//!   said in the session it was forked from ([`Not::Copy`]).
+//!
+//! A slash command's template expanded into a user message has no mark in
+//! either layer, so it reads as his.
 //!
 //! A session's mark is its messages' count and latest update in each
-//! layer, taken again only when the database's files change: a part
-//! changed with no change to its message is not seen until the session's
-//! next message.
+//! layer, taken again only when the database's files change. A database
+//! whose write-ahead log is empty, as OpenCode leaves it on closing, is
+//! read as immutable, so nothing is written beside it; one OpenCode has
+//! open is read as any reader reads it, which writes only SQLite's shared
+//! memory index (`-shm`), never the database or its log.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -45,8 +61,15 @@ use crate::store::{Body, Copy, His, Not, Store};
 /// OpenCode's databases, and directories of them.
 pub struct OpenCode {
     places: Vec<PathBuf>,
-    /// Each database's files as last listed, and its sessions' marks then.
-    dbs: BTreeMap<PathBuf, (Digest, BTreeMap<String, Digest>)>,
+    /// Each database as last listed: its files' stat, a connection to it as
+    /// of that stat, and its sessions' marks.
+    dbs: BTreeMap<PathBuf, Db>,
+}
+
+struct Db {
+    stat: Digest,
+    conn: Connection,
+    sessions: BTreeMap<String, Digest>,
 }
 
 impl OpenCode {
@@ -59,15 +82,27 @@ impl OpenCode {
 
     /// Each session in `db`, with its mark.
     fn listed(&mut self, db: &Path) -> Result<BTreeMap<String, Digest>, String> {
-        let stat = stat(db).map_err(|e| e.to_string())?;
-        if let Some((was, sessions)) = self.dbs.get(db)
-            && *was == stat
+        let (stat, wal) = stat(db).map_err(|e| e.to_string())?;
+        if let Some(was) = self.dbs.get(db)
+            && was.stat == stat
         {
-            return Ok(sessions.clone());
+            return Ok(was.sessions.clone());
         }
-        let sessions = marks(db).map_err(|e| e.to_string())?;
-        self.dbs.insert(db.to_owned(), (stat, sessions.clone()));
-        Ok(sessions)
+        self.dbs.remove(db);
+        let at = |e: rusqlite::Error| format!("{}: {e}", db.display());
+        let conn = connect(db, wal == 0).map_err(at)?;
+        let sessions = marks(&conn, db).map_err(at)?;
+        let listed = sessions.clone();
+        let db = db.to_owned();
+        self.dbs.insert(
+            db,
+            Db {
+                stat,
+                conn,
+                sessions,
+            },
+        );
+        Ok(listed)
     }
 }
 
@@ -77,7 +112,7 @@ impl Store for OpenCode {
     }
 
     fn rules(&self) -> u32 {
-        1
+        2
     }
 
     fn sessions(&mut self) -> (BTreeMap<String, Vec<Copy>>, Vec<String>) {
@@ -97,7 +132,7 @@ impl Store for OpenCode {
                         });
                     }
                 }
-                Err(e) => unreachable.push(format!("{}: {e}", file.display())),
+                Err(e) => unreachable.push(e),
             }
         }
         self.dbs.retain(|db, _| files.contains(db));
@@ -105,14 +140,17 @@ impl Store for OpenCode {
     }
 
     fn open(&mut self, session: &str, copy: &Copy) -> io::Result<Body> {
-        let render = || render(&connect(&copy.path)?, session);
         let at = copy.path.display();
-        render().map(Body::Bytes).map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => {
-                io::Error::other(format!("{at}: session {session} is in no session table"))
-            }
-            e => io::Error::other(format!("{at}: {e}")),
-        })
+        let db = (self.dbs.get(&copy.path))
+            .ok_or_else(|| io::Error::other(format!("{at}: not listed")))?;
+        render(&db.conn, session)
+            .map(Body::Bytes)
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    io::Error::other(format!("{at}: session {session} is in no session table"))
+                }
+                e => io::Error::other(format!("{at}: {e}")),
+            })
     }
 
     fn line(&self, bytes: &[u8]) -> Result<His, Not> {
@@ -152,9 +190,9 @@ fn databases(place: &Path, files: &mut Vec<PathBuf>, unreachable: &mut Vec<Strin
     files.sort();
 }
 
-/// A database's files as they stand: changed whenever a write may have
-/// changed what it holds.
-fn stat(db: &Path) -> io::Result<Digest> {
+/// A database's files as they stand, changed whenever a write may have
+/// changed what it holds; and the length of its write-ahead log.
+fn stat(db: &Path) -> io::Result<(Digest, u64)> {
     let mut wal = db.as_os_str().to_owned();
     wal.push("-wal");
     let mut mark = Vec::new();
@@ -165,17 +203,27 @@ fn stat(db: &Path) -> io::Result<Digest> {
             Err(_) => mark.extend([0; 4]),
         }
     }
-    Ok(Digest::of(
-        &mark
-            .iter()
-            .flat_map(|n| n.to_le_bytes())
-            .collect::<Vec<_>>(),
-    ))
+    let wal = mark[5];
+    let bytes: Vec<u8> = mark.iter().flat_map(|n| n.to_le_bytes()).collect();
+    Ok((Digest::of(&bytes), wal))
 }
 
-fn connect(db: &Path) -> rusqlite::Result<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(db, flags)?;
+/// A read-only connection to `db`: immutable when nothing is in its log.
+fn connect(db: &Path, immutable: bool) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    let mut uri = String::from("file:");
+    for c in db.to_string_lossy().chars() {
+        match c {
+            '%' | '?' | '#' => uri.push_str(&format!("%{:02X}", c as u32)),
+            c => uri.push(c),
+        }
+    }
+    if immutable {
+        uri.push_str("?immutable=1");
+    }
+    let conn = Connection::open_with_flags(uri, flags)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(conn)
 }
@@ -201,9 +249,8 @@ fn layers(conn: &Connection) -> rusqlite::Result<(bool, bool, &'static str)> {
 }
 
 /// Each session's mark: its messages' count and latest update, by layer.
-fn marks(db: &Path) -> rusqlite::Result<BTreeMap<String, Digest>> {
-    let conn = connect(db)?;
-    let (legacy, v2, _) = layers(&conn)?;
+fn marks(conn: &Connection, db: &Path) -> rusqlite::Result<BTreeMap<String, Digest>> {
+    let (legacy, v2, _) = layers(conn)?;
     let mut counts: BTreeMap<String, [i64; 4]> = BTreeMap::new();
     for (table, at, has) in [("message", 0, legacy), ("session_message", 2, v2)] {
         if !has {
@@ -237,30 +284,47 @@ fn marks(db: &Path) -> rusqlite::Result<BTreeMap<String, Digest>> {
 fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
     let _snapshot = conn.unchecked_transaction()?;
     let (legacy, v2, table) = layers(conn)?;
-    // A session the newer layer has not taken in is in the older one. One
-    // in neither cannot say whether it is a sub-agent's, so it is not read.
-    let mut found = None;
-    for table in [table, "session"] {
-        found = conn
-            .query_row(
-                &format!("SELECT parent_id, directory FROM {table} WHERE id = ?1"),
-                [session],
-                |r| {
-                    Ok((
-                        r.get::<_, Option<String>>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if found.is_some() {
-            break;
-        }
-    }
-    let Some((parent, directory)) = found else {
+    // A session is read from the newer table if it is there, the older if
+    // not; its permission from the older if it is there, which alone keeps
+    // the mark `opencode run` gives. One in neither cannot say whether it
+    // is a sub-agent's, so it is not read.
+    let row = |table: &str| {
+        conn.query_row(
+            &format!(
+                "SELECT parent_id, directory, time_created, permission FROM {table} WHERE id = ?1"
+            ),
+            [session],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .optional()
+    };
+    let newer = row(table)?;
+    let older = if table == "session" {
+        None
+    } else {
+        row("session")?
+    };
+    let Some((parent, directory, created, permission)) = newer.or(older.clone()) else {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     };
-    let data = |text: String| serde_json::from_str(&text).unwrap_or(Value::Null);
+    let permission = older.map_or(permission, |(.., older)| older);
+    let data = |text: Option<String>| {
+        text.and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null)
+    };
+    let about = json!({
+        "parent": parent,
+        "directory": directory,
+        "created": created,
+        "permission": data(permission),
+    });
     // By id, so a message in both layers is one line.
     let mut lines: BTreeMap<String, (i64, Value)> = BTreeMap::new();
     if legacy {
@@ -271,18 +335,20 @@ fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
         let rows = messages.query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         for row in rows {
             let (id, at, text): (String, i64, String) = row?;
-            let message = data(text);
-            if message
-                .get("role")
-                .and_then(Value::as_str)
-                .is_some_and(|r| r != "user")
-            {
+            let message = data(Some(text));
+            let role = &message["role"];
+            if role.as_str().is_some_and(|r| r != "user") {
                 continue;
             }
             let parts = (parts.query_map([&id], |r| r.get::<_, String>(0))?)
-                .map(|p| p.map(data))
+                .map(|p| {
+                    p.map(|p| {
+                        let p = data(Some(p));
+                        json!({"type": p["type"], "text": p["text"], "synthetic": p["synthetic"], "ignored": p["ignored"]})
+                    })
+                })
                 .collect::<rusqlite::Result<Vec<Value>>>()?;
-            let line = json!({"layer": "message", "id": id, "parent": parent, "directory": directory, "data": message, "parts": parts});
+            let line = json!({"layer": "message", "id": id, "created": message["time"]["created"], "role": role, "parts": parts, "session": about});
             lines.insert(id, (at, line));
         }
     }
@@ -293,7 +359,8 @@ fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
         let rows = rows.query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         for row in rows {
             let (id, at, text): (String, i64, String) = row?;
-            let line = json!({"layer": "session_message", "id": id, "parent": parent, "directory": directory, "data": data(text)});
+            let message = data(Some(text));
+            let line = json!({"layer": "session_message", "id": id, "created": message["time"]["created"], "text": message["text"], "session": about});
             lines.entry(id).or_insert((at, line));
         }
     }
@@ -313,29 +380,32 @@ fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
 struct Entry {
     layer: String,
     id: String,
-    parent: Option<String>,
-    directory: Option<String>,
-    data: Data,
+    created: Option<i64>,
+    role: Option<String>,
+    text: Option<String>,
     #[serde(default)]
     parts: Vec<Part>,
+    session: Session,
 }
 
 #[derive(Deserialize)]
-struct Data {
-    role: Option<String>,
-    time: Option<Time>,
-    text: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Time {
+struct Session {
+    parent: Option<String>,
+    directory: Option<String>,
     created: Option<i64>,
+    permission: Option<Vec<Rule>>,
+}
+
+#[derive(Deserialize)]
+struct Rule {
+    permission: Option<String>,
+    action: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Part {
     #[serde(rename = "type")]
-    kind: String,
+    kind: Option<String>,
     text: Option<String>,
     synthetic: Option<bool>,
     ignored: Option<bool>,
@@ -344,40 +414,56 @@ struct Part {
 /// What one rendered line is.
 pub fn line(bytes: &[u8]) -> Result<His, Not> {
     let entry: Entry = serde_json::from_slice(bytes).map_err(|_| Not::Unparsed)?;
-    if entry.parent.is_some() {
+    let session = &entry.session;
+    if session.parent.is_some() {
         return Err(Not::Sidechain);
+    }
+    let run = (session.permission.iter().flatten()).any(|rule| {
+        rule.permission.as_deref() == Some("question") && rule.action.as_deref() == Some("deny")
+    });
+    if run {
+        return Err(Not::Origin("opencode run".into()));
+    }
+    let directory = session.directory.as_deref().unwrap_or_default();
+    if directory == "/tmp" || directory.starts_with("/tmp/") {
+        return Err(Not::Origin("a temporary directory".into()));
     }
     let text = match entry.layer.as_str() {
         "message" => message(&entry)?,
-        "session_message" => entry.data.text.unwrap_or_default(),
+        "session_message" => entry.text.unwrap_or_default(),
         _ => return Err(Not::Unparsed),
     };
     if text.is_empty() {
         return Err(Not::NoText);
     }
-    let at = (entry.data.time.and_then(|t| t.created))
-        .map(Timestamp)
-        .ok_or(Not::Time)?;
+    let at = entry.created.ok_or(Not::Time)?;
+    if session.created.is_some_and(|created| at < created) {
+        return Err(Not::Copy);
+    }
     Ok(His {
-        at,
+        at: Timestamp(at),
         entry: entry.id,
-        cwd: entry.directory,
+        session: None,
+        cwd: session.directory.clone(),
         text,
     })
 }
 
 /// His text in a `message` layer's user message.
 fn message(entry: &Entry) -> Result<String, Not> {
-    match entry.data.role.as_deref() {
+    match entry.role.as_deref() {
         Some("user") => {}
         Some(role) => return Err(Not::Type(role.to_owned())),
         None => return Err(Not::Unparsed),
     }
     let parts = &entry.parts;
-    if let Some(part) = (parts.iter()).find(|p| p.kind == "compaction" || p.kind == "subtask") {
-        return Err(Not::Origin(part.kind.clone()));
+    let kind = |p: &Part| p.kind.as_deref().unwrap_or_default().to_owned();
+    if let Some(part) =
+        (parts.iter()).find(|p| matches!(kind(p).as_str(), "compaction" | "subtask"))
+    {
+        return Err(Not::Origin(kind(part)));
     }
-    let texts = || parts.iter().filter(|p| p.kind == "text");
+    let texts = || parts.iter().filter(|p| kind(p) == "text");
     let his: Vec<&str> = texts()
         .filter(|p| p.synthetic != Some(true) && p.ignored != Some(true))
         .filter_map(|p| p.text.as_deref())

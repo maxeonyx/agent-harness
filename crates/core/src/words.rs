@@ -15,7 +15,9 @@
 //! twice ("Try again"). Not the tool's id for the message, which a fork
 //! copies under a new id and which another brain would never share. So
 //! importing a transcript twice, the second time longer, adds only the new
-//! sayings; a forked OpenCode session adds a place, not a saying; and the
+//! sayings; a copy of a session (a fork, a resumed session) adds no place
+//! where the tool marks what it copied, since a place is where he said it,
+//! and adds a place, not a saying, where it does not; and the
 //! home brain and the work brain, holding the same words, agree on what
 //! was said. The fold is a union keyed by `(at, words)` whose places only
 //! grow: it needs no decider, and any order of import gives the same set.

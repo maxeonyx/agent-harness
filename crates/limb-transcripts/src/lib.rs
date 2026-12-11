@@ -92,15 +92,15 @@ const EVERY: u64 = 10 * 60 * 1000;
 const BATCH_WORDS: usize = 200;
 const BATCH_BYTES: usize = 1 << 20;
 
-/// Its offer's settings. Settings naming no store read each store where it
-/// keeps its sessions on this machine, if it keeps any there; settings
-/// naming some read only those.
+/// Its offer's settings: the stores it reads, each where its sessions are,
+/// and nothing it is not named. A path may start `~/`, for `$HOME`.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     /// Claude Code's transcripts: `~/.claude/projects`, and any mirrors.
     projects: Option<Paths>,
-    /// OpenCode's databases, or directories of them: its data directory.
+    /// OpenCode's databases, or directories of them: its data directory,
+    /// `~/.local/share/opencode`.
     opencode: Option<Paths>,
     /// The machine's name in the sources: its hostname.
     machine: Option<String>,
@@ -114,42 +114,36 @@ enum Paths {
 }
 
 impl Paths {
-    fn list(self) -> Vec<PathBuf> {
-        match self {
+    fn list(self) -> Result<Vec<PathBuf>, String> {
+        let paths = match self {
             Paths::One(path) => vec![path],
             Paths::Many(paths) => paths,
-        }
+        };
+        let home = || std::env::var_os("HOME").filter(|h| !h.is_empty());
+        (paths.into_iter())
+            .map(|path| match path.strip_prefix("~") {
+                Ok(rest) => (home().map(|h| PathBuf::from(h).join(rest)))
+                    .ok_or_else(|| format!("{}: no $HOME", path.display())),
+                Err(_) => Ok(path),
+            })
+            .collect()
     }
 }
 
-/// Each store an offer's settings name, or, naming none, each whose usual
-/// place exists.
+/// Each store an offer's settings name.
 pub fn stores(config: &str) -> Result<Vec<Box<dyn Store>>, String> {
     let settings: Settings = harness_limb::settings(config)?;
-    let named = settings.projects.is_some() || settings.opencode.is_some();
-    let var = |name| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let home = var("HOME").ok_or("no $HOME");
-    let usual = |set: Option<Paths>, path: Result<PathBuf, &'static str>| match set {
-        Some(paths) => Ok(Some(paths.list())),
-        None if named => Ok(None),
-        None => path.map(|p| p.exists().then(|| vec![p])),
-    };
-    let projects = usual(
-        settings.projects,
-        home.clone().map(|h| h.join(".claude/projects")),
-    )?;
-    let data = var("XDG_DATA_HOME").map_or_else(|| home.map(|h| h.join(".local/share")), Ok);
-    let opencode = usual(settings.opencode, data.map(|d| d.join("opencode")))?;
     let mut stores: Vec<Box<dyn Store>> = Vec::new();
-    if let Some(roots) = projects {
-        stores.push(Box::new(claude::Claude { roots }));
+    if let Some(roots) = settings.projects {
+        stores.push(Box::new(claude::Claude {
+            roots: roots.list()?,
+        }));
     }
-    if let Some(places) = opencode {
-        stores.push(Box::new(opencode::OpenCode::new(places)));
+    if let Some(places) = settings.opencode {
+        stores.push(Box::new(opencode::OpenCode::new(places.list()?)));
+    }
+    if stores.is_empty() {
+        return Err("its settings name no store: `projects` for Claude Code's transcripts and their mirrors, `opencode` for OpenCode's databases".into());
     }
     Ok(stores)
 }
@@ -325,8 +319,9 @@ struct Counts {
     held: u64,
 }
 
-/// Import for as long as the set is open.
+/// Import for as long as the set is open, at the lowest priority.
 fn import(shared: &Weak<Shared>, mut readers: Vec<Reader>) {
+    yield_to_everything();
     let mut standing: Option<Standing> = None;
     loop {
         std::thread::sleep(PASS);
@@ -343,6 +338,29 @@ fn import(shared: &Weak<Shared>, mut readers: Vec<Reader>) {
                 pass(&shared, standing, reader);
             }
         }
+    }
+}
+
+/// Give the calling thread the lowest CPU priority and idle IO, so a first
+/// read of a large store takes only what nothing else wants: Linux keeps
+/// both per thread. Stopped, the import resumes from where the record
+/// holds each log.
+fn yield_to_everything() {
+    // SAFETY: plain syscalls on the calling thread's own id.
+    let set = unsafe {
+        let thread = libc::gettid();
+        const IDLE: libc::c_int = 3 << 13; // IOPRIO_CLASS_IDLE
+        const WHO_PROCESS: libc::c_int = 1; // IOPRIO_WHO_PROCESS, a thread's id
+        [
+            libc::setpriority(libc::PRIO_PROCESS, thread as libc::id_t, 19) as libc::c_long,
+            libc::syscall(libc::SYS_ioprio_set, WHO_PROCESS, thread, IDLE),
+        ]
+    };
+    if set.contains(&-1) {
+        eprintln!(
+            "transcripts: its priority not lowered: {}",
+            io::Error::last_os_error()
+        );
     }
 }
 
@@ -586,7 +604,7 @@ fn read(
                     words: ValueId::of(&bytes),
                     at: his.at,
                     place: Place {
-                        thing: session.clone(),
+                        thing: said_in(session, his.session),
                         entry: his.entry,
                         cwd: his.cwd,
                     },
@@ -627,6 +645,19 @@ fn read(
         log.done = Some((copy.mark, upto));
     }
     Ok(())
+}
+
+/// The session an entry read from `session` was said in: the one it names,
+/// if it names one that can be a thing of the same source.
+fn said_in(session: &Thing, named: Option<String>) -> Thing {
+    let named = named.filter(|name| *name != session.name).and_then(|name| {
+        let thing = Thing {
+            name,
+            ..session.clone()
+        };
+        (thing.to_string().parse::<Thing>().as_ref() == Ok(&thing)).then_some(thing)
+    });
+    named.unwrap_or_else(|| session.clone())
 }
 
 /// Say `batch` for `log`, carrying it to `upto` with `entries` of Max's

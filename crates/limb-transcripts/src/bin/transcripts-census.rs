@@ -2,10 +2,10 @@
 //! reading each store through the same seam and rules, and writing
 //! nothing anywhere:
 //!
-//!   transcripts-census [SETTINGS] [SAMPLE]
+//!   transcripts-census SETTINGS [SAMPLE]
 //!
 //! SETTINGS is the set's offer settings as JSON (`{"projects": [...],
-//! "opencode": [...]}`; empty for the usual places). Per store it prints
+//! "opencode": [...]}`). Per store it prints
 //! the sessions, their lines, Max's sends and the distinct sayings they
 //! make, what was skipped by reason, the earliest and latest send, and the
 //! copies that are not a prefix of the copy read, which are read as well,

@@ -8,6 +8,7 @@ description = "The transcripts tool set: Max's words typed to agents on the limb
 [dependencies]
 harness-core = { path = "../core" }
 harness-limb = { path = "../limb" }
+libc = "0.2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

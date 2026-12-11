@@ -13,8 +13,22 @@
 //!   `attachment.prompt`, a string or blocks as above;
 //! - a `user` entry with no origin whose content is a slash command he typed
 //!   with arguments, `<command-name>/compact</command-name>…<command-args>
-//!   keep the plan</command-args>`: the arguments are his words (to the
-//!   agent for `/compact`, to Claude Code for `/model`).
+//!   keep the plan</command-args>`: the arguments are his words to the
+//!   agent, but for Claude Code's own commands ([`OWN`]: `/model opus`),
+//!   which Claude Code acts on itself.
+//!
+//! A shell command he ran from the prompt (`!aws sso login`) is recorded
+//! as `<bash-input>…</bash-input>` followed by its output: the input is
+//! his, the output is not.
+//!
+//! **Copies.** Resuming or forking a session copies its history into a new
+//! transcript under the same entry ids. A copy that keeps the `sessionId`
+//! of the session it came from is placed there, where he said it. A copy
+//! made by a newer Claude Code takes the new session's id but gives the
+//! entry a new `promptId` beside the `turnPromptId` of the turn he typed
+//! it in: it is left out ([`Not::Copy`]), since the session he said it in
+//! holds it. A copy marked neither way reads as his in each session that
+//! holds it: one saying, a place in each.
 //!
 //! Not his, though Claude Code records them as `user` entries: a tool's
 //! result, a hook's or skill's injected text (no origin, or `isMeta`), a
@@ -52,7 +66,7 @@ impl Store for Claude {
     }
 
     fn rules(&self) -> u32 {
-        2
+        3
     }
 
     fn sessions(&mut self) -> (BTreeMap<String, Vec<Copy>>, Vec<String>) {
@@ -152,6 +166,12 @@ struct Entry<'a> {
     uuid: Option<String>,
     timestamp: Option<String>,
     cwd: Option<String>,
+    #[serde(rename = "sessionId")]
+    session: Option<String>,
+    #[serde(rename = "promptId")]
+    prompt: Option<String>,
+    #[serde(rename = "turnPromptId")]
+    turn: Option<String>,
     #[serde(borrow)]
     message: Option<&'a RawValue>,
     #[serde(borrow)]
@@ -217,12 +237,18 @@ pub fn line(line: &[u8]) -> Result<His, Not> {
     if text.is_empty() {
         return Err(Not::NoText);
     }
+    if let (Some(prompt), Some(turn)) = (&entry.prompt, &entry.turn)
+        && prompt != turn
+    {
+        return Err(Not::Copy);
+    }
     let at = (entry.timestamp.as_deref())
         .and_then(time)
         .ok_or(Not::Time)?;
     Ok(His {
         at,
         entry: entry.uuid.ok_or(Not::Unparsed)?,
+        session: entry.session,
         cwd: entry.cwd,
         text,
     })
@@ -236,11 +262,20 @@ fn user(entry: &Entry) -> Result<String, Not> {
     }
     let message: Message = parse(entry.message)?;
     match (&entry.origin, message.content) {
-        (Some(o), content) if o.kind == "human" => Ok(content.his()),
+        (Some(o), content) if o.kind == "human" => Ok(shell(content.his())),
         (Some(o), _) => Err(Not::Origin(o.kind.clone())),
-        (None, Content::Text(text)) => args(&text).ok_or_else(|| Not::Origin("none".into())),
+        (None, Content::Text(text)) => command(&text),
         (None, Content::Blocks(_)) => Err(Not::Origin("none".into())),
     }
+}
+
+/// The command of a shell command he ran from the prompt, without its
+/// output; anything else as it is.
+fn shell(text: String) -> String {
+    let command = (text.strip_prefix("<bash-input>"))
+        .and_then(|rest| rest.split_once("</bash-input>"))
+        .map(|(command, _)| command.to_owned());
+    command.unwrap_or(text)
 }
 
 /// His text in an `attachment` entry: a command he queued.
@@ -264,17 +299,37 @@ fn parse<'a, T: Deserialize<'a>>(raw: Option<&'a RawValue>) -> Result<T, Not> {
     serde_json::from_str(raw.ok_or(Not::Unparsed)?.get()).map_err(|_| Not::Unparsed)
 }
 
-/// The arguments of a slash command he typed, as Claude Code records it:
-/// `<command-name>…</command-name>`, then the arguments in
-/// `<command-args>…</command-args>`. `None` for anything else, or a
-/// command with no arguments.
-fn args(text: &str) -> Option<String> {
-    if !text.starts_with("<command-name>") {
-        return None;
+/// Claude Code's own commands that take arguments: what it acts on itself,
+/// said to no agent.
+pub const OWN: &[&str] = &[
+    "/add-dir",
+    "/config",
+    "/effort",
+    "/export",
+    "/model",
+    "/output-style",
+    "/permissions",
+    "/rename",
+    "/resume",
+    "/theme",
+];
+
+/// The arguments of a slash command he typed to an agent, as Claude Code
+/// records it: `<command-name>…</command-name>`, then the arguments in
+/// `<command-args>…</command-args>`.
+fn command(text: &str) -> Result<String, Not> {
+    let none = || Not::Origin("none".into());
+    let rest = text.strip_prefix("<command-name>").ok_or_else(none)?;
+    let (name, rest) = rest.split_once("</command-name>").ok_or_else(none)?;
+    let (_, rest) = rest.split_once("<command-args>").ok_or_else(none)?;
+    let (args, _) = rest.rsplit_once("</command-args>").ok_or_else(none)?;
+    if args.trim().is_empty() {
+        return Err(none());
     }
-    let (_, rest) = text.split_once("<command-args>")?;
-    let (args, _) = rest.rsplit_once("</command-args>")?;
-    (!args.trim().is_empty()).then(|| args.to_owned())
+    if OWN.contains(&name) {
+        return Err(Not::Origin("claude-code".into()));
+    }
+    Ok(args.to_owned())
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, UTC, as milliseconds since the epoch.

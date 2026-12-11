@@ -3,7 +3,11 @@
 # one record, on the test brain `words-stores` (dev/drive.mjs). The demo
 # writes, in directories of its own, as the machine `demo-box`:
 # - Claude Code's live projects directory, with session A: two of Max's
-#   sends and an agent's reply;
+#   sends and an agent's reply; and session F, every shape of entry
+#   Claude Code writes (crates/limb-transcripts/fixtures/claude-code.jsonl):
+#   his in each shape, a shell command he ran with its output, `/model`,
+#   an entry replayed from another session, one that names the session it
+#   was resumed from, and all that is not his;
 # - a mirror of it, as an hourly rsync keeps one: A as a hard link of the
 #   live file; session B, which the live store has since deleted; and,
 #   under a dated directory, an older A, rewritten since, holding a send
@@ -11,18 +15,24 @@
 # - an OpenCode database with both of its layers: his message, in both
 #   layers; his `@` mention, beside OpenCode's read of the file; a
 #   "continue" OpenCode sent itself; a compaction; a sub-agent's session
-#   with its prompt; and a message in the newer layer alone.
-# Step by step it shows:
-# - the import: seven sayings, one per send of his, from two sources;
-#   the hard link read once, the older A read as a copy of its own;
-# - the sources byte for byte as they were;
-# - the brain and its limb restarting: nothing added;
+#   with its prompt; a message in the newer layer alone; a session
+#   `opencode run` started; one a program started in /tmp; and a fork,
+#   holding a copy of his first message and one he said in it.
+# Step by step it shows, reading the record itself:
+# - the import: exactly the expected sayings, each in the session he said
+#   it in, from two sources;
+# - the sources byte for byte as they were, and nothing written beside the
+#   database;
+# - the brain and its limb restarting: no fact added;
+# - OpenCode rewriting his message after the turn, as it does a minute
+#   later: no fact added;
 # - a message appended to the OpenCode session while it runs: one added;
 # - B deleted from the mirror: its saying stays.
 # Free: no model. On a machine whose face certificate names `localhost`,
 # run it with DRIVE_HOST=localhost.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export LC_ALL=C
 drive() { node dev/drive.mjs "$1" --brain words-stores "${@:2}"; }
 at=.drive.ignore/words-stores
 trap 'drive down' EXIT
@@ -34,10 +44,11 @@ rm -rf "$root"
 live=$root/claude/projects
 mirror=$root/claude-archive
 opencode=$root/opencode
-mkdir -p "$live/-home-sam-widgets" "$mirror/current/-home-sam-widgets" \
+mkdir -p "$live/-home-sam-widgets" "$live/-home-max-project" "$mirror/current/-home-sam-widgets" \
   "$mirror/superseded/2026-12-02/-home-sam-widgets" "$opencode"
 sid_a=0a0a0a0a-0000-4000-8000-00000000000a
 sid_b=0b0b0b0b-0000-4000-8000-00000000000b
+cp crates/limb-transcripts/fixtures/claude-code.jsonl "$live/-home-max-project/00000000-0000-4000-8000-000000000011.jsonl"
 
 # One transcript entry, as Claude Code writes it.
 entry() { # SESSION UUID TIME TYPE ORIGIN CONTENT
@@ -57,20 +68,26 @@ printf '%s\n' "$(entry $sid_b b1 2026-11-02T21:00:00.000Z user human '"Which wid
   >"$mirror/current/-home-sam-widgets/$sid_b.jsonl"
 printf '%s\n' "$dropped" "$a1" >"$mirror/superseded/2026-12-02/-home-sam-widgets/$sid_a.jsonl"
 
-# An OpenCode database, laid out as OpenCode lays out both its layers.
+# An OpenCode database, laid out as OpenCode lays out both its layers, in
+# write-ahead-log mode as OpenCode keeps it.
 python3 - "$opencode/opencode.db" <<'EOF'
 import json, sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.executescript("""
-CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text NOT NULL);
-CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text NOT NULL);
+PRAGMA journal_mode = WAL;
+CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text NOT NULL, permission text, time_created integer NOT NULL);
+CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text NOT NULL, permission text, time_created integer NOT NULL, fork_session_id text);
 CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
 CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
 CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL, seq integer NOT NULL);
 """)
-for table in ("session", "session_v2"):
-    db.execute(f"INSERT INTO {table} VALUES ('ses_boat', NULL, '/home/sam/boat')")
-    db.execute(f"INSERT INTO {table} VALUES ('ses_sub', 'ses_boat', '/home/sam/boat')")
+t = 1796688000000  # 2026-12-08T00:00:00Z
+run = json.dumps([{"permission": "question", "pattern": "*", "action": "deny"},
+                  {"permission": "plan_enter", "pattern": "*", "action": "deny"}])
+def session(id, parent, directory, created, permission=None, fork=None):
+    db.execute("INSERT INTO session VALUES (?, ?, ?, ?, ?)", (id, parent, directory, permission, created))
+    # The newer table does not keep `opencode run`'s permission.
+    db.execute("INSERT INTO session_v2 VALUES (?, ?, ?, NULL, ?, ?)", (id, parent, directory, created, fork))
 def message(session, id, at, parts):
     data = {"role": "user", "time": {"created": at}, "agent": "build"}
     db.execute("INSERT INTO message VALUES (?, ?, ?, ?, ?)", (id, session, at, at, json.dumps(data)))
@@ -79,7 +96,11 @@ def message(session, id, at, parts):
 def row(session, id, kind, at, text):
     data = {"time": {"created": at}, "text": text, "files": [], "agents": []}
     db.execute("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)", (id, session, kind, at, at, json.dumps(data), at))
-t = 1796688000000  # 2026-12-08T00:00:00Z
+session("ses_boat", None, "/home/sam/boat", t)
+session("ses_sub", "ses_boat", "/home/sam/boat", t + 4500)
+session("ses_run", None, "/home/sam/boat", t + 8000, run)
+session("ses_tmp", None, "/tmp/tmp.Xq3vT0", t + 9000)
+session("ses_fork", None, "/home/sam/boat", t + 10000, fork="ses_boat")
 message("ses_boat", "msg_01", t + 1000, [{"type": "text", "text": "The hull should be cedar strip."}])
 row("ses_boat", "msg_01", "user", t + 1000, "The hull should be cedar strip.")
 message("ses_boat", "msg_02", t + 2000, [
@@ -90,6 +111,10 @@ message("ses_boat", "msg_03", t + 3000, [{"type": "text", "synthetic": True, "te
 message("ses_boat", "msg_04", t + 4000, [{"type": "compaction", "auto": True}])
 message("ses_sub", "msg_05", t + 5000, [{"type": "text", "text": "You are a sub-agent: list the plans."}])
 row("ses_boat", "msg_06", "user", t + 6000, "Cedar, not pine.")
+message("ses_run", "msg_08", t + 8000, [{"type": "text", "text": "Reply with exactly: OK\n"}])
+message("ses_tmp", "msg_09", t + 9000, [{"type": "text", "text": "say hello\n"}])
+message("ses_fork", "msg_10", t + 1000, [{"type": "text", "text": "The hull should be cedar strip."}])
+row("ses_fork", "msg_11", "user", t + 11000, "Try the fork with oak.")
 db.commit()
 EOF
 
@@ -107,7 +132,7 @@ view() {
 until_view() {
   for _ in $(seq 300); do
     if view | jq -e "$1" >/dev/null 2>&1; then
-      view | jq .
+      view | jq -c "${2:-.}"
       return
     fi
     sleep 0.2
@@ -116,23 +141,84 @@ until_view() {
   view >&2
   exit 1
 }
+# Every Said fact in the record, with its words: one line each, sorted.
+said() {
+  python3 - "$at/brain.sqlite" <<'EOF'
+import json, sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+facts = []
+for (record,) in db.execute("SELECT record FROM record WHERE record LIKE '%\"Said\":{%'"):
+    for fact in json.loads(record)["what"].get("Said", {}).get("facts", []):
+        said = fact.get("Said")
+        if said:
+            (words,) = db.execute("SELECT bytes FROM value WHERE id = ?", (bytes.fromhex(said["words"]),)).fetchone()
+            thing = said["place"]["thing"]
+            facts.append(f'{said["at"]}  {thing["source"]}/{thing["name"][-12:]}  {json.dumps(words.decode(), ensure_ascii=False)}')
+print("\n".join(sorted(facts)))
+EOF
+}
+# The record holds the same facts as after the first import.
+same() {
+  local now
+  now=$(said)
+  if [ "$now" = "$first" ]; then echo "the same $(wc -l <<<"$first") facts"; else
+    echo "THE FACTS CHANGED:" >&2; diff <(echo "$first") <(echo "$now") >&2; exit 1; fi
+}
 sources() { find "$root" -type f ! -name '*-shm' ! -name '*-wal' -print0 | sort -z | xargs -0 sha256sum; }
 before=$(sources)
 
-echo "== The first import: seven sayings from two sources; A's hard link read once, its older copy as a log of its own"
-until_view '.sayings == 7 and ([.logs[] | select(.log | contains("/copy:"))] | length) == 1'
-grep -h '^transcripts:' "$at"/state/harness/limbs/*/log | sed 's/; not his:.*//'
+echo "== The first import: one fact per send of his, each in the session he said it in"
+# A send in two entries (typed, then queued) is one saying in two places;
+# A's first send, in both the live A and its older rewritten copy, is
+# stated from each, one saying in one place.
+until_view '.sayings == 13' '{sayings, refused, health}'
+expected='1792036876512  claude-code.demo-box/000000000011  "Keep the plan short —\n  and quote me exactly: «café» 🌿  "
+1792036876512  claude-code.demo-box/000000000011  "Keep the plan short —\n  and quote me exactly: «café» 🌿  "
+1792036876512  claude-code.demo-box/000000000011  "TEXT"
+1792036876512  claude-code.demo-box/000000000011  "keep the plan"
+1792036920000  claude-code.demo-box/000000000011  "ls -la ~/widgets"
+1792037040000  claude-code.demo-box/0000000000aa  "Said in the session this one was resumed from."
+1793653200000  claude-code.demo-box/00000000000b  "Which widgets sold best in October?"
+1796688060000  claude-code.demo-box/00000000000a  "Before anything: back up the widgets."
+1796688129000  claude-code.demo-box/00000000000a  "Ship the widgets release today."
+1796688129000  claude-code.demo-box/00000000000a  "Ship the widgets release today."
+1796688330250  claude-code.demo-box/00000000000a  "And tell me when it is out."
+1796688001000  opencode.demo-box/ses_boat  "The hull should be cedar strip."
+1796688002000  opencode.demo-box/ses_boat  "Check @plans.md against that."
+1796688006000  opencode.demo-box/ses_boat  "Cedar, not pine."
+1796688011000  opencode.demo-box/ses_fork  "Try the fork with oak."'
+first=$(said)
+echo "$first"
+if [ "$first" = "$(sort <<<"$expected")" ]; then echo "exactly as expected: $(wc -l <<<"$first") facts"; else
+  echo "NOT AS EXPECTED; expected:" >&2; sort <<<"$expected" >&2; exit 1; fi
+grep -h '^transcripts:' "$at"/state/harness/limbs/*/log | tail -2
 
 echo
-echo "== The sources, byte for byte as they were"
+echo "== The sources, byte for byte as they were, and nothing written beside the database"
 if [ "$(sources)" = "$before" ]; then echo "unchanged: $(echo "$before" | wc -l) files"; else echo "CHANGED" >&2; exit 1; fi
+ls "$opencode"
 
 echo
-echo "== The brain and its limb restarted: nothing added"
+echo "== The brain and its limb restarted: no fact added"
 drive down >/dev/null
 up
 sleep 8
-until_view '.sayings == 7' | jq -c '{sayings}'
+until_view '.sayings == 13' '{sayings}'
+same
+
+echo
+echo "== OpenCode rewrites his message after the turn, as it does a minute later: no fact added"
+python3 - "$opencode/opencode.db" <<'EOF'
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+at = 1796688000000 + 1000
+data = {"role": "user", "time": {"created": at}, "agent": "build", "summary": {"diffs": []}}
+db.execute("UPDATE message SET data = ?, time_updated = ? WHERE id = 'msg_01'", (json.dumps(data), at + 60000))
+db.execute("UPDATE session_message SET data = json_set(data, '$.metadata', json('{}')), time_updated = ? WHERE id = 'msg_01'", (at + 60000,))
+db.commit()
+EOF
+sleep 8
+same
 
 echo
 echo "== A message appended to the OpenCode session while it runs: one added"
@@ -144,10 +230,11 @@ data = {"time": {"created": at}, "text": "Order the cedar.", "files": [], "agent
 db.execute("INSERT INTO session_message VALUES ('msg_07', 'ses_boat', 'user', ?, ?, ?, ?)", (at, at, json.dumps(data), at))
 db.commit()
 EOF
-until_view '.sayings == 8' | jq -c '{sayings}'
+until_view '.sayings == 14' '{sayings}'
+diff <(echo "$first") <(said) | grep '^>' || true
 
 echo
 echo "== B deleted from the mirror: its saying stays"
 rm "$mirror/current/-home-sam-widgets/$sid_b.jsonl"
 sleep 6
-until_view '.sayings == 8' | jq -c '{sayings}'
+until_view '.sayings == 14' '{sayings}'
