@@ -34,6 +34,9 @@
 //! act PORT serves OWED GOAL
 //!                         Say OWED serves GOAL
 //! act PORT needs OWED ON  Say OWED cannot be done before ON
+//! act PORT fact JSON      State the fact JSON as his page states one: a
+//!                         proposal's `plan` to accept it, or
+//!                         `{"Declined": plan}` to decline it
 //! ```
 //!
 //! It prints `included` (or what it made: `chat <id>`), or `refused: <why>` and
@@ -52,7 +55,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT took OWED | act PORT finished OWED | act PORT goal NAME | act PORT order GOAL... | act PORT serves OWED GOAL | act PORT needs OWED ON"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT took OWED | act PORT finished OWED | act PORT goal NAME | act PORT order GOAL... | act PORT serves OWED GOAL | act PORT needs OWED ON | act PORT fact JSON"
         );
         exit(2)
     };
@@ -186,6 +189,7 @@ fn attention(
     use harness_core::attention::{Aim, Finished, Goal, GoalOrder, Needs, Serves, Took};
     use harness_core::fact::Fact;
     Some(match word {
+        "fact" => |a, _| serde_json::from_str(a.first()?).ok(),
         "took" => |a, _| {
             Some(Fact::Took(Took {
                 owed: a.first()?.parse().ok()?,
@@ -202,12 +206,11 @@ fn attention(
                 name: a.first()?.clone(),
                 kind: Aim::Goal,
                 dropped: false,
-                guess: None,
             }))
         },
         "order" => |a, _| {
             let order = a.iter().map(|g| g.parse().ok()).collect::<Option<_>>()?;
-            Some(Fact::GoalOrder(GoalOrder { order, words: None }))
+            Some(Fact::GoalOrder(GoalOrder { order }))
         },
         "serves" => |a, _| match a {
             [owed, goal] => Some(Fact::Serves(Serves {

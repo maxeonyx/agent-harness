@@ -1058,6 +1058,8 @@ impl State {
             | Fact::GoalOrder(_)
             | Fact::Serves(_)
             | Fact::Needs(_)
+            | Fact::Proposed(_)
+            | Fact::Declined(_)
             | Fact::Ranking(_)
             | Fact::Focus(_) => self.fold_attention(record.fact, record)?,
             Fact::Face(replica) => {
@@ -1264,6 +1266,8 @@ impl State {
                 | Fact::GoalOrder(_)
                 | Fact::Serves(_)
                 | Fact::Needs(_)
+                | Fact::Proposed(_)
+                | Fact::Declined(_)
                 | Fact::Ranking(_)
                 | Fact::Focus(_) => unreachable!("decided above"),
             },

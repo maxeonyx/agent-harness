@@ -51,7 +51,11 @@ echo "== Ana's #52 leaves: he reviewed it in GitHub's page"
 read_pr 52 "$(pr 52 "Name the grant" approved "{Person: $ana}")" $((t0 + 9000))
 until_owed '.lines | length == 2'
 owed
-echo "  taking #52 again:"
-max took "$(thing 52)" | tail -1 || true
-echo "  saying the chat is done at the face:"
-max finished "reply:$chat" | tail -1 || true
+again=$(max took "$(thing 52)" | tail -1 || true)
+echo "  taking #52 again: $again"
+check "[[ '$again' == *'does not owe it now'* ]]" "taking what he no longer owes is refused"
+check "[[ \$(attention | jq -r .taken) == 'reply:$chat' ]]" "the chat's reply is still what he has taken"
+done=$(max finished "reply:$chat" | tail -1 || true)
+echo "  saying the chat is done at the face: $done"
+check "[[ '$done' == refused:* ]]" "a chat is not finished from the face: his words are its check"
+echo "PASS"

@@ -121,9 +121,9 @@ pub fn now(limb: &Limb) -> Now {
 }
 
 /// An order of chats the attention scheduler (or Max) once stated, as
-/// records from before his order was computed from facts state it. Read,
-/// folded to nothing, and never stated again: no fact an agent states
-/// ranks ([`crate::attention`]).
+/// records from before his order was computed from facts state it. Read and
+/// folded to nothing with the rest of its record kept; nothing states one
+/// now, and no fact an agent states ranks ([`crate::attention`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ranking {
     pub order: Vec<Ranked>,
@@ -141,4 +141,30 @@ pub struct Ranked {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Focus {
     pub task: Option<crate::id::TaskId>,
+}
+
+/// What an ask says the agent does until he answers: its `meanwhile`, or,
+/// in an ask from before it, its `otherwise`. That was `null` to wait, or
+/// what the agent would do (`then`) now (`at: null`) or once a time passed
+/// unanswered; no time settles an ask now, so one with a time waits.
+pub fn meanwhile<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<crate::ask::Meanwhile, D::Error> {
+    use crate::ask::Meanwhile;
+    #[derive(Deserialize)]
+    struct Otherwise {
+        then: String,
+        at: Option<crate::id::Timestamp>,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Now(Meanwhile),
+        Before(Option<Otherwise>),
+    }
+    Ok(match Read::deserialize(d)? {
+        Read::Now(meanwhile) => meanwhile,
+        Read::Before(Some(Otherwise { then, at: None })) => Meanwhile::CarryOn(then),
+        Read::Before(_) => Meanwhile::Wait,
+    })
 }

@@ -1,14 +1,16 @@
 //! The `plan` tool set, which the brain offers: what Max owes and his
-//! goals, shown to an agent, and the facts an agent may state about them
-//! ([`harness_core::attention`]).
+//! goals, shown to an agent, and proposals of his plan it may offer him
+//! ([`harness_core::attention::Proposal`]).
 //!
-//! An agent never ranks. It may guess at his goals (`goal`), say what an
-//! owed thing is for (`serves`) or what it waits on (`needs`), and set his
-//! goal order only by citing words of his that say it (`order_goals`).
-//! The order on his Actions page follows from those facts by code. Every
-//! effect is checked by the fold; a refusal is the call's answer.
+//! An agent never ranks, and nothing it states moves his list: its goals,
+//! orders, placements and waits are proposals, which his Actions page
+//! shows as an agent's beside the words of his they cite, for him to
+//! accept or decline. Every proposal is checked by the fold; a refusal is
+//! the call's answer.
 
-use harness_core::attention::{Aim, Goal, GoalId, GoalOrder, Needs, Owed, Owing, Place, Serves};
+use harness_core::attention::{
+    Aim, Goal, GoalId, GoalOrder, Needs, Owed, Owing, Place, Plan, Proposal, Serves,
+};
 use harness_core::fact::Fact;
 use harness_core::id::{DeliveryId, Digest, LimbId, TaskId, Timestamp};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
@@ -30,15 +32,17 @@ pub const TOOLS: [&str; 5] = [OWED, GOAL, SERVES, NEEDS, ORDER_GOALS];
 
 const INSTRUCTIONS: &str = "Max's Actions page lists what he owes in an order computed by code, never by an agent: \
 a person waiting on him by name first, then by the highest of his goals each thing serves, in his goal order, then \
-the rest, oldest first. You can read it with `owed`. You help it by stating facts, never by ranking: guess at his \
-goals and values with `goal` (he confirms, renames or drops each guess), say which goal an owed thing serves with \
-`serves`, and what must be done before it with `needs`. Only he orders his goals: `order_goals` needs the id of a \
-message of his that says the order, and he sees his words beside it.";
+the rest, oldest first. You can read it with `owed`. His goals, their order, what serves them and what waits on what \
+are his alone to state: you propose them, and each proposal shows on his page as yours, beside the words of his it \
+cites, until he accepts or declines it. Propose a goal or value with `goal`, which goal an owed thing serves with \
+`serves`, what must be done before it with `needs`, and an order of his goals with `order_goals`. Cite, as `words`, \
+the id of the message of his you heard that the proposal rests on; an order must cite one.";
 
 /// The set as the brain `limb` offers it.
 pub fn set(limb: LimbId) -> ToolSet {
     let owed = json!({ "type": "string", "description": "An owed thing as `owed` lists it: `<source>/<kind>:<name>`, or `reply:<task id>` for a chat." });
     let goal_id = json!({ "type": "string", "description": "A goal's id, as `owed` lists it." });
+    let words = json!({ "type": "string", "description": "The id of a message of Max's to you that this rests on." });
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| Tool {
         name: name.into(),
         definition: json!({
@@ -78,33 +82,34 @@ pub fn set(limb: LimbId) -> ToolSet {
             ),
             tool(
                 GOAL,
-                "Guess one of Max's goals or values, or revise a guess: name it as he would.",
+                "Propose one of Max's goals or values, or a change to one: name it as he would.",
                 json!({
-                    "id": { "type": "string", "description": "The goal to revise; leave out to add one." },
+                    "id": { "type": "string", "description": "The goal to change; leave out to propose a new one." },
                     "name": { "type": "string" },
                     "kind": { "type": "string", "enum": ["goal", "value"], "description": "A goal is something to reach; a value something he holds to, which takes no place in the order." },
-                    "dropped": { "type": "boolean" }
+                    "dropped": { "type": "boolean" },
+                    "words": words
                 }),
                 &["name", "kind"],
             ),
             tool(
                 SERVES,
-                "Say which goal an owed thing serves, or that it serves none.",
-                json!({ "owed": owed, "goal": { "type": ["string", "null"], "description": "A goal's id, or null." } }),
+                "Propose which goal an owed thing serves, or that it serves none.",
+                json!({ "owed": owed, "goal": { "type": ["string", "null"], "description": "A goal's id, or null." }, "words": words }),
                 &["owed", "goal"],
             ),
             tool(
                 NEEDS,
-                "Say that one owed thing cannot be done before another is, or no longer waits on it.",
-                json!({ "owed": owed, "on": owed, "holds": { "type": "boolean", "description": "False removes the edge." } }),
+                "Propose that one owed thing cannot be done before another is, or no longer waits on it.",
+                json!({ "owed": owed, "on": owed, "holds": { "type": "boolean", "description": "False removes the edge." }, "words": words }),
                 &["owed", "on", "holds"],
             ),
             tool(
                 ORDER_GOALS,
-                "Set Max's goal order, most important first, as a message of his says it.",
+                "Propose Max's goal order, most important first, as a message of his to you says it.",
                 json!({
                     "order": { "type": "array", "items": goal_id },
-                    "words": { "type": "string", "description": "The id of his message that says this order." }
+                    "words": words
                 }),
                 &["order", "words"],
             ),
@@ -112,9 +117,9 @@ pub fn set(limb: LimbId) -> ToolSet {
     }
 }
 
-/// What one call of the set does: the fact it states, if any, and what it
-/// says back. `task` is the calling agent's; `mint` names a goal its call
-/// adds.
+/// What one call of the set does: the proposal it states, if any, and
+/// what it says back. `task` is the calling agent's; `mint` names a goal
+/// its call proposes.
 pub fn run(
     state: &State,
     task: TaskId,
@@ -134,8 +139,15 @@ pub fn run(
         s.parse::<GoalId>()
             .map_err(|_| format!("`{s}` is not a goal id"))
     };
-    Ok(match tool {
-        OWED => (None, shown(state, &state.owed(now), now)),
+    let words = match text("words") {
+        "" => None,
+        words => Some(
+            (words.parse::<DeliveryId>())
+                .map_err(|_| format!("`words`: `{words}` is not a message id"))?,
+        ),
+    };
+    let plan = match tool {
+        OWED => return Ok((None, shown(state, &state.owed(now), now))),
         GOAL => {
             let id = match text("id") {
                 "" => mint,
@@ -146,59 +158,45 @@ pub fn run(
                 "value" => Aim::Value,
                 other => return Err(format!("`kind` is goal or value, not `{other}`")),
             };
-            let fact = Fact::Goal(Goal {
+            Plan::Goal(Goal {
                 id,
                 name: text("name").to_owned(),
                 kind,
                 dropped: value["dropped"].as_bool().unwrap_or(false),
-                guess: Some(task),
-            });
-            (
-                Some(fact),
-                format!("Goal {id} stated, as your guess for Max to confirm."),
-            )
+            })
         }
-        SERVES => {
-            let to = match text("goal") {
+        SERVES => Plan::Serves(Serves {
+            owed: owed("owed")?,
+            goal: match text("goal") {
                 "" => None,
                 id => Some(goal(id)?),
-            };
-            let fact = Fact::Serves(Serves {
-                owed: owed("owed")?,
-                goal: to,
-            });
-            (Some(fact), "Stated.".into())
-        }
-        NEEDS => {
-            let fact = Fact::Needs(Needs {
-                owed: owed("owed")?,
-                on: owed("on")?,
-                holds: value["holds"].as_bool().unwrap_or(true),
-            });
-            (Some(fact), "Stated.".into())
-        }
-        ORDER_GOALS => {
-            let order = (value["order"].as_array().into_iter().flatten())
+            },
+        }),
+        NEEDS => Plan::Needs(Needs {
+            owed: owed("owed")?,
+            on: owed("on")?,
+            holds: value["holds"].as_bool().unwrap_or(true),
+        }),
+        ORDER_GOALS => Plan::GoalOrder(GoalOrder {
+            order: (value["order"].as_array().into_iter().flatten())
                 .map(|g| goal(g.as_str().unwrap_or("")))
-                .collect::<Result<Vec<_>, _>>()?;
-            let words: DeliveryId = (text("words").parse())
-                .map_err(|_| "`words` must be the id of a message of Max's that says this order")?;
-            if state.delivery(words).is_none_or(|d| d.delivery.to != task) {
-                return Err(format!(
-                    "`{words}` is not a message Max sent you: cite his own words"
-                ));
-            }
-            let fact = Fact::GoalOrder(GoalOrder {
-                order,
-                words: Some(words),
-            });
-            (
-                Some(fact),
-                "His goal order is stated; he sees it beside his words.".into(),
-            )
-        }
+                .collect::<Result<Vec<_>, _>>()?,
+        }),
         other => return Err(format!("The plan set has no tool `{other}`.")),
-    })
+    };
+    let said = match &plan {
+        Plan::Goal(goal) => format!(
+            "Proposed as goal {}; it is his once he accepts it.",
+            goal.id
+        ),
+        _ => "Proposed; it takes effect once he accepts it.".into(),
+    };
+    let fact = Fact::Proposed(Proposal {
+        by: task,
+        words,
+        plan,
+    });
+    Ok((Some(fact), said))
 }
 
 /// What Max owes and his goals, as an agent reads them.
@@ -219,13 +217,16 @@ fn shown(state: &State, owing: &Owing, now: Timestamp) -> String {
                 Aim::Goal => "goal",
                 Aim::Value => "value",
             };
-            let guess = if g.guess.is_some() { ", a guess" } else { "" };
             let dropped = if g.dropped { ", dropped" } else { "" };
-            said.push_str(&format!(
-                "\n- {} `{}` ({kind}{guess}{dropped})",
-                g.name, g.id
-            ));
+            said.push_str(&format!("\n- {} `{}` ({kind}{dropped})", g.name, g.id));
         }
+    }
+    let open = state.proposals();
+    if !open.is_empty() {
+        said.push_str(&format!(
+            "\n\n{} proposals wait on him to accept or decline.",
+            open.len()
+        ));
     }
     said.push_str(&format!(
         "\n\nWhat he owes, {} in order:",

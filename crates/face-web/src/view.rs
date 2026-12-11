@@ -107,7 +107,7 @@ pub fn rows(
     }
     rows.insert(
         FaceKey::Attention,
-        FaceRow::Attention(attention(state, now)),
+        FaceRow::Attention(attention(state, value, now)),
     );
     let roles: Vec<Value> = state
         .roles()
@@ -845,6 +845,8 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             if n.holds { "needs" } else { "no longer needs" },
             n.on
         ),
+        Fact::Proposed(p) => format!("{} proposed a change to Max's plan", name(p.by)),
+        Fact::Declined(_) => "Max declined a proposal".into(),
         Fact::Ranking(_) => "a ranking from before Max's order was computed".into(),
         Fact::Focus(_) => "a face's focus from before taking".into(),
         Fact::Page(id, PageEvent::Edited { .. }) => format!("{} edited its page", name(*id)),
@@ -923,9 +925,11 @@ fn limb_name(state: &State, limb: LimbId) -> String {
 /// health); the reader facts refused; the sources
 /// no code reads; each import's watermark; the people and any handle two
 /// of them hold; and how many sayings of Max's it holds.
-/// What Max owes, in order, what he has taken, and his goals: the
-/// Actions and Waiting pages' row.
-fn attention(state: &State, now: Timestamp) -> Value {
+/// What Max owes, in order, what he has taken, his goals, and what agents
+/// propose of them, each with the words of his it cites: the Actions and
+/// Waiting pages' row. A proposal's `plan` is the fact he states to accept
+/// it.
+fn attention(state: &State, value: Text, now: Timestamp) -> Value {
     let owing = state.owed(now);
     let lines: Vec<Value> = (owing.lines.iter())
         .map(|l| {
@@ -961,7 +965,21 @@ fn attention(state: &State, now: Timestamp) -> Value {
                 "name": g.name,
                 "value": g.kind == Aim::Value,
                 "dropped": g.dropped,
-                "guess": g.guess.map(|t| t.to_string()),
+            })
+        })
+        .collect();
+    let proposals: Vec<Value> = (state.proposals().into_iter())
+        .map(|(p, at)| {
+            let words =
+                (p.words.and_then(|d| state.delivery(d))).and_then(|d| match d.delivery.content {
+                    Content::Words(words) => text(value, words),
+                    _ => None,
+                });
+            json!({
+                "by": p.by.to_string(),
+                "at": at.0,
+                "words": words,
+                "plan": p.plan,
             })
         })
         .collect();
@@ -971,7 +989,7 @@ fn attention(state: &State, now: Timestamp) -> Value {
         "taken": owing.taken.map(|t| t.to_string()),
         "goals": goals,
         "ordered": order.map(|o| o.order.iter().map(ToString::to_string).collect::<Vec<_>>()),
-        "words": order.and_then(|o| o.words).map(|d| d.to_string()),
+        "proposals": proposals,
     })
 }
 

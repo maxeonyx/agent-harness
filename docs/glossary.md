@@ -63,7 +63,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | The user turn | Max contributing to a chat the way an agent does: what he opens, runs or edits is attached to the conversation. | Partly: `fact::Fact::Seen` |
 | Map, card | The page's top level is a map of every agent and chat; a card is a chat opened in place on it. Finished projects fold to an archive card. | `crates/face-web/src/page` |
 | Question, user action | What an agent needs from Max, as a page it presents plus a node on the graph that the agent depends on, answered by talking. An action asks him to do something, often through a link out, and is implicitly a question. | Not built. |
-| Attention scheduler | A standing agent per domain that orders Max's queue, says why, and learns from his disagreement. | None: no agent orders. What Max owes is ordered by code from facts and his goal order (`State::owed`, `crates/core/src/attention.rs`); agents state only what a thing serves and needs, through the `plan` set. |
+| Attention scheduler | A standing agent per domain that orders Max's queue, says why, and learns from his disagreement. | None: no agent orders. What Max owes is ordered by code from facts and his goal order (`State::owed`, `crates/core/src/attention.rs`); agents only propose his goals, their order, what a thing serves and what it waits on, through the `plan` set, and nothing they propose takes effect until he accepts it. |
 | Action lock | Max acts on one tree at a time in each domain; the scheduler moves it. | `attention::Took`: one thing taken at a time, for the whole brain. |
 
 ## Running it

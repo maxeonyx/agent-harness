@@ -90,7 +90,13 @@ pub struct Ask {
     /// reviewer's move until the review comes back, and a PR he merged
     /// himself settles the ask as [`Settled::Done`].
     pub about: Option<Ref>,
-    /// What the agent does until he answers.
+    /// What the agent does until he answers. An ask from before this field
+    /// reads from its `otherwise` ([`crate::legacy::meanwhile`]).
+    #[serde(
+        default,
+        alias = "otherwise",
+        deserialize_with = "crate::legacy::meanwhile"
+    )]
     pub meanwhile: Meanwhile,
 }
 
@@ -102,9 +108,10 @@ pub struct Ask {
 /// can give stays his, and an agent that guessed in his silence would be
 /// answering for him. The ask carries no recommendation for the same
 /// reason.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Meanwhile {
     /// It waits for him: it ended its turn on the ask.
+    #[default]
     Wait,
     /// It goes on with other work, the ask open in the background: "the
     /// tests for the reader, which don't depend on this".

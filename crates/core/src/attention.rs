@@ -16,10 +16,18 @@
 //! it is owed once, and the other source's own reading decides it once
 //! the harness holds one.
 //!
-//! **The order** is computed by code from facts and his goal order alone
-//! ([`Place`]); no fact an agent states can rank. Design rows 1 (a
-//! production issue) and 3 (a dated promise at its latest start) are not
-//! built: nothing yet states either.
+//! **The order** is computed by code from readings and from what he
+//! himself stated of his goals ([`Place`]). Design rows 1 (a production
+//! issue) and 3 (a dated promise at its latest start) are not built:
+//! nothing yet states either.
+//!
+//! **Proposals.** Only the world and he move his list. An agent knows
+//! structure (this pull request waits on that one; this sentence of his
+//! orders his goals), so it offers it as a [`Proposal`]: recorded, shown
+//! to him as an agent's with the words it rests on, and of no effect on
+//! his goals, his order or whether a line is ready until he accepts it
+//! by stating the same fact himself. His goals, their order, what serves
+//! them and what waits on what are stated by him alone.
 //!
 //! **Taking.** He takes one owed thing at a time ([`Took`]); a new take
 //! ends the last, so two faces taking at once are decided by the order
@@ -98,10 +106,9 @@ pub struct Finished {
 
 /// Something Max is working towards, or a value he holds.
 ///
-/// **Fact.** The newest per id holds. Stated by Max, or by an agent as a
-/// guess (`guess` names its task) for him to confirm, rename or drop.
-/// Values are kept apart: they shape the work but take no place in the
-/// order.
+/// **Fact.** The newest per id holds. Stated by Max alone; an agent
+/// proposes one ([`Proposal`]). Values are kept apart: they shape the work
+/// but take no place in the order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Goal {
     /// Minted by the event that first states it.
@@ -109,8 +116,6 @@ pub struct Goal {
     pub name: String,
     pub kind: Aim,
     pub dropped: bool,
-    /// The agent whose guess this is; `None` once Max has stated it.
-    pub guess: Option<TaskId>,
 }
 
 /// Whether a [`Goal`] is something to reach or something to hold to.
@@ -122,22 +127,18 @@ pub enum Aim {
 
 /// Max's goals, most important first.
 ///
-/// **Fact.** The newest holds. Stated from his face (he moved them), or by
-/// an agent only citing a delivery of his words that it heard (`words`):
-/// "the leave comes before the reader". The face shows those words beside
-/// the order, so a wrong reading of them is his to see and undo in one
-/// sentence. Any other is refused.
+/// **Fact.** The newest holds. Stated by Max alone; an agent that heard
+/// him say an order proposes it, citing his words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalOrder {
     pub order: Vec<GoalId>,
-    pub words: Option<DeliveryId>,
 }
 
 /// Which goal an owed thing serves, or none.
 ///
-/// **Fact.** The newest per owed thing holds. Stated by Max, or by an agent
-/// placing it; a placement only says what the thing is for, and its place
-/// follows from his goal order.
+/// **Fact.** The newest per owed thing holds. Stated by Max alone; a
+/// placement only says what the thing is for, and its place follows from
+/// his goal order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Serves {
     pub owed: Owed,
@@ -147,14 +148,63 @@ pub struct Serves {
 /// One owed thing cannot be done before another is.
 ///
 /// **Fact.** The newest per pair holds; `holds: false` removes the edge.
-/// Refused if it would close a cycle. While `on` is not done, the dependant
-/// is not ready, and `on` takes the place of the best placed thing waiting
-/// on it.
+/// Stated by Max alone. Refused if it would close a cycle. While `on` is
+/// not done, the dependant is not ready, and `on` takes the place of the
+/// best placed thing waiting on it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Needs {
     pub owed: Owed,
     pub on: Owed,
     pub holds: bool,
+}
+
+/// What an agent offers Max about his goals and what serves them, for him
+/// to accept or decline.
+///
+/// **Fact.** Stated by the brain for the agent's call, naming the agent
+/// (`by`) and, where it rests on something he said, the delivery of his
+/// words to that agent (`words`), which his page quotes beside it. An
+/// order of his goals must cite his words. It changes nothing he sees but
+/// itself: he accepts it by stating its [`Plan`] as his own fact, and
+/// declines it with [`Fact::Declined`](crate::fact::Fact::Declined). A
+/// newer proposal about the same thing (the same goal, his order, one
+/// owed thing's goal, one pair's wait) replaces the older.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub by: TaskId,
+    pub words: Option<DeliveryId>,
+    pub plan: Plan,
+}
+
+/// One fact of his plan: what a [`Proposal`] offers, and what he states to
+/// accept it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Plan {
+    Goal(Goal),
+    GoalOrder(GoalOrder),
+    Serves(Serves),
+    Needs(Needs),
+}
+
+/// What a [`Plan`] is about: a newer proposal about the same replaces the
+/// older.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Subject {
+    Goal(GoalId),
+    Order,
+    Serves(Owed),
+    Needs(Owed, Owed),
+}
+
+impl Plan {
+    pub fn subject(&self) -> Subject {
+        match self {
+            Plan::Goal(goal) => Subject::Goal(goal.id),
+            Plan::GoalOrder(_) => Subject::Order,
+            Plan::Serves(serves) => Subject::Serves(serves.owed.clone()),
+            Plan::Needs(needs) => Subject::Needs(needs.owed.clone(), needs.on.clone()),
+        }
+    }
 }
 
 /// Where a line stands in the order: rows first, then oldest first within

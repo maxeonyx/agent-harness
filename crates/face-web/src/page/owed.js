@@ -8,7 +8,9 @@ import { go } from "./card.js";
 // numbered gold tiles, with the one in front large beside them: what to do,
 // a button to where it is done, and who waits. A click on a tile takes it
 // (`Took`); Done says he finished a thing (`Finished`); his goals, in his
-// order, move up and down (`GoalOrder`). `#waiting`: what is someone
+// order, move up and down (`GoalOrder`); what agents propose of his plan
+// shows as theirs, beside his words it cites, and changes nothing until he
+// accepts it (stating its plan as his own fact) or declines it. `#waiting`: what is someone
 // else's move: outside things whose move is not his, what he said is done
 // until its source says so too, and what cannot be done before something
 // else, each with who it waits on and for how long. Every number is the
@@ -120,7 +122,7 @@ function goalList(a) {
     const move = (to) => {
       const next = [...order];
       [next[i], next[to]] = [next[to], next[i]];
-      state({ GoalOrder: { order: next, words: null } }, "order your goals");
+      state({ GoalOrder: { order: next } }, "order your goals");
     };
     const up = icon("up", "", "Move up"), down = icon("down", "", "Move down");
     up.disabled = i === 0; down.disabled = i === order.length - 1;
@@ -130,6 +132,52 @@ function goalList(a) {
     box.append(row);
   });
   return box;
+}
+
+// An owed thing as a fact holds it, in its text form.
+const owedText = (o) => o.Reply ? `reply:${o.Reply}` : `${o.Thing.source}/${o.Thing.kind}:${o.Thing.name}`;
+// The text of his words, from their content blocks.
+function wordsText(words) {
+  try { return JSON.parse(words).filter((b) => b.type === "text").map((b) => b.text).join(" "); } catch { return words; }
+}
+
+// What agents propose of his plan, oldest first: what each would change,
+// whose it is, the words of his it rests on, and his Accept and Decline.
+function proposals(a, lines) {
+  if (!a.proposals?.length) return [];
+  const his = (id) => a.goals.find((g) => g.id === id && !g.dropped);
+  const goalName = (id) => his(id)?.name || a.proposals.find((p) => p.plan.Goal?.id === id)?.plan.Goal.name || "a goal";
+  const owedName = (o) => { const x = lines.find((x) => x.l.owed === owedText(o)); return x ? `${x.n}. ${named(x.l)}` : owedText(o); };
+  const box = el("section", "glazed goals proposals");
+  box.append(el("h2", "", "Proposed by agents, until you accept"));
+  for (const p of a.proposals) {
+    const { Goal: g, GoalOrder: o, Serves: sv, Needs: nd } = p.plan;
+    let what, missing = [];
+    if (g) {
+      const was = a.goals.find((x) => x.id === g.id);
+      what = !was ? `New ${g.kind === "Value" ? "value" : "goal"}: ${g.name}` : g.dropped && !was.dropped ? `Drop ${was.name}` : was.name !== g.name ? `Rename ${was.name} to ${g.name}` : `Change ${g.name}`;
+    } else if (o) {
+      what = `Your goals in this order: ${o.order.map(goalName).join(", ")}`;
+      missing = o.order.filter((id) => !his(id));
+    } else if (sv) {
+      what = `${owedName(sv.owed)} serves ${sv.goal ? goalName(sv.goal) : "no goal"}`;
+      missing = sv.goal && !his(sv.goal) ? [sv.goal] : [];
+    } else {
+      what = `${owedName(nd.owed)} ${nd.holds ? "waits on" : "no longer waits on"} ${owedName(nd.on)}`;
+    }
+    const row = el("div", "row proposal"), tx = el("span", "tx");
+    tx.append(el("b", "", what), el("small", "", `Proposed by ${byId[p.by]?.name || "an agent"} ${ago(p.at)} ago`));
+    if (p.words) tx.append(el("q", "", wordsText(p.words)));
+    const yes = el("button", "btn", "Accept"), no = el("button", "btn", "Decline");
+    yes.type = no.type = "button";
+    yes.disabled = missing.length > 0;
+    if (yes.disabled) yes.title = "Accept the goals it names first";
+    yes.onclick = () => state(p.plan, "accept it");
+    no.onclick = () => state({ Declined: p.plan }, "decline it");
+    row.append(tx, yes, no);
+    box.append(row);
+  }
+  return [box];
 }
 
 function actions(a, lines) {
@@ -151,7 +199,7 @@ function actions(a, lines) {
       right.append(box);
     }
   }
-  right.append(goalList(a));
+  right.append(goalList(a), ...proposals(a, lines));
   return [left, right];
 }
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::attention::{Finished, Goal, GoalOrder, Needs, Serves, Took};
+use crate::attention::{Finished, Goal, GoalOrder, Needs, Plan, Proposal, Serves, Took};
 use crate::build::Launched;
 use crate::call::CallEvent;
 use crate::delivery::{Content, Delivery};
@@ -165,19 +165,21 @@ pub enum Fact {
     Took(Took),
     /// Max says he did an outside thing he owes. From his face.
     Finished(Finished),
-    /// One of his goals or values, his or an agent's guess.
+    /// One of his goals or values. His alone.
     Goal(Goal),
-    /// His goals in order: from his face, or citing his words.
+    /// His goals in order. His alone.
     GoalOrder(GoalOrder),
-    /// Which goal an owed thing serves.
+    /// Which goal an owed thing serves. His alone.
     Serves(Serves),
-    /// One owed thing waits on another.
+    /// One owed thing waits on another. His alone.
     Needs(Needs),
-    /// From records before his order was computed: folded to nothing, and
-    /// nobody may state it.
+    /// An agent offers him one of the four above. Stated by the brain.
+    Proposed(Proposal),
+    /// He declines what a proposal offers: the plan he saw. From his face.
+    Declined(Plan),
+    /// From records before his order was computed: folded to nothing.
     Ranking(legacy::Ranking),
-    /// From records before [`Fact::Took`]: folded to nothing, and nobody
-    /// may state it.
+    /// From records before [`Fact::Took`]: folded to nothing.
     Focus(legacy::Focus),
     /// A task's page changed or was shown to Max ([`crate::page`]). Stated
     /// by the brain.
@@ -297,9 +299,14 @@ impl Fact {
                 name: _,
                 kind: _,
                 dropped: _,
-                guess: _,
             }) => {}
-            Fact::GoalOrder(GoalOrder { order: _, words: _ }) => {}
+            Fact::GoalOrder(GoalOrder { order: _ }) => {}
+            Fact::Proposed(Proposal {
+                by: _,
+                words: _,
+                plan: _,
+            })
+            | Fact::Declined(_) => {}
             Fact::Serves(Serves { owed: _, goal: _ }) => {}
             Fact::Needs(Needs {
                 owed: _,

@@ -10,8 +10,8 @@
 #   not been read for, is that pull request: one line, keyed by #34. Once
 #   GitHub's reading of #34 says it is someone else's move, it leaves,
 #   whatever the tracker says.
-# - An agent says what a thing serves: with no goal order of his, nothing
-#   moves. No fact an agent can state ranks.
+# - A placer agent proposes what a thing serves: it shows as a proposal,
+#   and nothing moves. No fact an agent can state ranks or places.
 # - The same readings, arriving in the opposite order on a second brain,
 #   give the same order.
 t0=1796700000000
@@ -52,14 +52,16 @@ check "[[ \$(attention | jq -r '[.lines[].owed] | index(\"tracker.example/item:w
 first=$(things)
 
 echo
-echo "== An agent says the chat serves a goal; his goal order is not set"
+echo "== A placer agent proposes that the chat serves his goal"
 goal=$(max goal "Ship the reader" | tail -1 | cut -d' ' -f2)
 placer=$(drive chat placer - "Place.
 tool serves {\"owed\": \"reply:$chat\", \"goal\": \"$goal\"}
 say Placed.")
 drive settle "$placer" >/dev/null
-until_owed "[.lines[] | select(.task == \"$chat\") | .serves] == [\"$goal\"]"
+until_owed '.proposals | length == 1'
 owed
+attention | jq -r '.proposals[] | "  proposed by \(.by): \(.plan | tostring)"'
+check "[[ \$(attention | jq -c \"[.lines[] | select(.task == \\\"$chat\\\") | .serves]\") == '[null]' ]]" "the chat serves no goal until he accepts"
 check "[[ '$(things)' == '$first' ]]" "nothing moved"
 
 echo

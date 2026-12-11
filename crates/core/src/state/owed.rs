@@ -1,15 +1,16 @@
 //! The fold of Max's attention, and the view of what he owes
-//! ([`crate::attention`]): what [`Fact::Took`], [`Fact::Finished`],
-//! [`Fact::Goal`], [`Fact::GoalOrder`], [`Fact::Serves`] and
-//! [`Fact::Needs`] make true now, over the readings and chats that say
-//! what he owes.
+//! ([`crate::attention`]): what [`Fact::Took`], [`Fact::Finished`], his
+//! plan's facts ([`Plan`]) and agents' proposals of them make true now,
+//! over the readings and chats that say what he owes.
 
 use std::collections::BTreeMap;
 
 use imbl::{OrdMap, OrdSet};
 
 use super::{State, minted};
-use crate::attention::{Goal, GoalId, GoalOrder, Line, Owed, Owing, Place};
+use crate::attention::{
+    Goal, GoalId, GoalOrder, Line, Owed, Owing, Place, Plan, Proposal, Subject,
+};
 use crate::delivery::Content;
 use crate::fact::{Author, Fact, Rejected, Stated};
 use crate::id::Timestamp;
@@ -27,20 +28,30 @@ pub(super) struct Attention {
     serves: OrdMap<Owed, GoalId>,
     /// What each owed thing waits on.
     needs: OrdMap<Owed, OrdSet<Owed>>,
+    /// The newest proposal about each subject he has not declined, and
+    /// when it was made.
+    proposals: OrdMap<Subject, (Proposal, Timestamp)>,
 }
 
 impl State {
     /// Whether `by` may state this fact of his attention, or `None` if it
-    /// is not one. His taking and finishing come only from his face; his
-    /// goals, their order, what serves them and what waits on what, from
-    /// him or an agent (the fold refuses an agent's order that cites no
-    /// words of his); the retired attention facts from nobody.
+    /// is not one. What he takes, finishes, declines and plans comes only
+    /// from him; an agent only proposes, through the brain. The retired
+    /// attention facts pass as they did when they were stated, and fold to
+    /// nothing, so a record holding one keeps the rest of what it says.
     pub(super) fn authorised_attention(by: &Author, fact: &Fact) -> Option<bool> {
-        let him_or_agent = matches!(by, Author::Max | Author::Brain);
+        let max = matches!(by, Author::Max);
         Some(match fact {
-            Fact::Took(_) | Fact::Finished(_) => matches!(by, Author::Max),
-            Fact::Goal(_) | Fact::GoalOrder(_) | Fact::Serves(_) | Fact::Needs(_) => him_or_agent,
-            Fact::Ranking(_) | Fact::Focus(_) => false,
+            Fact::Took(_)
+            | Fact::Finished(_)
+            | Fact::Goal(_)
+            | Fact::GoalOrder(_)
+            | Fact::Serves(_)
+            | Fact::Needs(_)
+            | Fact::Declined(_)
+            | Fact::Focus(_) => max,
+            Fact::Proposed(_) => matches!(by, Author::Brain),
+            Fact::Ranking(_) => matches!(by, Author::Max | Author::Brain),
             _ => return None,
         })
     }
@@ -67,34 +78,13 @@ impl State {
                 }
             }
             Fact::Goal(goal) => {
-                if !self.attention.goals.contains_key(&goal.id) {
+                if !self.goal_named(&goal.id) {
                     minted(goal.id.0, record)?;
-                }
-                let guessing = matches!(record.by, Author::Brain);
-                match goal.guess {
-                    Some(task) if guessing && self.tasks.contains_key(&task) => {}
-                    None if !guessing => {}
-                    _ => return Err(Rejected::Author),
                 }
                 self.attention.goals.insert(goal.id, goal.clone());
             }
             Fact::GoalOrder(order) => {
-                let mut seen = OrdSet::new();
-                for id in &order.order {
-                    if !self.attention.goals.contains_key(id) || seen.insert(*id).is_some() {
-                        return Err(Rejected::Unknown);
-                    }
-                }
-                match order.words {
-                    Some(words) => {
-                        let delivered = self.deliveries.get(&words).ok_or(Rejected::Unknown)?;
-                        if !matches!(delivered.delivery.content, Content::Words(_)) {
-                            return Err(Rejected::Unheard);
-                        }
-                    }
-                    None if matches!(record.by, Author::Max) => {}
-                    None => return Err(Rejected::Author),
-                }
+                distinct(order, |id| self.attention.goals.contains_key(id))?;
                 self.attention.order = Some(order.clone());
             }
             Fact::Serves(serves) => match serves.goal {
@@ -125,10 +115,85 @@ impl State {
                 }
                 self.attention.needs.insert(needs.owed.clone(), on);
             }
+            Fact::Proposed(proposal) => {
+                if !self.tasks.contains_key(&proposal.by) {
+                    return Err(Rejected::Unknown);
+                }
+                if let Some(words) = proposal.words {
+                    let delivered = self.deliveries.get(&words).ok_or(Rejected::Unknown)?;
+                    let his = matches!(delivered.delivery.content, Content::Words(_));
+                    if !his || delivered.delivery.to != proposal.by {
+                        return Err(Rejected::Unheard);
+                    }
+                }
+                match &proposal.plan {
+                    Plan::Goal(goal) => {
+                        if !self.goal_named(&goal.id) {
+                            minted(goal.id.0, record)?;
+                        }
+                    }
+                    Plan::GoalOrder(order) => {
+                        if proposal.words.is_none() {
+                            return Err(Rejected::Unheard);
+                        }
+                        distinct(order, |id| self.goal_named(id))?;
+                    }
+                    Plan::Serves(serves) => {
+                        if serves.goal.is_some_and(|g| !self.goal_named(&g)) {
+                            return Err(Rejected::Unknown);
+                        }
+                    }
+                    Plan::Needs(needs) => {
+                        if needs.on == needs.owed {
+                            return Err(Rejected::Cycle);
+                        }
+                    }
+                }
+                let subject = proposal.plan.subject();
+                (self.attention.proposals).insert(subject, (proposal.clone(), now));
+            }
+            Fact::Declined(plan) => {
+                let subject = plan.subject();
+                match self.attention.proposals.get(&subject) {
+                    Some((proposal, _)) if &proposal.plan == plan => {
+                        self.attention.proposals.remove(&subject);
+                    }
+                    _ => return Err(Rejected::Unknown),
+                }
+            }
             Fact::Ranking(_) | Fact::Focus(_) => {}
             _ => unreachable!("fold_attention is given only attention's facts"),
         }
         Ok(())
+    }
+
+    /// Whether a goal id is his, or one a proposal of an agent's named.
+    fn goal_named(&self, id: &GoalId) -> bool {
+        self.attention.goals.contains_key(id)
+            || (self.attention.proposals).contains_key(&Subject::Goal(*id))
+    }
+
+    /// The proposals he has not declined that would change something if
+    /// he accepted them, oldest first, with when each was made.
+    pub fn proposals(&self) -> Vec<(&Proposal, Timestamp)> {
+        let a = &self.attention;
+        let mut open: Vec<(&Proposal, Timestamp)> = (a.proposals.values())
+            .filter(|(p, _)| match &p.plan {
+                Plan::Goal(goal) => a.goals.get(&goal.id) != Some(goal),
+                Plan::GoalOrder(order) => a.order.as_ref() != Some(order),
+                Plan::Serves(serves) => a.serves.get(&serves.owed).copied() != serves.goal,
+                Plan::Needs(needs) => {
+                    let holds = a
+                        .needs
+                        .get(&needs.owed)
+                        .is_some_and(|on| on.contains(&needs.on));
+                    holds != needs.holds
+                }
+            })
+            .map(|(p, at)| (p, *at))
+            .collect();
+        open.sort_by_key(|(_, at)| *at);
+        open
     }
 
     /// Whether `from` waits on `to`, directly or through others.
@@ -284,4 +349,15 @@ impl State {
     pub fn goal_order(&self) -> Option<&GoalOrder> {
         self.attention.order.as_ref()
     }
+}
+
+/// An order names only goals `known` knows, each once.
+fn distinct(order: &GoalOrder, known: impl Fn(&GoalId) -> bool) -> Result<(), Rejected> {
+    let mut seen = OrdSet::new();
+    for id in &order.order {
+        if !known(id) || seen.insert(*id).is_some() {
+            return Err(Rejected::Unknown);
+        }
+    }
+    Ok(())
 }
