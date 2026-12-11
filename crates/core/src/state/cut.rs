@@ -68,6 +68,7 @@ impl State {
                     words: Bytes::from(piece).id(),
                     at: now,
                     changed: now,
+                    his: matches!(record.by, Author::Max),
                     sent: None,
                 };
                 let of = self.boxed.of.entry(span.saying).or_default();
@@ -82,6 +83,7 @@ impl State {
                 self.place(placed.to)?;
                 piece.cut.to = placed.to;
                 piece.changed = now;
+                piece.his = true;
                 self.boxed.done.remove(&piece.id);
                 self.boxed.pieces.insert(piece.id, piece);
             }

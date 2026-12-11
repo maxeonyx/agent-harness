@@ -1,7 +1,7 @@
 //! Max's box as a tab draws it ([`harness_core::cut`]): the splitter his
-//! box writes to, his open chats a piece can go to, each recent thing he
-//! said into it, in pieces, with what is still uncut, and what went nowhere
-//! in the last day.
+//! box writes to, his open chats a piece can go to, and each recent thing
+//! he said into it, in pieces, with what is still uncut. A thing with a
+//! piece that is lost stays until he deals with it.
 
 use harness_core::cut::{Piece, SPLITTER, To, text, uncut};
 use harness_core::id::{TaskId, Timestamp};
@@ -15,13 +15,10 @@ use crate::view::Text;
 /// longer than any tab shows a row that has gone.
 const RECENT: i64 = 10 * 60 * 1000;
 
-/// How long a piece put on nothing stays in the list of what went nowhere.
-const DAY: i64 = 24 * 60 * 60 * 1000;
-
 pub fn row(state: &State, value: Text, now: Timestamp) -> Value {
     let splitters: Vec<&Task> = (state.tasks()).filter(|t| splits(state, t)).collect();
     let open = |task| state.open_chat(task);
-    let (mut stretches, mut nowhere) = (Vec::new(), Vec::new());
+    let mut stretches = Vec::new();
     for t in &splitters {
         for saying in state.said_to(t.id) {
             let Some(words) = value(saying.words).map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -29,16 +26,11 @@ pub fn row(state: &State, value: Text, now: Timestamp) -> Value {
                 continue;
             };
             let pieces: Vec<&Piece> = state.pieces(&saying).collect();
-            for p in &pieces {
-                if p.cut.to == To::Nothing && now.0.saturating_sub(p.changed.0) < DAY {
-                    nowhere.push(piece(state, &words, p, &open));
-                }
-            }
             let uncut = uncut(&words, pieces.iter().map(|p| p.cut.span.range.clone()));
             let waiting = !uncut.is_empty()
-                || pieces.iter().any(|p| {
-                    !p.placed(open) || (matches!(p.cut.to, To::Chat(_)) && p.sent.is_none())
-                });
+                || pieces
+                    .iter()
+                    .any(|p| p.lost(open) || (matches!(p.cut.to, To::Chat(_)) && p.sent.is_none()));
             let newest = (pieces.iter())
                 .map(|p| p.sent.map_or(p.changed, |(_, at)| at.max(p.changed)))
                 .max()
@@ -59,7 +51,6 @@ pub fn row(state: &State, value: Text, now: Timestamp) -> Value {
         }
     }
     stretches.sort_by_key(|s| s["at"].as_i64());
-    nowhere.sort_by_key(|p| std::cmp::Reverse(p["changed"].as_i64()));
     // The box writes to the newest splitter still running.
     let splitter = (splitters.iter().rev())
         .find(|t| !t.is_done())
@@ -75,7 +66,6 @@ pub fn row(state: &State, value: Text, now: Timestamp) -> Value {
         "splitters": all,
         "chats": chats,
         "stretches": stretches,
-        "nowhere": nowhere,
     })
 }
 
@@ -100,7 +90,7 @@ fn piece(state: &State, words: &str, p: &Piece, open: &dyn Fn(TaskId) -> bool) -
         "text": text(words, range),
         "about": p.cut.about,
         "to": to,
-        "placed": p.placed(open),
+        "lost": p.lost(open),
         "at": p.at.0,
         "changed": p.changed.0,
         "sent": p.sent.map(|(_, at)| at.0),

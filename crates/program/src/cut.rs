@@ -35,8 +35,9 @@ const NOTHING: &str = "nothing";
 const INSTRUCTIONS: &str = "Max says things into one box on any page of the harness, often several things in one \
 breath. Each of his messages to you is one such stretch. Cut every stretch into pieces with `cut`, naming it by \
 its label, each piece one thing he said, with where it goes: one of his chats by its id, when it is about what that chat is doing (`chats` \
-lists them); `list`, when it is something to do, a wish or a want that no chat holds; or `nothing`, for what needs \
-no one (thinking aloud, a false start, words meant for someone in the room). A piece is named by where it ends: \
+lists them); `list`, when it is something for him to do that no chat holds; or `nothing`, for what needs \
+no one (thinking aloud, a false start, words meant for someone in the room): his box shows a piece on nothing \
+as lost until he says so himself. A piece is named by where it ends: \
 the last few words of it, exactly as he said them. Cut all of a stretch, in order; a piece he will see on his box, \
 so keep its `about` to a short line of what it is.";
 

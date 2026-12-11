@@ -14,8 +14,12 @@
 // where it goes. A piece for a chat waits here (the hairline), so he can
 // put it elsewhere, then this tab sends it, carrying the words its row
 // showed: any tab of his may, and the brain takes the first and refuses the
-// rest, so a piece is sent once however many tabs are open. What went
-// nowhere in the last day is one click down, each piece placeable again.
+// rest, so a piece is sent once however many tabs are open.
+//
+// What went nowhere he chose is a failure, and shows as one, in red, until
+// he deals with it: a piece the splitter put on nothing, a piece no open
+// chat holds, words left uncut, a stretch not kept or not taken. Each row
+// is one piece, shown once.
 import { el, icon } from "./base.js";
 import { act, digest, keep, tab } from "./tab.js";
 import { view } from "./map.js";
@@ -24,16 +28,13 @@ const HOLD = 60_000; // a piece's wait from when it was cut or last placed
 const LINGER = 90_000; // how long a piece that went somewhere stays
 const CUTTING = 60_000; // how long uncut words wait on the splitter before they are his to place
 
-const box = el("div"), rows = el("div", "rows"), field = el("textarea"), foot = el("div", "foot"), grip = el("div", "grip");
-const nowhere = el("button", "nowhere");
+const box = el("div"), rows = el("div", "rows"), field = el("textarea"), grip = el("div", "grip");
 box.id = "box";
 field.rows = 1;
 field.placeholder = "Say anything";
 field.value = localStorage.getItem("box-field") || "";
 grip.title = "Move";
-nowhere.type = "button";
-foot.append(grip, nowhere);
-box.append(rows, field, foot);
+box.append(rows, field, grip);
 document.body.append(box);
 
 // Where he left it.
@@ -144,15 +145,16 @@ function watch(stretches) {
 const toValue = (to) => to === "list" ? "list" : to === "nothing" ? "nothing" : to.chat;
 const toFact = (v) => v === "list" ? "Kept" : v === "nothing" ? "Nothing" : { Chat: v };
 
-// Where a piece goes, as a menu: his open chats, his list, nothing.
-function place(value, onPick, sentTo) {
+// Where a piece goes, as a menu: his open chats, his list, nothing. With a
+// `label`, the menu shows that instead of a place: why it is lost, or
+// where it was sent (and then it is shut).
+function place(value, onPick, label, sent) {
   const s = el("select", "to");
-  if (sentTo != null) { s.append(new Option(sentTo, "")); s.disabled = true; return s; }
-  const chats = view.box.chats;
-  if (value == null || (!["list", "nothing"].includes(value) && !chats.some((c) => c.id === value))) s.append(new Option("not placed", ""));
-  for (const c of chats) s.append(new Option(c.name, c.id));
+  if (label) s.append(new Option(label, ""));
+  if (sent) { s.disabled = true; return s; }
+  for (const c of view.box.chats) s.append(new Option(c.name, c.id));
   s.append(new Option("your list", "list"), new Option("nothing", "nothing"));
-  s.value = chats.some((c) => c.id === value) || ["list", "nothing"].includes(value) ? value : "";
+  s.value = label ? "" : value;
   s.title = "Where it goes";
   s.addEventListener("change", () => s.value && onPick(s.value));
   return s;
@@ -169,12 +171,11 @@ function sendPieces(pieces) {
   }
 }
 
-let showNowhere = false;
-nowhere.addEventListener("click", () => { showNowhere = !showNowhere; renderBox(); });
-
 function row(cls, text, to, ...end) {
   const r = el("div", `row ${cls}`);
-  r.append(el("span", "words", text), typeof to === "string" ? el("span", "to", to) : to, ...(end.length ? end : [el("span", "room")]));
+  const acts = el("span", "acts");
+  acts.append(...end);
+  r.append(el("span", "words", text), typeof to === "string" ? el("span", "to", to) : to, acts);
   return r;
 }
 
@@ -183,39 +184,38 @@ export function renderBox() {
   const now = Date.now(), said = pending();
   const sending = new Set(said.flatMap(({ facts }) => facts.flatMap((f) => f.Sent ? [f.Sent.cut] : [])));
   const out = [];
-  if (showNowhere) {
-    for (const p of view.box.nowhere) {
-      out.push(row("nothing", p.text, place("nothing", (v) => act([{ Placed: { cut: p.id, to: toFact(v) } }]))));
-    }
-  }
+  const drop = (title, f) => { const b = icon("cancel", "", title); b.addEventListener("click", f); return b; };
   // A chat's pieces wait together: on the newest change to any of them.
   const due = new Map();
   for (const s of view.box.stretches) for (const p of s.pieces) {
-    if (p.to.chat && p.placed && p.sent == null) due.set(p.to.chat, Math.max(due.get(p.to.chat) || 0, p.changed + HOLD));
+    if (p.to.chat && !p.lost && p.sent == null) due.set(p.to.chat, Math.max(due.get(p.to.chat) || 0, p.changed + HOLD));
   }
   for (const s of view.box.stretches) {
     const runs = [...s.pieces.map((p) => ({ start: p.start, p })), ...s.uncut.map((u) => ({ start: u.start, u }))].sort((a, b) => a.start - b.start);
     for (const { p, u } of runs) {
       if (u) {
         if (view.box.splitter && now - s.at < CUTTING) { out.push(row("waiting", u.text, "cutting")); continue; }
-        out.push(row("unplaced", u.text, place(null, (v) => act([{ Cut: {
+        const cut = (to) => act([{ Cut: {
           span: { saying: { at: s.at, words: s.words }, version: s.words, range: { start: u.start, end: u.end } },
-          to: toFact(v), about: "",
-        } }], [s.text]))));
+          to, about: "",
+        } }], [s.text]);
+        out.push(row("lost", u.text, place(null, (v) => cut(toFact(v)), "not placed"), drop("Drop", () => cut("Nothing"))));
         continue;
       }
-      const chat = p.to.chat, sent = p.sent != null, settled = !chat || sent;
+      const chat = p.to.chat, sent = p.sent != null, settled = !p.lost && (!chat || sent);
       if (settled && now - (sent ? p.sent : p.changed) > LINGER) continue;
-      const cls = [sent && "gone", p.to === "nothing" && "nothing", !p.placed && "unplaced"].filter(Boolean).join(" ");
-      const menu = place(toValue(p.to), (v) => act([{ Placed: { cut: p.id, to: toFact(v) } }]), sent ? `sent to ${p.to.name}` : null);
+      const placed = (v) => act([{ Placed: { cut: p.id, to: toFact(v) } }]);
+      const label = sent ? `sent to ${p.to.name}` : !p.lost ? null : p.to === "nothing" ? "went nowhere" : "not placed";
+      const menu = place(toValue(p.to), placed, label, sent);
       let r;
-      if (chat && !sent && p.placed) {
-        const go = icon("up", "", "Send now"), drop = icon("cancel", "", "Drop");
+      if (p.lost) r = row("lost", p.text, menu, drop("Drop", () => placed("nothing")));
+      else if (chat && !sent) {
+        const go = icon("up", "", "Send now");
         go.addEventListener("click", () => sendPieces([p]));
-        drop.addEventListener("click", () => act([{ Placed: { cut: p.id, to: "Nothing" } }]));
-        r = row(cls, p.text, menu, go, drop);
+        r = row("", p.text, menu, go, drop("Drop", () => placed("nothing")));
         r.style.setProperty("--left", (Math.max(0, due.get(chat) - now) / HOLD).toFixed(3));
-      } else r = row(cls, p.text, menu);
+      } else r = row([sent && "gone", p.to === "nothing" && "nothing"].filter(Boolean).join(" "), p.text, menu);
+      r.dataset.piece = p.id;
       if (p.about) r.firstChild.title = p.about;
       out.push(r);
     }
@@ -224,29 +224,27 @@ export function renderBox() {
   watch(stretches);
   for (const s of stretches) out.push(row("waiting", s.text, "kept here"));
   for (const u of unkept()) {
-    const again = icon("up", "", "Send again"), drop = icon("cancel", "", "Drop");
+    const again = icon("up", "", "Send again");
     again.addEventListener("click", async () => {
       const kept = await say(u.text);
       if (!kept.error) setUnkept(unkept().filter((o) => o.key !== u.key));
     });
-    drop.addEventListener("click", () => setUnkept(unkept().filter((o) => o.key !== u.key)));
-    const r = row("unplaced refused", u.text, "not taken", again, drop);
+    const forget = drop("Drop", () => setUnkept(unkept().filter((o) => o.key !== u.key)));
+    const r = row("lost refused", u.text, "not taken", again, forget);
     r.children[1].title = u.why;
     out.push(r);
   }
-  if (failed) out.push(row("unplaced", field.value.trim(), `not kept: ${failed}`));
+  if (failed) out.push(row("lost", field.value.trim(), `not kept: ${failed}`));
   // Rebuilt only when what they say changes, so a menu he has open stays
   // open while the hairlines shorten.
   const key = JSON.stringify(out.map((r) => [r.className, r.textContent, r.querySelector("select")?.value]));
   if (rows.dataset.key !== key) { rows.dataset.key = key; rows.replaceChildren(...out); }
   else out.forEach((r, i) => rows.children[i].style.setProperty("--left", r.style.getPropertyValue("--left")));
-  const went = view.box.nowhere.length;
-  nowhere.textContent = !went ? "" : showNowhere ? "Hide what went nowhere" : `${went} went nowhere`;
   // Sending what is due, with what any other tab of his sends: the brain
   // keeps one.
   for (const [chat, at] of due) {
     if (at > now) continue;
-    sendPieces(view.box.stretches.flatMap((s) => s.pieces).filter((p) => p.to.chat === chat && p.placed && p.sent == null && !sending.has(p.id)));
+    sendPieces(view.box.stretches.flatMap((s) => s.pieces).filter((p) => p.to.chat === chat && !p.lost && p.sent == null && !sending.has(p.id)));
   }
 }
 setInterval(renderBox, 1000);

@@ -34,8 +34,10 @@
 //!
 //! **Kept, and never out of reach.** A piece placed on his list is a line
 //! he owes ([`crate::attention::Owed::Piece`]), in his order with the rest,
-//! until he says it is done. A piece placed on nothing stays in the record
-//! and in his box's list of what went nowhere, where he can place it again.
+//! until he says it is done. A piece the splitter put on nothing is its
+//! proposal, not a fact about his words: lost ([`Piece::lost`]), like a
+//! piece no place holds, it stays on his box as a failure until he places
+//! it, on nothing too. Only what he put on nothing himself leaves it.
 //!
 //! Serves: plan invariants I3 (every character he says is in exactly one
 //! piece, and each piece is sent at most once), I4 (every piece ends
@@ -80,8 +82,7 @@ pub enum To {
     Chat(TaskId),
     /// His list of what he owes, as a line of its own.
     Kept,
-    /// Nowhere: said, kept in the record and in his box's list of what went
-    /// nowhere, and acted on by no one.
+    /// Nowhere: said, kept in the record, and acted on by no one.
     Nothing,
 }
 
@@ -121,6 +122,9 @@ pub struct Piece {
     pub at: Timestamp,
     /// When it was cut or last placed: what its wait runs from.
     pub changed: Timestamp,
+    /// Whether its place is his: he cut it, or placed it since. A piece the
+    /// splitter put on nothing is its proposal until he does.
+    pub his: bool,
     /// The delivery that sent it, and when.
     pub sent: Option<(DeliveryId, Timestamp)>,
 }
@@ -134,6 +138,13 @@ impl Piece {
             To::Chat(task) => self.sent.is_some() || open(task),
             To::Kept | To::Nothing => true,
         }
+    }
+
+    /// Whether it went nowhere he chose: it is not placed, or the splitter
+    /// put it on nothing and he has not placed it since. His box shows it
+    /// as a failure until he deals with it.
+    pub fn lost(&self, open: impl Fn(TaskId) -> bool) -> bool {
+        !self.placed(open) || (self.cut.to == To::Nothing && !self.his)
     }
 }
 

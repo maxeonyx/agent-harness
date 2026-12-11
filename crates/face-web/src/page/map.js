@@ -23,7 +23,7 @@ import { layOut } from "./layout.js";
 export let view = null;
 // The tab's rows, one per object, as the page draws them.
 function assemble(v) {
-  const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], attention: { lines: [], goals: [] }, box: { splitter: null, splitters: [], chats: [], stretches: [], nowhere: [] }, drafts: [], roles: [] };
+  const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], attention: { lines: [], goals: [] }, box: { splitter: null, splitters: [], chats: [], stretches: [] }, drafts: [], roles: [] };
   for (const [key, row] of Object.entries(v.rows)) {
     const id = key.slice(key.indexOf(":") + 1);
     if (row.Task) out.tasks.push(row.Task);
