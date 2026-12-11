@@ -13,8 +13,11 @@
 #   leaves by silence.
 # - He says #21 is done after it left: kept, never refused (a word of his
 #   that does not apply now is a view's to judge), and nothing moves.
+# The line telling people what won't fit is left out (without_tell):
+# demos/tell-before-leave.sh is its demo.
 brain=ask-leaves
 source "$(dirname "$0")/owed-lib.sh"
+without_tell
 up
 sam=$(gh sam-example)
 t0=1796700000000
