@@ -114,6 +114,9 @@ impl State {
                         self.attention.stopped.insert(*task, since);
                     }
                 }
+                Owed::Piece(cut) => {
+                    self.unfinish_piece(*cut);
+                }
             },
             Fact::Goal(goal) => {
                 if !self.goal_named(&goal.id) {
@@ -233,8 +236,16 @@ impl State {
     /// He dismisses a chat that stopped mid-conversation: refused for any
     /// other reply, whose check is his words reaching it.
     fn dismiss(&mut self, owed: &Owed, now: Timestamp) -> Result<(), Rejected> {
-        let Owed::Reply(task) = owed else {
-            return Err(Rejected::NotOwed);
+        let task = match owed {
+            Owed::Reply(task) => task,
+            Owed::Piece(cut) => {
+                self.finish_piece(*cut, now)?;
+                if self.attention.taken.as_ref() == Some(owed) {
+                    self.attention.taken = None;
+                }
+                return Ok(());
+            }
+            Owed::Thing(_) => return Err(Rejected::NotOwed),
         };
         if !(self.tasks.get(task)).is_some_and(Task::is_done) {
             return Err(Rejected::NotOwed);
@@ -437,6 +448,23 @@ impl State {
             };
             lines.insert(owed, line);
         }
+        for piece in self.kept() {
+            let owed = Owed::Piece(piece.id);
+            let line = Line {
+                title: piece.cut.about.clone(),
+                place: Place::Unplaced,
+                entered: piece.changed,
+                waits: Vec::new(),
+                known: None,
+                said_done: None,
+                needs: Vec::new(),
+                serves: None,
+                stopped: None,
+                back: None,
+                owed: owed.clone(),
+            };
+            lines.insert(owed, line);
+        }
         let order = self.attention.order.as_ref();
         let position = |goal: &GoalId| {
             let placed = self
@@ -552,6 +580,7 @@ impl State {
         match owed {
             Owed::Thing(thing) => (self.known(thing, now)).is_some_and(|k| k.says.ended.is_some()),
             Owed::Reply(task) => (self.tasks.get(task)).is_none_or(|t| t.owed_since().is_none()),
+            Owed::Piece(cut) => self.kept().all(|p| p.id != *cut),
         }
     }
 

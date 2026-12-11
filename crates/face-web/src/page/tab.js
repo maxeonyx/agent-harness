@@ -111,10 +111,18 @@ class Replica {
     });
     return this.flushing;
   }
+  // Only the replica's newest link speaks for it: one it has replaced,
+  // by a relink or a reconnect, is closed as it opens and heard no more.
   connect() {
     const ws = this.ws = new WebSocket(`wss://${location.host}/link?replica=${this.id}`);
-    ws.onopen = () => { this.link.received(); this.shipUnsent(); if (this === tab) wire(); };
+    ws.onopen = () => {
+      if (this.ws !== ws) return ws.close();
+      this.link.received();
+      this.shipUnsent();
+      if (this === tab) wire();
+    };
     ws.onmessage = (m) => {
+      if (this.ws !== ws) return;
       this.link.received();
       if (!m.data) return; // the brain's keepalive
       const { out } = tabCall("down", m.data, this.h);
@@ -130,15 +138,15 @@ class Replica {
       });
       this.onView?.(fresh);
     };
-    ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { setTimeout(() => this.reconnect(), 1000); } };
+    ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { setTimeout(() => this.reconnect(ws), 1000); } };
   }
   // Behind a login such as Cloudflare Access, a link that drops may be a
   // session that expired: the login redirects the brain's requests away.
   // Then reload, so the page goes through the login; otherwise link again.
-  async reconnect() {
+  async reconnect(dropped) {
     const probe = await fetch("/wiring", { redirect: "manual", cache: "no-store" }).catch(() => null);
     if (probe?.type === "opaqueredirect" || probe?.status === 401 || probe?.status === 403) return location.reload();
-    if (this.ws) this.connect();
+    if (this.ws === dropped) this.connect();
   }
   // Link afresh, without waiting for the old link to be seen to drop.
   relink() { const old = this.ws; old.onclose = null; this.connect(); old.close(); }
@@ -157,11 +165,17 @@ class Replica {
   // Say a batch: stored, then shipped. Resolves with null once the brain
   // includes it, or with why it refused it; until then it is pending.
   async say(batch) {
+    const kept = await this.keep(batch);
+    return kept.error ?? kept.included;
+  }
+  // Say a batch, resolving once it is stored in this browser, with the
+  // promise of what the brain makes of it.
+  async keep(batch) {
     const { out } = tabCall("say", JSON.stringify(batch), this.h, Date.now());
-    if (out.error) { fail(`saying facts ${JSON.stringify(batch.facts)}`, out.error); return out.error; }
+    if (out.error) { fail(`saying facts ${JSON.stringify(batch.facts)}`, out.error); return { error: out.error }; }
     await this.persist();
     if (this.ws?.readyState === WebSocket.OPEN) this.send(out.up);
-    return new Promise((ok) => this.waiting.push({ n: out.n, ok }));
+    return { included: new Promise((ok) => this.waiting.push({ n: out.n, ok })) };
   }
 }
 
@@ -226,9 +240,16 @@ async function restored(replica) {
 // (`${at}.0`). Values are the texts the facts name. Resolves with null once
 // included, or the brain's reason for refusing it.
 export async function act(facts, values = []) {
-  if (!tab) return "this tab has not started";
+  const kept = await keep(facts, values);
+  return kept.error ?? kept.included;
+}
+// The same, resolving once the record is stored in this browser, before it
+// reaches the brain: `{ included }`, the promise `act` resolves with, or
+// `{ error }`.
+export async function keep(facts, values = []) {
+  if (!tab) return { error: "this tab has not started" };
   const at = tab.next();
   const made = typeof facts === "function" ? facts(at) : facts;
-  return tab.say({ values, facts: Array.isArray(made) ? made : [made] });
+  return tab.keep({ values, facts: Array.isArray(made) ? made : [made] });
 }
 

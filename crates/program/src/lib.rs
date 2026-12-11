@@ -19,6 +19,7 @@
 //! What the provider requires of a request (its identity line) is the
 //! provider's, and given to [`render::root`] by the caller.
 
+pub mod cut;
 pub mod history;
 pub mod max;
 pub mod meta;

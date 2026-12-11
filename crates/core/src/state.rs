@@ -37,6 +37,7 @@ use crate::task::{
 };
 use crate::value::Bytes;
 
+mod cut;
 mod owed;
 mod reading;
 
@@ -138,6 +139,8 @@ pub struct State {
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
     /// What Max has taken up, said done, and his goals.
     attention: owed::Attention,
+    /// What he said in his box, in pieces.
+    boxed: cut::Pieces,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
     drafts: OrdMap<DeliveryId, Draft>,
@@ -971,6 +974,7 @@ impl State {
             | Fact::Redacted(_)
             | Fact::Blind(_)
             | Fact::Person(_) => self.fold_outside(record)?,
+            Fact::Cut(_) | Fact::Placed(_) | Fact::Sent(_) => self.fold_box(record.fact, record)?,
             Fact::Role(role) => {
                 if !self.roles.contains_key(&role.id) {
                     minted(role.id.0, record)?;
@@ -1138,6 +1142,9 @@ impl State {
         if let Some(ok) = State::authorised_attention(by, fact) {
             return ok;
         }
+        if let Some(ok) = State::authorised_box(by, fact) {
+            return ok;
+        }
         if let Fact::Reading(_)
         | Fact::Sweep(_)
         | Fact::Tail(_)
@@ -1278,7 +1285,10 @@ impl State {
                 | Fact::Proposed(_)
                 | Fact::Declined(_)
                 | Fact::Ranking(_)
-                | Fact::Focus(_) => unreachable!("decided above"),
+                | Fact::Focus(_)
+                | Fact::Cut(_)
+                | Fact::Placed(_)
+                | Fact::Sent(_) => unreachable!("decided above"),
             },
         }
     }
@@ -2461,6 +2471,16 @@ impl State {
     }
 
     fn deliver(&mut self, delivery: &Delivery, record: &Stated) -> Result<(), Rejected> {
+        self.carry(delivery, record, false)
+    }
+
+    /// Deliver a piece of something Max said in his box: the chat hears
+    /// his words, which are not a saying of their own.
+    fn deliver_piece(&mut self, delivery: &Delivery, record: &Stated) -> Result<(), Rejected> {
+        self.carry(delivery, record, true)
+    }
+
+    fn carry(&mut self, delivery: &Delivery, record: &Stated, piece: bool) -> Result<(), Rejected> {
         if self.deliveries.contains_key(&delivery.id) {
             return Err(Rejected::Exists);
         }
@@ -2483,7 +2503,11 @@ impl State {
                 }
             }
             Content::Words(words) => {
-                self.say(*words, delivery.to, record);
+                if piece {
+                    self.hear(delivery.to, *words);
+                } else {
+                    self.say(*words, delivery.to, record);
+                }
                 // His reply to a page agrees with its end, unless the agent
                 // changes that after it.
                 let end = (self.tasks.get(&delivery.to)).and_then(|t| t.description.end.as_ref());

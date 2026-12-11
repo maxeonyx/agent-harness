@@ -109,6 +109,10 @@ pub fn rows(
         FaceKey::Attention,
         FaceRow::Attention(attention(state, value, now)),
     );
+    rows.insert(
+        FaceKey::Box,
+        FaceRow::Box(crate::boxed::row(state, value, now)),
+    );
     let roles: Vec<Value> = state
         .roles()
         .map(|r| {
@@ -848,6 +852,9 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         ),
         Fact::Proposed(p) => format!("{} proposed a change to Max's plan", name(p.by)),
         Fact::Declined(_) => "Max declined a proposal".into(),
+        Fact::Cut(c) => format!("a piece of Max's words cut, to {:?}", c.to),
+        Fact::Placed(p) => format!("Max placed piece {} to {:?}", p.cut, p.to),
+        Fact::Sent(s) => format!("Max's box sent piece {}", s.cut),
         Fact::Ranking(_) => "a ranking from before Max's order was computed".into(),
         Fact::Focus(_) => "a face's focus from before taking".into(),
         Fact::Page(id, PageEvent::Edited { .. }) => format!("{} edited its page", name(*id)),
@@ -948,12 +955,22 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
             let (task, thing) = match &l.owed {
                 Owed::Reply(task) => (Some(task.to_string()), None),
                 Owed::Thing(thing) => (None, Some(thing.to_string())),
+                Owed::Piece(_) => (None, None),
+            };
+            // A piece he said reads as his words, the splitter's line beside.
+            let said = match &l.owed {
+                Owed::Piece(cut) => (state.piece(*cut)).and_then(|p| {
+                    let words = text(value, p.cut.span.saying.words)?;
+                    harness_core::cut::text(&words, &p.cut.span.range).map(str::to_owned)
+                }),
+                _ => None,
             };
             json!({
                 "owed": l.owed.to_string(),
                 "task": task,
                 "thing": thing,
-                "title": l.title,
+                "title": said.as_deref().unwrap_or(&l.title),
+                "about": said.is_some().then_some(&l.title),
                 "place": place,
                 "entered": l.entered.0,
                 "waits": l.waits,

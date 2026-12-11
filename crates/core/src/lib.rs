@@ -34,7 +34,8 @@
 //! | A thing outside the harness | [`outside::Thing`] of an [`outside::Source`] | [`outside::Reading`] on change, [`outside::Sweep`] per pass, [`outside::Blind`] for what nothing reads, [`outside::Tail`] | [`state::State::known`] (its [`outside::Known`], with `as_of` and [`outside::Stale`]), [`state::State::unseen`], [`state::State::blind`], the one limb granted its source ([`state::State::writer`]), what that limb watches (outside things in [`limb::LimbRow::Watch`]), [`state::State::wakes`]; [`outside::Mismatch`] still to fold |
 //! | A person other than Max | [`outside::Handle`] per source; [`outside::Person`] across them | [`outside::Person`], stated as knowledge | [`state::State::who`], [`state::State::person`], [`state::State::shared_handles`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
-//! | Max's attention | [`attention::Owed`]: an outside thing or a chat's reply; [`attention::Goal`] | [`attention::Took`], [`attention::Finished`] from his face; [`attention::Goal`], [`attention::GoalOrder`] (his face or his cited words), [`attention::Serves`], [`attention::Needs`] | [`state::State::owed`] (what he owes, in order, and what he took), [`state::State::goals`] |
+//! | A piece of something Max said in his box | [`cut::Cut`], named by its event: a range of a saying and where it goes | [`cut::Cut`] from the splitter or his face; [`cut::Placed`], [`cut::Sent`] from his face | [`state::State::pieces`] of each saying, [`state::State::piece`]; a sent piece is a delivery; a kept one a line he owes |
+//! | Max's attention | [`attention::Owed`]: an outside thing, a chat's reply or a kept piece; [`attention::Goal`] | [`attention::Took`], [`attention::Finished`] from his face; [`attention::Goal`], [`attention::GoalOrder`] (his face or his cited words), [`attention::Serves`], [`attention::Needs`] | [`state::State::owed`] (what he owes, in order, and what he took), [`state::State::goals`] |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
 //!
 //! A scope is not an identity: it is the spawn call that owns it
@@ -435,6 +436,7 @@ pub mod build;
 pub mod call;
 pub mod cancel;
 pub mod context;
+pub mod cut;
 pub mod delivery;
 pub mod design;
 pub mod draft;

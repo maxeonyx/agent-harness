@@ -35,9 +35,15 @@
 //! act PORT serves OWED GOAL
 //!                         Say OWED serves GOAL
 //! act PORT needs OWED ON  Say OWED cannot be done before ON
-//! act PORT fact JSON      State the fact JSON as his page states one: a
+//! act PORT fact JSON [TEXT]...
+//!                         State the fact JSON as his page states one: a
 //!                         proposal's `plan` to accept it, or
-//!                         `{"Declined": plan}` to decline it
+//!                         `{"Declined": plan}` to decline it; each TEXT
+//!                         is a value it names, carried with it, and `$1`
+//!                         in JSON is the first TEXT's id
+//! act PORT stretch SPLITTER TEXT
+//!                         Say TEXT into his box: plain words, a draft
+//!                         beside the splitter, sent at once
 //! ```
 //!
 //! It prints `included` (or what it made: `chat <id>`), or `refused: <why>` and
@@ -56,7 +62,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT took OWED | act PORT finished OWED | act PORT retracted OWED | act PORT goal NAME | act PORT order GOAL... | act PORT serves OWED GOAL | act PORT needs OWED ON | act PORT fact JSON"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT took OWED | act PORT finished OWED | act PORT retracted OWED | act PORT goal NAME | act PORT order GOAL... | act PORT serves OWED GOAL | act PORT needs OWED ON | act PORT fact JSON [TEXT]... | act PORT stretch SPLITTER TEXT"
         );
         exit(2)
     };
@@ -96,6 +102,35 @@ fn main() {
         tab.pump_until(|d| d.tab.view().is_some());
         delivered = Some(harness_core::id::DeliveryId(tab.tab.next().event(0)));
         tab.message(chat, text)
+    } else if let [_, stretch, splitter, text] = &args[..]
+        && stretch == "stretch"
+    {
+        let Ok(splitter) = splitter.parse() else {
+            usage()
+        };
+        tab.pump_until(|d| d.tab.view().is_some());
+        let draft = harness_core::id::DeliveryId(tab.tab.next().event(0));
+        let words = harness_core::value::Bytes::from(text.as_str());
+        delivered = Some(draft);
+        tab.say(harness_core::fact::Batch {
+            facts: vec![
+                harness_core::fact::Fact::Draft(
+                    draft,
+                    harness_core::draft::DraftEvent::Opened {
+                        session: splitter,
+                        at: None,
+                    },
+                ),
+                harness_core::fact::Fact::Draft(
+                    draft,
+                    harness_core::draft::DraftEvent::Send {
+                        text: words.id(),
+                        presses: Vec::new(),
+                    },
+                ),
+            ],
+            values: vec![words],
+        })
     } else if let [_, resume, from, text] = &args[..]
         && resume == "continue"
     {
@@ -152,14 +187,30 @@ fn main() {
             }
             [word, rest @ ..] if attention(word).is_some() => {
                 let id = harness_core::attention::GoalId(tab.tab.next().event(0));
+                // In a fact, `$1` is the id of the first text after it, and so on.
+                let mut rest = rest.to_vec();
+                if word == "fact" && !rest.is_empty() {
+                    for (i, text) in rest.clone().iter().enumerate().skip(1).rev() {
+                        let id = harness_core::id::ValueId::of(text.as_bytes());
+                        rest[0] = rest[0].replace(&format!("${i}"), &id.to_string());
+                    }
+                }
+                let rest = &rest[..];
                 let Some(fact) = attention(word).and_then(|f| f(rest, id)) else {
                     usage()
                 };
                 if word == "goal" {
                     minted = Some(id);
                 }
+                // A fact's own words, the texts after it, go with it.
+                let values = match word.as_str() {
+                    "fact" => (rest.iter().skip(1))
+                        .map(|t| harness_core::value::Bytes::from(t.as_str()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 tab.say(harness_core::fact::Batch {
-                    values: Vec::new(),
+                    values,
                     facts: vec![fact],
                 })
             }
