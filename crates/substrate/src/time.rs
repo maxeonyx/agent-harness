@@ -71,6 +71,56 @@ pub struct EventId {
 #[serde(transparent)]
 pub struct Timestamp(pub i64);
 
+impl Timestamp {
+    /// An ISO 8601 time with its zone: `2026-12-08T03:13:17Z`,
+    /// `2026-11-09T11:24:34.5+13:00`.
+    pub fn iso(s: &str) -> Result<Timestamp, String> {
+        let bad = || format!("not an ISO time with a zone: {s:?}");
+        let (date, time) = s.split_once('T').ok_or_else(bad)?;
+        let (time, east) = match time.strip_suffix('Z') {
+            Some(time) => (time, 0),
+            None => {
+                let at = time.rfind(['+', '-']).ok_or_else(bad)?;
+                let (time, zone) = time.split_at(at);
+                let (hh, mm) = zone[1..].split_once(':').ok_or_else(bad)?;
+                let minutes = hh.parse::<i64>().map_err(|_| bad())? * 60
+                    + mm.parse::<i64>().map_err(|_| bad())?;
+                (
+                    time,
+                    if zone.starts_with('-') {
+                        -minutes
+                    } else {
+                        minutes
+                    },
+                )
+            }
+        };
+        let num = |p: &str| p.parse::<i64>().map_err(|_| bad());
+        let d: Vec<&str> = date.split('-').collect();
+        let t: Vec<&str> = time.split(':').collect();
+        let ([y, m, d], [hh, mm, ss]) = (d.as_slice(), t.as_slice()) else {
+            return Err(bad());
+        };
+        let (y, m, d) = (num(y)?, num(m)?, num(d)?);
+        // Whole seconds, then up to milliseconds of any fraction.
+        let (secs, fraction) = ss.split_once('.').unwrap_or((ss, ""));
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        let millis = format!("{:0<3}", &fraction[..fraction.len().min(3)]);
+        let (secs, millis) = (num(secs)?, num(&millis)?);
+        // Days from the civil date (Howard Hinnant's algorithm).
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        let minutes = (days * 24 + num(hh)?) * 60 + num(mm)? - east;
+        Ok(Timestamp((minutes * 60 + secs) * 1000 + millis))
+    }
+}
+
 impl ReplicaId {
     /// The first time at this replica: no record has it.
     pub fn origin(self) -> Time {

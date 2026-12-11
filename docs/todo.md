@@ -115,8 +115,6 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 
 ## Max and his attention (S6)
 
-- **Max's hand order and the scheduler's.** An `attention::Ranking` is one whole order and the newest wins, so Max reordering by hand and the scheduler ranking overwrite each other; a hand ranking that places everything also wakes the scheduler, which ranks again over it. `Focus` is unchecked.
-- **The scheduler is started by hand** (`act PORT standing scheduler "Rank my queue."`): nothing starts it with the brain, or again after it fails.
 - **A standing task's legs grow with its wakes.** Each wake is a compaction onto a fresh root, so one more leg (`Began::Carry`), about 380 bytes in every `/view` (`face-web/src/view.rs`, `legs`): the map folds the chain into one node, but 500 wakes are about 190 KB on each view, and each wake's root is a new value in the database. Send only the legs the map draws, or collect what no context reaches (Snapshots and collection, above).
 - **Domains** as data partitions with their own brains.
 - **Areas and their main agents** (28 Oct): an owning coordinator per area, and an agent above the areas that may pause work when usage runs low and abandon its own subtrees ([vision](vision.md#managing-his-attention-and-his-life)). Nothing models an area.

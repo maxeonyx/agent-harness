@@ -11,6 +11,7 @@ import { liveReset } from "./log.js";
 import { settleLocal } from "./compose.js";
 import "./newchat.js";
 import "./hints.js";
+import { renderOwed } from "./owed.js";
 
 // ─── The page, started ─────────────────────────────────────────────────────
 export async function viewArrived(fresh) {
@@ -18,6 +19,7 @@ export async function viewArrived(fresh) {
   takeView(tab.view());
   settleLocal();
   await refresh();
+  renderOwed();
   const { task } = hashed();
   if (!openPending() && !openId && task && (byId[task] || task === NEW) && !moving.started) { moving.started = true; route(); }
 }

@@ -8,7 +8,6 @@ use imbl::{OrdMap, OrdSet};
 mod legs;
 
 use crate::ask::{ASK, Press, Verdict};
-use crate::attention::{Queued, Ranking};
 use crate::call::{Call, CallEvent, Caller, Outcome as CallOutcome, Owner, Wait};
 use crate::context::{Entry, EntryId, Legs, Note, Rendered, Span};
 use crate::delivery::{Content, Delivery, Prompt};
@@ -38,6 +37,7 @@ use crate::task::{
 };
 use crate::value::Bytes;
 
+mod owed;
 mod reading;
 
 pub use reading::Refused;
@@ -48,7 +48,7 @@ pub use reading::Refused;
 /// into the model. [`Harness`]'s fold derives who stated a record, checks
 /// the values it names and folds each of its facts ([`crate::schema::Harness`]); the
 /// brain's [`harness_substrate::Decider`] is the only caller, and folds into
-/// a copy it keeps only once the record is stored. Every view a face, the scheduler or the brain's loop needs is a
+/// a copy it keeps only once the record is stored. Every view a face or the brain's loop needs is a
 /// method here, computed from the folded identities rather than kept beside
 /// them, so none can disagree with another: who reads a call is read off the
 /// tasks ([`Task::awaited`]), what a task is waiting on is read off its life,
@@ -85,11 +85,10 @@ pub use reading::Refused;
 /// What it leaves to the brain, as policy over these views: what to render
 /// and when (notes, wording, breakpoints), compaction timing, retry and
 /// give-up thresholds, what to do after a stop short of a turn's end,
-/// holding siblings until the first one's first byte, and the scheduler's
-/// ranking.
+/// holding siblings until the first one's first byte.
 ///
 /// **Vision.** "Strictly events + derived views"; the tree Max watches
-/// ([`State::waiting_on`] is the throbber); his queue ([`State::queue`]);
+/// ([`State::waiting_on`] is the throbber); what he owes, in order ([`State::owed`]);
 /// restart (a fresh brain folds its records and carries on from
 /// [`State::todo`] with nothing else to recover); structured concurrency
 /// (stops cascade, scopes close).
@@ -137,9 +136,8 @@ pub struct State {
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
-    /// The newest ranking, and when it was stated.
-    ranking: Option<(Ranking, Timestamp)>,
-    focus: OrdMap<ReplicaId, TaskId>,
+    /// What Max has taken up, said done, and his goals.
+    attention: owed::Attention,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
     drafts: OrdMap<DeliveryId, Draft>,
@@ -563,11 +561,6 @@ pub enum Todo {
     Tidy(TaskId),
     /// An abandoned task's deadline has come: commit [`TaskEvent::Expired`].
     Expire(TaskId),
-    /// What in Max's queue needs a ranking moved to this version
-    /// ([`crate::attention::unplaced`]): commit the change to
-    /// [`State::queue_resource`], showing the queue as it is now, which
-    /// wakes the attention scheduler.
-    Queue(Version),
     /// The account waits for a sign-in ([`Hold::SignedOut`]): if the
     /// harness has a login now, commit [`Fact::SignedIn`]. Due until then.
     SignIn,
@@ -612,6 +605,13 @@ impl State {
         {
             self.open.interrupted.insert(head);
         }
+        let was = self.tasks.get(&task.id);
+        let (done, owed, closing) = (
+            was.is_some_and(Task::is_done),
+            was.and_then(Task::owed_since),
+            was.and_then(Task::live).is_some_and(|l| l.closing),
+        );
+        self.chat_changed(done, owed, closing, &task);
         if task.is_done() {
             self.open.tasks.remove(&task.id);
         } else {
@@ -1059,15 +1059,17 @@ impl State {
                 );
                 self.regrant();
             }
-            Fact::Ranking(ranking) => {
-                let mut seen = BTreeSet::new();
-                for ranked in &ranking.order {
-                    if !self.tasks.contains_key(&ranked.task) || !seen.insert(ranked.task) {
-                        return Err(Rejected::Unknown);
-                    }
-                }
-                self.ranking = Some((ranking.clone(), record.at));
-            }
+            Fact::Took(_)
+            | Fact::Finished(_)
+            | Fact::Retracted(_)
+            | Fact::Goal(_)
+            | Fact::GoalOrder(_)
+            | Fact::Serves(_)
+            | Fact::Needs(_)
+            | Fact::Proposed(_)
+            | Fact::Declined(_)
+            | Fact::Ranking(_)
+            | Fact::Focus(_) => self.fold_attention(record.fact, record)?,
             Fact::Face(replica) => {
                 self.faces.insert(*replica);
             }
@@ -1111,20 +1113,6 @@ impl State {
                 self.feedback
                     .insert(*id, [events, vec![event.clone()]].concat());
             }
-            Fact::Focus(focus) => {
-                let Author::Max = record.by else {
-                    return Err(Rejected::Author);
-                };
-                let face = record.event.at.replica;
-                match focus.task {
-                    Some(task) => {
-                        self.focus.insert(face, task);
-                    }
-                    None => {
-                        self.focus.remove(&face);
-                    }
-                }
-            }
         }
         self.last = Some(record.seq);
         Ok(())
@@ -1147,6 +1135,9 @@ impl State {
     /// definitions of roles and limbs; never what a model or a limb did.
     fn authorised(&self, by: &Author, fact: &Fact) -> bool {
         let brains = |limb: LimbId| self.runs(limb) == Some(Runs::Brain);
+        if let Some(ok) = State::authorised_attention(by, fact) {
+            return ok;
+        }
         if let Fact::Reading(_)
         | Fact::Sweep(_)
         | Fact::Tail(_)
@@ -1170,7 +1161,6 @@ impl State {
                         by: Abandoner::Max, ..
                     }),
                 )
-                | Fact::Focus(_)
                 | Fact::Seen(_)
                 | Fact::Draft(..)
                 | Fact::Described { .. }
@@ -1255,9 +1245,9 @@ impl State {
                     matches!(call.caller, Caller::Max { .. })
                 }
                 Fact::Call(_, CallEvent::Abandon | CallEvent::Backgrounded) => true,
-                Fact::Focus(_) | Fact::Seen(_) | Fact::Draft(..) => true,
+                Fact::Seen(_) | Fact::Draft(..) => true,
                 Fact::Page(..) | Fact::Feedback(..) => false,
-                Fact::Role(_) | Fact::Limb(_) | Fact::Ranking(_) => true,
+                Fact::Role(_) | Fact::Limb(_) => true,
                 Fact::Launched(_)
                 | Fact::Shutdown { .. }
                 | Fact::SignedIn
@@ -1277,7 +1267,18 @@ impl State {
                 | Fact::Fix(_)
                 | Fact::Redacted(_)
                 | Fact::Blind(_)
-                | Fact::Person(_) => unreachable!("decided above"),
+                | Fact::Person(_)
+                | Fact::Took(_)
+                | Fact::Finished(_)
+                | Fact::Retracted(_)
+                | Fact::Goal(_)
+                | Fact::GoalOrder(_)
+                | Fact::Serves(_)
+                | Fact::Needs(_)
+                | Fact::Proposed(_)
+                | Fact::Declined(_)
+                | Fact::Ranking(_)
+                | Fact::Focus(_) => unreachable!("decided above"),
             },
         }
     }
@@ -3054,11 +3055,6 @@ impl State {
         self.resources.get(key)
     }
 
-    /// The task a face shows Max.
-    pub fn focus(&self, face: ReplicaId) -> Option<TaskId> {
-        self.focus.get(&face).copied()
-    }
-
     /// Whether the brain accepted `replica` as one of Max's faces.
     pub fn is_face(&self, replica: ReplicaId) -> bool {
         self.faces.contains(&replica)
@@ -3736,34 +3732,6 @@ impl State {
         })
     }
 
-    /// Max's queue, in order: every live task facing him, whose move is his.
-    pub fn queue(&self) -> Vec<Queued> {
-        let queued = self
-            .live()
-            .filter_map(|t| {
-                Some(Queued {
-                    task: t.id,
-                    since: t.owed_since()?,
-                    why: None,
-                })
-            })
-            .collect();
-        match &self.ranking {
-            Some((ranking, at)) => ranking.order(*at, queued),
-            None => Ranking::default().order(Timestamp(0), queued),
-        }
-    }
-
-    /// The resource of Max's queue, on the brain's limb, once it has one:
-    /// what the attention scheduler observes ([`crate::attention::unplaced`]).
-    pub fn queue_resource(&self) -> Option<ResourceKey> {
-        Some(ResourceKey::Limb {
-            limb: self.brain()?.id,
-            kind: crate::attention::QUEUE.into(),
-            name: "Max's queue".into(),
-        })
-    }
-
     /// What a task's context embodies that has moved since, and that it has
     /// not been told of: the next request's notice.
     pub fn stale(&self, task: &Task) -> Vec<Stale> {
@@ -3943,12 +3911,6 @@ impl State {
         todo.extend(connect.map(Todo::Connect));
         todo.extend(starting);
         todo.extend(self.looks_due().into_iter().map(Todo::Look));
-        if let Some(resource) = self.queue_resource() {
-            let version = crate::attention::unplaced(&self.queue());
-            if self.resources.get(&resource).map(|c| c.version) != Some(version) {
-                todo.push(Todo::Queue(version));
-            }
-        }
         // A brain shutting down starts nothing, and cuts what it has not
         // been able to finish by its deadline.
         if let Some(deadline) = self.shutdown {

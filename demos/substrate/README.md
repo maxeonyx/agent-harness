@@ -14,9 +14,8 @@ What it shows, in order:
 4. Both devices press Send on the same draft at once, the phone with extra words. The brain takes the PC's first: it delivers. The phone's Send opens a new draft holding its words, named by that Send. Both devices show exactly the same thing. The delivery says it was by Max at the PC, who had seen the brain's view as of a given time.
 5. Both press Stop at once. One stops the session; the other is refused in band (already finished), and the brain still holds it as a fact.
 6. The phone sends its new draft to the finished session. Nothing is refused and nothing is lost: the draft holds its words and says why it was not delivered.
-7. A hundred clicks between sessions add two records to the brain, since only the newest focus per face is kept.
-8. Streamed tokens ride the same link, take no time and are never stored.
-9. The brain crashes and restarts from what it stored. Its replayed state equals its state before the crash. A record the PC sends again is skipped, and the PC reconnects to a whole view.
-10. The phone's storage is wiped and it opens with its old replica id. The brain holds more of the phone than the phone does, so the phone continues as a new replica instead of reusing times the brain already holds.
+7. Streamed tokens ride the same link, take no time and are never stored.
+8. The brain crashes and restarts from what it stored. Its replayed state equals its state before the crash. A record the PC sends again is skipped, and the PC reconnects to a whole view.
+9. The phone's storage is wiped and it opens with its old replica id. The brain holds more of the phone than the phone does, so the phone continues as a new replica instead of reusing times the brain already holds.
 
 Anything wrong fails an assertion.

@@ -1,6 +1,6 @@
-//! `harness-limb` with one more tool set, `reader`: a scripted reader of
-//! outside sources, for demos. Its offer's config names the sources it
-//! offers to read and a file; each line appended to the file is what one
+//! `harness-limb` with the `underview` reader and one more tool set,
+//! `reader`: a scripted reader of outside sources, for demos. Its offer's
+//! config names the sources it offers to read and a file; each line appended to the file is what one
 //! pass of code reading a source would find, and the set states it:
 //!
 //!   {"reading": {"thing": "github.com/pr:octo-org/widgets#12", "says": {..Says..}, "changed_at": MS}}
@@ -52,6 +52,7 @@ const SETS: &[(&str, Open)] = &[
         harness_limb_workspace::config::open,
     ),
     ("reader", open),
+    (harness_limb_underview::SET, harness_limb_underview::open),
 ];
 
 fn main() -> ExitCode {

@@ -43,8 +43,6 @@ pub type Record = harness_substrate::Record<Harness>;
 /// watermark that passed no words, what Max knows of a gap or a person.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
-    /// Which task one face shows.
-    Focus(ReplicaId),
     /// One draft's text, whichever face typed it.
     Draft(DeliveryId),
     /// A record that says nothing but its place's clock.
@@ -92,7 +90,6 @@ impl Schema for Harness {
         for fact in &said.facts {
             let this = match fact {
                 Fact::Seen(_) => continue,
-                Fact::Focus(_) => Key::Focus(at.replica),
                 Fact::Draft(id, DraftEvent::Text(_)) => Key::Draft(*id),
                 Fact::Sweep(sweep) => {
                     Key::Sweep(sweep.source.clone(), SweepKind::of(&sweep.outcome))

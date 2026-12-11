@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use harness_core::attention::{Aim, Line, Owed, Place};
 use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
 use harness_core::context::EntryId;
 use harness_core::context::{Began, Dep, Legs};
@@ -104,18 +105,10 @@ pub fn rows(
         row["page"] = json!(crate::sheet::row(state, value, t));
         rows.insert(FaceKey::Task(t.id), FaceRow::Task(row));
     }
-    let queue: Vec<Value> = state
-        .queue()
-        .iter()
-        .map(|q| {
-            json!({
-                "task": q.task.to_string(),
-                "since": q.since.0,
-                "why": q.why,
-            })
-        })
-        .collect();
-    rows.insert(FaceKey::Queue, FaceRow::Queue(Value::Array(queue)));
+    rows.insert(
+        FaceKey::Attention,
+        FaceRow::Attention(attention(state, value, now)),
+    );
     let roles: Vec<Value> = state
         .roles()
         .map(|r| {
@@ -837,8 +830,26 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                 }
             }
         }
-        Fact::Ranking(r) => format!("queue ranked: {} placed", r.order.len()),
-        Fact::Focus(_) => "a face changed focus".into(),
+        Fact::Took(t) => format!("Max took up {}", t.owed),
+        Fact::Finished(f) => format!("Max said {} is done", f.owed),
+        Fact::Retracted(f) => format!("Max put {} back", f.owed),
+        Fact::Goal(g) => format!("goal {}: {}", g.id, g.name),
+        Fact::GoalOrder(o) => format!("Max's goals ordered: {} of them", o.order.len()),
+        Fact::Serves(s) => format!(
+            "{} serves {}",
+            s.owed,
+            s.goal.map_or("no goal".into(), |g| g.to_string())
+        ),
+        Fact::Needs(n) => format!(
+            "{} {} {}",
+            n.owed,
+            if n.holds { "needs" } else { "no longer needs" },
+            n.on
+        ),
+        Fact::Proposed(p) => format!("{} proposed a change to Max's plan", name(p.by)),
+        Fact::Declined(_) => "Max declined a proposal".into(),
+        Fact::Ranking(_) => "a ranking from before Max's order was computed".into(),
+        Fact::Focus(_) => "a face's focus from before taking".into(),
         Fact::Page(id, PageEvent::Edited { .. }) => format!("{} edited its page", name(*id)),
         Fact::Page(id, PageEvent::Presented { .. }) => {
             format!("{} presented its page to Max", name(*id))
@@ -915,6 +926,98 @@ fn limb_name(state: &State, limb: LimbId) -> String {
 /// health); the reader facts refused; the sources
 /// no code reads; each import's watermark; the people and any handle two
 /// of them hold; and how many sayings of Max's it holds.
+/// What Max owes, in order, what readings took off it in the last day
+/// (with who put each where it is), what he has taken, his goals, and what
+/// agents propose of them, each with the words of his it cites and what
+/// became of it: the Actions and Waiting pages' row. A proposal's `plan` is the fact he states to accept
+/// it.
+fn attention(state: &State, value: Text, now: Timestamp) -> Value {
+    let owing = state.owed(now);
+    let lines: Vec<Value> = (owing.lines.iter())
+        .map(|l| {
+            let place = match l.place {
+                Place::Person => json!("person"),
+                Place::Goal(at) => json!({"goal": at}),
+                Place::Unplaced => json!("unplaced"),
+            };
+            // The thing whose reading the line shows: its own, or one about it.
+            let from = |l: &Line| {
+                let reading = l.known.as_ref()?.reading;
+                (state.things()).find(|t| state.known(t, now).is_some_and(|k| k.reading == reading))
+            };
+            let (task, thing) = match &l.owed {
+                Owed::Reply(task) => (Some(task.to_string()), None),
+                Owed::Thing(thing) => (None, Some(thing.to_string())),
+            };
+            json!({
+                "owed": l.owed.to_string(),
+                "task": task,
+                "thing": thing,
+                "title": l.title,
+                "place": place,
+                "entered": l.entered.0,
+                "waits": l.waits,
+                "known": l.known,
+                "said_done": l.said_done.map(|t| t.0),
+                "stopped": l.stopped.map(|t| t.0),
+                "back": l.back.map(|t| t.0),
+                "from": from(l).map(|t| t.source.clone()),
+                "needs": l.needs.iter().map(Owed::to_string).collect::<Vec<_>>(),
+                "serves": l.serves.map(|g| g.to_string()),
+                "ready": l.ready(),
+            })
+        })
+        .collect();
+    let goals: Vec<Value> = (state.goals().into_iter())
+        .map(|g| {
+            json!({
+                "id": g.id.to_string(),
+                "name": g.name,
+                "value": g.kind == Aim::Value,
+                "dropped": g.dropped,
+            })
+        })
+        .collect();
+    let proposals: Vec<Value> = (state.proposals(now).into_iter())
+        .map(|o| {
+            let p = o.proposal;
+            let words =
+                (p.words.and_then(|d| state.delivery(d))).and_then(|d| match d.delivery.content {
+                    Content::Words(words) => text(value, words),
+                    _ => None,
+                });
+            json!({
+                "by": p.by.to_string(),
+                "at": o.at.0,
+                "words": words,
+                "plan": p.plan,
+                "became": o.became,
+            })
+        })
+        .collect();
+    let left: Vec<Value> = (owing.left.iter())
+        .map(|l| {
+            json!({
+                "owed": l.owed.to_string(),
+                "title": l.title,
+                "at": l.at.0,
+                "known": l.known,
+                "by": l.known.as_ref().and_then(|k| k.says.ended_by()),
+                "let_go": l.let_go,
+            })
+        })
+        .collect();
+    let order = state.goal_order();
+    json!({
+        "lines": lines,
+        "left": left,
+        "taken": owing.taken.map(|t| t.to_string()),
+        "goals": goals,
+        "ordered": order.map(|o| o.order.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        "proposals": proposals,
+    })
+}
+
 fn outside(state: &State, now: Timestamp) -> Value {
     let known: Vec<Value> = (state.things())
         .filter_map(|t| Some(json!({"thing": t.to_string(), "known": state.known(t, now)?})))

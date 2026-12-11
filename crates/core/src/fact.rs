@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::attention::{Focus, Ranking};
+use crate::attention::{Finished, Goal, GoalOrder, Needs, Plan, Proposal, Serves, Took};
 use crate::build::Launched;
 use crate::call::CallEvent;
 use crate::delivery::{Content, Delivery};
@@ -15,6 +15,7 @@ use crate::id::{
     CallId, DeliveryId, EventId, FeedbackId, LimbId, ModelCallId, ReplicaId, Seq, TaskId, Time,
     Timestamp, ValueId,
 };
+use crate::legacy;
 use crate::limb::{Defined, Description, Prepared, Reach};
 use crate::model_call::ModelCallEvent;
 use crate::outside::{Blind, Person, Reading, Sweep, Tail};
@@ -160,10 +161,30 @@ pub enum Fact {
     Seen(Time),
     /// Max's words before they are a delivery.
     Draft(DeliveryId, DraftEvent),
-    /// The attention scheduler's (or Max's) whole new order of tasks.
-    Ranking(Ranking),
-    /// Which task the face stating it shows Max.
-    Focus(Focus),
+    /// Max took up one thing he owes ([`crate::attention`]). From his face.
+    Took(Took),
+    /// Max says he did an outside thing he owes. From his face.
+    Finished(Finished),
+    /// He takes back his word that ended a line ([`Fact::Finished`]): a
+    /// thing he let go or said is done, a stopped chat he dismissed. It is
+    /// owed again as it was. From his face; never refused.
+    Retracted(Finished),
+    /// One of his goals or values. His alone.
+    Goal(Goal),
+    /// His goals in order. His alone.
+    GoalOrder(GoalOrder),
+    /// Which goal an owed thing serves. His alone.
+    Serves(Serves),
+    /// One owed thing waits on another. His alone.
+    Needs(Needs),
+    /// An agent offers him one of the four above. Stated by the brain.
+    Proposed(Proposal),
+    /// He declines what a proposal offers: the plan he saw. From his face.
+    Declined(Plan),
+    /// From records before his order was computed: folded to nothing.
+    Ranking(legacy::Ranking),
+    /// From records before [`Fact::Took`]: folded to nothing.
+    Focus(legacy::Focus),
     /// A task's page changed or was shown to Max ([`crate::page`]). Stated
     /// by the brain.
     Page(TaskId, PageEvent),
@@ -276,8 +297,29 @@ impl Fact {
                 DraftEvent::Text(text) | DraftEvent::Send { text, .. } => values.push(*text),
                 DraftEvent::Opened { session: _, at: _ } | DraftEvent::Discarded => {}
             },
-            Fact::Ranking(Ranking { order: _ }) => {}
-            Fact::Focus(Focus { task: _ }) => {}
+            Fact::Took(Took { owed: _ })
+            | Fact::Finished(Finished { owed: _ })
+            | Fact::Retracted(Finished { owed: _ }) => {}
+            Fact::Goal(Goal {
+                id: _,
+                name: _,
+                kind: _,
+                dropped: _,
+            }) => {}
+            Fact::GoalOrder(GoalOrder { order: _ }) => {}
+            Fact::Proposed(Proposal {
+                by: _,
+                words: _,
+                plan: _,
+            })
+            | Fact::Declined(_) => {}
+            Fact::Serves(Serves { owed: _, goal: _ }) => {}
+            Fact::Needs(Needs {
+                owed: _,
+                on: _,
+                holds: _,
+            }) => {}
+            Fact::Ranking(_) | Fact::Focus(_) => {}
             Fact::Page(_, event) => event.values(&mut values),
             Fact::Feedback(_, _) => {}
             Fact::Reading(Reading {
@@ -440,6 +482,11 @@ pub enum Rejected {
     /// live agent it started, or another of Max's chats when it is one
     /// ([`crate::message::Kin`]).
     Unreachable,
+    /// Takes up or finishes something Max does not owe now: it has left,
+    /// or it is not his move; or finishes a chat, whose check is his words.
+    NotOwed,
+    /// A dependency that would close a cycle: nothing in it could start.
+    Cycle,
 }
 
 impl std::fmt::Display for Rejected {
@@ -505,6 +552,8 @@ impl std::fmt::Display for Rejected {
                 "the task would wait on nothing; mark it done, or say something with the change"
             }
             Rejected::Unreachable => "a message to a task its sender cannot reach",
+            Rejected::NotOwed => "Max does not owe it now",
+            Rejected::Cycle => "it would close a cycle of things waiting on each other",
         };
         f.write_str(said)
     }

@@ -5,24 +5,20 @@ import { go, openId } from "./card.js";
 import { nodeEls, placeMarks } from "./draw.js";
 
 // ─── Gold: what needs Max, in order ────────────────────────────────────────
-// His queue (the view's `queue`: the chats waiting on him, those the ranking
-// placed first with its one-line why, then the rest oldest first) as a
+// The chats he owes a reply (the view's `chats`, in his order) as a
 // numbered list over the map's top left. Each item is its number in gold,
-// the chat's name, how long it has waited, and its why; number 1 is the
-// largest, where to start. A click opens the chat as a click on its node
+// its place in everything he owes (the Actions page), the chat's name and
+// how long it has waited; the first is the largest. A click opens the chat as a click on its node
 // does. The same numbers mark the chats' nodes (drawMap) and the marks at
 // the screen's edge that point to them (placeMarks), so the list and the
-// map say one thing. Where the ranking has placed nothing more, a line says
-// the rest are unranked, oldest first: the queue still has an order when
-// the scheduler is slow, has failed or is limited. The first few items
-// show, and the rest behind one button. It is built again only when the
-// queue or a name in it changes. It keeps clear of the open card
+// map say one thing. The first few items show, and the rest behind one
+// button. It is built again only when the list or a name in it changes. It keeps clear of the open card
 // (`placeGold`), and of the find box.
 const list = $("#gold"), FEW = 3, EDGE = 12;
 let all = false, drawn = "", ages = [], size = null;
 export function renderGold() {
-  const q = (view?.queue || []).filter((x) => byId[x.task]);
-  const key = JSON.stringify([all, q.map((x) => [x.task, x.why, byId[x.task].name])]);
+  const q = (view?.chats || []).filter((x) => byId[x.task]);
+  const key = JSON.stringify([all, q.map((x) => [x.task, x.n, byId[x.task].name])]);
   if (key !== drawn) { drawn = key; build(q); }
   for (const [s, since] of ages) s.textContent = ago(since);
   placeGold();
@@ -34,12 +30,10 @@ function build(q) {
   const few = !all && q.length > FEW + 1, items = few ? q.slice(0, FEW) : q;
   const out = [];
   items.forEach((x, i) => {
-    if (!x.why && (i === 0 || items[i - 1].why)) out.push(el("div", "unranked", "Unranked, oldest first"));
     const b = el("button", `item${i === 0 ? " first" : ""}`), age = el("span", "age");
     b.type = "button";
-    b.append(el("span", "n", String(i + 1)), el("span", "name", byId[x.task].name), age);
-    if (x.why) b.append(el("span", "why", x.why));
-    ages.push([age, x.since]);
+    b.append(el("span", "n", String(x.n)), el("span", "name", byId[x.task].name), age);
+    ages.push([age, x.entered]);
     b.onclick = () => go(x.task);
     b.onpointerenter = () => nodeEls.get(x.task)?.classList.add("lit");
     b.onpointerleave = () => nodeEls.get(x.task)?.classList.remove("lit");

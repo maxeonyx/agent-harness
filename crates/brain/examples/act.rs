@@ -12,9 +12,9 @@
 //!                         TEXT as its mandate
 //! act PORT standing ROLE TEXT
 //!                         Start a standing task in ROLE, in no directory,
-//!                         with TEXT as its mandate: the attention scheduler
-//!                         is `act PORT standing scheduler "Rank my queue."`
-//! act PORT say CHAT TEXT  Send TEXT to the chat CHAT, as its next words
+//!                         with TEXT as its mandate
+//! act PORT say CHAT TEXT  Send TEXT to the chat CHAT, as its next words;
+//!                         prints `delivered <id>`
 //! act PORT continue TASK TEXT
 //!                         Continue the finished task TASK with TEXT, as
 //!                         the page continues a finished chat
@@ -26,9 +26,21 @@
 //! act PORT pause TASK     Pause TASK: nothing in it or under it sends a
 //!                         request until it is resumed
 //! act PORT resume TASK    Resume the paused TASK
+//! act PORT took OWED      Take up OWED, a thing (`github.com/pr:o/r#1`) or
+//!                         a chat's reply (`reply:TASK`)
+//! act PORT finished OWED  Say the thing OWED is done
+//! act PORT retracted OWED Take back his word that ended OWED: put it back
+//! act PORT goal NAME      State a goal of his; prints `goal <id>`
+//! act PORT order GOAL...  Order his goals, most important first
+//! act PORT serves OWED GOAL
+//!                         Say OWED serves GOAL
+//! act PORT needs OWED ON  Say OWED cannot be done before ON
+//! act PORT fact JSON      State the fact JSON as his page states one: a
+//!                         proposal's `plan` to accept it, or
+//!                         `{"Declined": plan}` to decline it
 //! ```
 //!
-//! It prints `included` (for a chat, `chat <id>`), or `refused: <why>` and
+//! It prints `included` (or what it made: `chat <id>`), or `refused: <why>` and
 //! exits 1.
 
 mod device;
@@ -44,7 +56,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT took OWED | act PORT finished OWED | act PORT retracted OWED | act PORT goal NAME | act PORT order GOAL... | act PORT serves OWED GOAL | act PORT needs OWED ON | act PORT fact JSON"
         );
         exit(2)
     };
@@ -53,6 +65,8 @@ fn main() {
     };
     let mut tab = Device::connect("act", port);
     let mut started = None;
+    let mut minted = None;
+    let mut delivered = None;
     let n = if let [_, chat, role, dir, text] = &args[..]
         && chat == "chat"
     {
@@ -80,6 +94,7 @@ fn main() {
     {
         let Ok(chat) = chat.parse() else { usage() };
         tab.pump_until(|d| d.tab.view().is_some());
+        delivered = Some(harness_core::id::DeliveryId(tab.tab.next().event(0)));
         tab.message(chat, text)
     } else if let [_, resume, from, text] = &args[..]
         && resume == "continue"
@@ -135,6 +150,19 @@ fn main() {
                     )],
                 })
             }
+            [word, rest @ ..] if attention(word).is_some() => {
+                let id = harness_core::attention::GoalId(tab.tab.next().event(0));
+                let Some(fact) = attention(word).and_then(|f| f(rest, id)) else {
+                    usage()
+                };
+                if word == "goal" {
+                    minted = Some(id);
+                }
+                tab.say(harness_core::fact::Batch {
+                    values: Vec::new(),
+                    facts: vec![fact],
+                })
+            }
             _ => usage(),
         }
     };
@@ -144,9 +172,67 @@ fn main() {
             println!("refused: {why}");
             exit(1)
         }
-        _ => match started {
-            Some(task) => println!("chat {task}"),
-            None => println!("included"),
+        _ => match (started, minted, delivered) {
+            (Some(task), _, _) => println!("chat {task}"),
+            (_, Some(goal), _) => println!("goal {goal}"),
+            (_, _, Some(words)) => println!("delivered {words}"),
+            _ => println!("included"),
         },
     }
+}
+
+/// Max's fact of his attention named by `word`, from its arguments and the
+/// id a new goal would take.
+#[allow(clippy::type_complexity)]
+fn attention(
+    word: &str,
+) -> Option<fn(&[String], harness_core::attention::GoalId) -> Option<harness_core::fact::Fact>> {
+    use harness_core::attention::{Aim, Finished, Goal, GoalOrder, Needs, Serves, Took};
+    use harness_core::fact::Fact;
+    Some(match word {
+        "fact" => |a, _| serde_json::from_str(a.first()?).ok(),
+        "took" => |a, _| {
+            Some(Fact::Took(Took {
+                owed: a.first()?.parse().ok()?,
+            }))
+        },
+        "finished" => |a, _| {
+            Some(Fact::Finished(Finished {
+                owed: a.first()?.parse().ok()?,
+            }))
+        },
+        "retracted" => |a, _| {
+            Some(Fact::Retracted(Finished {
+                owed: a.first()?.parse().ok()?,
+            }))
+        },
+        "goal" => |a, id| {
+            Some(Fact::Goal(Goal {
+                id,
+                name: a.first()?.clone(),
+                kind: Aim::Goal,
+                dropped: false,
+            }))
+        },
+        "order" => |a, _| {
+            let order = a.iter().map(|g| g.parse().ok()).collect::<Option<_>>()?;
+            Some(Fact::GoalOrder(GoalOrder { order }))
+        },
+        "serves" => |a, _| match a {
+            [owed, goal] => Some(Fact::Serves(Serves {
+                owed: owed.parse().ok()?,
+                goal: Some(goal.parse().ok()?),
+            })),
+            _ => None,
+        },
+        "needs" => |a, _| match a {
+            [owed, on] => Some(Fact::Needs(Needs {
+                owed: owed.parse().ok()?,
+                on: on.parse().ok()?,
+                holds: true,
+            })),
+            _ => None,
+        },
+        _ => return None,
+    })
 }

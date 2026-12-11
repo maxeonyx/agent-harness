@@ -66,8 +66,8 @@ export function drawMap() {
   for (const [id, h] of handles) if (!positions.has(id) || !graph.nodes.get(id)?.big || positions.get(id).card) { h.remove(); handles.delete(id); }
   for (const id of shown.keys()) if (!positions.has(id)) shown.delete(id);
   const folded = new Map(graph.comps.filter((c) => c.folded).map((c) => [c.root.id, c]));
-  // Each chat waiting on Max wears its number in his queue, in gold (gold.js).
-  const place = new Map((view.queue || []).map((q, i) => [q.task, i + 1]));
+  // Each chat waiting on Max wears its number in his order, in gold (gold.js).
+  const place = new Map((view.chats || []).map((q) => [q.task, q.n]));
   for (const [id, p] of positions) {
     const n = graph.nodes.get(id);
     // A new node grows out of what it hangs from.
@@ -357,7 +357,7 @@ export function render() {
   $("#empty").hidden = view.tasks.length > 0 || !!openId;
   renderUsage();
   renderBuilds();
-  const q = view.queue || [];
+  const q = view.chats || [];
   document.title = q.length ? `(${q.length}) Harness` : "Harness";
   notify(q);
   renderGold();
@@ -371,7 +371,7 @@ export function render() {
 // ─── What needs Max, off screen ────────────────────────────────────────────
 // What waits on Max where the camera does not show it is a mark at the
 // screen's edge, a pin whose point is toward it, holding its number in his
-// queue, the next one haloed; a click brings it to the middle of the
+// order, the next one haloed; a click brings it to the middle of the
 // screen, where a click on it opens it.
 const marksEl = $("#marks"), markEls = new Map();
 export function placeMarks() {
@@ -382,7 +382,7 @@ export function placeMarks() {
   const m = 20, l = m, t = m, r = innerWidth - m, b = innerHeight - m - 40;
   const w = r - l, h = b - t, P = 2 * (w + h), ox = innerWidth / 2, oy = (t + b) / 2;
   const marks = [];
-  (view.queue || []).forEach((q, i) => {
+  (view.chats || []).forEach((q) => {
     const id = q.task, p = shown.get(id);
     if (!p || id === openId) return;
     const c = centre(p), x = cam.x + c.x * cam.k, y = cam.y + c.y * cam.k;
@@ -391,7 +391,7 @@ export function placeMarks() {
     const ex = ox + dx * f, ey = oy + dy * f;
     // Distance along the perimeter, clockwise from the top left corner.
     const s = Math.abs(ey - t) < 0.5 ? ex - l : Math.abs(ex - r) < 0.5 ? w + ey - t : Math.abs(ey - b) < 0.5 ? w + h + r - ex : 2 * w + h + b - ey;
-    marks.push({ id, x, y, s, d: Math.hypot(dx, dy), no: i + 1 });
+    marks.push({ id, x, y, s, d: Math.hypot(dx, dy), no: q.n });
   });
   // Neighbours closer than a mark's width push each other apart evenly, so a
   // group spreads and moves as one. Nodes in line with the middle, as a

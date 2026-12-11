@@ -1,0 +1,101 @@
+  /* What Max owes (owed.js): Actions and Waiting, a page over the map. */
+  #owed { position: fixed; inset: 0; z-index: 30; overflow: auto; background: var(--ground); font: 15px/1.4 var(--sans); color: var(--ink); padding: 0 0 90px; }
+  body.owed-open #gold, body.owed-open #marks { display: none; }
+  body.owed-open #bottom { z-index: 31; }
+  #owed .tabs { display: flex; gap: 26px; align-items: baseline; max-width: 1240px; margin: 0 auto; padding: 16px 28px 0; color: var(--muted); }
+  #owed .tabs a { color: inherit; text-decoration: none; padding-bottom: 5px; border-bottom: 3px solid transparent; }
+  #owed .tabs a:hover { color: var(--ink); }
+  #owed .tabs a.on { color: var(--ink); font-weight: 700; border-bottom-color: #dca636; }
+  #owed .tabs a.map { margin-left: auto; }
+  #owed .said { max-width: 1184px; margin: 10px auto 0; color: var(--red); }
+  #owed .cols { display: flex; gap: 22px; align-items: flex-start; max-width: 1240px; margin: 0 auto; padding: 18px 28px 0; }
+  #owed .col.left { flex: 0 0 400px; } #owed .col.right { flex: 1 1 0; min-width: 0; } #owed .col.wide { flex: 0 1 640px; }
+  #owed .tiles { display: flex; flex-direction: column; gap: 11px; padding: 14px 12px; background: var(--white); border: 1px solid var(--line); border-radius: 10px; }
+  #owed .none { color: var(--muted); margin: 6px 4px; }
+  #owed h2 { margin: 22px 0 10px 2px; font: 600 15px var(--sans); }
+
+  /* Gold: a domed button, lit by a light that circles it (underview's gold, as the mock has it). */
+  #owed .n { position: relative; display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 10px 9px 12px; border: 0; background: none; cursor: pointer; text-align: left; font: inherit; z-index: 0; }
+  #owed .n .ic { flex: none; width: 24px; height: 24px; display: grid; place-items: center; }
+  #owed .n .ic svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  #owed .n .tx { flex: 1 1 auto; min-width: 0; line-height: 1.25; }
+  #owed .n b { display: block; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #owed .n .due { float: right; margin-left: 10px; font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+  #owed .n .num { flex: none; font: 800 21px/1 var(--sans); min-width: 25px; text-align: right; }
+  #owed .n.on { outline: 2px dashed #8d8a80; outline-offset: 3px; border-radius: 8px; cursor: default; }
+  #owed .gl { position: absolute; inset: 0; z-index: -1; }
+  #owed .gl s { position: absolute; inset: 0; filter: drop-shadow(0 2px 2px #3a260066) drop-shadow(0 0 5px #f2c23088); }
+  #owed .gl i, #owed .gl u { position: absolute; inset: 0; display: block; border-radius: 7px; }
+  #owed .gl i { background: linear-gradient(#fff6cc, #f2c855 30%, #c99420 72%, #a8761a); }
+  #owed .gl u { inset: 2.5px; border-radius: 5px; overflow: hidden; background: linear-gradient(90deg, #a46c0a40, #a46c0a00 9%, #a46c0a00 91%, #a46c0a40), radial-gradient(130% 70% at 50% 8%, #fffbe2d0, #fffbe200 60%), linear-gradient(#fbe7a0, #f1c95c 30%, #dca636 58%, #c48c22 80%, #e2b24a); }
+  #owed .gl u::after { content: ""; position: absolute; left: -50px; top: -18px; width: 100%; height: 100%; background: radial-gradient(50px 18px at 50px 18px, #fffdf070, #fff6d030 45%, #fff6d000); will-change: transform; animation: owed-orbit 14s linear var(--delay, 0s) infinite; }
+  @keyframes owed-orbit { 0%, 100% { transform: translate(82%, 50%) } 12.5% { transform: translate(73%, 78%) } 25% { transform: translate(50%, 90%) } 37.5% { transform: translate(27%, 78%) } 50% { transform: translate(18%, 50%) } 62.5% { transform: translate(27%, 22%) } 75% { transform: translate(50%, 10%) } 87.5% { transform: translate(73%, 22%) } }
+  @media (prefers-reduced-motion: reduce) { #owed .gl u::after { animation: none; } }
+  #owed .n.gold b, #owed .n.gold .due, #owed .n.gold .num { color: #7a4c00; text-shadow: 0 1px 0 #fff4c8, 0 -1px 0 #6a440030; }
+  #owed .n.gold .ic, #owed .n.gold .av { color: #7a4c00; filter: drop-shadow(0 1px 0 #fff4c8) drop-shadow(0 -1px 0 #6a440030); }
+  #owed .n.gold .av { background: none; box-shadow: inset 0 0 0 1.7px currentColor; }
+  /* Past its date: the same button in red metal. */
+  #owed .n.gold.late .gl s { filter: drop-shadow(0 2px 2px #3a060066) drop-shadow(0 0 6px #e8483088); }
+  #owed .n.gold.late .gl i { background: linear-gradient(#f39a86, #d9523c 30%, #b0301f 72%, #861a12); }
+  #owed .n.gold.late .gl u { background: linear-gradient(90deg, #6a0a0640, #6a0a0600 9%, #6a0a0600 91%, #6a0a0640), radial-gradient(130% 55% at 50% 0%, #ffd9cf70, #ffd9cf00 60%), linear-gradient(#e0644d, #cc4330 30%, #b8341f 58%, #a02818 80%, #b8402c); }
+  #owed .n.gold.late b, #owed .n.gold.late .due, #owed .n.gold.late .num, #owed .n.gold.late .ic, #owed .n.gold.late .av { color: #fff; text-shadow: 0 1px 1px #4a0603b0, 0 0 2px #4a060360; filter: drop-shadow(0 1px 1px #4a0603b0); }
+
+  /* Read long enough ago that it may have moved: its age on the line, the gold dimmed. */
+  #owed .n .aged { display: block; font-size: 11.5px; font-weight: 600; color: #7a4c00b0; }
+  #owed .n.stale .gl i, #owed .n.stale .gl u { filter: saturate(.45) brightness(1.04); }
+  #owed .gone-group { border: 1.5px dashed #c9b98f; border-radius: 9px; padding: 6px 8px; }
+  #owed .gone-group summary { display: flex; align-items: center; gap: 10px; cursor: pointer; color: #5a4c33; }
+  #owed .gone-group summary b { flex: 1; font-size: 13.5px; }
+  #owed .gone-group[open] summary { margin-bottom: 8px; }
+  #owed .gone-group .n { margin-bottom: 8px; }
+  #owed .gone-card { border-left: 5px solid #8aa6a8; }
+  #owed .earlier { margin-top: 14px; }
+  #owed .earlier summary { cursor: pointer; color: var(--muted); margin: 4px 6px; }
+  #owed .earlier .row { flex-wrap: wrap; }
+  #owed .earlier .row small { color: var(--muted); }
+
+  /* Who waits, by initials. */
+  #owed .av { flex: none; margin-left: auto; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font: 700 10.5px var(--sans); letter-spacing: .02em; background: #efe6d2; color: #5a4c33; box-shadow: inset 0 0 0 1px #d8cbb0; }
+
+  /* The line in front. */
+  #owed .ask { background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: 30px 38px 26px; font: 17px/1.5 var(--serif); }
+  #owed .ask .head { display: flex; align-items: baseline; gap: 16px; margin-bottom: 18px; }
+  #owed .ask h1 { flex: 1; margin: 0; font: 600 28px/1.2 var(--serif); }
+  #owed .ask .by { display: flex; align-items: center; gap: 6px; font: 13.5px var(--sans); color: var(--muted); }
+  #owed .big { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 74px; padding: 10px 18px; border-radius: 12px; border: 0; font: 700 21px/1.2 var(--sans); text-decoration: none; cursor: pointer; background: #1f2328; color: #fff; width: 100%; }
+  #owed .big:hover { filter: brightness(1.15); } #owed .big:active { transform: translateY(1px); }
+  #owed .big svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #owed span.big { background: var(--hover); color: var(--muted); cursor: default; }
+  #owed .why { margin: 16px 0 0; padding: 0 0 0 18px; font: 15px/1.5 var(--sans); }
+  #owed .why li { margin: 3px 0; } #owed .why .quiet { color: var(--muted); }
+  #owed .side { display: flex; gap: 12px; margin-top: 16px; align-items: center; font: 14px var(--sans); color: var(--muted); }
+  #owed .btn { font: 600 15px var(--sans); color: var(--ink); background: var(--white); border: 1.5px solid #b9b6ac; border-radius: 999px; padding: 7px 18px; cursor: pointer; }
+  #owed .btn:hover { border-color: var(--ink); }
+  #owed .more { display: flex; flex-direction: column; gap: 11px; }
+
+  /* Glazed: a pale sheet of glass over what is not his move now. */
+  #owed .glazed { position: relative; padding: 10px; border-radius: 14px; background: linear-gradient(160deg, #e6f2f2d9, #d4e8eacc 45%, #e2eff0d9); box-shadow: inset 0 0 0 1.5px #ffffffb0, inset 0 0 0 3px #b7d3d6aa, 0 2px 8px #3a5a6022; backdrop-filter: blur(3px); }
+  #owed .glazed > h2 { margin: 2px 6px 8px; }
+  #owed .goals .row, #owed .wait { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 8px 12px; border-radius: 8px; background: #ffffff80; box-shadow: inset 0 0 0 1px #ffffffc0; color: #4c5a5c; }
+  #owed .proposal .tx { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+  #owed .proposal small { color: var(--muted); }
+  #owed .proposal q { font-style: italic; color: var(--ink); }
+  #owed .proposal .btn:disabled { opacity: .45; cursor: default; }
+  #owed .goals .row:last-child, #owed .wait:last-child { margin-bottom: 0; }
+  #owed .goals .num { flex: none; min-width: 18px; font: 800 17px var(--sans); color: #c99420; text-align: right; }
+  #owed .goals .name { flex: 1; font-weight: 600; color: var(--ink); }
+  #owed .goals .icon:disabled { opacity: .3; pointer-events: none; }
+  #owed .wait .av { margin-left: 0; }
+  #owed .wait .tx { flex: 1; min-width: 0; }
+  #owed .wait b { display: block; font-weight: 600; color: #3c4a4c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #owed .wait small { display: block; font-size: 12.5px; color: #6f7f80; }
+  #owed .wait .age { flex: none; font-size: 13px; color: #6f7f80; }
+  #owed .group { margin-bottom: 18px; background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: 0 12px 12px; }
+  #owed .group h2 { display: flex; align-items: center; gap: 8px; margin: 12px 2px 10px; font-weight: 400; color: var(--muted); }
+  #owed .group h2 .av { margin-left: 0; }
+  #owed .group h2 b { color: var(--ink); }
+
+  /* Reach, in the chrome: each page, and how many he owes now. */
+  #bottom .owed-go { position: relative; color: var(--muted); }
+  #bottom .owed-go .count { position: absolute; top: -4px; right: -4px; min-width: 17px; padding: 0 4px; border-radius: 9px; background: var(--gold); color: var(--gold-ink); font: 700 11px/17px var(--sans); }
+  #bottom .owed-go .count:empty { display: none; }

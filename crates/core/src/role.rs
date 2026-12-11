@@ -32,9 +32,9 @@ pub use crate::id::RoleId;
 ///
 /// What an agent cannot do is what it holds no set for: its role's sets are
 /// the minimum every agent in it holds, and facing Max adds the
-/// [`crate::limb::MAX`] set ([`crate::task::Mode`]). The attention
-/// scheduler's role holds only `attention`, so it can reorder the queue and
-/// cannot spawn or read files: there is no permission check to get wrong.
+/// [`crate::limb::MAX`] set ([`crate::task::Mode`]). A role that holds only
+/// `plan` can state what Max's work is for and cannot spawn or read files:
+/// there is no permission check to get wrong.
 /// A tool an agent holds always works; a call can fail only because the
 /// world said no or its input means nothing, never because the agent may
 /// not.
@@ -61,8 +61,8 @@ pub use crate::id::RoleId;
 /// **Vision.** "An environment is not just a set of available tools, it is
 /// also the context needed to use them"; no permission prompts ("an
 /// environment is defined with its permissions; extending them means
-/// changing that definition, possibly by another agent"); the attention
-/// scheduler that "has available the tools, and only those"; effort and
+/// changing that definition, possibly by another agent"); an agent that
+/// "has available the tools, and only those"; effort and
 /// model per role.
 ///
 /// **Existing harnesses.** Claude Code's agent files (this repository's
