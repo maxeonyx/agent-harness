@@ -111,10 +111,18 @@ class Replica {
     });
     return this.flushing;
   }
+  // Only the replica's newest link speaks for it: one it has replaced,
+  // by a relink or a reconnect, is closed as it opens and heard no more.
   connect() {
     const ws = this.ws = new WebSocket(`wss://${location.host}/link?replica=${this.id}`);
-    ws.onopen = () => { this.link.received(); this.shipUnsent(); if (this === tab) wire(); };
+    ws.onopen = () => {
+      if (this.ws !== ws) return ws.close();
+      this.link.received();
+      this.shipUnsent();
+      if (this === tab) wire();
+    };
     ws.onmessage = (m) => {
+      if (this.ws !== ws) return;
       this.link.received();
       if (!m.data) return; // the brain's keepalive
       const { out } = tabCall("down", m.data, this.h);
@@ -130,15 +138,15 @@ class Replica {
       });
       this.onView?.(fresh);
     };
-    ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { setTimeout(() => this.reconnect(), 1000); } };
+    ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { setTimeout(() => this.reconnect(ws), 1000); } };
   }
   // Behind a login such as Cloudflare Access, a link that drops may be a
   // session that expired: the login redirects the brain's requests away.
   // Then reload, so the page goes through the login; otherwise link again.
-  async reconnect() {
+  async reconnect(dropped) {
     const probe = await fetch("/wiring", { redirect: "manual", cache: "no-store" }).catch(() => null);
     if (probe?.type === "opaqueredirect" || probe?.status === 401 || probe?.status === 403) return location.reload();
-    if (this.ws) this.connect();
+    if (this.ws === dropped) this.connect();
   }
   // Link afresh, without waiting for the old link to be seen to drop.
   relink() { const old = this.ws; old.onclose = null; this.connect(); old.close(); }

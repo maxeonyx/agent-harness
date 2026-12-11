@@ -77,7 +77,8 @@
 //   sleep MS
 //   tab new / tab N      open a second tab of the same browser (its
 //                        storage shared) on the face and drive it; drive
-//                        the Nth (from 1) again
+//                        the Nth (from 1) again, in front, as a tab he
+//                        looks at is (a hidden tab's timers are slowed)
 //   run COMMAND          run a shell command and wait for it, as a step:
 //                        kill the brain and launch it again mid-run
 //
@@ -682,6 +683,7 @@ const steps = {
   tab: async (b, which) => {
     if (which === "new") return b.open(`https://mx-hv-mj.local:${b.brain.port}/`);
     b.ws = b.tabs[Number(which) - 1] ?? fail(`no tab ${which}: there are ${b.tabs.length}`);
+    await b.send("Page.bringToFront");
   },
   run: (b, command) => { process.stdout.write(execSync(command, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })); },
 };
