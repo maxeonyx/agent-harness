@@ -16,6 +16,9 @@
 #   -9 before the wait ends: both tabs state the piece sent while it is
 #   down, each kept in the tab. The brain is launched again: it includes
 #   one and refuses the other, and the chat hears the piece once.
+# - What the splitter put on nothing is one click down, placeable again.
+# - A stretch the brain refuses shows "not taken", still after a reload,
+#   until he sends it again.
 # Each step's check is in the page; a failed one stops the demo.
 brain=box-page
 set -euo pipefail
@@ -132,6 +135,22 @@ page=(
   eval 'd.until(async () => (await d.tab()).status(window.mine[0]) !== "pending", "the brain has decided this tab'"'"'s send")'
   eval '(async () => { const both = [(await d.tab()).status(window.mine[0]), JSON.parse(localStorage.getItem("demo-second"))]; return d.check(both.filter((s) => s === "included").length === 1 && both.some((s) => s?.refused), "of the two tabs'"'"' sends the brain included one and refused the other: " + JSON.stringify(both)); })()'
   eval 'd.until(() => d.rows().some((r) => r === "The dashboard colours are too dark. -> sent to say On it"), "its row says where it was sent")'
+
+  eval '"== What went nowhere is one click down"'
+  eval 'd.check(document.querySelector("#box .nowhere").innerText === "1 went nowhere", "the box says one piece went nowhere")'
+  click "#box .nowhere"
+  eval 'd.until(() => d.rows().includes("say Waiting. -> nothing"), "it shows, with where it went, to place again")'
+  click "#box .nowhere"
+
+  eval '"== The brain refuses a stretch: it stays until he deals with it"'
+  click "#box textarea"
+  eval '(async () => { (await d.view()).box.splitter = "0000000000000007.1.0"; d.set("Water the plants."); return "the box will write beside a splitter that does not exist"; })()'
+  key Enter
+  eval 'd.until(() => d.rows().includes("Water the plants. -> not taken"), "the refused stretch shows, not taken")'
+  cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
+  eval 'd.until(() => d.rows().includes("Water the plants. -> not taken"), "after a reload it still shows")'
+  click "#box .refused button"
+  eval 'd.until(async () => (await d.view()).box.stretches.length === 3 && !d.rows().some((r) => r.endsWith("-> not taken")), "sent again, it reaches the brain, and the row goes")'
 )
 CHROME=${CHROME:-$HOME/.cache/puppeteer/chrome/linux-152.0.7977.54/chrome-linux64/chrome} \
   nice -n 19 node dev/drive.mjs page --brain "$brain" --timeout 120 "${page[@]}" | grep -v '^  \|^console, its last\|^the run' | sed 's/^"\(.*\)"$/\1/'
