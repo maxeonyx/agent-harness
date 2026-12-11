@@ -176,7 +176,9 @@ export function renderPanel() {
     if (!ctx.firstChild) { const i = el("i"); i.append(el("b")); ctx.append(i); }
     $("b", ctx).style.width = `${Math.max(2, Math.round(f * 100))}%`;
   }
-  if (!$(".mix", panel).hidden) renderMix(t);
+  const mix = $(".mix", panel);
+  if (!t.tokens) mix.hidden = true;
+  else if (!mix.hidden) renderMix(t);
   renderControls(t);
   dressWindow(t);
   renderLog(t);
