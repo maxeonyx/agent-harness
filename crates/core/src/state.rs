@@ -3368,6 +3368,18 @@ impl State {
         }
     }
 
+    /// How many tokens the task's context holds after its last response
+    /// ([`crate::model_call::Usage::context`]), unless a compaction has
+    /// replaced that context since: the head is its carry, or the report
+    /// after it.
+    pub fn context_used(&self, task: &Task) -> Option<u64> {
+        let used = self.last_turn(task.id)?.usage?.context();
+        let replaced = task
+            .head()
+            .is_some_and(|h| self.compacted(h).is_some() || self.reported(h));
+        (!replaced).then_some(used)
+    }
+
     /// How the task's last model call to end, ended.
     pub fn last_turn(&self, task: TaskId) -> Option<&Ended> {
         let id = self.open.last_turn.get(&task)?;

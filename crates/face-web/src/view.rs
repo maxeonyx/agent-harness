@@ -51,7 +51,7 @@ fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
         let u = ended.usage?;
         Some(json!({
             "until": ended.at.at.0 + harness_provider::request::CACHED_FOR_MS,
-            "tokens": u.input + u.cache_read + u.cache_write_short + u.cache_write_long + u.output,
+            "tokens": u.context(),
         }))
     });
     json!({
@@ -416,8 +416,9 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
             .filter(|(_, r)| r.passed.last().is_some_and(|h| h.by == t.id))
             .map(|(c, _)| call(state, value, c))
             .collect::<Vec<_>>(),
-        "tokens": last.and_then(|e| e.usage).map(|u| json!({
-            "context": u.input + u.cache_read + u.cache_write_short + u.cache_write_long,
+        // Its context as its own clock counts it.
+        "tokens": state.context_used(t).zip(last.and_then(|e| e.usage)).map(|(context, u)| json!({
+            "context": context,
             "output": u.output,
         })),
         "outcome": outcome,

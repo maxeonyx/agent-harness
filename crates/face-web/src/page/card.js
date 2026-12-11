@@ -176,7 +176,9 @@ export function renderPanel() {
     if (!ctx.firstChild) { const i = el("i"); i.append(el("b")); ctx.append(i); }
     $("b", ctx).style.width = `${Math.max(2, Math.round(f * 100))}%`;
   }
-  if (!$(".mix", panel).hidden) renderMix(t);
+  const mix = $(".mix", panel);
+  if (!t.tokens) mix.hidden = true;
+  else if (!mix.hidden) renderMix(t);
   renderControls(t);
   dressWindow(t);
   renderLog(t);
@@ -203,30 +205,36 @@ async function endRename(keep) {
   if (why) { title.textContent = t.name; say(`Not renamed: ${why}`, true); }
 }
 
-// How full a task's context was at its last request, of its model's window.
+// How full a task's context is after its last response, of its model's window.
 const fullness = (t) => t.tokens && t.window ? Math.min(1, t.tokens.context / t.window) : 0;
 
-// What a context holds: its last request's token count, split by what each
-// part of the context is, in proportion to its size (an estimate: the
-// provider counts only the whole).
+// What a context holds: its token count after its last response, split by
+// what each part of the context is, in proportion to its size (an estimate:
+// the provider counts only the whole). A thinking block's size includes its
+// signature, which grows with the whole thinking, not just the summary shown.
 const MIX = [
   ["system", "System prompt", "#141413"], ["tools", "Tool definitions", "#6b6a64"],
   ["mandate", "Mandate and brief", "#a19f96"], ["max", "Your words", "#7a1f22"],
   ["notes", "Harness notes", "#c9c4b4"], ["said", "Its words", "#4f6d8a"],
-  ["calls", "Its tool calls", "#8aa1b8"], ["results", "Tool results", "#6c8f5e"],
+  ["thinking", "Its thinking", "#b8a1c9"], ["calls", "Its tool calls", "#8aa1b8"],
+  ["results", "Tool results", "#6c8f5e"],
 ];
 function mixOf(chain) {
   const m = Object.fromEntries(MIX.map(([k]) => [k, 0]));
-  const size = (b) => b.type === "image" ? 6000 : JSON.stringify(b).length;
+  // A thinking block runs about 5 characters a token, signature included;
+  // the rest of a context about 2.7 (measured on the work brain, Dec 2026).
+  const size = (b) => b.type === "image" ? 6000
+    : b.type === "thinking" || b.type === "redacted_thinking" ? JSON.stringify(b).length * 2.7 / 5
+    : JSON.stringify(b).length;
   for (const e of chain) {
     if (e.role === "root") { m.system += (e.system || "").length; m.tools += (e.tools || "").length; continue; }
     blocksOf(e).forEach((b, k) => {
       const who = e.role === "user" ? (e.by || [])[k]?.by || "harness" : null;
       const into = b.type === "tool_result" ? "results" : b.type === "tool_use" ? "calls"
-        : b.type === "thinking" ? null
+        : b.type === "thinking" || b.type === "redacted_thinking" ? "thinking"
         : e.role === "assistant" ? "said" : who === "max" || who === "prompt" ? "max"
         : who === "mandate" || who === "brief" ? "mandate" : "notes";
-      if (into) m[into] += size(b);
+      m[into] += size(b);
     });
   }
   return m;
@@ -249,7 +257,7 @@ async function renderMix(t) {
     table.append(tr);
   }
   const head = el("div", "sum");
-  head.title = "At its last request";
+  head.title = "After its last response";
   const fact = (label, value, rest) => { const s = el("span", null, `${label} `); s.append(el("b", null, value), rest); return s; };
   head.append(fact("Context", kTokens(tokens), ` of ${kTokens(t.window)}, ${Math.round(fullness(t) * 100)}%`), fact("Output", kTokens(t.tokens?.output), ""));
   const exact = el("button", `btn${logState?.exact ? " armed" : ""}`, "As sent");
