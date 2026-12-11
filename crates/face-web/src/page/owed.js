@@ -212,8 +212,9 @@ function tellCard(l, n, t) {
   return card;
 }
 
-// What he told that nothing can check, what is not late on its own (never
-// said to fit: each is judged alone), and inputs the forecast set aside:
+// What he told that nothing can check, what is not late on its own (each
+// with what the check with the others says), what that check rests on and
+// its replay, and inputs the forecast set aside:
 // shown quietly, so what the tell line leaves out can be seen.
 function untold(t) {
   if (!t || t.error || (!t.alone.length && !t.told.length && !t.set_aside.length)) return [];
@@ -223,8 +224,9 @@ function untold(t) {
     for (const p of t.told) box.append(el("div", "row", `${p.name}: ${p.what}, ${p.told}; back on your list ${p.back}${p.sent ? `. You sent: "${p.sent}"` : ""}`));
   }
   if (t.alone.length) {
-    box.append(el("h2", "", "Not late on its own (judged one at a time, not against each other)"));
-    for (const p of t.alone) box.append(el("div", "row", `${p.name}: ${p.what}, ${p.date}, expected ${p.expected}; ${p.replay}${p.told ? `; ${p.told}` : ""}`));
+    box.append(el("h2", "", "Not late on its own"));
+    for (const p of t.alone) box.append(el("div", "row", `${p.name}: ${p.what}, ${p.date}, expected ${p.expected}; ${p.replay}; with the others: ${p.together}${p.told ? `; ${p.told}` : ""}`));
+    box.append(el("div", "row", t.bound));
   }
   if (t.set_aside.length) {
     box.append(el("h2", "", "Set aside by the forecast"));

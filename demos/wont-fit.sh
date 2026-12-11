@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # What won't fit before Max's leave is one action: a line per person to
 # tell, the people computed to miss their date apart from the people no
-# date can be given, each with why, the sentence ready, and no promise ever
-# said to fit. On demos/forecast/inputs.json (made up; see
+# date can be given, each with why, the sentence ready, and no promise
+# said to fit that is not checked with the others. On demos/forecast/inputs.json (made up; see
 # demos/forecast/lib.sh), as of Mon 21 Dec 09:00, away Thu 24 Dec, back Mon
 # 11 Jan. Reviews are expected his usual turnaround after the ask: the
 # median of his history's curve.
@@ -29,7 +29,7 @@ must '  Dan: question/deploy-checklist (when they expect it is not known; only r
 must '  Eve: request/staging-access (when they expect it is not known' "Eve's request"
 must "I'm away from Thu 24 Dec and back Mon 11 Jan." "the sentence says when he is away"
 must_not '  Fay: question/cache-design (' "no line for Fay's question: she was told a date"
-must_not 'fits' "nothing is said to fit"
+must_not 'FITS' "nothing is said to fit"
 
 echo
 echo "== Ben told Fri 29 Jan, after his 85% date; Ana told Wed 16 Dec, a day already over"

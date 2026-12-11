@@ -18,6 +18,18 @@
 //!   after while GitHub has not yet judged one for merging, and every ten
 //!   minutes regardless, since a notification announces no approval.
 //!   Whatever wakes it, two passes start at least five seconds apart.
+//! - **His review history.** Each projection also searches, names only,
+//!   every pull request that asks his review by name or that he reviewed,
+//!   closed ones included, updated since `history_days` before the reader
+//!   started (the first pass that succeeds reads them all, about ten
+//!   queries per hundred), then since a day before the last pass that read
+//!   them all. A pass whose searches GitHub answered whole (none withheld,
+//!   none past its thousand-result cap, every pull request read) states in
+//!   its sweep that the record holds every one of them since then
+//!   (`complete_since`), so the review history the forecast dates from
+//!   leaves none out; any other states nothing. A request withdrawn before
+//!   he reviewed, on a pull request no longer asking him, no search finds:
+//!   the claim covers the rest.
 //! - **What it states.** In one batch, a [`Reading`] of each pull request
 //!   whose [`harness_core::outside::Says`] differs from the version in the
 //!   limb's watch row, with GitHub's `updatedAt` as when it changed, and
@@ -56,7 +68,7 @@
 //! `Authorization` header.
 //!
 //! Offered as `github={"searches": [...], "token": [...], "every": MS,
-//! "endpoint": "HOST[:PORT]"}`, every field optional.
+//! "endpoint": "HOST[:PORT]", "history_days": DAYS}`, every field optional.
 
 mod api;
 mod rules;
@@ -119,6 +131,8 @@ struct Settings {
     every: u64,
     /// The API's host, with a port if not 443, spoken to over HTTPS.
     endpoint: String,
+    /// How far back his review history is read, in days.
+    history_days: u64,
 }
 
 impl Default for Settings {
@@ -132,6 +146,7 @@ impl Default for Settings {
             token: vec!["gh".into(), "auth".into(), "token".into()],
             every: 600_000,
             endpoint: "api.github.com".into(),
+            history_days: 182,
         }
     }
 }
@@ -301,6 +316,10 @@ struct Pace {
     /// times in a row that has been.
     recheck: bool,
     rechecks: u32,
+    /// When the reader started: its review history runs from `history_days` before.
+    started: Timestamp,
+    /// When the last pass that read the whole review history began.
+    history_read: Option<Timestamp>,
 }
 
 impl Reader {
@@ -312,6 +331,8 @@ impl Reader {
             unseen: false,
             recheck: false,
             rechecks: 0,
+            started: harness_limb::now(),
+            history_read: None,
         };
         loop {
             let (settings, watched, woken) = {
@@ -406,7 +427,19 @@ impl Reader {
             return Ok(None);
         }
         pace.recheck = false;
-        let found = project(&api, settings, watched)?;
+        let began = harness_limb::now();
+        let from = Timestamp(pace.started.0 - settings.history_days as i64 * DAY);
+        let since = pace.history_read.map_or(from, |t| Timestamp(t.0 - DAY));
+        let mut searches = settings.searches.clone();
+        for who in ["reviewed-by", "user-review-requested"] {
+            searches.push(format!("is:pr {who}:@me updated:>={}", date(since)));
+        }
+        let found = project(&api, &searches, watched)?;
+        let whole = found.withheld.is_empty() && found.unread.is_empty() && found.capped.is_empty();
+        if whole {
+            pace.history_read = Some(began);
+        }
+        let complete_since = whole.then_some(from);
         pace.project_at = Instant::now() + Duration::from_millis(settings.every);
         // An unread thing is answered for this pass, and tried again with
         // the rest, not sooner.
@@ -457,6 +490,7 @@ impl Reader {
                 confirmed,
                 unread: found.unread,
                 withheld: found.withheld,
+                complete_since,
             },
             Some(account),
         ));
@@ -537,6 +571,8 @@ struct Found {
     /// Search results GitHub withheld as `FORBIDDEN`, which name nothing:
     /// one entry per search that withheld any.
     withheld: Vec<Withheld>,
+    /// Searches with more results than GitHub will return.
+    capped: Vec<String>,
     /// Pull requests GitHub has not yet judged for merging.
     unjudged: usize,
     account: String,
@@ -583,6 +619,26 @@ impl Found {
 
 /// Search results per query: names only, so a page is cheap.
 const PER_SEARCH: usize = 100;
+/// The most results GitHub returns for one search, however many it counts.
+const SEARCH_CAP: u64 = 1000;
+const DAY: i64 = 86_400_000;
+
+/// The day before `t`'s in UTC, as a search takes it (`2026-06-12`):
+/// GitHub reads a bare date in a zone of its own, and a search from the
+/// day before starts at or before `t` in any.
+fn date(t: Timestamp) -> String {
+    // Howard Hinnant's civil_from_days.
+    let z = t.0.div_euclid(DAY) - 1 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
 
 /// Read every watched pull request and every one the searches find. The
 /// searches return names only, page by page; then every pull request is
@@ -597,13 +653,14 @@ const PER_SEARCH: usize = 100;
 /// `moved to` detail.
 fn project(
     api: &Api,
-    settings: &Settings,
+    searches: &[String],
     watched: &BTreeMap<Thing, Option<ValueId>>,
 ) -> Result<Found, Unseen> {
     let mut found = Found {
         things: BTreeMap::new(),
         unread: BTreeMap::new(),
         withheld: Vec::new(),
+        capped: Vec::new(),
         unjudged: 0,
         account: String::new(),
         queries: Vec::new(),
@@ -612,8 +669,8 @@ fn project(
     let mut wanted: BTreeSet<Thing> = watched.keys().cloned().collect();
 
     // The searches, names only, page by page.
-    let mut after: Vec<Option<String>> = vec![None; settings.searches.len()];
-    let mut open: Vec<usize> = (0..settings.searches.len()).collect();
+    let mut after: Vec<Option<String>> = vec![None; searches.len()];
+    let mut open: Vec<usize> = (0..searches.len()).collect();
     while !open.is_empty() {
         let mut parts = Vec::new();
         let mut params = Vec::new();
@@ -621,11 +678,11 @@ fn project(
         for &i in &open {
             parts.push(format!(
                 "s{i}: search(query: $q{i}, type: ISSUE, first: {PER_SEARCH}, after: $a{i}) \
-                 {{ pageInfo {{ hasNextPage endCursor }} \
+                 {{ issueCount pageInfo {{ hasNextPage endCursor }} \
                  nodes {{ ... on PullRequest {{ number repository {{ nameWithOwner }} }} }} }}"
             ));
             params.push(format!("$q{i}: String!, $a{i}: String"));
-            variables.insert(format!("q{i}"), json!(settings.searches[i]));
+            variables.insert(format!("q{i}"), json!(searches[i]));
             variables.insert(format!("a{i}"), json!(after[i]));
         }
         let what = format!("{} searches", open.len());
@@ -633,8 +690,8 @@ fn project(
         for error in &answer.errors {
             let search = (error.alias.strip_prefix('s')).and_then(|i| i.parse::<usize>().ok());
             match (error.kind.as_str(), search) {
-                ("FORBIDDEN", Some(i)) if error.in_node && i < settings.searches.len() => {
-                    let asked = &settings.searches[i];
+                ("FORBIDDEN", Some(i)) if error.in_node && i < searches.len() => {
+                    let asked = &searches[i];
                     match found.withheld.iter_mut().find(|w| &w.asked == asked) {
                         Some(w) => w.count += 1,
                         None => found.withheld.push(Withheld {
@@ -653,8 +710,15 @@ fn project(
             if search.is_null() {
                 return Err(Unseen::Malformed(format!(
                     "the search {:?} returned nothing",
-                    settings.searches[i]
+                    searches[i]
                 )));
+            }
+            if search["issueCount"]
+                .as_u64()
+                .is_some_and(|n| n > SEARCH_CAP)
+                && !found.capped.contains(&searches[i])
+            {
+                found.capped.push(searches[i].clone());
             }
             for node in search["nodes"].as_array().into_iter().flatten() {
                 // A search for pull requests can still find issues, which

@@ -299,16 +299,7 @@ pub fn replay(asks: &[Ask], now: Ms, cal: &Calendar) -> Replay {
 /// The 85% dates of every weekday 09:00 before `now`, remembered while
 /// the history, the calendar and the last morning are the same.
 fn mornings(asks: &[Ask], now: Ms, cal: &Calendar) -> Mornings {
-    let first = asks.first().map(|a| cal.zone.day(a.asked).next());
-    let mut ts = Vec::new();
-    if let Some(mut d) = first {
-        while cal.zone.midnight(d) + 9 * HOUR < now {
-            if d.weekday() < 5 {
-                ts.push(cal.zone.midnight(d) + 9 * HOUR);
-            }
-            d = d.next();
-        }
-    }
+    let ts = morning_times(asks, now, cal);
     let mut key = blake3::Hasher::new();
     let put = |key: &mut blake3::Hasher, n: i64| {
         key.update(&n.to_le_bytes());
@@ -354,6 +345,22 @@ fn mornings(asks: &[Ask], now: Ms, cal: &Calendar) -> Mornings {
     let m = Arc::new(dated);
     *last = Some((key, m.clone()));
     m
+}
+
+/// Every weekday 09:00 from the day after the first ask to before `now`:
+/// the mornings a replay asks what was known then.
+pub fn morning_times(asks: &[Ask], now: Ms, cal: &Calendar) -> Vec<Ms> {
+    let first = asks.first().map(|a| cal.zone.day(a.asked).next());
+    let mut ts = Vec::new();
+    if let Some(mut d) = first {
+        while cal.zone.midnight(d) + 9 * HOUR < now {
+            if d.weekday() < 5 {
+                ts.push(cal.zone.midnight(d) + 9 * HOUR);
+            }
+            d = d.next();
+        }
+    }
+    ts
 }
 
 /// A replay passes when 85 kept in 100 is still believable from what it

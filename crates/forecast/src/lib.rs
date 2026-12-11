@@ -27,10 +27,13 @@
 //! measured turnaround, so nothing else has an implied date.
 //!
 //! **Verdict.** A promise is judged on its own: it is late when its 85%
-//! date is after the date expected, or the date expected has passed. One
-//! that is not late on its own is never said to fit, since it has not been
-//! checked against the others. The 85% date is computed over his working
-//! days, so a miss that would run into his leave puts it after the leave.
+//! date is after the date expected, or the date expected has passed. Then
+//! with the others ([`demand`]): a review is one too many when more reviews
+//! that need him are expected by its date than he has ever done in as many
+//! working days, whichever he picks, said only while that check's replay
+//! passes, and else can't tell; nothing is ever said to fit. The
+//! 85% date is computed over his working days, so a miss that would run
+//! into his leave puts it after the leave.
 //! A promise with no date, or no date expected, is never judged: it is a
 //! line until he tells its holder something (a date, or that there is none
 //! yet), since telling is what ends his part; then it is shown as told but
@@ -48,11 +51,13 @@
 //! not one is set aside and shown as such, and everything else is still
 //! computed. Only the zone and the moment refuse the forecast.
 //!
-//! Serves the plan's I13 (no date without a passing replay), I14 (every
-//! promise at risk or can't-tell has a line, until he tells them) and I15
+//! Serves the plan's I13 (no date or won't-fit without a passing replay),
+//! I14 (every promise at risk, overflowing or can't-tell has a line, until
+//! he tells them, and nothing fits unchecked with the others) and I15
 //! (a function of its inputs alone); the diagram's SCH-3.
 
 pub mod clock;
+pub mod demand;
 pub mod reviews;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +65,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use clock::{Calendar, DAY, Day, Ms, Zone};
+use demand::{Capacity, Need, Overflow, Together};
 use reviews::{Ask, At, Q, Replay, Short, Tally, Wait};
 
 /// How long after he tells someone there is no date yet they expect to
@@ -87,6 +93,9 @@ pub struct Inputs {
     pub promises: Vec<Promise>,
     /// What he told them, from his words.
     pub told: Vec<Told>,
+    /// Which promises need what first.
+    #[serde(default)]
+    pub needs: Vec<Need>,
 }
 
 /// Max is away from `from` until `back`, the day he is back. Serves: leave.
@@ -173,6 +182,8 @@ pub struct Forecast {
     /// Reviews wait on, and none can be dated: only open reviews are read.
     pub open_only: bool,
     pub replay: Replay,
+    /// The check of every review with the others.
+    pub bound: Bound,
     /// Every promise, by id.
     pub promises: Vec<Dated>,
     /// The lines of the one action "Tell these people", the late first, then
@@ -202,7 +213,20 @@ pub struct Dated {
     pub date: Dating,
     /// The chance it is done by `expected`, where the model can say.
     pub chance: Option<f64>,
+    /// What the check with the others says of it.
+    pub together: Together,
     pub verdict: Verdict,
+}
+
+/// The check of every review with the others ([`demand`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Bound {
+    /// What his record says he does, or why it cannot.
+    pub capacity: Result<Capacity, NoDate>,
+    /// The check's replay over his history: a won't-fit is shown only while it passes.
+    pub replay: Tally,
+    /// Promises of no measured size: never counted as costing nothing.
+    pub unknown: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -270,13 +294,23 @@ pub enum NoDate {
     History(Short),
 }
 
-/// What the forecast can say of a promise on its own.
+/// What the forecast can say of a promise.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// Its 85% date is at or before the date expected: not late on its
-    /// own, and not checked against the others.
+    /// own, and not known to fit with the others (`Dated::together` says why).
     Alone,
+    /// Too many reviews are expected by its date for it to be done by
+    /// then, whichever he picks, and the check's replay passes.
+    WontFit(Overflow),
+    /// Not late on its own, and the check says too many are due by its
+    /// date, but the check's replay does not pass.
+    CantTellTogether {
+        overflow: Overflow,
+        kept: usize,
+        missed: usize,
+    },
     /// Its 85% date is after the date expected.
     Late,
     /// The date expected has passed.
@@ -322,7 +356,7 @@ impl Verdict {
 
     /// Whether it was computed that the date expected will not be kept.
     pub fn late(&self) -> bool {
-        matches!(self, Verdict::Late | Verdict::Passed)
+        matches!(self, Verdict::Late | Verdict::Passed | Verdict::WontFit(_))
     }
 }
 
@@ -499,7 +533,7 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
         }
     };
 
-    let promises: Vec<Dated> = listed
+    let mut promises: Vec<Dated> = listed
         .iter()
         .map(|p| {
             let start = p.since.start();
@@ -564,10 +598,68 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
                 }),
                 date,
                 chance,
+                together: Together::Outside,
                 verdict,
             }
         })
         .collect();
+
+    // The check with the others, over one job per thing, by its soonest date.
+    let mut jobs: BTreeMap<String, demand::Job> = BTreeMap::new();
+    for (p, d) in listed.iter().zip(&promises) {
+        let due = d.expected.as_ref().map(|e| e.at);
+        let job = jobs.entry(p.id.clone()).or_insert_with(|| demand::Job {
+            id: p.id.clone(),
+            due,
+            start: p.since.start(),
+            review: p.kind == Kind::Review,
+        });
+        job.due = match (job.due, due) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        job.start = job.start.min(p.since.start());
+    }
+    let unknown: Vec<String> = (jobs.values())
+        .filter(|j| !j.review)
+        .map(|j| j.id.clone())
+        .collect();
+    let (capacity, together) = match &turnaround {
+        Err(NoDate::OpenOnly) => (Err(NoDate::OpenOnly), BTreeMap::new()),
+        _ => match demand::capacity(&history, as_of, &his) {
+            Err(short) => (Err(NoDate::History(short)), BTreeMap::new()),
+            Ok(cap) => {
+                let (together, aside) = demand::check(jobs, &inputs.needs, &cap, as_of, &his);
+                set_aside.extend(aside);
+                (Ok(cap), together)
+            }
+        },
+    };
+    let bound = Bound {
+        replay: match &capacity {
+            Ok(_) => demand::replay(&history, as_of, &his, &business),
+            Err(_) => Tally::default(),
+        },
+        capacity,
+        unknown,
+    };
+    for p in &mut promises {
+        let Some(t) = together.get(&p.id) else {
+            continue;
+        };
+        p.together = t.clone();
+        let shown = bound.replay.passes;
+        p.verdict = match (&p.verdict, t) {
+            (Verdict::Passed | Verdict::Late, _) => continue,
+            (_, Together::Over(o)) if shown => Verdict::WontFit(o.clone()),
+            (Verdict::Alone, Together::Over(o)) => Verdict::CantTellTogether {
+                overflow: o.clone(),
+                kept: bound.replay.kept,
+                missed: bound.replay.missed,
+            },
+            _ => continue,
+        };
+    }
 
     let action = lines(&promises, &ahead, &zone);
     let today = zone.day(as_of);
@@ -584,6 +676,7 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
         next,
         open_only,
         replay,
+        bound,
         promises,
         action,
         set_aside,
@@ -691,14 +784,21 @@ fn sentence(name: &str, items: &[&Dated], ahead: &[&Away], zone: &Zone) -> Strin
     let mut latest = Ms::MIN;
     let mut undated = false;
     for p in items {
-        let when = match &p.date {
-            Dating::Range { p85, p85_words, .. } => {
-                latest = latest.max(*p85);
-                format!("likely by {p85_words}")
+        let when = match (&p.verdict, &p.date) {
+            (Verdict::WontFit(o), _) => {
+                undated = true;
+                format!(
+                    "I won't get to it by {}, and I can't give you a date yet",
+                    o.by.words()
+                )
             }
-            Dating::NoDate(_) => {
+            (Verdict::CantTellTogether { .. }, _) | (_, Dating::NoDate(_)) => {
                 undated = true;
                 "I can't give you a date yet".to_string()
+            }
+            (_, Dating::Range { p85, p85_words, .. }) => {
+                latest = latest.max(*p85);
+                format!("likely by {p85_words}")
             }
         };
         s += &format!(" {}: {when}.", capitalised(&p.what));
@@ -778,7 +878,7 @@ impl Forecast {
         if self.action.is_empty() {
             s += "Nothing to tell.";
             if self.promises.iter().any(|p| p.verdict == Verdict::Alone) {
-                s += " Promises are judged one at a time: none shown below is said to fit.";
+                s += " Not every promise below is known to fit with the others: those say why.";
             }
             s += "\n";
         } else {
@@ -852,7 +952,11 @@ impl Forecast {
                 .chance
                 .map_or(String::new(), |c| format!(", {:.0}% by then", c * 100.0));
             let verdict = match &p.verdict {
-                Verdict::Alone => "NOT LATE ON ITS OWN".to_string(),
+                Verdict::Alone => format!("NOT LATE ON ITS OWN; {}", self.together(p)),
+                Verdict::WontFit(_) => format!("WON'T FIT: {}", p.verdict.words()),
+                Verdict::CantTellTogether { .. } => {
+                    format!("CAN'T TELL TOGETHER: {}", p.verdict.words())
+                }
                 Verdict::Told { .. } => format!("TOLD, UNCHECKED: {}", p.verdict.words()),
                 Verdict::CantTell(_) | Verdict::ActBy(_) => {
                     format!("CAN'T TELL: {}", p.verdict.words())
@@ -873,6 +977,61 @@ impl Forecast {
                 t.kept + t.missed,
                 t.decided_asks,
                 if t.passes { "passes" } else { "fails" }
+            );
+        }
+        s += &format!("\n{}\n", self.bound.words());
+        s
+    }
+
+    /// What the check with the others says of a promise, and, where it
+    /// fits but is not said to, why.
+    pub fn together(&self, p: &Dated) -> String {
+        match &p.together {
+            Together::Outside => match &self.bound.capacity {
+                Err(why) => format!(
+                    "not checked with the others: nothing measured of what you do, as {}",
+                    why.words()
+                ),
+                Ok(_) => "not checked with the others".to_string(),
+            },
+            t => t.words(),
+        }
+    }
+}
+
+impl Bound {
+    /// The check's replay, in words.
+    fn replay_words(&self) -> String {
+        let t = &self.replay;
+        format!(
+            "the check with the others kept {} of {} in its replay ({} asks), {}",
+            t.kept,
+            t.kept + t.missed,
+            t.decided_asks,
+            if t.passes {
+                "so it is shown"
+            } else {
+                "too few to tell anyone"
+            }
+        )
+    }
+
+    pub fn words(&self) -> String {
+        let mut s = match &self.capacity {
+            Ok(cap) => format!(
+                "Checked with the others against {}: {}.\n",
+                cap.words(),
+                self.replay_words()
+            ),
+            Err(why) => format!(
+                "Not checked with the others: nothing measured of what you do, as {}.\n",
+                why.words()
+            ),
+        };
+        if !self.unknown.is_empty() {
+            s += &format!(
+                "Of no measured size, so never counted as costing nothing: {}.\n",
+                self.unknown.join(", ")
             );
         }
         s
@@ -934,7 +1093,7 @@ impl NoDate {
         match self {
             NoDate::Kind => "only reviews have a history to date from yet".to_string(),
             NoDate::WhenNotKnown => "when they began waiting is not known".to_string(),
-            NoDate::OpenOnly => "only reviews read while still open are in the history so far, which leaves out the quick ones, so no date from it can be trusted".to_string(),
+            NoDate::OpenOnly => "the reader has not yet said since when it holds every review asked of you, so the history may leave out the quick ones, and nothing from it can be trusted".to_string(),
             NoDate::Replay { wait, kept, missed } => format!(
                 "reviews waiting {} kept their dates {kept} of {} in the replay, too few to tell anyone",
                 wait.words(),
@@ -954,7 +1113,17 @@ impl NoDate {
 impl Verdict {
     pub fn words(&self) -> String {
         match self {
-            Verdict::Alone => "not late on its own; not checked against the others".to_string(),
+            Verdict::Alone => "not late on its own".to_string(),
+            Verdict::WontFit(o) => format!("won't fit with your other reviews: {}", o.words()),
+            Verdict::CantTellTogether {
+                overflow,
+                kept,
+                missed,
+            } => format!(
+                "too many may be due together ({}), but that check kept {kept} of {} in its replay, too few to tell anyone",
+                overflow.words(),
+                kept + missed
+            ),
             Verdict::Late => "its 85% date is after the date expected".to_string(),
             Verdict::Passed => "the date expected has passed".to_string(),
             Verdict::CantTell(Due::NotKnown) => "when they expect it is not known".to_string(),

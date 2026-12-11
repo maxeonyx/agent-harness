@@ -350,6 +350,12 @@ pub enum Outcome {
     /// block, a peer's message in a transcript) is not here: the bytes and
     /// `by.rules` decide it again on every re-read, so recording it says
     /// nothing new. Counts of it, if wanted, belong in the limb's log.
+    ///
+    /// `complete_since` is the moment since which the source's readings, as
+    /// of this pass, hold every thing that named the account (for GitHub,
+    /// every pull request that asked its review by name or that it
+    /// reviewed), closed ones included; `None`: the reader cannot say, so
+    /// no history from it is complete, and none is dated from.
     Read {
         #[serde(with = "pairs")]
         confirmed: BTreeMap<Thing, ValueId>,
@@ -357,6 +363,8 @@ pub enum Outcome {
         unread: BTreeMap<Thing, Unread>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         withheld: Vec<Withheld>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        complete_since: Option<Timestamp>,
     },
     Unseen(Unseen),
 }
