@@ -12,7 +12,10 @@
 # - ses_spare, holding only a copy of a message whose session is gone;
 # - ses_run1, ses_run2, ses_run3, each started by `opencode run` with the
 #   same prompt; ses_sub, a sub-agent's;
-# - ses_hi1, ses_hi2: each opened by "hi", and a message after it.
+# - ses_hi1, ses_hi2: each opened by "hi", and a message after it;
+#   ses_hi1fork, a fork of ses_hi1;
+# - in a second database, a test's copy of ses_dock's first message
+#   under /tmp, which OpenCode gives no mark of a copy.
 # It shows, each step checked against the brain's `/view` and `/words`:
 # - every send recorded, with whose its store says it is; his sayings,
 #   and each send held out of them listed with why;
@@ -24,8 +27,11 @@
 # - a fourth "hi" session leaves his word as it was; so does a restart.
 # It fails if any rule of the view is taken out: the copies' (the forks'
 # copies would make his first message open four sessions), the opening
-# send's, the head's, the store's word over the record's, and his word
-# on a send over his word on its session.
+# send's, the head's, the store's word over the record's, a send judged
+# at its originals (the fork's "hi" would keep ses_hi1's his), his if he
+# is at any of them (the test's copy would make the dock lines not
+# known), Max's word, his word on a send over his word on its session,
+# and the session that moved a send out.
 # Free: no model. On a machine whose face certificate names `localhost`,
 # run it with DRIVE_HOST=localhost.
 set -euo pipefail
@@ -95,6 +101,26 @@ def hi(i, then):
     message(f"ses_hi{i}", t + 20500 + i * 1000, then, f"msg_hi{i}_then")
 hi(1, "Rename the boat to Gull.")
 hi(2, "What does the mast weigh?")
+session("ses_hi1fork", t + 21400)
+message("ses_hi1fork", t + 21000, "hi")
+message("ses_hi1fork", t + 21600, "Fork of hi1.")
+db.commit()
+EOF
+
+# A test's copy of ses_dock's first message, under /tmp, in another
+# database of the same store: a second place of that send, not known.
+python3 - "$opencode/opencode-test.db" <<'EOF'
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.executescript("""
+CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text NOT NULL, permission text, time_created integer NOT NULL);
+CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+""")
+t = 1796688000000 + 5000
+db.execute("INSERT INTO session VALUES ('ses_a_test', NULL, '/tmp/test-run', NULL, ?)", (t,))
+db.execute("INSERT INTO message VALUES ('msg_test', 'ses_a_test', ?, ?, ?)", (t, t, json.dumps({"role": "user", "time": {"created": t}})))
+db.execute("INSERT INTO part VALUES ('prt_test', 'msg_test', 'ses_a_test', ?, ?, ?)", (t, t, json.dumps({"type": "text", "text": "Fit the dock lines."})))
 db.commit()
 EOF
 
@@ -167,20 +193,21 @@ act() { target/release/examples/act "$(cat "$at/port")" "$@"; }
 session() { echo "opencode.demo-box/session:$1"; }
 
 echo "== Every send recorded, with whose its store says it is"
-until_view '.whose | add == 19' >/dev/null
+until_view '.whose | add == 20' >/dev/null
 said
 echo
 echo "== His sayings, and what is held out of them"
 # His: the hull (typed in ses_boat; the forks' are copies, which open no
 # session), the keel (his argument, cut out of the template), the oak,
-# the pine, the ash, the dock lines, the yard, the spruce (its original
-# gone, its copy kept), both "hi"s and what follows them. Held out: the
+# the pine, the ash, the dock lines (his in ses_dock, though not known in
+# the test's copy), the yard, the spruce (its original gone, its copy
+# kept), both "hi"s and what follows them, and the fork of ses_hi1's own. Held out: the
 # three review templates (their head begins sends in three sessions), the
 # three runs' prompts (the store says a program's, though their words
 # open three sessions), the sub-agent's. The bare template is not
 # recorded at all.
 expect "his sayings and the rest by whose" \
-  '.sayings == 12 and .whose == {"Max": 12, "Program": 3, "Agent": 1, "Unknown": 3}'
+  '.sayings == 13 and .whose == {"Max": 13, "Program": 3, "Agent": 1, "Unknown": 3}'
 held
 expect_held "each held send listed with why" \
   '[.held[] | .whose.who | tostring] | sort == (["Agent"] + [range(3) | "{\"Program\":\"opencode run\"}"] + [range(3) | "Unknown"] | sort)'
@@ -189,7 +216,7 @@ echo
 echo "== A third session opened by \"hi\""
 hi 3 "Sail at nine."
 expect "the three \"hi\"s held out, what follows each his" \
-  '.sayings == 11 and .whose == {"Max": 11, "Program": 3, "Agent": 1, "Unknown": 6}'
+  '.sayings == 12 and .whose == {"Max": 12, "Program": 3, "Agent": 1, "Unknown": 6}'
 held
 expect_held "the two earlier \"hi\"s were his until ses_hi3" \
   '[.held[] | select(.words == "hi") | [.was_his, .because]] | sort == [[false, null], [true, "opencode.demo-box/session:ses_hi3"], [true, "opencode.demo-box/session:ses_hi3"]]'
@@ -200,20 +227,20 @@ echo "== Max says, from a tab: the \"hi\" of ses_hi1 was his"
 # the session and entry `/words` gives.
 act attribute "$(session ses_hi1)" msg_hi1 max
 expect "that \"hi\" is his" \
-  '.sayings == 12 and .whose == {"Max": 12, "Program": 3, "Agent": 1, "Unknown": 5}'
+  '.sayings == 13 and .whose == {"Max": 13, "Program": 3, "Agent": 1, "Unknown": 5}'
 echo "== ses_hi2 was an agent's, but the send after its \"hi\" was his"
 act attribute "$(session ses_hi2)" agent
 expect "both of ses_hi2's sends are the agent's" \
-  '.sayings == 11 and .whose == {"Max": 11, "Program": 3, "Agent": 3, "Unknown": 4}'
+  '.sayings == 12 and .whose == {"Max": 12, "Program": 3, "Agent": 3, "Unknown": 4}'
 act attribute "$(session ses_hi2)" msg_hi2_then max
 expect "his word on the send wins over his word on its session" \
-  '.sayings == 12 and .whose == {"Max": 12, "Program": 3, "Agent": 2, "Unknown": 4}'
+  '.sayings == 13 and .whose == {"Max": 13, "Program": 3, "Agent": 2, "Unknown": 4}'
 
 echo
 echo "== A fourth session opened by \"hi\": his word stands"
 hi 4 "Stow the sails."
 expect "the new \"hi\" held out, his word on ses_hi1's kept" \
-  '.sayings == 13 and .whose == {"Max": 13, "Program": 3, "Agent": 2, "Unknown": 5}'
+  '.sayings == 14 and .whose == {"Max": 14, "Program": 3, "Agent": 2, "Unknown": 5}'
 held
 
 echo
@@ -221,6 +248,6 @@ echo "== The brain restarted: the same"
 drive down >/dev/null
 up
 expect "the same after a restart" \
-  '.sayings == 13 and .whose == {"Max": 13, "Program": 3, "Agent": 2, "Unknown": 5}'
+  '.sayings == 14 and .whose == {"Max": 14, "Program": 3, "Agent": 2, "Unknown": 5}'
 expect_held "and the same held list" \
   '[.held[] | select(.words == "hi") | [.was_his, .because]] | sort == [[false, null], [false, null], [true, "opencode.demo-box/session:ses_hi3"]]'
