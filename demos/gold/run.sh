@@ -3,9 +3,8 @@
 # something and wait on him. The page shows his queue as a numbered list
 # at the top left, number 1 largest, each with how long it has waited, and
 # the same gold numbers on the chats' nodes and on the marks at the screen's
-# edge. First unranked: "Unranked, oldest first" over the list. Then a
-# ranking places three, each with its why, and the rest follow it under
-# the unranked line; "4 more" opens the rest. Hovering an item lifts its
+# edge. The order is Max's, computed from facts: with no goals of his,
+# oldest first. "4 more" opens the rest. Hovering an item lifts its
 # node's number. A tap on number 1 opens that chat, as a tap on its node
 # does; on a desktop the list moves to the top right, clear of the card. Screenshots wide and on a phone into
 # demos/gold/shots.ignore (SHOTS=DIR for another). Scripted: no model call.
@@ -31,31 +30,15 @@ fonts=$(ask "The page's fonts." "Literata or Newsreader for the chat's body?")
 boat=$(ask "The boat's hull." "Plywood or fibreglass for the hull?")
 learn=$(ask "Learning Rust." "Today's exercise is ready: lifetimes in iterators.")
 for c in $finance $gift $photos $review $fonts $boat $learn; do drive settle "$c" >/dev/null; done
-echo "== seven chats wait on Max; the queue, unranked:"
+echo "== seven chats wait on Max; what he owes, oldest first:"
 port=$(cat .drive.ignore/$b/port)
-queue() { curl -sk "https://127.0.0.1:$port/view" | jq -r '.rows[] | select(.Queue) | .Queue[] | "\(.task) \(.why // "unranked")"'; }
-queue
+curl -sk "https://127.0.0.1:$port/view" | jq -r '.rows[] | select(.Attention) | .Attention.lines[] | "\(.owed) \(.title)"'
 
 shot() { page "$@"; }
-for size in wide phone; do
-  flag=(); [[ $size == phone ]] && flag=(--size phone)
-  shot "${flag[@]}" wait "#gold .first" sleep 1500 shot "$shots/unranked-$size.png"
-done
 
-echo "== a ranking places three, each with why"
-rank="(async () => {
-  const { act } = await import(new URL('tab.js', document.querySelector('script[type=module]').src));
-  return await act(() => ({ Ranking: { order: [
-    { task: '$review', why: 'Sam is blocked on you: approve or ask, then he merges today' },
-    { task: '$gift', why: 'Pick one so it ships before the 9th' },
-    { task: '$finance', why: 'One decision this week; the comparison is a picture, 2 minutes' },
-  ] } })) ?? 'stated';
-})()"
-page eval "$rank" sleep 1500
-queue
 for size in wide phone; do
   flag=(); [[ $size == phone ]] && flag=(--size phone)
-  shot "${flag[@]}" wait "#gold .first .why" sleep 1500 shot "$shots/ranked-$size.png" \
+  shot "${flag[@]}" wait "#gold .first" sleep 1500 shot "$shots/first-$size.png" \
     click "#gold .more" sleep 400 shot "$shots/all-$size.png"
 done
 echo "== hovering number 1 lifts its node's number too; the page in a dark system theme is the same page"

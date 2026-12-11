@@ -51,8 +51,8 @@ pub enum FaceKey {
     /// The harness as a whole: its build, its roles and working directories,
     /// the subscription's use.
     Harness,
-    /// Max's queue, in order.
-    Queue,
+    /// What Max owes, in order, what he has taken, and his goals.
+    Attention,
     Task(TaskId),
     Draft(DeliveryId),
 }
@@ -65,7 +65,7 @@ pub enum FaceKey {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FaceRow {
     Harness(Value),
-    Queue(Value),
+    Attention(Value),
     Task(Value),
     Draft(DraftRow),
 }
@@ -248,7 +248,7 @@ impl fmt::Display for FaceKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FaceKey::Harness => f.write_str("harness"),
-            FaceKey::Queue => f.write_str("queue"),
+            FaceKey::Attention => f.write_str("attention"),
             FaceKey::Task(id) => write!(f, "task:{id}"),
             FaceKey::Draft(id) => write!(f, "draft:{id}"),
         }
@@ -260,11 +260,11 @@ impl FromStr for FaceKey {
 
     fn from_str(text: &str) -> Result<FaceKey, ParseError> {
         let invalid = ParseError {
-            expected: "a row: harness, queue, task:{id} or draft:{id}",
+            expected: "a row: harness, attention, task:{id} or draft:{id}",
         };
         Ok(match text.split_once(':') {
             None if text == "harness" => FaceKey::Harness,
-            None if text == "queue" => FaceKey::Queue,
+            None if text == "attention" => FaceKey::Attention,
             Some(("task", id)) => FaceKey::Task(id.parse()?),
             Some(("draft", id)) => FaceKey::Draft(id.parse()?),
             _ => return Err(invalid),

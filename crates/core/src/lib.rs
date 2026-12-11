@@ -3,7 +3,7 @@
 //! schema ([`schema::Harness`]) on the data flow substrate
 //! (`harness-substrate`).
 //!
-//! Everything else (the brain's loop, limbs, faces, the scheduler) is
+//! Everything else (the brain's loop, limbs, faces) is
 //! written in terms of these types. Each concept exists once here; a second
 //! mechanism for one of them is a sign the model is wrong.
 //!
@@ -34,11 +34,11 @@
 //! | A thing outside the harness | [`outside::Thing`] of an [`outside::Source`] | [`outside::Reading`] on change, [`outside::Sweep`] per pass, [`outside::Blind`] for what nothing reads, [`outside::Tail`] | [`state::State::known`] (its [`outside::Known`], with `as_of` and [`outside::Stale`]), [`state::State::unseen`], [`state::State::blind`], the one limb granted its source ([`state::State::writer`]), what that limb watches (outside things in [`limb::LimbRow::Watch`]), [`state::State::wakes`]; [`outside::Mismatch`] still to fold |
 //! | A person other than Max | [`outside::Handle`] per source; [`outside::Person`] across them | [`outside::Person`], stated as knowledge | [`state::State::who`], [`state::State::person`], [`state::State::shared_handles`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
-//! | Max's attention | [`attention::Ranking`], [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`], and its resource [`state::State::queue_resource`] |
+//! | Max's attention | [`attention::Owed`]: an outside thing or a chat's reply; [`attention::Goal`] | [`attention::Took`], [`attention::Finished`] from his face; [`attention::Goal`], [`attention::GoalOrder`] (his face or his cited words), [`attention::Serves`], [`attention::Needs`] | [`state::State::owed`] (what he owes, in order, and what he took), [`state::State::goals`] |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
 //!
 //! A scope is not an identity: it is the spawn call that owns it
-//! ([`task::Scope`]). Max's queue, the throbber, who reads a call, what each
+//! ([`task::Scope`]). What Max owes, the throbber, who reads a call, what each
 //! context is stale on, and the brain's to-do list are views, never stored.
 //!
 //! There is one store of bytes and one vocabulary. Every byte a fact names
@@ -88,7 +88,7 @@
 //!   children, and fresh tasks in the roles its own role lists, so a member
 //!   adding a sibling is held to its own list.
 //! - **A role is abstract, an agent concrete, a limb infrastructure.** An
-//!   orchestrator, a designer, an engineer and the attention scheduler are
+//!   orchestrator, a designer and an engineer are
 //!   each a [`role::Role`]: a role prompt, a model and request parameters,
 //!   the tool sets its agents hold, by name, and what it can start. It
 //!   names no limb and no directory. A task is in one for life, and has a
@@ -323,7 +323,7 @@
 //! siblings (until the first one's first byte); retry and give-up
 //! thresholds, including when an account limit or a bad billing claim stops
 //! sending; what to do after a stop short of a turn's end
-//! ([`model_call::Stop`]); and everything the scheduler decides.
+//! ([`model_call::Stop`]).
 //!
 //! # Bx
 //!

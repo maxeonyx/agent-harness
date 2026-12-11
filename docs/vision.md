@@ -217,7 +217,7 @@ flowchart TD
 - **Settled.** One brain per domain. Work can see home; home and the phone never see work.
 - **The want.** Inversion of control over his attention, with the rules set "in a more reflective headspace", and "an agent can't give me an obligation without my say-so."
 - **You can tell by:** the scheduler puts first the thing that blocks the most and says why; he disagrees, and the order changes while he types, losing nothing.
-- **In code.** `crates/face-web` and `crates/face-tab`; his words are `draft::Draft` and his attention `attention::Ranking`, in `crates/core`.
+- **In code.** `crates/face-web` and `crates/face-tab`; his words are `draft::Draft` and what he owes and its order `State::owed` (`attention`), in `crates/core`.
 
 ## How to tell a design is it
 

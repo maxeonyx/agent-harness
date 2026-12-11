@@ -90,6 +90,11 @@ id!(
     FeedbackId
 );
 id!(
+    /// One of Max's goals ([`crate::attention::Goal`]): the event that
+    /// first stated it.
+    GoalId
+);
+id!(
     /// A [`crate::limb::Limb`]: the event of its first version. One per
     /// brain, machine and user.
     LimbId

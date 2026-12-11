@@ -12,8 +12,7 @@
 //!                         TEXT as its mandate
 //! act PORT standing ROLE TEXT
 //!                         Start a standing task in ROLE, in no directory,
-//!                         with TEXT as its mandate: the attention scheduler
-//!                         is `act PORT standing scheduler "Rank my queue."`
+//!                         with TEXT as its mandate
 //! act PORT say CHAT TEXT  Send TEXT to the chat CHAT, as its next words
 //! act PORT continue TASK TEXT
 //!                         Continue the finished task TASK with TEXT, as

@@ -524,6 +524,22 @@ pub struct Says {
     pub not_before: Option<Timestamp>,
     /// What else Max sees when he looks closer: "checks 14/14".
     pub details: Vec<Detail>,
+    /// The thing of another source this one stands for: a tracker's item
+    /// about a pull request. What Max owes is keyed by it, so the two are
+    /// one line, and once the harness holds a reading of it, that reading
+    /// decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<Thing>,
+    /// The people blocked until whoever's move it is moves, by the
+    /// source's rules: the author of a pull request whose review is
+    /// requested of Max by name. A team or an agent is not a person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<Handle>,
+    /// When the current move began, on the source's clock: when his review
+    /// was requested, when his pull request was approved. Where the source
+    /// does not say, `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
 }
 
 impl Says {

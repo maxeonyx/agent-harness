@@ -1,4 +1,4 @@
-//! Max's controls, his queue and live text, from a tab: a real brain run on
+//! Max's controls, what he owes and live text, from a tab: a real brain run on
 //! the brain demo's scratch repo and mandate, driven only by records said at
 //! one of Max's tabs, the way the page drives it. See `demos/face-controls`.
 //!
@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use harness_core::attention::{Focus, Ranked, Ranking};
+use harness_core::attention::{Owed, Took};
 use harness_core::delivery::{Content, Delivery};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{DeliveryId, ModelCallId, TaskId};
@@ -161,32 +161,24 @@ fn main() {
             println!("          brain: {}", trim(&line));
         }
     }
-    say("both wait on Max; his queue, oldest first:");
+    say("both wait on Max; what he owes, oldest first:");
     print_queue(&max);
-
-    title("reorder the queue: the second to the top");
-    let order: Vec<Ranked> = queue(&max)
-        .into_iter()
-        .rev()
-        .map(|(task, _)| Ranked {
-            task,
-            why: "placed by you".into(),
-        })
-        .collect();
-    let ranked = say_facts(&mut max, vec![Fact::Ranking(Ranking { order })]);
-    verdict(&mut max, "the ranking", ranked);
-    print_queue(&max);
-    let (top, other) = match queue(&max)[..] {
-        [(top, _), (other, _), ..] => (top, other),
-        _ => panic!("two tasks in the queue"),
+    let (other, top) = match queue(&max)[..] {
+        [other, top, ..] => (other, top),
+        _ => panic!("two chats owed a reply"),
     };
 
     title(&format!(
-        "focus the top item, {}, and tell it to carry on",
+        "take up the second, {}, and tell it to carry on",
         name(&max, top)
     ));
-    let focus = say_facts(&mut max, vec![Fact::Focus(Focus { task: Some(top) })]);
-    verdict(&mut max, "focus", focus);
+    let took = say_facts(
+        &mut max,
+        vec![Fact::Took(Took {
+            owed: Owed::Reply(top),
+        })],
+    );
+    verdict(&mut max, "taking it", took);
     let words = blocks("Sorry for the interruption: carry on where you left off.");
     let id = DeliveryId(max.tab.next().event(0));
     let told = max.say(Batch {
@@ -319,8 +311,7 @@ const CONTROLS: &[&str] = &[
     " resumed",
     " interrupted",
     "response cut",
-    "queue ranked",
-    "changed focus",
+    "took up",
     "delivered to",
     "abandoned by Max",
     "the task is done",
@@ -398,27 +389,19 @@ fn children(d: &Device) -> Vec<TaskId> {
     kids
 }
 
-/// Max's queue, in order: each task, with the ranking's reason.
-fn queue(d: &Device) -> Vec<(TaskId, Option<String>)> {
-    let Some(FaceRow::Queue(Value::Array(items))) = d.rows().get(&FaceKey::Queue) else {
+/// The chats owed a reply, in Max's order.
+fn queue(d: &Device) -> Vec<TaskId> {
+    let Some(FaceRow::Attention(attention)) = d.rows().get(&FaceKey::Attention) else {
         return Vec::new();
     };
-    items
-        .iter()
-        .filter_map(|q| {
-            let task = TaskId::from_str(q["task"].as_str()?).ok()?;
-            Some((task, q["why"].as_str().map(String::from)))
-        })
+    (attention["lines"].as_array().into_iter().flatten())
+        .filter_map(|line| TaskId::from_str(line["task"].as_str()?).ok())
         .collect()
 }
 
 fn print_queue(d: &Device) {
-    for (task, why) in queue(d) {
-        println!(
-            "          {}: {}",
-            name(d, task),
-            why.as_deref().unwrap_or("unranked")
-        );
+    for task in queue(d) {
+        println!("          {}", name(d, task));
     }
 }
 

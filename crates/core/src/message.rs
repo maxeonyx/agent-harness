@@ -123,7 +123,7 @@ pub struct Message {
 /// himself is no one's kin: a chat talks to him in its turn, an autonomous
 /// agent through its owner, and a question is an ask ([`crate::ask`]).
 /// A standing task is reached through its own tools, never told things,
-/// so no agent lobbies the scheduler.
+/// so no agent lobbies it.
 ///
 /// **Vision.** "If an agent has a tool, it should always be allowed to use
 /// the tool" (Max, 12 Nov): nothing checks a message against a policy;

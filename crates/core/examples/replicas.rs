@@ -85,8 +85,7 @@ impl Row {
 
 type FaceView = View<Key, Row, Refusal>;
 
-/// What every face sees: every task and every draft. A real face's rows
-/// are what its `Focus` selects.
+/// What every face sees: every task and every draft.
 fn rows(state: &State) -> BTreeMap<Key, Row> {
     let tasks = state.tasks().map(|t| {
         let life = match &t.life {
@@ -525,23 +524,7 @@ fn main() {
         phone.view().rows[&Key::Draft(successor)].describe(&words_of)
     );
 
-    println!("7. Max clicks between sessions a hundred times.");
-    let before = hub.brain.storage().records().count();
-    for _ in 0..100 {
-        let clock = hub.tick();
-        pc.act(clock, |_| Batch {
-            values: vec![],
-            facts: vec![Fact::Focus(harness_core::attention::Focus {
-                task: Some(task),
-            })],
-        });
-        hub.sync(&mut pc);
-    }
-    let after = hub.brain.storage().records().count();
-    println!("  the brain held {before} records before and {after} after");
-    assert!(after <= before + 2);
-
-    println!("8. Streamed tokens ride the same link and are never stored.");
+    println!("7. Streamed tokens ride the same link and are never stored.");
     hub.live(
         &mut phone,
         Live::Model {
@@ -550,7 +533,7 @@ fn main() {
         },
     );
 
-    println!("9. The brain crashes and restarts from what it stored.");
+    println!("8. The brain crashes and restarts from what it stored.");
     let stored = hub.brain.storage().clone();
     let (brain, divergences) = Brain::open(BRAIN, stored).unwrap();
     assert!(divergences.is_empty());
@@ -569,7 +552,7 @@ fn main() {
         show(pc.view().as_of)
     );
 
-    println!("10. The phone's storage is wiped, and it opens with the same replica id.");
+    println!("9. The phone's storage is wiped, and it opens with the same replica id.");
     let restored: Log<Harness, Memory<Harness>> = Log::open(PHONE, Memory::default()).unwrap();
     match restored.unsent(&hub.brain.standing(PHONE)) {
         Err(restored) => println!(

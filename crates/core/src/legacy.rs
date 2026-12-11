@@ -119,3 +119,26 @@ pub fn now(limb: &Limb) -> Now {
         },
     }
 }
+
+/// An order of chats the attention scheduler (or Max) once stated, as
+/// records from before his order was computed from facts state it. Read,
+/// folded to nothing, and never stated again: no fact an agent states
+/// ranks ([`crate::attention`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ranking {
+    pub order: Vec<Ranked>,
+}
+
+/// One chat's place in a [`Ranking`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ranked {
+    pub task: crate::id::TaskId,
+    pub why: String,
+}
+
+/// Which chat a face once said it showed. Read, folded to nothing: what
+/// he has taken up is [`crate::attention::Took`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Focus {
+    pub task: Option<crate::id::TaskId>,
+}

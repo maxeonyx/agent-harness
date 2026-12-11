@@ -16,15 +16,15 @@ const worker = navigator.serviceWorker?.register("/page/sw.js").catch((e) => fai
 navigator.serviceWorker?.addEventListener("message", (e) => { if (byId[e.data?.open]) go(e.data.open); });
 navigator.serviceWorker?.startMessages();
 addEventListener("pointerdown", () => { if (window.Notification?.permission === "default") Notification.requestPermission(); }, { once: true });
-export async function notify(queue) {
+export async function notify(chats) {
   const before = notified;
-  notified = new Set(queue.map((q) => q.task));
+  notified = new Set(chats.map((q) => q.task));
   if (!before || !document.hidden || window.Notification?.permission !== "granted") return;
   const reg = await worker;
-  for (const q of queue) {
+  for (const q of chats) {
     const t = byId[q.task];
     if (before.has(q.task) || !t || !reg) continue;
-    reg.showNotification(t.name, { body: q.why || "Your turn", tag: t.id, data: t.id }).catch((e) => fail(`notifying that ${t.name} waits on Max`, e));
+    reg.showNotification(t.name, { body: "Your turn", tag: t.id, data: t.id }).catch((e) => fail(`notifying that ${t.name} waits on Max`, e));
   }
 }
 

@@ -94,7 +94,7 @@ pub const MAX: &str = "max";
 /// The brain is a limb ([`Host::Brain`]): "A role can be hosted in the
 /// brain. Given a tool set, instruction set, skill set, system prompt. The
 /// brain is a lim." It offers the harness's own tool sets (`meta`, `web`,
-/// `attention`, `roles`) from its own process, so a role that holds only
+/// `plan`, `roles`) from its own process, so a role that holds only
 /// those, a meta role, needs no process on any machine.
 ///
 /// **Process.** A limb on a machine is `harness-limb serve <limb>`, started
@@ -169,7 +169,7 @@ impl Limb {
 pub struct Offer {
     /// The tool set's name, as roles name it: on a machine, `workspace`,
     /// `config` (Max's own instructions and skills), `browser`, `builds`; in
-    /// the brain, `meta`, `web`, `history`, `max`, `attention`, `roles`. Or
+    /// the brain, `meta`, `web`, `history`, `max`, `plan`, `roles`. Or
     /// an instance of one of those kinds ([`kind`]): `browser:max`.
     pub set: String,
     /// Its settings as JSON, read by the limb alone: Max's config

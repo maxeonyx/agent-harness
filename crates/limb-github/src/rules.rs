@@ -10,15 +10,17 @@ use harness_core::outside::{Detail, Ended, Handle, Involved, Party, Says, Shown,
 use serde::Deserialize;
 
 /// Bumped whenever the same answer from GitHub makes a different [`Says`].
-pub const RULES: u32 = 5;
+pub const RULES: u32 = 6;
 
 pub const SOURCE: &str = "github.com";
 
 /// The fields a pull request is read with, as a GraphQL fragment: only
 /// what the rules use. Each reviewer's standing review is GitHub's own
-/// judgement of it, so no review history is read: `latestOpinionatedReviews`,
+/// judgement of it: `latestOpinionatedReviews`,
 /// which a later comment does not hide but which leaves out reviewers
-/// without write access, and `latestReviews` for those. The head
+/// without write access, and `latestReviews` for those. The last 50
+/// reviews are read for Max's own: when he reviewed, as well as when he
+/// was asked, is his history of reviewing, kept with every reading. The head
 /// commit's checks are not here: whether a check is required takes the
 /// pull request's own number, so [`checks`] asks for them per pull request.
 pub const FRAGMENT: &str = "fragment pr on PullRequest {
@@ -30,6 +32,7 @@ pub const FRAGMENT: &str = "fragment pr on PullRequest {
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 10) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
   latestOpinionatedReviews(first: 20) { nodes { author { login } state submittedAt } }
   latestReviews(first: 20) { nodes { author { login } state submittedAt } }
+  reviews(last: 50) { nodes { author { login } state submittedAt } }
 }";
 
 /// How many of the head commit's checks are read. Past that, GitHub's
@@ -77,6 +80,8 @@ pub struct Pr {
     timeline_items: Nodes<Asked>,
     latest_opinionated_reviews: Nodes<Review>,
     latest_reviews: Nodes<Review>,
+    /// The last 50 reviews, for Max's own history of them.
+    reviews: Nodes<Review>,
     commits: Nodes<Head>,
 }
 
@@ -480,6 +485,30 @@ impl Pr {
             }
         };
         let failing = matches!(state, "checks failing" | "conflicting");
+        // Who is blocked on him, and since when it has been his move: the
+        // author, from when his review was asked; on his own, from the
+        // approval or the request for changes that made it his.
+        let (waits, since) = match (state, &whose) {
+            ("review requested", Party::Max) if author != "ghost" => {
+                let at = (asked.iter())
+                    .find(|(login, _)| is_me(login))
+                    .map(|(_, at)| *at);
+                (vec![handle(author)], at)
+            }
+            ("approved" | "changes requested", Party::Max) => {
+                let wanted = if state == "approved" {
+                    "APPROVED"
+                } else {
+                    "CHANGES_REQUESTED"
+                };
+                let at = (decided.iter())
+                    .filter(|(by, (s, _))| other(by) && *s == wanted)
+                    .map(|(_, (_, at))| *at)
+                    .max();
+                (Vec::new(), at)
+            }
+            _ => (Vec::new(), None),
+        };
 
         let mut parties = vec![Involved {
             who: handle(author),
@@ -499,6 +528,34 @@ impl Pr {
                 relation: "review requested".into(),
                 since: None,
             });
+        }
+        // His history on it: each time he was asked, and each review he
+        // gave, so how long his reviews take can be read from the record.
+        for event in self.timeline_items.iter() {
+            let login = (event.requested_reviewer.as_ref()).and_then(|r| r.login.as_deref());
+            if let (Some(at), Some(login)) = (&event.created_at, login)
+                && is_me(login)
+            {
+                parties.push(Involved {
+                    who: handle(login),
+                    relation: "asked".into(),
+                    since: Some(iso(at)?),
+                });
+            }
+        }
+        for review in self.reviews.iter() {
+            if let (Some(by), Some(at)) = (&review.author, &review.submitted_at)
+                && is_me(&by.login)
+            {
+                parties.push(Involved {
+                    who: handle(&by.login),
+                    relation: format!(
+                        "reviewed: {}",
+                        review.state.to_lowercase().replace('_', " ")
+                    ),
+                    since: Some(iso(at)?),
+                });
+            }
         }
         for (by, (state, at)) in &decided {
             parties.push(Involved {
@@ -558,6 +615,9 @@ impl Pr {
             due: None,
             not_before: None,
             details,
+            about: None,
+            waits,
+            since,
         })
     }
 }

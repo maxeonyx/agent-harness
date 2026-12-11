@@ -7,12 +7,13 @@
 //! in the background and keeps working, and the answer reaches it as the
 //! call landing; one that can't ends its turn waiting on it. It settles
 //! once. It never outlives its asker, since a task that ends stops its
-//! calls. A deadline is the call's own ([`Otherwise::at`]). Not yet folded:
-//! see [`crate::page`].
+//! calls. Nothing answers it in his silence: no deadline settles it, and
+//! what the agent does meanwhile ([`Meanwhile`]) is never an answer. Not
+//! yet folded: see [`crate::page`].
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{CallId, DeliveryId, TaskId, Timestamp, ValueId};
+use crate::id::{CallId, DeliveryId, ValueId};
 use crate::outside::Party;
 use crate::page::Ref;
 
@@ -89,38 +90,32 @@ pub struct Ask {
     /// reviewer's move until the review comes back, and a PR he merged
     /// himself settles the ask as [`Settled::Done`].
     pub about: Option<Ref>,
-    /// What the agent does without his answer. `None`: it waits for him.
-    pub otherwise: Option<Otherwise>,
+    /// What the agent does until he answers.
+    pub meanwhile: Meanwhile,
 }
 
-/// What an agent does if Max doesn't answer, and from when.
+/// What an agent does while its ask is open: never an answer.
 ///
-/// **Concept.** The default, said where he can see it and plan around it,
-/// in one small line under the answers. So most asks never block: an
-/// agent working while he is away goes on with its default, and his
-/// answer redirects it. "Until you say, the first slice is built on the
-/// defaults"; "No answer by Mon 9:00, and I start on the laptop", which
-/// becomes "Since Mon 9:00, going with the laptop".
-///
-/// Serves: Max's "when I'm away [...] a question for me goes to it
-/// [max-advocate] instead of waiting, and its answer stands in for mine";
-/// each ask brought to him "with a default".
+/// **Concept.** Said where he can see it and plan around it, in one small
+/// line under the answers, so he knows whether the agent is stopped on
+/// him. It never settles the ask, whatever time passes: an answer only he
+/// can give stays his, and an agent that guessed in his silence would be
+/// answering for him. The ask carries no recommendation for the same
+/// reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Otherwise {
-    /// What the agent does: "build the first slice on the defaults".
-    pub then: String,
-    /// `None`: it goes on with `then` now, the ask running in the
-    /// background, open until he answers. A time: the call settles
-    /// [`Settled::Lapsed`] then, and the agent goes on with `then`; what he
-    /// says after reaches it as words.
-    pub at: Option<Timestamp>,
+pub enum Meanwhile {
+    /// It waits for him: it ended its turn on the ask.
+    Wait,
+    /// It goes on with other work, the ask open in the background: "the
+    /// tests for the reader, which don't depend on this".
+    CarryOn(String),
 }
 
 /// What kind of answer an ask wants.
 ///
 /// **Concept.** Which answers are pills. Every kind also takes his words,
 /// and every kind ends with "Wrong question", the rejection, set last and
-/// as plainly as the others. The pill the agent proposes is filled.
+/// as plainly as the others.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Want {
     /// A go: "Go" and "Wrong question". How an agent asks him to agree on
@@ -131,12 +126,8 @@ pub enum Want {
     /// question".
     Answer,
     /// Pick one: a pill per option, with what it means beside it. A yes or
-    /// no question is two options.
-    Choose {
-        options: Vec<Choice>,
-        /// The key of the option the agent would take: its pill is filled.
-        recommended: Option<String>,
-    },
+    /// no question is two options. No pill is filled: the choice is his.
+    Choose { options: Vec<Choice> },
     /// Something only he can do outside the harness: review the PR, ask
     /// IT. Pills: the link (filled), "Done", "Wrong question". His "Done"
     /// settles it, or its `about` finishing does.
@@ -234,8 +225,6 @@ pub enum Settled {
     Cited { delivery: DeliveryId },
     /// Its `about` finished, whoever finished it.
     Done,
-    /// [`Otherwise::at`] passed with no answer.
-    Lapsed,
     /// The asker took it back with `withdraw`: no longer needed, or
     /// overtaken. Max sees why where it was.
     Withdrawn { why: String },
@@ -254,17 +243,4 @@ pub enum Settled {
 pub enum AskState {
     Open { whose: Party },
     Settled(Settled),
-}
-
-/// One thing Max owes, as his queue lists it.
-///
-/// **Concept.** The queue's unit, which `attention::Ranked` names. A task
-/// waiting on him with open asks is listed by its asks, one per thing to
-/// do, each drawn whole since it carries its own frame, so an ask the agent
-/// made in the background reaches him while it works. A task waiting with
-/// none is listed by itself, by its lead: it wants a reply.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Owed {
-    Ask(CallId),
-    Reply(TaskId),
 }

@@ -23,14 +23,16 @@ import { layOut } from "./layout.js";
 export let view = null;
 // The tab's rows, one per object, as the page draws them.
 function assemble(v) {
-  const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], queue: [], drafts: [], roles: [] };
+  const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], attention: { lines: [], goals: [] }, drafts: [], roles: [] };
   for (const [key, row] of Object.entries(v.rows)) {
     const id = key.slice(key.indexOf(":") + 1);
     if (row.Task) out.tasks.push(row.Task);
-    else if (row.Queue) out.queue = row.Queue;
+    else if (row.Attention) out.attention = row.Attention;
     else if (row.Harness) Object.assign(out, row.Harness);
     else if (row.Draft) out.drafts.push({ id, ...row.Draft });
   }
+  // The chats Max owes a reply, each with its number in his whole order.
+  out.chats = out.attention.lines.map((l, i) => ({ ...l, n: i + 1 })).filter((l) => l.task);
   return out;
 }
 export function takeView(v) { view = assemble(v); }
