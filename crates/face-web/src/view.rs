@@ -949,9 +949,10 @@ fn outside(state: &State, now: Timestamp) -> Value {
     let shared: Vec<Value> = (state.shared_handles().into_iter())
         .map(|(handle, people)| json!({"handle": handle, "people": people}))
         .collect();
-    // What is recorded, by whose it is: `Max` is his sayings; the rest is
-    // held out of them, kept for a later word to move.
-    let mut whose: BTreeMap<String, usize> = BTreeMap::new();
+    // What is recorded, by the source of its first place and whose it is:
+    // `Max` is his sayings; the rest is held out of them, kept for a later
+    // word to move.
+    let mut whose: BTreeMap<String, BTreeMap<&str, usize>> = BTreeMap::new();
     for saying in state.recorded() {
         let who = match saying.whose.who {
             Who::Max => "Max",
@@ -959,7 +960,8 @@ fn outside(state: &State, now: Timestamp) -> Value {
             Who::Agent => "Agent",
             Who::Unknown => "Unknown",
         };
-        *whose.entry(who.into()).or_default() += 1;
+        let source = (saying.places.first()).map_or(String::new(), |p| p.thing.source.0.clone());
+        *whose.entry(source).or_default().entry(who).or_default() += 1;
     }
     let sayings = state.sayings().len();
     json!({

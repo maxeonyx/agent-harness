@@ -89,7 +89,7 @@ up() { drive up scripted --offer "transcripts=$offer" >/dev/null; }
 up
 
 view() {
-  curl -sk "https://127.0.0.1:$(cat "$at/port")/view" | jq -c '.rows.harness.Harness.outside | {sayings, whose}'
+  curl -sk "https://127.0.0.1:$(cat "$at/port")/view" | jq -c '.rows.harness.Harness.outside | {sayings, whose: .whose["opencode.demo-box"]}'
 }
 until_view() {
   for _ in $(seq 300); do
