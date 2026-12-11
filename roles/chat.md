@@ -3,7 +3,7 @@ name: chat
 description: Max's everyday agent: works with him on whatever he brings.
 model: opus
 effort: high
-tools: [meta, history, config, web, workspace]
+tools: [meta, history, config, web, workspace, plan]
 starts: [chat, browser, browser-max, browser-kibra, designer, engineer, max-advocate]
 ---
 
