@@ -485,15 +485,7 @@ its prompt and tools take effect when you next compact.",
 /// carry, or the report after it); and whether it is full enough to say so
 /// ([`crate::policy::offer_at`], [`crate::policy::limit`]).
 fn clock(state: &State, task: &Task, now: &Now) -> (String, bool) {
-    let used = state
-        .last_turn(task.id)
-        .and_then(|e| e.usage)
-        .filter(|_| {
-            !task
-                .head()
-                .is_some_and(|h| state.compacted(h).is_some() || state.reported(h))
-        })
-        .map(|u| u.input + u.cache_read + u.cache_write_short + u.cache_write_long + u.output);
+    let used = state.context_used(task);
     let rerooting = match crate::policy::reroot(state, task, now.window) {
         None => "",
         Some(crate::policy::Reroot::Stale) => {

@@ -258,6 +258,14 @@ pub struct Usage {
     pub output: u64,
 }
 
+impl Usage {
+    /// How many tokens the context holds once this response is in: what
+    /// was sent, and what came back, thinking included.
+    pub fn context(&self) -> u64 {
+        self.input + self.cache_read + self.cache_write_short + self.cache_write_long + self.output
+    }
+}
+
 /// The subscription's usage as one response reported it: a free gauge on
 /// every response that reports it. The provider reads its own headers;
 /// nothing outside it knows their names.

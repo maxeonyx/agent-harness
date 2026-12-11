@@ -219,7 +219,11 @@ const MIX = [
 ];
 function mixOf(chain) {
   const m = Object.fromEntries(MIX.map(([k]) => [k, 0]));
-  const size = (b) => b.type === "image" ? 6000 : JSON.stringify(b).length;
+  // A thinking block runs about 5 characters a token, signature included;
+  // the rest of a context about 2.7 (measured on the work brain, Dec 2026).
+  const size = (b) => b.type === "image" ? 6000
+    : b.type === "thinking" || b.type === "redacted_thinking" ? JSON.stringify(b).length * 2.7 / 5
+    : JSON.stringify(b).length;
   for (const e of chain) {
     if (e.role === "root") { m.system += (e.system || "").length; m.tools += (e.tools || "").length; continue; }
     blocksOf(e).forEach((b, k) => {
@@ -228,7 +232,7 @@ function mixOf(chain) {
         : b.type === "thinking" || b.type === "redacted_thinking" ? "thinking"
         : e.role === "assistant" ? "said" : who === "max" || who === "prompt" ? "max"
         : who === "mandate" || who === "brief" ? "mandate" : "notes";
-      if (into) m[into] += size(b);
+      m[into] += size(b);
     });
   }
   return m;

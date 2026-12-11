@@ -113,7 +113,7 @@ echo "  the scheduler's turns: $(turns), 8 s after it went back to listening"
 
 echo
 echo "== Max answers the tutor's chat $wakes times; each time it asks again and the scheduler wakes"
-echo "  (tokens: what the wake's requests sent, uncached and cache reads, as the brain's log counts them; context: its last request's, all of it)"
+echo "  (tokens: what the wake's requests sent, uncached and cache reads, as the brain's log counts them; context: after its last response, all of it)"
 for i in $(seq 1 "$wakes"); do
   sent=$(responses | wc -l)
   before=$(turns)
