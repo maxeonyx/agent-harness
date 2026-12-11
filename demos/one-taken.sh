@@ -13,8 +13,11 @@
 # - He takes #51, and Ana merges it underneath him: it stays what he has
 #   taken, listed as left with "merged" by Ana and when, and no code takes
 #   the next line for him.
+# The line telling people what won't fit is left out (without_tell):
+# demos/tell-before-leave.sh is its demo.
 brain=one-taken
 source "$(dirname "$0")/owed-lib.sh"
+without_tell
 up
 ana=$(gh ana-example)
 t0=1796700000000

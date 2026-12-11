@@ -1,0 +1,11 @@
+[package]
+name = "harness-forecast"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+description = "What will not fit: each promise someone waits on, dated from Max's own history where its replay holds, and the one action that tells them."
+
+[dependencies]
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

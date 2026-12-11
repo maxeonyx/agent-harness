@@ -380,6 +380,7 @@ name = "harness-core"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "harness-forecast",
  "harness-substrate",
  "imbl",
  "serde",
@@ -413,12 +414,22 @@ dependencies = [
  "harness-body",
  "harness-core",
  "harness-face-tab",
+ "harness-forecast",
  "harness-program",
  "harness-provider",
  "harness-substrate",
  "rustls",
  "serde_json",
  "tungstenite",
+]
+
+[[package]]
+name = "harness-forecast"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

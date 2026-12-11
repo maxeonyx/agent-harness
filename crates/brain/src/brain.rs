@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use harness_core::attention::Zone;
 use harness_core::build::{BuildId, Launch, Launched};
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Message, Note, Rendered, Role, Span};
@@ -213,6 +214,13 @@ impl Opening {
             how: launch_how(state),
             cap,
         })];
+        // A zone it cannot read is said here and on the forecast's line,
+        // and never stops the launch.
+        match zone(now()) {
+            Ok(zone) if state.zone() != Some(&zone) => facts.push(Fact::Zone(zone)),
+            Ok(_) => {}
+            Err(why) => errln!("harness-brain: the machine's time zone cannot be read: {why}"),
+        }
         // Signed out with nothing refused yet: wait for a sign-in now.
         if signed_out && !state.signed_out() {
             facts.push(Fact::SignedOut);
@@ -2364,6 +2372,54 @@ fn local(at: Timestamp) -> String {
         )
     };
     String::from_utf8_lossy(&out[..n]).into_owned()
+}
+
+/// The zone this machine keeps, from 2020 to three years from `now`: each
+/// change of its UTC offset, found by the day and then to the second; or
+/// why it cannot be read. The C library is the only reader of the
+/// machine's zone the brain has, and its answer is what every other
+/// program on the machine shows him.
+fn zone(now: Timestamp) -> Result<Zone, String> {
+    let offset = |secs: i64| -> Result<i64, String> {
+        let t = libc::time_t::try_from(secs).map_err(|_| format!("{secs} is not a time_t"))?;
+        // SAFETY: `tm` is plain data (integers and a pointer the call
+        // sets), so all zeroes is a valid value of it.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: both pointers are to live locals for the whole call, and
+        // `localtime_r` keeps neither.
+        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return Err(format!(
+                "localtime_r failed at {secs}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        // `c_long`, which is `i64` on the 64-bit Linux the brain runs on.
+        Ok(tm.tm_gmtoff * 1000)
+    };
+    const FROM: i64 = 1_577_836_800; // 2020-01-01T00:00:00Z
+    const DAY: i64 = 86_400;
+    let until = now.0 / 1000 + 3 * 366 * DAY;
+    let mut offsets = vec![(FROM * 1000, offset(FROM)?)];
+    let mut at = FROM;
+    while at < until {
+        let next = at + DAY;
+        let last = offsets.last().expect("one offset at least").1;
+        if offset(next)? != last {
+            // The change is in (at, next]: find its first second.
+            let (mut lo, mut hi) = (at, next);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if offset(mid)? == last {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            offsets.push((hi * 1000, offset(hi)?));
+        }
+        at = next;
+    }
+    Ok(Zone { offsets })
 }
 
 pub fn now() -> Timestamp {

@@ -43,6 +43,11 @@ read_pr() {
 
 port() { cat "$at/port"; }
 attention() { curl -sk "https://127.0.0.1:$(port)/view" | jq '.rows.attention.Attention'; }
+# For a demo about something else, the row with the line telling people
+# what won't fit left out (demos/tell-before-leave.sh is its demo).
+without_tell() {
+  attention() { curl -sk "https://127.0.0.1:$(port)/view" | jq '.rows.attention.Attention | .lines |= map(select(.owed != "tell"))'; }
+}
 # What he owes, one line each: number, what, title, place, said done, stale.
 owed() {
   attention | jq -r '.lines | to_entries[] | "  \(.key + 1). \(.value.owed)  \"\(.value.title)\"  place: \(.value.place | tostring)\(if .value.said_done then "  (he said done)" else "" end)\(if .value.known.stale then "  stale: \(.value.known.stale | tostring)" else "" end)\(if .value.ready | not then "  not ready" else "" end)"'

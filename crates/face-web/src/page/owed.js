@@ -16,7 +16,11 @@ import { go } from "./card.js";
 // became of proposals he did not decide, are one step down. A line read
 // long enough ago that it may have moved says its age on the line itself;
 // one gone from its source says since when, and those nobody waits on
-// gather by day, to let go of together. `#waiting`: what is someone
+// gather by day, to let go of together. Telling people what won't fit is
+// one line (`tell`): its card lists each person the forecast says needs
+// telling, with the sentence to send and each date beside the replay that
+// allows it, and each telling is his `Told` (the date he gave them, or none
+// yet), which takes that person out. `#waiting`: what is someone
 // else's move: outside things whose move is not his, what he said is done
 // until its source says so too, and what cannot be done before something
 // else, each with who it waits on and for how long. Every number is the
@@ -28,9 +32,10 @@ page.hidden = true;
 document.body.append(page);
 let said = "";
 
-// An owed line's text as the fact names it: `reply:<task id>`, or a thing's
-// `<source>/<kind>:<name>`.
+// An owed line's text as the fact names it: `tell`, `reply:<task id>`, or a
+// thing's `<source>/<kind>:<name>`.
 function owedJson(text) {
+  if (text === "tell") return "Tell";
   if (text.startsWith("reply:")) return { Reply: text.slice(6) };
   const slash = text.indexOf("/"), colon = text.indexOf(":", slash);
   return { Thing: { source: text.slice(0, slash), kind: text.slice(slash + 1, colon), name: text.slice(colon + 1) } };
@@ -59,9 +64,11 @@ function aged(l) {
 const gone = (l) => l.known?.stale?.Unread?.why === "NotFound" && !l.waits.length;
 // A line's chat, or its thing's name ("#61").
 const named = (l) => l.task ? byId[l.task]?.name || "a chat" : l.known?.says.name || l.title;
+const telling = (l) => l.owed === "tell";
 // What doing it is, as a verb on his side of its state.
 function verb(l) {
   if (l.task) return l.stopped ? "Look at" : "Reply to";
+  if (telling(l)) return "Tell";
   const s = (l.known?.says.state || "").toLowerCase();
   return s.includes("review") ? "Review" : s.includes("approved") ? "Merge" : s.includes("changes") ? "Revise" : "Do";
 }
@@ -82,7 +89,7 @@ function tile(l, n, on) {
   s.append(el("i"), el("u"));
   gl.append(s);
   const tx = el("span", "tx");
-  tx.append(el("b", "", l.task ? named(l) : `${named(l)} ${l.title}`));
+  tx.append(el("b", "", l.task || telling(l) ? named(l) : `${named(l)} ${l.title}`));
   if (l.known?.says.due != null) tx.append(el("span", "due", new Date(l.known.says.due).toLocaleDateString([], { day: "numeric", month: "short" })));
   const age = aged(l);
   if (age) { tx.append(el("small", "aged", age)); b.classList.add("stale"); }
@@ -148,6 +155,84 @@ function front(l, n, goals, untaken) {
   return card;
 }
 
+// Telling people what won't fit: the people computed to miss their date
+// apart from those no date can be given, each promise with why, its date
+// and the replay beside it, and his ways to say he told them. Nothing is
+// chosen for him: a date he gave is his to type. A telling names the wait
+// it was for and keeps the sentence when he sent it as shown.
+function tellCard(l, n, t) {
+  const card = el("article", "ask tell");
+  const head = el("div", "head");
+  head.append(el("h1", "", l.title));
+  card.append(head);
+  if (!t || t.error) {
+    const why = el("ul", "why");
+    for (const e of t?.error || ["The forecast is not in the view"]) why.append(el("li", "", e));
+    card.append(why);
+    return card;
+  }
+  if (t.open_only) card.append(el("p", "side", "Only reviews read while still open are in your history so far, which leaves out the quick ones, so no review can be dated until your closed reviews are read."));
+  const told = (pr, date, words, doing) =>
+    state({ Told: { thing: owedJson(pr.thing).Thing, person: pr.handle, date, wait: pr.since, words } }, doing);
+  for (const [late, heading] of [[true, "Won't get it by when they expect"], [false, "You can't give a date yet"]]) {
+    const group = t.people.filter((p) => p.late === late);
+    if (!group.length) continue;
+    card.append(el("h2", "", heading));
+    for (const p of group) {
+      const box = el("section", "person");
+      box.append(el("h3", "", p.name));
+      const list = el("ul", "why");
+      for (const pr of p.promises) {
+        const li = el("li", "", `${pr.what}: ${pr.why}`);
+        li.append(el("small", "", ` ${pr.date}${pr.replay ? ` (${pr.replay})` : ""}; expected ${pr.expected || "when, not known"}${pr.told ? `; ${pr.told}` : ""}`));
+        const label = el("label", "", "The date you gave them ");
+        const day = el("input");
+        day.type = "date";
+        label.append(day);
+        const gave = el("button", "btn", "Gave this date"), none = el("button", "btn", "Said no date yet");
+        gave.type = none.type = "button";
+        gave.disabled = true;
+        day.oninput = () => { gave.disabled = !day.value; };
+        gave.onclick = () => told(pr, day.value, null, "say what you told them");
+        none.onclick = () => told(pr, null, null, "say what you told them");
+        const row = el("div", "side");
+        row.append(label, gave, none);
+        li.append(row);
+        list.append(li);
+      }
+      const sent = el("button", "btn", "Sent as written");
+      sent.type = "button";
+      sent.title = "You sent this sentence: it is kept, and each date in it, or no date yet, is the date you gave them";
+      sent.onclick = async () => { for (const pr of p.promises) await told(pr, pr.by, p.sentence, "say what you told them"); };
+      box.append(list, el("q", "", p.sentence), sent);
+      card.append(box);
+    }
+  }
+  card.append(el("div", "side", `Number ${n} of what you owe`));
+  return card;
+}
+
+// What he told that nothing can check, what is not late on its own (never
+// said to fit: each is judged alone), and inputs the forecast set aside:
+// shown quietly, so what the tell line leaves out can be seen.
+function untold(t) {
+  if (!t || t.error || (!t.alone.length && !t.told.length && !t.set_aside.length)) return [];
+  const box = el("section", "glazed goals");
+  if (t.told.length) {
+    box.append(el("h2", "", "Told, but nothing can check it"));
+    for (const p of t.told) box.append(el("div", "row", `${p.name}: ${p.what}, ${p.told}; back on your list ${p.back}${p.sent ? `. You sent: "${p.sent}"` : ""}`));
+  }
+  if (t.alone.length) {
+    box.append(el("h2", "", "Not late on its own (judged one at a time, not against each other)"));
+    for (const p of t.alone) box.append(el("div", "row", `${p.name}: ${p.what}, ${p.date}, expected ${p.expected}; ${p.replay}${p.told ? `; ${p.told}` : ""}`));
+  }
+  if (t.set_aside.length) {
+    box.append(el("h2", "", "Set aside by the forecast"));
+    for (const why of t.set_aside) box.append(el("div", "row", why));
+  }
+  return [box];
+}
+
 // His goals, in his order: the order he set, then any he has not placed.
 function goalList(a) {
   const live = a.goals.filter((g) => !g.dropped);
@@ -172,7 +257,7 @@ function goalList(a) {
 }
 
 // An owed thing as a fact holds it, in its text form.
-const owedText = (o) => o.Reply ? `reply:${o.Reply}` : `${o.Thing.source}/${o.Thing.kind}:${o.Thing.name}`;
+const owedText = (o) => o === "Tell" ? "tell" : o.Reply ? `reply:${o.Reply}` : `${o.Thing.source}/${o.Thing.kind}:${o.Thing.name}`;
 // The text of his words, from their content blocks.
 function wordsText(words) {
   try { return JSON.parse(words).filter((b) => b.type === "text").map((b) => b.text).join(" "); } catch { return words; }
@@ -191,7 +276,7 @@ function proposals(a, lines) {
   const earlier = el("details", "earlier");
   earlier.append(el("summary", "", `${settled.length} earlier ${settled.length === 1 ? "proposal" : "proposals"}`));
   for (const p of [...open, ...settled]) {
-    const { Goal: g, GoalOrder: o, Serves: sv, Needs: nd } = p.plan;
+    const { Goal: g, GoalOrder: o, Serves: sv, Needs: nd, Away: aw, Told: td } = p.plan;
     let what, missing = [];
     if (g) {
       const was = a.goals.find((x) => x.id === g.id);
@@ -202,6 +287,10 @@ function proposals(a, lines) {
     } else if (sv) {
       what = `${owedName(sv.owed)} serves ${sv.goal ? goalName(sv.goal) : "no goal"}`;
       missing = sv.goal && !his(sv.goal) ? [sv.goal] : [];
+    } else if (aw) {
+      what = `${aw.off === "Everyone" ? "Everyone is off" : "You're away"} from ${aw.from}, back ${aw.back}${aw.holds ? "" : ": taken back"}`;
+    } else if (td) {
+      what = `You told ${td.person.name} when to expect ${owedName({ Thing: td.thing })}: ${td.date || "no date yet"}`;
     } else {
       what = `${owedName(nd.owed)} ${nd.holds ? "waits on" : "no longer waits on"} ${owedName(nd.on)}`;
     }
@@ -285,7 +374,7 @@ function actions(a, lines) {
   left.append(list);
   if (leftTaken) right.append(leftCard(leftTaken));
   if (shown) {
-    right.append(front(shown.l, shown.n, a.goals, !taken));
+    right.append(telling(shown.l) ? tellCard(shown.l, shown.n, a.tell) : front(shown.l, shown.n, a.goals, !taken));
     const goal = shown.l.serves && a.goals.find((g) => g.id === shown.l.serves);
     const more = goal && doing.filter((x) => x !== shown && x.l.serves === goal.id);
     if (more?.length) {
@@ -295,7 +384,7 @@ function actions(a, lines) {
       right.append(box);
     }
   }
-  right.append(goalList(a), ...proposals(a, lines));
+  right.append(...untold(a.tell), goalList(a), ...proposals(a, lines));
   if (a.left?.length) {
     const box = el("details", "glazed goals earlier");
     box.append(el("summary", "", `${a.left.length} left your list in the last day`));

@@ -30,8 +30,11 @@ r7() {
 }
 things() { attention | jq -c '[.lines[] | select(.thing) | .thing]'; }
 
+# The line telling people what won't fit is left out (without_tell):
+# demos/tell-before-leave.sh is its demo.
 brain=order-from-facts
 source "$(dirname "$0")/owed-lib.sh"
+without_tell
 up
 r31
 r32
@@ -75,6 +78,7 @@ echo
 echo "== The same readings, the other way round, on a second brain"
 brain=order-from-facts-2
 source "$(dirname "$0")/owed-lib.sh"
+without_tell
 up
 r7
 r33

@@ -9,13 +9,13 @@ use imbl::{OrdMap, OrdSet};
 
 use super::{State, minted};
 use crate::attention::{
-    Became, Goal, GoalId, GoalOrder, LeftLine, Line, Offered, Owed, Owing, Place, Plan, Proposal,
-    Subject,
+    Became, Day, Goal, GoalId, GoalOrder, LeftLine, Line, Off, Offered, Owed, Owing, Place, Plan,
+    Proposal, Subject, Told, Zone,
 };
 use crate::delivery::Content;
 use crate::fact::{Author, Fact, Rejected, Stated};
 use crate::id::{TaskId, Timestamp};
-use crate::outside::{Stale, Thing};
+use crate::outside::{Handle, Stale, Thing};
 use crate::task::{Abandoner, Mode, Outcome, Task};
 
 /// What the brain holds of Max's attention.
@@ -38,6 +38,11 @@ pub(super) struct Attention {
     /// since when: each stays a line he owes until he dismisses it or the
     /// chat is live again.
     stopped: OrdMap<TaskId, Timestamp>,
+    /// Whether each span away holds, as he last said.
+    pub(super) away: OrdMap<(Day, Day, Off), bool>,
+    /// What he last told each person waiting on him for each thing, and when.
+    pub(super) told: OrdMap<(Thing, Handle), (Told, Timestamp)>,
+    pub(super) zone: Option<Zone>,
 }
 
 impl State {
@@ -56,8 +61,10 @@ impl State {
             | Fact::Serves(_)
             | Fact::Needs(_)
             | Fact::Declined(_)
+            | Fact::Away(_)
+            | Fact::Told(_)
             | Fact::Focus(_) => max,
-            Fact::Proposed(_) => matches!(by, Author::Brain),
+            Fact::Proposed(_) | Fact::Zone(_) => matches!(by, Author::Brain),
             Fact::Ranking(_) => matches!(by, Author::Max | Author::Brain),
             _ => return None,
         })
@@ -67,7 +74,9 @@ impl State {
         let now = record.at;
         match fact {
             Fact::Took(took) => {
-                if self.owed(now).get(&took.owed).is_none() {
+                // Telling people is kept whatever the forecast says now: a
+                // later build may compute it differently (I25).
+                if took.owed != Owed::Tell && !self.owed_lines(now).contains_key(&took.owed) {
                     return Err(Rejected::NotOwed);
                 }
                 self.attention.taken = Some(took.owed.clone());
@@ -122,6 +131,16 @@ impl State {
                 }
                 self.attention.needs.insert(needs.owed.clone(), on);
             }
+            // His time away, what he told, and the machine's zone are kept
+            // as stated: the forecast decides what each means (I25).
+            Fact::Away(away) => {
+                (self.attention.away).insert((away.from, away.back, away.off), away.holds);
+            }
+            Fact::Told(told) => {
+                let key = (told.thing.clone(), told.person.clone());
+                self.attention.told.insert(key, (told.clone(), now));
+            }
+            Fact::Zone(zone) => self.attention.zone = Some(zone.clone()),
             Fact::Proposed(proposal) => {
                 if !self.tasks.contains_key(&proposal.by) {
                     return Err(Rejected::Unknown);
@@ -153,6 +172,11 @@ impl State {
                     Plan::Needs(needs) => {
                         if needs.on == needs.owed {
                             return Err(Rejected::Cycle);
+                        }
+                    }
+                    Plan::Away(_) | Plan::Told(_) => {
+                        if proposal.words.is_none() {
+                            return Err(Rejected::Unheard);
                         }
                     }
                 }
@@ -252,6 +276,7 @@ impl State {
         let a = &self.attention;
         let owing = self.owed(now);
         let owed = |o: &Owed| owing.get(o).is_some();
+        let lines = self.owed_lines(now);
         let holds = |plan: &Plan| match plan {
             Plan::Goal(goal) => a.goals.get(&goal.id) == Some(goal),
             Plan::GoalOrder(order) => a.order.as_ref() == Some(order),
@@ -260,18 +285,29 @@ impl State {
                 let on = a.needs.get(&needs.owed);
                 on.is_some_and(|on| on.contains(&needs.on)) == needs.holds
             }
+            Plan::Away(away) => {
+                let key = (away.from, away.back, away.off);
+                a.away.get(&key).copied().unwrap_or(false) == away.holds
+            }
+            Plan::Told(told) => {
+                let key = (told.thing.clone(), told.person.clone());
+                a.told.get(&key).map(|(t, _)| t.date) == Some(told.date)
+            }
+        };
+        // Whether what it is about is no longer owed: for a telling, the
+        // person no longer waits on him for that thing.
+        let gone = |plan: &Plan| match plan {
+            Plan::Serves(serves) => !owed(&serves.owed),
+            Plan::Needs(needs) => !owed(&needs.owed),
+            Plan::Told(told) => !self.waits_for(&lines, &told.thing, &told.person),
+            Plan::Goal(_) | Plan::GoalOrder(_) | Plan::Away(_) => false,
         };
         let mut listed = Vec::new();
         for kept in a.proposals.values() {
             for (i, (proposal, at)) in kept.iter().enumerate() {
-                let about = match &proposal.plan {
-                    Plan::Serves(serves) => Some(&serves.owed),
-                    Plan::Needs(needs) => Some(&needs.owed),
-                    Plan::Goal(_) | Plan::GoalOrder(_) => None,
-                };
                 let became = match kept.get(i + 1) {
                     Some((_, then)) => Some(Became::Replaced(*then)),
-                    None if about.is_some_and(|o| !owed(o)) => Some(Became::NotOwed),
+                    None if gone(&proposal.plan) => Some(Became::NotOwed),
                     None if holds(&proposal.plan) => continue,
                     None => None,
                 };
@@ -310,7 +346,26 @@ impl State {
     /// waiting on him by name first, then the place of the highest goal in
     /// his order it serves, then the rest; a thing others wait on takes the
     /// best place of what waits on it; within a place, oldest first.
+    ///
+    /// While anyone waits on him by name, it runs the forecast of what
+    /// won't fit ([`State::tell`]); when anyone needs telling, telling them
+    /// is a line of its own, [`Owed::Tell`].
     pub fn owed(&self, now: Timestamp) -> Owing {
+        let mut lines = self.owed_lines(now);
+        let tell = self.tell(now, &lines).map(|(tell, line)| {
+            if let Some(line) = line {
+                lines.insert(Owed::Tell, line);
+            }
+            tell
+        });
+        if let Some(tell) = &tell {
+            tell.soonest(&mut lines);
+        }
+        self.ordered(lines, now, tell)
+    }
+
+    /// Each outside thing and chat Max owes at `now`, unplaced.
+    fn owed_lines(&self, now: Timestamp) -> BTreeMap<Owed, Line> {
         let mut lines: BTreeMap<Owed, Line> = BTreeMap::new();
         for thing in self.things() {
             let Some(known) = self.known(thing, now) else {
@@ -351,6 +406,7 @@ impl State {
                 needs: Vec::new(),
                 serves: None,
                 stopped: None,
+                by: None,
                 owed: owed.clone(),
             };
             lines.insert(owed, line);
@@ -370,11 +426,23 @@ impl State {
                 needs: Vec::new(),
                 serves: None,
                 stopped,
+                by: None,
                 owed: owed.clone(),
             };
             lines.insert(owed, line);
         }
+        lines
+    }
+
+    /// `lines` placed and in order.
+    fn ordered(
+        &self,
+        mut lines: BTreeMap<Owed, Line>,
+        now: Timestamp,
+        tell: Option<crate::attention::Tell>,
+    ) -> Owing {
         let order = self.attention.order.as_ref();
+        let telling = lines.contains_key(&Owed::Tell);
         let position = |goal: &GoalId| {
             let placed = self
                 .attention
@@ -390,7 +458,10 @@ impl State {
                     (self.attention.said_done.get(thing).copied()).filter(|at| *at >= line.entered);
             }
             let on = self.attention.needs.get(&line.owed).into_iter().flatten();
-            line.needs = on.filter(|on| !self.done(on, now)).cloned().collect();
+            line.needs = on
+                .filter(|on| !self.done(on, now, telling))
+                .cloned()
+                .collect();
             line.serves = self.attention.serves.get(&line.owed).copied();
             let unread = matches!(
                 line.known.as_ref().and_then(|k| k.stale.as_ref()),
@@ -407,19 +478,24 @@ impl State {
                 }
             };
         }
-        // A thing others wait on takes the best place of what waits on it.
-        // Places only rise and the edges hold no cycle, so this ends.
+        // A thing others wait on takes the best rank of what waits on it, its
+        // place and the date expected of it. Ranks only rise and the edges
+        // hold no cycle, so this ends.
         loop {
-            let lifts: Vec<(Owed, Place)> = (lines.values())
-                .flat_map(|l| l.needs.iter().map(move |on| (on.clone(), l.place)))
-                .filter(|(on, place)| lines.get(on).is_some_and(|p| p.place > *place))
+            let lifts: Vec<(Owed, Place, Option<Timestamp>)> = (lines.values())
+                .flat_map(|l| (l.needs.iter()).map(move |on| (on.clone(), l.place, l.by, l.rank())))
+                .filter(|(on, .., rank)| lines.get(on).is_some_and(|p| p.rank() > *rank))
+                .map(|(on, place, by, _)| (on, place, by))
                 .collect();
             if lifts.is_empty() {
                 break;
             }
-            for (on, place) in lifts {
-                if let Some(line) = lines.get_mut(&on) {
-                    line.place = line.place.min(place);
+            for (on, place, by) in lifts {
+                if let Some(line) = lines.get_mut(&on)
+                    && (place, by.is_none(), by) < line.rank()
+                {
+                    line.place = place;
+                    line.by = by;
                 }
             }
         }
@@ -433,6 +509,7 @@ impl State {
             left,
             taken,
             ordered: order.is_some(),
+            tell,
         }
     }
 
@@ -470,10 +547,11 @@ impl State {
     /// Whether what an owed thing waits on is done: an outside thing whose
     /// reading has ended, or a chat that owes him nothing now. One the
     /// harness has never read is not done.
-    fn done(&self, owed: &Owed, now: Timestamp) -> bool {
+    fn done(&self, owed: &Owed, now: Timestamp, telling: bool) -> bool {
         match owed {
             Owed::Thing(thing) => (self.known(thing, now)).is_some_and(|k| k.says.ended.is_some()),
             Owed::Reply(task) => (self.tasks.get(task)).is_none_or(|t| t.owed_since().is_none()),
+            Owed::Tell => !telling,
         }
     }
 
@@ -486,6 +564,11 @@ impl State {
         let rest = (self.attention.goals.values()).filter(|g| !goals.iter().any(|o| o.id == g.id));
         goals.extend(rest.collect::<Vec<_>>());
         goals
+    }
+
+    /// The zone the brain last saw his machine keep.
+    pub fn zone(&self) -> Option<&Zone> {
+        self.attention.zone.as_ref()
     }
 
     /// His newest goal order.

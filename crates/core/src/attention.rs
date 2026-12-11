@@ -43,9 +43,21 @@
 //! says it is done ([`Finished`]): where nothing can be read, his word is
 //! its check.
 //!
+//! **What won't fit.** Every person waiting on him by name holds a date on
+//! him. [`crate::state::State::owed`] runs the forecast
+//! ([`harness_forecast`]) over the readings, his review history in them,
+//! his time away ([`Away`]) and what he told each person ([`Told`]), and
+//! when anyone needs telling, owes one line: [`Owed::Tell`], a person
+//! waiting, so in the first row, holding everyone in it. Telling a person
+//! takes them out of it, and so does a reading that ends their wait; the
+//! line leaves when nobody is left. Nothing of it is stored: it is
+//! derived on each read of what he owes.
+//!
 //! Serves: plan invariants I6 (every ask carries a check read by code), I9
 //! (his order from facts and his goal order alone), I10 (at most one thing
-//! taken).
+//! taken), I13 (no date without a passing replay), I14 (every promise at
+//! risk has a line or a date told), I15 (the forecast a function of the
+//! record).
 
 use std::fmt;
 use std::str::FromStr;
@@ -55,21 +67,29 @@ use serde::{Deserialize, Serialize};
 pub use crate::id::GoalId;
 use crate::id::{DeliveryId, TaskId, Timestamp};
 use crate::outside::{Handle, Known, Thing};
+pub use harness_forecast::Forecast;
+pub use harness_forecast::clock::Day;
 
-/// One thing Max owes: an outside thing, or a reply to a chat.
+/// One thing Max owes: telling people what won't fit, an outside thing, or
+/// a reply to a chat.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Owed {
+    /// Telling each person the forecast says needs telling ([`Tell`]).
+    /// First, so of lines that entered together it comes first.
+    Tell,
     Thing(Thing),
     Reply(TaskId),
 }
 
 /// A chat's reply, in text: `reply:<task id>`. An outside thing is its own
-/// text, `<source>/<kind>:<name>`.
+/// text, `<source>/<kind>:<name>`, and telling people is `tell`.
 const REPLY: &str = "reply:";
+const TELL: &str = "tell";
 
 impl fmt::Display for Owed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Owed::Tell => f.write_str(TELL),
             Owed::Thing(thing) => thing.fmt(f),
             Owed::Reply(task) => write!(f, "{REPLY}{task}"),
         }
@@ -80,6 +100,9 @@ impl FromStr for Owed {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Owed, String> {
+        if s == TELL {
+            return Ok(Owed::Tell);
+        }
         match s.strip_prefix(REPLY) {
             Some(task) => task.parse().map(Owed::Reply).map_err(|e| e.to_string()),
             None => s
@@ -168,6 +191,65 @@ pub struct Needs {
     pub holds: bool,
 }
 
+/// Max is away, or everyone is (a public holiday), from `from` until
+/// `back`, the day he is back.
+///
+/// **Fact.** The newest per span and `off` holds; `holds: false` takes it
+/// back. Stated by Max alone; an agent that heard him say it proposes it,
+/// citing his words. Never refused: a span that is not one is shown set
+/// aside by the forecast. Days are his own calendar's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Away {
+    pub from: Day,
+    pub back: Day,
+    pub off: Off,
+    pub holds: bool,
+}
+
+/// Who is off on an [`Away`]'s days.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Off {
+    /// Max: not his working days, and the people waiting still count them.
+    Max,
+    /// Everyone: a public holiday, counted by nobody.
+    Everyone,
+}
+
+/// Max told `person`, who waits on him for `thing`, the date he gave them
+/// (`date`), or, with none, that he cannot give a date yet. When he told
+/// them is the record's own time.
+///
+/// **Fact.** Stated by Max alone, from his face or by accepting an
+/// agent's proposal citing his words. Never refused: what he told is kept
+/// as he gave it, a date already over or inside his leave included, and
+/// the forecast decides where it applies and shows it back. The newest per
+/// thing and handle stands. It holds for the wait it names and that wait
+/// asked again, never for a wait that began after it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told {
+    pub thing: Thing,
+    pub person: Handle,
+    pub date: Option<Day>,
+    /// When the wait he told it for began, as the reading he saw gave it;
+    /// `None` (an agent's proposal): the wait current when he told them.
+    pub wait: Option<Timestamp>,
+    /// The sentence he sent, as it was shown to him when he pressed.
+    pub words: Option<String>,
+}
+
+/// The zone Max lives in, as the brain's machine keeps it: each
+/// `(from, UTC offset)` in milliseconds, in order. His working days and
+/// the dates he is told are days in it.
+///
+/// **Fact.** Stated by the brain at launch, when it differs from the last:
+/// an observation of the machine, so what the record says of days does not
+/// depend on where it is folded. Never refused: a malformed zone is the
+/// forecast's error, shown on its line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Zone {
+    pub offsets: Vec<(i64, i64)>,
+}
+
 /// What an agent offers Max about his goals and what serves them, for him
 /// to accept or decline.
 ///
@@ -197,6 +279,8 @@ pub enum Plan {
     GoalOrder(GoalOrder),
     Serves(Serves),
     Needs(Needs),
+    Away(Away),
+    Told(Told),
 }
 
 /// What a [`Plan`] is about: an agent's newer proposal about the same
@@ -207,6 +291,8 @@ pub enum Subject {
     Order,
     Serves(Owed),
     Needs(Owed, Owed),
+    Away(Day, Day, Off),
+    Told(Thing, Handle),
 }
 
 impl Plan {
@@ -216,6 +302,8 @@ impl Plan {
             Plan::GoalOrder(_) => Subject::Order,
             Plan::Serves(serves) => Subject::Serves(serves.owed.clone()),
             Plan::Needs(needs) => Subject::Needs(needs.owed.clone(), needs.on.clone()),
+            Plan::Away(away) => Subject::Away(away.from, away.back, away.off),
+            Plan::Told(told) => Subject::Told(told.thing.clone(), told.person.clone()),
         }
     }
 }
@@ -262,6 +350,11 @@ pub struct Line {
     /// it and he were mid-conversation. It stays until he dismisses it
     /// ([`Finished`]) or the chat is live again.
     pub stopped: Option<Timestamp>,
+    /// The soonest date anyone waiting expects it by, as the forecast
+    /// computes it ([`crate::state::State::owed`]), or that of what waits on
+    /// it: the first row's order, so the order he works in and the telling
+    /// of what won't fit agree. `None` where no date is known.
+    pub by: Option<Timestamp>,
 }
 
 impl Line {
@@ -271,15 +364,21 @@ impl Line {
         self.needs.is_empty() && self.said_done.is_none()
     }
 
-    /// Its key in the order.
-    pub fn key(&self) -> (Place, Timestamp, &Owed) {
-        (self.place, self.entered, &self.owed)
+    /// Its rank in the order: its place, then soonest expected first, those
+    /// with no date after those with one.
+    pub fn rank(&self) -> (Place, bool, Option<Timestamp>) {
+        (self.place, self.by.is_none(), self.by)
+    }
+
+    /// Its key in the order: its rank, then oldest first.
+    pub fn key(&self) -> ((Place, bool, Option<Timestamp>), Timestamp, &Owed) {
+        (self.rank(), self.entered, &self.owed)
     }
 }
 
 /// Everything Max owes now, in order, what left it in the last day, and
 /// what he has taken.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Owing {
     /// In order; the ready ones are his to do, the rest wait.
     pub lines: Vec<Line>,
@@ -291,6 +390,20 @@ pub struct Owing {
     pub taken: Option<Owed>,
     /// Whether his goal order has been stated.
     pub ordered: bool,
+    /// The forecast of what people wait on him for, while anyone does.
+    pub tell: Option<Tell>,
+}
+
+/// The forecast over everyone waiting on Max by name, and how to state a
+/// [`Told`] for each person it names. Its action's people are the
+/// [`Owed::Tell`] line's.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tell {
+    /// The forecast, or why it cannot run: then the line says so (I14).
+    pub forecast: Result<Forecast, Vec<String>>,
+    /// Each person the forecast names, by the name it uses, with a handle
+    /// of theirs that waits.
+    pub people: std::collections::BTreeMap<String, Handle>,
 }
 
 /// A thing a reading took off what Max owes: merged, closed, someone
