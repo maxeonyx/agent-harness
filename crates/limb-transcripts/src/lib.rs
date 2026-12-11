@@ -44,10 +44,10 @@
 //! readings), or where it could not look (`Unseen`). A `Read` sweep marks
 //! each log where it met something that did not parse `Unread::Malformed`,
 //! in counts by reason: a line that is not an entry, an entry of his with
-//! no readable time, a last line left unfinished since the sweep before.
-//! Each pass that drops
-//! something of his, an entry with no text of his included, says so on
-//! the limb's log.
+//! no readable time, a last line left unfinished since the sweep before,
+//! or a copy that could not be read at all. Each pass that drops something
+//! of his, an entry with no text of his included, says so on the limb's
+//! log.
 //!
 //! What it counts and prints is numbers and paths only: never a word of
 //! Max's, which lives only in values a redaction can purge.
@@ -294,6 +294,8 @@ struct Log {
     unfinished_swept: Option<(u64, u64)>,
     /// What it could not take, by where in the copy.
     lost: BTreeMap<u64, Not>,
+    /// Why it could not be read at all, as of the last pass.
+    failed: Option<String>,
 }
 
 /// A batch said for a log.
@@ -359,6 +361,7 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
             Ok(picked) => picked,
             Err(e) => {
                 eprintln!("transcripts: {thing}: {e}");
+                reader.logs.entry(thing).or_default().failed = Some(e.to_string());
                 continue;
             }
         };
@@ -378,7 +381,8 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
                 log,
                 &mut counts,
             );
-            if let Err(e) = read {
+            log.failed = read.err().map(|e| e.to_string());
+            if let Some(e) = &log.failed {
                 eprintln!("transcripts: {tail}: {e}");
             }
         }
@@ -472,7 +476,8 @@ fn malformed(log: &mut Log) -> Option<String> {
         why.insert("a last line left unfinished".into(), 1);
     }
     log.unfinished_swept = log.unfinished;
-    let why: Vec<String> = why.iter().map(|(why, n)| format!("{why}: {n}")).collect();
+    let mut why: Vec<String> = why.iter().map(|(why, n)| format!("{why}: {n}")).collect();
+    why.extend(log.failed.iter().map(|e| format!("could not be read: {e}")));
     (!why.is_empty()).then(|| why.join("; "))
 }
 

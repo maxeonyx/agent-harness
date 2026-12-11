@@ -385,3 +385,28 @@ fn opencode_lines_only_grow_as_a_session_goes_on() {
     assert_ne!(mark, moved);
     assert!(after.starts_with(&before) && after.len() > before.len());
 }
+
+#[test]
+fn opencode_refuses_a_session_it_cannot_place() {
+    use serde_json::json;
+    let dir = scratch("opencode-orphan");
+    let path = dir.join("opencode.db");
+    let db = opencode_db(&path);
+    // Messages of a session with no row: it could be a sub-agent's.
+    message(
+        &db,
+        "ses_gone",
+        "msg_01",
+        1_000,
+        &[json!({"type": "text", "text": "You are a sub-agent."})],
+    );
+    drop(db);
+    let mut opencode = store(json!({"opencode": [path]}));
+    let (sessions, _) = opencode.sessions();
+    let copy = sessions["ses_gone"][0].clone();
+    let refused = opencode
+        .open("ses_gone", &copy)
+        .err()
+        .map(|e| e.to_string());
+    assert!(refused.is_some_and(|e| e.contains("ses_gone is in no session table")));
+}

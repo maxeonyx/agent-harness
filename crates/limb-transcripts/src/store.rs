@@ -176,16 +176,17 @@ impl Body {
 #[derive(Default)]
 pub struct Copies {
     picked: BTreeMap<String, Picked>,
-    /// Each copy found to be a prefix of the copy read, by its mark: its
-    /// watermark in the copy read, checked again by its window alone.
-    prefixes: BTreeMap<Digest, Prefix>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Picked {
     marks: Vec<Digest>,
     read: usize,
     diverged: Vec<usize>,
+    /// Each of the session's copies found to be a prefix of the copy read,
+    /// by its mark: its watermark in the copy read, checked again by its
+    /// window alone. Only copies still found are kept.
+    prefixes: BTreeMap<Digest, Prefix>,
 }
 
 impl Copies {
@@ -204,14 +205,11 @@ impl Copies {
             new
         });
         let marks: Vec<Digest> = copies.iter().map(|c| c.mark).collect();
-        let picked = match self.picked.get(session) {
-            Some(picked) if picked.marks == marks => picked.clone(),
-            _ => {
-                let picked = self.compare(store, session, &copies, marks)?;
-                self.picked.insert(session.to_owned(), picked.clone());
-                picked
-            }
+        let picked = match self.picked.remove(session) {
+            Some(picked) if picked.marks == marks => picked,
+            was => compare(store, session, &copies, marks, was.unwrap_or_default())?,
         };
+        self.picked.insert(session.to_owned(), picked.clone());
         let read = (copies.get(picked.read).cloned())
             .ok_or_else(|| io::Error::other(format!("{session}: no copy")))?;
         let diverged = (picked.diverged.iter())
@@ -219,57 +217,62 @@ impl Copies {
             .collect();
         Ok((read, diverged))
     }
+}
 
-    fn compare(
-        &mut self,
-        store: &mut dyn Store,
-        session: &str,
-        copies: &[Copy],
-        marks: Vec<Digest>,
-    ) -> io::Result<Picked> {
-        if copies.len() < 2 {
-            return Ok(Picked {
-                marks,
-                read: 0,
-                diverged: Vec::new(),
-            });
-        }
-        let mut bodies = Vec::new();
-        for copy in copies {
-            let body = store.open(session, copy)?;
-            let len = body.size()?;
-            bodies.push((body, len));
-        }
-        let mut read = 0;
-        for (i, (_, len)) in bodies.iter().enumerate() {
-            if *len > bodies[read].1 {
-                read = i;
-            }
-        }
-        let (longest, most) = &bodies[read];
-        let mut diverged = Vec::new();
-        for (i, (body, len)) in bodies.iter().enumerate() {
-            if i == read {
-                continue;
-            }
-            let known = (self.prefixes.get(&copies[i].mark))
-                .filter(|p| p.len <= *most)
-                .map(|p| longest.window(p.len).map(|w| w == p.last))
-                .transpose()?
-                == Some(true);
-            if known {
-                continue;
-            }
-            if longest.same(body, *len)? {
-                self.prefixes.insert(copies[i].mark, longest.prefix(*len)?);
-            } else {
-                diverged.push(i);
-            }
-        }
-        Ok(Picked {
+/// Which of `session`'s copies to read, and which are not a prefix of it,
+/// knowing what `was` picked before.
+fn compare(
+    store: &mut dyn Store,
+    session: &str,
+    copies: &[Copy],
+    marks: Vec<Digest>,
+    was: Picked,
+) -> io::Result<Picked> {
+    let mut prefixes = was.prefixes;
+    prefixes.retain(|mark, _| marks.contains(mark));
+    if copies.len() < 2 {
+        return Ok(Picked {
             marks,
-            read,
-            diverged,
-        })
+            prefixes,
+            ..Picked::default()
+        });
     }
+    let mut bodies = Vec::new();
+    for copy in copies {
+        let body = store.open(session, copy)?;
+        let len = body.size()?;
+        bodies.push((body, len));
+    }
+    let mut read = 0;
+    for (i, (_, len)) in bodies.iter().enumerate() {
+        if *len > bodies[read].1 {
+            read = i;
+        }
+    }
+    let (longest, most) = &bodies[read];
+    let mut diverged = Vec::new();
+    for (i, (body, len)) in bodies.iter().enumerate() {
+        if i == read {
+            continue;
+        }
+        let known = (prefixes.get(&copies[i].mark))
+            .filter(|p| p.len <= *most)
+            .map(|p| longest.window(p.len).map(|w| w == p.last))
+            .transpose()?
+            == Some(true);
+        if known {
+            continue;
+        }
+        if longest.same(body, *len)? {
+            prefixes.insert(copies[i].mark, longest.prefix(*len)?);
+        } else {
+            diverged.push(i);
+        }
+    }
+    Ok(Picked {
+        marks,
+        read,
+        diverged,
+        prefixes,
+    })
 }

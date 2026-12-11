@@ -106,9 +106,13 @@ impl Store for OpenCode {
 
     fn open(&mut self, session: &str, copy: &Copy) -> io::Result<Body> {
         let render = || render(&connect(&copy.path)?, session);
-        render()
-            .map(Body::Bytes)
-            .map_err(|e| io::Error::other(format!("{}: {e}", copy.path.display())))
+        let at = copy.path.display();
+        render().map(Body::Bytes).map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => {
+                io::Error::other(format!("{at}: session {session} is in no session table"))
+            }
+            e => io::Error::other(format!("{at}: {e}")),
+        })
     }
 
     fn line(&self, bytes: &[u8]) -> Result<His, Not> {
@@ -233,14 +237,29 @@ fn marks(db: &Path) -> rusqlite::Result<BTreeMap<String, Digest>> {
 fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
     let _snapshot = conn.unchecked_transaction()?;
     let (legacy, v2, table) = layers(conn)?;
-    let (parent, directory): (Option<String>, Option<String>) = conn
-        .query_row(
-            &format!("SELECT parent_id, directory FROM {table} WHERE id = ?1"),
-            [session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
-        .unwrap_or_default();
+    // A session the newer layer has not taken in is in the older one. One
+    // in neither cannot say whether it is a sub-agent's, so it is not read.
+    let mut found = None;
+    for table in [table, "session"] {
+        found = conn
+            .query_row(
+                &format!("SELECT parent_id, directory FROM {table} WHERE id = ?1"),
+                [session],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if found.is_some() {
+            break;
+        }
+    }
+    let Some((parent, directory)) = found else {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    };
     let data = |text: String| serde_json::from_str(&text).unwrap_or(Value::Null);
     // By id, so a message in both layers is one line.
     let mut lines: BTreeMap<String, (i64, Value)> = BTreeMap::new();
