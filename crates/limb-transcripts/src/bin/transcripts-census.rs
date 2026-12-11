@@ -2,7 +2,7 @@
 //! reading each store through the same seam and rules, and writing
 //! nothing anywhere:
 //!
-//!   transcripts-census SETTINGS [SAMPLE]
+//!   transcripts-census SETTINGS [lines]
 //!
 //! SETTINGS is the set's offer settings as JSON (`{"projects": [...],
 //! "opencode": [...]}`). Per store it prints
@@ -10,15 +10,17 @@
 //! make, what was skipped by reason, the earliest and latest send, and the
 //! copies that are not a prefix of the copy read, which are read as well,
 //! with the sayings only they hold; then the sayings found in more than
-//! one store. With SAMPLE, every
-//! SAMPLE-th send is printed to stderr with where it is (copy, byte
-//! offset, entry), for checking against its source by hand.
+//! one store. With `lines`, every line that is his or is left out for
+//! anything but its type is printed to stderr as JSON, never with its
+//! words: its store, copy, session, line number and entry id, and what
+//! the importer made of it. A sample drawn from them can be judged against
+//! the sources by someone who has not read these rules.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 use std::process::ExitCode;
 
-use harness_limb_transcripts::store::{Body, Copies, Copy, His, Not, Store};
+use harness_limb_transcripts::store::{Copies, Copy, His, Not, Store};
 
 /// A send as the record keys it: when, and its words.
 type Saying = (i64, String);
@@ -38,7 +40,7 @@ struct Census {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let config = args.first().map_or("", String::as_str);
-    let every: u64 = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+    let lines = args.get(1).is_some_and(|a| a == "lines");
     let mut stores = match harness_limb_transcripts::stores(config) {
         Ok(stores) => stores,
         Err(e) => {
@@ -47,9 +49,8 @@ fn main() -> ExitCode {
         }
     };
     let mut seen: BTreeMap<Saying, BTreeSet<&'static str>> = BTreeMap::new();
-    let mut nth = 0;
     for store in &mut stores {
-        let census = count(store.as_mut(), every, &mut nth);
+        let census = count(store.as_mut(), lines);
         let tool = store.tool();
         for saying in &census.sayings {
             seen.entry(saying.clone()).or_default().insert(tool);
@@ -61,7 +62,7 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn count(store: &mut dyn Store, every: u64, nth: &mut u64) -> Census {
+fn count(store: &mut dyn Store, lines: bool) -> Census {
     let mut census = Census::default();
     let (sessions, unreachable) = store.sessions();
     census.errors.extend(unreachable);
@@ -76,12 +77,12 @@ fn count(store: &mut dyn Store, every: u64, nth: &mut u64) -> Census {
                 continue;
             }
         };
-        let read = sends(store, &session, &copy, &mut census, every, nth);
+        let read = sends(store, &session, &copy, &mut census, lines);
         let Ok(read) = read else {
             continue;
         };
         for other in diverged {
-            let Ok(theirs) = sends(store, &session, &other, &mut census, every, nth) else {
+            let Ok(theirs) = sends(store, &session, &other, &mut census, lines) else {
                 continue;
             };
             let only = theirs.difference(&read).count() as u64;
@@ -99,8 +100,7 @@ fn sends(
     session: &str,
     copy: &Copy,
     census: &mut Census,
-    every: u64,
-    nth: &mut u64,
+    show: bool,
 ) -> Result<BTreeSet<Saying>, ()> {
     let body = store.open(session, copy).map_err(|e| {
         census.errors.push(format!("{}: {e}", copy.path.display()));
@@ -109,7 +109,7 @@ fn sends(
     let mut lines = body
         .from(0)
         .map_err(|e| census.errors.push(e.to_string()))?;
-    let mut at = 0u64;
+    let mut number = 0u64;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -124,30 +124,35 @@ fn sends(
             break;
         }
         census.lines += 1;
-        match store.line(&line) {
-            Ok(His {
-                at: when,
-                entry,
-                text,
-                ..
-            }) => {
+        number += 1;
+        let made = store.line(&line);
+        if show && !matches!(made, Err(Not::Type(_))) {
+            let entry = serde_json::from_slice::<serde_json::Value>(&line).ok();
+            let entry = entry.as_ref().and_then(|v| v.get("uuid").or(v.get("id")));
+            let verdict = match &made {
+                Ok(his) => format!(
+                    "his, placed in {}",
+                    his.session.as_deref().unwrap_or(session)
+                ),
+                Err(not) => not.to_string(),
+            };
+            let line = serde_json::json!({
+                "store": store.tool(),
+                "copy": copy.path,
+                "session": session,
+                "line": number,
+                "entry": entry,
+                "verdict": verdict,
+            });
+            eprintln!("{line}");
+        }
+        match made {
+            Ok(His { at, text, .. }) => {
                 census.his += 1;
-                if every > 0 {
-                    *nth += 1;
-                    if (*nth).is_multiple_of(every) {
-                        let shown: String = text.chars().take(100).collect();
-                        let file = match body {
-                            Body::File(_) => copy.path.display().to_string(),
-                            Body::Bytes(_) => format!("{} session {session}", copy.path.display()),
-                        };
-                        eprintln!("{} {file} @{at} {entry} {} {shown:?}", store.tool(), when.0);
-                    }
-                }
-                sayings.insert((when.0, text));
+                sayings.insert((at.0, text));
             }
             Err(not) => *census.not.entry(not).or_default() += 1,
         }
-        at += n as u64;
     }
     census.sayings.extend(sayings.iter().cloned());
     Ok(sayings)
