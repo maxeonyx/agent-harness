@@ -201,7 +201,9 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
     }
     let shared = Arc::new(Shared {
         voice: opening.voice.clone(),
-        sources: readers.iter().map(|r| r.source.clone()).collect(),
+        sources: (readers.iter())
+            .map(|r| (r.source.clone(), r.store.rules()))
+            .collect(),
         said: AtomicU64::new(0),
         standing: Mutex::new(None),
     });
@@ -215,7 +217,8 @@ struct Transcripts(Arc<Shared>);
 /// What the set and its importer share.
 struct Shared {
     voice: Arc<Voice>,
-    sources: Vec<Source>,
+    /// Each source read, and the version of the rules it is read by.
+    sources: BTreeMap<Source, u32>,
     /// How many batches the importer has said: counted once each is
     /// stored, so a standing taken at a count knows of every batch up to
     /// it.
@@ -240,7 +243,7 @@ impl ToolSet for Transcripts {
             instructions: Vec::new(),
             tools: Vec::new(),
             sight: Sight {
-                reads: (self.0.sources.iter())
+                reads: (self.0.sources.keys())
                     .map(|source| Reads {
                         source: source.clone(),
                         every: EVERY,
@@ -256,11 +259,17 @@ impl ToolSet for Transcripts {
     fn apply(&self, rows: &Rows, _connected: bool) {
         let said = self.0.said.load(Ordering::SeqCst);
         let outside = self.0.voice.outside(rows);
-        let ours = |thing: &Thing| self.0.sources.contains(&thing.source);
+        let ours = |thing: &Thing| self.0.sources.contains_key(&thing.source);
+        // A log read by older rules is read again from its start.
+        let current = |tail: &Tail| match &tail.by {
+            Performer::Code { rules, .. } => self.0.sources.get(&tail.thing.source) == Some(rules),
+            _ => false,
+        };
         let standing = Standing {
             said,
             tails: (outside.tails.into_iter())
-                .filter(|(thing, _)| ours(thing))
+                .filter(|(thing, tail)| ours(thing) && current(tail))
+                .map(|(thing, tail)| (thing, tail.upto))
                 .collect(),
             pending: outside.pending.into_iter().filter(ours).collect(),
         };

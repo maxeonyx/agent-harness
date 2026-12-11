@@ -14,7 +14,7 @@ use harness_core::id::{CallId, LimbId, ReplicaId, Timestamp, ValueId};
 use harness_core::limb;
 use harness_core::limb::{Defined, Description, Instruction, LimbDown, LimbKey, LimbRow, Offer};
 use harness_core::live::Live;
-use harness_core::outside::{Prefix, Thing};
+use harness_core::outside::{Tail, Thing};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::schema::{Harness, Record};
 use harness_core::value::Bytes;
@@ -183,8 +183,8 @@ impl Voice {
                         }
                     }
                 }
-                (LimbKey::Tail(thing), LimbRow::Tail(upto)) => {
-                    outside.tails.insert(thing.clone(), *upto);
+                (LimbKey::Tail(thing), LimbRow::Tail(tail)) => {
+                    outside.tails.insert(thing.clone(), tail.clone());
                 }
                 _ => {}
             }
@@ -199,7 +199,7 @@ impl Voice {
                     }
                     Fact::Tail(tail) => {
                         outside.pending.insert(tail.thing.clone());
-                        outside.tails.insert(tail.thing, tail.upto);
+                        outside.tails.insert(tail.thing.clone(), tail);
                     }
                     _ => {}
                 }
@@ -258,7 +258,7 @@ pub struct Outside {
     /// Each thing at the version of its newest reading.
     pub versions: BTreeMap<Thing, Version>,
     /// Each log's watermark.
-    pub tails: BTreeMap<Thing, Prefix>,
+    pub tails: BTreeMap<Thing, Tail>,
     /// The things a reading or watermark on its way is about: neither
     /// included nor refused yet.
     pub pending: BTreeSet<Thing>,

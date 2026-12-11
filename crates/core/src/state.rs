@@ -39,6 +39,7 @@ use crate::task::{
 use crate::value::Bytes;
 
 mod reading;
+mod sayings;
 
 pub use reading::Refused;
 
@@ -3014,7 +3015,10 @@ impl State {
         // Each log's watermark, to the one limb that holds its source's
         // grant: where it resumes.
         for tail in (self.tails()).filter(|t| self.writer(&t.thing.source) == Some(limb)) {
-            rows.insert(LimbKey::Tail(tail.thing.clone()), LimbRow::Tail(tail.upto));
+            rows.insert(
+                LimbKey::Tail(tail.thing.clone()),
+                LimbRow::Tail(tail.clone()),
+            );
         }
         if let Some(by) = self.superseded(limb) {
             rows.insert(LimbKey::Superseded, LimbRow::Superseded { by });

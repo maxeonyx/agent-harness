@@ -11,18 +11,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use imbl::{OrdMap, OrdSet};
+use imbl::OrdMap;
 
 use super::{Mark, State};
 use crate::fact::{Author, Fact, Rejected, Stated};
-use crate::id::Digest;
 use crate::id::{EventId, LimbId, TaskId, Timestamp, ValueId};
 use crate::outside::{
     Handle, Health, Known, Outcome, Performer, Person, PersonId, Reading, Says, Source, Stale,
     Sweep, Tail, Thing, Unread, Unseen,
 };
 use crate::resource::{Change, Observation, ResourceKey, Version};
-use crate::words::{HEAD, OPENS, Place, Said, Saying, SayingId, Who, Whose};
+use crate::words::SayingId;
 
 /// What the brain holds of the outside world.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -33,24 +32,8 @@ pub(super) struct Outside {
     sweeps: OrdMap<Source, Swept>,
     /// Each log's newest watermark.
     tails: OrdMap<Thing, Tail>,
-    /// Every send an importer found, with every place it is recorded and
-    /// whose the store says it is there.
-    imported: OrdMap<SayingId, OrdMap<Place, Whose>>,
-    /// The same sends by what was said: each time they were sent.
-    elsewhere: OrdMap<ValueId, OrdSet<Timestamp>>,
-    /// Max's word on whose a session's sends are (no entry), or a send's.
-    attributed: OrdMap<(Thing, Option<String>), Whose>,
-    /// Each session's first send at a place not a copy.
-    firsts: OrdMap<Thing, SayingId>,
-    /// The sessions of a source each words are the first send of.
-    opening: OrdMap<(Source, ValueId), OrdSet<Thing>>,
-    /// The digest of each send's first [`HEAD`] bytes, where it is longer.
-    heads: OrdMap<ValueId, Digest>,
-    /// The sessions of a source a head begins a send in, not as a copy.
-    begins: OrdMap<(Source, Digest), OrdSet<Thing>>,
-    /// Max's words said first-hand in this brain: to which task, by which
-    /// event.
-    spoken: OrdMap<SayingId, (TaskId, EventId)>,
+    /// Max's words found in other tools, and whose each send is.
+    pub(super) words: super::sayings::Sayings,
     /// Sources no code reads, and why.
     blind: OrdMap<Source, String>,
     /// Each person's newest statement, and when it was made.
@@ -167,11 +150,8 @@ impl State {
                 self.outside.tails.insert(tail.thing.clone(), tail.clone());
                 self.outside.refused.remove(&tail.thing.to_string());
             }
-            Fact::Said(said) => self.sent(said, record),
-            Fact::Attributed(attributed) => {
-                let about = (attributed.session.clone(), attributed.entry.clone());
-                (self.outside.attributed).insert(about, attributed.whose.clone());
-            }
+            Fact::Said(said) => self.outside.words.found(said, record),
+            Fact::Attributed(attributed) => self.outside.words.attribute(attributed, record.at),
             Fact::Blind(blind) => match &blind.why {
                 Some(why) => {
                     self.outside.blind.insert(blind.source.clone(), why.clone());
@@ -587,174 +567,10 @@ impl State {
         holders
     }
 
-    /// A send an importer found: where it is recorded, and what the record
-    /// shows of whose it is across sessions.
-    fn sent(&mut self, said: &Said, record: &Stated) {
-        let id = SayingId {
-            at: said.at,
-            words: said.words,
-        };
-        let place = &said.place;
-        let mut places = self.outside.imported.get(&id).cloned().unwrap_or_default();
-        places.insert(place.clone(), said.whose.clone());
-        self.outside.imported.insert(id, places);
-        let mut times = (self.outside.elsewhere.get(&said.words).cloned()).unwrap_or_default();
-        times.insert(said.at);
-        self.outside.elsewhere.insert(said.words, times);
-        if place.copy {
-            return;
-        }
-        let source = &place.thing.source;
-        let first = self.outside.firsts.get(&place.thing).copied();
-        if first.is_none_or(|first| id < first) {
-            if let Some(first) = first {
-                self.unopen(source.clone(), first.words, &place.thing);
-            }
-            self.outside.firsts.insert(place.thing.clone(), id);
-            let key = (source.clone(), said.words);
-            let mut opened = self.outside.opening.get(&key).cloned().unwrap_or_default();
-            opened.insert(place.thing.clone());
-            self.outside.opening.insert(key, opened);
-        }
-        let bytes = (record.values.iter()).find(|v| v.id() == said.words);
-        if let Some(head) = bytes.and_then(|b| b.get(..HEAD)) {
-            let head = Digest::of(head);
-            self.outside.heads.insert(said.words, head);
-            let key = (source.clone(), head);
-            let mut begun = self.outside.begins.get(&key).cloned().unwrap_or_default();
-            begun.insert(place.thing.clone());
-            self.outside.begins.insert(key, begun);
-        }
-    }
-
-    /// `session` is no longer opened by `words`.
-    fn unopen(&mut self, source: Source, words: ValueId, session: &Thing) {
-        let key = (source, words);
-        if let Some(mut opened) = self.outside.opening.get(&key).cloned() {
-            opened.remove(session);
-            self.outside.opening.insert(key, opened);
-        }
-    }
-
-    /// Whose a send is at `place`, where its store says `stated`: Max's
-    /// word on the send, else on its session; else a program's or an
-    /// agent's as the store says; else not known where its words open, or
-    /// its session's first words open, or its head begins, sends in
-    /// [`OPENS`] sessions of the source; else his.
-    fn whose_at(&self, id: SayingId, place: &Place, stated: &Whose) -> Whose {
-        let attributed =
-            |entry: Option<String>| (self.outside.attributed).get(&(place.thing.clone(), entry));
-        if let Some(his) = attributed(Some(place.entry.clone())).or_else(|| attributed(None)) {
-            return his.clone();
-        }
-        if stated.who != Who::Max {
-            return stated.clone();
-        }
-        let source = &place.thing.source;
-        let unknown = |evidence: String| Whose {
-            who: Who::Unknown,
-            evidence,
-        };
-        let first = self.outside.firsts.get(&place.thing);
-        let opened = |words: ValueId| {
-            (self.outside.opening.get(&(source.clone(), words))).map_or(0, |s| s.len())
-        };
-        if let Some(first) = first
-            && opened(first.words) >= OPENS
-        {
-            let n = opened(first.words);
-            return unknown(format!("its session's first words open {n} sessions"));
-        }
-        let begun = (self.outside.heads.get(&id.words))
-            .and_then(|head| self.outside.begins.get(&(source.clone(), *head)))
-            .map_or(0, |s| s.len());
-        if begun >= OPENS {
-            return unknown(format!(
-                "its first {HEAD} bytes begin sends in {begun} sessions"
-            ));
-        }
-        stated.clone()
-    }
-
-    /// Whose a send found by an importer is: judged at its places not
-    /// copies, or at its copies where it has no other, and his if it is
-    /// at any of them.
-    fn whose(&self, id: SayingId, places: &OrdMap<Place, Whose>) -> Whose {
-        let originals = places.keys().any(|p| !p.copy);
-        let judged: Vec<Whose> = (places.iter())
-            .filter(|(place, _)| !originals || !place.copy)
-            .map(|(place, stated)| self.whose_at(id, place, stated))
-            .collect();
-        let his = judged.iter().find(|w| w.who == Who::Max);
-        (his.or(judged.first()).cloned()).unwrap_or_default()
-    }
-
-    /// Whether a send an importer found is his.
-    fn his(&self, id: SayingId) -> bool {
-        (self.outside.imported.get(&id))
-            .is_some_and(|places| self.whose(id, places).who == Who::Max)
-    }
-
-    /// Everything Max said, here and elsewhere, as one set keyed by when and
-    /// what: each place an importer found it, and each of this brain's own
-    /// deliveries of it as a chat of [`Source::here`]. Only his: what
-    /// [`State::recorded`] holds as someone else's is not here.
-    pub fn sayings(&self) -> Vec<Saying> {
-        (self.recorded().into_iter())
-            .filter(|s| s.whose.who == Who::Max)
-            .collect()
-    }
-
-    /// Every send recorded, here and elsewhere, each with whose it is.
-    pub fn recorded(&self) -> Vec<Saying> {
-        let here = Source::here();
-        let mut all: OrdMap<SayingId, (OrdSet<Place>, Whose)> = (self.outside.imported.iter())
-            .map(|(id, places)| {
-                let whose = self.whose(*id, places);
-                (*id, (places.keys().cloned().collect(), whose))
-            })
-            .collect();
-        for (id, (task, event)) in &self.outside.spoken {
-            let place = Place {
-                thing: Thing {
-                    source: here.clone(),
-                    kind: "chat".into(),
-                    name: task.to_string(),
-                },
-                entry: event.to_string(),
-                cwd: None,
-                copy: false,
-            };
-            // Said to the harness, so his whatever an importer says.
-            let (mut places, _) = all.get(id).cloned().unwrap_or_default();
-            places.insert(place);
-            all.insert(*id, (places, Whose::default()));
-        }
-        (all.into_iter())
-            .map(|(id, (places, whose))| Saying {
-                id,
-                places: places.into_iter().collect(),
-                whose,
-            })
-            .collect()
-    }
-
-    /// When Max first said `words` in another tool, if he did.
-    pub(super) fn said_elsewhere(&self, words: ValueId) -> Option<Timestamp> {
-        let times = self.outside.elsewhere.get(&words)?;
-        (times.iter().copied()).find(|&at| self.his(SayingId { at, words }))
-    }
-
-    /// Every one of Max's words said in another tool, once each.
-    pub fn words_elsewhere(&self) -> impl Iterator<Item = ValueId> + '_ {
-        (self.outside.elsewhere.keys().copied())
-            .filter(|&words| self.said_elsewhere(words).is_some())
-    }
-
     /// Max said `words` first-hand to `to`, as the fact at `mark` delivered
     /// them: a saying of its own, whatever else carried the same words.
     pub(super) fn spoke(&mut self, words: ValueId, to: TaskId, mark: Mark, event: EventId) {
         let id = SayingId { at: mark.at, words };
-        self.outside.spoken.insert(id, (to, event));
+        self.outside.words.spoke(id, to, event);
     }
 }

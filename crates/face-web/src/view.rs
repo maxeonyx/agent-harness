@@ -951,19 +951,22 @@ fn outside(state: &State, now: Timestamp) -> Value {
         .collect();
     // What is recorded, by the source of its first place and whose it is:
     // `Max` is his sayings; the rest is held out of them, kept for a later
-    // word to move.
+    // word to move, and listed with why at `/words`.
     let mut whose: BTreeMap<String, BTreeMap<&str, usize>> = BTreeMap::new();
-    for saying in state.recorded() {
-        let who = match saying.whose.who {
+    for (source, who, n) in state.whose_counts() {
+        let who = match who {
             Who::Max => "Max",
             Who::Program(_) => "Program",
             Who::Agent => "Agent",
             Who::Unknown => "Unknown",
         };
-        let source = (saying.places.first()).map_or(String::new(), |p| p.thing.source.0.clone());
-        *whose.entry(source).or_default().entry(who).or_default() += 1;
+        *whose
+            .entry(source.0.clone())
+            .or_default()
+            .entry(who)
+            .or_default() += n;
     }
-    let sayings = state.sayings().len();
+    let sayings = state.sayings_count();
     json!({
         "known": known,
         "sweeps": sweeps,
@@ -976,5 +979,40 @@ fn outside(state: &State, now: Timestamp) -> Value {
         "shared": shared,
         "sayings": sayings,
         "whose": whose,
+        "held": "/words",
     })
+}
+
+/// Every send found in another tool that is not his words, oldest hold
+/// first: where and when it was sent, its words (the first 300 bytes),
+/// whose it is and what says so, since when it has been held out and, if
+/// it was his before, the session whose send moved it; and the `act`
+/// line that says it is his. `value` reads a value's bytes.
+pub fn held(state: &State, value: &dyn Fn(ValueId) -> Option<Vec<u8>>) -> Value {
+    let held: Vec<Value> = (state.held_out().into_iter())
+        .map(|h| {
+            let saying = &h.saying;
+            let words = value(saying.id.words).map(|bytes| {
+                let cut = &bytes[..bytes.len().min(300)];
+                String::from_utf8_lossy(cut).into_owned()
+            });
+            let place = saying
+                .places
+                .iter()
+                .find(|p| !p.copy)
+                .or(saying.places.first());
+            let correct = place.map(|p| format!("act PORT attribute {} {} max", p.thing, p.entry));
+            json!({
+                "at": saying.id.at.0,
+                "words": words,
+                "places": saying.places,
+                "whose": saying.whose,
+                "since": h.since.0,
+                "because": h.because.as_ref().map(ToString::to_string),
+                "was_his": h.was_his,
+                "correct": correct,
+            })
+        })
+        .collect();
+    json!({ "held": held })
 }

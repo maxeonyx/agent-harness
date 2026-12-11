@@ -28,15 +28,26 @@
 //! wrong call is corrected by a later fact, both ways, with nothing read
 //! again. A send is his when what the store says, what the record shows
 //! across sessions, and what Max said ([`Attributed`]) all leave it his:
-//! his word wins over both, a send's over its session's; a program's or
-//! an agent's send per the store stays theirs; and of the rest, words
-//! that open [`OPENS`] or more sessions of one source (a program's
-//! prompt, a command's template, or a greeting typed each time), and
-//! every send in a session they open, are not known to be his, nor is a
-//! send whose first [`HEAD`] bytes begin sends in that many sessions
-//! (a template he did not write the words of, with his argument after
-//! it). A saying is judged at its original places, or at its copies
-//! where no original is left, and is his if any of those is.
+//! his word on any place of it is final, a send's over its session's; a
+//! program's or an agent's send per the store stays theirs; and of the
+//! rest, a send that opens a session with words that open [`OPENS`] or
+//! more sessions of one source (a program's prompt, or a greeting typed
+//! each time) is not known to be his, nor is a send whose first [`HEAD`]
+//! bytes begin sends in that many sessions (a template he did not write
+//! the words of, with his argument after it). Only that send: what
+//! follows it in its session is judged on its own. A saying is judged at
+//! its original places, or at its copies where no original is left, and
+//! is his if any of those is.
+//!
+//! **Held.** Every send not his is listed ([`Held`]), with what says so
+//! and since when: a send of his that a later send moved out (a third
+//! session opened by the same words) names the session that moved it.
+//!
+//! **Readings.** A [`Said`] names the code that read it and the version
+//! of its rules. A newer version's statement of a send replaces the older
+//! version's places of it, so an importer whose rules changed reads its
+//! logs again once and the record holds what the new rules make of them;
+//! a send whose log is gone keeps its older places.
 //!
 //! **Corrections.** A dictation fix is a [`Fix`] of the words' value, range
 //! for range, so the fixed version is the one passed around and every span
@@ -169,6 +180,20 @@ pub struct SayingId {
     pub at: Timestamp,
     /// What, exactly as said: never a fixed version.
     pub words: ValueId,
+}
+
+/// A send found in another tool that is not his words: derived, never
+/// stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub saying: Saying,
+    /// When the record held it out: when it was found, or when it moved
+    /// out of his words.
+    pub since: Timestamp,
+    /// The session whose send moved it out of his words, where one did.
+    pub because: Option<Thing>,
+    /// It was his words before.
+    pub was_his: bool,
 }
 
 /// One thing sent, every place it is recorded, and whose it is: derived,
