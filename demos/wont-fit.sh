@@ -8,7 +8,7 @@
 # - Eve's request, waiting since some time before Fri 18: when is not known.
 # - Cleo's review, 75% by Wed 23 Dec, his last working day: a miss costs
 #   his whole leave, so her 85% date is the week of 11 Jan: a line.
-# - Fay's question, told Wed 13 Jan, after he is back: no line yet.
+# - Fay's question, told Wed 13 Jan: no line; told, and nothing can check it.
 # Then: telling Ben a date at or after his 85% date clears his line, and
 # telling Ana a date already passed does not; and a promise at risk before
 # stays so until he tells its holder a date, so it does not flicker.
@@ -24,7 +24,7 @@ must '  Dan: question/deploy-checklist' "Dan's question, expected in the leave"
 must '  Eve: request/staging-access' "Eve's request, when she began waiting not known"
 must "I'm away from Thu 24 Dec and back Mon 11 Jan." "the sentence says when he is away"
 must '  Cleo: web#90' "Cleo's review, its 85% date after the leave"
-must_not 'Fay' "no line for Fay's question, told a date after the leave"
+must_not '  Fay: question/cache-design (' "no line for Fay's question: she was told a date"
 echo "$out" | grep -c '^  [A-Z][a-z]*: ' | xargs -I{} echo "  {} lines, one per person"
 
 echo

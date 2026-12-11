@@ -176,6 +176,15 @@ impl Calendar<'_> {
         d.weekday() < 5 && !self.off.contains(&d)
     }
 
+    /// The last working day at or before `d`: the last day he can act on
+    /// something due `d`. Ends because `off` is finite.
+    pub fn last_working(&self, mut d: Day) -> Day {
+        while !self.working(d) {
+            d = Day(d.0 - 1);
+        }
+        d
+    }
+
     /// The working time from `a` to `b`.
     pub fn between(&self, a: Ms, b: Ms) -> Ms {
         let mut total = 0;

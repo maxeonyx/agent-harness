@@ -83,11 +83,19 @@ impl Curve {
             .map(|&(d, _)| d)
     }
 
-    /// The chance an ask that has waited `waited` is answered within `total` of waiting;
-    /// `None` when no ask in the history waited this long unanswered.
+    /// The chance an ask that has waited `waited` unanswered is answered
+    /// within `total` of waiting: none if `total` is already behind it, as
+    /// it was not answered by then; `None` when no ask in the history
+    /// waited this long unanswered.
     pub fn chance_by(&self, waited: Ms, total: Ms) -> Option<f64> {
         let left = self.left_after(waited);
-        (left > 0.0).then(|| 1.0 - self.left_after(total) / left)
+        (left > 0.0).then(|| {
+            if total <= waited {
+                0.0
+            } else {
+                1.0 - self.left_after(total) / left
+            }
+        })
     }
 }
 
@@ -307,7 +315,51 @@ pub fn passes(kept: usize, missed: usize, decided_asks: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::passes;
+    use super::{Curve, passes};
+
+    /// Curves of every shape a history can give, from a fixed seed.
+    fn curves() -> Vec<Curve> {
+        let mut seed: u64 = 1;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        (0..200)
+            .map(|_| {
+                let (mut d, mut share) = (0, 1.0);
+                let steps = (0..next(12))
+                    .map(|_| {
+                        d += 1 + next(10) as i64;
+                        share *= next(100) as f64 / 100.0;
+                        (d, share)
+                    })
+                    .collect();
+                Curve(steps)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chance_is_within_0_and_1_and_waiting_longer_never_raises_it() {
+        for curve in curves() {
+            for total in 0..80 {
+                let mut before = 1.0;
+                for waited in 0..80 {
+                    let Some(c) = curve.chance_by(waited, total) else {
+                        continue;
+                    };
+                    assert!(
+                        (0.0..=1.0).contains(&c),
+                        "chance {c} by {total} after {waited}"
+                    );
+                    assert!(c <= before, "waiting {waited} raised the chance by {total}");
+                    before = c;
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_minimum_counts_asks_not_mornings() {

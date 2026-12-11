@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The forecast's silence means something: "every promise fits" only when
 # every promise has a date its replay allows and that date fits, and no
-# bad input silences the rest. On demos/forecast/inputs.json (made up; see
+# bad input silences the rest; and telling someone anything ends a line
+# no date can check, until his last working day by the date told. On demos/forecast/inputs.json (made up; see
 # demos/forecast/lib.sh), as of Mon 21 Dec 09:00, away Thu 24 Dec, back
 # Mon 11 Jan. Each case edits the inputs and reads the words.
 . "$(dirname "$0")/forecast/lib.sh"
@@ -23,12 +24,27 @@ echo "$out" | grep -E '^  (Cleo|web#90)'
 must '  Cleo: web#90 (no date can be given' "a review with no date, expected before he goes, is a line"
 
 echo
-echo "== Fay was told Wed 13 Jan, after he is back: no line, but not \"fits\" either"
+echo "== Fay was told Wed 13 Jan, and no date can check it: no line, but not \"fits\" either"
 out=$(only question/cache-design | forecast --words)
-echo "$out" | sed '/^Replay/,$d'
-must 'Nobody to tell now' "nobody needs telling yet"
-must "CAN'T TELL YET: no date can be given; it is expected after you're back" "and it says why it is silent"
+echo "$out" | sed '/^Every promise/,$d'
+must 'Nothing to tell.' "telling her ended his part"
+must '  Fay: question/cache-design, told Wed 13 Jan; back Wed 13 Jan' "and it is shown as told but unchecked, with the day it comes back"
 must_not 'every promise fits' "never \"fits\" without a date"
+
+echo
+echo "== An ordinary week (no leave): each undated promise is one line, until he tells its holder anything"
+week=$(jq '.away = []' "$inputs")
+out=$(forecast --words <<<"$week" | action)
+echo "$out" | grep -E '^  [A-Z][a-z]*: '
+must_not '  Fay: question/cache-design (' "Fay, told Wed 13 Jan, is not told again"
+told_all='.told += [{promise: "question/deploy-checklist", date: null, at: .as_of}, {promise: "request/staging-access", date: null, at: .as_of}, {promise: "tools#141", date: "2027-01-29", at: .as_of}, {promise: "web#88", date: "2027-01-29", at: .as_of}, {promise: "web#90", date: "2027-01-29", at: .as_of}]'
+echo "   ... then he tells Dan and Eve he has no date yet, and Ana, Ben and Cleo Fri 29 Jan"
+out=$(jq "$told_all" <<<"$week" | forecast --words | action)
+echo "$out"
+must 'Nothing to tell.' "nothing to tell"
+must_not 'Tell these people' "and no line at all"
+must '  Dan: question/deploy-checklist, told no date yet; back Thu 24 Dec' "told no date yet, Dan's question comes back when he would have expected it"
+must '  Ana: tools#141, told Fri 29 Jan; back Fri 29 Jan' "what no date can check is listed, with the day it comes back"
 
 echo
 echo "== Only Cleo, told Fri 29 Jan, after her 85% date: the one case that may say \"fits\""
@@ -49,16 +65,34 @@ echo "$out" | grep -E '^  (Cleo|web#90)'
 must '  Cleo: web#90 (its 85% date is after the date expected)' "her 85% date is after he is back, so she is told now"
 
 echo
-echo "== The leave's edges, on Dan's question (no date can be given)"
+echo "== The leave's edges, on Dan's question (no date can check what he tells him)"
 for told in 2026-12-23 2027-01-10 2027-01-11; do
   out=$(jq --arg d "$told" '.told += [{promise: "question/deploy-checklist", date: $d, at: .as_of}]' "$inputs" | forecast --words)
-  echo "  told $told: $(grep '^  question/deploy-checklist' <<<"$out" | sed 's/.*\. //')"
+  echo "  told $told: $(grep '^  Dan: question/deploy-checklist' <<<"$out")"
   case $told in
-  2026-12-23) must "Dan: question/deploy-checklist (no date can be given, and it is expected before you go" "Wed 23 Dec, his last working day, is before he goes" ;;
-  2027-01-10) must "Dan: question/deploy-checklist (no date can be given, and it is expected while you're away" "Sun 10 Jan, the day before he is back, is while he is away" ;;
-  2027-01-11) must_not "Dan: question/deploy-checklist" "Mon 11 Jan, the day he is back, needs no line yet" ;;
+  2026-12-23) must "Dan: question/deploy-checklist, told Wed 23 Dec; back Wed 23 Dec" "Wed 23 Dec, his last working day, comes back that day" ;;
+  2027-01-10) must "Dan: question/deploy-checklist, told Sun 10 Jan; back Wed 23 Dec" "Sun 10 Jan, the day before he is back, comes back on his last working day before he goes" ;;
+  2027-01-11) must "Dan: question/deploy-checklist, told Mon 11 Jan; back Mon 11 Jan" "Mon 11 Jan, the day he is back, comes back that day" ;;
   esac
 done
+wed_9=1797969600000 # Wed 23 Dec 09:00
+out=$(jq --argjson t "$wed_9" '.as_of = $t | .told += [{promise: "question/deploy-checklist", date: "2027-01-10", at: 1797796800000}]' "$inputs" | forecast --words)
+echo "  told Sun 10 Jan, as of Wed 23 Dec: $(grep '^  Dan: ' <<<"$out")"
+must "Dan: question/deploy-checklist (no date can check what you told them, and Wed 23 Dec is your last working day by then)" "on Wed 23 Dec it is a line again, before he goes"
+
+echo
+echo "== Taken during the leave, as of Mon 28 Dec: no chance below 0, and the lines wait for him to be back"
+out=$(jq '.as_of = 1798405200000' "$inputs" | forecast --words)
+echo "$out" | grep -E '^You.re away|^  web#90'
+must "You're away until Mon 11 Jan. When you're back, tell these people:" "it says the lines wait for him"
+must 'Expected Wed 23 Dec, 0% by then' "a date already behind an unanswered review has no chance"
+if grep -qE -- '-[0-9]+% by then' <<<"$out"; then echo "  FAIL: a negative chance"; failed=1; else echo "  ok: no negative chance"; fi
+
+echo
+echo "== Two leaves: Ben's 85% date runs past the second, so his sentence names both"
+out=$(jq '.away += [{from: "2027-01-12", back: "2027-01-18"}]' "$inputs" | forecast --words)
+echo "$out" | grep -A1 '^  Ben:'
+must "I'm away from Thu 24 Dec and back Mon 11 Jan, and from Tue 12 Jan and back Mon 18 Jan." "every leave before the date given is named"
 
 echo
 echo "== A told date for a promise nobody waits on any more (answered, gone from the list)"

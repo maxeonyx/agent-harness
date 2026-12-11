@@ -27,11 +27,13 @@
 //! run into his leave puts the 85% date after the leave, and the cost of the
 //! leave is in the test with no number of its own. A promise at risk in the
 //! forecast before (`Inputs::at_risk`) stays at risk until he tells its
-//! holder a date, so a line does not flicker. A promise with no such date
-//! cannot be told to fit: it is a line when they expect it before he is
-//! back from his next time away (or there is none ahead, or nobody knows
-//! when they began waiting), and otherwise is shown as not yet told,
-//! never as fitting. Every line is one person, with the sentence ready.
+//! holder something, so a line does not flicker. A promise with no such
+//! date is never said to fit: it is a line until he tells its holder
+//! something (a date, or that there is none yet), since telling is what
+//! ends his part; then it is shown as told but unchecked, and is a line
+//! again from his last working day by the date told (or, told no date,
+//! the date they would expect), so a date that falls in his leave comes
+//! back before he goes. Every line is one person, with the sentence ready.
 //!
 //! **Bad inputs.** A told date for a promise nobody waits on, a promise
 //! listed twice, or a record outside the zone's data is set aside and shown
@@ -125,13 +127,14 @@ pub enum Since {
     Before(Ms),
 }
 
-/// Max told the holder of `promise` it would be done by `date`, at `at`;
-/// a date told after `Inputs::as_of` is not known to the forecast.
+/// Max told the holder of `promise` it would be done by `date`, or, with
+/// no `date`, that he cannot give one yet, at `at`; what he told after
+/// `Inputs::as_of` is not known to the forecast.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Told {
     pub promise: String,
-    pub date: Day,
+    pub date: Option<Day>,
     pub at: Ms,
 }
 
@@ -141,6 +144,8 @@ pub struct Forecast {
     /// [`digest`] of the inputs it was computed from.
     pub inputs: String,
     pub as_of: Ms,
+    /// The time away `as_of` falls in: lines then wait for him to be back.
+    pub away: Option<Away>,
     pub replay: Replay,
     /// Every promise, by id.
     pub promises: Vec<Dated>,
@@ -157,7 +162,8 @@ pub struct Dated {
     pub what: String,
     /// The date tested: the end of the told day, else the implied date; `None` when nobody knows when they began waiting.
     pub expected: Option<Moment>,
-    pub told: Option<Day>,
+    /// What he last told the holder: a date, or `Some(None)`, that he cannot give one yet.
+    pub told: Option<Option<Day>>,
     pub date: Dating,
     /// The chance it is done by `expected`, where the model can say.
     pub chance: Option<f64>,
@@ -212,11 +218,14 @@ pub enum Verdict {
     StillAtRisk,
     /// The date expected has passed.
     Passed,
-    /// No date can be given, and they expect one before he is back.
+    /// No date can be given, and nobody has told them anything.
     CantTell(Due),
-    /// No date can be given, and they expect one after he is back from his
-    /// next time away: no line yet, and never "fits".
-    CantTellYet,
+    /// No date can be given, and he told them something: no line until
+    /// `act_by`, his last working day by the date told, if any; never "fits".
+    Told { act_by: Option<Day> },
+    /// No date can check what he told them, and `act_by`, his last working
+    /// day by then, has come.
+    ActBy(Day),
 }
 
 /// When a promise with no date is expected, against his next time away.
@@ -225,7 +234,7 @@ pub enum Verdict {
 pub enum Due {
     /// Nobody knows when they began waiting, so the wait may already be long.
     NotKnown,
-    /// He has no time away ahead, so nothing bounds the wait.
+    /// He has no time away ahead.
     NoLeaveAhead,
     BeforeLeave {
         from: Day,
@@ -235,12 +244,16 @@ pub enum Due {
         from: Day,
         back: Day,
     },
+    /// After he is back from his next time away.
+    AfterLeave {
+        back: Day,
+    },
 }
 
 impl Verdict {
     /// Whether its holder needs telling now.
     pub fn line(&self) -> bool {
-        !matches!(self, Verdict::Fits | Verdict::CantTellYet)
+        !matches!(self, Verdict::Fits | Verdict::Told { .. })
     }
 }
 
@@ -346,15 +359,16 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
         if !waited_on {
             set_aside.push(format!(
                 "{id}, told {}: nobody waits on it now",
-                t.date.words()
+                told_words(Some(t.date))
             ));
         }
         waited_on
     });
 
-    let next_away = (inputs.away.iter())
+    let mut ahead: Vec<&Away> = (inputs.away.iter())
         .filter(|a| zone.midnight(a.back) > as_of)
-        .min_by_key(|a| a.from);
+        .collect();
+    ahead.sort_by_key(|a| a.from);
     let promises: Vec<Dated> = listed
         .iter()
         .map(|p| {
@@ -364,9 +378,9 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
                 Kind::Answer => inputs.turnaround.answer,
             };
             let expected = match (told, p.since) {
-                (Some(d), _) => Some(zone.midnight(d.next())),
-                (None, Since::At(t)) => Some(business.add(t, business_days(turnaround))),
-                (None, Since::Before(_)) => None,
+                (Some(Some(d)), _) => Some(zone.midnight(d.next())),
+                (_, Since::At(t)) => Some(business.add(t, business_days(turnaround))),
+                (_, Since::Before(_)) => None,
             };
             let (date, chance) = match (p.kind, p.since) {
                 (Kind::Answer, _) => (Dating::NoDate(NoDate::Kind), None),
@@ -386,8 +400,15 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
                     Verdict::StillAtRisk
                 }
                 (Some(_), Some(_)) => Verdict::Fits,
+                (e, None) if told.is_some() => {
+                    let act_by = e.map(|e| his.last_working(zone.day(e - 1)));
+                    match act_by {
+                        Some(day) if zone.midnight(day) <= as_of => Verdict::ActBy(day),
+                        _ => Verdict::Told { act_by },
+                    }
+                }
                 (None, _) => Verdict::CantTell(Due::NotKnown),
-                (Some(e), None) => cant_tell(zone.day(e - 1), next_away),
+                (Some(e), None) => Verdict::CantTell(due(zone.day(e - 1), &ahead)),
             };
             Dated {
                 id: p.id.clone(),
@@ -405,10 +426,14 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
         })
         .collect();
 
-    let action = lines(&promises, &inputs.away, as_of, &zone);
+    let action = lines(&promises, &ahead, &zone);
+    let away = (inputs.away.iter())
+        .find(|a| zone.midnight(a.from) <= as_of && as_of < zone.midnight(a.back))
+        .cloned();
     Ok(Forecast {
         inputs: digest(inputs),
         as_of,
+        away,
         replay,
         promises,
         action,
@@ -416,16 +441,16 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
     })
 }
 
-/// The verdict on a promise with no date, expected on `day`: a line unless
-/// he is back from his next time away before then, and can tell them then.
-fn cant_tell(day: Day, next_away: Option<&Away>) -> Verdict {
-    match next_away {
-        None => Verdict::CantTell(Due::NoLeaveAhead),
-        Some(&Away { from, back }) if day < from => {
-            Verdict::CantTell(Due::BeforeLeave { from, back })
-        }
-        Some(&Away { from, back }) if day < back => Verdict::CantTell(Due::InLeave { from, back }),
-        Some(_) => Verdict::CantTellYet,
+/// When `day`, the day a promise with no date is expected, falls against
+/// his times away `ahead`, in order.
+fn due(day: Day, ahead: &[&Away]) -> Due {
+    if let Some(&&Away { from, back }) = ahead.iter().find(|a| a.from <= day && day < a.back) {
+        return Due::InLeave { from, back };
+    }
+    match ahead.first() {
+        None => Due::NoLeaveAhead,
+        Some(&&Away { from, back }) if day < from => Due::BeforeLeave { from, back },
+        Some(&&Away { back, .. }) => Due::AfterLeave { back },
     }
 }
 
@@ -477,7 +502,7 @@ fn business_days(days: f64) -> Ms {
 }
 
 /// The lines of the one action: each person with anything to be told, soonest expected first.
-fn lines(promises: &[Dated], away: &[Away], as_of: Ms, zone: &Zone) -> Vec<Line> {
+fn lines(promises: &[Dated], ahead: &[&Away], zone: &Zone) -> Vec<Line> {
     let mut by_person: BTreeMap<&str, Vec<&Dated>> = BTreeMap::new();
     for p in promises.iter().filter(|p| p.verdict.line()) {
         by_person.entry(&p.person).or_default().push(p);
@@ -494,7 +519,7 @@ fn lines(promises: &[Dated], away: &[Away], as_of: Ms, zone: &Zone) -> Vec<Line>
             let line = Line {
                 person: person.to_string(),
                 promises: items.iter().map(|p| p.id.clone()).collect(),
-                sentence: sentence(person, &items, away, as_of, zone),
+                sentence: sentence(person, &items, ahead, zone),
             };
             (first, line)
         })
@@ -504,8 +529,10 @@ fn lines(promises: &[Dated], away: &[Away], as_of: Ms, zone: &Zone) -> Vec<Line>
 }
 
 /// What he could send the person: each thing with the date he can give at
-/// 85%, or that he cannot give one yet, and his next time away if it bears.
-fn sentence(person: &str, items: &[&Dated], away: &[Away], as_of: Ms, zone: &Zone) -> String {
+/// 85%, or that he cannot give one yet, and each time away `ahead` that
+/// bears: the next one if anything has no date, and every one that starts
+/// by the latest date given.
+fn sentence(person: &str, items: &[&Dated], ahead: &[&Away], zone: &Zone) -> String {
     let mut s = format!("Hi {person}, a heads-up on what you're waiting on from me.");
     let mut latest = Ms::MIN;
     let mut undated = false;
@@ -522,18 +549,12 @@ fn sentence(person: &str, items: &[&Dated], away: &[Away], as_of: Ms, zone: &Zon
         };
         s += &format!(" {}: {when}.", capitalised(&p.what));
     }
-    let next = away
-        .iter()
-        .filter(|a| zone.midnight(a.back) > as_of)
-        .min_by_key(|a| a.from);
-    if let Some(a) = next
-        && (undated || latest >= zone.midnight(a.from))
-    {
-        s += &format!(
-            " I'm away from {} and back {}.",
-            a.from.words(),
-            a.back.words()
-        );
+    let bears: Vec<String> = (ahead.iter().enumerate())
+        .filter(|&(i, a)| (undated && i == 0) || latest >= zone.midnight(a.from))
+        .map(|(_, a)| format!("from {} and back {}", a.from.words(), a.back.words()))
+        .collect();
+    if !bears.is_empty() {
+        s += &format!(" I'm away {}.", bears.join(", and "));
     }
     s
 }
@@ -593,8 +614,17 @@ impl Forecast {
             }
             s += "\n";
         }
+        let unchecked: Vec<&Dated> = (self.promises.iter())
+            .filter(|p| matches!(p.verdict, Verdict::Told { .. }))
+            .collect();
         if !self.action.is_empty() {
-            s += "Tell these people:\n";
+            s += &match &self.away {
+                Some(a) => format!(
+                    "You're away until {}. When you're back, tell these people:\n",
+                    a.back.words()
+                ),
+                None => "Tell these people:\n".to_string(),
+            };
             for line in &self.action {
                 let items: Vec<String> = (line.promises.iter())
                     .filter_map(|id| {
@@ -610,10 +640,28 @@ impl Forecast {
                     line.sentence
                 );
             }
-        } else if self.promises.iter().all(|p| p.verdict == Verdict::Fits) {
+        } else if unchecked.is_empty() {
             s += "Nothing to tell: every promise fits.\n";
         } else {
-            s += "Nobody to tell now: what has no date is expected after you're back.\n";
+            s += "Nothing to tell.\n";
+        }
+        if !unchecked.is_empty() {
+            s += "\nTold, but no date can check it; each comes back as a line on the day shown:\n";
+            for p in unchecked {
+                let Verdict::Told { act_by } = p.verdict else {
+                    continue;
+                };
+                s += &format!(
+                    "  {}: {}, told {}; back {}\n",
+                    p.person,
+                    p.id,
+                    told_words(p.told),
+                    act_by.map_or(
+                        "never, as when they began waiting is not known".to_string(),
+                        |d| d.words()
+                    )
+                );
+            }
         }
         s += "\nEvery promise:\n";
         for p in &self.promises {
@@ -621,9 +669,9 @@ impl Forecast {
                 .expected
                 .as_ref()
                 .map_or("not known".to_string(), |e| e.words.clone());
-            let told = p
-                .told
-                .map_or(String::new(), |d| format!(" (told {})", d.words()));
+            let told = p.told.map_or(String::new(), |d| {
+                format!(" (told {})", told_words(Some(d)))
+            });
             let date = match &p.date {
                 Dating::Range { words, .. } => words.clone(),
                 Dating::NoDate(why) => format!("No date: {}", why.words()),
@@ -633,8 +681,10 @@ impl Forecast {
                 .map_or(String::new(), |c| format!(", {:.0}% by then", c * 100.0));
             let verdict = match &p.verdict {
                 Verdict::Fits => "fits".to_string(),
-                Verdict::CantTellYet => format!("CAN'T TELL YET: {}", p.verdict.words()),
-                Verdict::CantTell(_) => format!("CAN'T TELL: {}", p.verdict.words()),
+                Verdict::Told { .. } => format!("TOLD, UNCHECKED: {}", p.verdict.words()),
+                Verdict::CantTell(_) | Verdict::ActBy(_) => {
+                    format!("CAN'T TELL: {}", p.verdict.words())
+                }
                 _ => format!("AT RISK: {}", p.verdict.words()),
             };
             s += &format!(
@@ -654,6 +704,15 @@ impl Forecast {
             );
         }
         s
+    }
+}
+
+/// What he told: "Wed 13 Jan", or "no date yet".
+fn told_words(told: Option<Option<Day>>) -> String {
+    match told {
+        Some(Some(d)) => d.words(),
+        Some(None) => "no date yet".to_string(),
+        None => "nothing".to_string(),
     }
 }
 
@@ -697,10 +756,17 @@ impl Verdict {
                 "no date can be given, and it is expected while you're away, before {}",
                 back.words()
             ),
-            Verdict::CantTellYet => {
-                "no date can be given; it is expected after you're back, so tell them then"
-                    .to_string()
+            Verdict::CantTell(Due::AfterLeave { back }) => format!(
+                "no date can be given, and it is expected after you're back on {}",
+                back.words()
+            ),
+            Verdict::Told { .. } => {
+                "told, and no date can be given to check it against".to_string()
             }
+            Verdict::ActBy(day) => format!(
+                "no date can check what you told them, and {} is your last working day by then",
+                day.words()
+            ),
         }
     }
 }
