@@ -463,6 +463,15 @@ impl State {
         Some((why, swept.read.as_ref().map(|(at, _)| *at)))
     }
 
+    /// Since when `source`'s readings hold every thing that named its
+    /// account, as its newest pass that read it says; `None` if it cannot say.
+    pub fn complete_since(&self, source: &Source) -> Option<Timestamp> {
+        match &self.outside.sweeps.get(source)?.read.as_ref()?.1.outcome {
+            Outcome::Read { complete_since, .. } => *complete_since,
+            Outcome::Unseen(_) => None,
+        }
+    }
+
     /// Every kept sweep, by source: the newest that read it and the newest
     /// that could not, each with when.
     pub fn sweeps(&self) -> impl Iterator<Item = (&Source, Timestamp, &Sweep)> {

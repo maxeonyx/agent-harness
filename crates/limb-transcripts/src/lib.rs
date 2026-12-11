@@ -356,6 +356,7 @@ fn pass(
                 }
             }
             outside::Outcome::Read {
+                complete_since: None,
                 confirmed: Default::default(),
                 unread,
                 withheld: Vec::new(),

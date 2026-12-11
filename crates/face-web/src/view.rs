@@ -880,6 +880,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                 confirmed,
                 unread,
                 withheld,
+                ..
             } => format!(
                 "swept {}: {} unchanged, {} unread, {} withheld",
                 s.source.0,
@@ -1040,8 +1041,9 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
 /// each person to tell with the sentence, the late apart from those no date
 /// can be given, each promise of theirs with why, its date and the replay
 /// that allows it, and what he told; then what was told that nothing can
-/// check, what is not late on its own (never said to fit), and what was
-/// set aside.
+/// check, what is not late on its own or fits with the others (with what
+/// the check with the others says of it), the check's rate and replay,
+/// and what was set aside.
 fn tell(tell: &Tell) -> Value {
     let f = match &tell.forecast {
         Ok(f) => f,
@@ -1080,6 +1082,7 @@ fn tell(tell: &Tell) -> Value {
             "by": by,
             "replay": replay,
             "why": p.why(),
+            "together": f.together(p),
             "told": told,
             "sent": p.told.as_ref().and_then(|t| t.words.clone()),
         })
@@ -1111,7 +1114,7 @@ fn tell(tell: &Tell) -> Value {
         })
         .collect();
     let alone: Vec<Value> = (f.promises.iter())
-        .filter(|p| p.verdict == Verdict::Alone)
+        .filter(|p| matches!(p.verdict, Verdict::Alone | Verdict::Fits))
         .map(promise)
         .collect();
     json!({
@@ -1121,6 +1124,7 @@ fn tell(tell: &Tell) -> Value {
         "people": people,
         "told": told,
         "alone": alone,
+        "bound": f.bound.words().trim_end(),
         "set_aside": f.set_aside,
     })
 }

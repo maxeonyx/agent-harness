@@ -7,7 +7,8 @@
 # he is asked one review each working day at 08:00 and answers it at 11:00,
 # and every other Monday a second at 08:00 that waits to the next day at
 # 15:00. So he does about one a day, and his usual turnaround is three
-# hours. As of Mon 14 Dec 09:45 in Auckland.
+# hours. He is asked nothing in the week of Mon 10 Aug, so those days
+# count for nothing in his rate. As of Mon 14 Dec 09:45 in Auckland.
 . "$(dirname "$0")/forecast/lib.sh"
 
 mon_08=1797188400000 # Mon 14 Dec 08:00
@@ -27,6 +28,7 @@ record() {
     | .complete_since = utc($n0; 0)
     | .reviews = [range($n0; $n1) as $n
         | select(($n + 3) % 7 < 5 and ($off | index(day($n))) == null)
+        | select(day($n) < "2026-08-10" or day($n) > "2026-08-14")
         | {pr: "r\($n)", asked: utc($n; 8), answered: utc($n; 11), gone: null},
           (select(($n + 3) % 7 == 0 and ((($n - $n0) / 7 | floor) % 2) == 0)
             | {pr: "x\($n)", asked: utc($n; 8),
@@ -52,7 +54,7 @@ echo "$out" | sed '/^Replay/,$d'
 must '  Ben: web#2 (won'"'"'t fit with your other reviews: 2 reviews are expected by Mon 14 Dec; at your rate you do about 1.1 in the 1 working days from today to then)' "Ben's line says why, in his rate and the days left"
 must "The review of web#2: I won't get to it by Mon 14 Dec, and I can't give you a date yet." "with the sentence ready"
 must_not '  Ana: web#1' "Ana, first in row 1's order, has no line"
-must 'Checked with the others at your rate of about 1.1 reviews a working day (' "his rate is shown with the days it rests on"
+must 'Checked with the others at your rate of about 1.1 reviews a working day (120 reviews over the 109 working days from Mon 6 Jul to Sun 13 Dec with a review waiting)' "his rate is shown with the days it rests on: only days a review waited"
 must 'in its replay (' "and the check's replay over his history"
 must 'so it is shown' "which passes"
 

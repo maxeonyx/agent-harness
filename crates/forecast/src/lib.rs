@@ -957,7 +957,7 @@ impl Forecast {
                 .chance
                 .map_or(String::new(), |c| format!(", {:.0}% by then", c * 100.0));
             let verdict = match &p.verdict {
-                Verdict::Alone => format!("NOT LATE ON ITS OWN; {}", self.together_words(p)),
+                Verdict::Alone => format!("NOT LATE ON ITS OWN; {}", self.together(p)),
                 Verdict::Fits => format!("FITS: {}", p.together.words()),
                 Verdict::WontFit(_) => format!("WON'T FIT: {}", p.verdict.words()),
                 Verdict::CantTellTogether { .. } => {
@@ -989,10 +989,13 @@ impl Forecast {
         s
     }
 
-    /// Why a promise not late on its own is not said to fit.
-    fn together_words(&self, p: &Dated) -> String {
+    /// What the check with the others says of a promise, and, where it
+    /// fits but is not said to, why.
+    pub fn together(&self, p: &Dated) -> String {
         match &p.together {
-            Together::Fits => format!("it fits with the others, but {}", self.bound.replay_words()),
+            Together::Fits if !self.bound.replay.passes => {
+                format!("it fits with the others, but {}", self.bound.replay_words())
+            }
             Together::Outside => match &self.bound.rate {
                 Err(why) => format!(
                     "not checked with the others: no review rate, as {}",

@@ -330,6 +330,7 @@ impl Reader {
             self.voice.say(batch);
         }
         Outcome::Read {
+            complete_since: None,
             confirmed,
             unread,
             withheld: Vec::new(),

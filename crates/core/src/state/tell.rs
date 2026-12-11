@@ -8,13 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use harness_forecast::clock::Day;
+use harness_forecast::demand::Need;
 use harness_forecast::reviews::Ask;
 use harness_forecast::{self as forecast, Inputs, Kind, Promise, Since};
 
 use super::State;
 use crate::attention::{Line, Off, Owed, Place, Tell};
 use crate::id::Timestamp;
-use crate::outside::{Handle, Involved, Says, Thing};
+use crate::outside::{Handle, Involved, Says, Source, Thing};
 
 /// A reading's party for each time a review was asked of him by name.
 const ASKED: &str = "asked";
@@ -94,17 +95,33 @@ impl State {
                     })
             })
             .collect();
+        let (reviews, sources) = self.reviews(now);
+        // The history is whole since the latest moment each source that
+        // carries it says it holds everything from; any source that cannot
+        // say leaves it open.
+        let complete_since = (sources.iter())
+            .map(|s| self.complete_since(s).map(|t| t.0))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|ts| ts.into_iter().max());
+        let needs = (lines.values())
+            .filter(|l| matches!(l.owed, Owed::Thing(_)))
+            .flat_map(|l| {
+                (l.needs.iter()).map(|on| Need {
+                    promise: l.owed.to_string(),
+                    on: on.to_string(),
+                })
+            })
+            .collect();
         let inputs = Inputs {
             as_of: now.0,
             zone,
             holidays,
             away,
-            // The reader does not yet say since when it has read every
-            // review asked of him, closed ones included, so none is dated.
-            complete_since: None,
-            reviews: self.reviews(now),
+            complete_since,
+            reviews,
             promises: waiting.iter().map(|w| w.promise.clone()).collect(),
             told,
+            needs,
         };
         let result = match a.zone {
             Some(_) => forecast::forecast(&inputs),
@@ -211,9 +228,11 @@ impl State {
 
     /// Every review asked of him by name, from the history the readings
     /// carry: each wait from the first ask after a review of his (an ask
-    /// again before he reviewed is the same wait) to his next review.
-    fn reviews(&self, now: Timestamp) -> Vec<Ask> {
+    /// again before he reviewed is the same wait) to his next review; and
+    /// the sources they came from.
+    fn reviews(&self, now: Timestamp) -> (Vec<Ask>, BTreeSet<Source>) {
         let mut asks = Vec::new();
+        let mut sources = BTreeSet::new();
         for thing in self.things() {
             let Some(known) = self.known(thing, now) else {
                 continue;
@@ -225,6 +244,7 @@ impl State {
             for at in times(says, |r| r == ASKED) {
                 let answered = reviewed.range(at..).next().copied();
                 if waits.insert(answered) {
+                    sources.insert(thing.source.clone());
                     asks.push(Ask {
                         pr: thing.to_string(),
                         asked: at,
@@ -234,7 +254,7 @@ impl State {
                 }
             }
         }
-        asks
+        (asks, sources)
     }
 }
 

@@ -87,6 +87,9 @@ enum Line {
         #[serde(default)]
         unread: BTreeMap<String, outside::Unread>,
         unseen: Option<Unseen>,
+        /// Since when the source's readings hold everything that named its account.
+        #[serde(default)]
+        complete_since: Option<Timestamp>,
     },
     Tail {
         log: String,
@@ -216,10 +219,12 @@ fn batch(
                 withheld,
                 unread,
                 unseen,
+                complete_since,
             } => {
                 let outcome = match unseen {
                     Some(why) => outside::Outcome::Unseen(why),
                     None => outside::Outcome::Read {
+                        complete_since,
                         unread: (unread.into_iter())
                             .map(|(t, why)| Ok((parse(&t)?, why)))
                             .collect::<Result<_, String>>()?,
