@@ -228,8 +228,10 @@ fn marks(db: &Path) -> rusqlite::Result<BTreeMap<String, Digest>> {
         .collect())
 }
 
-/// A session's user messages as lines.
+/// A session's user messages as lines, read in one transaction: as of one
+/// moment, so a message and parts OpenCode wrote together are read together.
 fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
+    let _snapshot = conn.unchecked_transaction()?;
     let (legacy, v2, table) = layers(conn)?;
     let (parent, directory): (Option<String>, Option<String>) = conn
         .query_row(
