@@ -1014,5 +1014,31 @@ pub fn held(state: &State, value: &dyn Fn(ValueId) -> Option<Vec<u8>>) -> Value 
             })
         })
         .collect();
-    json!({ "held": held })
+    // What the importers could not take: each entry of a log, by where it
+    // starts and the store's id for it, and each log the newest sweep of a
+    // source of his words could not read whole (a copy unreadable, a last
+    // line left unfinished).
+    let unreadable: Vec<Value> = (state.tails())
+        .flat_map(|t| t.unreadable.iter().map(move |u| (t, u)))
+        .map(|(t, u)| {
+            json!({
+                "source": t.thing.source,
+                "session": t.thing.to_string(),
+                "at": u.at,
+                "entry": u.entry,
+                "why": u.why,
+            })
+        })
+        .collect();
+    let sources: std::collections::BTreeSet<_> = state.tails().map(|t| &t.thing.source).collect();
+    let unread: Vec<Value> = (state.sweeps())
+        .filter(|(source, ..)| sources.contains(source))
+        .flat_map(|(_, at, sweep)| match &sweep.outcome {
+            Swept::Read { unread, .. } => (unread.iter())
+                .map(|(thing, why)| json!({"log": thing.to_string(), "swept": at.0, "why": why}))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    json!({ "held": held, "unreadable": unreadable, "unread": unread })
 }

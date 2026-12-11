@@ -124,6 +124,10 @@ impl Store for Claude {
     fn line(&self, bytes: &[u8], begun: Option<Timestamp>) -> Result<His, Not> {
         line(bytes, begun)
     }
+
+    fn entry(&self, line: &[u8]) -> Option<String> {
+        crate::store::field(line, "uuid")
+    }
 }
 
 /// Each transcript in `dir` and up to `depth - 1` directories below it,

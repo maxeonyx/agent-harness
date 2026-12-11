@@ -6,7 +6,8 @@
 # - ses_boat, his: a message he typed; a slash command, expanded from his
 #   template, with his argument; one with none; and a command expanded
 #   from a template he no longer has, whose first lines also begin a
-#   message in ses_dock and in ses_yard;
+#   message in ses_dock and in ses_yard; and one whose row is torn, which
+#   no reader can take;
 # - ses_fork1, ses_fork2, ses_fork3, forks of ses_boat: each a copy of his
 #   first message, and one he typed in it;
 # - ses_spare, holding only a copy of a message whose session is gone;
@@ -24,14 +25,17 @@
 #   "hi" stays his;
 # - Max saying, from a tab, that the "hi" of ses_hi1 was his, that ses_hi2
 #   was an agent's, and that the send after its "hi" was his after all;
-# - a fourth "hi" session leaves his word as it was; so does a restart.
+# - a fourth "hi" session leaves his word as it was; so does a restart;
+# - the torn message listed by its session and id from the start, and
+#   still after a restart and a later message in its session.
 # It fails if any rule of the view is taken out: the copies' (the forks'
 # copies would make his first message open four sessions), the opening
 # send's, the head's, the store's word over the record's, a send judged
 # at its originals (the fork's "hi" would keep ses_hi1's his), his if he
 # is at any of them (the test's copy would make the dock lines not
 # known), Max's word, his word on a send over his word on its session,
-# and the session that moved a send out.
+# the session that moved a send out, and the torn entry carried over a
+# restart.
 # Free: no model. On a machine whose face certificate names `localhost`,
 # run it with DRIVE_HOST=localhost.
 set -euo pipefail
@@ -78,6 +82,7 @@ message("ses_boat", t + 1000, "The hull should be cedar strip.")
 message("ses_boat", t + 2000, "Load the `explaining` skill, then explain: the keel")
 message("ses_boat", t + 3000, "Tidy the workspace.")
 message("ses_boat", t + 4000, review + "PR 12")
+db.execute("INSERT INTO message VALUES ('msg_torn', 'ses_boat', ?, ?, ?)", (t + 4500, t + 4500, '{"role": "user", "ti'))
 session("ses_dock", t + 5000)
 message("ses_dock", t + 5000, "Fit the dock lines.")
 message("ses_dock", t + 6000, review + "PR 13")
@@ -209,6 +214,8 @@ echo "== His sayings, and what is held out of them"
 expect "his sayings and the rest by whose" \
   '.sayings == 13 and .whose == {"Max": 13, "Program": 3, "Agent": 1, "Unknown": 3}'
 held
+expect_held "the torn message listed, not dropped" \
+  '[.unreadable[] | [.session, .entry, .why]] == [["opencode.demo-box/session:ses_boat", "msg_torn", "not an entry"]]'
 expect_held "each held send listed with why" \
   '[.held[] | .whose.who | tostring] | sort == (["Agent"] + [range(3) | "{\"Program\":\"opencode run\"}"] + [range(3) | "Unknown"] | sort)'
 
@@ -251,3 +258,19 @@ expect "the same after a restart" \
   '.sayings == 14 and .whose == {"Max": 14, "Program": 3, "Agent": 2, "Unknown": 5}'
 expect_held "and the same held list" \
   '[.held[] | select(.words == "hi") | [.was_his, .because]] | sort == [[false, null], [false, null], [true, "opencode.demo-box/session:ses_hi3"]]'
+
+echo
+echo "== Another message in ses_boat: the torn one still listed"
+python3 - "$opencode/opencode.db" <<'EOF'
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+at = 1796688000000 + 30000
+db.execute("INSERT INTO message VALUES ('msg_varnish', 'ses_boat', ?, ?, ?)", (at, at, json.dumps({"role": "user", "time": {"created": at}})))
+db.execute("INSERT INTO part VALUES ('prt_varnish', 'msg_varnish', 'ses_boat', ?, ?, ?)", (at, at, json.dumps({"type": "text", "text": "Varnish the hull."})))
+db.commit()
+EOF
+expect "his new message taken" \
+  '.sayings == 15 and .whose == {"Max": 15, "Program": 3, "Agent": 2, "Unknown": 5}'
+expect_held "the torn message still listed" \
+  '[.unreadable[] | [.session, .entry, .why]] == [["opencode.demo-box/session:ses_boat", "msg_torn", "not an entry"]]'
+curl -sk "https://127.0.0.1:$(cat "$at/port")/words" | jq -c '.unreadable[]'

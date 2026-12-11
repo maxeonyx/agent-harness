@@ -200,6 +200,10 @@ impl Store for OpenCode {
     fn line(&self, bytes: &[u8], _begun: Option<Timestamp>) -> Result<His, Not> {
         line(bytes, &self.templates)
     }
+
+    fn entry(&self, line: &[u8]) -> Option<String> {
+        crate::store::field(line, "id")
+    }
 }
 
 /// The databases at `place`: it, a file, or the `*.db` in it, a directory,

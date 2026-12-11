@@ -269,6 +269,7 @@ fn batch(
                     thing: log,
                     upto: Prefix { len, last },
                     by,
+                    unreadable: Vec::new(),
                 }));
                 Batch { facts, values }
             }

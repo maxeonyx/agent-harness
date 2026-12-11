@@ -99,6 +99,15 @@ pub trait Store: Send {
     }
     /// What one complete line is, in a copy that began at `begun`.
     fn line(&self, line: &[u8], begun: Option<Timestamp>) -> Result<His, Not>;
+    /// The store's own id for the entry on a line, if the line says one:
+    /// how a line it could not take is named beside its offset.
+    fn entry(&self, line: &[u8]) -> Option<String>;
+}
+
+/// The string `key` of a line that is a JSON object.
+pub fn field(line: &[u8], key: &str) -> Option<String> {
+    let object: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(line).ok()?;
+    Some(object.get(key)?.as_str()?.to_owned())
 }
 
 /// One copy of a session.

@@ -70,7 +70,7 @@ use harness_core::fact::{Batch, Fact};
 use harness_core::id::{Digest, ValueId};
 use harness_core::limb::{self, Offer};
 use harness_core::outside::{
-    self, Performer, Prefix, Reads, Sight, Source, Tail, Thing, Unread, Unseen,
+    self, Performer, Prefix, Reads, Sight, Source, Tail, Thing, Unread, Unreadable, Unseen,
 };
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Said};
@@ -231,7 +231,7 @@ struct Shared {
 /// said.
 struct Standing {
     said: u64,
-    tails: BTreeMap<Thing, Prefix>,
+    tails: BTreeMap<Thing, Tail>,
     /// The logs with a batch on its way.
     pending: BTreeSet<Thing>,
 }
@@ -269,7 +269,6 @@ impl ToolSet for Transcripts {
             said,
             tails: (outside.tails.into_iter())
                 .filter(|(thing, tail)| ours(thing) && current(tail))
-                .map(|(thing, tail)| (thing, tail.upto))
                 .collect(),
             pending: outside.pending.into_iter().filter(ours).collect(),
         };
@@ -313,7 +312,7 @@ struct Log {
     unfinished: Option<(u64, u64)>,
     unfinished_swept: Option<(u64, u64)>,
     /// What it could not take, by where in the copy.
-    lost: BTreeMap<u64, Not>,
+    lost: BTreeMap<u64, Unreadable>,
     /// Why it could not be read at all, as of the last pass.
     failed: Option<String>,
 }
@@ -469,15 +468,11 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
     let outcome = if ok {
         let mut unread = BTreeMap::new();
         for (thing, log) in reader.logs.iter_mut() {
-            let record = standing.tails.get(thing).copied();
+            let record = standing.tails.get(thing).map(|t| t.upto);
             if let (None, None, Some((base, upto))) = (&log.sent, log.held, log.ahead)
                 && base == record
             {
-                let tail = Fact::Tail(Tail {
-                    thing: thing.clone(),
-                    upto,
-                    by: reader.by.clone(),
-                });
+                let tail = Fact::Tail(tail(thing, upto, &reader.by, log));
                 say(
                     shared,
                     log,
@@ -517,10 +512,8 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
 /// injected block, a peer's message) is not here: the limb's log counts it.
 fn malformed(log: &mut Log) -> Option<String> {
     let mut why: BTreeMap<String, u64> = BTreeMap::new();
-    for not in log.lost.values() {
-        if matches!(not, Not::Unparsed | Not::Time) {
-            *why.entry(not.to_string()).or_default() += 1;
-        }
+    for lost in log.lost.values() {
+        *why.entry(lost.why.clone()).or_default() += 1;
     }
     if log.unfinished.is_some() && log.unfinished == log.unfinished_swept {
         why.insert("a last line left unfinished".into(), 1);
@@ -558,7 +551,8 @@ fn read(
     log: &mut Log,
     counts: &mut Counts,
 ) -> io::Result<()> {
-    let record = standing.tails.get(thing).copied();
+    let recorded = standing.tails.get(thing);
+    let record = recorded.map(|t| t.upto);
     if let Some(sent) = &log.sent {
         if sent.said > standing.said || standing.pending.contains(thing) {
             return Ok(());
@@ -598,6 +592,14 @@ fn read(
         from = start();
         log.lost.clear();
         counts.restarted += 1;
+    } else {
+        // What the record says it could not take before here, which a
+        // restarted importer has not read itself.
+        for lost in recorded.iter().flat_map(|t| &t.unreadable) {
+            if lost.at < from.len {
+                log.lost.entry(lost.at).or_insert_with(|| lost.clone());
+            }
+        }
     }
     let most = log.cap.map_or(BATCH_WORDS, |(n, _)| n);
     let began = store.begun(&mut *body.from(0)?);
@@ -644,7 +646,12 @@ fn read(
             }
             Err(not) => {
                 if not.lost() {
-                    log.lost.insert(begun, not.clone());
+                    let lost = Unreadable {
+                        at: begun,
+                        entry: store.entry(&line),
+                        why: not.to_string(),
+                    };
+                    log.lost.insert(begun, lost);
                 }
                 *counts.not.entry(not).or_default() += 1;
             }
@@ -662,11 +669,7 @@ fn read(
     if entries == 0 {
         log.ahead = (upto != record.unwrap_or_else(start)).then_some((record, upto));
     } else {
-        facts.push(Fact::Tail(Tail {
-            thing: thing.clone(),
-            upto,
-            by: by.clone(),
-        }));
+        facts.push(Fact::Tail(tail(thing, upto, by, log)));
         values.sort_by_key(Bytes::id);
         values.dedup_by_key(|v| v.id());
         say(shared, log, upto, entries, Batch { facts, values });
@@ -688,6 +691,17 @@ fn said_in(session: &Thing, named: Option<String>) -> Thing {
         (thing.to_string().parse::<Thing>().as_ref() == Ok(&thing)).then_some(thing)
     });
     named.unwrap_or_else(|| session.clone())
+}
+
+/// Where the record holds `log` once it holds it to `upto`: with every
+/// entry before there that could not be taken.
+fn tail(thing: &Thing, upto: Prefix, by: &Performer, log: &Log) -> Tail {
+    Tail {
+        thing: thing.clone(),
+        upto,
+        by: by.clone(),
+        unreadable: log.lost.range(..upto.len).map(|(_, u)| u.clone()).collect(),
+    }
 }
 
 /// Say `batch` for `log`, carrying it to `upto` with `entries` of Max's
