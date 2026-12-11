@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::attention::{Finished, Goal, GoalOrder, Needs, Plan, Proposal, Serves, Took};
+use crate::attention::{
+    Away, Finished, Goal, GoalOrder, Needs, Plan, Proposal, Serves, Told, Took, Zone,
+};
 use crate::build::Launched;
 use crate::call::CallEvent;
 use crate::delivery::{Content, Delivery};
@@ -177,6 +179,13 @@ pub enum Fact {
     Proposed(Proposal),
     /// He declines what a proposal offers: the plan he saw. From his face.
     Declined(Plan),
+    /// He is away, or everyone is, for some days. His alone.
+    Away(Away),
+    /// He told a person waiting on him when to expect it. His alone.
+    Told(Told),
+    /// The zone his days are in, as the brain's machine keeps it. Stated by
+    /// the brain at launch.
+    Zone(Zone),
     /// From records before his order was computed: folded to nothing.
     Ranking(legacy::Ranking),
     /// From records before [`Fact::Took`]: folded to nothing.
@@ -307,6 +316,7 @@ impl Fact {
                 plan: _,
             })
             | Fact::Declined(_) => {}
+            Fact::Away(_) | Fact::Told(_) | Fact::Zone(_) => {}
             Fact::Serves(Serves { owed: _, goal: _ }) => {}
             Fact::Needs(Needs {
                 owed: _,

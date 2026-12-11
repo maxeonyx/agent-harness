@@ -15,15 +15,15 @@
 echo "== As of Mon 21 Dec 09:00"
 out=$(forecast --words <"$inputs" | sed -n '/^Every promise:/,$p')
 echo "$out"
-must "tools#141 (Ana): the review of tools#141. Expected Thu 17 Dec. No date: reviews waiting 3 working days or more kept their dates" \
+must "tools#141 (Ana): the review of tools#141. Expected Tue 15 Dec. No date: reviews waiting 3 working days or more kept their dates" \
   "Ana's review has no date, and says its replay"
 must "3 working days or more: kept 34 of 52 (15 asks), fails" "the replay that failed"
-must "tools#141 (Ana): the review of tools#141. Expected Thu 17 Dec. No date: reviews waiting 3 working days or more kept their dates 34 of 52 in the replay, too few to tell anyone. AT RISK" \
-  "still at risk without a date"
-must "web#90 (Cleo): the review of web#90. Expected Wed 23 Dec, 75% by then. Mon 21 Dec afternoon – week of 11 Jan." \
+must "tools#141 (Ana): the review of tools#141. Expected Tue 15 Dec. No date: reviews waiting 3 working days or more kept their dates 34 of 52 in the replay, too few to tell anyone. LATE" \
+  "still late without a date: its expected date has passed"
+must "web#90 (Cleo): the review of web#90. Expected Mon 21 Dec, 49% by then. Mon 21 Dec afternoon – week of 11 Jan." \
   "Cleo's review has a range"
 must "under a working day: kept 68 of 76 (76 asks), passes" "because its replay passes"
-must "question/deploy-checklist (Dan): your question on the deploy checklist. Expected Thu 24 Dec. No date: only reviews are dated yet." \
+must "question/deploy-checklist (Dan): your question on the deploy checklist. Expected not known. No date: only reviews have a history to date from yet." \
   "Dan's question has no date, by kind"
 
 echo

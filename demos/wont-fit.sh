@@ -1,44 +1,44 @@
 #!/usr/bin/env bash
-# What won't fit before Max's leave is one action: a line per person with
-# anything at risk, the sentence ready, and no line for what fits.
-# On demos/forecast/inputs.json (made up; see demos/forecast/lib.sh):
-# - Ana's review, waiting since Tue 15 Dec, expected Thu 17: passed.
-# - Ben's review, expected Mon 21 11:00, 6% by then: unlikely.
-# - Dan's question, expected Thu 24 Dec: falls in the leave.
-# - Eve's request, waiting since some time before Fri 18: when is not known.
-# - Cleo's review, 75% by Wed 23 Dec, his last working day: a miss costs
-#   his whole leave, so her 85% date is the week of 11 Jan: a line.
+# What won't fit before Max's leave is one action: a line per person to
+# tell, the people computed to miss their date apart from the people no
+# date can be given, each with why, the sentence ready, and no promise ever
+# said to fit. On demos/forecast/inputs.json (made up; see
+# demos/forecast/lib.sh), as of Mon 21 Dec 09:00, away Thu 24 Dec, back Mon
+# 11 Jan. Reviews are expected his usual turnaround after the ask: the
+# median of his history's curve.
+# - Ana's and Ben's reviews: their expected dates have passed.
+# - Cleo's review: her 85% date runs past his leave, after the date expected.
+# - Dan's question and Eve's request: nothing but reviews has a history, so
+#   no date can be given and none is expected: each is a line.
 # - Fay's question, told Wed 13 Jan: no line; told, and nothing can check it.
-# Then: telling Ben a date at or after his 85% date clears his line, and
-# telling Ana a date already passed does not.
+# Then: telling Ben a date at or after his 85% date clears his line; a date
+# he gives that is already over keeps Ana's line, and says so.
 . "$(dirname "$0")/forecast/lib.sh"
 
 echo "== The action, as of Mon 21 Dec 09:00"
 out=$(forecast --words <"$inputs" | action)
 echo "$out"
-must '  Ana: tools#141' "Ana's review, its expected date passed"
-must '  Ben: web#88' "Ben's review, unlikely by Monday"
+must "Before you go on Thu 24 Dec, tell 5 people: 3 won't get it by when they expect, 2 you can't give a date yet." "the title says what was computed of whom"
+must "Won't get it by when they expect:" "the late, apart"
+must "No date can be given:" "from those no date can be given"
+must '  Ana: tools#141 (the date expected has passed)' "Ana's review, its expected date passed"
+must '  Ben: web#88 (the date expected has passed)' "Ben's review, likewise"
 must "The review of web#88: likely by week of 11 Jan" "Ben's sentence carries the 85% date"
-must '  Dan: question/deploy-checklist' "Dan's question, expected in the leave"
-must '  Eve: request/staging-access' "Eve's request, when she began waiting not known"
+must '  Cleo: web#90 (its 85% date is after the date expected)' "Cleo's review, its 85% date after the leave"
+must '  Dan: question/deploy-checklist (when they expect it is not known; only reviews have a history to date from yet)' "Dan's question, with why"
+must '  Eve: request/staging-access (when they expect it is not known' "Eve's request"
 must "I'm away from Thu 24 Dec and back Mon 11 Jan." "the sentence says when he is away"
-must '  Cleo: web#90' "Cleo's review, its 85% date after the leave"
 must_not '  Fay: question/cache-design (' "no line for Fay's question: she was told a date"
-echo "$out" | grep -c '^  [A-Z][a-z]*: ' | xargs -I{} echo "  {} lines, one per person"
+must_not 'fits' "nothing is said to fit"
 
 echo
-echo "== Ben told Fri 29 Jan, after his 85% date; Ana told Wed 16 Dec, a date already passed"
-out=$(jq '.told += [{promise: "web#88", person: "Ben", date: "2027-01-29", at: .as_of}, {promise: "tools#141", person: "Ana", date: "2026-12-16", at: .as_of}]' "$inputs" |
+echo "== Ben told Fri 29 Jan, after his 85% date; Ana told Wed 16 Dec, a day already over"
+out=$(edit '.told += [told("web#88"; "Ben"; "2027-01-29"; .as_of), told("tools#141"; "Ana"; "2026-12-16"; .as_of)]' "$inputs" |
   forecast --words)
-echo "$out" | grep -E 'web#88|tools#141'
+echo "$out" | grep -E 'web#88|tools#141' || true
+must 'told Wed 16 Dec on Mon 21 Dec, a day already over when you gave it' "the date he gave is kept, and shown as already over"
 out=$(action <<<"$out")
 must_not 'Ben' "Ben's line is gone: the told date holds"
-must '  Ana: tools#141' "Ana's line stays: the date told has passed"
-
-echo
-echo "== With no leave and a 4-day turnaround, Cleo's review fits (87% by Tue 29 Dec)"
-fits=$(jq '.away = [] | .turnaround.review = 4' "$inputs")
-out=$(forecast --words <<<"$fits" | action)
-must_not 'Cleo' "no line for Cleo"
+must '  Ana: tools#141 (the date expected has passed; told Wed 16 Dec on Mon 21 Dec, a day already over' "Ana's line stays, saying why"
 
 verdict

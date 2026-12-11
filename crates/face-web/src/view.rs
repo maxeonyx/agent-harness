@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use harness_core::attention::{Aim, Line, Owed, Place};
+use harness_core::attention::{Aim, Line, Owed, Place, Tell};
 use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
 use harness_core::context::EntryId;
 use harness_core::context::{Began, Dep, Legs};
@@ -22,6 +22,7 @@ use harness_core::task::{
     Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Scope, Task, TaskEvent,
 };
 use harness_face_tab::{DraftRow, FaceKey, FaceRow};
+use harness_forecast::{Dating, Verdict};
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
 use serde_json::{Value, json};
@@ -847,6 +848,23 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         ),
         Fact::Proposed(p) => format!("{} proposed a change to Max's plan", name(p.by)),
         Fact::Declined(_) => "Max declined a proposal".into(),
+        Fact::Away(a) => format!(
+            "{} away from {} back {}{}",
+            match a.off {
+                harness_core::attention::Off::Max => "Max",
+                harness_core::attention::Off::Everyone => "everyone",
+            },
+            a.from.words(),
+            a.back.words(),
+            if a.holds { "" } else { ": taken back" }
+        ),
+        Fact::Told(t) => format!(
+            "Max told {} the date he gave them for {}: {}",
+            t.person.name,
+            t.thing,
+            t.date.map_or("no date yet".into(), |d| d.words())
+        ),
+        Fact::Zone(z) => format!("the zone: {} offsets", z.offsets.len()),
         Fact::Ranking(_) => "a ranking from before Max's order was computed".into(),
         Fact::Focus(_) => "a face's focus from before taking".into(),
         Fact::Page(id, PageEvent::Edited { .. }) => format!("{} edited its page", name(*id)),
@@ -945,6 +963,7 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
                 (state.things()).find(|t| state.known(t, now).is_some_and(|k| k.reading == reading))
             };
             let (task, thing) = match &l.owed {
+                Owed::Tell => (None, None),
                 Owed::Reply(task) => (Some(task.to_string()), None),
                 Owed::Thing(thing) => (None, Some(thing.to_string())),
             };
@@ -1012,6 +1031,96 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
         "goals": goals,
         "ordered": order.map(|o| o.order.iter().map(ToString::to_string).collect::<Vec<_>>()),
         "proposals": proposals,
+        "tell": owing.tell.as_ref().map(tell),
+    })
+}
+
+/// The forecast of what won't fit, as the tell card shows it: the title,
+/// each person to tell with the sentence, the late apart from those no date
+/// can be given, each promise of theirs with why, its date and the replay
+/// that allows it, and what he told; then what was told that nothing can
+/// check, what is not late on its own (never said to fit), and what was
+/// set aside.
+fn tell(tell: &Tell) -> Value {
+    let f = match &tell.forecast {
+        Ok(f) => f,
+        Err(errors) => return json!({ "error": errors }),
+    };
+    let promise = |p: &harness_forecast::Dated| {
+        let (date, by, replay) = match &p.date {
+            Dating::Range {
+                words,
+                by,
+                wait,
+                kept,
+                missed,
+                ..
+            } => (
+                words.clone(),
+                Some(by.to_string()),
+                Some(format!(
+                    "reviews waiting {} kept their dates {kept} of {} in the replay",
+                    wait.words(),
+                    kept + missed
+                )),
+            ),
+            Dating::NoDate(why) => (format!("No date: {}", why.words()), None, None),
+        };
+        let told = (p.told.is_some() || p.earlier.is_some()).then(|| p.told_words());
+        json!({
+            "thing": p.id,
+            "person": p.person,
+            "name": p.name,
+            "handle": tell.people.get(&p.person),
+            "what": p.what,
+            "since": p.since.start(),
+            "expected": p.expected.as_ref().map(|e| &e.words),
+            "date": date,
+            "by": by,
+            "replay": replay,
+            "why": p.why(),
+            "told": told,
+            "sent": p.told.as_ref().and_then(|t| t.words.clone()),
+        })
+    };
+    let people: Vec<Value> = (f.action.iter())
+        .map(|line| {
+            let promises: Vec<Value> = (f.promises.iter())
+                .filter(|p| p.person == line.person && p.verdict.line())
+                .filter(|p| line.promises.contains(&p.id))
+                .map(promise)
+                .collect();
+            json!({
+                "person": line.person,
+                "name": line.name,
+                "late": line.late,
+                "sentence": line.sentence,
+                "promises": promises,
+            })
+        })
+        .collect();
+    let told: Vec<Value> = (f.promises.iter())
+        .filter_map(|p| match p.verdict {
+            Verdict::Told { act_by } => {
+                let mut row = promise(p);
+                row["back"] = json!(act_by.words());
+                Some(row)
+            }
+            _ => None,
+        })
+        .collect();
+    let alone: Vec<Value> = (f.promises.iter())
+        .filter(|p| p.verdict == Verdict::Alone)
+        .map(promise)
+        .collect();
+    json!({
+        "title": (!f.action.is_empty()).then(|| f.headline()),
+        "away": f.away.as_ref().map(|a| a.back.words()),
+        "open_only": f.open_only,
+        "people": people,
+        "told": told,
+        "alone": alone,
+        "set_aside": f.set_aside,
     })
 }
 

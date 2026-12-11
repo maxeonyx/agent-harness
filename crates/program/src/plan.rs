@@ -9,11 +9,13 @@
 //! the call's answer.
 
 use harness_core::attention::{
-    Aim, Goal, GoalId, GoalOrder, Needs, Owed, Owing, Place, Plan, Proposal, Serves,
+    Aim, Away, Day, Goal, GoalId, GoalOrder, Needs, Off, Owed, Owing, Place, Plan, Proposal,
+    Serves, Told,
 };
 use harness_core::fact::Fact;
 use harness_core::id::{DeliveryId, Digest, LimbId, TaskId, Timestamp};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
+use harness_core::outside::{Handle, Source, Thing};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::State;
 use serde_json::{Value, json};
@@ -27,22 +29,27 @@ pub const GOAL: &str = "goal";
 pub const SERVES: &str = "serves";
 pub const NEEDS: &str = "needs";
 pub const ORDER_GOALS: &str = "order_goals";
+pub const AWAY: &str = "away";
+pub const TOLD: &str = "told";
 /// Every tool of the set, which the brain runs itself.
-pub const TOOLS: [&str; 5] = [OWED, GOAL, SERVES, NEEDS, ORDER_GOALS];
+pub const TOOLS: [&str; 7] = [OWED, GOAL, SERVES, NEEDS, ORDER_GOALS, AWAY, TOLD];
 
 const INSTRUCTIONS: &str = "Max's Actions page lists what he owes in an order computed by code, never by an agent: \
 a person waiting on him by name first, then by the highest of his goals each thing serves, in his goal order, then \
 the rest, oldest first. You can read it with `owed`. His goals, their order, what serves them and what waits on what \
 are his alone to state: you propose them, and each proposal shows on his page as yours, beside the words of his it \
 cites, until he accepts or declines it. Propose a goal or value with `goal`, which goal an owed thing serves with \
-`serves`, what must be done before it with `needs`, and an order of his goals with `order_goals`. Cite, as `words`, \
-the id of the message of his you heard that the proposal rests on; an order must cite one.";
+`serves`, what must be done before it with `needs`, and an order of his goals with `order_goals`. When he says he \
+will be away, propose it with `away`; when he says he told someone waiting on him when to expect it, propose it \
+with `told`. Cite, as `words`, the id of the message of his you heard that the proposal rests on; an order, a time \
+away and a telling must cite one.";
 
 /// The set as the brain `limb` offers it.
 pub fn set(limb: LimbId) -> ToolSet {
     let owed = json!({ "type": "string", "description": "An owed thing as `owed` lists it: `<source>/<kind>:<name>`, or `reply:<task id>` for a chat." });
     let goal_id = json!({ "type": "string", "description": "A goal's id, as `owed` lists it." });
     let words = json!({ "type": "string", "description": "The id of a message of Max's to you that this rests on." });
+    let day = json!({ "type": "string", "description": "A day, `YYYY-MM-DD`." });
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| Tool {
         name: name.into(),
         definition: json!({
@@ -113,6 +120,30 @@ pub fn set(limb: LimbId) -> ToolSet {
                 }),
                 &["order", "words"],
             ),
+            tool(
+                AWAY,
+                "Propose that Max is away, or that everyone is off (a public holiday), from one day until the day he is back, as a message of his to you says it.",
+                json!({
+                    "from": day,
+                    "back": { "type": "string", "description": "The day he is back, `YYYY-MM-DD`." },
+                    "everyone": { "type": "boolean", "description": "True for a public holiday." },
+                    "holds": { "type": "boolean", "description": "False takes it back." },
+                    "words": words
+                }),
+                &["from", "back", "words"],
+            ),
+            tool(
+                TOLD,
+                "Propose that Max told a person waiting on him for a thing when to expect it, or that he cannot give a date yet, as a message of his to you says it.",
+                json!({
+                    "thing": { "type": "string", "description": "The thing they wait on, as `owed` lists it." },
+                    "source": { "type": "string", "description": "The source of the person's handle, such as `github.com`." },
+                    "name": { "type": "string", "description": "Their handle there." },
+                    "date": { "type": ["string", "null"], "description": "The date he gave them, `YYYY-MM-DD`, or null for no date yet." },
+                    "words": words
+                }),
+                &["thing", "source", "name", "words"],
+            ),
         ],
     }
 }
@@ -182,6 +213,28 @@ pub fn run(
                 .map(|g| goal(g.as_str().unwrap_or("")))
                 .collect::<Result<Vec<_>, _>>()?,
         }),
+        AWAY => Plan::Away(Away {
+            from: day(text("from"), "from")?,
+            back: day(text("back"), "back")?,
+            off: match value["everyone"].as_bool() {
+                Some(true) => Off::Everyone,
+                _ => Off::Max,
+            },
+            holds: value["holds"].as_bool().unwrap_or(true),
+        }),
+        TOLD => Plan::Told(Told {
+            thing: (text("thing").parse::<Thing>()).map_err(|e| format!("`thing`: {e}"))?,
+            person: Handle {
+                source: Source(text("source").to_owned()),
+                name: text("name").to_owned(),
+            },
+            date: match text("date") {
+                "" => None,
+                d => Some(day(d, "date")?),
+            },
+            wait: None,
+            words: None,
+        }),
         other => return Err(format!("The plan set has no tool `{other}`.")),
     };
     let said = match &plan {
@@ -197,6 +250,12 @@ pub fn run(
         plan,
     });
     Ok((Some(fact), said))
+}
+
+/// A day as `YYYY-MM-DD`.
+fn day(text: &str, key: &str) -> Result<Day, String> {
+    serde_json::from_value(Value::String(text.into()))
+        .map_err(|_| format!("`{key}`: `{text}` is not a day, `YYYY-MM-DD`"))
 }
 
 /// What Max owes and his goals, as an agent reads them.

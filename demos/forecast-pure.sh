@@ -24,13 +24,12 @@ must same "the same forecast, only the inputs' digest differs"
 
 echo
 echo "== A new promise: Gus asked a question at 08:45"
-gus='{id: "question/gus", person: "Gus", what: "your question on the logs", kind: "answer", since: {at: (.as_of - 900000)}}'
-c=$(jq ".promises += [$gus]" "$inputs" | forecast)
+c=$(edit '.promises += [promise("question/gus"; "Gus"; "your question on the logs"; "answer"; {at: (.as_of - 900000)})]' "$inputs" | forecast)
 before=$(jq -S '[.promises[]]' <<<"$a")
 after=$(jq -S '[.promises[] | select(.id != "question/gus")]' <<<"$c")
 out=$([ "$before" = "$after" ] && echo same)
 must same "every other promise is byte for byte as it was"
-out=$(jq -r '.promises[] | select(.id == "question/gus") | "\(.expected.words) \(.risk)"' <<<"$c")
+out=$(jq -r '.promises[] | select(.id == "question/gus") | "\(.expected.words // "not known"): \(.verdict | tostring)"' <<<"$c")
 echo "  Gus: expected $out"
 out=$(jq -r '.inputs' <<<"$c")
 must_not "$(forecast <"$inputs" | jq -r .inputs)" "the inputs' digest changed with them"

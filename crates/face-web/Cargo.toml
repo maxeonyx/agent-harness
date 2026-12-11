@@ -8,6 +8,7 @@ description = "The harness's web face: the task tree, a replica in every tab, an
 [dependencies]
 harness-body = { path = "../body" }
 harness-core = { path = "../core" }
+harness-forecast = { path = "../forecast" }
 harness-face-tab = { path = "../face-tab" }
 harness-substrate = { path = "../substrate" }
 harness-provider = { path = "../provider" }

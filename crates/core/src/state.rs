@@ -39,6 +39,7 @@ use crate::value::Bytes;
 
 mod owed;
 mod reading;
+mod tell;
 
 pub use reading::Refused;
 
@@ -1066,6 +1067,9 @@ impl State {
             | Fact::Needs(_)
             | Fact::Proposed(_)
             | Fact::Declined(_)
+            | Fact::Away(_)
+            | Fact::Told(_)
+            | Fact::Zone(_)
             | Fact::Ranking(_)
             | Fact::Focus(_) => self.fold_attention(record.fact, record)?,
             Fact::Face(replica) => {
@@ -1274,6 +1278,9 @@ impl State {
                 | Fact::Needs(_)
                 | Fact::Proposed(_)
                 | Fact::Declined(_)
+                | Fact::Away(_)
+                | Fact::Told(_)
+                | Fact::Zone(_)
                 | Fact::Ranking(_)
                 | Fact::Focus(_) => unreachable!("decided above"),
             },
