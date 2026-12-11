@@ -16,6 +16,8 @@
 #   -9 before the wait ends: both tabs state the piece sent while it is
 #   down, each kept in the tab. The brain is launched again: it includes
 #   one and refuses the other, and the chat hears the piece once.
+# - The tab's link drops just as it links afresh (as it does on coming
+#   back to front): it ends with one link, not two.
 # - What the splitter put on nothing is one click down, placeable again.
 # - A stretch the brain refuses shows "not taken", still after a reload,
 #   until he sends it again.
@@ -25,6 +27,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 drive() { node dev/drive.mjs "$1" --brain "$brain" "${@:2}"; }
 at=.drive.ignore/$brain
+# What he sees at each step that changes it, 1400 px wide.
+shots=.drive.ignore/shots
+mkdir -p "$shots"
 trap 'drive down >/dev/null 2>&1 || true' EXIT
 drive down --wipe >/dev/null 2>&1 || true
 nice -n 19 cargo build -q --release -p harness-brain --example act
@@ -101,6 +106,7 @@ page=(
   eval '(async () => { (await d.tab()).ws.close(); return "the tab'"'"'s link is cut"; })()'
   eval "$second" key Enter
   eval 'd.until(() => d.rows().some((r) => r.startsWith("Book the dentist") && r.endsWith("-> kept here")), "the stretch shows kept here")'
+  shot "$shots/1-kept-here-offline.png"
   eval 'd.check(d.field() === "", "the field is clear: the tab holds the stretch")'
   eval "'== The page reloads while the network is down, and again once it is back'"
   cdp Page.reload '{}' sleep 1500
@@ -110,7 +116,7 @@ page=(
   eval 'd.until(async () => (await d.view()).box.stretches[0].pieces.length === 3, "the splitter cuts the first stretch in three")'
   eval 'd.until(() => d.rows().some((r) => r === "The dashboard colours are too dark. -> say On it"), "its first piece shows the chat it goes to")'
   eval 'd.check(!d.rows().some((r) => r.endsWith("-> kept here")), "nothing is left kept here")'
-  shot "$at/rows.png"
+  shot "$shots/2-three-rows-placed.png"
 
   eval "'== A second tab opens'"
   tab new eval "$helpers"
@@ -135,11 +141,28 @@ page=(
   eval 'd.until(async () => (await d.tab()).status(window.mine[0]) !== "pending", "the brain has decided this tab'"'"'s send")'
   eval '(async () => { const both = [(await d.tab()).status(window.mine[0]), JSON.parse(localStorage.getItem("demo-second"))]; return d.check(both.filter((s) => s === "included").length === 1 && both.some((s) => s?.refused), "of the two tabs'"'"' sends the brain included one and refused the other: " + JSON.stringify(both)); })()'
   eval 'd.until(() => d.rows().some((r) => r === "The dashboard colours are too dark. -> sent to say On it"), "its row says where it was sent")'
+  shot "$shots/3-piece-sent.png"
+
+  eval '"== His link drops just as the tab links afresh"'
+  eval '(async () => {
+    const t = await d.tab(), Real = window.WebSocket, made = [];
+    window.WebSocket = class extends Real { constructor(...a) { super(...a); made.push(this); } };
+    t.ws.close();
+    while (t.ws.readyState !== Real.CLOSED) await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 100));
+    t.relink();
+    await new Promise((r) => setTimeout(r, 4000));
+    window.WebSocket = Real;
+    const open = made.filter((w) => w.readyState === Real.OPEN).length;
+    return d.check(open === 1, `the tab holds one link, not ${open}`);
+  })()'
 
   eval '"== What went nowhere is one click down"'
   eval 'd.check(document.querySelector("#box .nowhere").innerText === "1 went nowhere", "the box says one piece went nowhere")'
+  eval 'window.went = () => d.rows().filter((r) => r === "say Waiting. -> nothing").length; window.before = went(); "its row is in its stretch"'
   click "#box .nowhere"
-  eval 'd.until(() => d.rows().includes("say Waiting. -> nothing"), "it shows, with where it went, to place again")'
+  eval 'd.until(() => went() === before + 1, "it shows in the list of what went nowhere, with where it went, to place again")'
+  shot "$shots/4-what-went-nowhere.png"
   click "#box .nowhere"
 
   eval '"== The brain refuses a stretch: it stays until he deals with it"'
@@ -147,13 +170,14 @@ page=(
   eval '(async () => { (await d.view()).box.splitter = "0000000000000007.1.0"; d.set("Water the plants."); return "the box will write beside a splitter that does not exist"; })()'
   key Enter
   eval 'd.until(() => d.rows().includes("Water the plants. -> not taken"), "the refused stretch shows, not taken")'
+  shot "$shots/5-refused-stretch.png"
   cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
   eval 'd.until(() => d.rows().includes("Water the plants. -> not taken"), "after a reload it still shows")'
   click "#box .refused button"
   eval 'd.until(async () => (await d.view()).box.stretches.length === 3 && !d.rows().some((r) => r.endsWith("-> not taken")), "sent again, it reaches the brain, and the row goes")'
 )
 CHROME=${CHROME:-$HOME/.cache/puppeteer/chrome/linux-152.0.7977.54/chrome-linux64/chrome} \
-  nice -n 19 node dev/drive.mjs page --brain "$brain" --timeout 120 "${page[@]}" | grep -v '^  \|^console, its last\|^the run' | sed 's/^"\(.*\)"$/\1/'
+  nice -n 19 node dev/drive.mjs page --brain "$brain" --size 1400x900 --timeout 120 "${page[@]}" | grep -v '^  \|^console, its last\|^the run' | sed 's/^"\(.*\)"$/\1/'
 
 echo "== What the brain did"
 drive settle "$chat" >/dev/null
