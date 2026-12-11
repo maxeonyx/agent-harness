@@ -186,8 +186,16 @@ fn attention(
     use harness_core::attention::{Aim, Finished, Goal, GoalOrder, Needs, Serves, Took};
     use harness_core::fact::Fact;
     Some(match word {
-        "took" => |a, _| Some(Fact::Took(Took { owed: a.first()?.parse().ok()? })),
-        "finished" => |a, _| Some(Fact::Finished(Finished { owed: a.first()?.parse().ok()? })),
+        "took" => |a, _| {
+            Some(Fact::Took(Took {
+                owed: a.first()?.parse().ok()?,
+            }))
+        },
+        "finished" => |a, _| {
+            Some(Fact::Finished(Finished {
+                owed: a.first()?.parse().ok()?,
+            }))
+        },
         "goal" => |a, id| {
             Some(Fact::Goal(Goal {
                 id,

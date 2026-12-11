@@ -184,7 +184,9 @@ pub fn run(
             let words: DeliveryId = (text("words").parse())
                 .map_err(|_| "`words` must be the id of a message of Max's that says this order")?;
             if state.delivery(words).is_none_or(|d| d.delivery.to != task) {
-                return Err(format!("`{words}` is not a message Max sent you: cite his own words"));
+                return Err(format!(
+                    "`{words}` is not a message Max sent you: cite his own words"
+                ));
             }
             let fact = Fact::GoalOrder(GoalOrder {
                 order,
