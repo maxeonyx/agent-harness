@@ -86,7 +86,7 @@ owed
 attention | jq -r '.tell.people[] | "  \(.name): \(.promises | map("\(.what): \(.why)") | join("; "))\n    \"\(.sentence)\""'
 check "[[ \$(tell '.lines[0].title') == 'Before you go on '*', tell 4 people: 4 you can'\\''t give a date yet (no review can be dated until your closed reviews are read)' ]]" "the line appears from readings alone, first, saying what the code knows"
 check "[[ \$(names) == 'ana,ben,ben,cleo' ]]" "it holds Ana, Ben, the tracker's ben and Cleo"
-check "[[ \$(tell '.tell.people[] | select(.name == \"cleo\") | .promises[0].why') == *'only reviews read while still open'* ]]" "each review says why it has no date"
+check "[[ \$(tell '.tell.people[] | select(.name == \"cleo\") | .promises[0].why') == *'has not yet said since when it holds every review'* ]]" "each review says why it has no date"
 check "[[ \$(tell '[.tell.people[].late] | any') == false && \$(tell '.tell.alone | length') == 0 ]]" "nobody is said to be late, and nothing to fit"
 
 echo

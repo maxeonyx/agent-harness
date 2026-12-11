@@ -27,7 +27,7 @@ echo "== Only open reviews read: no review is dated, and the title says why"
 out=$(jq '.complete_since = null' "$inputs" | forecast --words)
 echo "$out" | sed '/^Every promise/,$d' | head -3
 must "(no review can be dated until your closed reviews are read)" "the title says the history is open reviews only"
-must "  Cleo: web#90 (when they expect it is not known; only reviews read while still open are in the history so far" "each review says so"
+must "  Cleo: web#90 (when they expect it is not known; the reader has not yet said since when it holds every review asked of you" "each review says so"
 must_not 'likely by' "no date is given from it"
 
 echo
@@ -38,12 +38,12 @@ must 'Nothing to tell.' "telling her ended his part"
 must '  Fay: question/cache-design, told Wed 13 Jan on Mon 21 Dec; back Wed 13 Jan' "shown as told but unchecked, with the day it comes back"
 
 echo
-echo "== Only Cleo, told Fri 29 Jan, after her 85% date: not late on its own, never \"fits\""
+echo "== Only Cleo, told Fri 29 Jan, after her 85% date: not late on its own, and not \"fits\" while the check with the others fails its replay"
 out=$(only web#90 | edit '.told = [told("web#90"; "Cleo"; "2027-01-29"; .as_of)]' | forecast --words)
 echo "$out" | sed '/^Replay/,$d'
-must 'Nothing to tell. Promises are judged one at a time' "it says promises are judged alone"
-must 'NOT LATE ON ITS OWN' "and what it computed"
-must_not 'fits' "and never that it fits"
+must 'Nothing to tell. Not every promise below is known to fit with the others' "it says not every promise is known to fit"
+must 'NOT LATE ON ITS OWN; it fits with the others, but the check with the others kept 0 of 0 in its replay (0 asks), too few to tell anyone' "and what it computed, and why that is not said to fit"
+must_not 'FITS' "so never that it fits"
 
 echo
 echo "== An ordinary week (no leave): each undated promise is one line, until he tells its holder anything"

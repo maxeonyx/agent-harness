@@ -190,7 +190,7 @@ pub struct Calendar<'a> {
 }
 
 impl Calendar<'_> {
-    fn working(&self, d: Day) -> bool {
+    pub fn working(&self, d: Day) -> bool {
         d.weekday() < 5 && !self.off.contains(&d)
     }
 
@@ -215,6 +215,23 @@ impl Calendar<'_> {
             d = d.next();
         }
         total
+    }
+
+    /// The moment `s` of working time before `t`. Ends because `off` is finite.
+    pub fn sub(&self, t: Ms, mut s: Ms) -> Ms {
+        let mut d = self.zone.day(t);
+        while s > 0 {
+            if self.working(d) {
+                let end = t.min(self.zone.midnight(d.next()));
+                let had = end - self.zone.midnight(d);
+                if s <= had {
+                    return end - s;
+                }
+                s -= had.max(0);
+            }
+            d = Day(d.0 - 1);
+        }
+        t
     }
 
     /// The moment `s` of working time after `t`. Ends because `off` is finite.
