@@ -11,6 +11,7 @@ harness-limb-browser = { path = "../limb-browser" }
 harness-limb-builds = { path = "../limb-builds" }
 harness-limb-github = { path = "../limb-github" }
 harness-limb-transcripts = { path = "../limb-transcripts" }
+harness-limb-underview = { path = "../limb-underview" }
 harness-limb-workspace = { path = "../limb-workspace" }
 
 [dev-dependencies]

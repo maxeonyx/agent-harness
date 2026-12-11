@@ -286,7 +286,7 @@ impl Pr {
 
     /// When GitHub last changed anything about it.
     pub fn changed_at(&self) -> Result<Timestamp, String> {
-        iso(&self.updated_at)
+        Timestamp::iso(&self.updated_at)
     }
 
     /// What it says, for the account `me` (Max's login). Each rule rests on
@@ -341,7 +341,7 @@ impl Pr {
                 &event.created_at,
                 (event.requested_reviewer.as_ref()).and_then(|r| r.login.as_deref()),
             ) {
-                asked.insert(login, iso(at)?);
+                asked.insert(login, Timestamp::iso(at)?);
             }
         }
         // Each reviewer's standing review: the opinionated one wins.
@@ -351,7 +351,7 @@ impl Pr {
             if let (Some(by), Some(at)) = (&review.author, &review.submitted_at)
                 && matches!(review.state.as_str(), "APPROVED" | "CHANGES_REQUESTED")
             {
-                decided.insert(&by.login, (review.state.as_str(), iso(at)?));
+                decided.insert(&by.login, (review.state.as_str(), Timestamp::iso(at)?));
             }
         }
         let other = |by: &str| !is_me(by) && by != author;
@@ -539,7 +539,7 @@ impl Pr {
                 parties.push(Involved {
                     who: handle(login),
                     relation: "asked".into(),
-                    since: Some(iso(at)?),
+                    since: Some(Timestamp::iso(at)?),
                 });
             }
         }
@@ -553,7 +553,7 @@ impl Pr {
                         "reviewed: {}",
                         review.state.to_lowercase().replace('_', " ")
                     ),
-                    since: Some(iso(at)?),
+                    since: Some(Timestamp::iso(at)?),
                 });
             }
         }
@@ -620,35 +620,4 @@ impl Pr {
             since,
         })
     }
-}
-
-/// `2026-12-08T03:13:17Z`, as milliseconds since the epoch.
-pub fn iso(s: &str) -> Result<Timestamp, String> {
-    let bad = || format!("not a UTC time: {s:?}");
-    let s = s.strip_suffix('Z').ok_or_else(bad)?;
-    let (date, time) = s.split_once('T').ok_or_else(bad)?;
-    let num = |p: &str| p.parse::<i64>().map_err(|_| bad());
-    let d: Vec<&str> = date.split('-').collect();
-    let t: Vec<&str> = time.split(':').collect();
-    let ([y, m, d], [hh, mm, ss]) = (d.as_slice(), t.as_slice()) else {
-        return Err(bad());
-    };
-    let (y, m, d) = (num(y)?, num(m)?, num(d)?);
-    // Whole seconds, then up to milliseconds of any fraction.
-    let (secs, fraction) = ss.split_once('.').unwrap_or((ss, ""));
-    let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
-    if !digits(fraction) {
-        return Err(bad());
-    }
-    let millis = format!("{:0<3}", &fraction[..fraction.len().min(3)]);
-    let (secs, millis) = (num(secs)?, num(&millis)?);
-    // Days from the civil date (Howard Hinnant's algorithm).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let ms = (((days * 24 + num(hh)?) * 60 + num(mm)?) * 60 + secs) * 1000 + millis;
-    Ok(Timestamp(ms))
 }
