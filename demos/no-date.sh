@@ -5,6 +5,8 @@
 # under 3 working days kept often enough, and for those waiting longer not.
 # - Ana's review has waited 3+ working days: no date, with the replay's
 #   numbers; it is still at risk, by its expected date.
+# - Each replay row counts the asks behind its mornings: the pass rule's
+#   minimum is 10 asks, not 10 mornings.
 # - Cleo's fresh review: a range, because its replay passes.
 # - Dan's question is not a review: no date, by kind.
 # - With only the last 12 reviews of the history: no date, too few answered.
@@ -15,12 +17,12 @@ out=$(forecast --words <"$inputs" | sed -n '/^Every promise:/,$p')
 echo "$out"
 must "tools#141 (Ana): the review of tools#141. Expected Thu 17 Dec. No date: reviews waiting 3 working days or more kept their dates" \
   "Ana's review has no date, and says its replay"
-must "3 working days or more: kept 34 of 52, fails" "the replay that failed"
+must "3 working days or more: kept 34 of 52 (15 asks), fails" "the replay that failed"
 must "tools#141 (Ana): the review of tools#141. Expected Thu 17 Dec. No date: reviews waiting 3 working days or more kept their dates 34 of 52 in the replay, too few to tell anyone. AT RISK" \
   "still at risk without a date"
 must "web#90 (Cleo): the review of web#90. Expected Wed 23 Dec, 75% by then. Mon 21 Dec afternoon – week of 11 Jan." \
   "Cleo's review has a range"
-must "under a working day: kept 68 of 76, passes" "because its replay passes"
+must "under a working day: kept 68 of 76 (76 asks), passes" "because its replay passes"
 must "question/deploy-checklist (Dan): your question on the deploy checklist. Expected Thu 24 Dec. No date: only reviews are dated yet." \
   "Dan's question has no date, by kind"
 

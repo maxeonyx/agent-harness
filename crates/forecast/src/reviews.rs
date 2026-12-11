@@ -16,6 +16,8 @@ use crate::clock::{Calendar, DAY, HOUR, Ms};
 pub const Q: f64 = 0.85;
 /// Fewer answered asks than this before a moment, and no date is given from it (a guess).
 pub const MIN_ANSWERED: usize = 10;
+/// A replay whose dates were decided for fewer asks than this cannot pass (a guess).
+pub const MIN_DECIDED_ASKS: usize = 10;
 
 /// One review asked of Max by name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +193,8 @@ pub struct Tally {
     pub not_yet_known: usize,
     /// Distinct pull requests counted.
     pub asks: usize,
+    /// Distinct pull requests with a date kept or missed: what the pass rule's minimum counts.
+    pub decided_asks: usize,
     pub passes: bool,
 }
 
@@ -252,8 +256,12 @@ pub fn replay(asks: &[Ask], now: Ms, cal: &Calendar) -> Replay {
     let tally = |rows: &mut dyn Iterator<Item = &(Wait, &str, Outcome)>| {
         let mut t = Tally::default();
         let mut prs = BTreeSet::new();
+        let mut decided = BTreeSet::new();
         for &(_, pr, outcome) in rows {
             prs.insert(pr);
+            if matches!(outcome, Outcome::Kept | Outcome::Missed) {
+                decided.insert(pr);
+            }
             *match outcome {
                 Outcome::Kept => &mut t.kept,
                 Outcome::Missed => &mut t.missed,
@@ -263,7 +271,8 @@ pub fn replay(asks: &[Ask], now: Ms, cal: &Calendar) -> Replay {
             } += 1;
         }
         t.asks = prs.len();
-        t.passes = passes(t.kept, t.missed);
+        t.decided_asks = decided.len();
+        t.passes = passes(t.kept, t.missed, t.decided_asks);
         t
     };
     let waits: BTreeSet<Wait> = rows.iter().map(|r| r.0).collect();
@@ -278,17 +287,40 @@ pub fn replay(asks: &[Ask], now: Ms, cal: &Calendar) -> Replay {
 }
 
 /// A replay passes when 85 kept in 100 is still believable from what it
-/// saw: at least 10 dates decided, and 85% under the top of the 90% Wilson
-/// interval of the share kept. Dates kept more often than that are wider
-/// than they need be, which is safe to tell a person, so only keeping too
-/// few fails.
-pub fn passes(kept: usize, missed: usize) -> bool {
+/// saw: dates decided for at least [`MIN_DECIDED_ASKS`] asks, and 85% at or
+/// under the top of the one-sided 90% Wilson interval of the share of
+/// mornings' dates kept. Dates kept more often than that are wider than
+/// they need be, which is safe to tell a person, so only keeping too few
+/// fails. The mornings of one ask are not independent, so the test is
+/// lenient where few asks give many mornings; the minimum counts asks to
+/// bound that.
+pub fn passes(kept: usize, missed: usize, decided_asks: usize) -> bool {
     let n = kept + missed;
-    if n < 10 {
+    if decided_asks < MIN_DECIDED_ASKS || n == 0 {
         return false;
     }
     let (z, n, p) = (1.645_f64, n as f64, kept as f64 / n as f64);
     let top = (p + z * z / (2.0 * n) + z * ((p * (1.0 - p) + z * z / (4.0 * n)) / n).sqrt())
         / (1.0 + z * z / n);
     top >= Q
+}
+
+#[cfg(test)]
+mod tests {
+    use super::passes;
+
+    #[test]
+    fn the_minimum_counts_asks_not_mornings() {
+        assert!(!passes(30, 0, 1), "thirty mornings of one ask");
+        assert!(!passes(30, 0, 9));
+        assert!(passes(30, 0, 10));
+    }
+
+    #[test]
+    fn the_floor_is_a_one_sided_90_percent_wilson_test() {
+        assert!(passes(7, 3, 10));
+        assert!(passes(23, 7, 10));
+        assert!(!passes(22, 8, 10));
+        assert!(!passes(151, 37, 10));
+    }
 }
