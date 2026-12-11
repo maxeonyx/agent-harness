@@ -1,4 +1,4 @@
-//! The `transcripts` tool set: Max's words typed to agents on the limb's
+//! The `transcripts` tool set: every send typed to agents on the limb's
 //! machine, in every store of transcripts it knows, imported into the
 //! brain as sayings ([`harness_core::words::Said`]).
 //!
@@ -7,7 +7,8 @@
 //! source per store, `<tool>.<machine>` ([`Sight`]), which makes this limb
 //! the one writer of those sources' facts. Every two seconds it looks at
 //! each session of each store, and reads the complete lines past how far
-//! the brain's record holds it. Each of Max's entries becomes a `Said`,
+//! the brain's record holds it. Each send becomes a `Said`, with whose
+//! its store says it is (the record decides which are his),
 //! stated in one batch with the [`Tail`] that passes it, so the record
 //! never holds a watermark ahead of its words. The session id names the
 //! log, not where it is, since a session moves and has copies: the longest
@@ -439,7 +440,7 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
             not.join(", ")
         };
         eprintln!(
-            "transcripts: {}: {} lines read in {:.1} s, {} of Max's words, {} logs read again from the start, {} batches not taken, {} logs held; not his: {}",
+            "transcripts: {}: {} lines read in {:.1} s, {} sends, {} logs read again from the start, {} batches not taken, {} logs held; not his: {}",
             reader.source.0,
             counts.lines,
             began.elapsed().as_secs_f64(),
@@ -628,6 +629,7 @@ fn read(
                         cwd: his.cwd,
                     },
                     by: by.clone(),
+                    whose: his.whose,
                 }));
                 values.push(bytes);
             }

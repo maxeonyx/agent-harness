@@ -20,6 +20,7 @@ use harness_core::state::{Ended, Hold, State, Waiting};
 use harness_core::task::{
     Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Scope, Task, TaskEvent,
 };
+use harness_core::words::Who;
 use harness_face_tab::{DraftRow, FaceKey, FaceRow};
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
@@ -862,7 +863,11 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             Swept::Unseen(why) => format!("swept {}: cannot read it, {why:?}", s.source.0),
         },
         Fact::Tail(t) => format!("imported {} up to byte {}", t.thing, t.upto.len),
-        Fact::Said(s) => format!("Max's words from {}", s.place.thing),
+        Fact::Said(s) => format!("words sent in {}", s.place.thing),
+        Fact::Attributed(a) => match &a.entry {
+            Some(entry) => format!("Max says whose {entry} in {} is", a.session),
+            None => format!("Max says whose {} is", a.session),
+        },
         Fact::Fix(_) => "a fix of Max's words".into(),
         Fact::Redacted(r) => format!("redacted: {}", r.why),
         Fact::Blind(b) => match &b.why {
@@ -944,6 +949,18 @@ fn outside(state: &State, now: Timestamp) -> Value {
     let shared: Vec<Value> = (state.shared_handles().into_iter())
         .map(|(handle, people)| json!({"handle": handle, "people": people}))
         .collect();
+    // What is recorded, by whose it is: `Max` is his sayings; the rest is
+    // held out of them, kept for a later word to move.
+    let mut whose: BTreeMap<String, usize> = BTreeMap::new();
+    for saying in state.recorded() {
+        let who = match saying.whose.who {
+            Who::Max => "Max",
+            Who::Program(_) => "Program",
+            Who::Agent => "Agent",
+            Who::Unknown => "Unknown",
+        };
+        *whose.entry(who.into()).or_default() += 1;
+    }
     let sayings = state.sayings().len();
     json!({
         "known": known,
@@ -956,5 +973,6 @@ fn outside(state: &State, now: Timestamp) -> Value {
         "people": state.people().collect::<Vec<_>>(),
         "shared": shared,
         "sayings": sayings,
+        "whose": whose,
     })
 }

@@ -26,6 +26,10 @@
 //! act PORT pause TASK     Pause TASK: nothing in it or under it sends a
 //!                         request until it is resumed
 //! act PORT resume TASK    Resume the paused TASK
+//! act PORT attribute SESSION WHO
+//!                         Say whose the sends in SESSION (an outside
+//!                         thing: `opencode.box/session:ses_1`) are: `max`,
+//!                         `agent`, `unknown` or `program:NAME`
 //! ```
 //!
 //! It prints `included` (for a chat, `chat <id>`), or `refused: <why>` and
@@ -44,7 +48,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT attribute SESSION WHO"
         );
         exit(2)
     };
@@ -133,6 +137,33 @@ fn main() {
                         task,
                         harness_core::task::TaskEvent::Pause(pause),
                     )],
+                })
+            }
+            [attribute, session, who] if attribute == "attribute" => {
+                use harness_core::words::{Attributed, Who, Whose};
+                let Ok(session) = session.parse() else {
+                    usage()
+                };
+                let who = match who.split_once(':') {
+                    Some(("program", name)) => Who::Program(name.into()),
+                    _ => match who.as_str() {
+                        "max" => Who::Max,
+                        "agent" => Who::Agent,
+                        "unknown" => Who::Unknown,
+                        _ => usage(),
+                    },
+                };
+                tab.say(harness_core::fact::Batch {
+                    values: Vec::new(),
+                    facts: vec![harness_core::fact::Fact::Attributed(Attributed {
+                        session,
+                        entry: None,
+                        whose: Whose {
+                            who,
+                            evidence: "Max said so at a tab".into(),
+                        },
+                        by: harness_core::outside::Performer::Max,
+                    })],
                 })
             }
             _ => usage(),

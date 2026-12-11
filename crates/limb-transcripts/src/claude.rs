@@ -48,6 +48,7 @@
 //! found as well as Claude Code's own `<project>/`.
 
 use harness_core::id::Timestamp;
+use harness_core::words::Whose;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -287,6 +288,7 @@ pub fn line(line: &[u8], begun: Option<Timestamp>) -> Result<His, Not> {
         cwd: entry.cwd,
         text,
         copy: replayed || begun.is_some_and(|begun| at < begun),
+        whose: Whose::default(),
     })
 }
 

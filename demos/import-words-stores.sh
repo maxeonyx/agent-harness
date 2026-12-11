@@ -25,8 +25,10 @@
 #   the agent's prompt and its second his; and two slash commands
 #   expanded from his templates, one with his argument, one with none.
 # Step by step it shows, reading the record itself:
-# - the import: exactly the expected sayings, each in the session he said
-#   it in, from two sources, and each copy's place marked as a copy;
+# - the import: exactly the expected sends, each in the session it was
+#   sent in, from two sources, each copy's place marked as a copy, and
+#   each send not his marked with whose its store says it is (his
+#   sayings, `sayings` in the brain's view, are 18);
 # - the sources byte for byte as they were, and nothing written beside the
 #   database;
 # - the brain and its limb restarting: no fact added;
@@ -186,7 +188,8 @@ for (record,) in db.execute("SELECT record FROM record WHERE record LIKE '%\"Sai
             (words,) = db.execute("SELECT bytes FROM value WHERE id = ?", (bytes.fromhex(said["words"]),)).fetchone()
             thing = said["place"]["thing"]
             copy = "  (copy)" if said["place"].get("copy") else ""
-            facts.append(f'{said["at"]}  {thing["source"]}/{thing["name"][-12:]}  {json.dumps(words.decode(), ensure_ascii=False)}{copy}')
+            whose = f'  [{json.dumps(said["whose"]["who"])}]' if "whose" in said else ""
+            facts.append(f'{said["at"]}  {thing["source"]}/{thing["name"][-12:]}  {json.dumps(words.decode(), ensure_ascii=False)}{copy}{whose}')
 print("\n".join(sorted(facts)))
 EOF
 }
@@ -200,7 +203,7 @@ same() {
 sources() { find "$root" -type f ! -name '*-shm' ! -name '*-wal' -print0 | sort -z | xargs -0 sha256sum; }
 before=$(sources)
 
-echo "== The first import: one fact per send of his, each in the session he said it in"
+echo "== The first import: one fact per send, each in the session it was sent in, with whose its store says it is"
 # A send in two entries (typed, then queued) is one saying in two places;
 # A's first send, in both the live A and its older rewritten copy, is
 # stated from each, one saying in one place, and from C, a copy's place.
@@ -225,6 +228,10 @@ expected='1792036876512  claude-code.demo-box/000000000011  "Keep the plan short
 1796688001000  opencode.demo-box/ses_boat  "The hull should be cedar strip."
 1796688002000  opencode.demo-box/ses_boat  "Check @plans.md against that."
 1796688006000  opencode.demo-box/ses_boat  "Cedar, not pine."
+1796688005000  opencode.demo-box/ses_sub  "You are a sub-agent: list the plans."  ["Agent"]
+1796688008000  opencode.demo-box/ses_run  "Reply with exactly: OK\n"  [{"Program": "opencode run"}]
+1796688009000  opencode.demo-box/ses_tmp  "say hello\n"  ["Unknown"]
+1796688013000  opencode.demo-box/ses_spun  "Sand the deck, then report back."  ["Agent"]
 1796688011000  opencode.demo-box/ses_fork  "Try the fork with oak."
 1796688014000  opencode.demo-box/ses_spun  "Use 120 grit."'
 first=$(said)

@@ -21,6 +21,23 @@
 //! was said. The fold is a union keyed by `(at, words)` whose places only
 //! grow: it needs no decider, and any order of import gives the same set.
 //!
+//! **Whose.** Every send an importer finds in a session is recorded,
+//! with whose words its store says they are ([`Whose`]): his, a
+//! program's that started the session, an agent's, or not known. Which
+//! are his is a view over the record, never a refusal at import, so a
+//! wrong call is corrected by a later fact, both ways, with nothing read
+//! again. A send is his when what the store says, what the record shows
+//! across sessions, and what Max said ([`Attributed`]) all leave it his:
+//! his word wins over both, a send's over its session's; a program's or
+//! an agent's send per the store stays theirs; and of the rest, words
+//! that open [`OPENS`] or more sessions of one source (a program's
+//! prompt, a command's template, or a greeting typed each time), and
+//! every send in a session they open, are not known to be his, nor is a
+//! send whose first [`HEAD`] bytes begin sends in that many sessions
+//! (a template he did not write the words of, with his argument after
+//! it). A saying is judged at its original places, or at its copies
+//! where no original is left, and is his if any of those is.
+//!
 //! **Corrections.** A dictation fix is a [`Fix`] of the words' value, range
 //! for range, so the fixed version is the one passed around and every span
 //! of it maps back to what was said ([`Fix::back`]). A redaction
@@ -40,26 +57,85 @@ use serde::{Deserialize, Serialize};
 use crate::id::{Timestamp, ValueId};
 use crate::outside::{Performer, Thing};
 
-/// Max said these words, then, there.
+/// These words were sent to an agent, then, there, by whoever its store
+/// says.
 ///
-/// **Fact.** Stated by an importer for each message he typed in another
-/// tool, and only those: in Claude Code the text he typed in a `user`
-/// entry whose `origin.kind` is `human` and that is not a sidechain, never
-/// a peer message, a task notification, a compaction summary, an SDK
-/// prompt, or a `<system-reminder>` block injected into his entry. Stated
-/// in the same batch as the [`crate::outside::Tail`] that passes it, so a
-/// restored record re-imports exactly what it lost. Kept.
+/// **Fact.** Stated by an importer for each message typed into a session
+/// as its user: in Claude Code the text of a `user` entry whose
+/// `origin.kind` is `human` and that is not a sidechain, never a peer
+/// message, a task notification, a compaction summary, an SDK prompt, or
+/// a `<system-reminder>` block injected into his entry; in OpenCode a user
+/// message's typed text, in any session. A tool's own turns are not sends
+/// and are not stated. Stated in the same batch as the
+/// [`crate::outside::Tail`] that passes it, so a restored record
+/// re-imports exactly what it lost. Kept.
 ///
-/// **Derived from it.** The sayings view ([`Saying`]), which today's
-/// `State::said` becomes: find, context, labels, and whether an agent has
-/// heard words it quotes.
+/// **Derived from it.** The sayings view ([`Saying`]): find, context,
+/// labels, and whether an agent has heard words it quotes; only his
+/// ([`Whose`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Said {
     /// The exact words, in the record's value table.
     pub words: ValueId,
-    /// When he said them, on the source's clock, to the millisecond.
+    /// When they were sent, on the source's clock, to the millisecond.
     pub at: Timestamp,
     pub place: Place,
+    pub by: Performer,
+    /// Whose the store says they are. Absent in a record stated before
+    /// importers recorded anything but his: his.
+    #[serde(default, skip_serializing_if = "Whose::is_default")]
+    pub whose: Whose,
+}
+
+/// Whose words a send is, and what says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Whose {
+    pub who: Who,
+    /// What in the store, the record or Max's words says so, in a line:
+    /// "its session's permission denies `question`, as `opencode run` sets
+    /// it". Empty for his, by the store's rule for him.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
+}
+
+impl Whose {
+    fn is_default(&self) -> bool {
+        *self == Whose::default()
+    }
+}
+
+/// Who typed a send.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Who {
+    #[default]
+    Max,
+    /// A program that started the session: `opencode run`.
+    Program(String),
+    /// An agent: a sub-agent's prompt, a session another agent started.
+    Agent,
+    /// Nothing says, or what does says it may not be him.
+    Unknown,
+}
+
+/// How many sessions of one source the same words open, or the same head
+/// begins sends in, before they are not known to be his. A guess.
+pub const OPENS: usize = 3;
+/// How many bytes of a send its head is: a send shorter has none. A guess.
+pub const HEAD: usize = 120;
+
+/// Max says whose a session's sends, or one send's, are: "that session was
+/// me".
+///
+/// **Fact.** Stated by Max. Kept; his newest for a session or a send wins
+/// over what any store or the record says ([`Whose`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attributed {
+    pub session: Thing,
+    /// One send of it, by the source's id for the entry; `None` for every
+    /// send in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    pub whose: Whose,
     pub by: Performer,
 }
 
@@ -95,8 +171,8 @@ pub struct SayingId {
     pub words: ValueId,
 }
 
-/// One thing Max said, and every place it is recorded: derived, never
-/// stored.
+/// One thing sent, every place it is recorded, and whose it is: derived,
+/// never stored.
 ///
 /// **View.** The union of [`Said`] facts and this brain's own deliveries
 /// of his words, keyed by [`SayingId`].
@@ -104,6 +180,7 @@ pub struct SayingId {
 pub struct Saying {
     pub id: SayingId,
     pub places: BTreeSet<Place>,
+    pub whose: Whose,
 }
 
 /// A range of one thing Max said: what a quote, a summary, a task or an

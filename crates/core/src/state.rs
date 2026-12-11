@@ -970,7 +970,8 @@ impl State {
             | Fact::Fix(_)
             | Fact::Redacted(_)
             | Fact::Blind(_)
-            | Fact::Person(_) => self.fold_outside(record)?,
+            | Fact::Person(_)
+            | Fact::Attributed(_) => self.fold_outside(record)?,
             Fact::Role(role) => {
                 if !self.roles.contains_key(&role.id) {
                     minted(role.id.0, record)?;
@@ -1154,7 +1155,8 @@ impl State {
         | Fact::Fix(_)
         | Fact::Redacted(_)
         | Fact::Blind(_)
-        | Fact::Person(_) = fact
+        | Fact::Person(_)
+        | Fact::Attributed(_) = fact
         {
             return self.authorised_outside(by, fact);
         }
@@ -1277,7 +1279,8 @@ impl State {
                 | Fact::Fix(_)
                 | Fact::Redacted(_)
                 | Fact::Blind(_)
-                | Fact::Person(_) => unreachable!("decided above"),
+                | Fact::Person(_)
+                | Fact::Attributed(_) => unreachable!("decided above"),
             },
         }
     }

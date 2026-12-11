@@ -6,11 +6,12 @@
 //!
 //! SETTINGS is the set's offer settings as JSON (`{"projects": [...],
 //! "opencode": [...]}`). Per store it prints
-//! the sessions, their lines, Max's sends and the distinct sayings they
-//! make, what was skipped by reason, the earliest and latest send, and the
+//! the sessions, their lines, the sends and the distinct sayings they
+//! make, the sends by whose the store says they are (the record judges
+//! further, across sessions), what was skipped by reason, the earliest and latest send, and the
 //! copies that are not a prefix of the copy read, which are read as well,
 //! with the sayings only they hold; then the sayings found in more than
-//! one store. With `lines`, every line that is his or is left out for
+//! one store. With `lines`, every line that is a send or is left out for
 //! anything but its type is printed to stderr as JSON, never with its
 //! words: its store, copy, session, line number and entry id, and what
 //! the importer made of it. A sample drawn from them can be judged against
@@ -20,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 use std::process::ExitCode;
 
+use harness_core::words::Who;
 use harness_limb_transcripts::store::{Copies, Copy, His, Not, Store};
 
 /// A send as the record keys it: when, and its words.
@@ -35,6 +37,8 @@ struct Census {
     copied: u64,
     typed: BTreeSet<Saying>,
     sayings: BTreeSet<Saying>,
+    /// Sends by whose the store says they are.
+    whose: BTreeMap<String, u64>,
     not: BTreeMap<Not, u64>,
     errors: Vec<String>,
     diverged: Vec<(String, u64)>,
@@ -135,7 +139,8 @@ fn sends(
             let entry = entry.as_ref().and_then(|v| v.get("uuid").or(v.get("id")));
             let verdict = match &made {
                 Ok(his) => format!(
-                    "his, placed in {}{}",
+                    "{}, placed in {}{}",
+                    who(&his.whose.who),
                     his.session.as_deref().unwrap_or(session),
                     if his.copy { " as a copy" } else { "" }
                 ),
@@ -152,8 +157,15 @@ fn sends(
             eprintln!("{line}");
         }
         match made {
-            Ok(His { at, text, copy, .. }) => {
+            Ok(His {
+                at,
+                text,
+                copy,
+                whose,
+                ..
+            }) => {
                 census.his += 1;
+                *census.whose.entry(who(&whose.who).into()).or_default() += 1;
                 if copy {
                     census.copied += 1;
                 } else {
@@ -168,6 +180,16 @@ fn sends(
     Ok(sayings)
 }
 
+/// Who, in a word.
+fn who(who: &Who) -> &'static str {
+    match who {
+        Who::Max => "his",
+        Who::Program(_) => "a program's",
+        Who::Agent => "an agent's",
+        Who::Unknown => "not known",
+    }
+}
+
 fn report(tool: &str, c: &Census) {
     let when = |ms: Option<&Saying>| ms.map_or("-".to_owned(), |(ms, _)| (ms / 1000).to_string());
     println!("{tool}:");
@@ -176,7 +198,7 @@ fn report(tool: &str, c: &Census) {
         c.sessions, c.copies, c.lines
     );
     println!(
-        "  his sends {}, distinct sayings {}, earliest {} latest {} (unix seconds)",
+        "  sends {}, distinct sayings {}, earliest {} latest {} (unix seconds)",
         c.his,
         c.sayings.len(),
         when(c.sayings.first()),
@@ -187,9 +209,13 @@ fn report(tool: &str, c: &Census) {
         c.copied,
         c.sayings.difference(&c.typed).count()
     );
+    let whose: Vec<String> = (c.whose.iter())
+        .map(|(who, n)| format!("{who} {n}"))
+        .collect();
+    println!("  sends by whose the store says: {}", whose.join(", "));
     let skipped: u64 = c.not.values().sum();
     println!(
-        "  skipped {skipped} (lines = his + skipped: {})",
+        "  skipped {skipped} (lines = sends + skipped: {})",
         c.lines == c.his + skipped
     );
     for (why, n) in &c.not {

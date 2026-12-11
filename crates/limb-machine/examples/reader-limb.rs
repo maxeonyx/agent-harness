@@ -260,6 +260,7 @@ fn batch(
                             copy: false,
                         },
                         by: by.clone(),
+                        whose: Default::default(),
                     }));
                     values.push(Bytes(bytes));
                 }

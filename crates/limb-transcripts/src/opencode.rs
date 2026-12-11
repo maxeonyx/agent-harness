@@ -18,30 +18,34 @@
 //! `synthetic`, `ignored` and `prompt`, and `session` is its session's
 //! `parent`, `directory`, `created` and `permission`.
 //!
-//! Max's words are a user message's text parts that are neither
-//! `synthetic` (OpenCode's own: a file read for an `@` mention, a
-//! "continue", a context warning) nor `ignored` (a plugin's notice), or a
-//! `session_message` `user` row's `text`. Not his:
+//! A send is a user message's text parts that are neither `synthetic`
+//! (OpenCode's own: a file read for an `@` mention, a "continue", a
+//! context warning) nor `ignored` (a plugin's notice), or a
+//! `session_message` `user` row's `text`. A message holding a `compaction`
+//! part (the request to compact) or a `subtask` part (a command's template
+//! run as a sub-agent) is OpenCode's, not a send. Every send is recorded,
+//! with whose it is ([`Whose`]); his unless the store says:
 //!
-//! - anything in a sub-agent's session (it has a parent): an agent's;
-//! - a message holding a `compaction` part (the request to compact) or a
-//!   `subtask` part (a command's template run as a sub-agent);
-//! - anything in a session a program started. OpenCode does not record who
-//!   typed a message, but it marks the sessions its headless `opencode run`
-//!   starts, by a `permission` that denies `question` (since April 2026,
-//!   kept in the `session` table and not carried into `session_v2`), and
-//!   the sessions programs start in a temporary directory (`/tmp`), where
-//!   agents test OpenCode and copy sessions to test with. A session a
-//!   program started anywhere else before the mark existed reads as his;
-//! - a session's first message whose text is a prompt an agent gave
-//!   `spin-out` (a tool of his fork that starts a session with it), in any
-//!   database the store reads, before the message was created: the
-//!   agent's. The edge marks such a part with the tool's name (`prompt`).
+//! - an agent's, in a sub-agent's session (it has a parent);
+//! - `opencode run`'s, in a session it started. OpenCode does not record
+//!   who typed a message, but it marks the sessions its headless
+//!   `opencode run` starts, by a `permission` that denies `question`
+//!   (since April 2026, kept in the `session` table and not carried into
+//!   `session_v2`). A session a program started before the mark existed
+//!   reads as his here; the record holds it out where its first words
+//!   open other sessions too ([`harness_core::words`]);
+//! - not known, in a session run in a temporary directory (`/tmp`), where
+//!   agents test OpenCode and copy sessions to test with;
+//! - an agent's, a session's first message whose text is a prompt an
+//!   agent gave `spin-out` (a tool of his fork that starts a session with
+//!   it), in any database the store reads, before the message was
+//!   created. The edge marks such a part with the tool's name (`prompt`).
 //!   Only the first message: a prompt can be as short as "continue", which
-//!   he types too;
-//! - a message created before its session: a fork's copy of a message he
-//!   said in the session it was forked from, his but placed as a copy
-//!   ([`His::copy`]).
+//!   he types too.
+//!
+//! A message created before its session is a fork's copy of a message
+//! said in the session it was forked from, placed as a copy
+//! ([`His::copy`]).
 //!
 //! **Slash commands.** OpenCode keeps only what a command expanded into,
 //! its template with his arguments in it: what he typed is in neither
@@ -51,8 +55,9 @@
 //! recorded as his arguments, cut out of it; one with no arguments, or
 //! whose arguments can't be cut out exactly (`$1`, a shell substitution),
 //! is left out as a command's template. A template no longer on disk, or
-//! one OpenCode builds in (`/init`), is not known, so its expansion reads
-//! as his.
+//! one OpenCode builds in (`/init`), is not known here, so its expansion
+//! is recorded whole, and the record holds it out where its head begins
+//! sends in other sessions too ([`harness_core::words`]).
 //!
 //! A session's mark is its messages' count and latest update in each
 //! layer, taken again only when the database's files change. A database
@@ -70,6 +75,8 @@ use harness_core::id::{Digest, Timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+use harness_core::words::{Who, Whose};
 
 use crate::store::{Body, Copy, His, Not, Store};
 
@@ -140,7 +147,7 @@ impl Store for OpenCode {
     }
 
     fn rules(&self) -> u32 {
-        4
+        5
     }
 
     fn sessions(&mut self) -> (BTreeMap<String, Vec<Copy>>, Vec<String>) {
@@ -525,27 +532,12 @@ struct Part {
 pub fn line(bytes: &[u8], templates: &[String]) -> Result<His, Not> {
     let entry: Entry = serde_json::from_slice(bytes).map_err(|_| Not::Unparsed)?;
     let session = &entry.session;
-    if session.parent.is_some() {
-        return Err(Not::Sidechain);
-    }
-    let run = (session.permission.iter().flatten()).any(|rule| {
-        rule.permission.as_deref() == Some("question") && rule.action.as_deref() == Some("deny")
-    });
-    if run {
-        return Err(Not::Origin("opencode run".into()));
-    }
-    let directory = session.directory.as_deref().unwrap_or_default();
-    if directory == "/tmp" || directory.starts_with("/tmp/") {
-        return Err(Not::Origin("a temporary directory".into()));
-    }
-    let text = match entry.layer.as_str() {
+    let (text, prompt) = match entry.layer.as_str() {
         "message" => message(&entry)?,
-        "session_message" => match entry.prompt {
-            Some(tool) => return Err(Not::Origin(tool)),
-            None => entry.text.unwrap_or_default(),
-        },
+        "session_message" => (entry.text.unwrap_or_default(), entry.prompt),
         _ => return Err(Not::Unparsed),
     };
+    let whose = whose(session, prompt);
     if text.is_empty() {
         return Err(Not::NoText);
     }
@@ -562,7 +554,41 @@ pub fn line(bytes: &[u8], templates: &[String]) -> Result<His, Not> {
         cwd: session.directory.clone(),
         text,
         copy: session.created.is_some_and(|created| at < created),
+        whose,
     })
+}
+
+/// Whose a send in `session` is, where `prompt` names the tool an agent
+/// gave its words to start the session with.
+fn whose(session: &Session, prompt: Option<String>) -> Whose {
+    let whose = |who, evidence: &str| Whose {
+        who,
+        evidence: evidence.into(),
+    };
+    if let Some(tool) = prompt {
+        let evidence = format!("the prompt an agent gave `{tool}` to start its session with");
+        return whose(Who::Agent, &evidence);
+    }
+    if let Some(parent) = &session.parent {
+        return whose(Who::Agent, &format!("a sub-agent's session, of {parent}"));
+    }
+    let run = (session.permission.iter().flatten()).any(|rule| {
+        rule.permission.as_deref() == Some("question") && rule.action.as_deref() == Some("deny")
+    });
+    if run {
+        return whose(
+            Who::Program("opencode run".into()),
+            "its session's permission denies `question`, as `opencode run` sets it",
+        );
+    }
+    let directory = session.directory.as_deref().unwrap_or_default();
+    if directory == "/tmp" || directory.starts_with("/tmp/") {
+        return whose(
+            Who::Unknown,
+            "its session ran in /tmp, where programs and agents run OpenCode",
+        );
+    }
+    Whose::default()
 }
 
 /// A command's template as OpenCode reads it from a `*.md` file: what
@@ -606,8 +632,9 @@ fn typed(template: &str, text: &str) -> Option<Option<String>> {
     Some((!args.trim().is_empty()).then_some(args))
 }
 
-/// His text in a `message` layer's user message.
-fn message(entry: &Entry) -> Result<String, Not> {
+/// The typed text in a `message` layer's user message, and the tool an
+/// agent gave it to, if it did.
+fn message(entry: &Entry) -> Result<(String, Option<String>), Not> {
     match entry.role.as_deref() {
         Some("user") => {}
         Some(role) => return Err(Not::Type(role.to_owned())),
@@ -631,8 +658,9 @@ fn message(entry: &Entry) -> Result<String, Not> {
         .filter_map(|p| p.text.as_deref())
         .collect();
     if his.is_empty() {
-        if let Some(tool) = typed().find_map(|p| p.prompt.clone()) {
-            return Err(Not::Origin(tool));
+        if let Some(part) = typed().find(|p| p.prompt.is_some()) {
+            let text = part.text.clone().unwrap_or_default();
+            return Ok((text, part.prompt.clone()));
         }
         if texts().any(|p| p.synthetic == Some(true)) {
             return Err(Not::Origin("synthetic".into()));
@@ -641,5 +669,5 @@ fn message(entry: &Entry) -> Result<String, Not> {
             return Err(Not::Origin("ignored".into()));
         }
     }
-    Ok(his.join("\n"))
+    Ok((his.join("\n"), None))
 }

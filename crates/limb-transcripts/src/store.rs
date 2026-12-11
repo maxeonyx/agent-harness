@@ -16,8 +16,10 @@ use std::path::PathBuf;
 
 use harness_core::id::{Digest, Timestamp};
 use harness_core::outside::Prefix;
+use harness_core::words::Whose;
 
-/// Words Max typed, with where the store recorded them.
+/// Words sent to an agent as its user, with where the store recorded
+/// them and whose it says they are.
 #[derive(Debug, PartialEq)]
 pub struct His {
     pub at: Timestamp,
@@ -32,6 +34,8 @@ pub struct His {
     /// Copied into this session from the one he said it in, as the store
     /// can tell: a place he never typed in.
     pub copy: bool,
+    /// Whose the store says they are: his, unless it says otherwise.
+    pub whose: Whose,
 }
 
 /// Why a line is not Max's words. Counted, never shown with its text.
