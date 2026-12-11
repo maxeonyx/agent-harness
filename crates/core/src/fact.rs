@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::attention::{Finished, Goal, GoalOrder, Needs, Plan, Proposal, Serves, Took};
 use crate::build::Launched;
 use crate::call::CallEvent;
+use crate::cut::{Cut, Placed, Sent};
 use crate::delivery::{Content, Delivery};
 use crate::design::FeedbackEvent;
 use crate::draft::DraftEvent;
@@ -228,6 +229,13 @@ pub enum Fact {
     Blind(Blind),
     /// One person across sources. Stated as a blind is.
     Person(Person),
+    /// A piece of something Max said in his box, and where it goes. Stated
+    /// by the brain for the splitter, or by his face.
+    Cut(Cut),
+    /// He puts a piece somewhere else. From his face.
+    Placed(Placed),
+    /// His face sends a piece to its chat. From his face.
+    Sent(Sent),
 }
 
 impl Fact {
@@ -349,6 +357,13 @@ impl Fact {
                 values.extend([*of, *to]);
                 by.values(&mut values);
             }
+            Fact::Cut(Cut {
+                span: _,
+                words,
+                to: _,
+                about: _,
+            }) => values.push(*words),
+            Fact::Placed(Placed { cut: _, to: _ }) | Fact::Sent(Sent { cut: _ }) => {}
             Fact::Sweep(Sweep { by, .. })
             | Fact::Tail(Tail { by, .. })
             | Fact::Redacted(Redacted { by, .. }) => by.values(&mut values),
@@ -487,6 +502,8 @@ pub enum Rejected {
     NotOwed,
     /// A dependency that would close a cycle: nothing in it could start.
     Cycle,
+    /// A cut of words some cut of the same saying already covers.
+    Overlaps,
 }
 
 impl std::fmt::Display for Rejected {
@@ -554,6 +571,7 @@ impl std::fmt::Display for Rejected {
             Rejected::Unreachable => "a message to a task its sender cannot reach",
             Rejected::NotOwed => "Max does not owe it now",
             Rejected::Cycle => "it would close a cycle of things waiting on each other",
+            Rejected::Overlaps => "it overlaps a piece already cut from those words",
         };
         f.write_str(said)
     }

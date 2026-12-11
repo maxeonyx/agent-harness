@@ -1,0 +1,35 @@
+  /* His box (box.js): on every page, at the foot of the screen, growing
+     upward. One row a piece: his words, where it goes. A piece's wait is a
+     hairline along its row's foot, shortening to nothing as it is sent; what
+     has gone is faint; what nothing holds yet is red. Nothing moves but the
+     hairlines. */
+  #box { position: fixed; z-index: 30; left: 50%; bottom: 18px; transform: translateX(-50%); width: 640px; max-width: calc(100vw - 24px);
+    display: flex; flex-direction: column; background: #fff; border: 1px solid #c9c5b8; border-radius: 18px;
+    box-shadow: 0 10px 30px #1d1d1b33, 0 2px 6px #1d1d1b22; padding: 8px 12px 0 14px; font: 14px/21px var(--sans); color: var(--ink); }
+  #box .rows { display: flex; flex-direction: column; margin: 0 -6px; overflow-y: auto; max-height: calc(100vh - 140px); }
+  #box .rows:empty { display: none; }
+  #box .rows:not(:empty) { margin-bottom: 4px; }
+  #box .row { display: flex; align-items: baseline; gap: 8px; min-height: 25px; padding: 2px 6px; border-radius: 5px;
+    background: linear-gradient(#d9bf85, #d9bf85) 6px calc(100% - 1px) / calc((100% - 12px) * var(--left, 0)) 2px no-repeat; }
+  #box .row:hover { box-shadow: inset 0 0 0 1px var(--line); }
+  #box .words { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #6b4300; font: 14.5px/21px var(--serif); }
+  #box .to { flex: none; width: 150px; text-align: right; text-align-last: right; appearance: none; border: 0; background: none; padding: 0; margin: 0;
+    font: 13px/21px var(--sans); color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #box .to:hover, #box .to:focus { color: var(--ink); outline: 0; }
+  #box .to:disabled { cursor: default; color: inherit; }
+  #box .row button { all: unset; flex: none; width: 16px; height: 16px; align-self: center; cursor: pointer; color: var(--faint); }
+  #box .row button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; display: block; }
+  #box .row button:hover { color: var(--ink); }
+  #box .row .room { flex: none; width: 40px; }
+  #box .row.gone { color: var(--faint); }
+  #box .row.gone .words, #box .row.gone .to { color: var(--faint); }
+  #box .row.nothing .words { text-decoration: line-through; color: var(--faint); }
+  #box .row.unplaced .to, #box .row.unplaced .words { color: #a3271a; }
+  #box .row.waiting .words { color: var(--faint); }
+  #box textarea { display: block; width: 100%; border: 0; outline: 0; resize: none; background: transparent; font: 16px/1.4 var(--sans); color: var(--ink);
+    padding: 6px 0; min-height: 1.4em; max-height: 220px; }
+  #box textarea::placeholder { color: var(--faint); }
+  /* The grip, at the foot: where his eyes are, so where he moves it from. */
+  #box .grip { height: 10px; margin: 0 -12px 0 -14px; border-radius: 0 0 18px 18px; cursor: grab; touch-action: none; }
+  #box .grip::before { content: ""; display: block; width: 28px; height: 3px; margin: 3px auto 0; border-radius: 2px; background: #dcd8cc; }
+  #box .grip:active { cursor: grabbing; }

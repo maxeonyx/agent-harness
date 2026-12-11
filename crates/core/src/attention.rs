@@ -53,25 +53,29 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 pub use crate::id::GoalId;
-use crate::id::{DeliveryId, TaskId, Timestamp};
+use crate::id::{DeliveryId, EventId, TaskId, Timestamp};
 use crate::outside::{Handle, Known, Thing};
 
-/// One thing Max owes: an outside thing, or a reply to a chat.
+/// One thing Max owes: an outside thing, a reply to a chat, or a piece of
+/// something he said that his box put on his list ([`crate::cut::To::Kept`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Owed {
     Thing(Thing),
     Reply(TaskId),
+    Piece(EventId),
 }
 
-/// A chat's reply, in text: `reply:<task id>`. An outside thing is its own
-/// text, `<source>/<kind>:<name>`.
+/// A chat's reply, in text: `reply:<task id>`; a piece, `piece:<cut's
+/// event>`. An outside thing is its own text, `<source>/<kind>:<name>`.
 const REPLY: &str = "reply:";
+const PIECE: &str = "piece:";
 
 impl fmt::Display for Owed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Owed::Thing(thing) => thing.fmt(f),
             Owed::Reply(task) => write!(f, "{REPLY}{task}"),
+            Owed::Piece(cut) => write!(f, "{PIECE}{cut}"),
         }
     }
 }
@@ -80,6 +84,9 @@ impl FromStr for Owed {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Owed, String> {
+        if let Some(cut) = s.strip_prefix(PIECE) {
+            return cut.parse().map(Owed::Piece).map_err(|e| e.to_string());
+        }
         match s.strip_prefix(REPLY) {
             Some(task) => task.parse().map(Owed::Reply).map_err(|e| e.to_string()),
             None => s

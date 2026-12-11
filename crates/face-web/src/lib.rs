@@ -143,6 +143,7 @@
 //!   page->>brain: the text is saved as a draft, 600 ms after the last change<br/>Draft Text record: compose.js edit, save. A chat not yet started keeps it in the tab instead
 //! ```
 
+mod boxed;
 mod dictation;
 mod find;
 mod http;
@@ -1105,6 +1106,7 @@ const DOCUMENT: &[&str] = &[
     "sheet.css",
     "compose.css",
     "owed.css",
+    "box.css",
     "phone.css",
     "body.html",
     "tail.html",

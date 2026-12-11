@@ -643,6 +643,16 @@ impl State {
         holders
     }
 
+    /// The task Max said this to first-hand in this brain, if he did.
+    pub fn heard_by(&self, saying: &SayingId) -> Option<TaskId> {
+        self.outside.spoken.get(saying).map(|(task, _)| *task)
+    }
+
+    /// What Max said first-hand to `task` in this brain, oldest first.
+    pub fn said_to(&self, task: TaskId) -> impl Iterator<Item = SayingId> + '_ {
+        (self.outside.spoken.iter()).filter_map(move |(id, (to, _))| (*to == task).then_some(*id))
+    }
+
     /// Everything Max said, here and elsewhere, as one set keyed by when and
     /// what: each place an importer found it, and each of this brain's own
     /// deliveries of it as a chat of [`Source::here`].

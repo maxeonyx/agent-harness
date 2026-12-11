@@ -44,7 +44,7 @@ use harness_store::Store;
 use crate::roles;
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
-use harness_program::{history, max, page, plan, policy, render, web};
+use harness_program::{cut, history, max, page, plan, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -699,6 +699,7 @@ impl Brain {
             web::SET => web::set(),
             history::SET => history::set(self.brain),
             plan::SET => plan::set(self.brain),
+            cut::SET => cut::set(self.brain),
             // A set with nothing for an agent, such as `roles`.
             name => ToolSet {
                 sight: Default::default(),
@@ -1179,6 +1180,7 @@ impl Brain {
                 web::USAGE => self.read_usage(id, &call),
                 history::FIND | history::CONTEXT => self.history(id, &call),
                 tool if plan::TOOLS.contains(&tool) => self.plan(id, &call),
+                tool if cut::TOOLS.contains(&tool) => self.cut(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 _ => self.spawn(id, &call),
             };
@@ -1245,6 +1247,30 @@ impl Brain {
         let said = match plan::run(self.state(), task, &call.tool, &input, mint, now()) {
             Ok((fact, said)) => {
                 batch.facts.extend(fact);
+                Ok(render::blocks(&[render::text(&said)]))
+            }
+            Err(why) => Err(why),
+        };
+        settle(id, said, &mut batch);
+        self.answer(id, batch)
+    }
+
+    /// Run the splitter's `cut` set, its cuts stated in the batch that
+    /// settles the call ([`cut::run`]).
+    fn cut(&mut self, id: CallId, call: &Call) {
+        let Caller::Agent { task, .. } = call.caller else {
+            let said = format!("The harness offers Max no tool `{}`.", call.tool);
+            return self.fail_call(id, &said);
+        };
+        let input = self.arguments(call.input);
+        let mut batch = Batch {
+            values: Vec::new(),
+            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
+        };
+        let said = match cut::run(self.state(), &|v| self.value(v), task, &call.tool, &input) {
+            Ok((facts, values, said)) => {
+                batch.facts.extend(facts);
+                batch.values.extend(values);
                 Ok(render::blocks(&[render::text(&said)]))
             }
             Err(why) => Err(why),
@@ -2441,6 +2467,7 @@ fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
         offer(web::SET, "{}"),
         offer(history::SET, "{}"),
         offer(plan::SET, "{}"),
+        offer(cut::SET, "{}"),
     ];
     offers.extend(roles.map(|dir| {
         roles::Settings {
