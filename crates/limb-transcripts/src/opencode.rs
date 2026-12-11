@@ -1,0 +1,374 @@
+//! OpenCode's sessions, as Max's words or why not.
+//!
+//! OpenCode keeps its sessions in SQLite databases: `opencode.db` in its
+//! data directory, an `opencode-<channel>.db` beside it for each release
+//! channel, and whatever archives of them Max keeps. A session's messages
+//! are in one or both of two layers: `message`, each message's `data` with
+//! its `part`s, and the newer `session_message`, one row each, its text in
+//! its `data`. A message in both has one id, and is read from `message`.
+//!
+//! The store renders each session's user messages as JSON lines, in the
+//! order they were created, so a session's lines only grow as it goes on:
+//! the edge reads rows, and [`line`] decides from those bytes alone. A
+//! line is `{"layer", "id", "parent", "directory", "data", "parts"}`: the
+//! layer it was read from, the message's id, its session's parent session
+//! and directory, and the message's `data` and its parts' `data` as
+//! OpenCode stored them.
+//!
+//! Max's words are a user message's text parts that are neither
+//! `synthetic` (OpenCode's own: a file read for an `@` mention, a
+//! "continue", a context warning) nor `ignored` (a plugin's notice), or a
+//! `session_message` `user` row's `text`, in a session with no parent. Not
+//! his: anything in a sub-agent's session (it has a parent; its prompts
+//! are an agent's), and a message holding a `compaction` part (the request
+//! to compact) or a `subtask` part (a command's template run as a
+//! sub-agent). A slash command's template expanded into a user message has
+//! no mark in either layer, so it reads as his.
+//!
+//! A session's mark is its messages' count and latest update in each
+//! layer, taken again only when the database's files change: a part
+//! changed with no change to its message is not seen until the session's
+//! next message.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use harness_core::id::{Digest, Timestamp};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::store::{Body, Copy, His, Not, Store};
+
+/// OpenCode's databases, and directories of them.
+pub struct OpenCode {
+    places: Vec<PathBuf>,
+    /// Each database's files as last listed, and its sessions' marks then.
+    dbs: BTreeMap<PathBuf, (Digest, BTreeMap<String, Digest>)>,
+}
+
+impl OpenCode {
+    pub fn new(places: Vec<PathBuf>) -> Self {
+        OpenCode {
+            places,
+            dbs: BTreeMap::new(),
+        }
+    }
+
+    /// Each session in `db`, with its mark.
+    fn listed(&mut self, db: &Path) -> Result<BTreeMap<String, Digest>, String> {
+        let stat = stat(db).map_err(|e| e.to_string())?;
+        if let Some((was, sessions)) = self.dbs.get(db)
+            && *was == stat
+        {
+            return Ok(sessions.clone());
+        }
+        let sessions = marks(db).map_err(|e| e.to_string())?;
+        self.dbs.insert(db.to_owned(), (stat, sessions.clone()));
+        Ok(sessions)
+    }
+}
+
+impl Store for OpenCode {
+    fn tool(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn rules(&self) -> u32 {
+        1
+    }
+
+    fn sessions(&mut self) -> (BTreeMap<String, Vec<Copy>>, Vec<String>) {
+        let mut files = Vec::new();
+        let mut unreachable = Vec::new();
+        for place in &self.places {
+            databases(place, &mut files, &mut unreachable);
+        }
+        let mut found: BTreeMap<String, Vec<Copy>> = BTreeMap::new();
+        for file in &files {
+            match self.listed(file) {
+                Ok(sessions) => {
+                    for (id, mark) in sessions {
+                        found.entry(id).or_default().push(Copy {
+                            path: file.clone(),
+                            mark,
+                        });
+                    }
+                }
+                Err(e) => unreachable.push(format!("{}: {e}", file.display())),
+            }
+        }
+        self.dbs.retain(|db, _| files.contains(db));
+        (found, unreachable)
+    }
+
+    fn open(&mut self, session: &str, copy: &Copy) -> io::Result<Body> {
+        let render = || render(&connect(&copy.path)?, session);
+        render()
+            .map(Body::Bytes)
+            .map_err(|e| io::Error::other(format!("{}: {e}", copy.path.display())))
+    }
+
+    fn line(&self, bytes: &[u8]) -> Result<His, Not> {
+        line(bytes)
+    }
+}
+
+/// The databases at `place`: it, a file, or the `*.db` in it, a directory,
+/// and in its directories.
+fn databases(place: &Path, files: &mut Vec<PathBuf>, unreachable: &mut Vec<String>) {
+    if place.is_file() {
+        return files.push(place.to_owned());
+    }
+    let mut look = |dir: &Path, deeper: bool| -> io::Result<Vec<PathBuf>> {
+        let mut dirs = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            if kind.is_file() && path.extension() == Some("db".as_ref()) {
+                files.push(path);
+            } else if kind.is_dir() && deeper {
+                dirs.push(path);
+            }
+        }
+        Ok(dirs)
+    };
+    match look(place, true) {
+        Ok(dirs) => {
+            for dir in dirs {
+                if let Err(e) = look(&dir, false) {
+                    unreachable.push(format!("{}: {e}", dir.display()));
+                }
+            }
+        }
+        Err(e) => unreachable.push(format!("{}: {e}", place.display())),
+    }
+    files.sort();
+}
+
+/// A database's files as they stand: changed whenever a write may have
+/// changed what it holds.
+fn stat(db: &Path) -> io::Result<Digest> {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    let mut mark = Vec::new();
+    for (file, needed) in [(db.as_os_str(), true), (wal.as_os_str(), false)] {
+        match std::fs::metadata(file) {
+            Ok(m) => mark.extend([m.ino(), m.len(), m.mtime() as u64, m.mtime_nsec() as u64]),
+            Err(e) if needed || e.kind() != io::ErrorKind::NotFound => return Err(e),
+            Err(_) => mark.extend([0; 4]),
+        }
+    }
+    Ok(Digest::of(
+        &mark
+            .iter()
+            .flat_map(|n| n.to_le_bytes())
+            .collect::<Vec<_>>(),
+    ))
+}
+
+fn connect(db: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db, flags)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// Which of the two layers `conn` has, and the table of its sessions.
+fn layers(conn: &Connection) -> rusqlite::Result<(bool, bool, &'static str)> {
+    let mut tables = BTreeSet::new();
+    let mut names = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
+    for name in names.query_map([], |row| row.get::<_, String>(0))? {
+        tables.insert(name?);
+    }
+    let has = |names: &[&str]| names.iter().all(|n| tables.contains(*n));
+    let sessions = if has(&["session_v2"]) {
+        "session_v2"
+    } else {
+        "session"
+    };
+    Ok((
+        has(&["message", "part", "session"]),
+        has(&["session_message", sessions]),
+        sessions,
+    ))
+}
+
+/// Each session's mark: its messages' count and latest update, by layer.
+fn marks(db: &Path) -> rusqlite::Result<BTreeMap<String, Digest>> {
+    let conn = connect(db)?;
+    let (legacy, v2, _) = layers(&conn)?;
+    let mut counts: BTreeMap<String, [i64; 4]> = BTreeMap::new();
+    for (table, at, has) in [("message", 0, legacy), ("session_message", 2, v2)] {
+        if !has {
+            continue;
+        }
+        let sql = format!(
+            "SELECT session_id, count(*), max(time_updated) FROM {table} GROUP BY session_id"
+        );
+        let mut rows = conn.prepare(&sql)?;
+        let rows = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))?;
+        for row in rows {
+            let (session, n, latest) = row?;
+            let mark = counts.entry(session).or_default();
+            mark[at] = n;
+            mark[at + 1] = latest;
+        }
+    }
+    let path = db.as_os_str().as_encoded_bytes();
+    Ok((counts.into_iter())
+        .map(|(session, mark)| {
+            let mut bytes = path.to_vec();
+            bytes.extend(session.as_bytes());
+            bytes.extend(mark.iter().flat_map(|n| n.to_le_bytes()));
+            (session, Digest::of(&bytes))
+        })
+        .collect())
+}
+
+/// A session's user messages as lines.
+fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
+    let (legacy, v2, table) = layers(conn)?;
+    let (parent, directory): (Option<String>, Option<String>) = conn
+        .query_row(
+            &format!("SELECT parent_id, directory FROM {table} WHERE id = ?1"),
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let data = |text: String| serde_json::from_str(&text).unwrap_or(Value::Null);
+    // By id, so a message in both layers is one line.
+    let mut lines: BTreeMap<String, (i64, Value)> = BTreeMap::new();
+    if legacy {
+        let mut messages = conn.prepare(
+            "SELECT id, time_created, data FROM message WHERE session_id = ?1 ORDER BY time_created, id",
+        )?;
+        let mut parts = conn.prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY id")?;
+        let rows = messages.query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        for row in rows {
+            let (id, at, text): (String, i64, String) = row?;
+            let message = data(text);
+            if message
+                .get("role")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r != "user")
+            {
+                continue;
+            }
+            let parts = (parts.query_map([&id], |r| r.get::<_, String>(0))?)
+                .map(|p| p.map(data))
+                .collect::<rusqlite::Result<Vec<Value>>>()?;
+            let line = json!({"layer": "message", "id": id, "parent": parent, "directory": directory, "data": message, "parts": parts});
+            lines.insert(id, (at, line));
+        }
+    }
+    if v2 {
+        let mut rows = conn.prepare(
+            "SELECT id, time_created, data FROM session_message WHERE session_id = ?1 AND type = 'user' ORDER BY time_created, id",
+        )?;
+        let rows = rows.query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        for row in rows {
+            let (id, at, text): (String, i64, String) = row?;
+            let line = json!({"layer": "session_message", "id": id, "parent": parent, "directory": directory, "data": data(text)});
+            lines.entry(id).or_insert((at, line));
+        }
+    }
+    let mut lines: Vec<(i64, String, Value)> = (lines.into_iter())
+        .map(|(id, (at, line))| (at, id, line))
+        .collect();
+    lines.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let mut bytes = Vec::new();
+    for (_, _, line) in &lines {
+        bytes.extend(line.to_string().into_bytes());
+        bytes.push(b'\n');
+    }
+    Ok(bytes)
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    layer: String,
+    id: String,
+    parent: Option<String>,
+    directory: Option<String>,
+    data: Data,
+    #[serde(default)]
+    parts: Vec<Part>,
+}
+
+#[derive(Deserialize)]
+struct Data {
+    role: Option<String>,
+    time: Option<Time>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Time {
+    created: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct Part {
+    #[serde(rename = "type")]
+    kind: String,
+    text: Option<String>,
+    synthetic: Option<bool>,
+    ignored: Option<bool>,
+}
+
+/// What one rendered line is.
+pub fn line(bytes: &[u8]) -> Result<His, Not> {
+    let entry: Entry = serde_json::from_slice(bytes).map_err(|_| Not::Unparsed)?;
+    if entry.parent.is_some() {
+        return Err(Not::Sidechain);
+    }
+    let text = match entry.layer.as_str() {
+        "message" => message(&entry)?,
+        "session_message" => entry.data.text.unwrap_or_default(),
+        _ => return Err(Not::Unparsed),
+    };
+    if text.is_empty() {
+        return Err(Not::NoText);
+    }
+    let at = (entry.data.time.and_then(|t| t.created))
+        .map(Timestamp)
+        .ok_or(Not::Time)?;
+    Ok(His {
+        at,
+        entry: entry.id,
+        cwd: entry.directory,
+        text,
+    })
+}
+
+/// His text in a `message` layer's user message.
+fn message(entry: &Entry) -> Result<String, Not> {
+    match entry.data.role.as_deref() {
+        Some("user") => {}
+        Some(role) => return Err(Not::Type(role.to_owned())),
+        None => return Err(Not::Unparsed),
+    }
+    let parts = &entry.parts;
+    if let Some(part) = (parts.iter()).find(|p| p.kind == "compaction" || p.kind == "subtask") {
+        return Err(Not::Origin(part.kind.clone()));
+    }
+    let texts = || parts.iter().filter(|p| p.kind == "text");
+    let his: Vec<&str> = texts()
+        .filter(|p| p.synthetic != Some(true) && p.ignored != Some(true))
+        .filter_map(|p| p.text.as_deref())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if his.is_empty() {
+        if texts().any(|p| p.synthetic == Some(true)) {
+            return Err(Not::Origin("synthetic".into()));
+        }
+        if texts().any(|p| p.ignored == Some(true)) {
+            return Err(Not::Origin("ignored".into()));
+        }
+    }
+    Ok(his.join("\n"))
+}

@@ -15,62 +15,128 @@
 //!   with arguments, `<command-name>/compact</command-name>…<command-args>
 //!   keep the plan</command-args>`: the arguments are his words (to the
 //!   agent for `/compact`, to Claude Code for `/model`).
+//!
+//! Not his, though Claude Code records them as `user` entries: a tool's
+//! result, a hook's or skill's injected text (no origin, or `isMeta`), a
+//! peer's or a task's notification (origin `peer`, `task-notification`), a
+//! compaction summary, a prompt a session started by another program was
+//! given (no origin: Max typed none of it), and anything in a sub-agent's
+//! transcript, `<session>/subagents/agent-*.jsonl`, which is never read.
+//!
+//! The store: each session's transcript `<session id>.jsonl`, found up to
+//! four directories below each root, so a mirror's dated directories are
+//! found as well as Claude Code's own `<project>/`.
 
 use harness_core::id::Timestamp;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-/// Words Max typed, with where Claude Code recorded them.
-#[derive(Debug, PartialEq)]
-pub struct His {
-    pub at: Timestamp,
-    /// The entry's `uuid`.
-    pub entry: String,
-    pub cwd: Option<String>,
-    pub text: String,
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use harness_core::id::Digest;
+
+use crate::store::{Body, Copy, His, Not, Store};
+
+/// Claude Code's transcripts under some roots.
+pub struct Claude {
+    pub roots: Vec<PathBuf>,
 }
 
-/// Why a line is not Max's words. Counted, never shown with its text.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Not {
-    /// Not JSON, or not an entry.
-    Unparsed,
-    /// An entry of another type (`assistant`, `system`, …), or an
-    /// attachment that is not a queued command.
-    Type(String),
-    /// A subagent's side conversation.
-    Sidechain,
-    /// From something other than Max: `peer`, `task-notification`,
-    /// `plugin`, or none at all (a tool result, a slash command's output, a
-    /// compaction summary).
-    Origin(String),
-    /// His, holding no text of his: only an injected block or an image.
-    NoText,
-    /// His, with a time that is not Claude Code's
-    /// `YYYY-MM-DDTHH:MM:SS.mmmZ`.
-    Time,
-}
+impl Store for Claude {
+    fn tool(&self) -> &'static str {
+        "claude-code"
+    }
 
-impl Not {
-    /// Whether it is something of his the importer could not take, or a
-    /// line it could not read at all: what it owes an account of, beside
-    /// what is plainly not his.
-    pub fn lost(&self) -> bool {
-        matches!(self, Not::Unparsed | Not::NoText | Not::Time)
+    fn rules(&self) -> u32 {
+        2
+    }
+
+    fn sessions(&mut self) -> (BTreeMap<String, Vec<Copy>>, Vec<String>) {
+        let mut found = BTreeMap::new();
+        let mut unreachable = Vec::new();
+        for root in &self.roots {
+            walk(root, 4, &mut found, &mut unreachable);
+        }
+        (found, unreachable)
+    }
+
+    fn open(&mut self, _session: &str, copy: &Copy) -> io::Result<Body> {
+        Ok(Body::File(File::open(&copy.path)?))
+    }
+
+    fn line(&self, bytes: &[u8]) -> Result<His, Not> {
+        line(bytes)
     }
 }
 
-impl std::fmt::Display for Not {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Not::Unparsed => f.write_str("not an entry"),
-            Not::Type(kind) => write!(f, "a `{kind}` entry"),
-            Not::Sidechain => f.write_str("a sidechain"),
-            Not::Origin(kind) => write!(f, "from `{kind}`"),
-            Not::NoText => f.write_str("his, with no text"),
-            Not::Time => f.write_str("his, with an unreadable time"),
+/// Each transcript in `dir` and up to `depth - 1` directories below it,
+/// but in a sub-agents' directory.
+fn walk(
+    dir: &Path,
+    depth: u32,
+    found: &mut BTreeMap<String, Vec<Copy>>,
+    unreachable: &mut Vec<String>,
+) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return unreachable.push(format!("{}: {e}", dir.display())),
+    };
+    for entry in entries {
+        let (path, kind) = match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
+            Ok(found) => found,
+            Err(e) => {
+                unreachable.push(format!("{}: {e}", dir.display()));
+                continue;
+            }
+        };
+        if kind.is_dir() {
+            if depth > 1 && path.file_name() != Some("subagents".as_ref()) {
+                walk(&path, depth - 1, found, unreachable);
+            }
+            continue;
+        }
+        let Some(id) = session(&path) else {
+            continue;
+        };
+        match std::fs::metadata(&path) {
+            Ok(meta) => {
+                let mark = [
+                    meta.dev(),
+                    meta.ino(),
+                    meta.len(),
+                    meta.mtime() as u64,
+                    meta.mtime_nsec() as u64,
+                ];
+                let mark = Digest::of(&mark.map(u64::to_le_bytes).concat());
+                found
+                    .entry(id.to_owned())
+                    .or_default()
+                    .push(Copy { path, mark });
+            }
+            Err(e) => unreachable.push(format!("{}: {e}", path.display())),
         }
     }
+}
+
+/// The session a transcript is of: its name, a UUID, before `.jsonl`.
+fn session(path: &Path) -> Option<&str> {
+    if path.extension() != Some("jsonl".as_ref()) {
+        return None;
+    }
+    let id = path.file_stem()?.to_str()?;
+    let uuid = id.len() == 36
+        && (id.bytes().enumerate()).all(|(i, c)| {
+            if [8, 13, 18, 23].contains(&i) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    uuid.then_some(id)
 }
 
 /// An entry's head: what every shape is told apart by. The rest stays raw
