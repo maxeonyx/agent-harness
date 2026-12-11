@@ -212,9 +212,9 @@ function tellCard(l, n, t) {
   return card;
 }
 
-// What he told that nothing can check, what is not late on its own or fits
-// with the others (each with what the check with the others says), the
-// check's rate and replay, and inputs the forecast set aside:
+// What he told that nothing can check, what is not late on its own (each
+// with what the check with the others says), what that check rests on and
+// its replay, and inputs the forecast set aside:
 // shown quietly, so what the tell line leaves out can be seen.
 function untold(t) {
   if (!t || t.error || (!t.alone.length && !t.told.length && !t.set_aside.length)) return [];

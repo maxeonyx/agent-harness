@@ -38,11 +38,11 @@ must 'Nothing to tell.' "telling her ended his part"
 must '  Fay: question/cache-design, told Wed 13 Jan on Mon 21 Dec; back Wed 13 Jan' "shown as told but unchecked, with the day it comes back"
 
 echo
-echo "== Only Cleo, told Fri 29 Jan, after her 85% date: not late on its own, and not \"fits\" while the check with the others fails its replay"
+echo "== Only Cleo, told Fri 29 Jan, after her 85% date: not late on its own, and never \"fits\""
 out=$(only web#90 | edit '.told = [told("web#90"; "Cleo"; "2027-01-29"; .as_of)]' | forecast --words)
 echo "$out" | sed '/^Replay/,$d'
 must 'Nothing to tell. Not every promise below is known to fit with the others' "it says not every promise is known to fit"
-must 'NOT LATE ON ITS OWN; it fits with the others, but the check with the others kept 0 of 0 in its replay (0 asks), too few to tell anyone' "and what it computed, and why that is not said to fit"
+must 'NOT LATE ON ITS OWN; no more reviews need you by then than you have done in as many days, which says nothing of what you will pick' "what the check with the others found, and that it is no promise"
 must_not 'FITS' "so never that it fits"
 
 echo

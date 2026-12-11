@@ -1041,8 +1041,8 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
 /// each person to tell with the sentence, the late apart from those no date
 /// can be given, each promise of theirs with why, its date and the replay
 /// that allows it, and what he told; then what was told that nothing can
-/// check, what is not late on its own or fits with the others (with what
-/// the check with the others says of it), the check's rate and replay,
+/// check, what is not late on its own (with what the check with the others
+/// says of it), what the check with the others rests on and its replay,
 /// and what was set aside.
 fn tell(tell: &Tell) -> Value {
     let f = match &tell.forecast {
@@ -1114,7 +1114,7 @@ fn tell(tell: &Tell) -> Value {
         })
         .collect();
     let alone: Vec<Value> = (f.promises.iter())
-        .filter(|p| matches!(p.verdict, Verdict::Alone | Verdict::Fits))
+        .filter(|p| matches!(p.verdict, Verdict::Alone))
         .map(promise)
         .collect();
     json!({

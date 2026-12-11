@@ -4,8 +4,9 @@
 # (demos/owed-lib.sh), forty past reviews of Max's and two open ones. While
 # the reader's sweeps say nothing of since when they hold every review
 # asked of him, each open review says why it has no date and nothing is
-# checked with the others; once a sweep says since when, his rate and the
-# check's replay are shown; a later sweep that cannot say takes it back.
+# checked with the others; once a sweep says since when, what he has done
+# and the check's replay are shown; a later sweep that cannot say takes it
+# back.
 # Free: no model is called.
 brain=tell-history-whole
 source "$(dirname "$0")/owed-lib.sh"
@@ -59,7 +60,7 @@ since=$((oldest - 24 * hour))
 sweep "$since"
 until_owed '.tell.open_only == false'
 tell '.tell | (.people[] | "  \(.name): \(.promises[0].why)"), (.alone[] | "  \(.name): \(.together)"), "  \(.bound)"'
-check "[[ \$(tell '.tell.bound') == 'Checked with the others at your rate of about '* ]]" "his rate is measured from the history and shown, with the check's replay"
+check "[[ \$(tell '.tell.bound') == 'Checked with the others against the most you have done in a run of your working days'* ]]" "what he has done is measured from the history and shown, with the check's replay"
 check "[[ \$(tell '[.tell.people[].promises[].why, .tell.alone[].why] | join(\" \")') != *'has not yet said'* ]]" "and no review says the history is not known whole"
 
 echo

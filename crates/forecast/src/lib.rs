@@ -29,10 +29,9 @@
 //! **Verdict.** A promise is judged on its own: it is late when its 85%
 //! date is after the date expected, or the date expected has passed. Then
 //! with the others ([`demand`]): a review is one too many when more reviews
-//! are expected by its date than he does by then at his measured rate,
-//! whichever he picks, said only while that check's replay passes, and
-//! else can't tell; a promise is said to fit only when it fits with every
-//! review due by its date and nothing of unknown size is due by then. The
+//! that need him are expected by its date than he has ever done in as many
+//! working days, whichever he picks, said only while that check's replay
+//! passes, and else can't tell; nothing is ever said to fit. The
 //! 85% date is computed over his working days, so a miss that would run
 //! into his leave puts it after the leave.
 //! A promise with no date, or no date expected, is never judged: it is a
@@ -66,7 +65,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use clock::{Calendar, DAY, Day, Ms, Zone};
-use demand::{Need, Overflow, Rate, Together};
+use demand::{Capacity, Need, Overflow, Together};
 use reviews::{Ask, At, Q, Replay, Short, Tally, Wait};
 
 /// How long after he tells someone there is no date yet they expect to
@@ -222,8 +221,8 @@ pub struct Dated {
 /// The check of every review with the others ([`demand`]).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Bound {
-    /// His review rate, or why there is none.
-    pub rate: Result<Rate, NoDate>,
+    /// What his record says he does, or why it cannot.
+    pub capacity: Result<Capacity, NoDate>,
     /// The check's replay over his history: a won't-fit is shown only while it passes.
     pub replay: Tally,
     /// Promises of no measured size: never counted as costing nothing.
@@ -302,9 +301,6 @@ pub enum Verdict {
     /// Its 85% date is at or before the date expected: not late on its
     /// own, and not known to fit with the others (`Dated::together` says why).
     Alone,
-    /// Not late on its own, and it fits with every review due by then at
-    /// his rate, with nothing of unknown size due by then.
-    Fits,
     /// Too many reviews are expected by its date for it to be done by
     /// then, whichever he picks, and the check's replay passes.
     WontFit(Overflow),
@@ -355,7 +351,7 @@ pub enum Due {
 impl Verdict {
     /// Whether its holder needs telling now.
     pub fn line(&self) -> bool {
-        !matches!(self, Verdict::Alone | Verdict::Fits | Verdict::Told { .. })
+        !matches!(self, Verdict::Alone | Verdict::Told { .. })
     }
 
     /// Whether it was computed that the date expected will not be kept.
@@ -628,23 +624,23 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
         .filter(|j| !j.review)
         .map(|j| j.id.clone())
         .collect();
-    let (rate, together) = match &turnaround {
+    let (capacity, together) = match &turnaround {
         Err(NoDate::OpenOnly) => (Err(NoDate::OpenOnly), BTreeMap::new()),
-        _ => match demand::rate(&history, as_of, &his) {
+        _ => match demand::capacity(&history, as_of, &his) {
             Err(short) => (Err(NoDate::History(short)), BTreeMap::new()),
-            Ok(rate) => {
-                let (together, aside) = demand::check(jobs, &inputs.needs, &rate, as_of, &his);
+            Ok(cap) => {
+                let (together, aside) = demand::check(jobs, &inputs.needs, &cap, as_of, &his);
                 set_aside.extend(aside);
-                (Ok(rate), together)
+                (Ok(cap), together)
             }
         },
     };
     let bound = Bound {
-        replay: match &rate {
+        replay: match &capacity {
             Ok(_) => demand::replay(&history, as_of, &his, &business),
             Err(_) => Tally::default(),
         },
-        rate,
+        capacity,
         unknown,
     };
     for p in &mut promises {
@@ -661,7 +657,6 @@ pub fn forecast(inputs: &Inputs) -> Result<Forecast, Vec<String>> {
                 kept: bound.replay.kept,
                 missed: bound.replay.missed,
             },
-            (Verdict::Alone, Together::Fits) if shown => Verdict::Fits,
             _ => continue,
         };
     }
@@ -958,7 +953,6 @@ impl Forecast {
                 .map_or(String::new(), |c| format!(", {:.0}% by then", c * 100.0));
             let verdict = match &p.verdict {
                 Verdict::Alone => format!("NOT LATE ON ITS OWN; {}", self.together(p)),
-                Verdict::Fits => format!("FITS: {}", p.together.words()),
                 Verdict::WontFit(_) => format!("WON'T FIT: {}", p.verdict.words()),
                 Verdict::CantTellTogether { .. } => {
                     format!("CAN'T TELL TOGETHER: {}", p.verdict.words())
@@ -993,12 +987,9 @@ impl Forecast {
     /// fits but is not said to, why.
     pub fn together(&self, p: &Dated) -> String {
         match &p.together {
-            Together::Fits if !self.bound.replay.passes => {
-                format!("it fits with the others, but {}", self.bound.replay_words())
-            }
-            Together::Outside => match &self.bound.rate {
+            Together::Outside => match &self.bound.capacity {
                 Err(why) => format!(
-                    "not checked with the others: no review rate, as {}",
+                    "not checked with the others: nothing measured of what you do, as {}",
                     why.words()
                 ),
                 Ok(_) => "not checked with the others".to_string(),
@@ -1026,14 +1017,14 @@ impl Bound {
     }
 
     pub fn words(&self) -> String {
-        let mut s = match &self.rate {
-            Ok(rate) => format!(
-                "Checked with the others at your rate of {}: {}.\n",
-                rate.words(),
+        let mut s = match &self.capacity {
+            Ok(cap) => format!(
+                "Checked with the others against {}: {}.\n",
+                cap.words(),
                 self.replay_words()
             ),
             Err(why) => format!(
-                "Not checked with the others: no review rate, as {}.\n",
+                "Not checked with the others: nothing measured of what you do, as {}.\n",
                 why.words()
             ),
         };
@@ -1123,7 +1114,6 @@ impl Verdict {
     pub fn words(&self) -> String {
         match self {
             Verdict::Alone => "not late on its own".to_string(),
-            Verdict::Fits => "fits with every review due by then".to_string(),
             Verdict::WontFit(o) => format!("won't fit with your other reviews: {}", o.words()),
             Verdict::CantTellTogether {
                 overflow,
