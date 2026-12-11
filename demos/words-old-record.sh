@@ -26,7 +26,9 @@ cd "$(dirname "$0")/.."
 export LC_ALL=C
 drive() { node dev/drive.mjs "$1" --brain words-old "${@:2}"; }
 at=.drive.ignore/words-old
-trap 'drive down' EXIT
+# The limb outlives its brain's restart: `stop` ends both.
+stop() { drive down >/dev/null; for pid in $(fuser "$at"/state/harness/limbs/*/lock 2>/dev/null); do kill "$pid"; done; }
+trap stop EXIT
 drive down --wipe >/dev/null
 
 old=$PWD/.drive.ignore/importer-2fd7c29
@@ -102,7 +104,7 @@ echo "\"Start the build.\" opens three sessions in it, so it is held out as not 
 
 echo
 echo "== Today's importer reads it again"
-drive down >/dev/null
+stop
 drive up scripted --offer "transcripts=$offer" >/dev/null
 until_view '.sayings == 4 and .whose == {"Max": 4}'
 said
@@ -121,7 +123,7 @@ EOF
 }
 sleep 6
 before=$(facts)
-drive down >/dev/null
+stop
 drive up scripted --offer "transcripts=$offer" >/dev/null
 sleep 6
 until_view '.sayings == 4 and .whose == {"Max": 4}'
@@ -134,7 +136,7 @@ echo "== Rolled back to the old importer: his words as they were"
 # The old limb cannot read today's watermarks, so it reads every
 # transcript again from its start and states its older reading of each
 # send. A reading older than one the record holds is not taken.
-drive down >/dev/null
+stop
 drive up scripted --limbs "$old/target/release" --offer "transcripts=$offer" >/dev/null
 for _ in $(seq 150); do [ "$(facts)" -gt "$after" ] && break; sleep 0.2; done
 [ "$(facts)" -gt "$after" ] || { echo "NOT AS EXPECTED: the old importer stated nothing again" >&2; exit 1; }

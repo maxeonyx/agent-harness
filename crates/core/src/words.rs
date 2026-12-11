@@ -47,7 +47,22 @@
 //! of its rules. A newer version's statement of a send replaces the older
 //! version's places of it, so an importer whose rules changed reads its
 //! logs again once and the record holds what the new rules make of them;
-//! a send whose log is gone keeps its older places.
+//! an older statement after a newer one (a rollback) is not taken.
+//!
+//! The replacing is per send, not per log: once any log still holding a
+//! send is read again, the send's older places all go, those in logs
+//! since deleted too. A send every one of whose logs is gone keeps its
+//! older places, read as the older rules read them. An older importer
+//! that marked no copies left each place an original, so a send of his
+//! copied into sessions whose transcripts are all gone still counts as
+//! typed in each, and can open three sessions and be held out as not
+//! known. And what the newer rules read as other words, or do not state
+//! at all, is never replaced, its log present or gone: a slash command
+//! an older importer took as its argument (`the keel`) and the newer as
+//! typed (`/explain the keel`) is two sayings; a Claude Code command's own
+//! arguments, his to the older rules and stated by none of the newer,
+//! stay his. Max's word ([`Attributed`]) corrects any one of them; none is
+//! listed as doubtful.
 //!
 //! **Corrections.** A dictation fix is a [`Fix`] of the words' value, range
 //! for range, so the fixed version is the one passed around and every span

@@ -27,7 +27,8 @@
 #   was an agent's, and that the send after its "hi" was his after all;
 # - a fourth "hi" session leaves his word as it was; so does a restart;
 # - the torn message listed by its session and id from the start, and
-#   still after a restart and a later message in its session.
+#   still after the importer restarts and reads a later message in its
+#   session.
 # It fails if any rule of the view is taken out: the copies' (the forks'
 # copies would make his first message open four sessions), the opening
 # send's, the head's, the store's word over the record's, a send judged
@@ -43,7 +44,9 @@ cd "$(dirname "$0")/.."
 export LC_ALL=C
 drive() { node dev/drive.mjs "$1" --brain words-his "${@:2}"; }
 at=.drive.ignore/words-his
-trap 'drive down' EXIT
+# The limb outlives its brain's restart: `stop` ends both.
+stop() { drive down >/dev/null; for pid in $(fuser "$at"/state/harness/limbs/*/lock 2>/dev/null); do kill "$pid"; done; }
+trap stop EXIT
 drive down --wipe >/dev/null
 cargo build -q -p harness-limb-machine
 
@@ -260,7 +263,10 @@ expect_held "and the same held list" \
   '[.held[] | select(.words == "hi") | [.was_his, .because]] | sort == [[false, null], [false, null], [true, "opencode.demo-box/session:ses_hi3"]]'
 
 echo
-echo "== Another message in ses_boat: the torn one still listed"
+echo "== The importer restarted, and another message in ses_boat: the torn one still listed"
+# The importer starts again knowing only what the record holds.
+stop
+up
 python3 - "$opencode/opencode.db" <<'EOF'
 import json, sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
