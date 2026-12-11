@@ -29,6 +29,9 @@ pub struct His {
     pub session: Option<String>,
     pub cwd: Option<String>,
     pub text: String,
+    /// Copied into this session from the one he said it in, as the store
+    /// can tell: a place he never typed in.
+    pub copy: bool,
 }
 
 /// Why a line is not Max's words. Counted, never shown with its text.
@@ -43,9 +46,6 @@ pub enum Not {
     /// From something other than Max: a peer, a hook, a compaction, the
     /// tool itself, a program that started the session.
     Origin(String),
-    /// His, copied into this session from the one he said it in, which
-    /// holds it as his.
-    Copy,
     /// His, holding no text of his: only an injected block, an image or a
     /// file.
     NoText,
@@ -69,7 +69,6 @@ impl std::fmt::Display for Not {
             Not::Type(kind) => write!(f, "a `{kind}` entry"),
             Not::Sidechain => f.write_str("a sidechain"),
             Not::Origin(kind) => write!(f, "from `{kind}`"),
-            Not::Copy => f.write_str("his, copied from the session he said it in"),
             Not::NoText => f.write_str("his, with no text"),
             Not::Time => f.write_str("his, with an unreadable time"),
         }
@@ -89,8 +88,13 @@ pub trait Store: Send {
     /// A copy's bytes: the session's lines, each ending in a newline but
     /// perhaps the last, which is still being written.
     fn open(&mut self, session: &str, copy: &Copy) -> io::Result<Body>;
-    /// What one complete line is.
-    fn line(&self, line: &[u8]) -> Result<His, Not>;
+    /// When a copy of a session began, from its first lines, where its
+    /// lines do not say it themselves: what [`Store::line`] is given.
+    fn begun(&self, _head: &mut dyn BufRead) -> Option<Timestamp> {
+        None
+    }
+    /// What one complete line is, in a copy that began at `begun`.
+    fn line(&self, line: &[u8], begun: Option<Timestamp>) -> Result<His, Not>;
 }
 
 /// One copy of a session.

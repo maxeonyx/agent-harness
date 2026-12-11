@@ -15,9 +15,8 @@
 //! twice ("Try again"). Not the tool's id for the message, which a fork
 //! copies under a new id and which another brain would never share. So
 //! importing a transcript twice, the second time longer, adds only the new
-//! sayings; a copy of a session (a fork, a resumed session) adds no place
-//! where the tool marks what it copied, since a place is where he said it,
-//! and adds a place, not a saying, where it does not; and the
+//! sayings; a copy of a session (a fork, a resumed session) adds a place
+//! marked as a copy ([`Place::copy`]), not a saying; and the
 //! home brain and the work brain, holding the same words, agree on what
 //! was said. The fold is a union keyed by `(at, words)` whose places only
 //! grow: it needs no decider, and any order of import gives the same set.
@@ -79,6 +78,12 @@ pub struct Place {
     pub entry: String,
     /// The directory the session ran in, where the source says.
     pub cwd: Option<String>,
+    /// The entry is a copy of what he said in another session (a fork, a
+    /// continuation): a place he never typed in, which anything counting
+    /// his time or his places leaves out. A saying whose only places are
+    /// copies is still his, since its original may be gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copy: bool,
 }
 
 /// Which time Max said which words: the one key of a saying.

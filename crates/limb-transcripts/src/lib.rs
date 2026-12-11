@@ -102,6 +102,10 @@ struct Settings {
     /// OpenCode's databases, or directories of them: its data directory,
     /// `~/.local/share/opencode`.
     opencode: Option<Paths>,
+    /// OpenCode's command templates: directories of `*.md`, as
+    /// `~/.config/opencode/commands`, so what a command expanded into is
+    /// recorded as what he typed.
+    commands: Option<Paths>,
     /// The machine's name in the sources: its hostname.
     machine: Option<String>,
 }
@@ -140,7 +144,19 @@ pub fn stores(config: &str) -> Result<Vec<Box<dyn Store>>, String> {
         }));
     }
     if let Some(places) = settings.opencode {
-        stores.push(Box::new(opencode::OpenCode::new(places.list()?)));
+        let mut templates = Vec::new();
+        for dir in settings.commands.map_or(Ok(Vec::new()), Paths::list)? {
+            let files = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            for file in files {
+                let path = file.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+                if path.extension() == Some("md".as_ref()) {
+                    let file = std::fs::read_to_string(&path)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    templates.push(opencode::template(&file));
+                }
+            }
+        }
+        stores.push(Box::new(opencode::OpenCode::new(places.list()?, templates)));
     }
     if stores.is_empty() {
         return Err("its settings name no store: `projects` for Claude Code's transcripts and their mirrors, `opencode` for OpenCode's databases".into());
@@ -574,6 +590,7 @@ fn read(
         counts.restarted += 1;
     }
     let most = log.cap.map_or(BATCH_WORDS, |(n, _)| n);
+    let began = store.begun(&mut *body.from(0)?);
     let mut lines = body.from(from.len)?;
     let mut at = from.len;
     let mut line = Vec::new();
@@ -595,16 +612,18 @@ fn read(
         let begun = at;
         at += n as u64;
         counts.lines += 1;
-        match store.line(&line) {
+        match store.line(&line, began) {
             Ok(his) => {
                 counts.sayings += 1;
+                let named = said_in(session, his.session);
                 let bytes = Bytes(his.text.into_bytes());
                 size += bytes.len();
                 facts.push(Fact::Said(Said {
                     words: ValueId::of(&bytes),
                     at: his.at,
                     place: Place {
-                        thing: said_in(session, his.session),
+                        copy: his.copy && named == *session,
+                        thing: named,
                         entry: his.entry,
                         cwd: his.cwd,
                     },

@@ -40,10 +40,19 @@
 //!   Only the first message: a prompt can be as short as "continue", which
 //!   he types too;
 //! - a message created before its session: a fork's copy of a message he
-//!   said in the session it was forked from ([`Not::Copy`]).
+//!   said in the session it was forked from, his but placed as a copy
+//!   ([`His::copy`]).
 //!
-//! A slash command's template expanded into a user message has no mark in
-//! either layer, so it reads as his.
+//! **Slash commands.** OpenCode keeps only what a command expanded into,
+//! its template with his arguments in it: what he typed is in neither
+//! layer (the newer layer's `displayText` is the expansion too). So the
+//! store is given the command templates he has ([`template`]), and a
+//! message that is one of them expanded, as OpenCode expands it, is
+//! recorded as his arguments, cut out of it; one with no arguments, or
+//! whose arguments can't be cut out exactly (`$1`, a shell substitution),
+//! is left out as a command's template. A template no longer on disk, or
+//! one OpenCode builds in (`/init`), is not known, so its expansion reads
+//! as his.
 //!
 //! A session's mark is its messages' count and latest update in each
 //! layer, taken again only when the database's files change. A database
@@ -67,6 +76,8 @@ use crate::store::{Body, Copy, His, Not, Store};
 /// OpenCode's databases, and directories of them.
 pub struct OpenCode {
     places: Vec<PathBuf>,
+    /// The command templates he has, as OpenCode reads them.
+    templates: Vec<String>,
     /// Each database as last listed: its files' stat, a connection to it as
     /// of that stat, its sessions' marks and the prompts its agents gave.
     dbs: BTreeMap<PathBuf, Db>,
@@ -86,9 +97,10 @@ struct Db {
 }
 
 impl OpenCode {
-    pub fn new(places: Vec<PathBuf>) -> Self {
+    pub fn new(places: Vec<PathBuf>, templates: Vec<String>) -> Self {
         OpenCode {
             places,
+            templates,
             dbs: BTreeMap::new(),
             prompts: Prompts::new(),
         }
@@ -128,7 +140,7 @@ impl Store for OpenCode {
     }
 
     fn rules(&self) -> u32 {
-        3
+        4
     }
 
     fn sessions(&mut self) -> (BTreeMap<String, Vec<Copy>>, Vec<String>) {
@@ -178,8 +190,8 @@ impl Store for OpenCode {
             })
     }
 
-    fn line(&self, bytes: &[u8]) -> Result<His, Not> {
-        line(bytes)
+    fn line(&self, bytes: &[u8], _begun: Option<Timestamp>) -> Result<His, Not> {
+        line(bytes, &self.templates)
     }
 }
 
@@ -509,8 +521,8 @@ struct Part {
     prompt: Option<String>,
 }
 
-/// What one rendered line is.
-pub fn line(bytes: &[u8]) -> Result<His, Not> {
+/// What one rendered line is, given his command templates.
+pub fn line(bytes: &[u8], templates: &[String]) -> Result<His, Not> {
     let entry: Entry = serde_json::from_slice(bytes).map_err(|_| Not::Unparsed)?;
     let session = &entry.session;
     if session.parent.is_some() {
@@ -537,17 +549,61 @@ pub fn line(bytes: &[u8]) -> Result<His, Not> {
     if text.is_empty() {
         return Err(Not::NoText);
     }
+    let text = match (templates.iter()).find_map(|template| typed(template, &text)) {
+        Some(Some(args)) => args,
+        Some(None) => return Err(Not::Origin("a command's template".into())),
+        None => text,
+    };
     let at = entry.created.ok_or(Not::Time)?;
-    if session.created.is_some_and(|created| at < created) {
-        return Err(Not::Copy);
-    }
     Ok(His {
         at: Timestamp(at),
         entry: entry.id,
         session: None,
         cwd: session.directory.clone(),
         text,
+        copy: session.created.is_some_and(|created| at < created),
     })
+}
+
+/// A command's template as OpenCode reads it from a `*.md` file: what
+/// follows its front matter.
+pub fn template(file: &str) -> String {
+    let body = (file.strip_prefix("---\n"))
+        .and_then(|rest| rest.split_once("\n---\n").map(|(_, body)| body));
+    body.unwrap_or(file).to_owned()
+}
+
+/// Whether `text` is `template` expanded as OpenCode expands it: `$ARGUMENTS`
+/// replaced by his arguments, or with no placeholder his arguments added
+/// after a blank line, and the whole trimmed. `Some(Some(arguments))` when
+/// it is and they can be cut out, `Some(None)` when it is with none or
+/// none that can be, `None` when it is not.
+fn typed(template: &str, text: &str) -> Option<Option<String>> {
+    let cut = |head: &str, tail: &str| -> Option<String> {
+        let args = text.strip_prefix(head)?.strip_suffix(tail)?;
+        Some(args.to_owned())
+    };
+    let numbered = (1..10).any(|n| template.contains(&format!("${n}")));
+    if numbered || template.contains("!`") {
+        let head = template
+            .split(['$', '!'])
+            .next()
+            .unwrap_or_default()
+            .trim_start();
+        return (!head.trim().is_empty() && text.starts_with(head)).then_some(None);
+    }
+    let args = match template.split_once("$ARGUMENTS") {
+        Some((head, tail)) => {
+            let (head, tail) = (head.trim_start(), tail.trim_end());
+            if head.trim().is_empty() && tail.trim().is_empty() {
+                return None;
+            }
+            cut(head, tail)?
+        }
+        None if text == template.trim() => String::new(),
+        None => cut(format!("{template}\n\n").trim_start(), "")?,
+    };
+    Some((!args.trim().is_empty()).then_some(args))
 }
 
 /// His text in a `message` layer's user message.

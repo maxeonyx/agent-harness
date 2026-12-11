@@ -13,22 +13,28 @@
 //!   `attachment.prompt`, a string or blocks as above;
 //! - a `user` entry with no origin whose content is a slash command he typed
 //!   with arguments, `<command-name>/compact</command-name>…<command-args>
-//!   keep the plan</command-args>`: the arguments are his words to the
-//!   agent, but for Claude Code's own commands ([`OWN`]: `/model opus`),
-//!   which Claude Code acts on itself.
+//!   keep the plan</command-args>`: what he typed, `/compact keep the
+//!   plan`, the name and the arguments joined by a space as Claude Code
+//!   queues it, but for Claude Code's own commands ([`OWN`]: `/model
+//!   opus`), which Claude Code acts on itself. What a command expands into
+//!   (a skill's text, a `/compact` summary) is a later entry with no
+//!   origin, never his.
 //!
 //! A shell command he ran from the prompt (`!aws sso login`) is recorded
 //! as `<bash-input>…</bash-input>` followed by its output: the input is
 //! his, the output is not.
 //!
 //! **Copies.** Resuming or forking a session copies its history into a new
-//! transcript under the same entry ids. A copy that keeps the `sessionId`
-//! of the session it came from is placed there, where he said it. A copy
-//! made by a newer Claude Code takes the new session's id but gives the
-//! entry a new `promptId` beside the `turnPromptId` of the turn he typed
-//! it in: it is left out ([`Not::Copy`]), since the session he said it in
-//! holds it. A copy marked neither way reads as his in each session that
-//! holds it: one saying, a place in each.
+//! transcript. A copy that keeps the `sessionId` of the session it came
+//! from is placed there, where he said it. Any other copy is placed in the
+//! transcript's session as a copy ([`His::copy`]): one made by a newer
+//! Claude Code, whose entry has a new `promptId` beside the `turnPromptId`
+//! of the turn he typed it in; and a Claude Desktop continuation, which
+//! starts a new transcript with the conversation so far rewritten as its
+//! own, with no mark but its times: each copied entry is dated before the
+//! transcript's first dated conversation entry ([`Store::begun`]), which
+//! a session's first entry of his never is. Metadata (a PR's link) does
+//! not count: it is dated when it was made.
 //!
 //! Not his, though Claude Code records them as `user` entries: a tool's
 //! result, a hook's or skill's injected text (no origin, or `isMeta`), a
@@ -54,6 +60,7 @@ use std::path::{Path, PathBuf};
 use harness_core::id::Digest;
 
 use crate::store::{Body, Copy, His, Not, Store};
+use std::io::BufRead;
 
 /// Claude Code's transcripts under some roots.
 pub struct Claude {
@@ -66,7 +73,7 @@ impl Store for Claude {
     }
 
     fn rules(&self) -> u32 {
-        3
+        4
     }
 
     fn sessions(&mut self) -> (BTreeMap<String, Vec<Copy>>, Vec<String>) {
@@ -82,8 +89,39 @@ impl Store for Claude {
         Ok(Body::File(File::open(&copy.path)?))
     }
 
-    fn line(&self, bytes: &[u8]) -> Result<His, Not> {
-        line(bytes)
+    fn begun(&self, head: &mut dyn BufRead) -> Option<Timestamp> {
+        #[derive(Deserialize)]
+        struct Dated {
+            #[serde(rename = "type")]
+            kind: String,
+            timestamp: Option<String>,
+        }
+        // Metadata (a PR's link, a title) is dated when it was made, not
+        // when the conversation began.
+        let conversation = [
+            "queue-operation",
+            "user",
+            "assistant",
+            "attachment",
+            "system",
+        ];
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match head.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => return None,
+                Ok(_) => {}
+            }
+            let dated = serde_json::from_slice::<Dated>(&line).ok();
+            let dated = dated.filter(|d| conversation.contains(&d.kind.as_str()));
+            if let Some(at) = dated.and_then(|d| d.timestamp).as_deref().and_then(time) {
+                return Some(at);
+            }
+        }
+    }
+
+    fn line(&self, bytes: &[u8], begun: Option<Timestamp>) -> Result<His, Not> {
+        line(bytes, begun)
     }
 }
 
@@ -226,8 +264,9 @@ impl Content {
     }
 }
 
-/// What one complete line is.
-pub fn line(line: &[u8]) -> Result<His, Not> {
+/// What one complete line is, in a transcript whose first dated line is
+/// dated `begun`.
+pub fn line(line: &[u8], begun: Option<Timestamp>) -> Result<His, Not> {
     let entry: Entry = serde_json::from_slice(line).map_err(|_| Not::Unparsed)?;
     let text = match entry.kind.as_str() {
         "user" => user(&entry)?,
@@ -237,25 +276,22 @@ pub fn line(line: &[u8]) -> Result<His, Not> {
     if text.is_empty() {
         return Err(Not::NoText);
     }
-    if let (Some(prompt), Some(turn)) = (&entry.prompt, &entry.turn)
-        && prompt != turn
-    {
-        return Err(Not::Copy);
-    }
     let at = (entry.timestamp.as_deref())
         .and_then(time)
         .ok_or(Not::Time)?;
+    let replayed = matches!((&entry.prompt, &entry.turn), (Some(p), Some(t)) if p != t);
     Ok(His {
         at,
         entry: entry.uuid.ok_or(Not::Unparsed)?,
         session: entry.session,
         cwd: entry.cwd,
         text,
+        copy: replayed || begun.is_some_and(|begun| at < begun),
     })
 }
 
-/// His text in a `user` entry: what he sent, or a slash command's
-/// arguments.
+/// His text in a `user` entry: what he sent, or a slash command he typed
+/// with arguments.
 fn user(entry: &Entry) -> Result<String, Not> {
     if entry.sidechain {
         return Err(Not::Sidechain);
@@ -314,9 +350,9 @@ pub const OWN: &[&str] = &[
     "/theme",
 ];
 
-/// The arguments of a slash command he typed to an agent, as Claude Code
-/// records it: `<command-name>…</command-name>`, then the arguments in
-/// `<command-args>…</command-args>`.
+/// A slash command he typed to an agent with arguments, as he typed it,
+/// from Claude Code's record of it: `<command-name>…</command-name>`, then
+/// the arguments in `<command-args>…</command-args>`.
 fn command(text: &str) -> Result<String, Not> {
     let none = || Not::Origin("none".into());
     let rest = text.strip_prefix("<command-name>").ok_or_else(none)?;
@@ -329,7 +365,7 @@ fn command(text: &str) -> Result<String, Not> {
     if OWN.contains(&name) {
         return Err(Not::Origin("claude-code".into()));
     }
-    Ok(args.to_owned())
+    Ok(format!("{name} {args}"))
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, UTC, as milliseconds since the epoch.

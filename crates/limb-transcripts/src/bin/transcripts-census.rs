@@ -31,6 +31,9 @@ struct Census {
     copies: u64,
     lines: u64,
     his: u64,
+    /// Sends marked as copies, and the sayings with a place not a copy.
+    copied: u64,
+    typed: BTreeSet<Saying>,
     sayings: BTreeSet<Saying>,
     not: BTreeMap<Not, u64>,
     errors: Vec<String>,
@@ -106,6 +109,7 @@ fn sends(
         census.errors.push(format!("{}: {e}", copy.path.display()));
     })?;
     let mut sayings = BTreeSet::new();
+    let began = (body.from(0).ok()).and_then(|mut head| store.begun(&mut *head));
     let mut lines = body
         .from(0)
         .map_err(|e| census.errors.push(e.to_string()))?;
@@ -125,14 +129,15 @@ fn sends(
         }
         census.lines += 1;
         number += 1;
-        let made = store.line(&line);
+        let made = store.line(&line, began);
         if show && !matches!(made, Err(Not::Type(_))) {
             let entry = serde_json::from_slice::<serde_json::Value>(&line).ok();
             let entry = entry.as_ref().and_then(|v| v.get("uuid").or(v.get("id")));
             let verdict = match &made {
                 Ok(his) => format!(
-                    "his, placed in {}",
-                    his.session.as_deref().unwrap_or(session)
+                    "his, placed in {}{}",
+                    his.session.as_deref().unwrap_or(session),
+                    if his.copy { " as a copy" } else { "" }
                 ),
                 Err(not) => not.to_string(),
             };
@@ -147,8 +152,13 @@ fn sends(
             eprintln!("{line}");
         }
         match made {
-            Ok(His { at, text, .. }) => {
+            Ok(His { at, text, copy, .. }) => {
                 census.his += 1;
+                if copy {
+                    census.copied += 1;
+                } else {
+                    census.typed.insert((at.0, text.clone()));
+                }
                 sayings.insert((at.0, text));
             }
             Err(not) => *census.not.entry(not).or_default() += 1,
@@ -171,6 +181,11 @@ fn report(tool: &str, c: &Census) {
         c.sayings.len(),
         when(c.sayings.first()),
         when(c.sayings.last())
+    );
+    println!(
+        "  of the sends, copies {}; sayings whose only places are copies {}",
+        c.copied,
+        c.sayings.difference(&c.typed).count()
     );
     let skipped: u64 = c.not.values().sum();
     println!(

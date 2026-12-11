@@ -257,6 +257,7 @@ fn batch(
                             thing: log.clone(),
                             entry: words.entry,
                             cwd: None,
+                            copy: false,
                         },
                         by: by.clone(),
                     }));

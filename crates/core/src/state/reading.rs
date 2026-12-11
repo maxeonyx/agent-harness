@@ -595,6 +595,7 @@ impl State {
                 },
                 entry: event.to_string(),
                 cwd: None,
+                copy: false,
             };
             let mut places = all.get(id).cloned().unwrap_or_default();
             places.insert(place);
