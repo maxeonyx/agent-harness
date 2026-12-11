@@ -16,8 +16,10 @@
 #   layers; his `@` mention, beside OpenCode's read of the file; a
 #   "continue" OpenCode sent itself; a compaction; a sub-agent's session
 #   with its prompt; a message in the newer layer alone; a session
-#   `opencode run` started; one a program started in /tmp; and a fork,
-#   holding a copy of his first message and one he said in it.
+#   `opencode run` started; one a program started in /tmp; a fork,
+#   holding a copy of his first message and one he said in it; and a
+#   session an agent started with its `spin-out` tool, its first message
+#   the agent's prompt and its second his.
 # Step by step it shows, reading the record itself:
 # - the import: exactly the expected sayings, each in the session he said
 #   it in, from two sources;
@@ -115,6 +117,14 @@ message("ses_run", "msg_08", t + 8000, [{"type": "text", "text": "Reply with exa
 message("ses_tmp", "msg_09", t + 9000, [{"type": "text", "text": "say hello\n"}])
 message("ses_fork", "msg_10", t + 1000, [{"type": "text", "text": "The hull should be cedar strip."}])
 row("ses_fork", "msg_11", "user", t + 11000, "Try the fork with oak.")
+# An agent in ses_boat starts a session with its prompt.
+prompt = "Sand the deck, then report back."
+db.execute("INSERT INTO message VALUES ('msg_12', 'ses_boat', ?, ?, ?)", (t + 12000, t + 12000, json.dumps({"role": "assistant", "time": {"created": t + 12000}})))
+db.execute("INSERT INTO part VALUES ('prt_msg_12_0', 'msg_12', 'ses_boat', ?, ?, ?)", (t + 12000, t + 12000, json.dumps(
+    {"type": "tool", "tool": "spin-out", "state": {"status": "completed", "input": {"dir": "/home/sam/boat", "prompt": prompt}}})))
+session("ses_spun", None, "/home/sam/boat", t + 12500)
+message("ses_spun", "msg_13", t + 13000, [{"type": "text", "text": prompt}])
+message("ses_spun", "msg_14", t + 14000, [{"type": "text", "text": "Use 120 grit."}])
 db.commit()
 EOF
 
@@ -171,7 +181,7 @@ echo "== The first import: one fact per send of his, each in the session he said
 # A send in two entries (typed, then queued) is one saying in two places;
 # A's first send, in both the live A and its older rewritten copy, is
 # stated from each, one saying in one place.
-until_view '.sayings == 13' '{sayings, refused, health}'
+until_view '.sayings == 14' '{sayings, refused, health}'
 expected='1792036876512  claude-code.demo-box/000000000011  "Keep the plan short —\n  and quote me exactly: «café» 🌿  "
 1792036876512  claude-code.demo-box/000000000011  "Keep the plan short —\n  and quote me exactly: «café» 🌿  "
 1792036876512  claude-code.demo-box/000000000011  "TEXT"
@@ -186,7 +196,8 @@ expected='1792036876512  claude-code.demo-box/000000000011  "Keep the plan short
 1796688001000  opencode.demo-box/ses_boat  "The hull should be cedar strip."
 1796688002000  opencode.demo-box/ses_boat  "Check @plans.md against that."
 1796688006000  opencode.demo-box/ses_boat  "Cedar, not pine."
-1796688011000  opencode.demo-box/ses_fork  "Try the fork with oak."'
+1796688011000  opencode.demo-box/ses_fork  "Try the fork with oak."
+1796688014000  opencode.demo-box/ses_spun  "Use 120 grit."'
 first=$(said)
 echo "$first"
 if [ "$first" = "$(sort <<<"$expected")" ]; then echo "exactly as expected: $(wc -l <<<"$first") facts"; else
@@ -203,7 +214,7 @@ echo "== The brain and its limb restarted: no fact added"
 drive down >/dev/null
 up
 sleep 8
-until_view '.sayings == 13' '{sayings}'
+until_view '.sayings == 14' '{sayings}'
 same
 
 echo
@@ -230,11 +241,11 @@ data = {"time": {"created": at}, "text": "Order the cedar.", "files": [], "agent
 db.execute("INSERT INTO session_message VALUES ('msg_07', 'ses_boat', 'user', ?, ?, ?, ?)", (at, at, json.dumps(data), at))
 db.commit()
 EOF
-until_view '.sayings == 14' '{sayings}'
+until_view '.sayings == 15' '{sayings}'
 diff <(echo "$first") <(said) | grep '^>' || true
 
 echo
 echo "== B deleted from the mirror: its saying stays"
 rm "$mirror/current/-home-sam-widgets/$sid_b.jsonl"
 sleep 6
-until_view '.sayings == 14' '{sayings}'
+until_view '.sayings == 15' '{sayings}'

@@ -13,10 +13,10 @@
 //! session are, nothing OpenCode writes to a message later (its `summary`,
 //! a minute after the turn), so a line once rendered stays the same and a
 //! session's lines only grow:
-//! `{"layer", "id", "created", "role", "text", "parts", "session"}`, where
-//! `parts` are the message's parts' `type`, `text`, `synthetic` and
-//! `ignored`, and `session` is its session's `parent`, `directory`,
-//! `created` and `permission`.
+//! `{"layer", "id", "created", "role", "text", "prompt", "parts",
+//! "session"}`, where `parts` are the message's parts' `type`, `text`,
+//! `synthetic`, `ignored` and `prompt`, and `session` is its session's
+//! `parent`, `directory`, `created` and `permission`.
 //!
 //! Max's words are a user message's text parts that are neither
 //! `synthetic` (OpenCode's own: a file read for an `@` mention, a
@@ -33,6 +33,12 @@
 //!   the sessions programs start in a temporary directory (`/tmp`), where
 //!   agents test OpenCode and copy sessions to test with. A session a
 //!   program started anywhere else before the mark existed reads as his;
+//! - a session's first message whose text is a prompt an agent gave
+//!   `spin-out` (a tool of his fork that starts a session with it), in any
+//!   database the store reads, before the message was created: the
+//!   agent's. The edge marks such a part with the tool's name (`prompt`).
+//!   Only the first message: a prompt can be as short as "continue", which
+//!   he types too;
 //! - a message created before its session: a fork's copy of a message he
 //!   said in the session it was forked from ([`Not::Copy`]).
 //!
@@ -62,14 +68,21 @@ use crate::store::{Body, Copy, His, Not, Store};
 pub struct OpenCode {
     places: Vec<PathBuf>,
     /// Each database as last listed: its files' stat, a connection to it as
-    /// of that stat, and its sessions' marks.
+    /// of that stat, its sessions' marks and the prompts its agents gave.
     dbs: BTreeMap<PathBuf, Db>,
+    /// The prompts agents gave tools, in every database.
+    prompts: Prompts,
 }
+
+/// Each prompt an agent gave a tool, by its digest: the earliest time one
+/// was given, and the tool's name.
+type Prompts = BTreeMap<Digest, (i64, String)>;
 
 struct Db {
     stat: Digest,
     conn: Connection,
     sessions: BTreeMap<String, Digest>,
+    prompts: Prompts,
 }
 
 impl OpenCode {
@@ -77,6 +90,7 @@ impl OpenCode {
         OpenCode {
             places,
             dbs: BTreeMap::new(),
+            prompts: Prompts::new(),
         }
     }
 
@@ -92,6 +106,7 @@ impl OpenCode {
         let at = |e: rusqlite::Error| format!("{}: {e}", db.display());
         let conn = connect(db, wal == 0).map_err(at)?;
         let sessions = marks(&conn, db).map_err(at)?;
+        let prompts = prompts(&conn).map_err(at)?;
         let listed = sessions.clone();
         let db = db.to_owned();
         self.dbs.insert(
@@ -100,6 +115,7 @@ impl OpenCode {
                 stat,
                 conn,
                 sessions,
+                prompts,
             },
         );
         Ok(listed)
@@ -112,7 +128,7 @@ impl Store for OpenCode {
     }
 
     fn rules(&self) -> u32 {
-        2
+        3
     }
 
     fn sessions(&mut self) -> (BTreeMap<String, Vec<Copy>>, Vec<String>) {
@@ -136,6 +152,15 @@ impl Store for OpenCode {
             }
         }
         self.dbs.retain(|db, _| files.contains(db));
+        self.prompts.clear();
+        for db in self.dbs.values() {
+            for (prompt, (at, tool)) in &db.prompts {
+                let given = (self.prompts.entry(*prompt)).or_insert((*at, tool.clone()));
+                if *at < given.0 {
+                    *given = (*at, tool.clone());
+                }
+            }
+        }
         (found, unreachable)
     }
 
@@ -143,7 +168,7 @@ impl Store for OpenCode {
         let at = copy.path.display();
         let db = (self.dbs.get(&copy.path))
             .ok_or_else(|| io::Error::other(format!("{at}: not listed")))?;
-        render(&db.conn, session)
+        render(&db.conn, session, &self.prompts)
             .map(Body::Bytes)
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => {
@@ -279,9 +304,55 @@ fn marks(conn: &Connection, db: &Path) -> rusqlite::Result<BTreeMap<String, Dige
         .collect())
 }
 
+/// The prompts agents gave `spin-out`, the tool that starts a session
+/// with one as its first message, in `conn`: a `tool` part's
+/// `state.input.prompt` in the older layer, a `tool` item's in an
+/// assistant message's `content` in the newer.
+fn prompts(conn: &Connection) -> rusqlite::Result<Prompts> {
+    let (legacy, v2, _) = layers(conn)?;
+    let mut sql = Vec::new();
+    if legacy {
+        sql.push(
+            "SELECT time_created, json_extract(data, '$.tool'), json_extract(data, '$.state.input.prompt') FROM part
+             WHERE data LIKE '%\"prompt\"%' AND json_valid(data) AND json_extract(data, '$.type') = 'tool'
+             AND json_extract(data, '$.tool') = 'spin-out'",
+        );
+    }
+    if v2 {
+        sql.push(
+            "SELECT m.time_created, json_extract(c.value, '$.name'), json_extract(c.value, '$.state.input.prompt')
+             FROM session_message m, json_each(m.data, '$.content') c
+             WHERE m.type = 'assistant' AND m.data LIKE '%\"prompt\"%' AND json_valid(m.data)
+             AND json_extract(c.value, '$.type') = 'tool' AND json_extract(c.value, '$.name') = 'spin-out'",
+        );
+    }
+    let mut found = Prompts::new();
+    for sql in sql {
+        let mut rows = conn.prepare(sql)?;
+        let rows = rows.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, rusqlite::types::Value>(1)?,
+                r.get::<_, rusqlite::types::Value>(2)?,
+            ))
+        })?;
+        for row in rows {
+            use rusqlite::types::Value::Text;
+            let (at, Text(tool), Text(prompt)) = row? else {
+                continue;
+            };
+            let given = (found.entry(Digest::of(prompt.as_bytes()))).or_insert((at, tool.clone()));
+            if at < given.0 {
+                *given = (at, tool);
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// A session's user messages as lines, read in one transaction: as of one
 /// moment, so a message and parts OpenCode wrote together are read together.
-fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
+fn render(conn: &Connection, session: &str, prompts: &Prompts) -> rusqlite::Result<Vec<u8>> {
     let _snapshot = conn.unchecked_transaction()?;
     let (legacy, v2, table) = layers(conn)?;
     // A session is read from the newer table if it is there, the older if
@@ -368,6 +439,31 @@ fn render(conn: &Connection, session: &str) -> rusqlite::Result<Vec<u8>> {
         .map(|(id, (at, line))| (at, id, line))
         .collect();
     lines.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    // The session's first message, or a text part of it, that is a prompt
+    // an agent's tool started the session with, given before it was
+    // created: marked with the tool's name.
+    if let Some((_, _, first)) = lines.first_mut() {
+        let at = first["created"].as_i64();
+        let given = |text: &Value| {
+            let given = text
+                .as_str()
+                .and_then(|t| prompts.get(&Digest::of(t.as_bytes())));
+            match (given, at) {
+                (Some((when, tool)), Some(at)) if *when <= at => Some(json!(tool)),
+                _ => None,
+            }
+        };
+        if let Some(tool) = given(&first["text"]) {
+            first["prompt"] = tool;
+        }
+        if let Some(parts) = first.get_mut("parts").and_then(Value::as_array_mut) {
+            for part in parts {
+                if let Some(tool) = given(&part["text"]) {
+                    part["prompt"] = tool;
+                }
+            }
+        }
+    }
     let mut bytes = Vec::new();
     for (_, _, line) in &lines {
         bytes.extend(line.to_string().into_bytes());
@@ -383,6 +479,7 @@ struct Entry {
     created: Option<i64>,
     role: Option<String>,
     text: Option<String>,
+    prompt: Option<String>,
     #[serde(default)]
     parts: Vec<Part>,
     session: Session,
@@ -409,6 +506,7 @@ struct Part {
     text: Option<String>,
     synthetic: Option<bool>,
     ignored: Option<bool>,
+    prompt: Option<String>,
 }
 
 /// What one rendered line is.
@@ -430,7 +528,10 @@ pub fn line(bytes: &[u8]) -> Result<His, Not> {
     }
     let text = match entry.layer.as_str() {
         "message" => message(&entry)?,
-        "session_message" => entry.text.unwrap_or_default(),
+        "session_message" => match entry.prompt {
+            Some(tool) => return Err(Not::Origin(tool)),
+            None => entry.text.unwrap_or_default(),
+        },
         _ => return Err(Not::Unparsed),
     };
     if text.is_empty() {
@@ -464,12 +565,19 @@ fn message(entry: &Entry) -> Result<String, Not> {
         return Err(Not::Origin(kind(part)));
     }
     let texts = || parts.iter().filter(|p| kind(p) == "text");
-    let his: Vec<&str> = texts()
-        .filter(|p| p.synthetic != Some(true) && p.ignored != Some(true))
+    let typed = || {
+        texts()
+            .filter(|p| p.synthetic != Some(true) && p.ignored != Some(true))
+            .filter(|p| p.text.as_deref().is_some_and(|t| !t.is_empty()))
+    };
+    let his: Vec<&str> = typed()
+        .filter(|p| p.prompt.is_none())
         .filter_map(|p| p.text.as_deref())
-        .filter(|t| !t.is_empty())
         .collect();
     if his.is_empty() {
+        if let Some(tool) = typed().find_map(|p| p.prompt.clone()) {
+            return Err(Not::Origin(tool));
+        }
         if texts().any(|p| p.synthetic == Some(true)) {
             return Err(Not::Origin("synthetic".into()));
         }
