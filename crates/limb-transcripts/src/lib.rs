@@ -351,6 +351,9 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
     let began = Instant::now();
     let mut counts = Counts::default();
     let (sessions, unreachable) = reader.store.sessions();
+    // What it knows of a log no longer found goes: the record holds where
+    // it got to, should the log come back.
+    let mut found = BTreeSet::new();
     for (session, copies) in sessions {
         let thing = Thing {
             source: reader.source.clone(),
@@ -361,13 +364,15 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
             Ok(picked) => picked,
             Err(e) => {
                 eprintln!("transcripts: {thing}: {e}");
-                reader.logs.entry(thing).or_default().failed = Some(e.to_string());
+                reader.logs.entry(thing.clone()).or_default().failed = Some(e.to_string());
+                found.insert(thing);
                 continue;
             }
         };
         let logs = std::iter::once((thing.clone(), copy))
             .chain(diverged.into_iter().map(|copy| (of(&thing, &copy), copy)));
         for (tail, copy) in logs {
+            found.insert(tail.clone());
             let log = reader.logs.entry(tail.clone()).or_default();
             let store = reader.store.as_mut();
             let read = read(
@@ -387,6 +392,7 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
             }
         }
     }
+    reader.logs.retain(|thing, _| found.contains(thing));
     let lost = counts.not.keys().any(Not::lost);
     if counts.sayings > 0 || lost || counts.untaken > 0 || began.elapsed() > Duration::from_secs(1)
     {
