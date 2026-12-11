@@ -43,7 +43,7 @@ const sourceName = (source) => ({ "github.com": "GitHub" })[source] || source;
 const named = (l) => l.task ? byId[l.task]?.name || "a chat" : l.known?.says.name || l.title;
 // What doing it is, as a verb on his side of its state.
 function verb(l) {
-  if (l.task) return "Reply to";
+  if (l.task) return l.stopped ? "Look at" : "Reply to";
   const s = (l.known?.says.state || "").toLowerCase();
   return s.includes("review") ? "Review" : s.includes("approved") ? "Merge" : s.includes("changes") ? "Revise" : "Do";
 }
@@ -51,7 +51,9 @@ const late = (l) => l.known?.says.due != null && l.known.says.due < Date.now();
 
 const PR = '<circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="18.5" r="2.2"/><path d="M6 7.7v8.6M18 16.3V9.5a3 3 0 0 0-3-3h-4"/><path d="M13 4l-2.5 2.5L13 9"/>';
 const CHAT = '<circle cx="12" cy="12" r="8.5"/><path d="M10 8.5v7l5.5-3.5z"/>';
-const glyph = (l) => { const s = el("span", "ic"); s.innerHTML = `<svg viewBox="0 0 24 24">${l.task ? CHAT : PR}</svg>`; return s; };
+// A line read from underview's streams, which agents write, wears its list.
+const LIST = '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M3.5 6l1.2 1.2L7 4.8M3.5 12l1.2 1.2L7 10.8M3.5 18l1.2 1.2L7 16.8"/>';
+const glyph = (l) => { const s = el("span", "ic"); s.innerHTML = `<svg viewBox="0 0 24 24">${l.task ? CHAT : l.from?.startsWith("underview") ? LIST : PR}</svg>`; return s; };
 
 // A gold tile: its number, what it is, its title, who waits.
 function tile(l, n, on) {
@@ -93,6 +95,7 @@ function front(l, n, goals) {
   }
   const why = el("ul", "why");
   if (!l.task) why.append(el("li", "", l.title));
+  if (l.stopped) why.append(el("li", "", `It stopped ${ago(l.stopped)} ago, mid-way with you`));
   if (l.waits.length) why.append(el("li", "", `${l.waits.map((w) => w.name).join(", ")} ${l.waits.length > 1 ? "wait" : "waits"} on you`));
   const goal = l.serves && goals.find((g) => g.id === l.serves);
   if (goal) why.append(el("li", "", `For ${goal.name}`));
@@ -105,6 +108,13 @@ function front(l, n, goals) {
     done.title = "You finished it: it waits until its source says so too";
     done.onclick = () => state({ Finished: { owed: owedJson(l.owed) } }, "say it is done");
     acts.append(done);
+  }
+  if (l.stopped) {
+    const dismiss = el("button", "btn", "Dismiss");
+    dismiss.type = "button";
+    dismiss.title = "Nothing is left to do with it";
+    dismiss.onclick = () => state({ Finished: { owed: owedJson(l.owed) } }, "dismiss it");
+    acts.append(dismiss);
   }
   acts.append(el("span", "", `Number ${n} of what you owe`));
   card.append(acts);
@@ -171,7 +181,7 @@ function proposals(a, lines) {
     const yes = el("button", "btn", "Accept"), no = el("button", "btn", "Decline");
     yes.type = no.type = "button";
     yes.disabled = missing.length > 0;
-    if (yes.disabled) yes.title = "Accept the goals it names first";
+    if (missing.length) tx.append(el("small", "first", `Accept ${missing.map(goalName).join(" and ")} first: only proposed so far`));
     yes.onclick = () => state(p.plan, "accept it");
     no.onclick = () => state({ Declined: p.plan }, "decline it");
     row.append(tx, yes, no);

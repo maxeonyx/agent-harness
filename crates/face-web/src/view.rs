@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use harness_core::attention::{Aim, Owed, Place};
+use harness_core::attention::{Aim, Line, Owed, Place};
 use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
 use harness_core::context::EntryId;
 use harness_core::context::{Began, Dep, Legs};
@@ -938,6 +938,11 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
                 Place::Goal(at) => json!({"goal": at}),
                 Place::Unplaced => json!("unplaced"),
             };
+            // The thing whose reading the line shows: its own, or one about it.
+            let from = |l: &Line| {
+                let reading = l.known.as_ref()?.reading;
+                (state.things()).find(|t| state.known(t, now).is_some_and(|k| k.reading == reading))
+            };
             let (task, thing) = match &l.owed {
                 Owed::Reply(task) => (Some(task.to_string()), None),
                 Owed::Thing(thing) => (None, Some(thing.to_string())),
@@ -952,6 +957,8 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
                 "waits": l.waits,
                 "known": l.known,
                 "said_done": l.said_done.map(|t| t.0),
+                "stopped": l.stopped.map(|t| t.0),
+                "from": from(l).map(|t| t.source.clone()),
                 "needs": l.needs.iter().map(Owed::to_string).collect::<Vec<_>>(),
                 "serves": l.serves.map(|g| g.to_string()),
                 "ready": l.ready(),
@@ -968,7 +975,7 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
             })
         })
         .collect();
-    let proposals: Vec<Value> = (state.proposals().into_iter())
+    let proposals: Vec<Value> = (state.proposals(now).into_iter())
         .map(|(p, at)| {
             let words =
                 (p.words.and_then(|d| state.delivery(d))).and_then(|d| match d.delivery.content {

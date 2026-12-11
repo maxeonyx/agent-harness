@@ -60,6 +60,9 @@ struct Newest {
     says: Says,
     changed_at: Option<Timestamp>,
     at: Timestamp,
+    /// When the brain first held a reading of it, or of its current life
+    /// if an earlier one had ended.
+    first: Timestamp,
 }
 
 /// A source's two kept sweeps: the newest that read it and the newest that
@@ -210,6 +213,11 @@ impl State {
             .ok_or(Rejected::Missing(reading.says))?;
         let says: Says =
             serde_json::from_slice(bytes).map_err(|_| Rejected::Malformed(reading.says))?;
+        let at = seen_at(record);
+        let first = match self.outside.readings.get(&reading.thing) {
+            Some(held) if held.says.ended.is_none() => held.first,
+            _ => at,
+        };
         self.outside.readings.insert(
             reading.thing.clone(),
             Newest {
@@ -217,7 +225,8 @@ impl State {
                 id: reading.says,
                 says,
                 changed_at: reading.changed_at,
-                at: seen_at(record),
+                at,
+                first,
             },
         );
         self.outside.refused.remove(&reading.thing.to_string());
@@ -344,6 +353,7 @@ impl State {
             says: newest.says.clone(),
             read_at: newest.at,
             changed_at: newest.changed_at,
+            first_read: newest.first,
             as_of,
             stale: self.stale_of(thing, newest, now),
         })

@@ -97,8 +97,10 @@ pub struct Took {
 /// of it. It does not end what he owes: the reading does, so the thing
 /// waits as said-done ("you said done; the source still says it is
 /// yours") until a reading moves it on. A reading after it that makes the
-/// thing his again (a new review request) brings it back. A chat cannot be
-/// finished this way: his words are its check.
+/// thing his again (a new review request) brings it back. A live chat
+/// cannot be finished this way: his words are its check. A chat that
+/// stopped mid-conversation ([`Line::stopped`]) has no check left but him,
+/// so this dismisses it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finished {
     pub owed: Owed,
@@ -166,9 +168,12 @@ pub struct Needs {
 /// words to that agent (`words`), which his page quotes beside it. An
 /// order of his goals must cite his words. It changes nothing he sees but
 /// itself: he accepts it by stating its [`Plan`] as his own fact, and
-/// declines it with [`Fact::Declined`](crate::fact::Fact::Declined). A
+/// declines it with [`Fact::Declined`](crate::fact::Fact::Declined), which
+/// declines every open proposal of that plan and never fails. An agent's
 /// newer proposal about the same thing (the same goal, his order, one
-/// owed thing's goal, one pair's wait) replaces the older.
+/// owed thing's goal, one pair's wait) replaces its own older one; another
+/// agent's stands beside it. One about a thing he no longer owes is not
+/// shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposal {
     pub by: TaskId,
@@ -186,8 +191,8 @@ pub enum Plan {
     Needs(Needs),
 }
 
-/// What a [`Plan`] is about: a newer proposal about the same replaces the
-/// older.
+/// What a [`Plan`] is about: an agent's newer proposal about the same
+/// replaces its older one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Subject {
     Goal(GoalId),
@@ -229,8 +234,10 @@ pub struct Line {
     pub title: String,
     pub place: Place,
     /// When it became his: the source's time for the current move where it
-    /// gives one, else when the source last changed it, else when it was read; for a
-    /// chat, when it began waiting on him.
+    /// gives one, else when the source last changed it, else when the brain
+    /// first read it; for a chat, when it began waiting on him. A reader of
+    /// files agents write (underview's) states neither time, so no agent can
+    /// age a line to move it up.
     pub entered: Timestamp,
     /// The people blocked on him for it.
     pub waits: Vec<Handle>,
@@ -243,6 +250,10 @@ pub struct Line {
     pub needs: Vec<Owed>,
     /// The goal it serves, if placed.
     pub serves: Option<GoalId>,
+    /// For a chat: when it stopped (failed, or stopped by its owner) while
+    /// it and he were mid-conversation. It stays until he dismisses it
+    /// ([`Finished`]) or the chat is live again.
+    pub stopped: Option<Timestamp>,
 }
 
 impl Line {

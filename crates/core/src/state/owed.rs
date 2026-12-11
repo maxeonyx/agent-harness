@@ -13,8 +13,9 @@ use crate::attention::{
 };
 use crate::delivery::Content;
 use crate::fact::{Author, Fact, Rejected, Stated};
-use crate::id::Timestamp;
+use crate::id::{TaskId, Timestamp};
 use crate::outside::{Party, Thing};
+use crate::task::{Abandoner, Mode, Outcome, Task};
 
 /// What the brain holds of Max's attention.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,9 +29,13 @@ pub(super) struct Attention {
     serves: OrdMap<Owed, GoalId>,
     /// What each owed thing waits on.
     needs: OrdMap<Owed, OrdSet<Owed>>,
-    /// The newest proposal about each subject he has not declined, and
-    /// when it was made.
-    proposals: OrdMap<Subject, (Proposal, Timestamp)>,
+    /// Each agent's newest proposal about each subject that he has not
+    /// declined, and when it was made.
+    proposals: OrdMap<(Subject, TaskId), (Proposal, Timestamp)>,
+    /// Chats that stopped while he and they were mid-conversation, and
+    /// since when: each stays a line he owes until he dismisses it or the
+    /// chat is live again.
+    stopped: OrdMap<TaskId, Timestamp>,
 }
 
 impl State {
@@ -67,7 +72,7 @@ impl State {
             }
             Fact::Finished(finished) => {
                 let Owed::Thing(thing) = &finished.owed else {
-                    return Err(Rejected::NotOwed);
+                    return self.dismiss(&finished.owed);
                 };
                 if self.owed(now).get(&finished.owed).is_none() {
                     return Err(Rejected::NotOwed);
@@ -149,16 +154,20 @@ impl State {
                         }
                     }
                 }
-                let subject = proposal.plan.subject();
-                (self.attention.proposals).insert(subject, (proposal.clone(), now));
+                let key = (proposal.plan.subject(), proposal.by);
+                (self.attention.proposals).insert(key, (proposal.clone(), now));
             }
+            // He declines what he saw: every proposal of exactly this plan,
+            // whoever made it. One that has since been replaced is gone
+            // already, and its replacement stands for him to see.
             Fact::Declined(plan) => {
-                let subject = plan.subject();
-                match self.attention.proposals.get(&subject) {
-                    Some((proposal, _)) if &proposal.plan == plan => {
-                        self.attention.proposals.remove(&subject);
-                    }
-                    _ => return Err(Rejected::Unknown),
+                let proposals = &mut self.attention.proposals;
+                let seen: Vec<_> = (proposals.iter())
+                    .filter(|(_, (proposal, _))| &proposal.plan == plan)
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for key in seen {
+                    proposals.remove(&key);
                 }
             }
             Fact::Ranking(_) | Fact::Focus(_) => {}
@@ -167,17 +176,67 @@ impl State {
         Ok(())
     }
 
+    /// He dismisses a chat that stopped mid-conversation: refused for any
+    /// other reply, whose check is his words reaching it.
+    fn dismiss(&mut self, owed: &Owed) -> Result<(), Rejected> {
+        let Owed::Reply(task) = owed else {
+            return Err(Rejected::NotOwed);
+        };
+        let stopped = (self.tasks.get(task)).is_some_and(Task::is_done);
+        if !stopped || self.attention.stopped.remove(task).is_none() {
+            return Err(Rejected::NotOwed);
+        }
+        if self.attention.taken.as_ref() == Some(owed) {
+            self.attention.taken = None;
+        }
+        Ok(())
+    }
+
+    /// A task changes to `new`, from a task that was `done` and owed him
+    /// a word since `owed`. A chat that fails, or is stopped
+    /// by the task that owns it, while it owed him a word or faced him
+    /// stays owed: what was between them did not end. One that is live
+    /// again owes him by its own state.
+    pub(super) fn chat_changed(&mut self, done: bool, owed: Option<Timestamp>, new: &Task) {
+        if !new.is_done() {
+            self.attention.stopped.remove(&new.id);
+            return;
+        }
+        let broke = matches!(
+            new.outcome(),
+            Some(
+                Outcome::Failed { .. }
+                    | Outcome::Abandoned {
+                        by: Abandoner::Owner,
+                        ..
+                    }
+            )
+        );
+        if !done && broke && (owed.is_some() || new.mode == Mode::UserFacing) {
+            let since = owed.unwrap_or(new.since);
+            self.attention.stopped.insert(new.id, since);
+        }
+    }
+
     /// Whether a goal id is his, or one a proposal of an agent's named.
     fn goal_named(&self, id: &GoalId) -> bool {
         self.attention.goals.contains_key(id)
-            || (self.attention.proposals).contains_key(&Subject::Goal(*id))
+            || (self.attention.proposals.keys()).any(|(s, _)| s == &Subject::Goal(*id))
     }
 
     /// The proposals he has not declined that would change something if
-    /// he accepted them, oldest first, with when each was made.
-    pub fn proposals(&self) -> Vec<(&Proposal, Timestamp)> {
+    /// he accepted them, oldest first, with when each was made. One about
+    /// a thing he no longer owes is not shown.
+    pub fn proposals(&self, now: Timestamp) -> Vec<(&Proposal, Timestamp)> {
         let a = &self.attention;
+        let owing = self.owed(now);
+        let owed = |o: &Owed| owing.get(o).is_some();
         let mut open: Vec<(&Proposal, Timestamp)> = (a.proposals.values())
+            .filter(|(p, _)| match &p.plan {
+                Plan::Serves(serves) => owed(&serves.owed),
+                Plan::Needs(needs) => owed(&needs.owed),
+                Plan::Goal(_) | Plan::GoalOrder(_) => true,
+            })
             .filter(|(p, _)| match &p.plan {
                 Plan::Goal(goal) => a.goals.get(&goal.id) != Some(goal),
                 Plan::GoalOrder(order) => a.order.as_ref() != Some(order),
@@ -235,7 +294,7 @@ impl State {
                 Some(about) => about.clone(),
                 None => thing.clone(),
             };
-            let entered = (says.since.or(known.changed_at)).unwrap_or(known.read_at);
+            let entered = (says.since.or(known.changed_at)).unwrap_or(known.first_read);
             let owed = Owed::Thing(key);
             if lines.get(&owed).is_some_and(|l| l.entered <= entered) {
                 continue;
@@ -249,14 +308,15 @@ impl State {
                 said_done: None,
                 needs: Vec::new(),
                 serves: None,
+                stopped: None,
                 owed: owed.clone(),
             };
             lines.insert(owed, line);
         }
-        for task in self.live() {
-            let Some(entered) = task.owed_since() else {
-                continue;
-            };
+        let stopped = (self.attention.stopped.iter())
+            .filter_map(|(id, since)| self.tasks.get(id).map(|t| (t, *since, Some(t.since))));
+        let live = (self.live()).filter_map(|t| Some((t, t.owed_since()?, None)));
+        for (task, entered, stopped) in live.chain(stopped) {
             let owed = Owed::Reply(task.id);
             let line = Line {
                 title: task.name.clone(),
@@ -267,6 +327,7 @@ impl State {
                 said_done: None,
                 needs: Vec::new(),
                 serves: None,
+                stopped,
                 owed: owed.clone(),
             };
             lines.insert(owed, line);

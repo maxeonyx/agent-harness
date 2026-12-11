@@ -683,6 +683,9 @@ pub struct Known {
     pub read_at: Timestamp,
     /// When the source last changed it, on the source's clock.
     pub changed_at: Option<Timestamp>,
+    /// When the brain first read it (this life of it, if an earlier one
+    /// ended): the brain's own record, which no source can move.
+    pub first_read: Timestamp,
     /// Unchanged as of: the newest `Read` sweep, if it confirmed the held version of this
     /// thing, else `read_at`. "Not read since T" is this. It never moves
     /// back when the source goes dark.

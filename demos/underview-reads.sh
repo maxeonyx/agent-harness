@@ -36,3 +36,13 @@ streams "$(item 2 "Fix the gate latch" '"max"' null 4), $(item 3 "Review the irr
 until_owed '[.lines[].owed] == ["underview.example/item:garden/2"]'
 owed
 check "[[ \$(attention | jq -r '[.lines[].owed] | index(\"$item1\")') == null ]]" "the seed potatoes left by themselves, with nobody saying done"
+
+echo
+echo "== An agent adds an item and backdates it in the files: it stays below what was read before it"
+streams "$(item 2 "Fix the gate latch" '"max"' null 4), $(item 3 "Review the irrigation change" '"max"' '"https://github.com/Octo-Org/widgets/pull/40"' 3), {id: \"4\", kind: \"task\", title: \"Paint the shed\", move: \"max\", updated: \"2020-01-01T00:00:00Z\"}"
+echo '{"garden/4": {"since": "2020-01-01T00:00:00Z"}}' >"$uv/item-state.json"
+until_owed '.lines | length == 2'
+owed
+check "[[ \$(attention | jq -r '.lines[-1].owed') == underview.example/item:garden/4 ]]" "the backdated shed is last: its age is when the brain first read it"
+check "[[ \$(attention | jq -r '[.lines[].from] | unique | join(\",\")') == underview.example ]]" "each line says it was read from underview"
+echo "PASS"

@@ -30,8 +30,10 @@
 //! | `move`: a person's name | whose: [`Party::Person`] on this source |
 //! | `move`: `blocked`, or none | whose: [`Party::Nobody`] |
 //! | `due`, `starts` (days) | due at the day's end, not before its start, in `zone` |
-//! | `item-state.json`'s `since` | since: when its current move began |
-//! | `updated` | when it changed |
+//!
+//! The files' own times (`updated`, `item-state.json`'s `since`) are not
+//! read: agents write these files, and a line's age orders what Max owes,
+//! so an item's age is when the brain first read it.
 //!
 //! A stream that cannot be read or parsed makes the pass a [`Sweep`] that
 //! saw nothing ([`Unseen`]), so no item ends by the reader failing.
@@ -274,7 +276,7 @@ impl Reader {
     /// that changed, and each held one that ended. What it confirms.
     fn state(
         &self,
-        read: BTreeMap<Thing, (Says, Option<Timestamp>)>,
+        read: BTreeMap<Thing, Says>,
         watched: &BTreeMap<Thing, Option<ValueId>>,
         last: &mut BTreeMap<Thing, Says>,
     ) -> Outcome {
@@ -285,9 +287,9 @@ impl Reader {
         let mut confirmed = BTreeMap::new();
         let gone: Vec<_> = (watched.iter())
             .filter(|(thing, held)| held.is_some() && !read.contains_key(*thing))
-            .map(|(thing, _)| (thing.clone(), (closed(thing, last.get(thing)), None)))
+            .map(|(thing, _)| (thing.clone(), closed(thing, last.get(thing))))
             .collect();
-        for (thing, (says, changed_at)) in read.into_iter().chain(gone) {
+        for (thing, says) in read.into_iter().chain(gone) {
             let held = watched.get(&thing).copied().flatten();
             if says.ended.is_some() && held.is_none() {
                 // Ended before the brain ever held it open: nothing to end.
@@ -308,7 +310,7 @@ impl Reader {
             batch.facts.push(Fact::Reading(Reading {
                 thing,
                 says: id,
-                changed_at,
+                changed_at: None,
                 by: self.by.clone(),
             }));
             batch.values.push(Bytes(bytes));
@@ -363,29 +365,14 @@ struct Item {
     mover: Option<String>,
     due: Option<String>,
     starts: Option<String>,
-    updated: Option<String>,
 }
 
-/// `item-state.json`: since when each open item has been as it is.
-#[derive(Deserialize)]
-struct Kept {
-    since: Option<String>,
-}
-
-/// Every item of every stream, with when it changed.
-fn read(settings: &Settings) -> Result<BTreeMap<Thing, (Says, Option<Timestamp>)>, Unseen> {
+/// Every item of every stream.
+fn read(settings: &Settings) -> Result<BTreeMap<Thing, Says>, Unseen> {
     let dir = settings.dir.join("streams");
     let unreachable =
         |p: &Path, e: std::io::Error| Unseen::Unreachable(format!("{}: {e}", p.display()));
     let malformed = |p: &Path, e: String| Unseen::Malformed(format!("{}: {e}", p.display()));
-    let state = settings.dir.join("item-state.json");
-    let kept: BTreeMap<String, Kept> = match std::fs::read(&state) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|e| malformed(&state, e.to_string()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => return Err(unreachable(&state, e)),
-    };
     let mut found = BTreeMap::new();
     for entry in std::fs::read_dir(&dir).map_err(|e| unreachable(&dir, e))? {
         let path = entry.map_err(|e| unreachable(&dir, e))?.path();
@@ -397,24 +384,21 @@ fn read(settings: &Settings) -> Result<BTreeMap<Thing, (Says, Option<Timestamp>)
             serde_json::from_slice(&bytes).map_err(|e| malformed(&path, e.to_string()))?;
         for item in stream.items {
             let key = format!("{}/{}", stream.id, item.id);
-            let since = kept.get(&key).and_then(|k| k.since.as_deref());
-            let says = says(settings, &item, since)
-                .map_err(|e| malformed(&path, format!("{key}: {e}")))?;
-            let changed_at = item.updated.as_deref().map(Timestamp::iso).transpose();
-            let changed_at = changed_at.map_err(|e| malformed(&path, format!("{key}: {e}")))?;
+            let says =
+                says(settings, &item).map_err(|e| malformed(&path, format!("{key}: {e}")))?;
             let thing = Thing {
                 source: settings.source.clone(),
                 kind: "item".into(),
                 name: key,
             };
-            found.insert(thing, (says, changed_at));
+            found.insert(thing, says);
         }
     }
     Ok(found)
 }
 
 /// What one item says: the table in this crate's doc.
-fn says(settings: &Settings, item: &Item, since: Option<&str>) -> Result<Says, String> {
+fn says(settings: &Settings, item: &Item) -> Result<Says, String> {
     let handle = |name: &str| Handle {
         source: settings.source.clone(),
         name: name.into(),
@@ -448,7 +432,7 @@ fn says(settings: &Settings, item: &Item, since: Option<&str>) -> Result<Says, S
         details: Vec::new(),
         about: item.url.as_deref().and_then(pull_request),
         waits: Vec::new(),
-        since: since.map(Timestamp::iso).transpose()?,
+        since: None,
     })
 }
 

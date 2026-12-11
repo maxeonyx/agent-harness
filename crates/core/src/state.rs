@@ -605,6 +605,12 @@ impl State {
         {
             self.open.interrupted.insert(head);
         }
+        let was = self.tasks.get(&task.id);
+        let (done, owed) = (
+            was.is_some_and(Task::is_done),
+            was.and_then(Task::owed_since),
+        );
+        self.chat_changed(done, owed, &task);
         if task.is_done() {
             self.open.tasks.remove(&task.id);
         } else {
