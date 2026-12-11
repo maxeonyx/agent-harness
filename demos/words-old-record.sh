@@ -15,7 +15,9 @@
 # start, and its reading of each send replaces the older one. It shows:
 # - the copies marked as copies in the newest facts, "Start the build."
 #   his again, nothing held out, and no saying added or lost (four);
-# - a restart reads nothing again.
+# - a restart reads nothing again;
+# - rolled back to the old importer, which states its older reading of
+#   every send again, his words stay as they were.
 # Free: no model, but the first run builds the old limb (a few minutes).
 # On a machine whose face certificate names `localhost`, run it with
 # DRIVE_HOST=localhost.
@@ -126,3 +128,16 @@ until_view '.sayings == 4 and .whose == {"Max": 4}'
 after=$(facts)
 [ "$before" = "$after" ] || { echo "NOT AS EXPECTED: $before facts of sends before the restart, $after after" >&2; exit 1; }
 echo "facts of sends: $before before, $after after"
+
+echo
+echo "== Rolled back to the old importer: his words as they were"
+# The old limb cannot read today's watermarks, so it reads every
+# transcript again from its start and states its older reading of each
+# send. A reading older than one the record holds is not taken.
+drive down >/dev/null
+drive up scripted --limbs "$old/target/release" --offer "transcripts=$offer" >/dev/null
+for _ in $(seq 150); do [ "$(facts)" -gt "$after" ] && break; sleep 0.2; done
+[ "$(facts)" -gt "$after" ] || { echo "NOT AS EXPECTED: the old importer stated nothing again" >&2; exit 1; }
+sleep 2
+until_view '.sayings == 4 and .whose == {"Max": 4}'
+echo "facts of sends: $(facts), the old reading's again among them"
