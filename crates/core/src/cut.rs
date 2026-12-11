@@ -2,53 +2,71 @@
 //! sent at most once.
 //!
 //! **Concept.** He says or types a stretch into one box on any page. The
-//! stretch is his message to the splitter, a standing agent of his scope:
-//! a draft beside it ([`crate::draft`]), kept by his face until the brain
-//! includes it and delivered exactly once, so it is a saying
-//! ([`crate::words::SayingId`]) before anything else can fail. The splitter
-//! cuts the saying into pieces ([`Cut`]), each a range of it and a place
-//! for it ([`To`]): one of his chats, his list of what he owes, or nothing.
-//! He corrects a place in one word ([`Placed`]) and places a remainder the
-//! splitter left by cutting it himself. A piece for a chat waits on his
-//! box a while, so he can correct it, and then his face sends it ([`Sent`]):
-//! the fold delivers it to the chat as his words, heard there and not said
-//! a second time, since they are part of the saying.
+//! stretch is his message to the splitter ([`SPLITTER`]), a standing agent
+//! of his scope: a draft beside it ([`crate::draft`]), kept by his face
+//! until the brain includes it and delivered exactly once, so it is a
+//! saying ([`crate::words::SayingId`]) before anything else can fail. The
+//! splitter cuts the saying into pieces ([`Cut`]), each a range of it and a
+//! place for it ([`To`]): one of his open chats, his list of what he owes,
+//! or nothing. He corrects a place in one word ([`Placed`]) and places a
+//! remainder the splitter left by cutting it himself. A piece for a chat
+//! waits on his box a while, so he can correct it, and then his face sends
+//! it ([`Sent`]): the fold delivers it to the chat as his words, heard
+//! there and not said a second time, since they are part of the saying.
+//!
+//! **One text.** A cut names a range of the words and nothing else: what
+//! his box shows on a piece's row and what its chat hears are both
+//! [`text`] of that range, so they cannot differ.
 //!
 //! **Once.** The cuts of one saying never overlap: the fold refuses a cut
 //! that overlaps one it holds, so a splitter cutting again after a restart,
 //! or two splitters, can only cut what is still uncut. A piece is sent at
 //! most once: the fold refuses a second [`Sent`], so a retry, a reload or a
-//! second tab can only find it sent. What is uncut is the saying's bytes
-//! that no cut covers, shown on his box until something cuts it.
+//! second tab can only find it sent. What is uncut is the saying's runs
+//! that no cut covers and that hold more than whitespace ([`uncut`]), shown
+//! on his box until something cuts them.
 //!
-//! **Kept.** A piece placed on his list is a line he owes
-//! ([`crate::attention::Owed::Piece`]), in his order with the rest, until
-//! he says it is done.
+//! **Checked where it enters.** A cut's record carries the words it cuts,
+//! so the fold checks its range against them: inside them, on character
+//! boundaries, holding more than whitespace. A record that fails is refused
+//! in band, and nothing that reads a cut it holds can find a range it
+//! cannot slice.
+//!
+//! **Kept, and never out of reach.** A piece placed on his list is a line
+//! he owes ([`crate::attention::Owed::Piece`]), in his order with the rest,
+//! until he says it is done. A piece placed on nothing stays in the record
+//! and in his box's list of what went nowhere, where he can place it again.
 //!
 //! Serves: plan invariants I3 (every character he says is in exactly one
 //! piece, and each piece is sent at most once), I4 (every piece ends
 //! somewhere he can see, or shows unplaced on its row), and contracts
 //! CAP-2, CMD-1 and CMD-2 for cuts and sends.
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use crate::id::{DeliveryId, EventId, TaskId, Timestamp, ValueId};
 use crate::words::Span;
 
+/// The role whose chat his box writes to and whose words are cut.
+pub const SPLITTER: &str = "splitter";
+
 /// A piece cut from one thing Max said, and where it goes. Named by its
 /// event.
 ///
 /// **Fact.** Stated by the brain for the splitter's `cut` call, or by his
-/// face when he places a remainder himself. Refused if its saying is not
-/// one of his here, its range is empty or names another version of the
-/// words, or it overlaps a cut of the same saying
-/// ([`crate::fact::Rejected::Overlaps`]).
+/// face when he places a remainder himself, in a record that carries the
+/// words it cuts. Refused if its saying is not one he said to a splitter,
+/// the record does not carry those words ([`crate::fact::Rejected::Missing`]),
+/// its range is not inside them on character boundaries or holds only
+/// whitespace ([`crate::fact::Rejected::Outside`]), its place is a chat that
+/// is not one of his open ones ([`crate::fact::Rejected::NotOpen`]), or it
+/// overlaps a cut of the same saying ([`crate::fact::Rejected::Overlaps`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cut {
+    /// The range, of the saying's own words (`version` is `saying.words`).
     pub span: Span,
-    /// The piece's text, `span`'s range of the words without the
-    /// whitespace at either end: what a chat it is sent to hears.
-    pub words: ValueId,
     pub to: To,
     /// What the piece is, in a line, as the splitter read it: shown beside
     /// his words, never instead of them.
@@ -58,11 +76,12 @@ pub struct Cut {
 /// Where a piece goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum To {
-    /// One of his chats, as his next words there.
+    /// One of his open chats, as his next words there.
     Chat(TaskId),
     /// His list of what he owes, as a line of its own.
     Kept,
-    /// Nowhere: said, kept in the record, and acted on by no one.
+    /// Nowhere: said, kept in the record and in his box's list of what went
+    /// nowhere, and acted on by no one.
     Nothing,
 }
 
@@ -79,9 +98,11 @@ pub struct Placed {
 /// Max's face sends a piece to its chat: when its wait ends, or when he
 /// says to now.
 ///
-/// **Fact.** From his face. The fold delivers the piece's words to the
-/// chat, named by this event ([`DeliveryId`]). Refused for a piece that is
-/// not placed in a chat, or one already sent
+/// **Fact.** From his face, in a record that carries the piece's [`text`]:
+/// the fold delivers that to the chat, named by this event
+/// ([`DeliveryId`]). Refused for a record that carries other words
+/// ([`crate::fact::Rejected::Missing`]), a piece not placed in a chat that
+/// is still open ([`crate::fact::Rejected::NotOpen`]), or one already sent
 /// ([`crate::fact::Rejected::Exists`]): what a second tab or a retry finds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sent {
@@ -94,6 +115,8 @@ pub struct Piece {
     pub id: EventId,
     /// The cut, its place the newest he gave it.
     pub cut: Cut,
+    /// The name of its [`text`], which a chat it is sent to hears.
+    pub words: ValueId,
     /// When it was cut.
     pub at: Timestamp,
     /// When it was cut or last placed: what its wait runs from.
@@ -103,13 +126,38 @@ pub struct Piece {
 }
 
 impl Piece {
-    /// Whether it is placed somewhere: a chat that can still hear it, his
-    /// list, or nothing. A piece for a chat that has finished waits on him
-    /// to place it again.
-    pub fn placed(&self, live: impl Fn(TaskId) -> bool) -> bool {
+    /// Whether it is placed somewhere: an open chat of his (or the one it
+    /// was sent to), his list, or nothing. A piece for a chat that has
+    /// closed waits on him to place it again.
+    pub fn placed(&self, open: impl Fn(TaskId) -> bool) -> bool {
         match self.cut.to {
-            To::Chat(task) => self.sent.is_some() || live(task),
+            To::Chat(task) => self.sent.is_some() || open(task),
             To::Kept | To::Nothing => true,
         }
     }
+}
+
+/// A piece's text: its range of the words, without the whitespace at
+/// either end. `None` for a range that is not inside the words on character
+/// boundaries.
+pub fn text<'a>(words: &'a str, range: &Range<u32>) -> Option<&'a str> {
+    words
+        .get(range.start as usize..range.end as usize)
+        .map(str::trim)
+}
+
+/// The runs of `words` no range of `cut` covers that hold more than
+/// whitespace, in order. `cut` holds ranges in order of their starts.
+pub fn uncut(words: &str, cut: impl IntoIterator<Item = Range<u32>>) -> Vec<Range<u32>> {
+    let len = u32::try_from(words.len()).unwrap_or(u32::MAX);
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for range in cut.into_iter().chain(std::iter::once(len..len)) {
+        let run = at..range.start;
+        if text(words, &run).is_some_and(|t| !t.is_empty()) {
+            runs.push(run);
+        }
+        at = at.max(range.end);
+    }
+    runs
 }

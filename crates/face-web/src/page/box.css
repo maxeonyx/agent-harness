@@ -30,6 +30,9 @@
     padding: 6px 0; min-height: 1.4em; max-height: 220px; }
   #box textarea::placeholder { color: var(--faint); }
   /* The grip, at the foot: where his eyes are, so where he moves it from. */
-  #box .grip { height: 10px; margin: 0 -12px 0 -14px; border-radius: 0 0 18px 18px; cursor: grab; touch-action: none; }
+  #box .foot { position: relative; margin: 0 -12px 0 -14px; }
+  #box .grip { height: 10px; border-radius: 0 0 18px 18px; cursor: grab; touch-action: none; }
+  #box .nowhere { all: unset; position: absolute; right: 16px; bottom: 2px; font: 12px/14px var(--sans); color: var(--muted); cursor: pointer; }
+  #box .nowhere:hover { color: var(--ink); }
   #box .grip::before { content: ""; display: block; width: 28px; height: 3px; margin: 3px auto 0; border-radius: 2px; background: #dcd8cc; }
   #box .grip:active { cursor: grabbing; }

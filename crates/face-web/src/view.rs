@@ -959,7 +959,10 @@ fn attention(state: &State, value: Text, now: Timestamp) -> Value {
             };
             // A piece he said reads as his words, the splitter's line beside.
             let said = match &l.owed {
-                Owed::Piece(cut) => (state.piece(*cut)).and_then(|p| text(value, p.cut.words)),
+                Owed::Piece(cut) => (state.piece(*cut)).and_then(|p| {
+                    let words = text(value, p.cut.span.saying.words)?;
+                    harness_core::cut::text(&words, &p.cut.span.range).map(str::to_owned)
+                }),
                 _ => None,
             };
             json!({

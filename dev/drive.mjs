@@ -410,6 +410,8 @@ class Browser {
     const profile = fs.mkdtempSync(path.join(brain.dir, "chrome-"));
     const proc = spawn(chromium(), [
       "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
+      // The brain listens on this machine, under the name its certificate has.
+      "--host-resolver-rules=MAP mx-hv-mj.local 127.0.0.1",
       "--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
       // Without it Chromium waits on the system keyring, and may never start.
       "--password-store=basic",

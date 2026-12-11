@@ -8,17 +8,14 @@
 //! Each piece is a [`Fact::Cut`], checked by the fold, stated in the batch
 //! that settles the call.
 
-use std::ops::Range;
-
-use harness_core::cut::{Cut, To};
+use harness_core::cut::{Cut, To, text, uncut};
 use harness_core::fact::Fact;
-use harness_core::id::{Digest, LimbId, TaskId, ValueId};
+use harness_core::id::{Digest, LimbId, TaskId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::State;
-use harness_core::task::{Mode, Scope};
 use harness_core::value::Bytes;
-use harness_core::words::{SayingId, Span};
+use harness_core::words::Span;
 use serde_json::{Value, json};
 
 use crate::render::{Values, label};
@@ -36,8 +33,8 @@ const LIST: &str = "list";
 const NOTHING: &str = "nothing";
 
 const INSTRUCTIONS: &str = "Max says things into one box on any page of the harness, often several things in one \
-breath. Each of his messages to you is one such stretch. Cut every stretch into pieces with `cut`, each piece one \
-thing he said, with where it goes: one of his chats by its id, when it is about what that chat is doing (`chats` \
+breath. Each of his messages to you is one such stretch. Cut every stretch into pieces with `cut`, naming it by \
+its label, each piece one thing he said, with where it goes: one of his chats by its id, when it is about what that chat is doing (`chats` \
 lists them); `list`, when it is something to do, a wish or a want that no chat holds; or `nothing`, for what needs \
 no one (thinking aloud, a false start, words meant for someone in the room). A piece is named by where it ends: \
 the last few words of it, exactly as he said them. Cut all of a stretch, in order; a piece he will see on his box, \
@@ -96,10 +93,10 @@ pub fn set(limb: LimbId) -> ToolSet {
                 CUT,
                 "Cut what is still uncut of one message of his into pieces, in order, each with where it goes.",
                 json!({
-                    "words": { "type": "string", "description": "The message's label, `max-…`. Leave out for the oldest message of his to you with words still uncut." },
+                    "words": { "type": "string", "description": "The label of the message to cut, `max-…`." },
                     "pieces": { "type": "array", "items": piece }
                 }),
-                &["pieces"],
+                &["words", "pieces"],
             ),
         ],
     }
@@ -116,17 +113,16 @@ pub fn run(
 ) -> Result<(Vec<Fact>, Vec<Bytes>, String), String> {
     let input: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     match tool {
-        CHATS => Ok((Vec::new(), Vec::new(), chats(state, task))),
+        CHATS => Ok((Vec::new(), Vec::new(), chats(state))),
         CUT => cut(state, values, task, &input),
         other => Err(format!("The cut set has no tool `{other}`.")),
     }
 }
 
-/// His chats that are running, but for the splitter itself.
-fn chats(state: &State, task: TaskId) -> String {
+/// His open chats.
+fn chats(state: &State) -> String {
     let lines: Vec<String> = (state.tasks())
-        .filter(|t| t.id != task && t.scope == Scope::Max && t.mode == Mode::UserFacing)
-        .filter(|t| !t.is_done())
+        .filter(|t| state.open_chat(t.id))
         .map(|t| format!("- `{}` {}", t.id, t.name))
         .collect();
     match lines.is_empty() {
@@ -141,26 +137,30 @@ fn cut(
     task: TaskId,
     input: &Value,
 ) -> Result<(Vec<Fact>, Vec<Bytes>, String), String> {
-    let text = |id: ValueId| String::from_utf8_lossy(&values(id)).into_owned();
-    let uncut = |saying: &SayingId| first_uncut(state, saying, text(saying.words).len());
-    let said: Vec<SayingId> = state.said_to(task).collect();
-    let saying = match input["words"].as_str().map(str::trim) {
-        None | Some("") => (said.iter())
-            .find(|s| uncut(s).is_some())
-            .ok_or("Every message of his to you is cut.")?,
-        Some(name) => (said.iter().rev())
-            .find(|s| label(s.words) == name)
-            .ok_or(format!("No message of his to you is labelled `{name}`."))?,
+    let name = input["words"].as_str().map(str::trim).unwrap_or("");
+    if name.is_empty() {
+        return Err("Name the message to cut in `words`, by its label `max-…`.".into());
+    }
+    let saying = (state.said_to(task).collect::<Vec<_>>().into_iter().rev())
+        .find(|s| label(s.words) == name)
+        .ok_or(format!("No message of his to you is labelled `{name}`."))?;
+    let bytes = Bytes::from(values(saying.words));
+    let Ok(words) = std::str::from_utf8(&bytes) else {
+        return Err(format!("`{name}` is not text."));
     };
-    let words = text(saying.words);
-    let Some(region) = uncut(saying) else {
-        return Err(format!("`{}` is cut already.", label(saying.words)));
+    let ranges: Vec<_> = (state.pieces(&saying))
+        .map(|p| p.cut.span.range.clone())
+        .collect();
+    // The first run still uncut, to the next cut.
+    let Some(region) = uncut(words, ranges).into_iter().next() else {
+        return Err(format!("`{name}` is cut already."));
     };
+    let region = region.start as usize..region.end as usize;
     let pieces = input["pieces"].as_array().ok_or("`pieces` is a list")?;
-    let (mut facts, mut bytes, mut said) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut facts, mut said) = (Vec::new(), Vec::new());
     let mut at = region.start;
     for (i, piece) in pieces.iter().enumerate() {
-        let left = &words[at..region.end];
+        let left = words.get(at..region.end).unwrap_or("");
         if left.trim().is_empty() {
             return Err(format!(
                 "Piece {} has nothing left to cut: the pieces before it reach the end.",
@@ -184,49 +184,36 @@ fn cut(
                 let end = at + found + ends.len();
                 // Whitespace to the next piece, or a last piece's trailing
                 // whitespace, goes with this piece.
-                let rest = &words[end..region.end];
+                let rest = words.get(end..region.end).unwrap_or("");
                 end + (rest.len() - rest.trim_start().len())
             }
         };
         let to = place(state, piece["to"].as_str().unwrap_or("").trim())
             .map_err(|why| format!("Piece {}: {why}", i + 1))?;
-        let piece_words = words[at..end].trim();
-        let value = Bytes::from(piece_words);
+        let range = offset(at)..offset(end);
+        let shows = text(words, &range).unwrap_or("");
         facts.push(Fact::Cut(Cut {
             span: Span {
-                saying: *saying,
+                saying,
                 version: saying.words,
-                range: offset(at)..offset(end),
+                range,
             },
-            words: value.id(),
             to,
             about: piece["about"].as_str().unwrap_or("").trim().to_owned(),
         }));
-        bytes.push(value);
-        said.push(format!("- \"{piece_words}\" to {}", shown(state, to)));
+        said.push(format!("- \"{shows}\" to {}", shown(state, to)));
         at = end;
     }
-    let left = words[at..region.end].trim();
+    let left = words.get(at..region.end).unwrap_or("").trim();
     if !left.is_empty() {
         said.push(format!("Still uncut: \"{left}\""));
     }
-    Ok((facts, bytes, said.join("\n")))
+    // Each cut's record carries the words it cuts, for the fold to check.
+    Ok((facts, vec![bytes], said.join("\n")))
 }
 
-/// The first run of bytes of a saying no cut covers, from the first such
-/// byte to the next cut, or `None` when cuts cover it all.
-fn first_uncut(state: &State, saying: &SayingId, len: usize) -> Option<Range<usize>> {
-    let mut at = 0;
-    for piece in state.pieces(saying) {
-        let range = &piece.cut.span.range;
-        if range.start as usize > at {
-            return Some(at..range.start as usize);
-        }
-        at = at.max(range.end as usize);
-    }
-    (at < len).then_some(at..len)
-}
-
+/// Where the splitter puts a piece: his list, nothing, or one of his open
+/// chats.
 fn place(state: &State, to: &str) -> Result<To, String> {
     match to {
         LIST => Ok(To::Kept),
@@ -234,7 +221,11 @@ fn place(state: &State, to: &str) -> Result<To, String> {
         id => {
             let task: TaskId = (id.parse())
                 .map_err(|_| format!("`{id}` is not a chat's id, `list` or `nothing`"))?;
-            state.task(task).ok_or(format!("no chat is `{id}`"))?;
+            if !state.open_chat(task) {
+                return Err(format!(
+                    "`{id}` is not one of his open chats: `chats` lists them"
+                ));
+            }
             Ok(To::Chat(task))
         }
     }
@@ -251,5 +242,5 @@ fn shown(state: &State, to: To) -> String {
 }
 
 fn offset(at: usize) -> u32 {
-    u32::try_from(at).expect("his words are under 4 GiB")
+    u32::try_from(at).unwrap_or(u32::MAX)
 }

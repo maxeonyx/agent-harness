@@ -5,10 +5,12 @@
 use imbl::OrdMap;
 
 use super::State;
-use crate::cut::{Piece, To};
+use crate::cut::{Piece, SPLITTER, To, text};
 use crate::delivery::{Content, Delivery};
 use crate::fact::{Author, Fact, Rejected, Stated};
-use crate::id::{DeliveryId, EventId, Timestamp};
+use crate::id::{DeliveryId, EventId, TaskId, Timestamp, ValueId};
+use crate::task::{Mode, Scope, Task};
+use crate::value::Bytes;
 use crate::words::SayingId;
 
 /// What the brain holds of the box.
@@ -35,13 +37,23 @@ impl State {
 
     pub(super) fn fold_box(&mut self, fact: &Fact, record: &Stated) -> Result<(), Rejected> {
         let now = record.at;
+        // The bytes named `id` that the record carries.
+        let carried = |id: ValueId| (record.values.iter()).find(|v| v.id() == id);
         match fact {
             Fact::Cut(cut) => {
                 let span = &cut.span;
-                self.heard_by(&span.saying).ok_or(Rejected::Unknown)?;
-                if span.version != span.saying.words || span.range.is_empty() {
+                let hearer = self.heard_by(&span.saying).and_then(|t| self.tasks.get(&t));
+                let splits = |t: &Task| self.role(t.role).is_some_and(|r| r.name == SPLITTER);
+                if !hearer.is_some_and(splits) {
+                    return Err(Rejected::Unknown);
+                }
+                if span.version != span.saying.words {
                     return Err(Rejected::NotForTask);
                 }
+                let words = carried(span.version).ok_or(Rejected::Missing(span.version))?;
+                let words = std::str::from_utf8(words).map_err(|_| Rejected::Outside)?;
+                let piece = text(words, &span.range).filter(|t| !t.is_empty());
+                let piece = piece.ok_or(Rejected::Outside)?;
                 self.place(cut.to)?;
                 let overlaps = (self.pieces(&span.saying)).any(|p| {
                     let range = &p.cut.span.range;
@@ -53,6 +65,7 @@ impl State {
                 let piece = Piece {
                     id: record.event,
                     cut: cut.clone(),
+                    words: Bytes::from(piece).id(),
                     at: now,
                     changed: now,
                     sent: None,
@@ -78,12 +91,14 @@ impl State {
                     return Err(Rejected::Exists);
                 }
                 let To::Chat(to) = piece.cut.to else {
-                    return Err(Rejected::NotForTask);
+                    return Err(Rejected::NotOpen);
                 };
+                self.place(piece.cut.to)?;
+                carried(piece.words).ok_or(Rejected::Missing(piece.words))?;
                 let delivery = Delivery {
                     id: DeliveryId(record.event),
                     to,
-                    content: Content::Words(piece.cut.words),
+                    content: Content::Words(piece.words),
                 };
                 let carried = Fact::Delivery(delivery.clone());
                 let carrying = Stated {
@@ -99,12 +114,22 @@ impl State {
         Ok(())
     }
 
-    /// Whether a piece can be placed at `to`: a chat must exist.
+    /// Whether a piece can be placed at `to`: a chat must be one of his
+    /// open ones.
     fn place(&self, to: To) -> Result<(), Rejected> {
         match to {
-            To::Chat(task) if !self.tasks.contains_key(&task) => Err(Rejected::Unknown),
+            To::Chat(task) if !self.open_chat(task) => Err(Rejected::NotOpen),
             _ => Ok(()),
         }
+    }
+
+    /// Whether `task` is one of Max's open chats: one he started, talking
+    /// with him, not done. Never a splitter, which stands, nor an agent an
+    /// agent started.
+    pub fn open_chat(&self, task: TaskId) -> bool {
+        (self.tasks.get(&task)).is_some_and(|t| {
+            t.by.is_none() && t.scope == Scope::Max && t.mode == Mode::UserFacing && !t.is_done()
+        })
     }
 
     /// He says a piece on his list is done: it leaves the list.

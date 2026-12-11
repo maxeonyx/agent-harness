@@ -358,11 +358,10 @@ impl Fact {
                 by.values(&mut values);
             }
             Fact::Cut(Cut {
-                span: _,
-                words,
+                span,
                 to: _,
                 about: _,
-            }) => values.push(*words),
+            }) => values.push(span.version),
             Fact::Placed(Placed { cut: _, to: _ }) | Fact::Sent(Sent { cut: _ }) => {}
             Fact::Sweep(Sweep { by, .. })
             | Fact::Tail(Tail { by, .. })
@@ -504,6 +503,11 @@ pub enum Rejected {
     Cycle,
     /// A cut of words some cut of the same saying already covers.
     Overlaps,
+    /// A range that is not inside the words it names on character
+    /// boundaries, or holds only whitespace.
+    Outside,
+    /// A piece for a place that is not one of Max's open chats.
+    NotOpen,
 }
 
 impl std::fmt::Display for Rejected {
@@ -572,6 +576,8 @@ impl std::fmt::Display for Rejected {
             Rejected::NotOwed => "Max does not owe it now",
             Rejected::Cycle => "it would close a cycle of things waiting on each other",
             Rejected::Overlaps => "it overlaps a piece already cut from those words",
+            Rejected::Outside => "its range is not words inside what it cuts",
+            Rejected::NotOpen => "it is for something that is not one of Max's open chats",
         };
         f.write_str(said)
     }
