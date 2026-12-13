@@ -117,6 +117,10 @@ pub fn rows(
         })
         .collect();
     rows.insert(FaceKey::Queue, FaceRow::Queue(Value::Array(queue)));
+    rows.insert(
+        FaceKey::Box,
+        FaceRow::Box(crate::boxed::row(state, value, now)),
+    );
     let roles: Vec<Value> = state
         .roles()
         .map(|r| {
@@ -875,6 +879,9 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             None => format!("{} is no longer a gap", b.source.0),
         },
         Fact::Person(p) => format!("{} is known by {} handles", p.name, p.handles.len()),
+        Fact::Cut(c) => format!("a piece of Max's words cut, to {:?}", c.to),
+        Fact::Placed(p) => format!("Max placed piece {} to {:?}", p.cut, p.to),
+        Fact::Sent(s) => format!("Max's box sent piece {}", s.cut),
         Fact::Seen(at) => format!("as seen at {at}"),
         Fact::Draft(id, event) => {
             use harness_core::draft::DraftEvent as E;

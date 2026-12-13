@@ -75,6 +75,12 @@
 //   cdp METHOD JSON      prints what a DevTools Protocol command returns:
 //                        cdp Page.getInstallabilityErrors {}
 //   sleep MS
+//   tab new / tab N      open a second tab of the same browser (its
+//                        storage shared) on the face and drive it; drive
+//                        the Nth (from 1) again, in front, as a tab he
+//                        looks at is (a hidden tab's timers are slowed)
+//   run COMMAND          run a shell command and wait for it, as a step:
+//                        kill the brain and launch it again mid-run
 //
 // CSS means the first visible match; `CSS @N` the Nth (from 1), and
 // `CSS @last` the last: `click ".moves .mv @last"`.
@@ -85,7 +91,7 @@
 // exception the page throws. Every run keeps its whole log, each console
 // line and exception timed against each step, in .drive.ignore/NAME/page.log
 // (or --log FILE). Its Chromium ends with it, killed or not.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
@@ -410,6 +416,8 @@ class Browser {
     const profile = fs.mkdtempSync(path.join(brain.dir, "chrome-"));
     const proc = spawn(chromium(), [
       "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
+      // The brain listens on this machine, under the name its certificate has.
+      "--host-resolver-rules=MAP mx-hv-mj.local 127.0.0.1",
       "--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
       // Without it Chromium waits on the system keyring, and may never start.
       "--password-store=basic",
@@ -427,16 +435,33 @@ class Browser {
     for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
     if (!fs.existsSync(portFile)) { b.close(); fail("Chromium did not start"); }
     const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
+    b.devtools = devtools;
     const tab = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
-    b.ws = new WebSocket(tab.webSocketDebuggerUrl);
-    await new Promise((r, j) => { b.ws.onopen = r; b.ws.onerror = () => j(new Failed("no DevTools connection")); });
-    b.ws.onmessage = (e) => b.receive(JSON.parse(e.data));
-    await b.send("Runtime.enable");
-    await b.send("Log.enable");
-    await b.send("Page.enable");
-    await b.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.dpr, mobile: size.phone });
-    if (size.phone) await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await b.attach(tab);
     return b;
+  }
+
+  // Drive `tab` (a DevTools target) from now on.
+  async attach(tab) {
+    const ws = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise((r, j) => { ws.onopen = r; ws.onerror = () => j(new Failed("no DevTools connection")); });
+    ws.onmessage = (e) => this.receive(JSON.parse(e.data));
+    this.ws = ws;
+    (this.tabs ??= []).push(ws);
+    await this.send("Runtime.enable");
+    await this.send("Log.enable");
+    await this.send("Page.enable");
+    const size = this.size;
+    await this.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.dpr, mobile: size.phone });
+    if (size.phone) await this.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  }
+
+  // A second tab of the same browser, sharing its storage, on the face.
+  async open(url) {
+    const tab = await (await fetch(`http://127.0.0.1:${this.devtools}/json/new?about:blank`, { method: "PUT" })).json();
+    await this.attach(tab);
+    await this.send("Page.navigate", { url });
+    await this.until("the page to link to the brain", `document.querySelector("#link")?.className === ""`);
   }
 
   constructor(proc, profile, size, log) {
@@ -655,6 +680,12 @@ const steps = {
   eval: async (b, js) => console.log(JSON.stringify(await b.eval(js)) ?? "undefined"),
   cdp: async (b, method, params) => console.log(JSON.stringify(await b.send(method, JSON.parse(params)))),
   sleep: (b, ms) => sleep(Number(ms)).then(() => b.check()),
+  tab: async (b, which) => {
+    if (which === "new") return b.open(`https://mx-hv-mj.local:${b.brain.port}/`);
+    b.ws = b.tabs[Number(which) - 1] ?? fail(`no tab ${which}: there are ${b.tabs.length}`);
+    await b.send("Page.bringToFront");
+  },
+  run: (b, command) => { process.stdout.write(execSync(command, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })); },
 };
 
 async function page(brain, args) {

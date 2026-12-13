@@ -20,6 +20,7 @@
 //! provider's, and given to [`render::root`] by the caller.
 
 pub mod attention;
+pub mod cut;
 pub mod history;
 pub mod max;
 pub mod meta;

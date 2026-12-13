@@ -421,6 +421,17 @@ impl State {
             .collect()
     }
 
+    /// The task Max said this to first-hand in this brain, if he did.
+    pub fn heard_by(&self, saying: &SayingId) -> Option<TaskId> {
+        self.outside.words.spoken.get(saying).map(|(task, _)| *task)
+    }
+
+    /// What Max said first-hand to `task` in this brain, oldest first.
+    pub fn said_to(&self, task: TaskId) -> impl Iterator<Item = SayingId> + '_ {
+        (self.outside.words.spoken.iter())
+            .filter_map(move |(id, (to, _))| (*to == task).then_some(*id))
+    }
+
     /// How many sayings of his there are, here and elsewhere: the count of
     /// [`State::sayings`], with nothing built.
     pub fn sayings_count(&self) -> usize {
