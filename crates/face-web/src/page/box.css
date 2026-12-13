@@ -1,9 +1,10 @@
   /* His box (box.js): on every page, at the foot of the screen, growing
      upward. One row a piece: his words, where it goes. A piece's wait is a
      hairline along its row's foot, shortening to nothing as it is sent; what
-     has gone is faint; what went nowhere he chose is a failure: a solid red
-     band, the loudest thing in the box, until he deals with it. His words
-     are in his colour, the harness's orange. Nothing moves but the
+     has gone is faint; anything of his not taken, not kept, or put nowhere
+     by anyone but him is a failure: a solid red band, the loudest thing in
+     the box, until he deals with it. His words are in his colour, the
+     harness's orange, until they have gone. Nothing moves but the
      hairlines. */
   #box { position: fixed; z-index: 30; left: 50%; bottom: 18px; transform: translateX(-50%); width: 640px; max-width: calc(100vw - 24px);
     display: flex; flex-direction: column; background: #fff; border: 1px solid #c9c5b8; border-radius: 18px;
@@ -30,7 +31,6 @@
   #box:has(.row.lost) { border-color: var(--red); box-shadow: 0 0 0 1px var(--red), 0 10px 30px #1d1d1b33, 0 2px 6px #1d1d1b22; }
   #box .row.lost .to, #box .row.lost .words, #box .row.lost button { color: var(--paper); }
   #box .row.lost .to option { color: var(--ink); }
-  #box .row.waiting .words { color: var(--faint); }
   #box textarea { display: block; width: 100%; border: 0; outline: 0; resize: none; background: transparent; font: 16px/1.4 var(--sans); color: var(--ink);
     padding: 6px 0; min-height: 1.4em; max-height: 220px; }
   #box textarea::placeholder { color: var(--faint); }

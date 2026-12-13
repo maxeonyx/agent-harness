@@ -209,7 +209,7 @@ export function renderBox() {
     const runs = [...s.pieces.map((p) => ({ start: p.start, p })), ...s.uncut.map((u) => ({ start: u.start, u }))].sort((a, b) => a.start - b.start);
     for (const { p, u } of runs) {
       if (u) {
-        if (view.box.splitter && now - s.at < CUTTING) { out.push(row("waiting", u.text, "cutting")); continue; }
+        if (view.box.splitter && now - s.at < CUTTING) { out.push(row("", u.text, "cutting")); continue; }
         const cut = (to) => act([{ Cut: {
           span: { saying: { at: s.at, words: s.words }, version: s.words, range: { start: u.start, end: u.end } },
           to, about: "",
@@ -237,7 +237,7 @@ export function renderBox() {
   }
   const stretches = pendingStretches(said);
   watch(stretches);
-  for (const s of stretches) out.push(row("waiting", s.text, "kept here"));
+  for (const s of stretches) out.push(row("", s.text, "kept here"));
   for (const u of unkept()) {
     const again = icon("send", "", "Send again");
     again.addEventListener("click", async () => {
