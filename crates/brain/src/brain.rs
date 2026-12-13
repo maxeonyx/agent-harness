@@ -372,9 +372,9 @@ impl Brain {
     /// and the limbs with no new fact.
     fn wake(&mut self) {
         let now = now();
-        let passed = (self.state().wakes().range(Timestamp(self.woke.0 + 1)..=now))
-            .next()
-            .is_some();
+        // Not a range: two looks in one millisecond, or the wall clock
+        // stepping back, would make its start pass its end, and it panics.
+        let passed = (self.state().wakes().iter()).any(|&w| self.woke < w && w <= now);
         self.woke = now;
         if passed {
             self.publish();
