@@ -225,7 +225,7 @@ export function renderBox() {
       let r;
       if (p.lost) r = row("lost", p.text, menu, drop("Drop", () => placed("nothing")));
       else if (chat && !sent) {
-        const go = icon("up", "", "Send now");
+        const go = icon("send", "", "Send now");
         go.addEventListener("click", () => sendPieces([p]));
         r = row("", p.text, menu, go, drop("Drop", () => placed("nothing")));
         r.style.setProperty("--left", (Math.max(0, due.get(chat) - now) / HOLD).toFixed(3));
@@ -239,7 +239,7 @@ export function renderBox() {
   watch(stretches);
   for (const s of stretches) out.push(row("waiting", s.text, "kept here"));
   for (const u of unkept()) {
-    const again = icon("up", "", "Send again");
+    const again = icon("send", "", "Send again");
     again.addEventListener("click", async () => {
       const kept = await say(u.text);
       if (!kept.error) setUnkept(unkept().filter((o) => o.key !== u.key));

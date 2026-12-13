@@ -63,6 +63,11 @@ helpers='window.d = {
     const ids = [...document.querySelectorAll("#box .row[data-piece]")].map((r) => r.dataset.piece);
     return d.check(new Set(ids).size === ids.length, "each piece shows on one row");
   },
+  // Every button in the box draws its icon.
+  drawn() {
+    const bare = [...document.querySelectorAll("#box button.icon")].filter((b) => !b.querySelector("svg path, svg circle, svg rect"));
+    return d.check(bare.length === 0, "every button in the box draws its icon, bare: " + bare.map((b) => b.title));
+  },
   fail(what) { throw new Error("FAILED: " + what + "; the rows: " + JSON.stringify(d.rows())); },
   check(ok, what) { if (!ok) d.fail(what); return "ok: " + what; },
   async until(f, what, ms = 90000) {
@@ -130,7 +135,7 @@ page=(
   eval 'd.until(async () => (await d.view()).box.stretches[0].pieces.length === 3, "the splitter cuts the first stretch in three")'
   eval 'd.until(() => d.rows().some((r) => r === "The dashboard colours are too dark. -> say On it"), "its first piece shows the chat it goes to")'
   eval 'd.check(!d.rows().some((r) => r.endsWith("-> kept here")), "nothing is left kept here")'
-  eval 'd.once()'
+  eval 'd.once()' eval 'd.drawn()'
 
   eval "'== A second tab opens'"
   tab new eval "$helpers"
@@ -212,6 +217,7 @@ page=(
   eval 'd.until(() => d.rows().includes("Water the plants. -> not taken"), "the refused stretch shows, not taken")'
   cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
   eval 'd.until(() => d.rows().includes("Water the plants. -> not taken"), "after a reload it still shows")'
+  eval 'd.drawn()'
   click "#box .refused button[title='Send again']"
   eval 'd.until(async () => (await d.said("Water the plants.")) === 1 && !d.rows().some((r) => r.endsWith("-> not taken")), "sent again, it reaches the brain, and the row goes")'
 )
