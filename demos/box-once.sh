@@ -128,7 +128,8 @@ expect "$(sayings)" "$before" "the piece is heard as part of what he said, not a
 expect "$(act fact '{"Placed": {"cut": "'"$piece"'", "to": "Nothing"}}')" "refused: addresses something already finished" "a sent piece cannot be put elsewhere"
 
 echo "== No piece goes to a splitter, or to a chat that has ended"
-expect "$(act fact '{"Placed": {"cut": "'"$moved"'", "to": {"Chat": "'"$splitter"'"}}}')" "refused: it is for something that is not one of Max's open chats" "a piece put in a splitter is refused"
+busy=$(act stretch "slow 60000 say Still cutting." | started)
+expect "$(act fact '{"Placed": {"cut": "'"$moved"'", "to": {"Chat": "'"$busy"'"}}}')" "refused: it is for something that is not one of Max's open chats" "a piece put in a splitter still at work is refused"
 act done "$chat" >/dev/null
 drive settle "$chat" >/dev/null
 until_box '[.stretches[].pieces[] | select(.id == "'"$waiting"'") | .lost] == [true]'

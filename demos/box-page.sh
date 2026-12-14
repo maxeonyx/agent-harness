@@ -27,8 +27,8 @@
 #   keeps his words; nothing shows as kept; the words stay in the field.
 #   The link is made afresh, and nothing reaches the brain. After a reload
 #   he sends the field again, and the brain has the stretch once.
-# - The tab's link drops just as it links afresh (as it does on coming
-#   back to front): it ends with one link, not two.
+# - Two links start at once, as a reconnect and a relink can: the tab
+#   ends with one link, not two.
 # - What the splitter put on nothing stays on his box, red, long after the
 #   rows that went to chats have gone, until he drops it himself.
 # - Each piece shows on one row, every button draws its icon, at every step.
@@ -211,18 +211,19 @@ page=(
   sleep 2000
   eval '(async () => d.check((await d.said("Ring the bank.")) === 1, "the brain has it once"))()'
 
-  eval '"== His link drops just as the tab links afresh"'
+  eval '"== Two links start at once, as a reconnect and a relink can"'
   eval '(async () => {
     const t = await d.tab(), Real = window.WebSocket, made = [];
     window.WebSocket = class extends Real { constructor(...a) { super(...a); made.push(this); } };
-    t.ws.close();
-    while (t.ws.readyState !== Real.CLOSED) await new Promise((r) => setTimeout(r, 50));
-    await new Promise((r) => setTimeout(r, 100));
-    t.relink();
+    const old = t.ws;
+    old.onclose = null;
+    t.connect();
+    t.connect();
+    old.close();
     await new Promise((r) => setTimeout(r, 4000));
     window.WebSocket = Real;
     const open = made.filter((w) => w.readyState === Real.OPEN).length;
-    return d.check(open === 1, `the tab holds one link, not ${open}`);
+    return d.check(open === 1, `the tab holds one link: it holds ${open}`);
   })()'
 
   eval '"== What the splitter put on nothing stays, red, until he drops it"'
