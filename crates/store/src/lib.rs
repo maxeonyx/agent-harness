@@ -27,7 +27,8 @@
 //! each), so the batch is put back whole on load. Values sit apart from the
 //! records, so the large bytes (prompts, messages, tool output) are stored
 //! once and never sit in the rows a load reads. A dropped record leaves its
-//! values in place: collecting values is not built.
+//! values in place: collecting values is not built, and
+//! `examples/values.rs` counts what it would free.
 //!
 //! A `seed` is written in the commit of the brain's record `n`, and its
 //! `state` is read back only by the `build` that wrote it, and only if its
@@ -186,6 +187,41 @@ impl Store {
             .query_row([id.0.0], |row| row.get(0))
             .optional()?)
     }
+
+    /// Every stored value's id and size in bytes, without its bytes.
+    pub fn sizes(&self) -> Result<Vec<(ValueId, u64)>, Error> {
+        let mut select = self.db.prepare("SELECT id, length(bytes) FROM value")?;
+        let mut rows = select.query([])?;
+        let mut sizes = Vec::new();
+        while let Some(row) = rows.next()? {
+            sizes.push((digest(row.get(0)?)?, row.get(1)?));
+        }
+        Ok(sizes)
+    }
+
+    /// Every record, in `(replica, n)` order, each with the ids of the
+    /// values it carries and none of their bytes: a batch comes back with
+    /// no `values`, its facts naming them by id as ever.
+    pub fn bare(&self) -> Result<Vec<(Record, Vec<ValueId>)>, Error> {
+        let mut select = self
+            .db
+            .prepare("SELECT vals, record FROM record ORDER BY replica, n")?;
+        let mut rows = select.query([])?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            let vals: Vec<u8> = row.get(0)?;
+            let carried = vals.chunks(32).map(|id| digest(id.to_vec()));
+            let record = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            records.push((record, carried.collect::<Result<_, Error>>()?));
+        }
+        Ok(records)
+    }
+}
+
+/// The [`ValueId`] stored as `bytes`.
+fn digest(bytes: Vec<u8>) -> Result<ValueId, Error> {
+    let bytes = bytes.try_into().map_err(|_| Error::Corrupt("value id"))?;
+    Ok(ValueId(Digest(bytes)))
 }
 
 impl Store {
@@ -201,9 +237,7 @@ impl Store {
         *values = vals
             .chunks(32)
             .map(|id| {
-                let id = ValueId(Digest(
-                    id.try_into().map_err(|_| Error::Corrupt("record.vals"))?,
-                ));
+                let id = digest(id.to_vec())?;
                 let bytes = self.value(id)?.ok_or(Error::Missing(id))?;
                 Ok(serde_json::to_value(Bytes(bytes))?)
             })
