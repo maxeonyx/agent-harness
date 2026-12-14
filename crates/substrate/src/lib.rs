@@ -33,6 +33,12 @@
 //!   ([`Durability`]): kept, or only the latest per key. Collection follows
 //!   it alone, so no follower, however long away, holds anything back: a
 //!   follower that returns gets a whole view.
+//! - **A decider reopens from a seed.** Every [`SEED_EVERY`] of its own
+//!   records, and where its schema says, it stores a [`Seed`]: its whole
+//!   working state as of that record, in the same commit. Its build reopens
+//!   from the newest and folds only the records after it; any other build
+//!   folds every record. [`Open::Refold`] does both and compares them, so
+//!   a rehearsal shows that a seed opens to what the records say.
 //!
 //! The substrate knows nothing of tasks or calls: a [`Schema`] supplies what
 //! a replica says, how it folds, why a fold refuses, and how long a record
@@ -58,9 +64,9 @@
 //!
 //! # Not built yet
 //!
-//! - Snapshots of a decider's state, which a "kept until processed"
-//!   durability needs: without one, a record a decider has folded is its
-//!   only memory of the effect, so it is kept.
+//! - A "kept until processed" durability, which seeds make possible: a
+//!   record behind a seed could be collected, but a build that folds it
+//!   differently could then not refold it, so every folded record is kept.
 //! - A follower that runs the decider's fold itself ("if desired, the
 //!   derived part can run on any client"): the follower would hold the
 //!   decider's records rather than its rows. The types allow it; nothing
@@ -74,9 +80,11 @@ mod storage;
 mod time;
 mod view;
 
-pub use decider::{Decider, Diverged, Divergence, Error, Standing, Status};
+pub use decider::{
+    Decider, Diverged, Divergence, Error, Open, Opened, SEED_EVERY, Standing, Status,
+};
 pub use log::{Log, Restored};
 pub use record::{Durability, Folding, Included, Live, Record, Schema, Unread, What};
-pub use storage::{Memory, Storage};
+pub use storage::{Memory, Seed, Seeds, Storage};
 pub use time::{EventId, ParseError, ReplicaId, Time, Timestamp};
 pub use view::{Down, Mirror, Publisher, Step, Up, View};

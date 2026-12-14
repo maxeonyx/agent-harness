@@ -352,8 +352,8 @@
 //! history, not a cache of it; inputs are not pinned, a changed input
 //! becomes a notice instead of a rebuild; the provider's cache is a store
 //! the harness can neither address nor list, so warmth is inferred; nothing
-//! is signed; a state is not content-addressed or stored, only re-derived
-//! from the brain's records; tasks and calls are mutable identities with
+//! is signed; a state is not content-addressed, and is stored only as a
+//! seed, a cache of the brain's records that only its build reads; tasks and calls are mutable identities with
 //! lifecycles, which Bx's artifacts are not; going back to an entry does
 //! not go back in the world, since the files a context's calls wrote are
 //! not versioned with it (restoring them would be an act of its workspace's

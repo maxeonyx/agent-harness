@@ -13,9 +13,10 @@ use crate::fact::Stated;
 use crate::id::{Digest, EventId, TaskId, Timestamp, ValueId};
 use crate::outside::{Performer, Source, Thing};
 use crate::words::{Attributed, HEAD, Held, OPENS, Place, Said, Saying, SayingId, Who, Whose};
+use serde::{Deserialize, Serialize};
 
 /// Max's words found in other tools, and whose each send is now.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Sayings {
     /// Every send an importer found: each place it is recorded, with whose
     /// the store says it is there and the reading that said so.
@@ -45,7 +46,7 @@ pub(super) struct Sayings {
 }
 
 /// A place's statement of a send.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Found {
     whose: Whose,
     /// The code that read it, and the version of its rules.
@@ -53,7 +54,7 @@ struct Found {
 }
 
 /// When a send was held out of his words, and what did it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Since {
     at: Timestamp,
     because: Option<Thing>,

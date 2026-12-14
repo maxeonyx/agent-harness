@@ -203,11 +203,8 @@ impl Opening {
         signed_out: bool,
         cap: Cap,
     ) -> Result<Opening, String> {
-        let exe = std::env::current_exe()
-            .and_then(std::fs::read)
-            .map_err(|e| format!("the brain's own executable: {e}"))?;
         let mut facts = vec![Fact::Launched(Launched {
-            build: BuildId::of(&exe),
+            build: own_build()?,
             source: crate::SOURCE.parse().ok(),
             limbs: limb_builds(),
             how: launch_how(state),
@@ -2553,6 +2550,14 @@ pub fn browser(word: &str) -> Result<Offer, String> {
         }
     };
     Ok(offer(set, &config.to_string()))
+}
+
+/// The build of this brain's own executable.
+pub fn own_build() -> Result<BuildId, String> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::read)
+        .map_err(|e| format!("the brain's own executable: {e}"))?;
+    Ok(BuildId::of(&exe))
 }
 
 fn offer(set: &str, config: &str) -> Offer {

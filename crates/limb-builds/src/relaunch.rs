@@ -59,11 +59,12 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use harness_core::build::{Pathway, Start, Through};
+use harness_core::build::{BuildId, Pathway, Start, Through};
 use harness_core::id::CallId;
 use harness_core::schema;
 use harness_provider::Login;
 use harness_store::Store;
+use harness_substrate::Open;
 use serde_json::json;
 
 /// How long a candidate gets to open the live database before it is
@@ -593,9 +594,16 @@ fn check(dir: &Path, next: &[String], copy: &Path, page: bool) -> Result<String,
 /// `db`: each record it skips, by its position and why.
 fn readback(db: &Path) -> Result<Vec<String>, String> {
     let store = Store::read(db).map_err(|e| format!("{}: {e}", db.display()))?;
-    let (_, divergences) = schema::Brain::open(store.replica(), store)
+    // Folded by this executable's code, which wrote none of its seeds, so
+    // every record is folded.
+    let build = std::env::current_exe()
+        .and_then(std::fs::read)
+        .map_err(|e| format!("this executable: {e}"))?;
+    let build = BuildId::of(&build).to_string();
+    let (_, opened) = schema::Brain::open(store.replica(), store, &build, Open::Seeded)
         .map_err(|e| format!("reading back {}: {e}", db.display()))?;
-    Ok(divergences
+    Ok(opened
+        .divergences
         .iter()
         .map(|d| format!("{}: {}", d.at, d.why))
         .collect())

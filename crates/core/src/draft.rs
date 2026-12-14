@@ -66,7 +66,7 @@ pub enum DraftEvent {
 }
 
 /// A draft as the brain holds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub id: DeliveryId,
     pub session: TaskId,
@@ -89,14 +89,14 @@ pub struct Draft {
 }
 
 /// Who typed a draft's newest text, and when the brain took it in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Typed {
     pub by: ReplicaId,
     pub at: Mark,
 }
 
 /// The Send that delivered a draft.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sent {
     /// The Send itself: which face sent it, at which of its times.
     pub by: EventId,
