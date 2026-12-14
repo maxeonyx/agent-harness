@@ -153,11 +153,27 @@ impl World {
         (at, stood)
     }
 
-    /// Everything that reads the box: every row a face is shown.
+    /// Everything that reads the box: every row a face is shown. Drawn
+    /// again with no words at all, it shows every stretch still, each as
+    /// missing its words.
     fn draw(&self) {
         let value = |id: ValueId| self.values.get(&id).cloned();
         let now = Timestamp(self.clock);
-        harness_face_web::rows(self.brain.state(), &value, &[], "fuzz", now);
+        let stretches = |value: &dyn Fn(ValueId) -> Option<Vec<u8>>| {
+            let rows = harness_face_web::rows(self.brain.state(), value, &[], "fuzz", now);
+            let boxed = rows.into_values().find_map(|row| match row {
+                harness_face_tab::FaceRow::Box(boxed) => Some(boxed),
+                _ => None,
+            });
+            boxed.expect("a box row")["stretches"]
+                .as_array()
+                .map_or(0, Vec::len)
+        };
+        assert_eq!(
+            stretches(&value),
+            stretches(&|_| None),
+            "a stretch whose words are missing leaves the box"
+        );
     }
 
     /// Each splitter's stretch.
@@ -270,7 +286,7 @@ fn main() {
         "too little happened to check: {pieces} pieces, {sent} sent"
     );
     println!(
-        "{seeds} brains, {steps} records each: no panic, every replay folds to the same state."
+        "{seeds} brains, {steps} records each: no panic, every replay folds to the same state, every box drawn shows each stretch with or without its words."
     );
     println!(
         "{pieces} pieces stood at the end, each inside its stretch, none overlapping, none of a chat's mandate; {sent} sent, each by one record, heard once by the chat its row named, as its text."
@@ -423,15 +439,23 @@ fn run(seed: u64, steps: usize) -> World {
                     },
                     to,
                 });
+                let open = match to {
+                    To::Chat(chat) => w.brain.state().open_chat(chat),
+                    To::Nothing => true,
+                };
                 let batch = |_| Batch {
                     values: carried,
                     facts: vec![cut],
                 };
-                if rng.below(2) == 0 {
-                    w.brain_says("cut", batch);
+                let stood = if rng.below(2) == 0 {
+                    w.brain_says("cut", batch).is_some()
                 } else {
-                    w.max_says("cut", batch);
-                }
+                    w.max_stood("cut", batch).1
+                };
+                assert!(
+                    !stood || open,
+                    "seed {seed}: a piece cut into a place that is not open"
+                );
             }
             // He places a piece; or the brain tries to.
             3 => {

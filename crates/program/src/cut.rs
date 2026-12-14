@@ -112,9 +112,6 @@ fn cut(
     let task = state
         .task(task)
         .ok_or("You are not a task of this brain.")?;
-    if !state.splits(task) {
-        return Err("Only a splitter cuts, and only its own mandate.".into());
-    }
     let saying = State::stretch(task);
     let bytes = Bytes::from(values(saying.words));
     let Ok(words) = std::str::from_utf8(&bytes) else {
