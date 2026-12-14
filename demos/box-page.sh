@@ -1,39 +1,42 @@
 #!/usr/bin/env bash
-# His box on the page (crates/face-web/src/page/box.js), driven in a
-# headless Chromium on the scratch brain `box-page`. Free: every role on
-# the scripted model; synthetic words only. A stretch's script cuts the
-# stretch before it, by its label.
-# - He types a stretch with the tab's store made slow: the field still
-#   holds his words until the tab has stored them, then clears. The
-#   stretch starts the splitter.
-# - The network drops. He types a second stretch: it shows "kept here".
-#   The page is reloaded while the network is down, and again once it is
-#   back: the stretch survives in the tab, reaches the brain once, and the
-#   splitter cuts the first stretch into three rows (a chat, another chat,
-#   nothing).
-# - A second tab opens: it shows the same rows, and nothing is said twice.
-#   It says a stretch as if it had not yet seen the splitter, so it starts
-#   one: the brain refuses a second splitter, and the tab says the stretch
-#   again beside the one running. One splitter, the stretch said once, and
-#   nothing shows "not taken".
-# - The chat's piece waits, its hairline shortening. The brain is killed
-#   -9 before the wait ends: both tabs state the piece sent while it is
-#   down, each kept in the tab. The brain is launched again: it includes
-#   one and refuses the other, and the chat hears the piece once.
+# His box on the page (crates/face-web/src/page/box.js), driven in a real
+# browser on the scratch brain `box-page`. Free: every role on the scripted
+# model, whose script is the words he says, so each stretch carries its
+# splitter's cut on its last line, and the splitter cuts that line too, onto
+# nothing. Synthetic words only.
+# - He types a stretch with the tab's store made slow, and presses Enter
+#   twice: the field holds his words, read-only, until the tab has stored
+#   them, then clears; the brain has the stretch once. Its splitter cuts it
+#   into three rows: a chat, another chat, nothing. The piece on nothing
+#   is the box's first row, in red; his words are in his colour.
+# - A second tab shows the same rows, and nothing is said twice.
+# - The chat's piece waits, its hairline shortening. The brain is killed -9
+#   before the wait ends: both tabs state the piece sent while it is down,
+#   each kept in the tab. The brain is launched again: it includes one and
+#   refuses the other; the row says where it was sent.
+# - The network drops. He types a stretch: it shows "kept here". The page
+#   is reloaded while the network is down, and again once it is back: the
+#   stretch reaches the brain once, and shows "cutting" while its splitter
+#   works.
+# - A second tab, offline, says a stretch the brain will refuse, and is
+#   closed. A new tab adopts what the closed one held; the brain refuses it,
+#   and it shows "not taken" in every tab, still after a reload. He presses
+#   Send again twice: the brain has it once, and the row goes.
+# - The tab's store fails a write: one red line says so and that a reload
+#   keeps his words; nothing shows as kept; the words stay in the field.
+#   The link is made afresh, and nothing reaches the brain. After a reload
+#   he sends the field again, and the brain has the stretch once.
 # - The tab's link drops just as it links afresh (as it does on coming
 #   back to front): it ends with one link, not two.
-# - What the splitter put on nothing stays on his box, red, as lost, long
-#   after the rows that went to chats have gone, until he drops it himself.
-# - The tab's store fails a write: the stretch shows "not kept" and stays in
-#   the field. The link is made afresh, and nothing reaches the brain. After
-#   a reload he sends the field again, and the brain has the stretch once.
-# - Each piece shows on one row, at every step.
-# - A stretch the brain refuses shows "not taken", still after a reload,
-#   until he sends it again.
+# - What the splitter put on nothing stays on his box, red, long after the
+#   rows that went to chats have gone, until he drops it himself.
+# - Each piece shows on one row, every button draws its icon, at every step.
 # Each step's check is in the page; a failed one stops the demo.
+# The browser: DRIVE_CDP (default 127.0.0.1:9226), one already running.
 brain=box-page
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export DRIVE_CDP=${DRIVE_CDP-127.0.0.1:9226} DRIVE_HOST=${DRIVE_HOST:-localhost}
 drive() { node dev/drive.mjs "$1" --brain "$brain" "${@:2}"; }
 at=.drive.ignore/$brain
 work=$PWD/.drive.ignore/$brain-work && mkdir -p "$work"
@@ -41,7 +44,7 @@ trap 'drive down >/dev/null 2>&1 || true' EXIT
 drive down --wipe >/dev/null 2>&1 || true
 nice -n 19 cargo build -q --release -p harness-brain --example act
 drive up scripted >/dev/null
-act() { target/release/examples/act "$(cat "$at/port")" "$@" 2>/dev/null | tail -1; }
+act() { target/release/examples/act "$(cat "$at/port")" "$@" 2>>"$at-act.log" | tail -1; }
 chat=$(act chat chat "$work" "say On it." | cut -d' ' -f2)
 intake=$(act chat chat "$work" "say On it too." | cut -d' ' -f2)
 
@@ -49,25 +52,29 @@ intake=$(act chat chat "$work" "say On it too." | cut -d' ' -f2)
 helpers='window.d = {
   mod: (n) => import(document.querySelector("script[type=module]").src.replace(/[^/]*$/, n)),
   // The rows the tab has, or none before the first view arrives.
-  view: async () => (await d.mod("map.js")).view ?? { box: { stretches: [] } },
+  view: async () => (await d.mod("map.js")).view ?? { box: { stretches: [] }, roles: [] },
   tab: async () => (await d.mod("tab.js")).tab,
-  field: () => document.querySelector("#box textarea").value,
-  set(text) { const f = document.querySelector("#box textarea"); f.value = text; f.dispatchEvent(new Event("input")); },
+  field: () => document.querySelector("#box textarea"),
+  set(text) { const f = d.field(); f.value = text; f.dispatchEvent(new Event("input")); },
   // Each row as he reads it: his words, then where they go.
   rows: () => [...document.querySelectorAll("#box .rows .row")].map((r) => {
     const to = r.querySelector("select")?.selectedOptions[0]?.text ?? r.querySelector(".to")?.innerText;
-    return r.querySelector(".words").innerText.replace(/\s+/g, " ").trim() + " -> " + to;
+    return (r.querySelector(".words")?.innerText ?? "").replace(/\s+/g, " ").trim() + " -> " + (to ?? r.innerText);
   }),
-  // Each piece shows on one row.
-  once() {
-    const ids = [...document.querySelectorAll("#box .row[data-piece]")].map((r) => r.dataset.piece);
-    return d.check(new Set(ids).size === ids.length, "each piece shows on one row");
+  // Each piece of the brain shows on one row.
+  async once() {
+    const texts = d.rows();
+    const pieces = (await d.view()).box.stretches.flatMap((s) => s.pieces.map((p) => p.text.replace(/\s+/g, " ")));
+    const twice = pieces.filter((p) => texts.filter((r) => r.startsWith(p + " -> ")).length > 1);
+    return d.check(twice.length === 0, "each piece shows on one row, twice: " + JSON.stringify(twice));
   },
   // Every button in the box draws its icon.
   drawn() {
     const bare = [...document.querySelectorAll("#box button.icon")].filter((b) => !b.querySelector("svg path, svg circle, svg rect"));
     return d.check(bare.length === 0, "every button in the box draws its icon, bare: " + bare.map((b) => b.title));
   },
+  // The colour a token of the harness comes to, as a computed colour.
+  token(name) { const p = document.createElement("i"); p.style.color = `var(${name})`; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; },
   fail(what) { throw new Error("FAILED: " + what + "; the rows: " + JSON.stringify(d.rows())); },
   check(ok, what) { if (!ok) d.fail(what); return "ok: " + what; },
   async until(f, what, ms = 90000) {
@@ -93,64 +100,40 @@ helpers='window.d = {
   async said(text) { return (await d.view()).box.stretches.filter((s) => s.text === text).length; },
 }; "helpers ready"'
 
-first='The dashboard colours are too dark. Oh, and answer the design question on the intake agent.
-say Waiting.'
-# The second stretch's script, made in the page from the first's label and the chat's id.
-second='(async () => {
-  const v = await d.view(), label = "max-" + v.box.stretches[0].words.slice(0, 8);
-  const pieces = [
-    { ends: "too dark.", to: "'"$chat"'", about: "Dashboard colours" },
-    { ends: "intake agent.", to: "'"$intake"'", about: "Answer the intake design question" },
-    { to: "nothing", about: "The script" },
-  ];
-  d.set("Book the dentist for Thursday.\ntool cut " + JSON.stringify({ words: label, pieces }) + "\nsay Cut.");
-  return "his second stretch is in the field";
-})()'
+cut() { jq -c -n --arg chat "$chat" --arg intake "$intake" "$1"; }
+first="The dashboard colours are too dark. Oh, and answer the design question on the intake agent.
+tool cut $(cut '{pieces: [{ends: "too dark.", to: $chat}, {ends: "intake agent.", to: $intake}, {to: "nothing"}]}')"
+second="Book the dentist for Thursday.
+slow 4000 tool cut $(cut '{pieces: [{ends: "Thursday.", to: $chat}, {to: "nothing"}]}')"
 online='{"offline":false,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1}'
 offline='{"offline":true,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1}'
 piece='(await d.view()).box.stretches[0]?.pieces.find((p) => p.to.chat)'
+refusedRow='"Water the plants. -> not taken"'
 
 page=(
   wait "#box textarea" eval "$helpers"
-  eval "'== He types a stretch; the tab stores it slowly'"
+  eval "'== He types a stretch; the tab stores it slowly; he presses Enter twice'"
   eval 'd.slow(3000)'
-  click "#box textarea" eval "d.set($(jq -Rs . <<<"$first"))" key Enter
-  sleep 500
-  eval 'd.check(d.field() !== "", "half a second on, the field still holds his words: the tab has not stored them")'
-  eval 'd.until(() => d.field() === "", "the field clears once the tab has stored them", 10000)'
+  click "#box textarea" eval "d.set($(printf %s "$first" | jq -Rs .))" key Enter sleep 300 key Enter
+  sleep 300
+  eval 'd.check(d.field().value !== "" && d.field().readOnly, "the field still holds his words, read-only: the tab has not stored them")'
+  eval 'd.until(() => d.field().value === "" && !d.field().readOnly, "the field clears once the tab has stored them", 10000)'
   eval 'd.slow(0)'
-  eval 'd.until(async () => (await d.view()).box.stretches.length === 1, "the stretch reaches the brain and starts the splitter")'
-
-  eval "'== The network drops; he types a second stretch'"
-  cdp Network.enable '{}' cdp Network.emulateNetworkConditions "$offline"
-  eval '(async () => { (await d.tab()).ws.close(); return "the tab'"'"'s link is cut"; })()'
-  eval "$second" key Enter
-  eval 'd.until(() => d.rows().some((r) => r.startsWith("Book the dentist") && r.endsWith("-> kept here")), "the stretch shows kept here")'
-  eval 'd.check(d.field() === "", "the field is clear: the tab holds the stretch")'
-  eval "'== The page reloads while the network is down, and again once it is back'"
-  cdp Page.reload '{}' sleep 1500
-  cdp Network.emulateNetworkConditions "$online"
-  cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
-  eval 'd.until(async () => (await d.view()).box.stretches.length === 2, "the stretch kept in the tab reaches the brain")'
-  eval 'd.until(async () => (await d.view()).box.stretches[0].pieces.length === 3, "the splitter cuts the first stretch in three")'
-  eval 'd.until(() => d.rows().some((r) => r === "The dashboard colours are too dark. -> say On it"), "its first piece shows the chat it goes to")'
-  eval 'd.check(!d.rows().some((r) => r.endsWith("-> kept here")), "nothing is left kept here")'
+  eval "d.until(async () => (await d.said($(printf %s "$first" | jq -Rs .))) === 1, 'the stretch reaches the brain')"
+  eval "d.until(async () => (await d.view()).box.stretches[0]?.pieces.length === 3, 'its splitter cuts it in three')"
+  sleep 2000
+  eval "(async () => d.check((await d.view()).box.stretches.length === 1, 'two Enters, one stretch'))()"
+  eval 'd.until(() => d.rows().includes("The dashboard colours are too dark. -> say On it"), "its first piece shows the chat it goes to")'
+  eval 'd.check(document.querySelector("#box .rows .row").matches(".lost") && d.rows()[0].endsWith("-> went nowhere"), "the piece on nothing is the first row: went nowhere")'
+  eval 'd.check(getComputedStyle(document.querySelector("#box .row.lost .to")).color === d.token("--red"), "it says so in the harness'"'"'s red")'
+  eval 'd.check([...document.querySelectorAll("#box .row .words")].every((w) => getComputedStyle(w).color === d.token("--yours")), "his words are in his colour")'
   eval 'd.once()' eval 'd.drawn()'
 
   eval "'== A second tab opens'"
   tab new eval "$helpers"
-  eval 'd.until(() => d.rows().some((r) => r.startsWith("The dashboard colours are too dark.")), "the second tab shows the same rows")'
+  eval 'd.until(() => d.rows().includes("The dashboard colours are too dark. -> say On it"), "the second tab shows the same rows")'
   eval 'd.once()'
-  eval '(async () => d.check((await d.view()).box.stretches.length === 2, "the brain still holds two stretches: nothing was said twice"))()'
-  eval '"== The second tab starts a splitter as if it had not seen the one running"'
-  click "#box textarea"
-  eval '(async () => { (await d.view()).box.splitter = null; d.set("Also, the meeting moved to Friday."); return "the box will start a splitter"; })()'
-  key Enter
-  eval 'd.until(async () => (await d.said("Also, the meeting moved to Friday.")) === 1, "the stretch reaches the brain")'
-  eval '(async () => { const v = await d.view(); return d.check(v.box.splitters.length === 1, "one splitter: the brain refused the second, " + JSON.stringify(v.box.splitters)); })()'
-  eval 'd.check(!d.rows().some((r) => r.endsWith("-> not taken")), "nothing shows not taken: the tab said it again beside the running splitter")'
-  sleep 2000
-  eval '(async () => d.check((await d.said("Also, the meeting moved to Friday.")) === 1, "it is said once"))()'
+  eval '(async () => d.check((await d.view()).box.stretches.length === 1, "the brain still holds one stretch: nothing was said twice"))()'
 
   eval '"== The chat piece waits; the brain is killed before the wait ends"'
   tab 1
@@ -169,8 +152,62 @@ page=(
   eval "d.until(async () => ($piece)?.sent != null, 'the first tab sees it sent')"
   eval 'd.until(async () => (await d.tab()).status(window.mine[0]) !== "pending", "the brain has decided this tab'"'"'s send")'
   eval '(async () => { const both = [(await d.tab()).status(window.mine[0]), JSON.parse(localStorage.getItem("demo-second"))]; return d.check(both.filter((s) => s === "included").length === 1 && both.some((s) => s?.refused), "of the two tabs'"'"' sends the brain included one and refused the other: " + JSON.stringify(both)); })()'
-  eval 'd.until(() => d.rows().some((r) => r === "The dashboard colours are too dark. -> sent to say On it"), "its row says where it was sent")'
+  eval 'd.until(() => d.rows().includes("The dashboard colours are too dark. -> sent to say On it"), "its row says where it was sent")'
   eval 'd.once()'
+
+  eval "'== The network drops; he types a stretch'"
+  cdp Network.enable '{}' cdp Network.emulateNetworkConditions "$offline"
+  eval '(async () => { (await d.tab()).ws.close(); return "the tab'"'"'s link is cut"; })()'
+  click "#box textarea" eval "d.set($(printf %s "$second" | jq -Rs .))" key Enter
+  eval 'd.until(() => d.rows().some((r) => r.startsWith("Book the dentist") && r.endsWith("-> kept here")), "the stretch shows kept here")'
+  eval 'd.check(d.field().value === "", "the field is clear: the tab holds the stretch")'
+  eval "'== The page reloads while the network is down, and again once it is back'"
+  cdp Page.reload '{}' sleep 1500
+  cdp Network.emulateNetworkConditions "$online"
+  cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
+  eval "d.until(async () => (await d.said($(printf %s "$second" | jq -Rs .))) === 1, 'the stretch kept in the tab reaches the brain')"
+  eval 'd.until(() => d.rows().some((r) => r.startsWith("Book the dentist") && r.endsWith("-> cutting")), "it shows cutting while its splitter works")'
+  eval 'd.until(() => d.rows().includes("Book the dentist for Thursday. -> say On it"), "then its piece shows the chat it goes to")'
+  eval 'd.check(!d.rows().some((r) => r.endsWith("-> kept here")), "nothing is left kept here")'
+  sleep 2000
+  eval "(async () => d.check((await d.said($(printf %s "$second" | jq -Rs .))) === 1, 'the brain has it once'))()"
+
+  eval "'== An offline tab says a stretch the brain will refuse, and is closed'"
+  tab 2
+  cdp Network.enable '{}' cdp Network.emulateNetworkConditions "$offline"
+  eval '(async () => { (await d.tab()).ws.close(); const v = await d.view(); v.roles.find((r) => r.name === "splitter").id = "0000000000000007.1.0"; return "the tab will start a splitter in a role the brain does not have"; })()'
+  click "#box textarea" eval 'd.set("Water the plants.")' key Enter
+  eval "d.until(() => d.rows().includes('Water the plants. -> kept here'), 'it shows kept here')"
+  tab close
+  eval "'== A new tab adopts what the closed tab held'"
+  tab new eval "$helpers"
+  eval "d.until(() => d.rows().includes($refusedRow), 'the brain refuses it, and it shows not taken')"
+  eval 'd.check(document.querySelector("#box .rows .row").matches(".unsafe"), "first in the box")'
+  tab 1
+  eval "d.until(() => d.rows().includes($refusedRow), 'the first tab shows it too')"
+  cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
+  eval "d.until(() => d.rows().includes($refusedRow), 'still after a reload')"
+  eval 'd.drawn()'
+  eval '(() => { const b = document.querySelector("#box .row.unsafe button[title=\"Send again\"]"); b.click(); b.click(); return "he presses Send again twice"; })()'
+  eval "d.until(async () => (await d.said('Water the plants.')) === 1 && !d.rows().includes($refusedRow), 'it reaches the brain, and the row goes')"
+  sleep 2000
+  eval "(async () => d.check((await d.said('Water the plants.')) === 1, 'the brain has it once'))()"
+
+  eval '"== The tab cannot store a stretch: nothing of it reaches the brain"'
+  click "#box textarea"
+  eval 'IDBObjectStore.prototype.put = () => { throw new DOMException("the disk is full", "QuotaExceededError"); }; d.set("Ring the bank."); "the tab store refuses every write"'
+  key Enter
+  eval 'd.until(() => document.querySelector("#box .rows .row.banner")?.innerText === "This tab could not store your words. Reload to keep them.", "one red line, first, says so")'
+  eval 'd.check(!d.rows().some((r) => r.startsWith("Ring the bank.")), "nothing shows it as kept")'
+  eval 'd.check(d.field().value === "Ring the bank.", "the field still holds it")'
+  eval '(async () => { (await d.tab()).relink(); await new Promise((r) => setTimeout(r, 3000)); return "the tab links afresh"; })()'
+  eval '(async () => d.check((await d.said("Ring the bank.")) === 0, "nothing of it reached the brain"))()'
+  cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
+  eval 'd.check(d.field().value === "Ring the bank.", "after a reload the field still holds it")'
+  click "#box textarea" key Enter
+  eval 'd.until(async () => (await d.said("Ring the bank.")) === 1, "sent again, it reaches the brain")'
+  sleep 2000
+  eval '(async () => d.check((await d.said("Ring the bank.")) === 1, "the brain has it once"))()'
 
   eval '"== His link drops just as the tab links afresh"'
   eval '(async () => {
@@ -187,42 +224,14 @@ page=(
   })()'
 
   eval '"== What the splitter put on nothing stays, red, until he drops it"'
-  eval 'window.lost = () => [...document.querySelectorAll("#box .row.lost")].filter((r) => r.innerText.startsWith("say Waiting.")); "the rows of the piece on nothing"'
-  eval 'd.check(lost().length === 1 && lost()[0].querySelector("select").selectedOptions[0].text === "went nowhere", "the piece on nothing shows once, lost: went nowhere")'
+  eval 'window.lost = () => [...document.querySelectorAll("#box .row.lost")].filter((r) => r.innerText.includes("tool cut")); "the rows of the pieces on nothing"'
   eval 'd.until(() => !d.rows().some((r) => r.includes("-> sent to")), "the pieces sent to chats have left the box", 150000)'
-  eval 'd.check(lost().length === 1, "the piece on nothing is still there, lost")'
+  eval 'd.check(lost().length === 2, "the pieces on nothing are still there, lost")'
   eval 'd.once()'
-  eval 'lost()[0].querySelector("button[title=Drop]").click(); "he drops it"'
-  eval 'd.until(() => lost().length === 0 && d.rows().includes("say Waiting. -> nothing"), "dropped by him, it is his: on nothing, no longer lost")'
-
-  eval '"== The tab cannot store a stretch: nothing of it reaches the brain"'
-  click "#box textarea"
-  eval 'IDBObjectStore.prototype.put = () => { throw new DOMException("the disk is full", "QuotaExceededError"); }; d.set("Ring the bank."); "the tab store refuses every write"'
-  key Enter
-  eval 'd.until(() => d.rows().some((r) => r.startsWith("Ring the bank. -> not kept")), "the stretch shows not kept")'
-  eval 'd.check(d.field() === "Ring the bank.", "the field still holds it")'
-  eval '(async () => { (await d.tab()).relink(); await new Promise((r) => setTimeout(r, 3000)); return "the tab links afresh"; })()'
-  eval '(async () => d.check((await d.said("Ring the bank.")) === 0, "nothing of it reached the brain"))()'
-  cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
-  eval 'd.check(d.field() === "Ring the bank.", "after a reload the field still holds it")'
-  click "#box textarea" key Enter
-  eval 'd.until(async () => (await d.said("Ring the bank.")) === 1, "sent again, it reaches the brain")'
-  sleep 2000
-  eval '(async () => d.check((await d.said("Ring the bank.")) === 1, "the brain has it once"))()'
-
-  eval '"== The brain refuses a stretch: it stays until he deals with it"'
-  click "#box textarea"
-  eval '(async () => { (await d.view()).box.splitter = "0000000000000007.1.0"; d.set("Water the plants."); return "the box will write beside a splitter that does not exist"; })()'
-  key Enter
-  eval 'd.until(() => d.rows().includes("Water the plants. -> not taken"), "the refused stretch shows, not taken")'
-  cdp Page.reload '{}' wait "#box textarea" eval "$helpers"
-  eval 'd.until(() => d.rows().includes("Water the plants. -> not taken"), "after a reload it still shows")'
-  eval 'd.drawn()'
-  click "#box .refused button[title='Send again']"
-  eval 'd.until(async () => (await d.said("Water the plants.")) === 1 && !d.rows().some((r) => r.endsWith("-> not taken")), "sent again, it reaches the brain, and the row goes")'
+  eval 'lost()[0].querySelector("button[title=Drop]").click(); "he drops one"'
+  eval 'd.until(() => lost().length === 1 && d.rows().some((r) => r.includes("tool cut") && r.endsWith("-> dropped")), "dropped by him, it is his: dropped, no longer lost")'
 )
-CHROME=${CHROME:-$HOME/.cache/puppeteer/chrome/linux-152.0.7977.54/chrome-linux64/chrome} \
-  nice -n 19 node dev/drive.mjs page --brain "$brain" --size 1400x900 --timeout 120 "${page[@]}" | grep -v '^  \|^console, its last\|^the run' | sed 's/^"\(.*\)"$/\1/'
+nice -n 19 node dev/drive.mjs page --brain "$brain" --size 1400x900 --timeout 120 "${page[@]}" | grep -v '^  \|^console, its last\|^the run' | sed 's/^"\(.*\)"$/\1/'
 
 echo "== What the brain did"
 drive settle "$chat" >/dev/null

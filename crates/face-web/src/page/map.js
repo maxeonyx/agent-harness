@@ -23,7 +23,7 @@ import { layOut } from "./layout.js";
 export let view = null;
 // The tab's rows, one per object, as the page draws them. A splitter is
 // not drawn: his box is its face.
-export function assemble(v) {
+function assemble(v) {
   const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], queue: [], box: { chats: [], stretches: [] }, drafts: [], roles: [] };
   for (const [key, row] of Object.entries(v.rows)) {
     const id = key.slice(key.indexOf(":") + 1);

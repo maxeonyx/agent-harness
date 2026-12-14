@@ -735,6 +735,7 @@ const steps = {
     if (which === "close") {
       // Its answer may never come: the tab is gone.
       const ws = b.tabs.pop();
+      ws.onmessage = null;
       ws.send(JSON.stringify({ id: ++b.next, method: "Page.close" }));
       await sleep(500);
       ws.close();

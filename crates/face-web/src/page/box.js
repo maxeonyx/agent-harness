@@ -25,7 +25,7 @@
 import { el, icon } from "./base.js";
 import { openId } from "./card.js";
 import { act, digest, keep, onRefused, replicas, tab } from "./tab.js";
-import { assemble, view } from "./map.js";
+import { view } from "./map.js";
 
 const HOLD = 60_000; // a piece's wait from when it was cut or last placed
 const LINGER = 90_000; // how long a piece that went somewhere stays
@@ -70,22 +70,16 @@ const refused = () => JSON.parse(localStorage.getItem("box-refused") || "[]");
 function setRefused(list) { localStorage.setItem("box-refused", JSON.stringify(list)); renderBox(); }
 addEventListener("storage", (e) => e.key === "box-refused" && renderBox());
 
-// The stretch a record says, if it starts a splitter: its text.
-function stretchOf(said, roles) {
-  const role = roles.find((r) => r.name === "splitter")?.id;
-  for (const f of said.facts) {
-    const created = f.Task?.[1]?.Created;
-    if (!created || created.origin?.Fresh?.role !== role) continue;
-    const text = said.values.find((v) => typeof v === "string" && digest(v) === created.mandate.text);
-    if (text != null) return text;
-  }
-  return null;
-}
-onRefused((record, why, replica) => {
-  const said = record.what.Said;
-  const text = said && stretchOf(said, assemble(replica.view()).roles);
-  if (text == null || refused().some((u) => u.key === record.at)) return;
-  setRefused([...refused(), { key: record.at, text, why }]);
+// The stretches this browser's tabs have said and the brain has not yet
+// taken, by record, with their words: what a tab, or one that adopts a
+// closed tab's records, shows as kept, and keeps if the brain refuses it.
+const said = () => JSON.parse(localStorage.getItem("box-said") || "{}");
+function setSaid(f) { const all = said(); f(all); localStorage.setItem("box-said", JSON.stringify(all)); }
+onRefused((record, why) => {
+  const text = said()[record.at];
+  if (text == null) return;
+  if (!refused().some((u) => u.key === record.at)) setRefused([...refused(), { key: record.at, text, why }]);
+  setSaid((all) => delete all[record.at]);
 });
 
 // What the splitter is told besides his words: the chats a piece can go to,
@@ -96,10 +90,6 @@ function brief() {
   return `His open chats:\n${chats}\n\n${open ? `He had \`${open.id}\` (${open.name}) in front of him.` : "He had no chat in front of him."}`;
 }
 
-// Records of this tab that could not be stored: never kept, so never shown
-// as kept.
-const unstored = new Set();
-
 // Keep a stretch in this tab's store, as a record that starts its splitter:
 // `{ included }` once it is stored, or `{ error }` if it could not be.
 async function say(text) {
@@ -109,18 +99,21 @@ async function say(text) {
   let key = null;
   const facts = (at) => {
     key = at;
+    setSaid((all) => { all[at] = text; });
     return [{ Task: [`${at}.0`, { Created: {
       name: "Splitter", by: null, scope: "Max", origin: { Fresh: { role: role.id, workdir: null } },
       mode: "Autonomous", mandate: { text: digest(text), brief: digest(about), quotes: [] }, tuning: {},
     } }] }];
   };
+  // A record that could not be stored was never kept: nothing shows it.
+  const unkept = (error) => { if (key) setSaid((all) => delete all[key]); return { error }; };
   try {
     const kept = await keep(facts, [text, about]);
-    if (kept.error && key) unstored.add(key);
+    if (kept.error) return unkept(kept.error);
+    kept.included.then((why) => why == null && setSaid((all) => delete all[key]));
     return kept;
   } catch (e) {
-    if (key) unstored.add(key);
-    return { error: e?.message ?? String(e) };
+    return unkept(e?.message ?? String(e));
   }
 }
 
@@ -189,8 +182,8 @@ const button = (name, title, f) => { const b = icon(name, "", title); b.addEvent
 
 export function renderBox() {
   if (!view) return;
-  const now = Date.now(), said = pending();
-  const sending = new Set(said.flatMap(({ facts }) => facts.flatMap((f) => f.Sent ? [f.Sent.cut] : [])));
+  const now = Date.now(), held = pending();
+  const sending = new Set(held.flatMap(({ facts }) => facts.flatMap((f) => f.Sent ? [f.Sent.cut] : [])));
   // Rows by how much they need him: what is not in the record first, then
   // what went nowhere, then what is on its way, then what has gone.
   const [unsafe, lost, kept, cutting, waiting, gone] = [[], [], [], [], [], []];
@@ -236,9 +229,12 @@ export function renderBox() {
       } else if (now - p.changed < LINGER) gone.push(row("dropped", p.text, "dropped"));
     }
   }
-  for (const { at, ...s } of said) {
-    const text = !unstored.has(at) && stretchOf(s, view.roles);
-    if (text) kept.push(row("", text, "kept here"));
+  const words = said();
+  for (const { at } of held) if (words[at] != null) kept.push(row("", words[at], "kept here"));
+  // What the brain took, from a tab before a reload or a closed one.
+  for (const r of replicas()) for (const key of Object.keys(words)) {
+    const [replica, n] = key.split(".");
+    if (replica === r.id && r.status(Number(n)) === "included") setSaid((all) => delete all[key]);
   }
   const out = [...unsafe, ...lost, ...kept, ...cutting, ...waiting, ...gone];
   // Rebuilt only when what they say changes, so a menu he has open stays
