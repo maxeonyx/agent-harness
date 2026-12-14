@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::attention::{Focus, Ranking};
 use crate::build::Launched;
 use crate::call::CallEvent;
+use crate::cut::{Cut, Placed, Sent};
 use crate::delivery::{Content, Delivery};
 use crate::design::FeedbackEvent;
 use crate::draft::DraftEvent;
@@ -209,6 +210,13 @@ pub enum Fact {
     Person(Person),
     /// Whose a session's sends, or one send's, are. Stated by Max.
     Attributed(Attributed),
+    /// A piece of something Max said in his box, and where it goes. Stated
+    /// by the brain for the splitter, or by his face.
+    Cut(Cut),
+    /// He puts a piece somewhere else. From his face.
+    Placed(Placed),
+    /// His face sends a piece to its chat. From his face.
+    Sent(Sent),
 }
 
 impl Fact {
@@ -310,6 +318,8 @@ impl Fact {
                 values.extend([*of, *to]);
                 by.values(&mut values);
             }
+            Fact::Cut(Cut { span, to: _ }) => values.push(span.version),
+            Fact::Placed(Placed { cut: _, to: _ }) | Fact::Sent(Sent { cut: _, to: _ }) => {}
             Fact::Sweep(Sweep { by, .. })
             | Fact::Tail(Tail { by, .. })
             | Fact::Redacted(Redacted { by, .. })
@@ -444,6 +454,15 @@ pub enum Rejected {
     /// live agent it started, or another of Max's chats when it is one
     /// ([`crate::message::Kin`]).
     Unreachable,
+    /// A cut of words some cut of the same saying already covers.
+    Overlaps,
+    /// A range that is not inside the words it names on character
+    /// boundaries, or holds only whitespace.
+    Outside,
+    /// A piece for a place that is not one of Max's open chats.
+    NotOpen,
+    /// A send to a chat the piece has since been moved from.
+    Moved,
 }
 
 impl std::fmt::Display for Rejected {
@@ -509,6 +528,10 @@ impl std::fmt::Display for Rejected {
                 "the task would wait on nothing; mark it done, or say something with the change"
             }
             Rejected::Unreachable => "a message to a task its sender cannot reach",
+            Rejected::Overlaps => "it overlaps a piece already cut from those words",
+            Rejected::Outside => "its range is not words inside what it cuts",
+            Rejected::NotOpen => "it is for something that is not one of Max's open chats",
+            Rejected::Moved => "it sends a piece to a chat it has been moved from",
         };
         f.write_str(said)
     }

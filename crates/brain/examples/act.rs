@@ -31,6 +31,12 @@
 //!                         thing: `opencode.box/session:ses_1`) are, or
 //!                         its send ENTRY's (`/words` gives both): `max`,
 //!                         `agent`, `unknown` or `program:NAME`
+//! act PORT stretch TEXT  Say TEXT into his box: a splitter of its own,
+//!                         TEXT its mandate; prints its id
+//! act PORT fact JSON [TEXT]...
+//!                         State the fact JSON as his page states one; each
+//!                         TEXT is a value it names, carried with it, and
+//!                         `$1` in JSON is the first TEXT's id
 //! ```
 //!
 //! It prints `included` (for a chat, `chat <id>`), or `refused: <why>` and
@@ -49,7 +55,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT attribute SESSION [ENTRY] WHO"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT attribute SESSION [ENTRY] WHO | act PORT stretch TEXT | act PORT fact JSON [TEXT]..."
         );
         exit(2)
     };
@@ -78,6 +84,17 @@ fn main() {
             exit(1)
         };
         let (n, task) = tab.start(role, None, text, harness_core::task::Mode::Standing);
+        started = Some(task);
+        n
+    } else if let [_, stretch, text] = &args[..]
+        && stretch == "stretch"
+    {
+        tab.pump_until(|d| d.tab.view().is_some());
+        let Some(role) = tab.role(harness_core::cut::SPLITTER) else {
+            println!("refused: no role {}", harness_core::cut::SPLITTER);
+            exit(1)
+        };
+        let (n, task) = tab.start(role, None, text, harness_core::task::Mode::Autonomous);
         started = Some(task);
         n
     } else if let [_, say, chat, text] = &args[..]
@@ -172,6 +189,23 @@ fn main() {
                         },
                         by: harness_core::outside::Performer::Max,
                     })],
+                })
+            }
+            [fact, json, texts @ ..] if fact == "fact" => {
+                let values: Vec<_> = (texts.iter())
+                    .map(|t| harness_core::value::Bytes::from(t.as_str()))
+                    .collect();
+                // `$9` before `$1`, so `$1` never eats the start of `$10`.
+                let json = (values.iter().enumerate().rev()).fold(json.clone(), |json, (i, v)| {
+                    json.replace(&format!("${}", i + 1), &v.id().to_string())
+                });
+                let fact = serde_json::from_str(&json).unwrap_or_else(|e| {
+                    eprintln!("act: the fact is not one: {e}");
+                    exit(2)
+                });
+                tab.say(harness_core::fact::Batch {
+                    values,
+                    facts: vec![fact],
                 })
             }
             _ => usage(),

@@ -39,6 +39,7 @@ use crate::task::{
 };
 use crate::value::Bytes;
 
+mod cut;
 mod reading;
 mod sayings;
 
@@ -140,6 +141,8 @@ pub struct State {
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
+    /// What he said in his box, in pieces.
+    boxed: cut::Pieces,
     /// The newest ranking, and when it was stated.
     ranking: Option<(Ranking, Timestamp)>,
     focus: OrdMap<ReplicaId, TaskId>,
@@ -975,6 +978,7 @@ impl State {
             | Fact::Blind(_)
             | Fact::Person(_)
             | Fact::Attributed(_) => self.fold_outside(record)?,
+            Fact::Cut(_) | Fact::Placed(_) | Fact::Sent(_) => self.fold_box(record.fact, record)?,
             Fact::Role(role) => {
                 if !self.roles.contains_key(&role.id) {
                     minted(role.id.0, record)?;
@@ -1151,6 +1155,9 @@ impl State {
     /// definitions of roles and limbs; never what a model or a limb did.
     fn authorised(&self, by: &Author, fact: &Fact) -> bool {
         let brains = |limb: LimbId| self.runs(limb) == Some(Runs::Brain);
+        if let Some(ok) = State::authorised_box(by, fact) {
+            return ok;
+        }
         if let Fact::Reading(_)
         | Fact::Sweep(_)
         | Fact::Tail(_)
@@ -1283,7 +1290,10 @@ impl State {
                 | Fact::Redacted(_)
                 | Fact::Blind(_)
                 | Fact::Person(_)
-                | Fact::Attributed(_) => unreachable!("decided above"),
+                | Fact::Attributed(_)
+                | Fact::Cut(_)
+                | Fact::Placed(_)
+                | Fact::Sent(_) => unreachable!("decided above"),
             },
         }
     }
@@ -2466,6 +2476,16 @@ impl State {
     }
 
     fn deliver(&mut self, delivery: &Delivery, record: &Stated) -> Result<(), Rejected> {
+        self.carry(delivery, record, false)
+    }
+
+    /// Deliver a piece of something Max said in his box: the chat hears
+    /// his words, which are not a saying of their own.
+    fn deliver_piece(&mut self, delivery: &Delivery, record: &Stated) -> Result<(), Rejected> {
+        self.carry(delivery, record, true)
+    }
+
+    fn carry(&mut self, delivery: &Delivery, record: &Stated, piece: bool) -> Result<(), Rejected> {
         if self.deliveries.contains_key(&delivery.id) {
             return Err(Rejected::Exists);
         }
@@ -2488,7 +2508,11 @@ impl State {
                 }
             }
             Content::Words(words) => {
-                self.say(*words, delivery.to, record);
+                if piece {
+                    self.hear(delivery.to, *words);
+                } else {
+                    self.say(*words, delivery.to, record);
+                }
                 // His reply to a page agrees with its end, unless the agent
                 // changes that after it.
                 let end = (self.tasks.get(&delivery.to)).and_then(|t| t.description.end.as_ref());

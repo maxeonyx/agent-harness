@@ -34,6 +34,7 @@
 //! | A thing outside the harness | [`outside::Thing`] of an [`outside::Source`] | [`outside::Reading`] on change, [`outside::Sweep`] per pass, [`outside::Blind`] for what nothing reads, [`outside::Tail`] | [`state::State::known`] (its [`outside::Known`], with `as_of` and [`outside::Stale`]), [`state::State::unseen`], [`state::State::blind`], the one limb granted its source ([`state::State::writer`]), what that limb watches (outside things in [`limb::LimbRow::Watch`]), [`state::State::wakes`]; [`outside::Mismatch`] still to fold |
 //! | A person other than Max | [`outside::Handle`] per source; [`outside::Person`] across them | [`outside::Person`], stated as knowledge | [`state::State::who`], [`state::State::person`], [`state::State::shared_handles`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
+//! | A piece of something Max said in his box | [`cut::Cut`], named by its event: a range of a saying and where it goes, one of his open chats or nothing | [`cut::Cut`] from the splitter or his face; [`cut::Placed`], [`cut::Sent`] from his face | [`state::State::pieces`] of each saying, [`state::State::piece`], [`state::State::splitter`]; a sent piece is a delivery |
 //! | Max's attention | [`attention::Ranking`], [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`], and its resource [`state::State::queue_resource`] |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
 //!
@@ -436,6 +437,7 @@ pub mod build;
 pub mod call;
 pub mod cancel;
 pub mod context;
+pub mod cut;
 pub mod delivery;
 pub mod design;
 pub mod draft;

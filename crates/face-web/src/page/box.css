@@ -1,0 +1,40 @@
+  /* His box (box.js): on every page, at the foot of the screen, growing
+     upward. One row a piece: his words, in full, in his colour, the
+     harness's orange; where it goes, in ink. Rows run from what needs him
+     most: what is not in the record (a solid red band), then what went
+     nowhere (a pale red band, outlined, its reason in red), then what is
+     on its way (a hairline along its foot, shortening to nothing as it is
+     sent), then what has gone, faint. Nothing moves but the hairlines. */
+  #box { position: fixed; z-index: 30; left: 50%; bottom: 18px; transform: translateX(-50%); width: 640px; max-width: calc(100vw - 24px);
+    display: flex; flex-direction: column; background: #fff; border: 1px solid #c9c5b8; border-radius: 18px;
+    box-shadow: 0 10px 30px #1d1d1b33, 0 2px 6px #1d1d1b22; padding: 8px 12px 0 14px; font: 14px/21px var(--sans); color: var(--ink); }
+  #box .rows { display: flex; flex-direction: column; gap: 2px; margin: 0 -6px; overflow-y: auto; max-height: 40vh; }
+  #box .rows:empty { display: none; }
+  #box .rows:not(:empty) { margin-bottom: 4px; }
+  #box .row { display: flex; align-items: baseline; gap: 8px; min-height: 25px; padding: 2px 6px; border-radius: 5px;
+    background: linear-gradient(#d9bf85, #d9bf85) 6px calc(100% - 1px) / calc((100% - 12px) * var(--left, 0)) 2px no-repeat; }
+  #box .words { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--yours); font: 14.5px/21px var(--serif); }
+  #box .to { flex: none; max-width: 220px; text-align: right; appearance: none; border: 0; background: none; padding: 0; margin: 0;
+    field-sizing: content; font: 14px/21px var(--sans); color: var(--ink); cursor: pointer; }
+  #box span.to { cursor: default; }
+  #box select.to:hover, #box select.to:focus { text-decoration: underline; outline: 0; }
+  #box .row button { all: unset; flex: none; width: 16px; height: 16px; align-self: center; cursor: pointer; color: var(--ink); }
+  #box .row button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; display: block; }
+  #box .row .acts { flex: none; display: flex; justify-content: flex-end; gap: 8px; width: 40px; align-self: center; }
+  #box .row.gone .words { color: var(--faint); }
+  #box .row.dropped .words { color: var(--faint); text-decoration: line-through; }
+  #box .row.lost { box-shadow: inset 0 0 0 1.5px var(--red); background-color: color-mix(in srgb, var(--red) 10%, #fff); }
+  #box .row.lost .to { color: var(--red); font-weight: 600; }
+  #box .row.lost .to option { color: var(--ink); font-weight: 400; }
+  #box .row.unsafe { background: var(--red); }
+  #box .row.unsafe .words, #box .row.unsafe .to, #box .row.unsafe button { color: var(--paper); }
+  #box .row.unsafe .to { font-weight: 600; }
+  #box .row.banner { all: unset; display: block; padding: 4px 8px; border-radius: 5px; background: var(--red); color: var(--paper); font: 600 14px/21px var(--sans); cursor: pointer; }
+  #box .line { display: flex; align-items: baseline; gap: 10px; }
+  #box .for { flex: none; font: 14px/1.4 var(--sans); color: var(--ink); }
+  #box textarea { flex: 1; min-width: 0; display: block; border: 0; outline: 0; resize: none; background: transparent; font: 16px/1.4 var(--sans); color: var(--ink);
+    padding: 6px 0; min-height: 1.4em; max-height: 220px; }
+  /* The grip, at the foot: where his eyes are, so where he moves it from. */
+  #box .grip { height: 10px; margin: 0 -12px 0 -14px; border-radius: 0 0 18px 18px; cursor: grab; touch-action: none; }
+  #box .grip::before { content: ""; display: block; width: 28px; height: 3px; margin: 3px auto 0; border-radius: 2px; background: #dcd8cc; }
+  #box .grip:active { cursor: grabbing; }

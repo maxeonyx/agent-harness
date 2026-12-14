@@ -75,6 +75,13 @@
 //   cdp METHOD JSON      prints what a DevTools Protocol command returns:
 //                        cdp Page.getInstallabilityErrors {}
 //   sleep MS
+//   tab new / tab N      open a second tab of the same browser (its
+//                        storage shared) on the face and drive it; drive
+//                        the Nth (from 1) again, in front, as a tab he
+//                        looks at is (a hidden tab's timers are slowed)
+//   tab close            close the tab driven last, as he closes one
+//   run COMMAND          run a shell command and wait for it, as a step:
+//                        kill the brain and launch it again mid-run
 //
 // CSS means the first visible match; `CSS @N` the Nth (from 1), and
 // `CSS @last` the last: `click ".moves .mv @last"`.
@@ -85,7 +92,12 @@
 // exception the page throws. Every run keeps its whole log, each console
 // line and exception timed against each step, in .drive.ignore/NAME/page.log
 // (or --log FILE). Its Chromium ends with it, killed or not.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+//
+// With DRIVE_CDP=HOST:PORT it starts no browser, and drives one already
+// running there instead (one shared headless browser, where a machine runs
+// only that), in a browser context of its own that it disposes of when it
+// ends, on https://localhost:PORT/.
+import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
@@ -402,14 +414,22 @@ function chromium() {
   return path.join(cache, builds[0], "chrome-linux64/chrome");
 }
 
+// A browser already running that the page is driven in (DRIVE_CDP), and the
+// name the face is reached by.
+const shared = process.env.DRIVE_CDP;
+const face = shared ? "localhost" : "mx-hv-mj.local";
+
 // One Chromium, its one tab, and what the page said while we drove it.
 class Browser {
   // Its Chromium stays in this process's group, so whatever kills the
   // group kills it too, and carries the brain's mark, so `down` finds it.
   static async open(brain, size, log, mic) {
+    if (shared) return this.share(brain, size, log);
     const profile = fs.mkdtempSync(path.join(brain.dir, "chrome-"));
     const proc = spawn(chromium(), [
       "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
+      // The brain listens on this machine, under the name its certificate has.
+      "--host-resolver-rules=MAP mx-hv-mj.local 127.0.0.1",
       "--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
       // Without it Chromium waits on the system keyring, and may never start.
       "--password-store=basic",
@@ -427,16 +447,64 @@ class Browser {
     for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
     if (!fs.existsSync(portFile)) { b.close(); fail("Chromium did not start"); }
     const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
+    b.devtools = devtools;
     const tab = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
-    b.ws = new WebSocket(tab.webSocketDebuggerUrl);
-    await new Promise((r, j) => { b.ws.onopen = r; b.ws.onerror = () => j(new Failed("no DevTools connection")); });
-    b.ws.onmessage = (e) => b.receive(JSON.parse(e.data));
-    await b.send("Runtime.enable");
-    await b.send("Log.enable");
-    await b.send("Page.enable");
-    await b.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.dpr, mobile: size.phone });
-    if (size.phone) await b.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await b.attach(tab);
     return b;
+  }
+
+  // The browser at DRIVE_CDP, in a context of our own: its storage is ours,
+  // and goes when we detach.
+  static async share(brain, size, log) {
+    const version = await (await fetch(`http://${shared}/json/version`)).json();
+    const root = new WebSocket(version.webSocketDebuggerUrl.replace(/\/\/[^/]+\//, `//${shared}/`));
+    await new Promise((r, j) => { root.onopen = r; root.onerror = () => j(new Failed(`no browser at ${shared}`)); });
+    let n = 0;
+    const answers = new Map();
+    root.onmessage = (e) => {
+      const m = JSON.parse(e.data), a = answers.get(m.id);
+      if (!a) return;
+      answers.delete(m.id);
+      if (m.error) a.j(new Failed(JSON.stringify(m.error))); else a.r(m.result);
+    };
+    const call = (method, params = {}) => new Promise((r, j) => { const id = ++n; answers.set(id, { r, j }); root.send(JSON.stringify({ id, method, params })); });
+    const { browserContextId } = await call("Target.createBrowserContext", { disposeOnDetach: true });
+    const b = new Browser(null, null, size, log);
+    Object.assign(b, { brain, root, call, browserContextId, targets: [] });
+    await b.attach(await b.target());
+    return b;
+  }
+
+  // A new tab in our context of the shared browser.
+  async target() {
+    const { targetId } = await this.call("Target.createTarget", { url: "about:blank", browserContextId: this.browserContextId, newWindow: true });
+    this.targets.push(targetId);
+    return { webSocketDebuggerUrl: `ws://${shared}/devtools/page/${targetId}` };
+  }
+
+  // Drive `tab` (a DevTools target) from now on.
+  async attach(tab) {
+    const ws = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise((r, j) => { ws.onopen = r; ws.onerror = () => j(new Failed("no DevTools connection")); });
+    ws.onmessage = (e) => this.receive(JSON.parse(e.data));
+    this.ws = ws;
+    (this.tabs ??= []).push(ws);
+    await this.send("Runtime.enable");
+    await this.send("Log.enable");
+    await this.send("Page.enable");
+    // The face's certificate names it, not `localhost`.
+    if (shared) await this.send("Security.setIgnoreCertificateErrors", { ignore: true });
+    const size = this.size;
+    await this.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.dpr, mobile: size.phone });
+    if (size.phone) await this.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  }
+
+  // A second tab of the same browser, sharing its storage, on the face.
+  async open(url) {
+    const tab = shared ? await this.target() : await (await fetch(`http://127.0.0.1:${this.devtools}/json/new?about:blank`, { method: "PUT" })).json();
+    await this.attach(tab);
+    await this.send("Page.navigate", { url });
+    await this.until("the page to link to the brain", `document.querySelector("#link")?.className === ""`);
   }
 
   constructor(proc, profile, size, log) {
@@ -579,6 +647,13 @@ class Browser {
   // put it back.
   close() {
     const pause = new Int32Array(new SharedArrayBuffer(4));
+    if (shared) {
+      if (this.closed) return;
+      this.closed = true;
+      this.root.send(JSON.stringify({ id: 0, method: "Target.disposeBrowserContext", params: { browserContextId: this.browserContextId } }));
+      Atomics.wait(pause, 0, 0, 300);
+      return this.root.close();
+    }
     for (let i = 0; i < 100; i++) {
       const left = naming(this.profile);
       if (left.length === 0) break;
@@ -655,6 +730,22 @@ const steps = {
   eval: async (b, js) => console.log(JSON.stringify(await b.eval(js)) ?? "undefined"),
   cdp: async (b, method, params) => console.log(JSON.stringify(await b.send(method, JSON.parse(params)))),
   sleep: (b, ms) => sleep(Number(ms)).then(() => b.check()),
+  tab: async (b, which) => {
+    if (which === "new") return b.open(`https://${face}:${b.brain.port}/`);
+    if (which === "close") {
+      // Its answer may never come: the tab is gone.
+      const ws = b.tabs.pop();
+      ws.onmessage = null;
+      ws.send(JSON.stringify({ id: ++b.next, method: "Page.close" }));
+      await sleep(500);
+      ws.close();
+      b.ws = b.tabs.at(-1);
+      return;
+    }
+    b.ws = b.tabs[Number(which) - 1] ?? fail(`no tab ${which}: there are ${b.tabs.length}`);
+    await b.send("Page.bringToFront");
+  },
+  run: (b, command) => { process.stdout.write(execSync(command, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })); },
 };
 
 async function page(brain, args) {
@@ -684,7 +775,7 @@ async function page(brain, args) {
   const b = await Browser.open(brain, size, log, mic);
   let at = "loading the page";
   try {
-    await b.send("Page.navigate", { url: `https://mx-hv-mj.local:${port}/` });
+    await b.send("Page.navigate", { url: `https://${face}:${port}/` });
     await b.until("the page to link to the brain", `document.querySelector("#link")?.className === ""`);
     for (const [name, step, words] of plan) {
       at = [name, ...words.map((w) => JSON.stringify(w))].join(" ");

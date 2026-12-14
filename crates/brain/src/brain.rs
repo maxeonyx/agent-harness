@@ -44,7 +44,7 @@ use harness_store::Store;
 use crate::roles;
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
-use harness_program::{attention, history, max, page, policy, render, web};
+use harness_program::{attention, cut, history, max, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -696,6 +696,7 @@ impl Brain {
             max::SET => max::set(self.brain, &starts()?, dir),
             web::SET => web::set(),
             history::SET => history::set(self.brain),
+            cut::SET => cut::set(self.brain),
             attention::SET => attention::set(self.brain, state, &|v| self.value(v), now()),
             // A set with nothing for an agent, such as `roles`.
             name => ToolSet {
@@ -1176,6 +1177,7 @@ impl Brain {
             return match call.tool.as_str() {
                 web::USAGE => self.read_usage(id, &call),
                 history::FIND | history::CONTEXT => self.history(id, &call),
+                tool if cut::TOOLS.contains(&tool) => self.cut(id, &call),
                 attention::RANK => self.rank(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 _ => self.spawn(id, &call),
@@ -1277,6 +1279,30 @@ impl Brain {
             })],
             values: vec![shown],
         });
+    }
+
+    /// Run the splitter's `cut` set, its cuts stated in the batch that
+    /// settles the call ([`cut::run`]).
+    fn cut(&mut self, id: CallId, call: &Call) {
+        let Caller::Agent { task, .. } = call.caller else {
+            let said = format!("The harness offers Max no tool `{}`.", call.tool);
+            return self.fail_call(id, &said);
+        };
+        let input = self.arguments(call.input);
+        let mut batch = Batch {
+            values: Vec::new(),
+            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
+        };
+        let said = match cut::run(self.state(), &|v| self.value(v), task, &call.tool, &input) {
+            Ok((facts, values, said)) => {
+                batch.facts.extend(facts);
+                batch.values.extend(values);
+                Ok(render::blocks(&[render::text(&said)]))
+            }
+            Err(why) => Err(why),
+        };
+        settle(id, said, &mut batch);
+        self.answer(id, batch)
     }
 
     /// Run an agent's page or ask tool, settling it in the batch of its
@@ -2467,6 +2493,7 @@ fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
         offer(web::SET, "{}"),
         offer(history::SET, "{}"),
         offer(attention::SET, "{}"),
+        offer(cut::SET, "{}"),
     ];
     offers.extend(roles.map(|dir| {
         roles::Settings {
