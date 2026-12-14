@@ -318,12 +318,8 @@ impl Fact {
                 values.extend([*of, *to]);
                 by.values(&mut values);
             }
-            Fact::Cut(Cut {
-                span,
-                to: _,
-                about: _,
-            }) => values.push(span.version),
-            Fact::Placed(Placed { cut: _, to: _ }) | Fact::Sent(Sent { cut: _ }) => {}
+            Fact::Cut(Cut { span, to: _ }) => values.push(span.version),
+            Fact::Placed(Placed { cut: _, to: _ }) | Fact::Sent(Sent { cut: _, to: _ }) => {}
             Fact::Sweep(Sweep { by, .. })
             | Fact::Tail(Tail { by, .. })
             | Fact::Redacted(Redacted { by, .. })
@@ -465,6 +461,8 @@ pub enum Rejected {
     Outside,
     /// A piece for a place that is not one of Max's open chats.
     NotOpen,
+    /// A send to a chat the piece has since been moved from.
+    Moved,
 }
 
 impl std::fmt::Display for Rejected {
@@ -533,6 +531,7 @@ impl std::fmt::Display for Rejected {
             Rejected::Overlaps => "it overlaps a piece already cut from those words",
             Rejected::Outside => "its range is not words inside what it cuts",
             Rejected::NotOpen => "it is for something that is not one of Max's open chats",
+            Rejected::Moved => "it sends a piece to a chat it has been moved from",
         };
         f.write_str(said)
     }

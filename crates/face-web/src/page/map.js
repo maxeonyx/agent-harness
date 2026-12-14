@@ -21,12 +21,13 @@ import { layOut } from "./layout.js";
 // task's id, so the card, the queue and the URL name it the way they name
 // the task.
 export let view = null;
-// The tab's rows, one per object, as the page draws them.
-function assemble(v) {
-  const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], queue: [], box: { splitter: null, splitters: [], chats: [], stretches: [] }, drafts: [], roles: [] };
+// The tab's rows, one per object, as the page draws them. A splitter is
+// not drawn: his box is its face.
+export function assemble(v) {
+  const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], queue: [], box: { chats: [], stretches: [] }, drafts: [], roles: [] };
   for (const [key, row] of Object.entries(v.rows)) {
     const id = key.slice(key.indexOf(":") + 1);
-    if (row.Task) out.tasks.push(row.Task);
+    if (row.Task) { if (row.Task.role !== "splitter") out.tasks.push(row.Task); }
     else if (row.Queue) out.queue = row.Queue;
     else if (row.Box) out.box = row.Box;
     else if (row.Harness) Object.assign(out, row.Harness);

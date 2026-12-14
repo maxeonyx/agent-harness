@@ -2,13 +2,13 @@
 //! [`Fact::Placed`] and [`Fact::Sent`] make true, and the pieces of each
 //! thing Max said.
 
-use imbl::OrdMap;
+use imbl::{OrdMap, OrdSet};
 
 use super::State;
-use crate::cut::{Piece, SPLITTER, To, text};
+use crate::cut::{Piece, SPLITTER, To, text, uncut};
 use crate::delivery::{Content, Delivery};
 use crate::fact::{Author, Fact, Rejected, Stated};
-use crate::id::{DeliveryId, EventId, RoleId, TaskId, ValueId};
+use crate::id::{DeliveryId, EventId, TaskId, ValueId};
 use crate::task::{Mode, Scope, Task};
 use crate::value::Bytes;
 use crate::words::SayingId;
@@ -19,6 +19,8 @@ pub(super) struct Pieces {
     pieces: OrdMap<EventId, Piece>,
     /// Each saying's pieces, by where their ranges start.
     of: OrdMap<SayingId, OrdMap<u32, EventId>>,
+    /// The sayings cut to the end: nothing of them is uncut.
+    whole: OrdSet<SayingId>,
 }
 
 impl State {
@@ -70,6 +72,14 @@ impl State {
                 };
                 let of = self.boxed.of.entry(span.saying).or_default();
                 of.insert(span.range.start, record.event);
+                let ranges = (of.values().filter_map(|id| self.boxed.pieces.get(id)))
+                    .map(|p| p.cut.span.range.clone())
+                    .chain(std::iter::once(span.range.clone()));
+                let mut ranges: Vec<_> = ranges.collect();
+                ranges.sort_by_key(|r| r.start);
+                if uncut(words, ranges).is_empty() {
+                    self.boxed.whole.insert(span.saying);
+                }
                 self.boxed.pieces.insert(record.event, piece);
             }
             Fact::Placed(placed) => {
@@ -88,9 +98,10 @@ impl State {
                 if piece.sent.is_some() {
                     return Err(Rejected::Exists);
                 }
-                let To::Chat(to) = piece.cut.to else {
-                    return Err(Rejected::NotOpen);
-                };
+                let to = sent.to;
+                if piece.cut.to != To::Chat(to) {
+                    return Err(Rejected::Moved);
+                }
                 self.place(piece.cut.to)?;
                 carried(piece.words).ok_or(Rejected::Missing(piece.words))?;
                 let delivery = Delivery {
@@ -143,18 +154,21 @@ impl State {
             .filter_map(|id| self.boxed.pieces.get(id))
     }
 
-    /// The splitter running now, if one is: there is at most one.
-    pub fn splitter(&self) -> Option<&Task> {
-        (self.tasks.values()).find(|t| self.splits(t) && !t.is_done())
-    }
-
-    /// Whether `task` is a splitter's, running or not.
+    /// Whether `task` is a splitter's.
     pub fn splits(&self, task: &Task) -> bool {
         self.role(task.role).is_some_and(|r| r.name == SPLITTER)
     }
 
-    /// A task starting with `role` would be a second splitter running.
-    pub(super) fn second_splitter(&self, role: RoleId) -> bool {
-        self.role(role).is_some_and(|r| r.name == SPLITTER) && self.splitter().is_some()
+    /// The stretch a splitter was started for: its mandate, as he said it.
+    pub fn stretch(task: &Task) -> SayingId {
+        SayingId {
+            at: task.created.at,
+            words: task.mandate.text,
+        }
+    }
+
+    /// Whether every word of `saying` is in a piece.
+    pub fn whole(&self, saying: &SayingId) -> bool {
+        self.boxed.whole.contains(saying)
     }
 }

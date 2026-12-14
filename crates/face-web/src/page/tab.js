@@ -133,10 +133,18 @@ class Replica {
       if (this.ws !== ws) return;
       this.link.received();
       if (!m.data) return; // the brain's keepalive
+      const held = refusals.length ? this.records() : [];
       const { out } = tabCall("down", m.data, this.h);
       if (out.error) return fail("reading a message from the brain", out.error);
       if (out.live) return liveArrived(out.live.live);
       const fresh = m.data.startsWith('{"View"');
+      // Each record the brain refused is told to whoever asked, before the
+      // write that drops it from this browser starts: a refused record is
+      // never forgotten before what it held is kept elsewhere.
+      for (const r of held) {
+        const s = this.status(Number(r.at.split(".")[1]));
+        if (s?.refused) for (const f of refusals) f(r, s.refused, this);
+      }
       // What the brain sends only drops records it holds; a failed write
       // has made the replica stop shipping, and the next `keep` says why.
       this.persist().catch(() => {});
@@ -190,6 +198,12 @@ class Replica {
   }
 }
 
+// Who hears of a record the brain refused, with the record, why, and its
+// replica: called for this tab's records and for a closed tab's it adopts,
+// before this browser lets go of it.
+const refusals = [];
+export function onRefused(f) { refusals.push(f); }
+
 // This tab's replica: kept in sessionStorage across reloads, and held by a
 // Web Lock, so a duplicated tab (which copies sessionStorage) becomes a
 // replica of its own. A replica is per tab per brain: IndexedDB is per origin.
@@ -223,21 +237,26 @@ addEventListener("visibilitychange", () => {
 });
 // A closed tab's replica, whose lock is free: ship what it had not, then
 // forget it, so nothing typed in a tab that was closed offline is lost.
+// What the brain refused of it is told (`onRefused`) before it is forgotten.
+const adopted = new Set();
+export const replicas = () => [tab, ...adopted].filter(Boolean);
 async function adoptOrphans() {
   for (const id of await replicasHeld()) {
     if (id === tab.id || !(await hold(id))) continue;
     const orphan = await Replica.open(id, () => {
       if (!orphan.settled()) return;
+      adopted.delete(orphan);
       orphan.close();
       forget(id);
     });
+    adopted.add(orphan);
     orphan.connect();
   }
 }
 // The brain holds more of this replica than this browser does: its storage
 // was restored or lost. It goes on as a new replica.
 async function restored(replica) {
-  if (replica !== tab) { replica.close(); return forget(replica.id); }
+  if (replica !== tab) { adopted.delete(replica); replica.close(); return forget(replica.id); }
   tab.close();
   await forget(tab.id);
   let id; do id = mintReplica(); while (!(await hold(id)));

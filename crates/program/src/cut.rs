@@ -1,5 +1,6 @@
 //! The `cut` tool set, which the brain offers the splitter: Max's words
-//! from his box, cut into pieces, each with a place ([`harness_core::cut`]).
+//! from his box, the splitter's mandate, cut into pieces, each with a place
+//! ([`harness_core::cut`]).
 //!
 //! A cut names only where each piece ends, in his words: the pieces of one
 //! call run on from the first byte no cut covers, each to the end of the
@@ -18,25 +19,23 @@ use harness_core::value::Bytes;
 use harness_core::words::Span;
 use serde_json::{Value, json};
 
-use crate::render::{Values, label};
+use crate::render::Values;
 
 /// The tool set's name, as roles hold it.
 pub const SET: &str = "cut";
 pub const CUT: &str = "cut";
-pub const CHATS: &str = "chats";
 /// Every tool of the set, which the brain runs itself.
-pub const TOOLS: [&str; 2] = [CUT, CHATS];
+pub const TOOLS: [&str; 1] = [CUT];
 
 /// Where a piece goes, as the splitter names it: a chat's id, or this.
 const NOTHING: &str = "nothing";
 
 const INSTRUCTIONS: &str = "Max says things into one box on any page of the harness, often several things in one \
-breath. Each of his messages to you is one such stretch. Cut every stretch into pieces with `cut`, naming it by \
-its label, each piece one thing he said, with where it goes: one of his chats by its id, when it is about what that chat is doing (`chats` \
-lists them); or `nothing`, when no chat of his is for it. The harness has no place but chats yet, so his box shows a \
-piece on nothing in red, as lost, until he places it himself: never put a piece in a chat it is not about to avoid that. A piece is named by where it ends: \
-the last few words of it, exactly as he said them. Cut all of a stretch, in order; a piece he will see on his box, \
-so keep its `about` to a short line of what it is.";
+breath. Your mandate is one such stretch, and your brief lists his chats that are open. Cut all of it with one `cut` \
+call, in order, each piece one thing he said, with where it goes: one of his chats by its id, when it is about what \
+that chat is doing; or `nothing`, when no chat of his is for it. The harness has no place but chats yet, so his box \
+shows a piece on nothing in red, as lost, until he places it himself: never put a piece in a chat it is not about to \
+avoid that. A piece is named by where it ends: the last few words of it, exactly as he said them.";
 
 /// The set as the brain `limb` offers it.
 pub fn set(limb: LimbId) -> ToolSet {
@@ -60,10 +59,9 @@ pub fn set(limb: LimbId) -> ToolSet {
         "type": "object",
         "properties": {
             "ends": { "type": "string", "description": "The last few words of the piece, exactly as he said them. Leave out on the last piece to take the rest." },
-            "to": { "type": "string", "description": "A chat's id from `chats`, or `nothing`." },
-            "about": { "type": "string", "description": "What the piece is, in a short line." }
+            "to": { "type": "string", "description": "A chat's id from your brief, or `nothing`." }
         },
-        "required": ["to", "about"],
+        "required": ["to"],
         "additionalProperties": false
     });
     ToolSet {
@@ -80,23 +78,12 @@ pub fn set(limb: LimbId) -> ToolSet {
             },
             text: INSTRUCTIONS.into(),
         }],
-        tools: vec![
-            tool(
-                CHATS,
-                "Max's chats that are running, each with its id and name.",
-                json!({}),
-                &[],
-            ),
-            tool(
-                CUT,
-                "Cut what is still uncut of one message of his into pieces, in order, each with where it goes.",
-                json!({
-                    "words": { "type": "string", "description": "The label of the message to cut, `max-…`." },
-                    "pieces": { "type": "array", "items": piece }
-                }),
-                &["words", "pieces"],
-            ),
-        ],
+        tools: vec![tool(
+            CUT,
+            "Cut what is still uncut of your mandate into pieces, in order, each with where it goes.",
+            json!({ "pieces": { "type": "array", "items": piece } }),
+            &["pieces"],
+        )],
     }
 }
 
@@ -111,21 +98,8 @@ pub fn run(
 ) -> Result<(Vec<Fact>, Vec<Bytes>, String), String> {
     let input: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     match tool {
-        CHATS => Ok((Vec::new(), Vec::new(), chats(state))),
         CUT => cut(state, values, task, &input),
         other => Err(format!("The cut set has no tool `{other}`.")),
-    }
-}
-
-/// His open chats.
-fn chats(state: &State) -> String {
-    let lines: Vec<String> = (state.tasks())
-        .filter(|t| state.open_chat(t.id))
-        .map(|t| format!("- `{}` {}", t.id, t.name))
-        .collect();
-    match lines.is_empty() {
-        true => "He has no chats running.".into(),
-        false => lines.join("\n"),
     }
 }
 
@@ -135,23 +109,23 @@ fn cut(
     task: TaskId,
     input: &Value,
 ) -> Result<(Vec<Fact>, Vec<Bytes>, String), String> {
-    let name = input["words"].as_str().map(str::trim).unwrap_or("");
-    if name.is_empty() {
-        return Err("Name the message to cut in `words`, by its label `max-…`.".into());
+    let task = state
+        .task(task)
+        .ok_or("You are not a task of this brain.")?;
+    if !state.splits(task) {
+        return Err("Only a splitter cuts, and only its own mandate.".into());
     }
-    let saying = (state.said_to(task).collect::<Vec<_>>().into_iter().rev())
-        .find(|s| label(s.words) == name)
-        .ok_or(format!("No message of his to you is labelled `{name}`."))?;
+    let saying = State::stretch(task);
     let bytes = Bytes::from(values(saying.words));
     let Ok(words) = std::str::from_utf8(&bytes) else {
-        return Err(format!("`{name}` is not text."));
+        return Err("Your mandate is not text.".into());
     };
     let ranges: Vec<_> = (state.pieces(&saying))
         .map(|p| p.cut.span.range.clone())
         .collect();
     // The first run still uncut, to the next cut.
     let Some(region) = uncut(words, ranges).into_iter().next() else {
-        return Err(format!("`{name}` is cut already."));
+        return Err("Your mandate is cut already.".into());
     };
     let region = region.start as usize..region.end as usize;
     let pieces = input["pieces"].as_array().ok_or("`pieces` is a list")?;
@@ -197,7 +171,6 @@ fn cut(
                 range,
             },
             to,
-            about: piece["about"].as_str().unwrap_or("").trim().to_owned(),
         }));
         said.push(format!("- \"{shows}\" to {}", shown(state, to)));
         at = end;
@@ -219,7 +192,7 @@ fn place(state: &State, to: &str) -> Result<To, String> {
                 (id.parse()).map_err(|_| format!("`{id}` is not a chat's id or `nothing`"))?;
             if !state.open_chat(task) {
                 return Err(format!(
-                    "`{id}` is not one of his open chats: `chats` lists them"
+                    "`{id}` is not one of his open chats: your brief lists them"
                 ));
             }
             Ok(To::Chat(task))

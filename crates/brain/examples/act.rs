@@ -31,9 +31,8 @@
 //!                         thing: `opencode.box/session:ses_1`) are, or
 //!                         its send ENTRY's (`/words` gives both): `max`,
 //!                         `agent`, `unknown` or `program:NAME`
-//! act PORT stretch SPLITTER TEXT
-//!                         Say TEXT into his box: a draft beside the
-//!                         splitter, sent at once
+//! act PORT stretch TEXT  Say TEXT into his box: a splitter of its own,
+//!                         TEXT its mandate; prints its id
 //! act PORT fact JSON [TEXT]...
 //!                         State the fact JSON as his page states one; each
 //!                         TEXT is a value it names, carried with it, and
@@ -56,7 +55,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT attribute SESSION [ENTRY] WHO | act PORT stretch SPLITTER TEXT | act PORT fact JSON [TEXT]..."
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT attribute SESSION [ENTRY] WHO | act PORT stretch TEXT | act PORT fact JSON [TEXT]..."
         );
         exit(2)
     };
@@ -85,6 +84,17 @@ fn main() {
             exit(1)
         };
         let (n, task) = tab.start(role, None, text, harness_core::task::Mode::Standing);
+        started = Some(task);
+        n
+    } else if let [_, stretch, text] = &args[..]
+        && stretch == "stretch"
+    {
+        tab.pump_until(|d| d.tab.view().is_some());
+        let Some(role) = tab.role(harness_core::cut::SPLITTER) else {
+            println!("refused: no role {}", harness_core::cut::SPLITTER);
+            exit(1)
+        };
+        let (n, task) = tab.start(role, None, text, harness_core::task::Mode::Autonomous);
         started = Some(task);
         n
     } else if let [_, say, chat, text] = &args[..]
@@ -179,27 +189,6 @@ fn main() {
                         },
                         by: harness_core::outside::Performer::Max,
                     })],
-                })
-            }
-            [stretch, splitter, text] if stretch == "stretch" => {
-                let Ok(splitter) = splitter.parse() else {
-                    usage()
-                };
-                let draft = harness_core::id::DeliveryId(tab.tab.next().event(0));
-                let words = harness_core::value::Bytes::from(text.as_str());
-                let draft = |event| harness_core::fact::Fact::Draft(draft, event);
-                tab.say(harness_core::fact::Batch {
-                    facts: vec![
-                        draft(harness_core::draft::DraftEvent::Opened {
-                            session: splitter,
-                            at: None,
-                        }),
-                        draft(harness_core::draft::DraftEvent::Send {
-                            text: words.id(),
-                            presses: Vec::new(),
-                        }),
-                    ],
-                    values: vec![words],
                 })
             }
             [fact, json, texts @ ..] if fact == "fact" => {

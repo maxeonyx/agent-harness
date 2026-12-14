@@ -1330,13 +1330,7 @@ impl State {
                 role,
                 workdir,
                 places,
-            } => {
-                // His box writes to one splitter ([`crate::cut`]).
-                if self.second_splitter(*role) {
-                    return Err(Rejected::Exists);
-                }
-                self.check_workdir(*role, workdir.as_ref(), places)?
-            }
+            } => self.check_workdir(*role, workdir.as_ref(), places)?,
             Origin::Aside { from } => self.check_aside(*from, created)?,
             Origin::Fork { .. } | Origin::Resume { .. } => {}
         }

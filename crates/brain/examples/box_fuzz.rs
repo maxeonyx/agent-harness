@@ -3,18 +3,24 @@
 //! by everything that reads them, and replay to the same state. Run it with
 //! `demos/box-fuzz.sh`.
 //!
-//! Each seed is a brain and one face of Max's, in memory. His face starts
-//! a splitter, and a second while it runs, which is refused, and says
-//! stretches to it; then, at random, the brain and his face state
-//! cuts with ranges anywhere in or past the words (inside a character, out
-//! of bounds, empty, only whitespace), carrying the right words, none or
-//! others, to his chat, the splitter, nothing, a place that is not one
-//! (`list`) or a task that does not exist; place and send pieces carrying the right text or other text;
-//! and the splitter's `cut` tool runs on random input. After every record
-//! the face's rows are drawn. At the end the brain is opened again from
-//! what it stored, and must fold to the same state, and the pieces of every
-//! saying must tile within it on character boundaries, each sent at most
-//! once.
+//! Each seed is a brain and one face of Max's, in memory, with two chats of
+//! his. His face starts a splitter for each stretch; then, at random, the
+//! brain and his face state cuts with ranges anywhere in or past the words
+//! (inside a character, out of bounds, empty, only whitespace), of a
+//! splitter's stretch or of a chat's mandate, on its words or other words,
+//! carrying the right words, none or others, to a chat, a splitter, nothing
+//! or a task that does not exist; the brain and his face place pieces; his
+//! face sends pieces to the chat they are in or another, carrying the right
+//! text or other text; and the splitter's `cut` tool runs on random input
+//! for a splitter or a chat. After every record the face's rows are drawn,
+//! and a record that stands is checked against what the box promises: only
+//! his face places and sends, a piece is sent once, to the chat it was in,
+//! and only a splitter's stretch is cut. At the end the brain is opened
+//! again from what it stored and must fold to the same state; the pieces
+//! of every stretch must tile it on character boundaries; each sent piece
+//! must have been sent by exactly one record and heard by its chat once, as
+//! its text; and enough must have been cut and sent for all that to mean
+//! something.
 //!
 //! ```text
 //! box_fuzz [SEEDS] [STEPS]
@@ -26,11 +32,11 @@ use std::env;
 use harness_core::build::{BuildId, Launch, Launched};
 use harness_core::cut::{Cut, Placed, SPLITTER, Sent, To, text};
 use harness_core::delivery::Content;
-use harness_core::draft::DraftEvent;
 use harness_core::fact::{Batch, Fact};
-use harness_core::id::{DeliveryId, EventId, ReplicaId, RoleId, TaskId, Time, Timestamp, ValueId};
+use harness_core::id::{EventId, ReplicaId, RoleId, TaskId, Time, Timestamp, ValueId};
 use harness_core::role::Role;
 use harness_core::schema::{Brain, Harness};
+use harness_core::state::State;
 use harness_core::task::{Created, Mandate, Mode, Origin, Scope, TaskEvent};
 use harness_core::value::Bytes;
 use harness_core::words::{SayingId, Span};
@@ -76,8 +82,10 @@ struct World {
     face: Log<Harness, Memory<Harness>>,
     clock: i64,
     values: BTreeMap<ValueId, Vec<u8>>,
-    chat: TaskId,
+    chats: [TaskId; 2],
     splitters: Vec<TaskId>,
+    /// How many sends of each piece stood.
+    sends: BTreeMap<EventId, u32>,
     /// What happened to each record, by kind and outcome.
     tally: BTreeMap<String, u32>,
 }
@@ -119,6 +127,11 @@ impl World {
 
     /// Max's face states a batch, and the brain includes it or refuses it.
     fn max_says(&mut self, kind: &str, batch: impl FnOnce(Time) -> Batch) -> Time {
+        self.max_stood(kind, batch).0
+    }
+
+    /// As [`World::max_says`], and whether the brain included it.
+    fn max_stood(&mut self, kind: &str, batch: impl FnOnce(Time) -> Batch) -> (Time, bool) {
         let clock = self.tick();
         let record = self.face.say(clock, batch).expect("memory");
         if let harness_substrate::What::Said(said) = &record.what {
@@ -128,16 +141,16 @@ impl World {
         let at = record.at;
         let clock = self.tick();
         self.brain.include(clock, record).expect("memory");
-        let outcome = match self.brain.standing(FACE).status(at.n) {
-            harness_substrate::Status::Refused(r) => refused(&r.why),
-            _ => "kept".to_string(),
+        let (outcome, stood) = match self.brain.standing(FACE).status(at.n) {
+            harness_substrate::Status::Refused(r) => (refused(&r.why), false),
+            _ => ("kept".to_string(), true),
         };
         *self
             .tally
             .entry(format!("{kind}, by Max: {outcome}"))
             .or_default() += 1;
         self.draw();
-        at
+        (at, stood)
     }
 
     /// Everything that reads the box: every row a face is shown.
@@ -147,11 +160,17 @@ impl World {
         harness_face_web::rows(self.brain.state(), &value, &[], "fuzz", now);
     }
 
+    /// Each splitter's stretch.
     fn sayings(&self) -> Vec<(TaskId, SayingId)> {
         let state = self.brain.state();
         (self.splitters.iter())
-            .flat_map(|s| state.said_to(*s).map(move |id| (*s, id)))
+            .filter_map(|s| state.task(*s).map(|t| (*s, State::stretch(t))))
             .collect()
+    }
+
+    /// A chat's mandate, which is no stretch.
+    fn chat_saying(&self) -> SayingId {
+        State::stretch(self.brain.state().task(self.chats[0]).expect("the chat"))
     }
 
     fn text(&self, id: ValueId) -> String {
@@ -172,7 +191,7 @@ fn main() {
         args.get(1).copied().unwrap_or(300),
     );
     let mut tally: BTreeMap<String, u32> = BTreeMap::new();
-    let (mut pieces, mut sent) = (0, 0);
+    let (mut pieces, mut sent) = (0u32, 0u32);
     for seed in 1..=seeds {
         let world = run(seed, steps as usize);
         for (k, n) in &world.tally {
@@ -189,26 +208,50 @@ fn main() {
                 assert!(r.start >= end, "seed {seed}: pieces overlap");
                 assert!(!shown.is_empty(), "seed {seed}: a piece of only whitespace");
                 assert_eq!(
+                    p.cut.span.version, saying.words,
+                    "seed {seed}: a piece of other words than its stretch's"
+                );
+                assert_eq!(
                     p.words,
                     Bytes::from(shown).id(),
                     "seed {seed}: a piece's words are not its text"
                 );
                 end = r.end;
                 pieces += 1;
+                let sends = world.sends.get(&p.id).copied().unwrap_or(0);
+                assert_eq!(
+                    sends,
+                    u32::from(p.sent.is_some()),
+                    "seed {seed}: a piece sent by {sends} records"
+                );
                 if let Some((delivery, _)) = p.sent {
                     sent += 1;
-                    let heard = (state.deliveries())
+                    let heard: Vec<_> = (state.deliveries())
                         .filter(|d| d.delivery.id == delivery)
-                        .count();
-                    assert_eq!(heard, 1, "seed {seed}: a sent piece not delivered once");
-                    let words = (state.deliveries()).find(|d| d.delivery.id == delivery);
-                    assert!(
-                        words.is_some_and(|d| d.delivery.content == Content::Words(p.words)),
+                        .collect();
+                    assert_eq!(
+                        heard.len(),
+                        1,
+                        "seed {seed}: a sent piece not delivered once"
+                    );
+                    assert_eq!(
+                        heard[0].delivery.content,
+                        Content::Words(p.words),
                         "seed {seed}: a chat heard other words than the piece's"
+                    );
+                    assert_eq!(
+                        To::Chat(heard[0].delivery.to),
+                        p.cut.to,
+                        "seed {seed}: a piece heard by another chat than its row's"
                     );
                 }
             }
         }
+        assert_eq!(
+            state.pieces(&world.chat_saying()).count(),
+            0,
+            "seed {seed}: a chat's mandate was cut"
+        );
         // Replay: the brain opened again on what it stored folds the same.
         let storage = world.brain.storage().clone();
         let (again, divergences) = Brain::open(BRAIN, storage).expect("memory");
@@ -221,11 +264,16 @@ fn main() {
             "seed {seed}: replay reached another state"
         );
     }
+    // Too few cuts or sends and the checks above check nothing.
+    assert!(
+        pieces >= 10 * seeds as u32 && sent >= seeds as u32,
+        "too little happened to check: {pieces} pieces, {sent} sent"
+    );
     println!(
         "{seeds} brains, {steps} records each: no panic, every replay folds to the same state."
     );
     println!(
-        "{pieces} pieces stood at the end, each inside its words, none overlapping; {sent} sent, each heard once, as its row's text."
+        "{pieces} pieces stood at the end, each inside its stretch, none overlapping, none of a chat's mandate; {sent} sent, each by one record, heard once by the chat its row named, as its text."
     );
     println!("What happened to the records:");
     for (k, n) in tally {
@@ -242,8 +290,9 @@ fn run(seed: u64, steps: usize) -> World {
         face,
         clock: 1_792_000_000_000,
         values: BTreeMap::new(),
-        chat: TaskId(nobody()),
+        chats: [TaskId(nobody()); 2],
         splitters: Vec::new(),
+        sends: BTreeMap::new(),
         tally: BTreeMap::new(),
     };
     let role = |at: Time, name: &str, prompt: &Bytes| {
@@ -311,19 +360,14 @@ fn run(seed: u64, steps: usize) -> World {
             })),
         )],
     };
-    let chat = Bytes::from("Work on the page.");
-    w.chat = TaskId(
-        w.max_says("setup", |at| create(at, worker, Mode::UserFacing, &chat))
-            .event(0),
-    );
+    for (i, mandate) in ["Work on the page.", "Mind the build."].iter().enumerate() {
+        let mandate = Bytes::from(*mandate);
+        let at = w.max_says("setup", |at| create(at, worker, Mode::UserFacing, &mandate));
+        w.chats[i] = TaskId(at.event(0));
+    }
     let first = Bytes::from(words(&mut rng).as_str());
-    let s = w.max_says("setup", |at| create(at, splitter, Mode::Standing, &first));
+    let s = w.max_says("setup", |at| create(at, splitter, Mode::Autonomous, &first));
     w.splitters.push(TaskId(s.event(0)));
-    // A second tab starting a splitter while one runs is refused.
-    let second = Bytes::from(words(&mut rng).as_str());
-    w.max_says("a second splitter", |at| {
-        create(at, splitter, Mode::Standing, &second)
-    });
 
     for _ in 0..steps {
         let sayings = w.sayings();
@@ -331,37 +375,30 @@ fn run(seed: u64, steps: usize) -> World {
         let ids: Vec<EventId> = (sayings.iter())
             .flat_map(|(_, s)| w.brain.state().pieces(s).map(|p| p.id).collect::<Vec<_>>())
             .collect();
-        let to = match rng.below(6) {
-            0 | 1 => To::Chat(w.chat),
-            2 | 3 => To::Nothing,
+        let to = match rng.below(7) {
+            0 => To::Chat(w.chats[0]),
+            1 | 2 => To::Chat(w.chats[1]),
+            3 => To::Nothing,
             4 => To::Chat(*rng.pick(&w.splitters).unwrap()),
             _ => To::Chat(TaskId(nobody())),
         };
         match rng.below(7) {
-            // Another stretch, to a splitter.
+            // Another stretch, to a splitter of its own.
             0 => {
-                let session = *rng.pick(&w.splitters).unwrap();
                 let text = Bytes::from(words(&mut rng).as_str());
-                w.max_says("stretch", |at| Batch {
-                    values: vec![text.clone()],
-                    facts: vec![
-                        Fact::Draft(
-                            DeliveryId(at.event(0)),
-                            DraftEvent::Opened { session, at: None },
-                        ),
-                        Fact::Draft(
-                            DeliveryId(at.event(0)),
-                            DraftEvent::Send {
-                                text: text.id(),
-                                presses: vec![],
-                            },
-                        ),
-                    ],
+                let at = w.max_says("stretch", |at| {
+                    create(at, splitter, Mode::Autonomous, &text)
                 });
+                w.splitters.push(TaskId(at.event(0)));
             }
             // A cut anywhere, by the brain or his face.
             1 | 2 => {
                 let Some((_, saying)) = saying else { continue };
+                // Now and then, a chat's mandate, which is no stretch.
+                let saying = match rng.below(10) {
+                    0 => w.chat_saying(),
+                    _ => saying,
+                };
                 let len = w.values[&saying.words].len() as u32;
                 let (a, b) = (
                     rng.below(len as usize + 3) as u32,
@@ -372,14 +409,19 @@ fn run(seed: u64, steps: usize) -> World {
                     1 => vec![Bytes::from(words(&mut rng).as_str())],
                     _ => vec![Bytes::from(w.values[&saying.words].clone())],
                 };
+                // Now and then, a range of other words than the stretch's,
+                // which the brain holds.
+                let version = match rng.below(10) {
+                    0 => w.chat_saying().words,
+                    _ => saying.words,
+                };
                 let cut = Fact::Cut(Cut {
                     span: Span {
                         saying,
-                        version: saying.words,
+                        version,
                         range: a.min(b)..a.max(b),
                     },
                     to,
-                    about: String::new(),
                 });
                 let batch = |_| Batch {
                     values: carried,
@@ -391,18 +433,25 @@ fn run(seed: u64, steps: usize) -> World {
                     w.max_says("cut", batch);
                 }
             }
-            // He places a piece.
+            // He places a piece; or the brain tries to.
             3 => {
                 let cut = rng.pick(&ids).copied().unwrap_or_else(nobody);
-                w.max_says("placed", |_| Batch {
+                let batch = |_| Batch {
                     values: vec![],
                     facts: vec![Fact::Placed(Placed { cut, to })],
-                });
+                };
+                if rng.below(5) == 0 {
+                    let stood = w.brain_says("placed", batch);
+                    assert!(stood.is_none(), "seed {seed}: the brain placed a piece");
+                } else {
+                    w.max_says("placed", batch);
+                }
             }
             // His face sends a piece, with its text or other words.
             4 => {
                 let cut = rng.pick(&ids).copied().unwrap_or_else(nobody);
-                let shown = (w.brain.state().piece(cut)).and_then(|p| {
+                let piece = w.brain.state().piece(cut).cloned();
+                let shown = piece.as_ref().and_then(|p| {
                     let words = w.text(p.cut.span.saying.words);
                     text(&words, &p.cut.span.range).map(Bytes::from)
                 });
@@ -410,15 +459,41 @@ fn run(seed: u64, steps: usize) -> World {
                     (Some(shown), 1..) => vec![shown],
                     _ => vec![Bytes::from(words(&mut rng).as_str())],
                 };
-                w.max_says("sent", |_| Batch {
-                    values: carried,
-                    facts: vec![Fact::Sent(Sent { cut })],
+                // To the chat its row shows, mostly; else the other.
+                let row = piece.as_ref().and_then(|p| match p.cut.to {
+                    To::Chat(chat) => Some(chat),
+                    To::Nothing => None,
                 });
+                let to = match (row, rng.below(4)) {
+                    (Some(chat), 1..) => chat,
+                    _ => w.chats[rng.below(2)],
+                };
+                let open = w.brain.state().open_chat(to);
+                let (_, stood) = w.max_stood("sent", |_| Batch {
+                    values: carried,
+                    facts: vec![Fact::Sent(Sent { cut, to })],
+                });
+                if stood {
+                    let p = piece.expect("a send of no piece stood");
+                    assert!(p.sent.is_none(), "seed {seed}: a piece sent twice");
+                    assert_eq!(
+                        p.cut.to,
+                        To::Chat(to),
+                        "seed {seed}: sent where its row was not"
+                    );
+                    assert!(open, "seed {seed}: sent to a chat that is not open");
+                    *w.sends.entry(cut).or_default() += 1;
+                }
             }
             // The splitter's tool, on whatever it is given.
             _ => {
                 let Some((task, saying)) = saying else {
                     continue;
+                };
+                // Now and then, a chat calls it.
+                let task = match rng.below(10) {
+                    0 => w.chats[0],
+                    _ => task,
                 };
                 let words = w.text(saying.words);
                 let ends = |rng: &mut Rng| -> String {
@@ -430,19 +505,13 @@ fn run(seed: u64, steps: usize) -> World {
                 let place = match rng.below(4) {
                     0 => "list".to_string(),
                     1 => "nothing".to_string(),
-                    2 => w.chat.to_string(),
+                    2 => w.chats[1].to_string(),
                     _ => task.to_string(),
                 };
                 let pieces: Vec<_> = (0..rng.below(4))
-                    .map(
-                        |_| serde_json::json!({ "ends": ends(&mut rng), "to": place, "about": "" }),
-                    )
+                    .map(|_| serde_json::json!({ "ends": ends(&mut rng), "to": place }))
                     .collect();
-                let name = match rng.below(5) {
-                    0 => String::new(),
-                    _ => harness_program::render::label(saying.words),
-                };
-                let input = serde_json::json!({ "words": name, "pieces": pieces }).to_string();
+                let input = serde_json::json!({ "pieces": pieces }).to_string();
                 let values = |id: ValueId| w.values.get(&id).cloned().unwrap_or_default();
                 let ran = harness_program::cut::run(
                     w.brain.state(),
