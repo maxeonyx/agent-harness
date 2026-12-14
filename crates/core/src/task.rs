@@ -72,7 +72,7 @@ use crate::state::{Mark, State};
 /// record with a per-kind checkpoint that must be migrated. None treats the
 /// mandate as data the harness can restate, and none folds status from
 /// history.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,
     /// Short and descriptive, growing with depth (`tk-prodsync-findfiles`).
@@ -136,7 +136,7 @@ pub struct Task {
 }
 
 /// Where a task is in its life. Exactly one holds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Life {
     /// Created, with no context yet: some limb hosting its tool sets has
     /// not connected or described itself, or its working directory is not
@@ -155,7 +155,7 @@ pub enum Life {
 }
 
 /// What a live task has, and only a live task.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Live {
     pub context: Context,
     pub phase: Phase,
@@ -207,7 +207,7 @@ impl Live {
 /// turn has ended is woken by its background work as well as by Max
 /// ([`Phase::AwaitingMax`]). An autonomous turn that ends while its work
 /// runs is not its result: it lingers, told once ([`Prompt::Lingering`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     /// The task's move: the brain builds and sends its next request, unless
     /// it is paused or the account is limited (derived, not stored here). An
@@ -240,7 +240,7 @@ pub enum Phase {
 /// runs each of its tools, and what it embodies. A compaction onto a fresh
 /// root replaces all but what it embodies; Max's words and actions pending
 /// for the task survive any compaction, since they are for the task.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     /// Where it began: its root, or the entry it was forked, resumed or
     /// opened at. A move back cannot go before it.
@@ -421,7 +421,7 @@ impl Context {
 }
 
 /// What a task's context knows of one resource.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
     /// The version the context embodies.
     pub has: Version,
@@ -432,7 +432,7 @@ pub struct Known {
 
 /// What one request changed in what its context knows: each resource's
 /// value before it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Learned {
     head: EntryId,
     before: Vec<(ResourceKey, Option<Known>)>,
@@ -685,7 +685,7 @@ pub struct Mandate {
 /// harness prompt, work the agent asked to hear back from, and for a
 /// standing task a change to what it embodies. A round's results and Max's
 /// actions in the chat ride on the next request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Input {
     /// A settled call of the last round. The next request must render every
     /// one, since each tool use needs its result first.
@@ -731,7 +731,7 @@ impl Input {
 }
 
 /// The outstanding calls of one round.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     /// The response whose tool uses these are; `None` for a fresh context's
     /// attachments, whose tool uses the harness writes when it renders them.
@@ -771,7 +771,7 @@ pub enum Drain {
 
 /// A drain under way on a live task: what its [`Drain`] facts asked, with
 /// what has happened since.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Draining {
     ToMax,
     Abandoning(Abandoning),
@@ -781,7 +781,7 @@ pub enum Draining {
 /// A task being abandoned, and how far through the stop protocol it is
 /// ([`crate::cancel`]): first everything it owns stops, then its tidy-up
 /// turn, then it ends; or, from its deadline, nothing more of its own runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Abandoning {
     pub by: Abandoner,
     /// When it must have exited: the earliest deadline it has been given.
@@ -916,7 +916,7 @@ pub enum Pause {
 
 /// What Max last said about pausing a task, and when: the newest word on a
 /// chain of tasks wins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paused {
     pub pause: Pause,
     pub at: Timestamp,

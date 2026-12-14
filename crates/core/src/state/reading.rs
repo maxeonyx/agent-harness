@@ -22,9 +22,10 @@ use crate::outside::{
 };
 use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::words::SayingId;
+use serde::{Deserialize, Serialize};
 
 /// What the brain holds of the outside world.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Outside {
     /// Each thing's newest reading.
     readings: OrdMap<Thing, Newest>,
@@ -49,7 +50,7 @@ pub(super) struct Outside {
 }
 
 /// A thing's newest reading, with its [`Says`] parsed once, on ingest.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Newest {
     event: EventId,
     id: ValueId,
@@ -60,7 +61,7 @@ struct Newest {
 
 /// A source's two kept sweeps: the newest that read it and the newest that
 /// could not. The newer of them says whether it is seen now.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Swept {
     read: Option<(Timestamp, Sweep)>,
     unseen: Option<(Timestamp, Sweep)>,
@@ -102,12 +103,21 @@ impl Swept {
 }
 
 /// A reader fact the brain refused, for the face.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Refused {
     pub at: Timestamp,
-    /// What was refused: `reading`, `sweep`, `tail` or `saying`.
-    pub fact: &'static str,
+    pub fact: Kind,
     pub why: String,
+}
+
+/// What kind of reader fact was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Reading,
+    Sweep,
+    Tail,
+    Saying,
 }
 
 /// The source a reader fact is about, for one stated by a reader.
@@ -226,10 +236,10 @@ impl State {
     /// thing or source is taken.
     pub(super) fn refused_outside(&mut self, at: Timestamp, fact: &Fact, why: &Rejected) {
         let (about, kind) = match fact {
-            Fact::Reading(r) => (r.thing.to_string(), "reading"),
-            Fact::Sweep(s) => (s.source.0.clone(), "sweep"),
-            Fact::Tail(t) => (t.thing.to_string(), "tail"),
-            Fact::Said(s) => (s.place.thing.to_string(), "saying"),
+            Fact::Reading(r) => (r.thing.to_string(), Kind::Reading),
+            Fact::Sweep(s) => (s.source.0.clone(), Kind::Sweep),
+            Fact::Tail(t) => (t.thing.to_string(), Kind::Tail),
+            Fact::Said(s) => (s.place.thing.to_string(), Kind::Saying),
             _ => return,
         };
         let refused = Refused {

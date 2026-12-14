@@ -1,7 +1,9 @@
 //! The gate: whether this build works on a database, shown without writing
 //! to it or acting on anything ([`Pathway::GATE`], in order).
 //!
-//! - **Fold**: every record folds, and none is skipped.
+//! - **Fold**: every record folds, and none is skipped; at a rehearsal,
+//!   opening from a seed gives what folding every record gives
+//!   ([`Open::Refold`]).
 //! - **Decide**: what its launch would say first ([`Opening`]) is computed
 //!   and accepted by the state, and on the state it would leave, the to-do
 //!   list and the face's view are derived, none of them panicking.
@@ -39,6 +41,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use harness_core::build::{Pathway, blames_build};
+use harness_core::fact::Refusal;
 use harness_core::id::ValueId;
 use harness_core::limb::Offer;
 use harness_core::model_call::{Cap, Ending, Stop};
@@ -48,8 +51,9 @@ use harness_core::task::Task;
 use harness_provider::{Client, Counted, Error, PING, SCRIPTED, tool_uses};
 use harness_runtime::Cancel;
 use harness_store::Store;
+use harness_substrate::{Diverged, Open, Opened};
 
-use crate::brain::{Next, Opening, next, now};
+use crate::brain::{Next, Opening, next, now, own_build};
 
 /// How long provider trouble that is not the build's is tried again for.
 const RETRY: Duration = Duration::from_secs(60);
@@ -74,16 +78,17 @@ impl fmt::Display for Failure {
     }
 }
 
-/// Run the gate on the database at `db`, reading the role files in `roles`,
-/// launching `signed_out` under `cap` ([`Opening::of`]) and listening as `listen` says,
-/// with `client`. Once it has decided, the
-/// fold, the port and its certificate go to `face`, which serves them
-/// read-only. Each pathway that passes is handed to `passed` with how long
+/// Run the gate on the database at `db`, opening it as `how` says, reading
+/// the role files in `roles`, launching `signed_out` under `cap`
+/// ([`Opening::of`]) and listening as `listen` says, with `client`. Once
+/// it has decided, the fold, the port and its certificate go to `face`,
+/// which serves them read-only. Each pathway that passes is handed to `passed` with how long
 /// it took; every one that fails is returned. A pathway that cannot run
 /// without one before it is not run.
 #[expect(clippy::too_many_arguments)]
 pub fn gate(
     db: &Path,
+    how: Open,
     client: &Client,
     roles: Option<&Path>,
     offered: &[Offer],
@@ -100,7 +105,7 @@ pub fn gate(
     };
 
     let started = Instant::now();
-    let (decider, skipped) = match fold(db) {
+    let (decider, skipped) = match fold(db, how) {
         Ok(folded) => folded,
         Err(whys) => {
             check(Pathway::Fold, Err(whys), started);
@@ -141,25 +146,57 @@ pub fn gate(
     }
 }
 
-/// The fold of the database at `db`, opened without writing, and whether it
-/// skipped any record: of those, the first, in fold order, since the rest
-/// may follow from it.
+/// The fold of the database at `db`, opened without writing as `how`
+/// says, and whether it skipped any record: of those, the first, in fold
+/// order, since the rest may follow from it. A seed that disagrees with the
+/// records fails it too.
 #[allow(clippy::type_complexity)]
-fn fold(db: &Path) -> Result<(schema::Brain<Store>, Result<(), Vec<String>>), Vec<String>> {
+fn fold(
+    db: &Path,
+    how: Open,
+) -> Result<(schema::Brain<Store>, Result<(), Vec<String>>), Vec<String>> {
     let store = Store::read(db).map_err(|e| vec![format!("the database opens: {e}")])?;
-    let (decider, divergences) = schema::Brain::open(store.replica(), store)
-        .map_err(|e| vec![format!("the database reads: {e}")])?;
-    let skipped = match divergences.as_slice() {
-        [] => Ok(()),
-        [first, rest @ ..] => {
-            let why = format!("it skips the record at {}: {}", first.at, first.why);
-            Err(vec![match rest.len() {
-                0 => why,
-                more => format!("{why}, and {more} after it"),
-            }])
-        }
-    };
+    let (decider, opened) = open(store, how).map_err(|why| vec![why])?;
+    let (seeds, skipped): (Vec<_>, Vec<_>) =
+        (opened.divergences.iter()).partition(|d| matches!(d.why, Diverged::Seed(_)));
+    let mut whys: Vec<String> = (seeds.iter())
+        .map(|d| format!("the seed at {}: {}", d.at, d.why))
+        .collect();
+    if let [first, rest @ ..] = skipped.as_slice() {
+        let why = format!("it skips the record at {}: {}", first.at, first.why);
+        whys.push(match rest.len() {
+            0 => why,
+            more => format!("{why}, and {more} after it"),
+        });
+    }
+    let skipped = if whys.is_empty() { Ok(()) } else { Err(whys) };
     Ok((decider, skipped))
+}
+
+/// The brain of this build on `store`, opened as `how` says, saying how
+/// it opened and how long that took.
+pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Refusal>), String> {
+    let build = own_build()?.to_string();
+    let started = Instant::now();
+    let (decider, opened) = schema::Brain::open(store.replica(), store, &build, how)
+        .map_err(|e| format!("the database reads: {e}"))?;
+    let took = started.elapsed().as_secs_f64();
+    let folded = opened.folded;
+    match (how, opened.seed) {
+        (Open::Seeded, Some(n)) => {
+            outln!(
+                "fold: opened from the seed at {n}, folding {folded} records after it, in {took:.1}s"
+            )
+        }
+        (Open::Seeded, None) => {
+            outln!("fold: folded all {folded} records, with no seed, in {took:.1}s")
+        }
+        (Open::Refold, Some(n)) => {
+            outln!("fold: folded all {folded} records, and from the seed at {n}, in {took:.1}s")
+        }
+        (Open::Refold, None) => outln!("fold: folded all {folded} records in {took:.1}s"),
+    }
+    Ok((decider, opened))
 }
 
 /// What a launch would say first, said only to a copy of the state, and on

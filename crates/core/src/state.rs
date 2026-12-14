@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use imbl::{OrdMap, OrdSet};
+use serde::{Deserialize, Serialize};
 
 mod legs;
 
@@ -103,10 +104,11 @@ pub use reading::Refused;
 ///
 /// **Bx.** Shared: a state that is a value, named by the brain time it
 /// was folded to, which anyone can hold without it changing under them.
-/// Not shared: it is not content-addressed or stored; it is always
-/// re-derivable from the records the brain holds, which are the only thing
-/// kept.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Not shared: it is not content-addressed; it is always re-derivable
+/// from the records the brain holds, and stored only as a seed
+/// ([`harness_substrate::Seed`]) that its build opens from instead of
+/// folding them all.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     last: Option<Seq>,
     launch: Option<(Mark, Launched)>,
@@ -161,7 +163,7 @@ pub struct State {
 
 /// A compaction as the fold keeps it: the provenance of the entries it
 /// appended, which no request did, and what they replaced.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compacted {
     pub task: TaskId,
     /// The task's head before it: the branch ending here is what it
@@ -177,7 +179,7 @@ pub struct Compacted {
 /// work ([`State::todo`], settlement, the members of a scope) cost what
 /// live work costs rather than what all history costs. Derived from the
 /// facts in [`State::apply`], never stated beside them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Open {
     /// Tasks not done.
     tasks: OrdSet<TaskId>,
@@ -245,7 +247,7 @@ enum Runs {
 /// Where and when something was recorded. The position orders it against
 /// every other fact (was this sent before the current connection?); the
 /// time is for people.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
     pub seq: Seq,
     pub at: Timestamp,
@@ -261,7 +263,7 @@ impl Mark {
 }
 
 /// A call and where it is in its life.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallRecord {
     pub call: Call,
     /// The limb that runs it: its caller's, or for an agent, its task's
@@ -291,7 +293,7 @@ pub struct CallRecord {
 /// One hand-off of a background call ([`CallEvent::Passed`]): the task that
 /// owned it, who owns it since, and the passer's reason, which the receiver
 /// is shown.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handed {
     pub by: TaskId,
     pub to: Owner,
@@ -310,7 +312,7 @@ impl CallRecord {
 }
 
 /// A call's stop under way ([`CallEvent::Stopping`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallStop {
     /// When its limb was last asked.
     pub asked: Mark,
@@ -319,7 +321,7 @@ pub struct CallStop {
 }
 
 /// A call's sends to its limb.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dispatch {
     /// The first send: since when it has been running.
     pub first: Mark,
@@ -332,14 +334,14 @@ pub struct Dispatch {
 }
 
 /// How a call ended, and when.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settlement {
     pub outcome: CallOutcome,
     pub at: Mark,
 }
 
 /// A request and what came of it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelCallRecord {
     pub call: ModelCall,
     pub sent: Mark,
@@ -352,7 +354,7 @@ pub struct ModelCallRecord {
 }
 
 /// How a request ended, and when.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ended {
     pub at: Mark,
     pub ending: Ending,
@@ -361,7 +363,7 @@ pub struct Ended {
 }
 
 /// A delivery, when, and by whom.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Delivered {
     pub delivery: Delivery,
     pub at: Mark,
@@ -371,14 +373,14 @@ pub struct Delivered {
 }
 
 /// A limb's description, and when it said it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Described {
     pub description: Description,
     pub at: Mark,
 }
 
 /// What a limb last found in a working directory, and when it said it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Readied {
     pub prepared: Prepared,
     pub at: Mark,
@@ -386,7 +388,7 @@ pub struct Readied {
 
 /// A resource's current version, who moved it there, and what its owner
 /// said a context should be shown.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Current {
     pub version: Version,
     pub by: Option<CallId>,
@@ -397,7 +399,7 @@ pub struct Current {
 }
 
 /// The brain's connection to a limb, as last recorded.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reached {
     pub reach: Reach,
     pub at: Mark,

@@ -2,6 +2,7 @@
 //! long the brain keeps it.
 
 use harness_substrate::{Decider, Durability, Folding, Schema, Time};
+use serde::{Deserialize, Serialize};
 
 use crate::draft::DraftEvent;
 use crate::fact::{Batch, Fact, Refusal};
@@ -41,7 +42,7 @@ pub type Record = harness_substrate::Record<Harness>;
 /// draft's text (a Send carries the words it sends), a clock moving on, a
 /// reader's pass over a source (the newest of each outcome kind), an import's
 /// watermark that passed no words, what Max knows of a gap or a person.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Key {
     /// Which task one face shows.
     Focus(ReplicaId),
@@ -62,7 +63,7 @@ pub enum Key {
 
 /// The kind of a [`crate::outside::Sweep`]'s outcome, which its record is the
 /// newest of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum SweepKind {
     Read,
     Unseen,
@@ -108,6 +109,12 @@ impl Schema for Harness {
             key = Some(this);
         }
         Durability::Latest(key.unwrap_or(Key::Clock(at.replica)))
+    }
+
+    /// A seed as the brain starts shutting down, so the next brain of
+    /// this build folds only the records the drain wrote.
+    fn seeds(said: &Batch) -> bool {
+        (said.facts.iter()).any(|f| matches!(f, Fact::Shutdown { .. }))
     }
 
     fn fold(state: &mut State, folding: Folding<'_, Harness>) -> Result<(), Refusal> {

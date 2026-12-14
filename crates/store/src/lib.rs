@@ -1,10 +1,12 @@
 //! A replica's [`Storage`] in one SQLite file: the records it holds, the
-//! values they name, and the replica's own [`ReplicaId`].
+//! values they name, the replica's own [`ReplicaId`] and, for the brain,
+//! the [`Seed`]s of its state.
 //!
 //! The brain keeps its records here, and so does a limb process for its
 //! own [`harness_substrate::Log`]. The substrate decides what to keep; the
 //! store only holds it: [`Storage::commit`] puts and drops records in one
-//! transaction, and [`Storage::load`] gives every record back.
+//! transaction, [`Storage::load`] gives every record back, and
+//! [`Seeds::after`] those after a seed.
 //!
 //! # Schema
 //!
@@ -12,6 +14,7 @@
 //! meta(replica)                     -- this replica's id, minted on first open
 //! record(replica, n, clock, vals, record)
 //! value(id, bytes)                  -- every byte a record names
+//! seed(n, build, digest, state)     -- the brain's state as of its record n
 //! ```
 //!
 //! The file may hold one table more, `login`: the claude.ai login, which
@@ -24,7 +27,13 @@
 //! each), so the batch is put back whole on load. Values sit apart from the
 //! records, so the large bytes (prompts, messages, tool output) are stored
 //! once and never sit in the rows a load reads. A dropped record leaves its
-//! values in place: collecting values is not built.
+//! values in place: collecting values is not built, and
+//! `examples/values.rs` counts what it would free.
+//!
+//! A `seed` is written in the commit of the brain's record `n`, and its
+//! `state` is read back only by the `build` that wrote it, and only if its
+//! `digest` ([`ValueId::of`]) still matches. Each one replaces every seed
+//! but the newest of one other build.
 //!
 //! # Across builds
 //!
@@ -33,7 +42,9 @@
 //! know is refused. The records are not: a record whose facts this build
 //! has no word for loads as [`harness_substrate::Unread`], kept as it was
 //! written, with its values put back. A build that knows its facts reads
-//! it again. No record is ever rewritten.
+//! it again. No record is ever rewritten. Nor is `seed` part of the
+//! layout: a build from before it never reads it, and one with it adds it
+//! to a file that lacks it, so a relaunch either way opens the file.
 //!
 //! # Durability
 //!
@@ -50,7 +61,7 @@ use harness_core::fact::Batch;
 use harness_core::id::{Digest, ReplicaId, Time, ValueId};
 use harness_core::schema::{Harness, Record};
 use harness_core::value::Bytes;
-use harness_substrate::{Storage, What};
+use harness_substrate::{Seed, Seeds, Storage, What};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 /// The tables' layout, bumped by any change to them: a file of another
@@ -74,6 +85,15 @@ CREATE TABLE record (
 CREATE TABLE value (
     id BLOB PRIMARY KEY,
     bytes BLOB NOT NULL
+) STRICT;
+";
+
+const SEED: &str = "
+CREATE TABLE IF NOT EXISTS seed (
+    n INTEGER PRIMARY KEY CHECK (n > 0),
+    build TEXT NOT NULL,
+    digest BLOB NOT NULL,
+    state BLOB NOT NULL
 ) STRICT;
 ";
 
@@ -106,6 +126,7 @@ impl Store {
             VERSION => {}
             found => return Err(Error::Version { found }),
         }
+        tx.execute_batch(SEED)?;
         let replica: String = tx.query_row("SELECT replica FROM meta", [], |row| row.get(0))?;
         tx.commit()?;
         let replica = replica
@@ -142,6 +163,7 @@ impl Store {
         self.db.pragma_update(None, "query_only", false)?;
         self.db.pragma_update(None, "journal_mode", "WAL")?;
         self.db.pragma_update(None, "synchronous", "FULL")?;
+        self.db.execute_batch(SEED)?;
         Ok(())
     }
 
@@ -165,44 +187,78 @@ impl Store {
             .query_row([id.0.0], |row| row.get(0))
             .optional()?)
     }
-}
 
-impl Storage<Harness> for Store {
-    type Error = Error;
+    /// Every stored value's id and size in bytes, without its bytes.
+    pub fn sizes(&self) -> Result<Vec<(ValueId, u64)>, Error> {
+        let mut select = self.db.prepare("SELECT id, length(bytes) FROM value")?;
+        let mut rows = select.query([])?;
+        let mut sizes = Vec::new();
+        while let Some(row) = rows.next()? {
+            sizes.push((digest(row.get(0)?)?, row.get(1)?));
+        }
+        Ok(sizes)
+    }
 
-    /// Every record, in `(replica, n)` order.
-    fn load(&self) -> Result<Vec<Record>, Error> {
+    /// Every record, in `(replica, n)` order, each with the ids of the
+    /// values it carries and none of their bytes: a batch comes back with
+    /// no `values`, its facts naming them by id as ever.
+    pub fn bare(&self) -> Result<Vec<(Record, Vec<ValueId>)>, Error> {
         let mut select = self
             .db
-            .prepare_cached("SELECT vals, record FROM record ORDER BY replica, n")?;
+            .prepare("SELECT vals, record FROM record ORDER BY replica, n")?;
         let mut rows = select.query([])?;
         let mut records = Vec::new();
         while let Some(row) = rows.next()? {
             let vals: Vec<u8> = row.get(0)?;
-            let mut json: String = row.get(1)?;
-            if !vals.is_empty() {
-                let mut record: serde_json::Value = serde_json::from_str(&json)?;
-                let values = record
-                    .pointer_mut("/what/Said/values")
-                    .ok_or(Error::Corrupt("record.vals"))?;
-                *values = vals
-                    .chunks(32)
-                    .map(|id| {
-                        let id = ValueId(Digest(
-                            id.try_into().map_err(|_| Error::Corrupt("record.vals"))?,
-                        ));
-                        let bytes = self.value(id)?.ok_or(Error::Missing(id))?;
-                        Ok(serde_json::to_value(Bytes(bytes))?)
-                    })
-                    .collect::<Result<_, Error>>()?;
-                json = record.to_string();
-            }
-            records.push(serde_json::from_str(&json)?);
+            let carried = vals.chunks(32).map(|id| digest(id.to_vec()));
+            let record = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            records.push((record, carried.collect::<Result<_, Error>>()?));
+        }
+        Ok(records)
+    }
+}
+
+/// The [`ValueId`] stored as `bytes`.
+fn digest(bytes: Vec<u8>) -> Result<ValueId, Error> {
+    let bytes = bytes.try_into().map_err(|_| Error::Corrupt("value id"))?;
+    Ok(ValueId(Digest(bytes)))
+}
+
+impl Store {
+    /// The record stored as `vals` and `json`, with its values put back.
+    fn record(&self, vals: Vec<u8>, json: String) -> Result<Record, Error> {
+        if vals.is_empty() {
+            return Ok(serde_json::from_str(&json)?);
+        }
+        let mut record: serde_json::Value = serde_json::from_str(&json)?;
+        let values = record
+            .pointer_mut("/what/Said/values")
+            .ok_or(Error::Corrupt("record.vals"))?;
+        *values = vals
+            .chunks(32)
+            .map(|id| {
+                let id = digest(id.to_vec())?;
+                let bytes = self.value(id)?.ok_or(Error::Missing(id))?;
+                Ok(serde_json::to_value(Bytes(bytes))?)
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(serde_json::from_value(record)?)
+    }
+
+    /// The records `select` gives as `(vals, record)` rows for `params`.
+    fn records(&self, select: &str, params: impl rusqlite::Params) -> Result<Vec<Record>, Error> {
+        let mut select = self.db.prepare_cached(select)?;
+        let mut rows = select.query(params)?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            records.push(self.record(row.get(0)?, row.get(1)?)?);
         }
         Ok(records)
     }
 
-    fn commit(&mut self, put: &[Record], drop: &[Time]) -> Result<(), Error> {
+    /// Put `put`, drop `drop` and, with a `seed`, keep it, in one
+    /// transaction.
+    fn put(&mut self, put: &[Record], drop: &[Time], seed: Option<&Seed>) -> Result<(), Error> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -243,8 +299,90 @@ impl Storage<Harness> for Store {
             ])?;
         }
         std::mem::drop((remove, value, insert));
+        if let Some(seed) = seed {
+            tx.execute(
+                "INSERT INTO seed (n, build, digest, state) VALUES (?, ?, ?, ?)",
+                params![seed.n, seed.build, ValueId::of(&seed.bytes).0.0, seed.bytes],
+            )?;
+            tx.execute(
+                "DELETE FROM seed WHERE n < ? AND n NOT IN \
+                 (SELECT max(n) FROM seed WHERE build != ? GROUP BY build ORDER BY max(n) DESC LIMIT 1)",
+                params![seed.n, seed.build],
+            )?;
+        }
         tx.commit()?;
         Ok(())
+    }
+}
+
+impl Storage<Harness> for Store {
+    type Error = Error;
+
+    /// Every record, in `(replica, n)` order.
+    fn load(&self) -> Result<Vec<Record>, Error> {
+        self.records("SELECT vals, record FROM record ORDER BY replica, n", [])
+    }
+
+    fn commit(&mut self, put: &[Record], drop: &[Time]) -> Result<(), Error> {
+        self.put(put, drop, None)
+    }
+}
+
+impl Seeds<Harness> for Store {
+    fn newest(&self, build: &str) -> Result<Option<Seed>, Error> {
+        // A file only ever opened read-only by builds with seeds has none.
+        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
+        if self
+            .db
+            .query_row(table, [], |_| Ok(()))
+            .optional()?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let newest = "SELECT n, digest, state FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
+        let Some((n, digest, bytes)) = self
+            .db
+            .query_row(newest, [build], |row| {
+                Ok((
+                    row.get::<_, u64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        if digest[..] != ValueId::of(&bytes).0.0[..] {
+            return Err(Error::Corrupt("seed.state"));
+        }
+        Ok(Some(Seed {
+            n,
+            build: build.to_owned(),
+            bytes,
+        }))
+    }
+
+    /// `after`'s replica's records after it in `n` order, then the records
+    /// they include.
+    fn after(&self, after: Time) -> Result<Vec<Record>, Error> {
+        let mut records = self.records(
+            "SELECT vals, record FROM record WHERE replica = ? AND n > ? ORDER BY n",
+            params![after.replica.to_string(), after.n],
+        )?;
+        let included: Vec<Time> = records.iter().filter_map(Record::includes).collect();
+        for of in included {
+            records.extend(self.records(
+                "SELECT vals, record FROM record WHERE replica = ? AND n = ?",
+                params![of.replica.to_string(), of.n],
+            )?);
+        }
+        Ok(records)
+    }
+
+    fn commit_seeded(&mut self, put: &[Record], drop: &[Time], seed: &Seed) -> Result<(), Error> {
+        self.put(put, drop, Some(seed))
     }
 }
 

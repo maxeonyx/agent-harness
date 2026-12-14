@@ -3,8 +3,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::record::{Durability, Folding, Included, Record, Schema, Unread, What};
-use crate::storage::Storage;
+use crate::storage::{Seed, Seeds};
 use crate::time::{ReplicaId, Time, Timestamp};
+
+/// How many of its own records a decider writes between seeds: beside
+/// what was said since its build last stopped, the most a reopening folds.
+pub const SEED_EVERY: u64 = 5_000;
 
 /// The replica that decides: it folds its own records and its followers'
 /// into one state, in one order of its own, and records that order.
@@ -17,15 +21,30 @@ use crate::time::{ReplicaId, Time, Timestamp};
 /// holds what it includes for as long as its schema's [`Durability`] says,
 /// and reopening folds exactly what it holds, following the verdicts it
 /// recorded, so a restart, a relaunch onto a new build, and collection
-/// leave the state the same.
+/// leave the state the same. A reopening by the build that wrote a
+/// [`Seed`] starts from the newest one and folds only the records after
+/// it, which leaves the same state as folding them all ([`Open::Refold`]
+/// shows it).
 ///
 /// **Vision.** One decider per object (the overview's aspect 3), and on
 /// main the brain owns every shared object; a brain that "picks up where it
 /// left off"; Bailis's invariant confluence: what merges needs no decider,
 /// and what does not is decided by the one replica that owns it.
-pub struct Decider<S: Schema, St: Storage<S>> {
+pub struct Decider<S: Schema, St: Seeds<S>> {
     here: ReplicaId,
     next: u64,
+    working: Working<S>,
+    /// The build folding, in the embedding's words: the seeds it writes
+    /// are its, and it opens only from its own.
+    build: String,
+    storage: St,
+}
+
+/// Everything a decider derives from the records it holds, and all a
+/// [`Seed`] holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(bound = "")]
+struct Working<S: Schema> {
     state: S::State,
     standing: BTreeMap<ReplicaId, Standing<S::Refusal>>,
     /// The record holding each [`Durability::Latest`] key.
@@ -33,7 +52,32 @@ pub struct Decider<S: Schema, St: Storage<S>> {
     /// Each follower's newest [`Included`], which says how far it was
     /// included, so it is kept even once its record is collected.
     last: BTreeMap<ReplicaId, Last>,
-    storage: St,
+}
+
+/// How a decider opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// From the newest seed its build wrote, folding only the records
+    /// after it; from scratch if there is none.
+    Seeded,
+    /// From scratch, folding every record held, and from a seed too, to
+    /// show the two agree: the newest its build wrote, or else one taken
+    /// halfway through the records and read back as a stored one is. If
+    /// they disagree, it opens to the refold and says so
+    /// ([`Diverged::Seed`]).
+    Refold,
+}
+
+/// What opening a decider did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opened<R> {
+    /// Each record it skips, and a seed that disagrees with the records.
+    pub divergences: Vec<Divergence<R>>,
+    /// The seed it opened from, or with [`Open::Refold`] checked, by its
+    /// record.
+    pub seed: Option<u64>,
+    /// How many of its own records it folded.
+    pub folded: usize,
 }
 
 /// How far a decider has included one follower, and what it refused: the
@@ -81,6 +125,10 @@ pub enum Diverged<R> {
     /// This build cannot read it, or the receipt that included it
     /// ([`crate::Unread`]).
     Unread(String),
+    /// The seed as of it does not load, or opening from it does not give
+    /// what folding every record gives: the decider opened from the
+    /// records instead.
+    Seed(String),
 }
 
 impl<R: std::fmt::Display> std::fmt::Display for Diverged<R> {
@@ -88,6 +136,7 @@ impl<R: std::fmt::Display> std::fmt::Display for Diverged<R> {
         match self {
             Diverged::Refused(why) => write!(f, "this build refuses it: {why}"),
             Diverged::Unread(why) => write!(f, "this build cannot read it: {why}"),
+            Diverged::Seed(why) => write!(f, "its seed: {why}"),
         }
     }
 }
@@ -109,14 +158,14 @@ impl<R: std::fmt::Display, E: std::fmt::Display> std::fmt::Display for Error<R, 
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Holder {
     at: Time,
     /// The decider's record that included it, if it is a follower's.
     included: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Last {
     n: u64,
     /// Whether the record it includes is still held.
@@ -126,6 +175,7 @@ struct Last {
 
 /// What one record does to what the decider holds, worked out before it is
 /// stored and settled after.
+#[derive(Clone)]
 struct Plan<K> {
     drop: Vec<Time>,
     latest: Option<(K, Holder)>,
@@ -171,35 +221,72 @@ fn said<S: Schema>(what: &What<S>) -> Option<Result<&S::Said, &Unread>> {
     }
 }
 
-impl<S: Schema, St: Storage<S>> Decider<S, St> {
-    /// The decider at `here`, folding everything `storage` holds. A record
-    /// this build cannot read, or folds differently from the build that
-    /// included it, is skipped and returned, for the embedding to surface.
-    #[allow(clippy::type_complexity)]
-    pub fn open(
-        here: ReplicaId,
-        storage: St,
-    ) -> Result<(Self, Vec<Divergence<S::Refusal>>), St::Error> {
-        let mut held = BTreeMap::new();
-        let mut own = BTreeMap::new();
-        for record in storage.load()? {
-            if record.at.replica == here {
-                own.insert(record.at.n, record);
-            } else {
-                held.insert(record.at, record);
-            }
+/// `records`, as the decider at `here`'s own by `n`, and those it holds of
+/// others by time.
+#[allow(clippy::type_complexity)]
+fn split<S: Schema>(
+    here: ReplicaId,
+    records: Vec<Record<S>>,
+) -> (BTreeMap<u64, Record<S>>, BTreeMap<Time, Record<S>>) {
+    let mut held = BTreeMap::new();
+    let mut own = BTreeMap::new();
+    for record in records {
+        if record.at.replica == here {
+            own.insert(record.at.n, record);
+        } else {
+            held.insert(record.at, record);
         }
-        let mut decider = Decider {
-            here,
-            next: own.keys().next_back().map_or(1, |n| n + 1),
+    }
+    (own, held)
+}
+
+fn encode<S: Schema>(working: &Working<S>) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(working, &mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+fn decode<S: Schema>(bytes: &[u8]) -> Result<Working<S>, String> {
+    ciborium::from_reader(bytes).map_err(|e| e.to_string())
+}
+
+fn seed_diverged<R>(here: ReplicaId, n: u64, why: String) -> Divergence<R> {
+    Divergence {
+        at: Time { replica: here, n },
+        why: Diverged::Seed(why),
+    }
+}
+
+impl<S: Schema> Default for Working<S> {
+    fn default() -> Self {
+        Working {
             state: S::State::default(),
             standing: BTreeMap::new(),
             latest: BTreeMap::new(),
             last: BTreeMap::new(),
-            storage,
-        };
-        let mut divergences = Vec::new();
-        for record in own.values() {
+        }
+    }
+}
+
+impl<S: Schema> Working<S> {
+    /// Fold the decider at `here`'s own records, `own`, in order, with the
+    /// records of others it holds, `held`: following the verdicts it
+    /// recorded, and pushing each record it skips to `divergences`. With
+    /// a `cut`, also what it was as of its record `cut`.
+    fn fold<'a>(
+        &mut self,
+        here: ReplicaId,
+        own: impl Iterator<Item = &'a Record<S>>,
+        held: &BTreeMap<Time, Record<S>>,
+        divergences: &mut Vec<Divergence<S::Refusal>>,
+        mut cut: Option<u64>,
+    ) -> Option<Working<S>> {
+        let mut taken = None;
+        for record in own {
+            if cut.is_some_and(|cut| record.at.n > cut) {
+                taken = Some(self.clone());
+                cut = None;
+            }
             // A receipt this build cannot read still includes its record,
             // as accepted: the verdict it holds is not this build's to know.
             let read;
@@ -238,12 +325,12 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
                 };
                 match included.and_then(|i| i.refused.as_ref()) {
                     // The recorded verdict stands.
-                    Some(why) => S::refused(&mut decider.state, folding, why),
+                    Some(why) => S::refused(&mut self.state, folding, why),
                     None => {
-                        let mut state = decider.state.clone();
+                        let mut state = self.state.clone();
                         match S::fold(&mut state, folding) {
                             Ok(()) => {
-                                decider.state = state;
+                                self.state = state;
                                 durability = Some(S::durability(at, said));
                             }
                             Err(why) => {
@@ -261,161 +348,33 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
                 included: included.map(|_| record.at.n),
             };
             let include = included.map(|i| (i.of.replica, i.refused.is_some()));
-            let plan = decider.plan(durability, holder, include);
-            decider.settle(plan);
+            let plan = self.plan(here, durability, holder, include);
+            self.settle(plan);
             if let Some(included) = included {
-                decider.stand(included);
+                self.stand(included);
                 if !held.contains_key(&included.of)
-                    && let Some(last) = decider.last.get_mut(&included.of.replica)
+                    && let Some(last) = self.last.get_mut(&included.of.replica)
                 {
                     last.held = false;
                 }
             }
         }
-        Ok((decider, divergences))
+        taken.or_else(|| cut.map(|_| self.clone()))
     }
 
-    pub fn here(&self) -> ReplicaId {
-        self.here
-    }
-
-    /// This replica's newest time: what a view of it is as of.
-    pub fn head(&self) -> Time {
-        Time {
-            replica: self.here,
-            n: self.next - 1,
+    /// The first part of `self` that `other` does not equal.
+    fn differs(&self, other: &Working<S>) -> Option<&'static str> {
+        if self.state != other.state {
+            Some("state")
+        } else if self.standing != other.standing {
+            Some("standing of its followers")
+        } else if self.latest != other.latest {
+            Some("record holding each latest key")
+        } else if self.last != other.last {
+            Some("newest receipt of each follower")
+        } else {
+            None
         }
-    }
-
-    /// The time its own next record will have, so what that record
-    /// creates can be named before it is said.
-    pub fn next(&self) -> Time {
-        Time {
-            replica: self.here,
-            n: self.next,
-        }
-    }
-
-    /// What every record held amounts to.
-    pub fn state(&self) -> &S::State {
-        &self.state
-    }
-
-    pub fn storage(&self) -> &St {
-        &self.storage
-    }
-
-    /// How far this decider has included every replica it has included
-    /// anything of.
-    pub fn standings(&self) -> &BTreeMap<ReplicaId, Standing<S::Refusal>> {
-        &self.standing
-    }
-
-    /// How far this decider has included `replica`, and what it refused.
-    pub fn standing(&self, replica: ReplicaId) -> Standing<S::Refusal> {
-        self.standing.get(&replica).cloned().unwrap_or_default()
-    }
-
-    /// Write this replica's own next record: `said` is given the record's time,
-    /// so what it creates is named by it. Refused records are not written:
-    /// the decider's own refusal is a bug in its writer, not a race.
-    pub fn say(
-        &mut self,
-        clock: Timestamp,
-        said: impl FnOnce(Time) -> S::Said,
-    ) -> Result<Time, Error<S::Refusal, St::Error>> {
-        let at = Time {
-            replica: self.here,
-            n: self.next,
-        };
-        let said = said(at);
-        let mut state = self.state.clone();
-        let folding = Folding {
-            here: at,
-            clock,
-            at,
-            said_clock: clock,
-            said: &said,
-        };
-        S::fold(&mut state, folding).map_err(Error::Refused)?;
-        let durability = S::durability(at, &said);
-        let plan = self.plan(Some(durability), Holder { at, included: None }, None);
-        let record = Record {
-            at,
-            clock,
-            what: What::Said(said),
-        };
-        self.storage
-            .commit(&[record], &plan.drop)
-            .map_err(Error::Storage)?;
-        self.settle(plan);
-        self.state = state;
-        self.next += 1;
-        Ok(at)
-    }
-
-    /// Include a follower's record: fold it, or record why not, in a record
-    /// of this replica's own at the returned time. A record already included
-    /// (a resend after a reconnect) is skipped and returns `None`. A gap
-    /// before it (records the follower collapsed, or a decider restored
-    /// from a backup) is not waited on: the follower's own [`crate::Log`]
-    /// sees that it was restored.
-    pub fn include(
-        &mut self,
-        clock: Timestamp,
-        record: Record<S>,
-    ) -> Result<Option<Time>, St::Error> {
-        let from = record.at.replica;
-        if from == self.here || record.at.n <= self.standing(from).upto {
-            return Ok(None);
-        }
-        let here = Time {
-            replica: self.here,
-            n: self.next,
-        };
-        let mut state = self.state.clone();
-        let (refused, durability) = match &record.what {
-            What::Said(said) => {
-                let folding = Folding {
-                    here,
-                    clock,
-                    at: record.at,
-                    said_clock: record.clock,
-                    said,
-                };
-                match S::admit(&self.state, folding).and_then(|()| S::fold(&mut state, folding)) {
-                    Ok(()) => (None, Some(S::durability(record.at, said))),
-                    Err(why) => {
-                        state = self.state.clone();
-                        S::refused(&mut state, folding, &why);
-                        (Some(why), None)
-                    }
-                }
-            }
-            // What this build cannot read, or another decider's receipt:
-            // held as a fact, folded by nobody here.
-            What::Unread(_) | What::Included(_) => (None, Some(Durability::Kept)),
-        };
-        let holder = Holder {
-            at: record.at,
-            included: Some(here.n),
-        };
-        let plan = self.plan(durability, holder, Some((from, refused.is_some())));
-        let included = Included {
-            of: record.at,
-            refused,
-        };
-        let receipt = Record {
-            at: here,
-            clock,
-            what: What::Included(included.clone()),
-        };
-        self.storage.commit(&[record, receipt], &plan.drop)?;
-        self.settle(plan);
-        self.stand(&included);
-        self.state = state;
-        self.next += 1;
-        Ok(Some(here))
     }
 
     fn stand(&mut self, included: &Included<S::Refusal>) {
@@ -430,10 +389,12 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
     /// and, for a follower's, its [`Included`], collects.
     fn plan(
         &self,
+        here: ReplicaId,
         durability: Option<Durability<S::Key>>,
         holder: Holder,
         include: Option<(ReplicaId, bool)>,
     ) -> Plan<S::Key> {
+        let time = |n| Time { replica: here, n };
         let mut plan = Plan {
             drop: Vec::new(),
             latest: None,
@@ -448,7 +409,7 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
                     if self.last.get(&replica).is_some_and(|l| l.n == m) {
                         plan.orphan = Some(replica);
                     } else {
-                        plan.drop.push(self.time(m));
+                        plan.drop.push(time(m));
                     }
                 }
             }
@@ -458,7 +419,7 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
             if let Some(last) = self.last.get(&replica) {
                 let orphaned = plan.orphan == Some(replica) || !last.held;
                 if orphaned && !last.refused {
-                    plan.drop.push(self.time(last.n));
+                    plan.drop.push(time(last.n));
                     if plan.orphan == Some(replica) {
                         plan.orphan = None;
                     }
@@ -487,11 +448,305 @@ impl<S: Schema, St: Storage<S>> Decider<S, St> {
             self.last.insert(replica, last);
         }
     }
+}
 
-    fn time(&self, n: u64) -> Time {
+impl<S: Schema, St: Seeds<S>> Decider<S, St> {
+    /// The decider at `here` for `build`, opening from what `storage`
+    /// holds as `how` says. A record this build cannot read, or folds
+    /// differently from the build that included it, is skipped and
+    /// returned, for the embedding to surface, as is a seed that does not
+    /// load or disagrees with the records.
+    pub fn open(
+        here: ReplicaId,
+        storage: St,
+        build: &str,
+        how: Open,
+    ) -> Result<(Self, Opened<S::Refusal>), St::Error> {
+        let mut divergences = Vec::new();
+        // A seed is a cache of the records: whatever keeps it from loading,
+        // the records are folded instead.
+        let seed = match storage.newest(build) {
+            Ok(seed) => seed,
+            Err(why) => {
+                let why = format!("it does not load: {why:?}");
+                divergences.push(seed_diverged(here, 0, why));
+                None
+            }
+        };
+        let seed = seed.and_then(|seed| match decode::<S>(&seed.bytes) {
+            Ok(working) => Some((seed.n, working)),
+            Err(why) => {
+                let why = format!("this build cannot read it: {why}");
+                divergences.push(seed_diverged(here, seed.n, why));
+                None
+            }
+        });
+        let from_seed = match seed {
+            Some((n, mut working)) => {
+                let (own, held) = split(here, storage.after(Time { replica: here, n })?);
+                let mut skipped = Vec::new();
+                working.fold(here, own.values(), &held, &mut skipped, None);
+                let next = own.keys().next_back().map_or(n, |m| n.max(*m)) + 1;
+                Some((n, next, working, own.len(), skipped))
+            }
+            None => None,
+        };
+        if how == Open::Seeded
+            && let Some((n, next, working, folded, skipped)) = from_seed
+        {
+            divergences.extend(skipped);
+            let opened = Opened {
+                divergences,
+                seed: Some(n),
+                folded,
+            };
+            let build = build.to_owned();
+            let decider = Decider {
+                here,
+                next,
+                working,
+                build,
+                storage,
+            };
+            return Ok((decider, opened));
+        }
+        let (own, held) = split(here, storage.load()?);
+        let next = own.keys().next_back().map_or(1, |n| n + 1);
+        // With no seed of its own to check, one taken halfway through the
+        // records, and read back as a stored one is.
+        let cut = (how == Open::Refold && from_seed.is_none()).then_some((next - 1) / 2);
+        let mut working = Working::default();
+        let taken = working.fold(here, own.values(), &held, &mut divergences, cut);
+        let check = match (from_seed, cut, taken) {
+            (Some((n, next, working, _, _)), _, _) => Some((n, Ok((next, working)))),
+            (None, Some(cut), Some(taken)) => {
+                let read = encode(&taken).and_then(|bytes| decode::<S>(&bytes));
+                let tail = read.map(|mut read| {
+                    let tail = own.range(cut + 1..).map(|(_, r)| r);
+                    read.fold(here, tail, &held, &mut Vec::new(), None);
+                    (next, read)
+                });
+                Some((cut, tail))
+            }
+            _ => None,
+        };
+        let seed = check.as_ref().map(|(n, _)| *n);
+        if let Some((n, checked)) = check {
+            let why = match checked {
+                Err(why) => Some(format!("it does not round-trip: {why}")),
+                Ok((seed_next, from_seed)) => (working.differs(&from_seed))
+                    .or((seed_next != next).then_some("next record"))
+                    .map(|part| {
+                        format!("opening from it gives another {part} than folding every record")
+                    }),
+            };
+            if let Some(why) = why {
+                divergences.push(seed_diverged(here, n, why));
+            }
+        }
+        let opened = Opened {
+            divergences,
+            seed,
+            folded: own.len(),
+        };
+        let build = build.to_owned();
+        let decider = Decider {
+            here,
+            next,
+            working,
+            build,
+            storage,
+        };
+        Ok((decider, opened))
+    }
+
+    pub fn here(&self) -> ReplicaId {
+        self.here
+    }
+
+    /// This replica's newest time: what a view of it is as of.
+    pub fn head(&self) -> Time {
         Time {
             replica: self.here,
-            n,
+            n: self.next - 1,
         }
+    }
+
+    /// The time its own next record will have, so what that record
+    /// creates can be named before it is said.
+    pub fn next(&self) -> Time {
+        Time {
+            replica: self.here,
+            n: self.next,
+        }
+    }
+
+    /// What every record held amounts to.
+    pub fn state(&self) -> &S::State {
+        &self.working.state
+    }
+
+    pub fn storage(&self) -> &St {
+        &self.storage
+    }
+
+    /// How far this decider has included every replica it has included
+    /// anything of.
+    pub fn standings(&self) -> &BTreeMap<ReplicaId, Standing<S::Refusal>> {
+        &self.working.standing
+    }
+
+    /// How far this decider has included `replica`, and what it refused.
+    pub fn standing(&self, replica: ReplicaId) -> Standing<S::Refusal> {
+        (self.working.standing.get(&replica).cloned()).unwrap_or_default()
+    }
+
+    /// Write this replica's own next record: `said` is given the record's time,
+    /// so what it creates is named by it. Refused records are not written:
+    /// the decider's own refusal is a bug in its writer, not a race.
+    pub fn say(
+        &mut self,
+        clock: Timestamp,
+        said: impl FnOnce(Time) -> S::Said,
+    ) -> Result<Time, Error<S::Refusal, St::Error>> {
+        let at = self.next();
+        let said = said(at);
+        let mut state = self.working.state.clone();
+        let folding = Folding {
+            here: at,
+            clock,
+            at,
+            said_clock: clock,
+            said: &said,
+        };
+        S::fold(&mut state, folding).map_err(Error::Refused)?;
+        let durability = S::durability(at, &said);
+        let plan = (self.working).plan(
+            self.here,
+            Some(durability),
+            Holder { at, included: None },
+            None,
+        );
+        let seeds = S::seeds(&said);
+        let record = Record {
+            at,
+            clock,
+            what: What::Said(said),
+        };
+        self.commit(&[record], plan, state, None, seeds)
+            .map_err(Error::Storage)?;
+        Ok(at)
+    }
+
+    /// Include a follower's record: fold it, or record why not, in a record
+    /// of this replica's own at the returned time. A record already included
+    /// (a resend after a reconnect) is skipped and returns `None`. A gap
+    /// before it (records the follower collapsed, or a decider restored
+    /// from a backup) is not waited on: the follower's own [`crate::Log`]
+    /// sees that it was restored.
+    pub fn include(
+        &mut self,
+        clock: Timestamp,
+        record: Record<S>,
+    ) -> Result<Option<Time>, St::Error> {
+        let from = record.at.replica;
+        if from == self.here || record.at.n <= self.standing(from).upto {
+            return Ok(None);
+        }
+        let here = self.next();
+        let current = &self.working.state;
+        let mut state = current.clone();
+        let (refused, durability) = match &record.what {
+            What::Said(said) => {
+                let folding = Folding {
+                    here,
+                    clock,
+                    at: record.at,
+                    said_clock: record.clock,
+                    said,
+                };
+                match S::admit(current, folding).and_then(|()| S::fold(&mut state, folding)) {
+                    Ok(()) => (None, Some(S::durability(record.at, said))),
+                    Err(why) => {
+                        state = current.clone();
+                        S::refused(&mut state, folding, &why);
+                        (Some(why), None)
+                    }
+                }
+            }
+            // What this build cannot read, or another decider's receipt:
+            // held as a fact, folded by nobody here.
+            What::Unread(_) | What::Included(_) => (None, Some(Durability::Kept)),
+        };
+        let holder = Holder {
+            at: record.at,
+            included: Some(here.n),
+        };
+        let include = Some((from, refused.is_some()));
+        let plan = self.working.plan(self.here, durability, holder, include);
+        let included = Included {
+            of: record.at,
+            refused,
+        };
+        let receipt = Record {
+            at: here,
+            clock,
+            what: What::Included(included.clone()),
+        };
+        self.commit(&[record, receipt], plan, state, Some(&included), false)?;
+        Ok(Some(here))
+    }
+
+    /// Store `put`, the last of it the decider's own next record, then take
+    /// what it does: `plan`, `state` and, for a follower's record, its
+    /// receipt `included`. A seed of what that leaves goes in the same
+    /// commit every [`SEED_EVERY`] records, and where the schema `seeds`.
+    fn commit(
+        &mut self,
+        put: &[Record<S>],
+        plan: Plan<S::Key>,
+        state: S::State,
+        included: Option<&Included<S::Refusal>>,
+        seeds: bool,
+    ) -> Result<(), St::Error> {
+        let n = self.next;
+        let mut after = None;
+        if seeds || n.is_multiple_of(SEED_EVERY) {
+            let mut working = Working {
+                state: state.clone(),
+                ..self.working.clone()
+            };
+            working.settle(plan.clone());
+            if let Some(included) = included {
+                working.stand(included);
+            }
+            after = Some(working);
+        }
+        // A seed that does not encode is not written: the records are the
+        // truth, and every rehearsal encodes one ([`Open::Refold`]).
+        let seed = (after.as_ref()).and_then(|working| encode(working).ok());
+        match seed {
+            Some(bytes) => {
+                let seed = Seed {
+                    n,
+                    build: self.build.clone(),
+                    bytes,
+                };
+                self.storage.commit_seeded(put, &plan.drop, &seed)?;
+            }
+            None => self.storage.commit(put, &plan.drop)?,
+        }
+        match after {
+            Some(working) => self.working = working,
+            None => {
+                self.working.settle(plan);
+                if let Some(included) = included {
+                    self.working.stand(included);
+                }
+                self.working.state = state;
+            }
+        }
+        self.next += 1;
+        Ok(())
     }
 }
