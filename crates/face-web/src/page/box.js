@@ -4,16 +4,18 @@
 // says: the harness has nowhere else to put a thought yet.
 //
 // A stretch he types starts a splitter of its own, the stretch its mandate
-// and his open chats its brief, in one record of this tab. The field turns
-// read-only while that record is stored in this browser and clears only
-// once it is, so a second Enter says nothing twice. The record is shipped
-// until the brain includes it: a reload, a dropped link or a relaunch ships
-// it again and the brain skips what it has; a tab closed before it shipped
-// is adopted by the next tab opened. Until the brain has it, it shows here
-// as kept. A record the brain refuses is handed to this box before this
-// browser lets go of it (`onRefused`) and stays in every tab, as not taken,
-// until he sends it again or drops it. A tab that cannot store what he
-// typed ships nothing more, says so, and keeps his words in the field.
+// and his open chats its brief, in one record of this tab. His words leave
+// the field only once that record is stored in this browser, and what he
+// types meanwhile stays; an Enter meanwhile does nothing. The record
+// is shipped until the brain includes it: a reload, a dropped link or a
+// relaunch ships it again and the brain skips what it has; a tab closed
+// before it shipped is taken over by another of his tabs. What shows as
+// kept, or as refused, is read from this browser's store, in every tab, so
+// nothing shows as kept before it is. A stretch the brain refuses stays in
+// the store, and on every tab as not taken, until he sends it again (in the
+// same write as the stretch that replaces it, one tab at a time) or drops
+// it. A tab that cannot store what he typed ships nothing more, says so,
+// and keeps his words in the field.
 //
 // The splitter cuts the stretch into pieces; each shows as a row saying
 // which chat it goes to. A piece for a chat waits here (the hairline), so he
@@ -24,7 +26,7 @@
 // on the box, in red, until he deals with it.
 import { el, icon } from "./base.js";
 import { openId } from "./card.js";
-import { act, digest, keep, onRefused, replicas, tab } from "./tab.js";
+import { act, digest, holdRefused, keep, letGo, replicas, stored, tab } from "./tab.js";
 import { view } from "./map.js";
 
 const HOLD = 60_000; // a piece's wait from when it was cut or last placed
@@ -55,7 +57,8 @@ grip.addEventListener("pointerdown", (e) => {
   grip.addEventListener("pointerup", () => grip.removeEventListener("pointermove", move), { once: true });
 });
 
-field.addEventListener("input", () => { sessionStorage.setItem("box-field", field.value); fit(); });
+const remember = () => sessionStorage.setItem("box-field", field.value);
+field.addEventListener("input", () => { remember(); fit(); });
 field.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
   e.preventDefault();
@@ -64,23 +67,30 @@ field.addEventListener("keydown", (e) => {
 function fit() { field.style.height = "auto"; field.style.height = `${field.scrollHeight}px`; }
 requestAnimationFrame(fit);
 
-// Stretches the brain refused, kept in this browser, shown in every tab of
-// it, until he sends one again or drops it.
-const refused = () => JSON.parse(localStorage.getItem("box-refused") || "[]");
-function setRefused(list) { localStorage.setItem("box-refused", JSON.stringify(list)); renderBox(); }
-addEventListener("storage", (e) => e.key === "box-refused" && renderBox());
+// A record that says a stretch: it starts a splitter. Its words are the
+// value its mandate names.
+const NAME = "Splitter";
+function words(record) {
+  const said = record.what.Said;
+  const made = said?.facts.find((f) => f.Task?.[1]?.Created?.name === NAME && f.Task[1].Created.by === null);
+  return made ? said.values.find((v) => digest(v) === made.Task[1].Created.mandate.text) ?? null : null;
+}
+holdRefused((record) => words(record) != null);
 
-// The stretches this browser's tabs have said and the brain has not yet
-// taken, by record, with their words: what a tab, or one that adopts a
-// closed tab's records, shows as kept, and keeps if the brain refuses it.
-const said = () => JSON.parse(localStorage.getItem("box-said") || "{}");
-function setSaid(f) { const all = said(); f(all); localStorage.setItem("box-said", JSON.stringify(all)); }
-onRefused((record, why) => {
-  const text = said()[record.at];
-  if (text == null) return;
-  if (!refused().some((u) => u.key === record.at)) setRefused([...refused(), { key: record.at, text, why }]);
-  setSaid((all) => delete all[record.at]);
-});
+// What this browser's store holds of his box, read afresh every second and
+// after each write of this tab: stretches waiting for the brain, those it
+// refused, and which refused ones a tab is sending again (`box-refused:<at>`
+// held).
+let held = { waiting: [], refused: [], sending: new Set() };
+async function refresh() {
+  const [s, locks] = await Promise.all([stored(), navigator.locks.query()]);
+  const sending = new Set(locks.held.map((l) => l.name));
+  held = {
+    waiting: s.waiting.flatMap((e) => { const text = words(e.record); return text == null ? [] : [{ at: e.at, text }]; }),
+    refused: s.refused.flatMap((e) => { const text = words(e.record); return text == null ? [] : [{ at: e.at, text, why: e.why, sending: sending.has(`box-refused:${e.at}`) }]; }),
+  };
+  renderBox();
+}
 
 // What the splitter is told besides his words: the chats a piece can go to,
 // and the one he had in front of him.
@@ -90,60 +100,54 @@ function brief() {
   return `His open chats:\n${chats}\n\n${open ? `He had \`${open.id}\` (${open.name}) in front of him.` : "He had no chat in front of him."}`;
 }
 
-// Keep a stretch in this tab's store, as a record that starts its splitter:
-// `{ included }` once it is stored, or `{ error }` if it could not be.
-async function say(text) {
+// Keep a stretch in this tab's store, as a record that starts its
+// splitter, with `also` in the same write: `{ included }` once it is
+// stored, or `{ error }` if it could not be.
+async function say(text, also = []) {
   const role = view.roles.find((r) => r.name === "splitter");
   if (!role) return { error: "this harness has no splitter role" };
   const about = brief();
-  let key = null;
-  const facts = (at) => {
-    key = at;
-    setSaid((all) => { all[at] = text; });
-    return [{ Task: [`${at}.0`, { Created: {
-      name: "Splitter", by: null, scope: "Max", origin: { Fresh: { role: role.id, workdir: null } },
-      mode: "Autonomous", mandate: { text: digest(text), brief: digest(about), quotes: [] }, tuning: {},
-    } }] }];
-  };
-  // A record that could not be stored was never kept: nothing shows it.
-  const unkept = (error) => { if (key) setSaid((all) => delete all[key]); return { error }; };
+  const facts = (at) => [{ Task: [`${at}.0`, { Created: {
+    name: NAME, by: null, scope: "Max", origin: { Fresh: { role: role.id, workdir: null } },
+    mode: "Autonomous", mandate: { text: digest(text), brief: digest(about), quotes: [] }, tuning: {},
+  } }] }];
   try {
-    const kept = await keep(facts, [text, about]);
-    if (kept.error) return unkept(kept.error);
-    kept.included.then((why) => why == null && setSaid((all) => delete all[key]));
-    return kept;
+    return await keep(facts, [text, about], also);
   } catch (e) {
-    return unkept(e?.message ?? String(e));
+    return { error: e?.message ?? String(e) };
   }
 }
 
-// The field's words, cleared only once this tab has stored them. While
-// they are being stored the field is read-only and Enter does nothing.
+// The field's words leave it once this tab has stored them, and only
+// those: what he typed meanwhile stays. An Enter while they are being
+// stored does nothing (what it would send stays in the field).
 let storing = false, failed = null;
 async function submit() {
   const text = field.value.trim();
   if (!text || !view || storing) return;
-  storing = field.readOnly = true;
+  storing = true;
   const kept = await say(text);
-  storing = field.readOnly = false;
+  storing = false;
   failed = kept.error ?? null;
   if (!failed) {
-    field.value = "";
-    sessionStorage.removeItem("box-field");
+    const i = field.value.indexOf(text);
+    if (i >= 0) field.value = (field.value.slice(0, i) + field.value.slice(i + text.length)).trim();
+    remember();
     fit();
   }
-  renderBox();
+  await refresh();
 }
 
-// Send a refused stretch again, once however many tabs or clicks ask.
-function again(key) {
-  return navigator.locks.request(`box-refused:${key}`, async () => {
-    const u = refused().find((o) => o.key === key);
-    if (!u) return;
-    const kept = await say(u.text);
-    if (!kept.error) setRefused(refused().filter((o) => o.key !== key));
-  });
-}
+// A refused stretch, sent again or dropped by one tab at a time: the new
+// stretch and the letting go of the refused one are one write, so it is
+// said again once, however many tabs or clicks ask, and whichever tab
+// closes when.
+const settle = (at, f) => navigator.locks.request(`box-refused:${at}`, async () => {
+  if ((await stored()).refused.some((e) => e.at === at)) await f();
+  await refresh();
+});
+const sendAgain = (u) => settle(u.at, () => say(u.text, [{ drop: `refused:${u.at}` }]));
+const drop = (u) => settle(u.at, () => letGo(u.at));
 
 // The records of this tab, and of closed tabs it adopted, that the brain
 // has not included yet.
@@ -182,8 +186,8 @@ const button = (name, title, f) => { const b = icon(name, "", title); b.addEvent
 
 export function renderBox() {
   if (!view) return;
-  const now = Date.now(), held = pending();
-  const sending = new Set(held.flatMap(({ facts }) => facts.flatMap((f) => f.Sent ? [f.Sent.cut] : [])));
+  const now = Date.now();
+  const sending = new Set(pending().flatMap(({ facts }) => facts.flatMap((f) => f.Sent ? [f.Sent.cut] : [])));
   // Rows by how much they need him: what is not in the record first, then
   // what went nowhere, then what is on its way, then what has gone.
   const [unsafe, lost, kept, cutting, waiting, gone] = [[], [], [], [], [], []];
@@ -193,9 +197,10 @@ export function renderBox() {
     b.addEventListener("click", () => location.reload());
     unsafe.push(b);
   } else if (failed) unsafe.push(row("unsafe", field.value.trim(), `not kept: ${failed}`));
-  for (const u of refused()) {
-    const r = row("unsafe", u.text, "not taken", button("send", "Send again", () => again(u.key)),
-      button("cancel", "Drop", () => setRefused(refused().filter((o) => o.key !== u.key))));
+  for (const u of held.refused) {
+    const r = u.sending ? row("unsafe", u.text, "sending again")
+      : row("unsafe", u.text, "not taken", ...(tab?.broken ? [] : [button("send", "Send again", () => sendAgain(u))]),
+        button("cancel", "Drop", () => drop(u)));
     r.children[1].title = u.why;
     unsafe.push(r);
   }
@@ -229,13 +234,9 @@ export function renderBox() {
       } else if (now - p.changed < LINGER) gone.push(row("dropped", p.text, "dropped"));
     }
   }
-  const words = said();
-  for (const { at } of held) if (words[at] != null) kept.push(row("", words[at], "kept here"));
-  // What the brain took, from a tab before a reload or a closed one.
-  for (const r of replicas()) for (const key of Object.keys(words)) {
-    const [replica, n] = key.split(".");
-    if (replica === r.id && r.status(Number(n)) === "included") setSaid((all) => delete all[key]);
-  }
+  // Stored in this browser, by any tab, and not yet a stretch of the brain.
+  const taken = new Set(view.box.stretches.map((s) => s.task));
+  for (const { at, text } of held.waiting) if (!taken.has(`${at}.0`)) kept.push(row("", text, "kept here"));
   const out = [...unsafe, ...lost, ...kept, ...cutting, ...waiting, ...gone];
   // Rebuilt only when what they say changes, so a menu he has open stays
   // open while the hairlines shorten.
@@ -251,4 +252,4 @@ export function renderBox() {
     }
   }
 }
-setInterval(renderBox, 1000);
+setInterval(refresh, 1000);

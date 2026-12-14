@@ -5,8 +5,8 @@
 # splitter's cut on its last line, and the splitter cuts that line too, onto
 # nothing. Synthetic words only.
 # - He types a stretch with the tab's store made slow, and presses Enter
-#   twice: the field holds his words, read-only, until the tab has stored
-#   them, then clears; the brain has the stretch once. Its splitter cuts it
+#   twice: the field holds his words until the tab hears they are stored,
+#   then clears; the brain has the stretch once. Its splitter cuts it
 #   into three rows: a chat, another chat, nothing. The piece on nothing
 #   is the box's first row, in red; his words are in his colour; the
 #   splitter is not drawn on the map.
@@ -50,56 +50,7 @@ chat=$(act chat chat "$work" "say On it." | cut -d' ' -f2)
 intake=$(act chat chat "$work" "say On it too." | cut -d' ' -f2)
 
 # Helpers in the page, defined again after each load.
-helpers='window.d = {
-  mod: (n) => import(document.querySelector("script[type=module]").src.replace(/[^/]*$/, n)),
-  // The rows the tab has, or none before the first view arrives.
-  view: async () => (await d.mod("map.js")).view ?? { box: { stretches: [] }, roles: [] },
-  tab: async () => (await d.mod("tab.js")).tab,
-  field: () => document.querySelector("#box textarea"),
-  set(text) { const f = d.field(); f.value = text; f.dispatchEvent(new Event("input")); },
-  // Each row as he reads it: his words, then where they go.
-  rows: () => [...document.querySelectorAll("#box .rows .row")].map((r) => {
-    const to = r.querySelector("select")?.selectedOptions[0]?.text ?? r.querySelector(".to")?.innerText;
-    return (r.querySelector(".words")?.innerText ?? "").replace(/\s+/g, " ").trim() + " -> " + (to ?? r.innerText);
-  }),
-  // Each piece of the brain shows on one row.
-  async once() {
-    const texts = d.rows();
-    const pieces = (await d.view()).box.stretches.flatMap((s) => s.pieces.map((p) => p.text.replace(/\s+/g, " ")));
-    const twice = pieces.filter((p) => texts.filter((r) => r.startsWith(p + " -> ")).length > 1);
-    return d.check(twice.length === 0, "each piece shows on one row, twice: " + JSON.stringify(twice));
-  },
-  // Every button in the box draws its icon.
-  drawn() {
-    const bare = [...document.querySelectorAll("#box button.icon")].filter((b) => !b.querySelector("svg path, svg circle, svg rect"));
-    return d.check(bare.length === 0, "every button in the box draws its icon, bare: " + bare.map((b) => b.title));
-  },
-  // The colour a token of the harness comes to, as a computed colour.
-  token(name) { const p = document.createElement("i"); p.style.color = `var(${name})`; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; },
-  fail(what) { throw new Error("FAILED: " + what + "; the rows: " + JSON.stringify(d.rows())); },
-  check(ok, what) { if (!ok) d.fail(what); return "ok: " + what; },
-  async until(f, what, ms = 90000) {
-    const end = Date.now() + ms;
-    while (!(await f())) { if (Date.now() > end) d.fail("waited for: " + what); await new Promise((r) => setTimeout(r, 200)); }
-    return "ok: " + what;
-  },
-  // The tab store commits as before, and reports it MS later.
-  slow(ms) {
-    const was = d.was ??= Object.getOwnPropertyDescriptor(IDBTransaction.prototype, "oncomplete");
-    Object.defineProperty(IDBTransaction.prototype, "oncomplete", !ms ? was : {
-      configurable: true, get() { return was.get.call(this); },
-      set(f) { was.set.call(this, (e) => setTimeout(() => f(e), ms)); },
-    });
-    return ms ? `the tab store reports each write ${ms} ms late` : "the tab store reports writes at once";
-  },
-  // Its records stating the piece `cut` sent.
-  async sends(cut) {
-    const t = await d.tab();
-    return t.records().filter((r) => r.what.Said?.facts?.some((f) => f.Sent?.cut === cut)).map((r) => Number(r.at.split(".")[1]));
-  },
-  // The stretches the brain holds with these words.
-  async said(text) { return (await d.view()).box.stretches.filter((s) => s.text === text).length; },
-}; "helpers ready"'
+helpers=$(cat demos/box-helpers.js)
 
 cut() { jq -c -n --arg chat "$chat" --arg intake "$intake" "$1"; }
 first="The dashboard colours are too dark. Oh, and answer the design question on the intake agent.
@@ -117,8 +68,8 @@ page=(
   eval 'd.slow(3000)'
   click "#box textarea" eval "d.set($(printf %s "$first" | jq -Rs .))" key Enter sleep 300 key Enter
   sleep 300
-  eval 'd.check(d.field().value !== "" && d.field().readOnly, "the field still holds his words, read-only: the tab has not stored them")'
-  eval 'd.until(() => d.field().value === "" && !d.field().readOnly, "the field clears once the tab has stored them", 10000)'
+  eval 'd.check(d.field().value !== "", "the field still holds his words: the tab has not heard they are stored")'
+  eval 'd.until(() => d.field().value === "", "the field clears once the tab has stored them", 10000)'
   eval 'd.slow(0)'
   eval "d.until(async () => (await d.said($(printf %s "$first" | jq -Rs .))) === 1, 'the stretch reaches the brain')"
   eval "d.until(async () => (await d.view()).box.stretches[0]?.pieces.length === 3, 'its splitter cuts it in three')"
