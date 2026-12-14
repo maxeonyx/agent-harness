@@ -8,7 +8,8 @@
 #   twice: the field holds his words, read-only, until the tab has stored
 #   them, then clears; the brain has the stretch once. Its splitter cuts it
 #   into three rows: a chat, another chat, nothing. The piece on nothing
-#   is the box's first row, in red; his words are in his colour.
+#   is the box's first row, in red; his words are in his colour; the
+#   splitter is not drawn on the map.
 # - A second tab shows the same rows, and nothing is said twice.
 # - The chat's piece waits, its hairline shortening. The brain is killed -9
 #   before the wait ends: both tabs state the piece sent while it is down,
@@ -127,6 +128,7 @@ page=(
   eval 'd.check(document.querySelector("#box .rows .row").matches(".lost") && d.rows()[0].endsWith("-> went nowhere"), "the piece on nothing is the first row: went nowhere")'
   eval 'd.check(getComputedStyle(document.querySelector("#box .row.lost .to")).color === d.token("--red"), "it says so in the harness'"'"'s red")'
   eval 'd.check([...document.querySelectorAll("#box .row .words")].every((w) => getComputedStyle(w).color === d.token("--yours")), "his words are in his colour")'
+  eval '(async () => d.check((await d.view()).tasks.every((t) => t.role !== "splitter"), "no splitter is drawn on the map: the box is its face"))()'
   eval 'd.once()' eval 'd.drawn()'
 
   eval "'== A second tab opens'"
