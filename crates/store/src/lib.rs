@@ -39,12 +39,12 @@
 //!
 //! Only these tables are a boundary between builds: [`VERSION`] says
 //! which layout a file has, and a file of a layout this build does not
-//! know is refused. `seed` is not part of the layout: a build from before
-//! it never reads it, and one with it adds it to a file that lacks it, so
-//! a relaunch either way opens the file. The records are not: a record whose facts this build
+//! know is refused. The records are not: a record whose facts this build
 //! has no word for loads as [`harness_substrate::Unread`], kept as it was
 //! written, with its values put back. A build that knows its facts reads
-//! it again. No record is ever rewritten.
+//! it again. No record is ever rewritten. Nor is `seed` part of the
+//! layout: a build from before it never reads it, and one with it adds it
+//! to a file that lacks it, so a relaunch either way opens the file.
 //!
 //! # Durability
 //!

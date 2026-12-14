@@ -78,11 +78,11 @@ impl fmt::Display for Failure {
     }
 }
 
-/// Run the gate on the database at `db`, opening it as `how` says, reading the role files in `roles`,
-/// launching `signed_out` under `cap` ([`Opening::of`]) and listening as `listen` says,
-/// with `client`. Once it has decided, the
-/// fold, the port and its certificate go to `face`, which serves them
-/// read-only. Each pathway that passes is handed to `passed` with how long
+/// Run the gate on the database at `db`, opening it as `how` says, reading
+/// the role files in `roles`, launching `signed_out` under `cap`
+/// ([`Opening::of`]) and listening as `listen` says, with `client`. Once
+/// it has decided, the fold, the port and its certificate go to `face`,
+/// which serves them read-only. Each pathway that passes is handed to `passed` with how long
 /// it took; every one that fails is returned. A pathway that cannot run
 /// without one before it is not run.
 #[expect(clippy::too_many_arguments)]
