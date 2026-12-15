@@ -965,7 +965,7 @@ let pressed = null;
 panel.addEventListener("pointerdown", (e) => { pressed = ballAt(e); if (pressed) e.preventDefault(); }, true);
 panel.addEventListener("pointercancel", () => { pressed = null; }, true);
 panel.addEventListener("click", async (e) => {
-  const ball = pressed;
+  const ball = e.detail ? pressed : null; // a keyboard's click had no press
   pressed = null;
   if (!ball) return;
   e.preventDefault(); e.stopPropagation();
@@ -982,8 +982,14 @@ panel.addEventListener("click", async (e) => {
 panel.addEventListener("pointermove", (e) => {
   if (e.pointerType !== "mouse") return;
   const ball = ballAt(e);
+  if (ball === (panel.dataset.ball ?? null)) return;
   if (ball) panel.dataset.ball = ball; else delete panel.dataset.ball;
 });
+// How small the scroll has docked the blob (`card.css`), so its controls
+// stay big enough to read: the share of the scroll's last 72 px in view.
+const docking = CSS.supports("animation-timeline: scroll()") && new IntersectionObserver(([e]) => blobSession.scaled(72 / 128 + e.intersectionRatio * (1 - 72 / 128)),
+  { root: scrollEl, threshold: [...Array(13).keys()].map((k) => k / 12) });
+if (docking) docking.observe($(".end", scrollEl));
 // How loud Max is while he dictates, 0 to 1; null when he is not.
 export const hear = (level) => blobSession.hear(level);
 const below = () => scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
