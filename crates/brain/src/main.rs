@@ -482,7 +482,10 @@ fn run() -> Result<(), Failed> {
     let signed_out = every.as_deref() != Some(SCRIPTED) && !login.signed_in().unwrap_or(true);
     // A rehearsal and a candidate fold the whole database beside the live
     // brain, which needs the disk to keep serving Max.
-    yield_the_disk(check.is_some() || start == Start::Candidate);
+    let gating = check.is_some() || start == Start::Candidate;
+    if gating {
+        yield_the_disk(true);
+    }
     // An installed start makes a new database if none is there.
     let installed = match (&check, start) {
         (None, Start::Installed) => {
@@ -603,7 +606,9 @@ fn run() -> Result<(), Failed> {
             (decider, opening)
         }
     };
-    yield_the_disk(false);
+    if gating {
+        yield_the_disk(false);
+    }
     let inbox = Inbox::new();
     inbox.signals()?;
     face.open(inbox.include());
