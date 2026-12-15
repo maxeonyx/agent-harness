@@ -1164,15 +1164,6 @@ impl State {
         {
             return self.authorised_outside(by, fact);
         }
-        // Not folded yet (the loop-control build tasks): refused from
-        // everyone until their fold is built.
-        if let Fact::Task(
-            _,
-            TaskEvent::Drain(Drain::Abandon { said: Some(_), .. }) | TaskEvent::Close { .. },
-        ) = fact
-        {
-            return false;
-        }
         match by {
             Author::Brain => match fact {
                 Fact::Delivery(Delivery {
@@ -1607,6 +1598,27 @@ impl State {
             TaskEvent::Drain(Drain::Interrupt) => {
                 if self.unread_words(task).is_empty() {
                     return Err(Rejected::Read);
+                }
+            }
+            // His words are what ends the work, so the agent names them.
+            TaskEvent::Drain(Drain::Abandon {
+                said: Some(said), ..
+            }) => {
+                if !self.read_words(task, *said) {
+                    return Err(Rejected::Unheard);
+                }
+            }
+            TaskEvent::Close { said } => {
+                if !self.read_words(task, *said) {
+                    return Err(Rejected::Unheard);
+                }
+                let scopes = task.awaited().map(Scope::Spawn);
+                if !task.background.is_empty()
+                    || scopes
+                        .into_iter()
+                        .any(|s| self.members(s).any(|t| !t.is_done()))
+                {
+                    return Err(Rejected::Busy);
                 }
             }
             // Only his own words, and only while no request has read them.
@@ -3660,6 +3672,22 @@ impl State {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether Max said `words` to `task` and one of its requests has read
+    /// them.
+    pub fn read_words(&self, task: &Task, words: ValueId) -> bool {
+        let his = |d: &DeliveryId| {
+            self.deliveries.get(d).is_some_and(|d| {
+                d.delivery.to == task.id
+                    && d.by == Author::Max
+                    && d.delivery.content == Content::Words(words)
+            })
+        };
+        (self.model_calls.values())
+            .filter(|m| m.call.task == task.id)
+            .flat_map(|m| &m.call.renders)
+            .any(|r| matches!(&r.from, Rendered::Delivery(d) if his(d)))
     }
 
     /// Messages to the task that no request has read yet, oldest first: of

@@ -1526,6 +1526,17 @@ waited on nothing: answer, then {}",
         } else if call.tool == meta::STOP || call.tool == meta::PASS {
             self.hand(&call.tool, &parent, &input, &mut batch)
                 .map(|said| words(&said))
+        } else if call.tool == max::DONE || call.tool == max::ABANDON {
+            match max::end(self.state(), &parent, &call.tool, &input) {
+                // After its settlement, so an abandon stopping the round
+                // finds this call settled.
+                Ok((event, said)) => {
+                    settle(id, Ok(words(&said)), &mut batch);
+                    batch.facts.push(Fact::Task(parent.id, event));
+                    return self.answer(id, batch);
+                }
+                Err(why) => Err(why),
+            }
         } else if call.tool == max::OPEN_CHAT && matches!(call.caller, Caller::Agent { .. }) {
             self.open_chat(id, call, &parent, &input, &mut batch)
         } else if [meta::SPAWN, meta::ADD_SIBLING, max::OPEN_CHAT].contains(&call.tool.as_str()) {

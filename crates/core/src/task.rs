@@ -639,10 +639,6 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// sets are the minimum, and facing Max adds `max`. "Only his own action
 /// makes a session user-facing" (28 Oct): `open_chat` is held only by a
 /// task he is talking to.
-///
-/// **Not built yet.** The `max` set holds [`OPEN_CHAT`] and the facing
-/// instructions only: no tool asks Max, and no agent has a page of its
-/// own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     /// The end of a turn completes the task, once nothing it started is
@@ -771,9 +767,6 @@ pub struct Step {
 /// ([`crate::model_call::Ending::Cut`]); whether the provider still charges
 /// for the rest of a cut response is unmeasured, and the brain's choice to
 /// cut rather than read the stream to its end turns on it.
-///
-/// Not yet folded: an abandon with `said` is refused from everyone until
-/// its fold is built (`State::authorised`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Drain {
     /// Max interrupted, as his face's Stop writes it until [`Drain::Stop`]
@@ -1661,8 +1654,12 @@ impl Task {
                 }
                 Life::Done { .. } => return Err(Rejected::Finished),
             },
-            // Not folded yet: `State::authorised` refuses it from everyone.
-            TaskEvent::Close { .. } => return Err(Rejected::NotForTask),
+            // His done, which his agent marked mid-turn: that turn is its last.
+            TaskEvent::Close { .. } => {
+                let live = self.live_mut()?;
+                live.closing = true;
+                live.owed_since = None;
+            }
             TaskEvent::Unsent(delivery) => {
                 let taken = Input::Delivery(*delivery);
                 if !self.pending.contains(&taken) {
