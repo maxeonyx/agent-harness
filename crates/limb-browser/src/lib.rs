@@ -444,8 +444,10 @@ impl Inner {
             json!({ "discover": true }),
             COMMAND,
         )?;
+        // `held` before `targets`, the order `tabs` takes them in.
+        let mut held = lock(&self.held);
         let targets = lock(&self.targets);
-        for held in lock(&self.held).values_mut() {
+        for held in held.values_mut() {
             if let Some(target) = &held.target
                 && !targets.contains_key(target)
                 && held.lost.is_none()
@@ -456,7 +458,7 @@ impl Inner {
                 ));
             }
         }
-        drop(targets);
+        drop((targets, held));
         *cdp = Some((number, connection.clone()));
         Ok(connection)
     }
@@ -825,8 +827,9 @@ impl Inner {
                 break report.failed(&lost);
             }
             let connected = lock(&self.cdp).is_some();
-            match lock(&self.targets).get(&target) {
-                Some(now) => seen = now.clone(),
+            let now = lock(&self.targets).get(&target).cloned();
+            match now {
+                Some(now) => seen = now,
                 None if connected => {
                     let text = format!("The tab `{name}` was closed, at {}.", seen.url);
                     break report.completed(&text, Vec::new());
