@@ -110,7 +110,7 @@ drive page --timeout 90 --size 1280x900 open "$c" wait ".sheet h2" sleep 2500 \
   eval "$down" sleep 500 $(m e0 "$rel") eval "$track" \
   $(wheel 450 3000 4000) sleep 1000 $(m fling "$rel") $(m fling.turns "$turns") $(m fling.lowest "$lowest") \
   sleep 600 $(wheel 450 800 1500) sleep 1000 $(m push "$rel") \
-  eval "$above" sleep 500 eval "$track" $(wheel 800 -1000 1500) sleep 1000 \
+  eval "$above" sleep 500 eval "$track" $(wheel 600 -1000 1500) sleep 1000 \
   $(m onto "$rel") $(m onto.history "$history") $(m onto.turns "$turns") \
   >"$out" 2>&1 &
 run=$!
