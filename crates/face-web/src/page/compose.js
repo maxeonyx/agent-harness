@@ -736,7 +736,7 @@ export async function dictate(sample) {
     return say(`No microphone: ${e}`, true);
   }
   if (l.stopping) return finishDictation(l);
-  const ws = l.ws = new WebSocket(`wss://${location.host}/dictation?rate=${rate}${sample ? "&sample" : ""}`);
+  const ws = l.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/dictation?rate=${rate}${sample ? "&sample" : ""}`);
   ws.binaryType = "arraybuffer";
   // What the microphone hears while the socket opens is held, and goes
   // first once it is open: Max talks from the press, and on his phone the
