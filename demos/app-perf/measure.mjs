@@ -18,10 +18,9 @@
 // tasks on the main thread (CPU time, which the box's load leaves alone) and
 // what ran in them; the bytes by kind. Per tap: the input to its next paint
 // (Event Timing), and the frames after it.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { DESKTOP, evaluate, launch, load, mainThread, PHONE, tabIn as plainTab, traced as tracedIn, wait } from "./chromium.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const args = process.argv.slice(2);
@@ -37,45 +36,8 @@ const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.cs
 const BUILD = (await (await fetch(`${HOME}/`)).text()).match(/\/page\/([0-9a-f]{16})\//)[1];
 const documentHtml = pageDir && DOCUMENT.map((f) => fs.readFileSync(path.join(pageDir, f), "utf8")).join("").replaceAll("{build}", BUILD);
 
-// ─── Chromium, over the DevTools protocol ──────────────────────────────────
-function chrome() {
-  if (process.env.CHROME) return process.env.CHROME;
-  const cache = path.join(os.homedir(), ".cache/ms-playwright");
-  const b = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort((a, c) => c.split("-")[1] - a.split("-")[1]);
-  return path.join(cache, b[0], "chrome-linux64/chrome");
-}
-const profile = fs.mkdtempSync(path.join(here, "chrome-profile.ignore-"));
-const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--ignore-certificate-errors",
-  "--no-first-run", "--hide-scrollbars", "--disable-features=LocalNetworkAccessChecks", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--disable-gpu --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
-const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
-process.on("exit", cleanup);
-let port;
-for (let i = 0; i < 600 && !port; i++) {
-  await new Promise((r) => setTimeout(r, 100));
-  try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { /* not yet */ }
-}
-if (!port) throw new Error("Chromium did not open its DevTools port within a minute");
-const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-const ws = new WebSocket(webSocketDebuggerUrl);
-await new Promise((r) => ws.addEventListener("open", r, { once: true }));
-let nextId = 0;
-const pending = new Map(), listeners = new Set();
-ws.addEventListener("message", (m) => {
-  const msg = JSON.parse(m.data);
-  if (msg.id !== undefined) { const p = pending.get(msg.id); pending.delete(msg.id); msg.error ? p.no(new Error(`${p.method}: ${msg.error.message}`)) : p.ok(msg.result); }
-  else for (const l of listeners) l(msg);
-});
-const send = (method, params = {}, sessionId) => new Promise((ok, no) => {
-  const id = ++nextId;
-  pending.set(id, { ok, no, method });
-  ws.send(JSON.stringify({ id, method, params, sessionId }));
-});
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-async function evaluate(S, expression) {
-  const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
-  return r.result.value;
-}
+const browser = await launch(here);
+const { send, listeners } = browser;
 
 // What the page records about itself, from before its first script.
 const PROBE = `(() => {
@@ -102,9 +64,8 @@ const PROBE = `(() => {
 })()`;
 
 async function tabIn(contextId, dev) {
-  const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId: contextId });
-  const { sessionId: s } = await send("Target.attachToTarget", { targetId, flatten: true });
-  const S = (m, p) => send(m, p, s);
+  const tab = await plainTab(browser, contextId, dev, PROBE);
+  const { S, s } = tab;
   listeners.add(async (msg) => {
     if (msg.sessionId !== s || msg.method !== "Fetch.requestPaused") return;
     const { requestId, request } = msg.params, url = new URL(request.url);
@@ -118,31 +79,13 @@ async function tabIn(contextId, dev) {
     return S("Fetch.continueRequest", { requestId });
   });
   await S("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
-  await S("Page.addScriptToEvaluateOnNewDocument", { source: PROBE });
-  await S("Emulation.setDeviceMetricsOverride", { width: dev.w, height: dev.h, deviceScaleFactor: dev.dpr, mobile: dev.touch });
-  if (dev.touch) await S("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-  if (dev.cpu > 1) await S("Emulation.setCPUThrottlingRate", { rate: dev.cpu });
-  await S("Page.enable");
   await S("Network.enable");
-  await S("Runtime.enable");
   listeners.add((msg) => { if (msg.sessionId === s && msg.method === "Runtime.exceptionThrown") console.log("    page error:", msg.params.exceptionDetails.exception?.description?.split("\n")[0]); });
-  return { S, s, targetId };
+  return tab;
 }
 
 // ─── A trace of the main thread ────────────────────────────────────────────
-const CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "toplevel", ...(args.includes("--why") ? ["disabled-by-default-devtools.timeline.stack"] : [])];
-async function traced(fn) {
-  const events = [];
-  const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
-  listeners.add(collect);
-  await send("Tracing.start", { traceConfig: { includedCategories: CATEGORIES, recordMode: "recordAsMuchAsPossible" }, transferMode: "ReportEvents" });
-  const r = await fn();
-  const done = new Promise((ok) => listeners.add(function l(m) { if (m.method === "Tracing.tracingComplete") { listeners.delete(l); ok(); } }));
-  await send("Tracing.end");
-  await done;
-  listeners.delete(collect);
-  return { r, events };
-}
+const traced = (fn) => tracedIn(browser, fn, args.includes("--why") ? ["disabled-by-default-devtools.timeline.stack"] : []);
 // A sampled JS profile of `fn`: the functions with the most self time.
 async function profiled(S, fn) {
   await S("Profiler.enable");
@@ -169,13 +112,8 @@ async function profiled(S, fn) {
 // The tab's main thread's top-level tasks over 30 ms of CPU, each with the
 // biggest things inside it: what a long task was.
 function tasks(events, min = 30) {
-  const names = new Map();
-  for (const e of events) if (e.ph === "M" && e.name === "thread_name") names.set(`${e.pid}:${e.tid}`, e.args.name);
-  const busy = (k) => events.filter((e) => `${e.pid}:${e.tid}` === k && e.ph === "X").reduce((s, e) => s + (e.tdur || 0), 0);
-  const tid = [...names].filter(([, n]) => n === "CrRendererMain").map(([k]) => k).sort((a, b) => busy(b) - busy(a))[0];
-  const xs = events.filter((e) => `${e.pid}:${e.tid}` === tid && e.ph === "X" && e.dur !== undefined).sort((a, b) => a.ts - b.ts || b.dur - a.dur);
-  const tops = [];
-  for (const e of xs) if ((e.name === "ThreadControllerImpl::RunTask" || e.name === "RunTask") && !(tops.length && e.ts < tops.at(-1).ts + tops.at(-1).dur)) tops.push(e);
+  const { xs, tops: all } = mainThread(events);
+  const tops = all.map((t) => t.e);
   const nav = xs[0]?.ts ?? 0;
   const out = [];
   for (const t of tops) {
@@ -302,11 +240,7 @@ async function interaction(tab, dev, label, act, ms = 1500) {
   return { ev, dt, tops };
 }
 
-const DEVICES = [
-  { name: "phone", w: 390, h: 844, dpr: 2, touch: true, cpu: 4 },
-  { name: "desktop", w: 1920, h: 1080, dpr: 1, touch: false, cpu: 1 },
-];
-const load = () => fs.readFileSync("/proc/loadavg", "utf8").split(" ").slice(0, 3).join(" ");
+const DEVICES = [PHONE, DESKTOP];
 
 for (const dev of DEVICES.filter((d) => !only || d.name === only)) for (let run = 0; run < runs; run++) {
   console.log(`${dev.name} (load ${load()})`);
@@ -374,6 +308,5 @@ for (const dev of DEVICES.filter((d) => !only || d.name === only)) for (let run 
   if (at2) await interaction(tab, dev, `tap another node (${at2.id})`, () => tapAt(S, dev, at2.x, at2.y), 2000);
   await send("Target.closeTarget", { targetId: tab.targetId });
 }
-ws.close();
-cleanup();
+browser.close();
 process.exit(0);

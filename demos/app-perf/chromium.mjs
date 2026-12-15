@@ -24,7 +24,7 @@ function executable() {
 export async function launch(dir) {
   const profile = fs.mkdtempSync(path.join(dir, "chrome-profile.ignore-"));
   const proc = spawn(executable(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--ignore-certificate-errors",
-    "--no-first-run", "--hide-scrollbars", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--disable-gpu --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
+    "--no-first-run", "--hide-scrollbars", "--disable-features=LocalNetworkAccessChecks", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--disable-gpu --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
   const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
   process.on("exit", cleanup);
   let port;
@@ -79,13 +79,13 @@ export async function tabIn({ send, listeners }, contextId, dev, init) {
   return { S, s, targetId, errors };
 }
 
-// A trace of the browser while `fn` runs.
+// A trace of the browser while `fn` runs, with `more` categories.
 const CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "toplevel"];
-export async function traced({ send, listeners }, fn) {
+export async function traced({ send, listeners }, fn, more = []) {
   const events = [];
   const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
   listeners.add(collect);
-  await send("Tracing.start", { traceConfig: { includedCategories: CATEGORIES, recordMode: "recordAsMuchAsPossible" }, transferMode: "ReportEvents" });
+  await send("Tracing.start", { traceConfig: { includedCategories: [...CATEGORIES, ...more], recordMode: "recordAsMuchAsPossible" }, transferMode: "ReportEvents" });
   const r = await fn();
   const done = new Promise((ok) => listeners.add(function l(m) { if (m.method === "Tracing.tracingComplete") { listeners.delete(l); ok(); } }));
   await send("Tracing.end");

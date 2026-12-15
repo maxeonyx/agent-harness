@@ -18,12 +18,13 @@
 //
 // Streams, each a View and then Steps:
 // - recorded: the home brain's messages to a tab, `--steps FILE` (default
-//   steps.ignore.jsonl here; `--record SECS` records it first, from the
-//   home brain at $HOME_BRAIN or https://localhost:4320, sending nothing,
-//   so the brain stores nothing of the link). The clock is each message's
+//   steps.ignore.jsonl here; `--record SECS`, or no such file, records it
+//   first, for SECS or 60 s, from the home brain at $HOME_BRAIN or
+//   https://localhost:4320, sending nothing, so the brain stores nothing
+//   of the link). The clock is each message's
 //   recorded time.
 // - synthetic: episodes made from a saved view (`--view FILE`, default
-//   view.ignore.json here), each a sequence of valid Steps: a state
+//   view.ignore.json here, or without it the recorded stream's View), each a sequence of valid Steps: a state
 //   change, the biggest row resent, a new leg in a small family and in the
 //   biggest, a spawn, background work added, passed on and finished, a
 //   member becoming due, a task finishing and the clock moving past its
@@ -52,7 +53,8 @@
 // (appearance, big-row, structural, structural-small, structural-biggest,
 // relink), the main thread's CPU time (thread time, which the box's load
 // leaves alone) of the message's task, and of every task in the second
-// after it (the frames it caused), p50, p95 and max, with the forced
+// after it (the frames it caused) less what the page costs idle over a
+// second, measured before the Steps, p50, p95 and max, with the forced
 // layouts inside the message's task. `--budget appearance=8,...` fails the
 // run when a class's p95 over that second passes its budget.
 //
@@ -82,7 +84,7 @@ const failures = [];
 const failed = (what) => { failures.push(what); console.log(`  FAIL ${what}`); };
 
 // ─── Inputs ────────────────────────────────────────────────────────────────
-if (opt("--record", null)) await record(+opt("--record"));
+if (opt("--record", null) || !fs.existsSync(stepsFile)) await record(+opt("--record", 60));
 async function record(secs) {
   const home = process.env.HOME_BRAIN ?? "https://localhost:4320";
   const id = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -127,7 +129,7 @@ function classify(step, rows) {
 }
 
 function synthetic() {
-  const saved = JSON.parse(fs.readFileSync(viewFile, "utf8"));
+  const saved = fs.existsSync(viewFile) ? JSON.parse(fs.readFileSync(viewFile, "utf8")) : JSON.parse(JSON.parse(fs.readFileSync(stepsFile, "utf8").split("\n")[0]).m).View;
   const [writer, seq0] = saved.as_of.split(".");
   let seq = +seq0;
   const cur = new Map(Object.entries(saved.rows));
@@ -161,7 +163,7 @@ function synthetic() {
   const S1 = ts1.find(live).id, S2 = ts2.find(live).id, F = tsF.find((t) => t.waiting?.kind !== "done").id, B = biggest.find(live)?.id;
   if (!B) throw new Error(`${viewFile}: the biggest family has no live task`);
   const bigRow = tasks.reduce((a, t) => (JSON.stringify(t).length > JSON.stringify(a).length ? t : a));
-  console.log(`  synthetic from ${path.basename(viewFile)}: small families ${g1} (${ts1.length} tasks), ${g2} (${ts2.length}); folding ${tsF[0].id}; biggest ${biggest.length} tasks; big row ${(JSON.stringify(bigRow).length / 1e3).toFixed(0)} kB`);
+  console.log(`  synthetic from ${fs.existsSync(viewFile) ? path.basename(viewFile) : "the recorded View"}: small families ${g1} (${ts1.length} tasks), ${g2} (${ts2.length}); folding ${tsF[0].id}; biggest ${biggest.length} tasks; big row ${(JSON.stringify(bigRow).length / 1e3).toFixed(0)} kB`);
   const newLeg = (t, began, on) => { const key = `${t.id}/${began}:${hex()}`; t.legs = [...t.legs, { key, began, first: hex(), at: clock, on: on.map((leg) => ({ leg, at: hex() })) }]; t.leg = key; t.head = hex(); return t; };
   const sameProject = (a, b) => (r) => { const ca = r.model.taskComp[a], cb = r.model.taskComp[b]; return ca !== undefined && ca === cb ? null : `${a} and ${b} are not in one project`; };
   const apart = (a, b) => (r) => (sameProject(a, b)(r) === null ? `${a} and ${b} are still in one project` : null);
@@ -432,18 +434,26 @@ async function costStream(stream) {
   const tab = await pageOn(stream.open.msg, stream.open.clock);
   await wait(1500);
   const { events } = await traced(ITS, async () => {
+    await evaluate(tab.S, `console.timeStamp("deltas idle")`);
+    await wait(3000);
     for (const [i, s] of stream.steps.entries()) { await feed(tab, s.msg, s.clock, `deltas step ${i}`); await wait(1000); }
   });
   await close(tab);
   const { all, xs, tops } = mainThread(events);
   const stamps = all.filter((e) => e.name === "TimeStamp" && /^deltas step \d+$/.test(e.args?.data?.message ?? "")).map((e) => ({ i: +e.args.data.message.split(" ")[2], ts: e.ts }));
   if (stamps.length !== stream.steps.length) throw new Error(`${stream.name}: the trace holds ${stamps.length} of ${stream.steps.length} Steps' stamps`);
+  // What the page costs with nothing arriving (its frames: the blobs move),
+  // per µs, taken off each Step's second after it.
+  const idleAt = all.find((e) => e.name === "TimeStamp" && e.args?.data?.message === "deltas idle")?.ts;
+  if (idleAt === undefined) throw new Error(`${stream.name}: no idle stamp in the trace`);
+  const idle = tops.filter((t) => t.ts >= idleAt && t.end < stamps[0].ts).reduce((a, t) => a + t.cpu, 0) / (stamps[0].ts - idleAt);
+  console.log(`  ${stream.name}: the page idle costs ${(idle * 1e6).toFixed(0)} ms CPU a second (load ${load()})`);
   return stamps.map(({ i, ts }, j) => {
     const end = Math.min(ts + 1e6, stamps[j + 1]?.ts ?? Infinity);
     const task = tops.find((t) => t.ts <= ts && ts <= t.end);
     if (!task) throw new Error(`${stream.name}: no task holds Step ${i + 1}'s stamp`);
     const after = tops.filter((t) => t.ts >= task.ts && t.ts < end);
-    return { cls: stream.steps[i].cls, task: task.cpu, total: after.reduce((a, t) => a + t.cpu, 0), longest: Math.max(...after.map((t) => t.cpu)),
+    return { cls: stream.steps[i].cls, task: task.cpu, total: Math.max(task.cpu, after.reduce((a, t) => a + t.cpu, 0) - idle * (end - task.ts)), longest: Math.max(...after.map((t) => t.cpu)),
       layouts: xs.filter((e) => e.name === "Layout" && e.ts >= task.ts && e.ts < task.end).length, bytes: stream.steps[i].msg.length };
   });
 }
@@ -451,7 +461,7 @@ function printCost(rows) {
   const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
   const f = (x) => x.toFixed(x < 10 ? 1 : 0);
   const by = Map.groupBy(rows, (r) => r.cls);
-  console.log(`cost per Step class, main-thread CPU ms (load ${load()}): the message's task p50/p95/max; with the second after it p50/p95/max; longest task; forced layouts in the message's task`);
+  console.log(`cost per Step class, main-thread CPU ms (load ${load()}): the message's task p50/p95/max; with the second after it, less the page's idle cost, p50/p95/max; longest task; forced layouts in the message's task`);
   for (const [cls, rs] of by) {
     const t = rs.map((r) => r.task), w = rs.map((r) => r.total);
     console.log(`  ${cls.padEnd(19)} ${String(rs.length).padStart(3)} Steps (${f(rs.reduce((a, r) => a + r.bytes, 0) / rs.length / 1e3)} kB each): task ${f(q(t, .5))}/${f(q(t, .95))}/${f(Math.max(...t))}; with after ${f(q(w, .5))}/${f(q(w, .95))}/${f(Math.max(...w))}; longest ${f(Math.max(...rs.map((r) => r.longest)))}; layouts ${rs.reduce((a, r) => a + r.layouts, 0)}`);
