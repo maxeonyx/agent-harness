@@ -2,7 +2,8 @@ import { $, el, fail, icon, ICONS, kTokens, panel, parse, report } from "./base.
 import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
-import { hear, renderLog, unmovable } from "./log.js";
+import { hear, renderLog, unmovable, working } from "./log.js";
+import { halt } from "./actions.js";
 import { newRole, startNew } from "./newchat.js";
 
 // ─── What Max writes ───────────────────────────────────────────────────────
@@ -256,7 +257,8 @@ export async function editMessage(session, at, text) {
     editing.add(id);
     bound.set(session, id);
     shown(text);
-    return [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
+    const open = [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
+    return working(byId[session]) ? [halt(byId[session]), ...open] : open;
   }, [value]);
   if (why) {
     local.delete(id); editing.delete(id);

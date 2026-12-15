@@ -5,6 +5,7 @@ import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
+import { controlsOf } from "./actions.js";
 import { renderSheet, sheetMoved, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
@@ -229,7 +230,7 @@ function entry(s, into, e, index, t, parent, only) {
         if (!carry && !s.past && !readOnly(t) && !$(".moves", into)) {
           const bubble = $(".bubble", run.el);
           run.el.append(moves([
-            ["edit", "Edit", "Edit this message: the box holds it, and sending replaces it and what followed", () => editMessage(t.id, parent, bubble.textContent)],
+            ["edit", "Edit", "Edit this message: it stops if it is working, the box holds it, and sending replaces it and what followed", () => editMessage(t.id, parent, bubble.textContent)],
           ]));
         }
         into.append(run.el);
@@ -731,16 +732,20 @@ function versionArrows(v, role) {
   }
   return d;
 }
-// Why the task cannot be moved now, if it cannot.
+// Why the task cannot be moved now, if it cannot. One that is working can
+// be once it stops: an edit stops it first.
 export function unmovable(t) {
   if (!t) return "no task";
   if (isDone(t)) return "it has finished";
-  if (["model", "calls", "starting"].includes(t.waiting?.kind)) return "it is working: stop it first";
+  if (t.waiting?.kind === "starting") return "it is starting";
   return null;
 }
+export const working = (t) => ["model", "calls"].includes(t.waiting?.kind);
+// Why another version cannot be chosen now, if it cannot.
+const unversionable = (t) => unmovable(t) ?? (working(t) ? "it is working: stop it first" : null);
 async function moveBack(to) {
   const t = byId[logState?.id];
-  const blocked = unmovable(t);
+  const blocked = unversionable(t);
   if (blocked) return say(`Version: ${blocked}`, true);
   if (!to) return;
   const why = await act({ Task: [t.id, { Moved: { Back: { to } } }] });
@@ -865,7 +870,7 @@ function renderTail(s, t) {
   let tail = $(".tail", logEl);
   if (!tail) { tail = el("div", "tail"); logEl.append(tail); }
   for (const [id] of s.rows) fillMembers(s, id);
-  logEl.classList.toggle("unmovable", !!unmovable(t));
+  logEl.classList.toggle("unversionable", unversionable(t) !== null);
   // Running calls of the round: their rows show them running.
   for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
     if (c.children.length) continue;
@@ -920,41 +925,60 @@ function drawCuts(s, t) {
 
 // The log ends in its blob (`blobs.js`): what it waits on, its compactions
 // as on its map node, and a disk for each piece of data; still once the
-// chat is idle. It sits big below the last entry; scrolled past, it docks small on the line above the entry box,
-// and a tap goes to the bottom. Where it is and how big is the scroll's alone
-// (`card.css`). While the chat waits on Max a tap also starts dictation, and
-// while he dictates its microphone swells with his voice and a tap stops it.
+// chat is idle. It sits big below the last entry; scrolled past, it docks small on the line above the entry box.
+// Where it is and how big is the scroll's alone (`card.css`). Beside its
+// microphone grow Max's controls (`controlsOf`): Stop while the loop runs,
+// Interrupt while his words wait unread. A tap is a ball's only on that ball
+// (`blobs.js`'s `at`), on either side of the line, and nowhere else: on a
+// control it writes it; on the microphone it starts or stops dictation and
+// goes to the bottom; on the rest of the blob it goes to the bottom.
 const blobSession = session(), dock = $(".pane > .dock", panel), pane = dock.parentElement;
-let blobs, blobBox = null, blobTask = null;
+let blobs, blobBox = null, blobTask = null, controls = [];
 // While a chat's log loads its blob waits, loading, in the middle of the
 // empty log (`card.css`); once the log is drawn it glides from there to its
 // place below the last entry, and shows the chat's state.
 function load(t) { pane.classList.add("loading"); showBlob(t); }
-// Its acts, hidden while it loads, come down with it.
 function settle(t) {
   const from = dock.getBoundingClientRect().top;
   pane.classList.remove("loading");
   showBlob(t);
   if (reduced()) return;
-  const glide = [{ translate: `0 ${from - dock.getBoundingClientRect().top}px` }, { translate: "0 0" }];
-  for (const x of [dock, $(".pane > .acts", panel)]) x.animate(glide, { duration: 700, easing: "cubic-bezier(.3, 0, .2, 1)" });
+  dock.animate([{ translate: `0 ${from - dock.getBoundingClientRect().top}px` }, { translate: "0 0" }], { duration: 700, easing: "cubic-bezier(.3, 0, .2, 1)" });
 }
 function showBlob(t) {
   if (blobs === undefined) blobs = layer(dock);
   dock.hidden = !blobs;
   if (!blobs) return;
-  if (!blobBox) {
-    blobBox = blobs.add(128, blobSession);
-    blobBox.onclick = () => {
-      toBottom();
-      if (dictation || (blobSession.state === "max" && can.dictation)) dictate(false);
-    };
-    dock.append(blobBox);
-  }
+  if (!blobBox) dock.append(blobBox = blobs.add(128, blobSession));
   dress(blobSession, t, blobTask !== t.id, pane.classList.contains("loading") ? "loading" : undefined);
-  blobBox.title = blobSession.state === "max" && can.dictation ? "Go to bottom and dictate" : "Go to bottom";
+  controls = readOnly(t) ? [] : controlsOf(t);
+  blobSession.offer([...(can.dictation && !readOnly(t) ? ["max"] : []), ...controls.map((c) => c.ball)]);
   blobTask = t.id;
 }
+// The ball of the blob a pointer is on, or null.
+const ballAt = (e) => (blobBox && !dock.hidden && !pane.classList.contains("loading") ? blobs.at(blobBox, e.clientX, e.clientY) : null);
+// Before anything under it sees the tap: a press on a ball focuses nothing
+// and selects nothing, and its click is the ball's alone.
+panel.addEventListener("pointerdown", (e) => { if (ballAt(e)) e.preventDefault(); }, true);
+panel.addEventListener("click", async (e) => {
+  const ball = ballAt(e);
+  if (!ball) return;
+  e.preventDefault(); e.stopPropagation();
+  const control = controls.find((c) => c.ball === ball);
+  if (control) {
+    const why = await act(control.facts);
+    if (why) say(`${control.label}: ${why}`, true);
+    return;
+  }
+  toBottom();
+  if (ball === "max" && (dictation || can.dictation)) dictate(false);
+}, true);
+// The ball a mouse is over, for its pointer (`card.css`).
+panel.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "mouse") return;
+  const ball = ballAt(e);
+  if (ball) panel.dataset.ball = ball; else delete panel.dataset.ball;
+});
 // How loud Max is while he dictates, 0 to 1; null when he is not.
 export const hear = (level) => blobSession.hear(level);
 const below = () => scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
