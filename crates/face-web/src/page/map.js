@@ -528,14 +528,17 @@ function worker(i) {
   const w = new Worker(new URL("./layout-worker.js", import.meta.url), { type: "module" });
   const s = { w, jobs: [], size: 0 };
   w.onmessage = (e) => { const j = s.jobs.shift(); s.size -= j.size; j.ok(e.data); };
-  w.onerror = w.onmessageerror = (e) => {
+  const failed = (e, what) => {
     e.preventDefault();
     w.terminate();
     workers[i] = null;
     const where = e.filename ? ` (${e.filename}:${e.lineno})` : "";
-    const why = new Error(`laying out the map in a worker: ${e.message ?? "its answer could not be read"}${where}`);
+    const why = new Error(`laying out the map in a worker: ${what}${where}`);
     for (const j of s.jobs) j.no(why);
   };
+  // An error event without a message is the worker's module failing to load.
+  w.onerror = (e) => failed(e, e.message || "the worker failed to load");
+  w.onmessageerror = (e) => failed(e, "its answer could not be read");
   return s;
 }
 function lay(sig, size) {
