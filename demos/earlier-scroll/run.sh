@@ -11,8 +11,12 @@
 # view though they could be drawn; screenshots at the top and back at the
 # live end go to $SHOTS (default .drive.ignore/earlier-scroll/). Then it
 # opens the chat at an entry one and two earlier contexts deep
-# (#CHAT@ENTRY). Fails if an entry was never drawn, a line showed, a fling
-# stopped short, or an opening did not land on its entry. Leaves the brain
+# (#CHAT@ENTRY). A second chat runs forty turns in one context, after a
+# reply Max's Stop cut and a spawn, so its history draws a turn at a time;
+# it is flung and opened at entries the same way. Fails if an entry was
+# never drawn, a line showed, a cut reply or a spawn's agents were missing
+# at the top, a fling stopped short, or an opening did not land on its
+# entry. Leaves the brain
 # `earlier-scroll` up:
 # `node dev/drive.mjs down --brain earlier-scroll` ends it.
 set -euo pipefail
@@ -46,8 +50,26 @@ done
 drive say "$chat" "long 30"
 drive settle "$chat" >/dev/null
 port=$(cat .drive.ignore/earlier-scroll/port)
+# A long chat in one context: a reply Max's Stop cut, a spawn, then
+# turns 3 to 40 as above with no compaction, so its history is drawn a
+# turn at a time as he nears it.
+plain() { turn "$1" | sed '$d'; echo 'long 6'; }
+# Stop is a ball of the chat's blob: what its tap does, by the page's own modules.
+stop='(async () => { const src = document.querySelector("script[type=module]").src;
+  const [a, m, tab] = await Promise.all(["actions.js", "map.js", "tab.js"].map((f) => import(new URL(f, src))));
+  return `stop: ${await tab.act(a.controlsOf(m.byId[location.hash.slice(1)]).find((c) => c.label === "Stop").facts) || "sent"}`; })()'
+long=$(drive page chat chat "slow 500 long 40" sleep 2500 eval "$stop" sleep 1500 | sed -n 's/^chat //p')
+drive say "$long" 'tool spawn {"fork":[{"name":"helper","mandate":"say Helped."}],"summary":"Start a helper"}
+say Started a helper.'
+drive settle "$long" >/dev/null
+for n in $(seq 3 40); do
+  drive say "$long" "$(plain $n)"
+  drive settle "$long" >/dev/null
+done
 failed=0
-node demos/earlier-scroll/fling.mjs "$port" "$chat" 390 touch "$shots/phone" || failed=1
-node demos/earlier-scroll/fling.mjs "$port" "$chat" 1280 wheel "$shots/desktop" || failed=1
-echo "== the chat: https://mx-hv-mj.local:$port/#$chat"
+for c in "$chat" "$long"; do
+  node demos/earlier-scroll/fling.mjs "$port" "$c" 390 touch "$shots/phone" || failed=1
+  node demos/earlier-scroll/fling.mjs "$port" "$c" 1280 wheel "$shots/desktop" || failed=1
+done
+echo "== the chats: https://mx-hv-mj.local:$port/#$chat https://mx-hv-mj.local:$port/#$long"
 exit $failed
