@@ -5,7 +5,7 @@ import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending } from "./compose.js";
 import { layer, session } from "./blobs.js";
-import { placeSheet, renderSheet, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
+import { renderSheet, sheetMoved, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
 const contexts = new Map();
@@ -42,17 +42,15 @@ export async function renderLog(t) {
   stick(() => renderTail(s, t));
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t);
   const fresh = renderSheet(t);
-  if (t.page) stick(() => placeSheet(presentedIn(s, t)));
+  const drawn = s.head || !t.head;
   if (s.at && s.head) land(s, t);
-  // A page opens at its top once its chat is drawn above it.
-  else if (fresh && (s.head || !t.head)) { pinned = false; s.follow = false; scrollTo(sheetTop()); sheetSeen(t); }
-}
-// The chunk of the response that presented the page: "start" when the log
-// does not draw it, null when not known yet (`placeSheet`).
-function presentedIn(s, t) {
-  const at = t.page.entry;
-  if (!at || !s.head) return null;
-  return s.rendered.find((r) => r.id === at)?.el ?? "start";
+  // A page opens at its top once its chat is drawn above it; a version
+  // that comes while the chat is open leaves Max where he is.
+  else if (fresh && drawn) {
+    if (!s.shown) { pinned = false; s.follow = false; scrollTo(sheetTop()); }
+    sheetSeen(t);
+  }
+  if (drawn) s.shown = true;
 }
 // Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
 // the entry that made the call.
@@ -403,7 +401,7 @@ function swap(old, now) {
 // The page's own scrolling (`scrollTo`) is no scroll of his.
 const NEAR = 200, FAR = 3;
 let sightTop = 0;
-export function scrollTo(top) { scrollEl.scrollTop = top; sightTop = scrollEl.scrollTop; }
+export function scrollTo(top) { scrollEl.scrollTop = top; sightTop = scrollEl.scrollTop; sheetMoved(); }
 function sight() {
   const top = scrollEl.scrollTop, up = top < sightTop;
   if (top === sightTop) return;
@@ -541,7 +539,7 @@ function toolRow(s, b, t) {
   }
   // A present: the page it put in front of Max, as it stands now.
   if (b.name === "present" && t.page) {
-    const open = icon("open", "open-file", "Open the page");
+    const open = icon("open", "open-file", "Go to the page");
     open.onclick = (e) => { e.stopPropagation(); s.follow = pinned = false; scrollTo(sheetTop()); };
     line.insertBefore(open, line.lastChild);
   }
@@ -934,7 +932,8 @@ function mandateCard(title) {
 // The log keeps to its bottom while Max is there, so live text scrolls into
 // view; once he scrolls up, by however little, it stays where he is, so a
 // finger dragging the log up is never pulled back down. Reaching the bottom
-// again keeps to it.
+// again keeps to it. Reading the page, below the history, he stays where he
+// is on it while the history grows above.
 let pinned = true, lastTop = 0;
 function following() {
   const top = scrollEl.scrollTop;
@@ -944,7 +943,8 @@ function following() {
   return pinned;
 }
 function stick(change) {
-  const atBottom = following() || logState?.follow;
+  const atBottom = following() || logState?.follow, page = sheetTop();
+  if (!atBottom && page != null && page <= scrollEl.scrollTop + 1) return keep($(".sheet", panel), change);
   change();
   // Followed to where its reading starts: a page not yet landed on, at its
   // top; otherwise the live end.

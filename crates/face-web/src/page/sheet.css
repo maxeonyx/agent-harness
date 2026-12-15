@@ -12,11 +12,14 @@
     background: var(--paper); color: var(--body); border-top: 1px solid var(--line);
     font: 16.5px/1.6 var(--serif);
   }
-  /* In the log, it spans the log's width, past its padding: --log-pad is a
-     length, so it holds the log's own em, not the page's. */
-  .log > .sheet { max-width: none; margin: 1.4em calc(-1 * var(--log-pad)) 2em; }
   /* On a painted window the page is the painting's: no paper, no top rule. */
   #panel.painted .sheet { background: none; border-top-color: transparent; }
+  /* What a page change altered, tinted for a moment (sheet.js `flash`):
+     the changed blocks, or the whole page, fainter, when none is new. */
+  .sheet .flash, .sheet.flash { animation: sheet-flash 1.6s ease-out; }
+  .sheet .flash { --flash: color-mix(in srgb, var(--accent) 30%, transparent); }
+  .sheet.flash { --flash: color-mix(in srgb, var(--accent) 8%, transparent); }
+  @keyframes sheet-flash { from { background-color: var(--flash); } }
   .sheet p { margin: 0 0 .7em; }
   /* A heading opens a section: every level alike, in the theme's display face. */
   .sheet h2 { margin: 1.5em 0 .45em; font: var(--display-bold) 22px/1.25 var(--display); font-variation-settings: var(--display-var); color: var(--ink); }

@@ -8,10 +8,11 @@ import DOMPurify from "./purify.js";
 // tokens, which the chat window wears (ground.js; sheet.css has the plain
 // default).
 //
-// A chat with a page shows it whole, the agent working or not, in the log
-// where it was presented (`placeSheet`): what came after it, down to what
-// streams now, follows it. The card opens at its top until this tab has
-// landed on that version, then at the live end.
+// A chat with a page shows it whole, the agent working or not, at the very
+// bottom of its chat: the history, down to what streams now, grows above
+// it. The card opens at its top until this tab has landed on that version,
+// then at the live end, the page's end. A change to the page leaves Max
+// where he is on it, and tints for a moment what it changed (`flash`).
 const sheetEl = $(".sheet", panel);
 // The versions this tab has landed on, one key each (`shown`).
 const landed = new Set();
@@ -21,38 +22,123 @@ const landed = new Set();
 export function renderSheet(t) {
   const p = t.page;
   sheetEl.hidden = !p;
-  if (!p) { sheetEl.drawn = null; return false; }
+  hold(!!p);
+  if (!p) { sheetEl.drawn = null; sheetEl.task = null; return false; }
   const key = JSON.stringify([t.id, p, t.look]);
   if (sheetEl.drawn !== key) {
     sheetEl.drawn = key;
-    try { sheetEl.replaceChildren(...blocks(p.body?.blocks ?? [])); }
+    const list = p.body?.blocks ?? [], was = sheetEl.task === t.id ? sheetEl.blocks : null;
+    if (sheetEl.task !== t.id) { sheetEl.task = t.id; open = false; prev = null; }
+    sheetEl.blocks = list.map((b) => JSON.stringify(b));
+    // Nothing above the page changes, so where he is on it is where the
+    // scroll is: it stays there, whatever the browser anchors to.
+    const top = scrollEl.scrollTop;
+    try { sheetEl.replaceChildren(...blocks(list)); }
     catch (e) {
       sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
       fail(`drawing ${t.name}'s page`, e);
     }
+    scrollEl.scrollTop = top;
+    prev = rel();
+    if (was) flash(was);
   }
   return !landed.has(shown(t));
+}
+// Each block the page did not hold before (`was`, as JSON) tints for a
+// moment; a change that only took blocks out or moved them tints the page.
+function flash(was) {
+  const old = new Set(was);
+  const now = sheetEl.blocks.map((b, i) => !old.has(b) && sheetEl.children[i]).filter(Boolean);
+  const changed = now.length ? now : JSON.stringify(was) !== JSON.stringify(sheetEl.blocks) ? [sheetEl] : [];
+  for (const b of changed) {
+    b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash");
+    b.addEventListener("animationend", () => b.classList.remove("flash"), { once: true });
+  }
 }
 // Each present is landed on once: a new version, or one presented again.
 const shown = (t) => `${t.id} ${t.page.version} ${t.page.held}`;
 export const sheetSeen = (t) => { landed.add(shown(t)); };
 export const sheetUnseen = (t) => !!t?.page && !landed.has(shown(t));
-// Puts the page in the log just after `after`, the chunk of the response
-// that presented it; at the log's start for one the log does not draw (a
-// context compacted away), or with `after` null, at its end (a page stored
-// before pages said where they were presented, or a log still loading).
-export function placeSheet(after) {
-  const tail = $(".tail", logEl);
-  if (after === "start") { if (logEl.firstElementChild !== sheetEl) logEl.prepend(sheetEl); }
-  else if (after) { if (after.nextElementSibling !== sheetEl) after.after(sheetEl); }
-  else if (!tail) { if (logEl.lastElementChild !== sheetEl) logEl.append(sheetEl); }
-  else if (tail.previousElementSibling !== sheetEl) tail.before(sheetEl);
-}
 // Where the card lands on the page while it shows: its top.
 export function sheetTop() {
   if (sheetEl.hidden) return null;
   return scrollEl.scrollTop + sheetEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
 }
+
+// ─── The page's top edge: leaving the page for the history takes effort ───
+// The page is no scroll of its own: the chat's one scroll stops at its top
+// on the way up. A fling, by wheel, trackpad or finger, that reaches the
+// top halts there; only a fresh gesture, begun with the page's top at the
+// top of the view, that pushes up PUSH px more carries on into the history,
+// which then scrolls as usual until he comes back down onto the page. A
+// gesture is fresh after QUIET ms without wheel events, or with a new touch.
+// The keys and the scrollbar pass, as do the page's own moves (`sheetMoved`),
+// and a sideways swipe or a pinch. Only a chat with a page waits on the
+// two listeners that can stop a scroll (`hold`).
+const PUSH = 120, QUIET = 250;
+// open: the edge lets him up; prev: the view's top less the page's, at the
+// last scroll; by: what moves the scroll ("wheel", "touch", or null for the
+// keys and the scrollbar); push: how far this wheel gesture has pushed at
+// the edge, null for one not begun there; touch: a touch begun at the edge.
+let open = false, prev = null, by = null, push = null, lastWheel = -Infinity, touch = null;
+const rel = () => { const top = sheetTop(); return top == null ? null : scrollEl.scrollTop - top; };
+// The page scrolled the log itself: no gesture of his to stop.
+export const sheetMoved = () => { prev = rel(); };
+scrollEl.addEventListener("scroll", () => {
+  const now = rel();
+  if (now != null && prev != null) {
+    if (prev >= -1 && now < -1 && !open && by) { halt(); return; }
+    if (prev < -1 && now >= -1) open = false;
+  }
+  prev = now;
+}, { passive: true });
+// Back to the page's top. A finger's fling goes on past a move of the
+// scroll, so the scroll stops for a frame, which ends it.
+function halt() {
+  if (by === "touch") {
+    scrollEl.style.overflowY = "hidden";
+    requestAnimationFrame(() => { scrollEl.style.overflowY = ""; });
+  }
+  scrollEl.scrollTop = sheetTop();
+  prev = 0;
+}
+function hold(on) {
+  const how = on ? "addEventListener" : "removeEventListener";
+  scrollEl[how]("wheel", wheel, { passive: false });
+  scrollEl[how]("touchmove", touchmove, { passive: false });
+}
+function wheel(e) {
+  by = "wheel";
+  const fresh = e.timeStamp - lastWheel > QUIET, r = rel();
+  lastWheel = e.timeStamp;
+  if (r < -1 || open) return;
+  if (fresh) push = r <= 1 ? 0 : null;
+  const dy = e.deltaY * [1, 16, scrollEl.clientHeight][e.deltaMode];
+  if (dy >= 0 || r + dy >= 0) return;
+  e.preventDefault();
+  if (r > 1) { scrollEl.scrollTop = sheetTop(); prev = 0; }
+  else if (push != null && (push -= dy) > PUSH) open = true;
+}
+scrollEl.addEventListener("touchstart", (e) => {
+  by = "touch";
+  const r = rel();
+  const [f] = e.touches;
+  touch = !open && r != null && Math.abs(r) <= 1 ? { x: f.clientX, y: f.clientY, top: scrollEl.scrollTop } : null;
+}, { passive: true });
+// Begun at the edge, a pull up holds against it, then, past PUSH, drags
+// the history down for the rest of the touch.
+function touchmove(e) {
+  if (!touch) return;
+  const [f] = e.touches, dx = f.clientX - touch.x, dy = f.clientY - touch.y;
+  if (e.touches.length > 1 || (!open && (dy <= 0 || Math.abs(dx) > dy))) { touch = null; return; }
+  e.preventDefault();
+  open = dy > PUSH;
+  scrollEl.scrollTop = touch.top - Math.max(0, dy - PUSH);
+  prev = rel();
+}
+scrollEl.addEventListener("touchend", () => { touch = null; }, { passive: true });
+addEventListener("keydown", (e) => { if (!e.target.closest?.("input, textarea, [contenteditable]")) by = null; });
+scrollEl.addEventListener("mousedown", (e) => { if (e.target === scrollEl) by = null; });
 
 // ─── The body language, as harness-body parses it ──────────────────────────
 function blocks(list) { return list.map(block); }
