@@ -3101,6 +3101,11 @@ impl State {
         }
     }
 
+    /// What the brain last recorded of its connection to a limb.
+    pub fn reach(&self, limb: LimbId) -> Option<&Reach> {
+        Some(&self.reach.get(&limb)?.reach)
+    }
+
     /// Why a limb's process ended before it connected, if its last one did.
     pub fn failed(&self, limb: LimbId) -> Option<&str> {
         match &self.reach.get(&limb)?.reach {

@@ -620,11 +620,13 @@ impl Brain {
         if on_a_machine(self.state(), limb).is_none() {
             return errln!("a link said it is limb {limb}, which is no limb on a machine here");
         }
-        let known = self.state().connected(limb).map(|(p, _)| p) == Some(replica);
-        let unsaid = (!known).then_some(Reach::Connected {
+        // Recorded again when the same replica runs another build: a limb
+        // that moved onto a new build in its own process keeps its replica.
+        let now = Reach::Connected {
             instance: replica,
             build,
-        });
+        };
+        let unsaid = (self.state().reach(limb) != Some(&now)).then_some(now);
         self.links.insert(
             limb,
             Link {

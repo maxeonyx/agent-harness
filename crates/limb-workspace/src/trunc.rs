@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 
 use harness_core::value::Bytes;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 /// Lines kept from the start.
 const FIRST: usize = 30;
@@ -46,11 +47,16 @@ pub struct Truncated {
     pub whole: Option<Vec<u8>>,
 }
 
-/// Truncates one output as it arrives.
+/// Truncates one output as it arrives. What it holds is bounded, and
+/// carried whole onto another build ([`Truncator::carry`]), all but its
+/// pattern, which is rebuilt from the call's input.
+#[derive(Serialize, Deserialize)]
 pub struct Truncator {
     /// Picks the lines worth seeing from the middle.
+    #[serde(skip)]
     select: Option<Regex>,
     /// Where a cut line keeps its part around.
+    #[serde(skip)]
     focus: Option<Regex>,
     /// Characters a line is cut to, however much budget is left.
     widest: usize,
@@ -79,7 +85,7 @@ pub struct Truncator {
     whole: Whole,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Kept {
     line: usize,
     text: String,
@@ -125,6 +131,22 @@ impl Truncator {
             after: 0,
             whole: Whole::default(),
         }
+    }
+
+    /// What it holds, to carry onto another build.
+    pub fn carry(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| format!("its output's view: {e}"))
+    }
+
+    /// A view of a command's output carried from another build
+    /// ([`Truncator::carry`]), going on from where it was: `pattern`, the
+    /// one it was made with, picks lines from the middle.
+    pub fn carried(state: &str, pattern: Option<Regex>) -> Result<Truncator, String> {
+        let mut truncator: Truncator =
+            serde_json::from_str(state).map_err(|e| format!("its output's view: {e}"))?;
+        truncator.select = pattern.clone();
+        truncator.focus = pattern;
+        Ok(truncator)
     }
 
     /// Feed bytes as they arrive. Invalid UTF-8 is replaced, not refused.
@@ -345,7 +367,7 @@ fn gap(from: usize, to: usize, matching: Option<usize>) -> String {
 /// The whole output, cut to fit [`Bytes::LIMIT`]: its head and its tail,
 /// and how much was left out between them. Holds at most the limit, however
 /// much arrives.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Whole {
     head: Vec<u8>,
     tail: VecDeque<u8>,

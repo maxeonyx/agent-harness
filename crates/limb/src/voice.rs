@@ -12,7 +12,9 @@ use harness_core::fact::{Batch, Fact, Refusal};
 use harness_core::id::Digest;
 use harness_core::id::{CallId, LimbId, ReplicaId, Timestamp, ValueId};
 use harness_core::limb;
-use harness_core::limb::{Defined, Description, Instruction, LimbDown, LimbKey, LimbRow, Offer};
+use harness_core::limb::{
+    CarriedSet, Defined, Description, Instruction, LimbDown, LimbKey, LimbRow, Offer,
+};
 use harness_core::live::Live;
 use harness_core::outside::{Tail, Thing};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
@@ -22,7 +24,8 @@ use harness_store::Store;
 use harness_substrate::{Log, Mirror, Restored, Up, View, What};
 use serde_json::json;
 
-use crate::set::{Open, Opening, Running};
+use crate::calls::{Moving, Run, Tool};
+use crate::set::{Kind, Opening, Ran, Running};
 use crate::{Calls, Out, ToolSet, guard};
 
 /// The brain's rows for a limb, as they stand.
@@ -369,8 +372,8 @@ pub struct Instance {
     voice: Arc<Voice>,
     calls: Calls,
     state: PathBuf,
-    /// The tool sets it can open, by name.
-    known: &'static [(&'static str, Open)],
+    /// The kinds of tool set it can open.
+    known: &'static [Kind],
     /// Each set its definition offers, by name.
     sets: Mutex<BTreeMap<String, Opened>>,
     rows: Mutex<Mirror<LimbKey, LimbRow, Refusal>>,
@@ -390,7 +393,7 @@ impl Instance {
         log: Log<Harness, Store>,
         state: &Path,
         out: Out,
-        known: &'static [(&'static str, Open)],
+        known: &'static [Kind],
     ) -> std::io::Result<Instance> {
         let voice = Arc::new(Voice {
             limb,
@@ -496,36 +499,40 @@ impl Instance {
                                 );
                             }
                         }
-                        Err(_) => *opened = self.open_set(offer),
+                        Err(_) => *opened = self.open_set(offer, None, Vec::new()),
                     }
                 }
                 None => {
                     changed = true;
-                    sets.insert(offer.set.clone(), self.open_set(offer));
+                    sets.insert(offer.set.clone(), self.open_set(offer, None, Vec::new()));
                 }
             }
         }
         changed
     }
 
-    fn open_set(&self, offer: &Offer) -> Opened {
+    /// Open the set `offer` offers, on what it `carried` from the image the
+    /// limb moved from, with the calls `moved` that moved with it.
+    fn open_set(&self, offer: &Offer, carried: Option<String>, moved: Vec<CallId>) -> Opened {
         let state = self.state.join(&offer.set);
         // An instance (`browser:max`) opens as its kind, with its own
         // settings and state.
         let kind = limb::kind(&offer.set);
-        let set = match self.known.iter().find(|(name, _)| *name == kind) {
+        let set = match self.known.iter().find(|k| k.name == kind) {
             None => Err(format!(
                 "this build of the limb has no tool set `{}`",
                 offer.set
             )),
-            Some((_, open)) => std::fs::create_dir_all(&state)
+            Some(known) => std::fs::create_dir_all(&state)
                 .map_err(|e| format!("{}: {e}", state.display()))
                 .and_then(|()| {
                     let opening = Opening {
                         voice: self.voice.clone(),
                         state,
+                        carried,
+                        moved,
                     };
-                    guard(|| open(offer, &opening)).and_then(|r| r)
+                    guard(|| (known.open)(offer, &opening)).and_then(|r| r)
                 }),
         };
         if let Err(why) = &set {
@@ -596,15 +603,14 @@ impl Instance {
             .filter(|(name, _)| row.set.is_none_or(|s| s == name))
             .filter_map(|(name, set)| Some((name, set, self.voice.held(name, &tool)?)))
             .collect();
-        let (set, held) = match found.as_slice() {
-            [(_, set, held)] => (*set, *held),
+        let (name, set, held) = match found.as_slice() {
+            [(name, set, held)] => (*name, *set, *held),
             [] => {
                 let named = (row.set)
                     .map(|s| format!(" in the set `{s}`"))
                     .unwrap_or_default();
-                return self.calls.call(row, true, false, move |_, _, _, report| {
-                    report.failed(&format!("this limb offers no tool `{tool}`{named}"))
-                });
+                let why = format!("this limb offers no tool `{tool}`{named}");
+                return self.calls.call(row, unrun(), failed(why));
             }
             several => {
                 let names: Vec<_> = several.iter().map(|(n, _, _)| format!("`{n}`")).collect();
@@ -612,18 +618,135 @@ impl Instance {
                     "the brain did not say which set runs `{tool}`, and {} all have it",
                     names.join(", ")
                 );
-                return self
-                    .calls
-                    .call(row, true, false, move |_, _, _, report| report.failed(&why));
+                return self.calls.call(row, unrun(), failed(why));
             }
         };
         let set = set.clone();
-        let rerun = guard(|| set.rerun(&tool)).unwrap_or(false);
+        let tool = Tool {
+            set: name.clone(),
+            rerun: guard(|| set.rerun(&tool)).unwrap_or(false),
+            held,
+            moves: guard(|| set.moves(&tool)).unwrap_or(false),
+        };
         let (id, call, owner) = (row.id, row.call.clone(), row.owner);
         let dir = row.dir.map(Path::to_path_buf);
         let shutting_down = self.calls.shutting_down_flag();
-        self.calls
-            .call(row, rerun, held, move |input, cancel, limit, report| {
+        let run: Run = Box::new(move |input, cancel, limit, moving, report| {
+            let arguments = arguments(&input.0);
+            let running = Running {
+                id,
+                call: &call,
+                input: &arguments,
+                owner,
+                dir: dir.as_deref(),
+                cancel,
+                moving,
+                limit,
+                shutting_down: &shutting_down,
+            };
+            set.run(&running, report)
+        });
+        self.calls.call(row, tool, run);
+    }
+
+    /// Why the limb must stay on its build for now, if a set says it must.
+    pub fn stays(&self) -> Option<String> {
+        self.opened().iter().find_map(|(name, set)| {
+            guard(|| set.stays())
+                .unwrap_or_else(|why| Some(format!("it cannot say whether it can move: {why}")))
+                .map(|why| format!("the set `{name}`: {why}"))
+        })
+    }
+
+    /// Stop to move onto another build, if nothing it runs must stay: move
+    /// out every call ([`Calls::move_out`]), then have each set carry what
+    /// it holds in memory. Otherwise why it stays, and nothing changes. A
+    /// set that cannot carry is as it was, and the rest are opened again on
+    /// what they carried, with every call run on ([`Instance::carried`]).
+    pub fn move_out(&self) -> Result<Carrying, String> {
+        if let Some(why) = self.stays() {
+            return Err(why);
+        }
+        let calls = self.calls.move_out()?;
+        let mut carrying = Carrying {
+            sets: Vec::new(),
+            calls,
+        };
+        let opened: Vec<_> = lock(&self.sets)
+            .iter()
+            .map(|(name, o)| {
+                let offer = Offer {
+                    set: name.clone(),
+                    config: o.config.clone(),
+                };
+                (offer, o.set.clone())
+            })
+            .collect();
+        for (offer, set) in opened {
+            // A set that could not open carries nothing: it opens again.
+            let carried = match set {
+                Ok(set) => guard(|| set.carry()).and_then(|r| r),
+                Err(_) => Ok(String::new()),
+            };
+            match carried {
+                Ok(state) => carrying.sets.push(CarriedSet { offer, state }),
+                Err(why) => {
+                    let why = format!("the set `{}` cannot carry what it holds: {why}", offer.set);
+                    self.carried(carrying);
+                    return Err(why);
+                }
+            }
+        }
+        Ok(carrying)
+    }
+
+    /// Open each set on what it carried from the image the limb moved
+    /// from, or from this one when the move failed, and run on each call
+    /// that moved. A call whose set cannot take it settles as failed,
+    /// saying why. Then run the calls of the brain's rows, if it has them,
+    /// that a move held back.
+    pub fn carried(&self, carrying: Carrying) {
+        let Carrying { sets, calls } = carrying;
+        {
+            let mut opened = lock(&self.sets);
+            for CarriedSet { offer, state } in sets {
+                let moved = (calls.iter())
+                    .filter(|m| m.moved.set == offer.set)
+                    .map(|m| m.moved.id)
+                    .collect();
+                let set = self.open_set(&offer, Some(state), moved);
+                opened.insert(offer.set.clone(), set);
+            }
+        }
+        let sets = self.opened();
+        let mut resumed = Vec::new();
+        for mut moving in calls {
+            let Some((_, set)) = sets.iter().find(|(n, _)| *n == moving.moved.set) else {
+                let mut report = Report::new(Some(moving.moved.id));
+                let outcome = report.failed(&format!(
+                    "The limb moved onto another build, whose set `{}` could not open to run \
+                     this call on.",
+                    moving.moved.set
+                ));
+                self.voice.settle(report, outcome);
+                continue;
+            };
+            let set = set.clone();
+            let tool = moving.moved.call.tool.clone();
+            let held = guard(|| set.describe())
+                .ok()
+                .and_then(|d| d.tools.into_iter().find(|t| t.name == tool))
+                .is_some_and(|t| t.held);
+            let (id, call, owner) = (
+                moving.moved.id,
+                moving.moved.call.clone(),
+                moving.moved.owner,
+            );
+            let dir = moving.moved.dir.clone();
+            let state = moving.moved.state.clone();
+            let fds = std::mem::take(&mut moving.fds);
+            let shutting_down = self.calls.shutting_down_flag();
+            let run: Run = Box::new(move |input, cancel, limit, moving, report| {
                 let arguments = arguments(&input.0);
                 let running = Running {
                     id,
@@ -632,22 +755,36 @@ impl Instance {
                     owner,
                     dir: dir.as_deref(),
                     cancel,
+                    moving,
                     limit,
                     shutting_down: &shutting_down,
                 };
-                set.run(&running, report)
+                set.resume(&running, &state, fds, report)
             });
+            resumed.push((moving, held, run));
+        }
+        self.calls.resume(resumed);
+        let rows = lock(&self.rows);
+        if let Some(view) = rows.view() {
+            let sets = self.opened();
+            for row in self.voice.calls(view) {
+                self.dispatch(row, &sets);
+            }
+        }
     }
 
-    /// Whether anything would die with the process: a running call, what a
-    /// set holds, or a process the limb started (a clone being made).
-    pub fn holds(&self) -> bool {
-        self.calls.any()
-            || self
-                .opened()
-                .iter()
-                .any(|(_, set)| guard(|| set.holds()).unwrap_or(false))
-            || !harness_runtime::held().is_empty()
+    /// Settle a call that moved and cannot run on, saying why.
+    pub fn fail(&self, call: CallId, why: &str) {
+        let mut report = Report::new(Some(call));
+        let outcome = report.failed(why);
+        self.voice.settle(report, outcome);
+    }
+
+    /// Run `f` while nothing can write the limb's records: an `execve`,
+    /// which no write may be cut off by.
+    pub fn quiet<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _log = lock(&self.voice.log);
+        f()
     }
 
     /// Stop every call, each to be gone `within` from now, and start
@@ -665,6 +802,28 @@ impl Instance {
             }
         }
     }
+}
+
+/// What a limb moving onto another build carries besides its own
+/// descriptors: each set's memory and each call that moved.
+pub struct Carrying {
+    pub sets: Vec<CarriedSet>,
+    pub calls: Vec<Moving>,
+}
+
+/// A call that failed before its set ran it: the brain's call names no tool
+/// this limb has, or one several sets have.
+fn unrun() -> Tool {
+    Tool {
+        set: String::new(),
+        rerun: true,
+        held: false,
+        moves: false,
+    }
+}
+
+fn failed(why: String) -> Run {
+    Box::new(move |_, _, _, _, report| Ran::Settled(report.failed(&why)))
 }
 
 /// The wall clock, as records carry it.

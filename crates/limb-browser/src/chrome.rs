@@ -4,24 +4,25 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::time::{Duration, Instant};
 
 use harness_core::id::LimbId;
 use harness_limb::scope::{self, Scope, Scoped};
+use harness_runtime::{Cancel, Group};
 
 /// The browser the limb drives: its websocket URL, and the process when
 /// the limb launched it.
 pub struct Browser {
     pub url: String,
-    pub process: Option<Child>,
+    pub process: Option<Group>,
 }
 
 /// The browser `chrome` (Playwright's chrome-headless-shell if `None`),
 /// with `--headless=new` if `headless`, on the profile in `state`. One an
 /// earlier instance of this set launched there, still running, is reused.
 /// One it launches runs in a systemd scope of its own, `unit`, so it
-/// counts as the browser's and not the limb's.
+/// counts as the browser's and not the limb's, as a tree of processes
+/// marked with `unit` ([`Group`]).
 pub fn open(
     chrome: Option<&Path>,
     headless: bool,
@@ -52,14 +53,13 @@ pub fn open(
     if headless {
         args.push("--headless=new".into());
     }
-    let launch = |scope: Option<&Scope>| -> Result<(Child, Scoped), String> {
+    let mark = unit.clone();
+    let launch = |scope: Option<&Scope>| -> Result<(Group, Scoped), String> {
         let mut spawn = scope::command(program.as_os_str(), &args, scope, None)
             .map_err(|e| format!("{}: {e}", program.display()))?;
-        let child = spawn
-            .command
-            .spawn()
+        let group = Group::spawn(&mut spawn.command, &mark)
             .map_err(|e| format!("{}: {e}", program.display()))?;
-        Ok((child, spawn.scoped()))
+        Ok((group, spawn.scoped()))
     };
     let scope = Scope {
         unit,
@@ -72,9 +72,9 @@ pub fn open(
             eprintln!("the browser runs without a scope of its own: {why}");
             child
         }
-        (mut failed, Scoped::Failed(why)) => {
+        (failed, Scoped::Failed(why)) => {
             eprintln!("the browser runs without a scope of its own: {why}");
-            let _ = failed.wait();
+            end(failed);
             launch(None)?.0
         }
     };
@@ -86,17 +86,28 @@ pub fn open(
                 process: Some(process),
             });
         }
-        if let Ok(Some(status)) = process.try_wait() {
+        if let Some(status) = process.exited() {
             return Err(format!("{} exited at start: {status}", program.display()));
         }
         if Instant::now() >= deadline {
-            let _ = process.kill();
+            end(process);
             return Err(format!(
                 "{} did not open its debugging port within 20s",
                 program.display()
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// End a browser the limb launched, and what it started: at once, since it
+/// holds nothing of its own to save.
+pub fn end(mut browser: Group) {
+    let ended = Cancel::new()
+        .waiter()
+        .and_then(|mut waiter| browser.end(&mut waiter, Instant::now(), None, || None));
+    if let Err(e) = ended {
+        eprintln!("ending the browser: {e}");
     }
 }
 

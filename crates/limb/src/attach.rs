@@ -10,7 +10,9 @@
 //!
 //! It fails, printing why on stderr, if the limb cannot start or ends while
 //! linked: what the limb printed last, from its log. A link the limb closed
-//! while it runs on (a newer link replaced it) ends quietly.
+//! while it runs on (a newer link replaced it, or it moved onto another
+//! build and listens again) ends quietly, at once once its socket accepts
+//! again, so the brain links again on its next tick.
 //!
 //! Where there is a systemd user manager, the limb runs in a scope of its
 //! own (`harness-limb-<limb>.scope`), so it is no part of the brain's
@@ -36,7 +38,7 @@ const START: Duration = Duration::from_secs(30);
 /// How often a starting limb's socket is tried.
 const POLL: Duration = Duration::from_millis(50);
 /// How long a limb that closed the link gets to release its lock, if it is
-/// ending.
+/// ending, or to accept again, if it is not.
 const ENDING: Duration = Duration::from_secs(2);
 
 pub fn run(limb: LimbId, start_it: bool) -> Result<ExitCode, String> {
@@ -50,11 +52,15 @@ pub fn run(limb: LimbId, start_it: bool) -> Result<ExitCode, String> {
     if relay(stream).map_err(|e| format!("the link: {e}"))? == Closed::ByBrain {
         return Ok(ExitCode::SUCCESS);
     }
-    // The limb closed the link. If it is ending, say why.
+    // The limb closed the link. If it is ending, say why; if it accepts
+    // again, it runs on.
     let until = Instant::now() + ENDING;
     while Instant::now() < until {
         if !state.running() {
             return Err(state.last_words(from));
+        }
+        if UnixStream::connect(state.socket()).is_ok() {
+            break;
         }
         thread::sleep(POLL);
     }

@@ -413,8 +413,9 @@ pub enum LimbRow {
     /// the `roles` set restates only when its files differ.
     Role(Role),
     /// The brain would start the executable `by` for this limb, not the
-    /// one it runs: exit, releasing its state, once nothing it runs would
-    /// die with it. The brain's next attach then starts `by`.
+    /// one it runs: move onto it in its own process ([`Carried`]), keeping
+    /// its pid, its calls and its state, once every call it runs can move.
+    /// The brain links again and hears the new build in its [`Hello`].
     Superseded { by: BuildId },
     /// Make this directory ready, and keep its instructions current: a
     /// directory a live agent works in here, or that an unsettled call
@@ -545,7 +546,9 @@ pub enum Reach {
     /// Connected as the replica `instance`, running `build`: its records
     /// are the limb's. An instance other than the last one means the limb's
     /// state was lost and it started again with no memory of its calls; a
-    /// build older than the brain's is a limb that outlived a relaunch.
+    /// build older than the brain's is a limb that outlived a relaunch and
+    /// has yet to move onto the new build; the same instance on a new build
+    /// is a limb that moved, recorded again.
     Connected {
         instance: ReplicaId,
         build: Option<BuildId>,

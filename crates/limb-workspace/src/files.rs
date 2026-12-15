@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::{self, Read as _};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,11 +15,11 @@ use regex::Regex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use harness_limb::{Report, Running, lock};
+use harness_limb::{Ran, Report, Running, lock};
 use harness_runtime::Cancel;
 
 use crate::record::replace;
-use crate::shell::{self, Ended};
+use crate::shell::{self, Ended, Watched};
 use crate::trunc::{Truncated, Truncator};
 use crate::{Inner, canonical};
 
@@ -93,17 +94,22 @@ impl Inner {
         running: &Running<'_>,
         call: &Call,
         report: &mut Report,
-    ) -> Outcome {
+    ) -> Ran {
         let (id, input) = (running.id, running.input);
+        if call.tool == "bash" {
+            return (parse(input).and_then(|i| self.bash(root, running, i, report)))
+                .unwrap_or_else(|message| report.failed(&message).into());
+        }
         let result = match call.tool.as_str() {
-            "bash" => parse(input).and_then(|i| self.bash(root, running, i, report)),
             "read" => parse(input).and_then(|i| self.read(root, i, report)),
             "write" => parse(input).and_then(|i| self.write(root, id, i, call, report)),
             "edit" => parse(input).and_then(|i| self.edit(root, i, call, report)),
             "grep" => parse(input).and_then(|i| self.grep(root, id, i, running.cancel, report)),
             other => Err(format!("the workspace has no tool `{other}`")),
         };
-        result.unwrap_or_else(|message| report.failed(&message))
+        result
+            .unwrap_or_else(|message| report.failed(&message))
+            .into()
     }
 
     fn bash(
@@ -112,7 +118,7 @@ impl Inner {
         running: &Running<'_>,
         input: Bash,
         report: &mut Report,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Ran, String> {
         let call = running.id;
         // A time limit is for whoever waits on the result, and nobody waits
         // on a background call: it has none unless it sets one.
@@ -129,36 +135,74 @@ impl Inner {
         }
         .map(Duration::from_millis);
         let truncator = Truncator::new(pattern(input.grep.as_deref())?);
-        // A character split across two reads is held until it is whole.
-        let mut tail = Vec::new();
-        let progress = |bytes: &[u8]| {
-            tail.extend_from_slice(bytes);
-            let whole = match std::str::from_utf8(&tail) {
-                Err(e) if e.error_len().is_none() => e.valid_up_to(),
-                _ => tail.len(),
-            };
-            let chunk = String::from_utf8_lossy(&tail[..whole]).into_owned();
-            tail.drain(..whole);
-            self.voice.live(Live::Call { call, chunk });
-        };
         // Without this record, an instance killed now would leave the tree
         // running with nobody to end it.
         self.marks
             .running(call)
             .map_err(|e| format!("cannot record the command: {e}"))?;
         let scope = self.scope(call, &running.call.caller, &input.command);
-        let ran = shell::run(
+        let command = shell::start(
             call,
             &input.command,
             root,
             &scope,
             timeout,
-            running.limit,
             running.cancel,
             truncator,
+        )
+        .map_err(|e| format!("cannot run the command: {e}"))?;
+        self.follow(running, command, report)
+    }
+
+    /// Run on a `bash` call that moved from an earlier image of the limb,
+    /// from what its command carried and its output's read end.
+    pub(crate) fn resume_bash(
+        &self,
+        running: &Running<'_>,
+        carried: &str,
+        fds: Vec<OwnedFd>,
+        report: &mut Report,
+    ) -> Result<Ran, String> {
+        let input: Bash = parse(running.input)?;
+        let [output] = <[OwnedFd; 1]>::try_from(fds).map_err(|fds| {
+            format!(
+                "it moved with {} descriptors, not its output's one",
+                fds.len()
+            )
+        })?;
+        let pattern = pattern(input.grep.as_deref())?;
+        let command = shell::resume(running.id, carried, output, pattern)?;
+        self.follow(running, command, report)
+    }
+
+    /// Follow a command to its end, or to its move.
+    fn follow(
+        &self,
+        running: &Running<'_>,
+        command: shell::Command,
+        report: &mut Report,
+    ) -> Result<Ran, String> {
+        let call = running.id;
+        let progress = |chunk| self.voice.live(Live::Call { call, chunk });
+        let watched = shell::watch(
+            command,
+            running.limit,
+            running.cancel,
+            running.moving,
             progress,
         )
         .map_err(|e| format!("cannot run the command: {e}"))?;
+        let ran = match watched {
+            Watched::Ran(ran) => ran,
+            Watched::Moved(carried, output) => {
+                let state = serde_json::to_string(&carried)
+                    .map_err(|e| format!("what the command carries: {e}"))?;
+                return Ok(Ran::Moved {
+                    state,
+                    fds: vec![output],
+                });
+            }
+        };
         // What outlived SIGKILL stays recorded, for the next instance.
         if ran.tree.survivors.is_empty() {
             self.marks.ran(call);
@@ -176,7 +220,8 @@ impl Inner {
             Ended::Stopped => Outcome::Interrupted {
                 partial: Some(output),
             },
-        })
+        }
+        .into())
     }
 
     fn read(&self, root: &Path, input: Read, report: &mut Report) -> Result<Outcome, String> {

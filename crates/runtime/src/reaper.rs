@@ -78,6 +78,28 @@ pub fn reaper() -> io::Result<()> {
     }
 }
 
+/// Go on below `reaper`, the reaper an earlier image of this process went
+/// below ([`reaper`]) before it `execve`d this one: the exec keeps the
+/// parent and the orphans it adopted, but not the memory that named it.
+/// Fails if `reaper` is not this process's parent.
+pub fn below(reaper: libc::pid_t) -> Result<(), String> {
+    // SAFETY: getppid takes no arguments.
+    let parent = unsafe { libc::getppid() };
+    if parent != reaper {
+        return Err(format!(
+            "its reaper was process {reaper}, but its parent is {parent}"
+        ));
+    }
+    REAPER
+        .set(reaper)
+        .map_err(|_| "it is below a reaper already".to_string())
+}
+
+/// The reaper this process is below, if it is.
+pub fn reaper_pid() -> Option<libc::pid_t> {
+    REAPER.get().copied()
+}
+
 /// The reaper's life: reap whatever exits, pass the other signals to
 /// `child`, and exit as it does.
 fn reap(child: libc::pid_t, set: &libc::sigset_t) -> ! {
