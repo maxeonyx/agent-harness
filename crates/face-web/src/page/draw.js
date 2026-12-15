@@ -64,8 +64,8 @@ export function dot(d, t) {
 // what each shows, and every node placed.
 export function drawMap() {
   if (built !== positions) { build(); built = positions; }
-  dressNodes();
   drawNodes();
+  dressNodes();
 }
 // The elements and blobs for the nodes laid out, made and removed, and each
 // new node shown where it grows from: a function of the layout, which holds
@@ -106,6 +106,8 @@ function build() {
     nodesLayer.append(a);
     nodeEls.set(id, a);
   }
+  const showing = new Set([...bigs].map((id) => graph.nodes.get(id).t.id));
+  for (const t of sessions.keys()) if (!showing.has(t)) sessions.delete(t);
 }
 // What each element and blob shows, read from the rows as they are now: a
 // task's state, and what one task's row shows on another's node (a
@@ -137,6 +139,7 @@ function dressNodes() {
       $(".name", a).textContent = label(n);
     }
   }
+  if (dressMarks()) blobs?.marks(marks, nmarks);
   if (tipFor) fillTip();
 }
 // Which element a node has: a card, a big node's, a running chip's (`work`:
@@ -146,47 +149,94 @@ function elOf(id) {
   return p?.card ? "card" : n?.big ? "big" : n?.kind === "chip" && n.running ? "work" : null;
 }
 
-// Every node where it is shown now: the elements moved, the blobs placed,
-// the marks written for the canvas, and the areas' grounds under them.
-let marks = new Float32Array(0);
+// Every node where it is shown now, or only those in `ids`, which moved: the
+// elements moved, the blobs placed, and the marks written for the canvas.
+// Which nodes have a mark is decided in a pass over every node, which keeps
+// where each node's mark is (`slots`), so a pass over the moved nodes writes
+// only where theirs are, and `dressMarks` only what theirs show. The open
+// node's blob hides.
+let marks = new Float32Array(0), nmarks = 0, hidden = null;
+const look1 = new Float32Array(MARK);
+const slots = new Map();
 const rgb = (r, g, b) => [r / 255, g / 255, b / 255];
 const INK = rgb(20, 20, 19), PAPER = rgb(250, 249, 245), STRETCH = rgb(131, 129, 123), OLD = rgb(196, 194, 186), RUNNING = rgb(58, 109, 176);
 // A ring is in the colour of the life it is on, one step darker.
 const RING = { ink: rgb(143, 141, 134), tool: rgb(111, 138, 161), max: rgb(201, 124, 66) };
-export function drawNodes() {
+function place(id, s) {
+  const c = centre(s), a = nodeEls.get(id);
+  if (a) a.style.transform = s.card ? `translate(${s.x}px, ${s.y}px)` : `translate(${c.x}px, ${c.y}px)`;
+  handles.get(id)?.at(c.x, c.y);
+  return c;
+}
+// A node shown as `s` with a mark: a finished call is a gear (drawEdges),
+// and Max's running one a card.
+const marked = (n, s) => n && !n.big && !s.card && !(n.kind === "chip" && (!n.running || n.yours));
+export function drawNodes(ids) {
+  if (ids) {
+    for (const id of ids) {
+      const s = shown.get(id), m = slots.get(id);
+      if (!s) continue;
+      // A node turning into a card, or back, takes or gives up its mark.
+      if (!marked(graph.nodes.get(id), s) !== (m === undefined)) return drawNodes();
+      const c = place(id, s);
+      if (m !== undefined) { marks[m] = c.x; marks[m + 1] = c.y; }
+    }
+    if (hidden !== openId) { handles.get(hidden)?.hide(false); handles.get(openId)?.hide(true); hidden = openId; }
+    blobs?.marks(marks, nmarks);
+    return;
+  }
   if (marks.length < MARK * shown.size) marks = new Float32Array(MARK * shown.size * 2);
   let k = 0;
+  slots.clear();
   for (const [id, s] of shown) {
-    const n = graph.nodes.get(id), c = centre(s), a = nodeEls.get(id);
-    if (a) a.style.transform = s.card ? `translate(${s.x}px, ${s.y}px)` : `translate(${c.x}px, ${c.y}px)`;
-    const h = handles.get(id);
-    if (h) { h.at(c.x, c.y); h.hide(id === openId); }
-    // A finished call is a gear (drawEdges), and Max's running one a card.
-    if (!n || n.big || s.card || (n.kind === "chip" && (!n.running || n.yours))) continue;
-    const dim = finding && !found.has(n.t.id) ? .12 : 1;
+    const n = graph.nodes.get(id), c = place(id, s);
+    handles.get(id)?.hide(id === openId);
+    if (!marked(n, s)) continue;
     const m = k++ * MARK;
-    marks[m] = c.x; marks[m + 1] = c.y; marks[m + 2] = radius(n);
-    marks[m + 3] = 0; marks[m + 11] = 0; marks[m + 12] = 0;
+    slots.set(id, m);
+    marks[m] = c.x; marks[m + 1] = c.y;
+  }
+  hidden = openId;
+  nmarks = k;
+  dressMarks();
+  blobs?.marks(marks, k);
+}
+// What each mark shows, read from the rows as they are now, written only
+// where it changed: whether any did.
+function dressMarks() {
+  let changed = false;
+  for (const [id, m] of slots) {
+    const n = graph.nodes.get(id);
+    if (!n) continue;
+    look1.fill(0);
+    const dim = finding && !found.has(n.t.id) ? .12 : 1;
+    look1[2] = radius(n);
     if (n.kind === "leg") {
       // A finished task's own node in its blob's colour, as its chat's dock
       // shows it; an old version's pale; any other the stretch's grey.
       const st = id === n.t.id && isDone(n.t) ? STATES[stateFor(n.t)].col[0] : null;
-      marks.set(st ? rgb(...st) : n.old ? OLD : STRETCH, m + 4); marks[m + 7] = dim;
+      look1.set(st ? rgb(...st) : n.old ? OLD : STRETCH, 4); look1[7] = dim;
     } else if (n.kind === "planned") {
       // A planned join: paper, with a dotted ring.
-      marks[m + 3] = 1.3;
-      marks.set(PAPER, m + 4); marks[m + 7] = dim;
-      marks.set(INK, m + 8); marks[m + 11] = .5 * dim;
-      marks[m + 12] = Math.round((2 * Math.PI * radius(n)) / 3.2);
+      look1[3] = 1.3;
+      look1.set(PAPER, 4); look1[7] = dim;
+      look1.set(INK, 8); look1[11] = .5 * dim;
+      look1[12] = Math.round((2 * Math.PI * radius(n)) / 3.2);
     } else {
       // Where work was passed on: a ring in its life's colour. Running work:
       // paper, ringed blue, under its gear.
-      marks[m + 3] = 1.4;
-      marks.set(PAPER, m + 4); marks[m + 7] = dim;
-      marks.set(n.kind === "ring" ? RING[n.line] : RUNNING, m + 8); marks[m + 11] = dim;
+      look1[3] = 1.4;
+      look1.set(PAPER, 4); look1[7] = dim;
+      look1.set(n.kind === "ring" ? RING[n.line] : RUNNING, 8); look1[11] = dim;
+    }
+    for (let i = 2; i < MARK; i++) {
+      if (marks[m + i] === look1[i]) continue;
+      marks.set(look1.subarray(2), m + 2);
+      changed = true;
+      break;
     }
   }
-  blobs?.marks(marks, k);
+  return changed;
 }
 
 // The small node at a point on the screen, if any: within 12 px of it.
@@ -398,45 +448,67 @@ function shareOut(l, part, pieces) {
   }
   return { lines: l.lines, part, shares, bent };
 }
-// Each project's lines as last shared out; the layer of the piece that has
-// not moved, those of the pieces that have, and the bent lines' layer
-// while there are any; the shares drawn.
+// Each project's lines as last shared out, by its layout; the layer of the
+// piece that has not moved, those of the pieces that have, and the bent
+// lines' layer while there are any; the shares drawn.
 const ZERO = "translate(0 0)";
 const split = new WeakMap();
 let rest = null, moved = [], bentLayer = null, live = new Set();
-export function drawEdges() {
+// Which project's layout each node is in, for the layout it is of.
+let projectOf = new Map(), indexed = null;
+// The lines where the nodes are shown, or where they are after the nodes in
+// `ids` moved: only a project one of them is in is shared out again.
+export function drawEdges(ids) {
+  if (indexed !== positions) {
+    projectOf = new Map();
+    for (const l of laid.values()) for (const [id] of l.boxes) projectOf.set(id, l);
+    indexed = positions;
+  }
+  const touched = ids && new Set();
+  if (ids) for (const id of ids) { const l = projectOf.get(id); if (l) touched.add(l); }
   // The pieces: the nodes shown at one displacement from where they are
   // laid out, to a hundredth of a pixel, as two nodes' tweens round apart.
   // The one that has not moved first.
-  const pieces = [{ x: 0, y: 0, shares: [] }], bent = [];
-  const pieceAt = (x, y) => {
+  const pieces = [{ x: 0, y: 0, shares: [] }], bent = [], bends = new Set();
+  const pieceAt = ({ x, y }) => {
     let q = pieces.find((q) => Math.abs(q.x - x) < .01 && Math.abs(q.y - y) < .01);
     if (!q) pieces.push(q = { x, y, shares: [] });
     return q;
   };
   for (const l of laid.values()) {
-    const part = [], local = [], gears = [];
-    for (const [id, p] of l.boxes) {
-      const s = shown.get(id);
-      if (!s) { part.push(-1); continue; }
-      const q = pieceAt(s.x - p.x, s.y - p.y);
-      let j = local.indexOf(q);
-      if (j < 0) j = local.push(q) - 1;
-      part.push(j);
-      // A gear in its piece, where it is laid out.
-      const n = graph.nodes.get(id);
-      if (n?.kind === "chip" && !n.running && !s.card) gears.push([j, centre({ ...p, x: p.x - l.dx }), n]);
-    }
     let w = split.get(l);
-    if (!w || w.lines !== l.lines || !sameList(w.part, part)) split.set(l, w = shareOut(l, part, local.length));
-    for (const S of [...w.shares, w.bent]) {
-      if (S.dx === l.dx) continue;
-      S.dx = l.dx;
-      S.g?.setAttribute("transform", `translate(${S.dx} 0)`);
+    if (!w || w.boxes !== l.boxes || w.lines !== l.lines || !touched || touched.has(l)) {
+      // Its pieces' displacements (`at`), each node's piece, and its gears.
+      const part = [], at = [], gears = [];
+      for (const [id, p] of l.boxes) {
+        const s = shown.get(id);
+        if (!s) { part.push(-1); continue; }
+        const x = s.x - p.x, y = s.y - p.y;
+        let j = at.findIndex((d) => Math.abs(d.x - x) < .01 && Math.abs(d.y - y) < .01);
+        if (j < 0) j = at.push({ x, y }) - 1;
+        part.push(j);
+        // A gear in its piece, where it is laid out.
+        const n = graph.nodes.get(id);
+        if (n?.kind === "chip" && !n.running && !s.card) gears.push([j, centre({ ...p, x: p.x - l.dx }), n]);
+      }
+      if (!w || w.lines !== l.lines || !sameList(w.part, part)) w = shareOut(l, part, at.length);
+      w.boxes = l.boxes;
+      w.at = at;
+      split.set(l, w);
+      for (const S of [...w.shares, w.bent]) {
+        if (S.dx === l.dx) continue;
+        S.dx = l.dx;
+        S.g?.setAttribute("transform", `translate(${S.dx} 0)`);
+      }
+      const was = w.shares.map((S) => S.gears);
+      for (const S of w.shares) S.gears = [];
+      for (const [j, c, n] of gears) w.shares[j].gears.push({ colour: GEAR[n.end], x: c.x, y: c.y, radius: radius(n) });
+      // Gears as they were are the same gears, so a share whose gears are
+      // unchanged is not compared again each frame.
+      w.shares.forEach((S, j) => { if (sameGears(was[j], S.gears)) S.gears = was[j]; });
+      bends.add(w.bent);
     }
-    for (const S of w.shares) S.gears = [];
-    for (const [j, c, n] of gears) w.shares[j].gears.push({ colour: GEAR[n.end], x: c.x, y: c.y, radius: radius(n) });
-    w.shares.forEach((S, j) => { if (S.keys.length || S.gears.length) local[j].shares.push(S); });
+    w.shares.forEach((S, j) => { if (S.keys.length || S.gears.length) pieceAt(w.at[j]).shares.push(S); });
     if (w.bent.keys.length) bent.push(w.bent);
   }
   // Each piece to a layer: the one that has not moved to the one at rest;
@@ -464,7 +536,7 @@ export function drawEdges() {
     let restack = false;
     for (const S of shares) {
       next.add(S);
-      if (S.bent || !S.drawn || !sameGears(S.drawn, S.gears)) restack = drawShare(L, S) || restack;
+      if (S.bent ? bends.has(S) : S.drawn !== S.gears && (!S.drawn || !sameGears(S.drawn, S.gears))) restack = drawShare(L, S) || restack;
       restack ||= S.layer !== L;
     }
     if (restack) for (const S of shares) stack(L, S);
@@ -662,5 +734,5 @@ function centreOn(id) {
   if (!p) return;
   setFramed(false);
   const c = centre(p);
-  glide({ k: cam.k, x: innerWidth / 2 - c.x * cam.k, y: innerHeight / 2 - c.y * cam.k }, { T: 420 });
+  glide({ k: cam.k, x: windowSize.w / 2 - c.x * cam.k, y: windowSize.h / 2 - c.y * cam.k }, { T: 420 });
 }
