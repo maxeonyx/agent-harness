@@ -1,6 +1,6 @@
 import { $, el, lerp, panel, phone, reduced } from "./base.js";
 import { byId, centre, graph, look, positions, shown, view } from "./map.js";
-import { blobs, chrome, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
+import { blobs, chrome, chromeChanged, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
 import { closeNode, go, NEW, openId, saved } from "./card.js";
@@ -365,10 +365,12 @@ export function coverCheck() {
     under = { l: l + CORNER, t: t + CORNER, r: r - CORNER, b: b - CORNER };
   }
   blobs?.cover(under);
-  document.body.classList.toggle("covered", covered);
+  // What hides the bottom bar or moves the corner out of it changes what
+  // the marks keep clear of (`chrome`).
+  if (document.body.classList.contains("covered") !== covered) { document.body.classList.toggle("covered", covered); chromeChanged(); }
   const dock = covered ? $(".compose .dock", panel) : null;
-  if (dock && corner.parentElement !== dock) dock.append(corner);
-  if (!dock && corner.parentElement !== bottom) bottom.prepend(corner);
+  if (dock && corner.parentElement !== dock) { dock.append(corner); chromeChanged(); }
+  if (!dock && corner.parentElement !== bottom) { bottom.prepend(corner); chromeChanged(); }
 }
 
 // The card fits the window it is in, a phone's keyboard opening shrinks it,

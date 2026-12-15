@@ -25,7 +25,7 @@ export function renderGold() {
   placeGold();
 }
 function build(q) {
-  list.hidden = !q.length;
+  if (list.hidden !== !q.length) { list.hidden = !q.length; chromeChanged(); }
   size = null;
   ages = [];
   const few = !all && q.length > FEW + 1, items = few ? q.slice(0, FEW) : q;
@@ -53,9 +53,8 @@ function build(q) {
 // Arithmetic on the card's place and the list's size, measured once per
 // build, so it costs nothing on the frames the camera moves.
 export function placeGold() {
-  if (list.hidden) return;
   let side = "";
-  if (openId && cardShown) {
+  if (!list.hidden && openId && cardShown) {
     size ??= { w: list.offsetWidth, top: list.offsetTop, h: list.offsetHeight };
     const l = cam.x + cardShown.x * cam.k, t = cam.y + cardShown.y * cam.k;
     const r = l + cardShown.w * cam.k, b = t + cardShown.h * cam.k;
