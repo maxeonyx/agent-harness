@@ -274,7 +274,7 @@ impl Device {
     }
 
     /// Max starts a task in `role` in `mode`, as [`Device::chat`] does: a
-    /// standing one, such as the attention scheduler, waits for what its
+    /// standing one waits for what its
     /// context embodies to change rather than for him.
     pub fn start(
         &mut self,

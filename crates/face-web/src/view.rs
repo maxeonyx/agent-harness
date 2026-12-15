@@ -112,7 +112,6 @@ pub fn rows(
             json!({
                 "task": q.task.to_string(),
                 "since": q.since.0,
-                "why": q.why,
             })
         })
         .collect();
@@ -838,7 +837,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                 }
             }
         }
-        Fact::Ranking(r) => format!("queue ranked: {} placed", r.order.len()),
+        Fact::Ranking(_) => "an earlier build's ranking, ignored".into(),
         Fact::Focus(_) => "a face changed focus".into(),
         Fact::Page(id, PageEvent::Edited { .. }) => format!("{} edited its page", name(*id)),
         Fact::Page(id, PageEvent::Presented { .. }) => {

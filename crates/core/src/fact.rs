@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::attention::{Focus, Ranking};
+use crate::attention::Focus;
 use crate::build::Launched;
 use crate::call::CallEvent;
 use crate::delivery::{Content, Delivery};
@@ -160,8 +160,8 @@ pub enum Fact {
     Seen(Time),
     /// Max's words before they are a delivery.
     Draft(DeliveryId, DraftEvent),
-    /// The attention scheduler's (or Max's) whole new order of tasks.
-    Ranking(Ranking),
+    /// A word earlier builds said, which this one reads and ignores.
+    Ranking(Ignored),
     /// Which task the face stating it shows Max.
     Focus(Focus),
     /// A task's page changed or was shown to Max ([`crate::page`]). Stated
@@ -278,7 +278,7 @@ impl Fact {
                 DraftEvent::Text(text) | DraftEvent::Send { text, .. } => values.push(*text),
                 DraftEvent::Opened { session: _, at: _ } | DraftEvent::Discarded => {}
             },
-            Fact::Ranking(Ranking { order: _ }) => {}
+            Fact::Ranking(Ignored {}) => {}
             Fact::Focus(Focus { task: _ }) => {}
             Fact::Page(_, event) => event.values(&mut values),
             Fact::Feedback(_, _) => {}
@@ -324,6 +324,12 @@ impl Fact {
         values
     }
 }
+
+/// What an earlier build's word carried, read as nothing: a schema only
+/// adds words ([`harness_substrate::What`]), so a build keeps reading one
+/// it no longer says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ignored {}
 
 /// Facts one replica states together, with the bytes they name: what a
 /// record of the harness says ([`crate::schema::Harness`]).

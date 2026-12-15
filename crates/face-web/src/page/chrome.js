@@ -24,7 +24,7 @@ export async function notify(queue) {
   for (const q of queue) {
     const t = byId[q.task];
     if (before.has(q.task) || !t || !reg) continue;
-    reg.showNotification(t.name, { body: q.why || "Your turn", tag: t.id, data: t.id }).catch((e) => fail(`notifying that ${t.name} waits on Max`, e));
+    reg.showNotification(t.name, { body: "Your turn", tag: t.id, data: t.id }).catch((e) => fail(`notifying that ${t.name} waits on Max`, e));
   }
 }
 
