@@ -133,8 +133,21 @@ const targets = await evaluate(`[...D.nodeEls].map(([id, a]) => [id, a.querySele
 const step = Math.max(1, Math.floor(targets.length / taps)), chosen = targets.filter((_, i) => i % step === 0).slice(0, taps);
 if (!chosen.length) throw new Error("no node on screen to tap");
 
+// A node's centre on screen once the map has settled from the last close
+// (the camera may have moved it), or null if it is gone.
+async function settled(id) {
+  let was = null;
+  for (let i = 0; i < 50; i++) {
+    const r = await evaluate(`location.hash ? null : D.nodeEls.get(${JSON.stringify(id)})?.querySelector(".hit")?.getBoundingClientRect().toJSON() ?? null`);
+    if (r && was && r.x === was.x && r.y === was.y) return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    was = r;
+    await wait(100);
+  }
+  return null;
+}
 const CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "toplevel"];
 async function tap(t) {
+  Object.assign(t, await settled(t.id));
   await evaluate(`window.__f = []; (function f(n) { if (window.__f) { window.__f.push(n); requestAnimationFrame(f); } })(performance.now()); 1`);
   const events = [];
   const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
