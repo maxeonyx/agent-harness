@@ -801,22 +801,26 @@ export function layer(host) {
     camera(x, y, k) { cam = { x, y, k }; wake(); },
     // Which ball of box's blob the client point x, y is on, by name
     // ("centre", a satellite's or a control's), or null: each ball takes
-    // its visible disc grown by HIT.margin css px, and at least HIT.min
-    // across; where two take a point, the one whose edge is nearer has it.
+    // its visible disc, and around it its reach, the disc grown by
+    // HIT.margin css px and at least HIT.min across. A point on discs goes
+    // to the one whose edge is furthest; one only in reaches, to the one
+    // whose middle is nearest for its reach, so a small ball wedged between
+    // big ones keeps its share.
     at(box, x, y) {
       const i = boxes.indexOf(box);
       if (i < 0) return null;
       const b = box.getBoundingClientRect(), unit = b.width / (2 * SPAN);
       const cx = b.left + b.width / 2 - a.MID[2 * i] * unit, cy = b.top + b.height / 2 - a.MID[2 * i + 1] * unit;
-      let best = null, near = Infinity;
+      let on = null, inside = 0, best = null, near = Infinity;
       for (let k = 0; k <= NS; k++) {
         const r = a.R[(1 + NS) * i + k] * unit;
         if (r < 1) continue;
         const bx = k ? cx + a.X[NS * i + k - 1] * unit : cx, by = k ? cy + a.Y[NS * i + k - 1] * unit : cy;
-        const d = Math.hypot(x - bx, y - by);
-        if (d <= Math.max(r + HIT.margin, HIT.min / 2) && d - r < near) { near = d - r; best = k ? BALLS[k - 1] : "centre"; }
+        const d = Math.hypot(x - bx, y - by), reach = Math.max(r + HIT.margin, HIT.min / 2), name = k ? BALLS[k - 1] : "centre";
+        if (d <= r && r - d > inside) { inside = r - d; on = name; }
+        if (d <= reach && d / reach < near) { near = d / reach; best = name; }
       }
-      return best;
+      return on ?? best;
     },
     // The marks, MARK floats each, as they are now.
     marks(m, n) { marks = m; nmarks = n; marksVersion++; wake(); },

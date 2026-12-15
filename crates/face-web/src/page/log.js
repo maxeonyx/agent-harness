@@ -958,10 +958,15 @@ function showBlob(t) {
 // The ball of the blob a pointer is on, or null.
 const ballAt = (e) => (blobBox && !dock.hidden && !pane.classList.contains("loading") ? blobs.at(blobBox, e.clientX, e.clientY) : null);
 // Before anything under it sees the tap: a press on a ball focuses nothing
-// and selects nothing, and its click is the ball's alone.
-panel.addEventListener("pointerdown", (e) => { if (ballAt(e)) e.preventDefault(); }, true);
+// and selects nothing, and the click that ends it is the ball's alone. The
+// ball is the one under the press: a touch's click can land a few px away,
+// moved towards something the browser thinks clickable.
+let pressed = null;
+panel.addEventListener("pointerdown", (e) => { pressed = ballAt(e); if (pressed) e.preventDefault(); }, true);
+panel.addEventListener("pointercancel", () => { pressed = null; }, true);
 panel.addEventListener("click", async (e) => {
-  const ball = ballAt(e);
+  const ball = pressed;
+  pressed = null;
   if (!ball) return;
   e.preventDefault(); e.stopPropagation();
   const control = controls.find((c) => c.ball === ball);

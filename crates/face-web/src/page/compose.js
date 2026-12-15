@@ -258,7 +258,7 @@ export async function editMessage(session, at, text) {
     bound.set(session, id);
     shown(text);
     const open = [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
-    return working(byId[session]) ? [halt(byId[session]), ...open] : open;
+    return working(byId[session]) ? [...open, halt(byId[session])] : open;
   }, [value]);
   if (why) {
     local.delete(id); editing.delete(id);
