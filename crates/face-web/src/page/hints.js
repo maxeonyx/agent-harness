@@ -1,4 +1,4 @@
-import { el } from "./base.js";
+import { el, windowSize } from "./base.js";
 
 // ─── Hints ─────────────────────────────────────────────────────────────────
 // What a control does, shown when a mouse rests on it, in the page's own
@@ -38,7 +38,7 @@ function show() {
   hint.textContent = over.dataset.hint;
   hint.hidden = false;
   const r = over.getBoundingClientRect(), h = hint.getBoundingClientRect();
-  const x = Math.max(6, Math.min(innerWidth - h.width - 6, r.left + r.width / 2 - h.width / 2));
+  const x = Math.max(6, Math.min(windowSize.w - h.width - 6, r.left + r.width / 2 - h.width / 2));
   const y = r.top - h.height - 6 >= 6 ? r.top - h.height - 6 : r.bottom + 6;
   hint.style.left = `${x}px`;
   hint.style.top = `${y}px`;

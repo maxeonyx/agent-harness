@@ -1,4 +1,4 @@
-import { $, ago, el, gist, homePath, kTokens } from "./base.js";
+import { $, ago, el, gist, homePath, kTokens, windowSize } from "./base.js";
 import { byId, cardStatus, graph, isDone, look, parentOf } from "./map.js";
 import { drag } from "./camera.js";
 import { trouble } from "./draw.js";
@@ -170,14 +170,14 @@ function placeTip() {
   let x, y;
   if (f.pinned) {
     x = f.pinned.x; y = f.pinned.y;
-    if (x + w > innerWidth - 8) x -= w;
-    if (y + h > innerHeight - 8) y -= h;
+    if (x + w > windowSize.w - 8) x -= w;
+    if (y + h > windowSize.h - 8) y -= h;
   } else {
     const r = f.target.getBoundingClientRect();
     y = r.bottom + 8;
-    if (y + h > innerHeight - 8) y = r.top - h - 8;
+    if (y + h > windowSize.h - 8) y = r.top - h - 8;
     x = r.left + r.width / 2 - w / 2;
   }
-  tip.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, x))}px`;
-  tip.style.top = `${Math.max(8, Math.min(innerHeight - h - 8, y))}px`;
+  tip.style.left = `${Math.max(8, Math.min(windowSize.w - w - 8, x))}px`;
+  tip.style.top = `${Math.max(8, Math.min(windowSize.h - h - 8, y))}px`;
 }
