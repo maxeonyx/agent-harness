@@ -9,17 +9,18 @@
 #       where it was on the page, and the changed block flashes;
 #   (d) chat C streams a long reply while Max reads its page: the view
 #       stays where it was on the page;
-#   (e) the page's top edge, with the per-frame position recorded: a wheel
-#       fling (one long latched gesture, like a free-spinning wheel or a
-#       trackpad's swipe) and a finger fling up from 600 px down the page
-#       end at its top, never passing it or turning back; a fresh push up
-#       from there carries on into the history; and a push down from the
+#   (e) the page's top edge: a wheel fling (one long gesture, like a
+#       free-spinning wheel or a trackpad's swipe) and a finger fling up
+#       from 600 px down the page end at its top; a fresh push up from
+#       there carries on into the history; and a push down from the
 #       history, begun over the part of the page in view, takes the chat
-#       down onto the page and stops there. The phone runs at a quarter of
-#       the CPU's speed.
+#       down onto the page and stops there;
+#   (f) the same flings, from 1200 px down and at a quarter of the CPU's
+#       speed, as the screen shows them (demos/page-bottom/frames.mjs):
+#       no frame shows the history until the fresh pull.
 # Prints each measure (the page's top less the last entry's bottom; the
-# view's top less the page's; how often the page turned back on its way;
-# its furthest point above the page's top), screenshots into $SHOTS (default
+# view's top less the page's; the frames that showed the history),
+# screenshots and the flings' frames into $SHOTS (default
 # demos/page-bottom/shots.ignore), and fails if a measure is wrong. Runs on
 # the test brain `page-bottom` (dev/drive.mjs) on the scripted model, and
 # leaves it serving: `node dev/drive.mjs down --brain page-bottom` ends it.
@@ -74,12 +75,6 @@ at() { echo "(() => { const v = document.querySelector('.scroll'), h = document.
 above=$(at -300 h)
 mid=$(at -120 "[...h.querySelectorAll('h2')].find((e) => e.textContent === 'Section 12')")
 down=$(at 600 h)
-# From now, the view's top less the page's at every frame ...
-track="(() => { window.track = []; if (!window.tracking) { window.tracking = true; const f = () => { track.push($rel); requestAnimationFrame(f); }; requestAnimationFrame(f); } return 'tracking'; })()"
-# ... how often it turned back since, and its lowest since: how far above
-# the page's top the view went.
-turns='(() => { let n = 0, was = 0; for (let i = 1; i < track.length; i++) { const d = Math.sign(track[i] - track[i - 1]); if (d && was && d !== was) n++; if (d) was = d; } return n; })()'
-lowest='Math.min(...track)'
 # A page run's steps, one a line, come unquoted from the functions below.
 IFS=$'\n'; set -f
 # Each measure as `NAME VALUE`, for `get`.
@@ -107,11 +102,11 @@ drive page --timeout 90 --size 1280x900 open "$c" wait ".sheet h2" sleep 2500 \
   eval "$mid" sleep 500 $(m c0 "$rel") eval '"edit-now"' \
   wait ".sheet .flash" sleep 250 shot "$shots/flash.png" $(m c1 "$rel") eval '"stream-now"' \
   text "Line 5 of 60" $(m d0 "$rel") text "Line 60 of 60" sleep 500 $(m d1 "$rel") \
-  eval "$down" sleep 500 $(m e0 "$rel") eval "$track" \
-  $(wheel 450 3000 4000) sleep 1000 $(m fling "$rel") $(m fling.turns "$turns") $(m fling.lowest "$lowest") \
+  eval "$down" sleep 500 $(m e0 "$rel") \
+  $(wheel 450 3000 4000) sleep 1000 $(m fling "$rel") \
   sleep 600 $(wheel 450 800 1500) sleep 1000 $(m push "$rel") \
-  eval "$above" sleep 500 eval "$track" $(wheel 600 -1000 1500) sleep 1000 \
-  $(m onto "$rel") $(m onto.history "$history") $(m onto.turns "$turns") \
+  eval "$above" sleep 500 $(wheel 600 -1000 1500) sleep 1000 \
+  $(m onto "$rel") $(m onto.history "$history") \
   >"$out" 2>&1 &
 run=$!
 wait_for '"edit-now"' && drive say "$c" "tool page_edit {\"edits\": [{\"old\": \"Paragraph 12 of the page\", \"new\": \"Paragraph 12 of the page, edited while Max read it,\"}]}
@@ -125,12 +120,9 @@ check "(d) while 60 lines stream above" "$(get d0 "$o")" near "$(get c1 "$o")"
 check "(d) once they have streamed" "$(get d1 "$o")" near "$(get c1 "$o")"
 check "(e) desktop: 600 px down the page" "$(get e0 "$o")" near 600
 check "(e) desktop: after a 3000 px wheel fling up" "$(get fling "$o")" near 0
-check "(e) desktop: turns back on the way" "$(get fling.turns "$o")" le 0
-check "(e) desktop: lowest, above the page's top" "$(get fling.lowest "$o")" ge -2
 check "(e) desktop: after a fresh 800 px wheel push up" "$(get push "$o")" le -300
 check "(e) desktop: a 1000 px push down from the history, over the page" "$(get onto "$o")" ge -2
 check "(e) desktop: the history's bottom after it" "$(get onto.history "$o")" le 2
-check "(e) desktop: turns back on that way" "$(get onto.turns "$o")" le 0
 
 # (e) on a phone: a finger's fling, then a fresh pull. Chromium's own
 # touch gestures do not scroll a page under touch emulation, so each touch
@@ -147,20 +139,21 @@ touch() {
 }
 o=$(drive page --timeout 90 --size phone open "$c" wait ".sheet h2" sleep 2500 \
   cdp Emulation.setCPUThrottlingRate '{"rate": 4}' \
-  eval "$down" sleep 500 $(m e0 "$rel") eval "$track" \
-  $(touch 250 50 8) sleep 2500 $(m fling "$rel") $(m fling.turns "$turns") $(m fling.lowest "$lowest") \
+  eval "$down" sleep 500 $(m e0 "$rel") \
+  $(touch 250 50 8) sleep 2500 $(m fling "$rel") \
   sleep 500 $(touch 250 15 30) sleep 1500 $(m pull "$rel") \
-  eval "$above" sleep 500 eval "$track" $(touch 600 -40 8) sleep 2500 \
-  $(m onto "$rel") $(m onto.history "$history") $(m onto.turns "$turns") \
+  eval "$above" sleep 500 $(touch 600 -40 8) sleep 2500 \
+  $(m onto "$rel") $(m onto.history "$history") \
   | quiet)
 check "(e) phone: 600 px down the page" "$(get e0 "$o")" near 600
 check "(e) phone: after a 400 px finger fling up" "$(get fling "$o")" near 0
-check "(e) phone: turns back on the way" "$(get fling.turns "$o")" le 0
-check "(e) phone: lowest, above the page's top" "$(get fling.lowest "$o")" ge -2
 check "(e) phone: after a fresh 450 px pull" "$(get pull "$o")" le -200
 check "(e) phone: a 320 px fling down from the history, over the page" "$(get onto "$o")" ge -2
 check "(e) phone: the history's bottom after it" "$(get onto.history "$o")" le 2
-check "(e) phone: turns back on that way" "$(get onto.turns "$o")" le 0
+
+# (f) what the screen shows, frame by frame.
+port=$(cat "$at/port")
+for how in touch wheel; do node demos/page-bottom/frames.mjs "$port" "$c" "$how" "$shots/fling-$how" || { echo "FAIL (f) $how: see the lines above"; failed=1; }; done
 
 echo "shots in $shots; end the brain with: node dev/drive.mjs down --brain page-bottom"
 exit "$failed"
