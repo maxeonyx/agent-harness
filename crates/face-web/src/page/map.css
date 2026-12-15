@@ -6,15 +6,19 @@
 
   /* The map: an endless dotted ground, the world on it. */
   /* The ground is painted once per zoom and slid by less than a dot's spacing,
-     so a pan moves a picture rather than painting it again. */
+     so a pan moves a picture rather than painting it again; a zoom scales it,
+     so it is twice the screen, and camera.js paints it again past 2x. */
   #map { position: fixed; inset: 0; overflow: hidden; touch-action: none; cursor: grab; background-color: var(--ground); }
-  #grid { position: absolute; left: 0; top: 0; right: -80px; bottom: -80px; pointer-events: none;
-    background-image: radial-gradient(circle, rgba(20, 20, 19, .10) 1px, transparent 1.3px); }
+  #grid { position: absolute; left: 0; top: 0; width: calc(200vw + 160px); height: calc(200vh + 160px); pointer-events: none; transform-origin: 0 0;
+    background: radial-gradient(circle, rgba(20, 20, 19, .10) 1px, transparent 1.3px) 0 0 / 24px 24px; }
   #map.grabbing { cursor: grabbing; }
   #map.grabbing #panel { user-select: none; -webkit-user-select: none; }
   #under, #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   #world { z-index: 2; }
-  #map.moving #grid, #map.moving #under, #map.moving #world, #map.moving #panel { will-change: transform; }
+  /* Each layer is a picture the browser keeps (its 3D transform, camera.js),
+     so the camera moves it without drawing it again; while the zoom changes,
+     the hint has the browser scale the picture rather than draw it again. */
+  #map.zooming :is(#grid, #under, #world) { will-change: transform; }
   #nodes { user-select: none; -webkit-user-select: none; }
   #edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
   #empty { position: fixed; inset: 0; display: grid; place-content: center; color: var(--faint); font: 16px var(--serif); pointer-events: none; }

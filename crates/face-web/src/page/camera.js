@@ -1,6 +1,6 @@
 import { $, el, lerp, panel, phone, reduced } from "./base.js";
 import { byId, centre, graph, look, positions, shown, view } from "./map.js";
-import { blobs, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
+import { blobs, chrome, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
 import { closeNode, go, NEW, openId, saved } from "./card.js";
@@ -11,25 +11,60 @@ const map = $("#map"), world = $("#world"), under = $("#under"), grid = $("#grid
 export const nodesLayer = $("#nodes"), edgesLayer = $("#edges");
 export let cam = { x: 0, y: 0, k: 1 };
 export let framed = true;  // follows the map's growth until Max moves it himself
-// While the map moves it is a layer of its own, so the browser moves a
-// picture instead of drawing every frame. A layer keeps the zoom it was
-// drawn at, so at rest it goes, and the open card's text is drawn again at
-// the zoom it is read at, sharp.
-let resting = 0;
+// The map's layers each keep a picture the browser drew (their 3D
+// transform keeps them layers), so a pan only moves them. While the zoom
+// changes they hold the hint `will-change: transform` (`#map.zooming`), so
+// the browser scales their pictures rather than drawing them again each
+// frame: soft while it moves. Zooming in, the browser draws them finer
+// itself; once the zoom rests they lose the hint, so the browser draws them
+// again at the zoom they show, sharp, and frees the pictures drawn for
+// another. Zooming out, they lose it for a frame each time the zoom falls
+// to a quarter of the one they were drawn at, since a picture with far more
+// detail than it shows fills the memory. The ground's dots are scaled with
+// them, and painted again at their spacing at rest and past 2x.
+let resting = 0, shownK = 1, zooming = false, drawnK = 1, gridAt = 1, camMoves = 0;
 function applyCamera() {
   // Whole pixels, so the open card's text stays sharp.
   const x = Math.round(cam.x), y = Math.round(cam.y);
-  world.style.transform = under.style.transform = `translate(${x}px, ${y}px) scale(${cam.k})`;
+  world.style.transform = under.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${cam.k})`;
+  camMoves++;
+  if (cam.k !== shownK) {
+    if (!zooming) { zooming = true; drawnK = shownK; map.classList.add("zooming"); }
+    shownK = cam.k;
+    clearTimeout(resting); resting = setTimeout(rested, 150);
+    if (cam.k < drawnK / 4) {
+      drawnK = cam.k;
+      map.classList.remove("zooming");
+      requestAnimationFrame(() => requestAnimationFrame(() => { if (zooming) map.classList.add("zooming"); }));
+    }
+  }
   blobs?.camera(x, y, cam.k);
-  map.classList.add("moving");
-  clearTimeout(resting);
-  resting = setTimeout(() => map.classList.remove("moving"), 150);
-  const g = 24 * cam.k, size = `${g}px ${g}px`;
-  if (grid.style.backgroundSize !== size) grid.style.backgroundSize = size;
-  grid.style.transform = `translate(${(x % g + g) % g - g}px, ${(y % g + g) % g - g}px)`;
+  // The ground is twice the screen (map.css), so it covers it scaled to half.
+  if (cam.k / gridAt < .5 || cam.k / gridAt > 2) paintGrid();
+  // On whole pixels too, or the browser draws it again for each fraction.
+  const s = cam.k / gridAt, g = 24 * cam.k;
+  grid.style.transform = `translate3d(${Math.round((x % g + g) % g - g)}px, ${Math.round((y % g + g) % g - g)}px, 0) scale(${s})`;
   placeMarks();
   coverCheck();
   sleepCheck();
+}
+function paintGrid() {
+  gridAt = cam.k;
+  grid.style.backgroundSize = `${24 * cam.k}px ${24 * cam.k}px`;
+}
+// Drawing costs frames, so the zoom has rested only with no finger down and
+// two frames with no move, since a slow frame can hold back the gesture's
+// next events past the timer.
+function rested() {
+  const seen = camMoves;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (camMoves !== seen) return;
+    if (pointers.size) { resting = setTimeout(rested, 150); return; }
+    zooming = false;
+    map.classList.remove("zooming");
+    paintGrid();
+    applyCamera();
+  }));
 }
 // The map is moved only by the camera, never by the browser scrolling it to
 // show what has focus.
@@ -316,11 +351,12 @@ const lerpRect = (a, b, e) => ({ x: lerp(a.x, b.x, e), y: lerp(a.y, b.y, e), w: 
 // When the card would sit under the floating controls, those at the right
 // hide, and the usage and the build at the left join the card's bottom bar.
 const bottom = $("#bottom"), corner = $("#corner");
+// Where the corner ends in the bottom bar, kept while it is in the card's dock.
 let cornerRight = 0;
 export function coverCheck() {
-  if (corner.parentElement === bottom) cornerRight = corner.getBoundingClientRect().right;
   let covered = false;
   if (openId && cardShown) {
+    if (corner.parentElement === bottom) cornerRight = chrome().find((b) => b.el === corner)?.right ?? 0;
     const l = cam.x + cardShown.x * cam.k, r = l + cardShown.w * cam.k;
     const t = cam.y + cardShown.y * cam.k, b = t + cardShown.h * cam.k;
     covered = b > innerHeight - 60 && t < innerHeight && (l < cornerRight + 24 || r > innerWidth - 120);
@@ -462,6 +498,7 @@ function coast(trail, t) {
 // Everything that is moving, where it is going, now.
 document.addEventListener("visibilitychange", () => { if (document.hidden) settle(); });
 function settle() {
+  if (!anims.size) return;
   if (anims.has("coast")) glideCut();
   for (const a of anims.values()) { a.step(1); a.done(); }
   anims.clear();

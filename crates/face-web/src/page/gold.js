@@ -2,7 +2,7 @@ import { $, ago, el } from "./base.js";
 import { byId, view } from "./map.js";
 import { cam, cardShown } from "./camera.js";
 import { go, openId } from "./card.js";
-import { nodeEls, placeMarks } from "./draw.js";
+import { chromeChanged, nodeEls, placeMarks } from "./draw.js";
 
 // ─── Gold: what needs Max, in order ────────────────────────────────────────
 // His queue (the view's `queue`: the chats waiting on him, those the ranking
@@ -69,6 +69,7 @@ export function placeGold() {
   }
   if (list.dataset.side === side) return;
   list.dataset.side = side;
+  chromeChanged();
   list.classList.toggle("right", side === "right");
   list.classList.toggle("aside", side === "aside");
 }

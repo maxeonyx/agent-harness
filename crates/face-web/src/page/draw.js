@@ -1,6 +1,6 @@
 import { $, el, svgEl, when } from "./base.js";
 import { BIG, byId, centre, derive, glyph, graph, isDone, label, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
-import { cam, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
+import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, session, STATES } from "./blobs.js";
 import { GAP, LIFE, outline, polyline } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
@@ -365,6 +365,7 @@ export function render() {
   else if (openId) renderPanel();
   syncCompose();
   renderOthers();
+  chromeChanged();
   placeMarks();
 }
 
@@ -374,6 +375,18 @@ export function render() {
 // queue, the next one haloed; a click brings it to the middle of the
 // screen, where a click on it opens it.
 const marksEl = $("#marks"), markEls = new Map();
+// The boxes of the chrome over the map, each with its element: the bottom
+// bar's buttons and corner, and the gold list. Read once each time one
+// changes, never as the camera moves.
+let boxes = null;
+export function chromeChanged() { boxes = null; }
+export function chrome() {
+  return boxes ??= [...document.querySelectorAll("#bottom > :not(.spacer), #gold:not([hidden], .aside)")]
+    .map((el) => Object.assign(el.getBoundingClientRect().toJSON(), { el })).filter((r) => r.width > 0);
+}
+addEventListener("resize", chromeChanged);
+const resized = new ResizeObserver(chromeChanged);
+for (const e of [$("#bottom"), $("#gold"), $("#corner")]) resized.observe(e);
 export function placeMarks() {
   if (!view) return;
   // The marks run round a rectangle inset from the screen, clear of the
@@ -413,13 +426,12 @@ export function placeMarks() {
   };
   // A mark never covers what Max presses: one under the open card or the
   // bottom bar's buttons or the gold list or an archive card fades out.
-  const ui = [...document.querySelectorAll("#panel:not([hidden]), #bottom > :not(.spacer), #gold:not([hidden], .aside)")]
-    .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
-  for (const s of shown.values()) {
-    if (!s.card) continue;
-    const left = cam.x + s.x * cam.k, top = cam.y + s.y * cam.k;
-    ui.push({ left, top, right: left + s.w * cam.k, bottom: top + s.h * cam.k });
-  }
+  // What is in the world is where the camera puts it; what is on the
+  // screen is read once each time it changes, never as the camera moves.
+  const ui = [...chrome()];
+  const onScreen = (s) => { const left = cam.x + s.x * cam.k, top = cam.y + s.y * cam.k; return { left, top, right: left + s.w * cam.k, bottom: top + s.h * cam.k }; };
+  if (openId && cardShown) ui.push(onScreen(cardShown));
+  for (const s of shown.values()) if (s.card) ui.push(onScreen(s));
   const seen = new Set();
   for (const { id, x, y, s, no } of marks) {
     seen.add(id);
