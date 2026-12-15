@@ -64,6 +64,16 @@
      and nothing between it and a veil may start another. */
   #panel > .body { isolation: isolate; background: no-repeat 0 0; }
   .lane { overflow-x: clip; }
+  /* A chat's page ends its chat in a scroll of its own, a view tall at
+     most (sheet.js): the body is its size container. While the chat's
+     scroll is anywhere but its bottom, the page's is shut, so a gesture
+     over the part of it in view moves the chat, down onto the page. */
+  #panel > .body { container-type: size; }
+  .leaf { max-height: 100cqh; overflow-y: auto; scroll-timeline: --page y; }
+  @supports (animation-timeline: scroll()) {
+    .leaf { animation: shut linear; animation-timeline: --chat; animation-range: 0% calc(100% - 1px); }
+  }
+  @keyframes shut { from, to { overflow-y: hidden; } }
   /* Each block of text in the window, whatever it is (a turn of the chat, a
      part of a page), stands on a veil over the painting (theme.js
      `pageVeil`): a lighten or darken with a colour that keeps every ink the
@@ -297,13 +307,15 @@
      The canvas draws the blob once, at 128 px, with its centre 52 px above
      the line; docked it is 72 px with its centre 22 px above it (its
      controls kept legible, so the dock has room round it), and a
-     log that does not scroll leaves it big. Nothing here takes a tap: a
+     log that does not scroll leaves it big. A page that scrolls ends the
+     chat in its own scroll (sheet.js), and the end with it: its timeline,
+     the later, is the one that docks the blob. Nothing here takes a tap: a
      tap is a ball's only on that ball (`log.js`), and the pointer shows it. */
-  #panel { timeline-scope: --end; }
-  .pane > .scroll { scroll-timeline: --end y; }
-  .scroll > .end { height: 72px; }
+  #panel { timeline-scope: --chat, --page; }
+  .pane > .scroll { scroll-timeline: --chat y; }
+  .end { height: 72px; }
   .pane:not(:has(> .dock[hidden])) .log { padding-bottom: 0; }
-  .pane:has(> .dock[hidden]) > .scroll > .end { display: none; }
+  .pane:has(> .dock[hidden]) .end { display: none; }
   .pane > .dock {
     position: absolute; left: 50%; bottom: 0; z-index: 3; display: grid; place-items: center; width: 192px; height: 192px; margin-left: -96px; pointer-events: none;
     transform: translateY(calc(50% - 52px));
@@ -313,7 +325,7 @@
   .pane.loading > .dock { bottom: calc(50% - 52px); }
   #panel[data-ball], #panel[data-ball] * { cursor: pointer; }
   @supports (animation-timeline: scroll()) {
-    .pane > .dock { animation: dock linear both; animation-timeline: --end; animation-range: calc(100% - 72px) 100%; }
+    .pane > .dock { animation: dock linear both, dock linear both; animation-timeline: --chat, --page; animation-range: calc(100% - 72px) 100%; }
   }
   @keyframes dock { from { transform: translateY(calc(50% - 22px)) scale(calc(72 / 128)); } }
   .exact-entry { margin: 0 0 1em; }

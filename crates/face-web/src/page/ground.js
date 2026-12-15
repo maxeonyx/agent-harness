@@ -1,4 +1,4 @@
-import { $, ahead, el, fail, logEl, panel, scrollEl } from "./base.js";
+import { $, ahead, el, fail, leafEl, logEl, panel, scrollEl } from "./base.js";
 import { paint, paints } from "./painter.js";
 import { hash, load, paintedInks, veilStyle, wear } from "./theme.js";
 
@@ -166,9 +166,10 @@ function nearOnly(everyBlock) {
   near = now;
 }
 let moved = false;
-scrollEl.addEventListener("scroll", () => {
+const scrolled = () => {
   if (!moved) requestAnimationFrame(() => { moved = false; nearOnly(false); });
   moved = true;
-}, { passive: true });
+};
+for (const box of [scrollEl, leafEl]) box.addEventListener("scroll", scrolled, { passive: true });
 const grows = new ResizeObserver(() => nearOnly(true));
 for (const el of [scrollEl, ...holders]) grows.observe(el);

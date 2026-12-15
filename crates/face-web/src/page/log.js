@@ -1,4 +1,4 @@
-import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
+import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
 import { byId, glyph, isDone, look, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
@@ -6,7 +6,7 @@ import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
 import { controlsOf, halt } from "./actions.js";
-import { renderSheet, sheetMoved, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
+import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
 const contexts = new Map();
@@ -56,7 +56,7 @@ export async function renderLog(t) {
   // A page opens at its top once its chat is drawn above it; a version
   // that comes while the chat is open leaves Max where he is.
   else if (fresh && drawn) {
-    if (!s.shown) { pinned = false; s.follow = false; scrollTo(sheetTop()); }
+    if (!s.shown) { s.follow = false; toSheet(false); }
     sheetSeen(t);
   }
   // What is in sight of where it lands draws (`sight`).
@@ -96,7 +96,7 @@ async function landAt(s) {
     const at = want === id ? before.pop() : after || before.pop();
     if (!at) return;
     pinned = false;
-    scrollTo(scrollEl.scrollTop + at.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - (scrollEl.clientHeight - at.offsetHeight) / 2);
+    scrollEl.scrollTop = scrollEl.scrollTop + at.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - (scrollEl.clientHeight - at.offsetHeight) / 2;
     at.classList.remove("revealed"); void at.offsetWidth; at.classList.add("revealed");
     at.addEventListener("animationend", () => at.classList.remove("revealed"), { once: true });
     return;
@@ -129,7 +129,7 @@ async function drawn(s, id) {
 // A placeholder drawn as scrolling up to it would, so sight() keeps it drawn
 // rather than unloading it as far away.
 function reach(p) {
-  scrollTo(scrollEl.scrollTop + p.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top);
+  scrollEl.scrollTop = scrollEl.scrollTop + p.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
   p.draw();
 }
 
@@ -511,7 +511,6 @@ function swap(old, now) {
 // moves the log, so the lowest is drawn first and the rest are measured
 // again. One FAR screens away goes back to its placeholder.
 const PASSED = 1, FAR = 3;
-export function scrollTo(top) { scrollEl.scrollTop = top; sheetMoved(); }
 function sight(passed = PASSED) {
   const v = scrollEl.getBoundingClientRect(), far = FAR * v.height;
   for (const b of logEl.querySelectorAll(".replaced")) {
@@ -529,7 +528,7 @@ scrollEl.addEventListener("scroll", () => sight(), { passive: true });
 function keep(anchor, change) {
   const y = anchor.getBoundingClientRect().top;
   change();
-  scrollTo(scrollEl.scrollTop + anchor.getBoundingClientRect().top - y);
+  scrollEl.scrollTop = scrollEl.scrollTop + anchor.getBoundingClientRect().top - y;
 }
 
 // Words in a bubble on the right: Max's, or what his user is to an agent.
@@ -648,7 +647,7 @@ function toolRow(s, b, t) {
   // A present: the page it put in front of Max, as it stands now.
   if (b.name === "present" && t.page) {
     const open = icon("open", "open-file", "Go to the page");
-    open.onclick = (e) => { e.stopPropagation(); s.follow = pinned = false; scrollTo(sheetTop()); };
+    open.onclick = (e) => { e.stopPropagation(); s.follow = false; toSheet(false); };
     line.insertBefore(open, line.lastChild);
   }
   // What a spawn or add_sibling started, under its parameters.
@@ -1061,11 +1060,14 @@ panel.addEventListener("pointermove", (e) => {
 // stay big enough to read: the share of the scroll's last 72 px in view.
 const docking = CSS.supports("animation-timeline: scroll()") && new IntersectionObserver(([e]) => blobSession.scaled(72 / 128 + e.intersectionRatio * (1 - 72 / 128)),
   { root: scrollEl, threshold: [...Array(13).keys()].map((k) => k / 12) });
-if (docking) docking.observe($(".end", scrollEl));
+if (docking) docking.observe($(".end", panel));
 // How loud Max is while he dictates, 0 to 1; null when he is not.
 export const hear = (level) => blobSession.hear(level);
 const below = () => scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-const toBottom = () => { pinned = true; scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" }); };
+const toBottom = () => {
+  pinned = true;
+  for (const box of [scrollEl, leafEl]) box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+};
 function unread(t) {
   const c = mandateCard(`From ${byId[t.owner]?.name || "its owner"}`);
   $(".body", c).append(markdown(t.mandate || ""));
@@ -1083,8 +1085,9 @@ function mandateCard(title) {
 // The log keeps to its bottom while Max is there, so live text scrolls into
 // view; once he scrolls up, by however little, it stays where he is, so a
 // finger dragging the log up is never pulled back down. Reaching the bottom
-// again keeps to it. Reading the page, below the history, he stays where he
-// is on it while the history grows above.
+// again keeps to it. The page, below the history, is at its bottom, so
+// reading it keeps the history's bottom, and he stays where he is on the page
+// while the history grows above (sheet.js).
 let pinned = true, lastTop = 0;
 function following() {
   const top = scrollEl.scrollTop;
@@ -1094,14 +1097,13 @@ function following() {
   return pinned;
 }
 function stick(change) {
-  const atBottom = following() || logState?.follow, page = sheetTop();
-  if (!atBottom && page != null && page <= scrollEl.scrollTop + 1) return keep($(".sheet", panel), change);
+  const atBottom = following() || logState?.follow;
   change();
+  if (!atBottom) return;
+  scrollEl.scrollTop = scrollEl.scrollHeight;
   // Followed to where its reading starts: a page not yet landed on, at its
   // top; otherwise the live end.
-  const top = logState?.follow && sheetUnseen(byId[logState.id]) ? sheetTop() : null;
-  if (top != null) pinned = false;
-  if (atBottom) { scrollTo(top ?? scrollEl.scrollHeight); if (logState) logState.follow = false; }
+  if (logState?.follow) { toSheet(!sheetUnseen(byId[logState.id])); logState.follow = false; }
 }
 scrollEl.addEventListener("scroll", following, { passive: true });
 
