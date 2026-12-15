@@ -22,7 +22,7 @@ export const kTokens = (n) => n == null ? "?" : n < 1000 ? `${n}` : n < 1e6 ? `$
 // A failure the page handles by showing something else, reported as well, to
 // the brain's log (the first script in head.html): `doing` is what the page
 // was trying to do.
-export const fail = (doing, e) => reportError(Object.assign(new Error(String(e), { cause: e }), { doing }));
+export const fail = (doing, e) => reportError(Object.assign(new Error(e?.message ?? String(e), { cause: e }), { doing }));
 // The JSON at `url`; `fallback` after reporting why not.
 export const getJson = (url, doing, fallback) => fetch(url)
   .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
