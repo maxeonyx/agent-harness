@@ -1,4 +1,4 @@
-import { $, el, svgEl, when } from "./base.js";
+import { $, el, svgEl, when, windowSize } from "./base.js";
 import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, session, STATES } from "./blobs.js";
@@ -519,11 +519,13 @@ export async function rebuild() {
   return true;
 }
 // The map again when the next finished project's fold falls due, and not
-// before: a timer can fire early.
-let foldTimer = null;
-function foldWhenDue() {
+// before: a timer can fire early. Set again only when that moves.
+let foldTimer = null, timerFor = Infinity;
+function foldWhenDue(early = false) {
+  if (foldsAt === timerFor && !early) return;
   clearTimeout(foldTimer);
-  if (foldsAt < Infinity) foldTimer = setTimeout(() => (Date.now() >= foldsAt ? refresh() : foldWhenDue()), foldsAt - Date.now());
+  timerFor = foldsAt;
+  if (foldsAt < Infinity) foldTimer = setTimeout(() => (Date.now() >= foldsAt ? refresh() : foldWhenDue(true)), foldsAt - Date.now());
 }
 // The map redrawn from the view. It resolves once a layout that began after
 // the call has landed, so a caller can rely on what this view put there:
@@ -602,14 +604,14 @@ export function placeMarks() {
   // The marks run round a rectangle inset from the screen, clear of the
   // bottom bar; each sits where the line from the middle to its node crosses
   // it, so it slides as the camera moves, round corners too.
-  const m = 20, l = m, t = m, r = innerWidth - m, b = innerHeight - m - 40;
-  const w = r - l, h = b - t, P = 2 * (w + h), ox = innerWidth / 2, oy = (t + b) / 2;
+  const m = 20, l = m, t = m, r = windowSize.w - m, b = windowSize.h - m - 40;
+  const w = r - l, h = b - t, P = 2 * (w + h), ox = windowSize.w / 2, oy = (t + b) / 2;
   const marks = [];
   (view.queue || []).forEach((q, i) => {
     const id = q.task, p = shown.get(id);
     if (!p || id === openId) return;
     const c = centre(p), x = cam.x + c.x * cam.k, y = cam.y + c.y * cam.k;
-    if (x >= 0 && x <= innerWidth && y >= 0 && y <= innerHeight) return;
+    if (x >= 0 && x <= windowSize.w && y >= 0 && y <= windowSize.h) return;
     const dx = x - ox, dy = y - oy, f = Math.min(Math.abs(w / 2 / dx), Math.abs(h / 2 / dy));
     const ex = ox + dx * f, ey = oy + dy * f;
     // Distance along the perimeter, clockwise from the top left corner.
