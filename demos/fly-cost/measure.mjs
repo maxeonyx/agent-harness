@@ -23,7 +23,8 @@
 // JS functions that took the most of the tap's CPU. --check fails unless
 // every tap opened its card and every frame callback fits one 60 Hz frame
 // of the CPU unslowed (67 ms slowed 4x).
-// --shots DIR saves the map at rest and each card open, after its fly.
+// --shots DIR saves the map at rest, and after each card's fly open and
+// its close.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -155,6 +156,7 @@ async function tap(t) {
   listeners.delete(collect);
   await evaluate("window.__f = null; K.closeNode(); 1");
   await wait(1200);
+  if (shots) await shot(`${t.id}-closed.png`);
   // The fly: the frames after the touch ended, while anything moved.
   const frames = opened[1].filter((n) => n > t0 + 60);
   const gaps = frames.slice(1).map((n, i) => n - frames[i]).slice(0, 30);
