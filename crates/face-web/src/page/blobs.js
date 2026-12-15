@@ -452,8 +452,12 @@ void main() {
 }`;
 
 // ─── The compaction track ──────────────────────────────────────────────────
-// Marching squares over an n x n grid of the field at one level, keeping only
-// its longest loop. Scratch sized for the finest grid, reused by every layer.
+// Marching squares over a grid of the field at one level, keeping only its
+// longest loop. The grid covers the balls wherever they reach, as the quad
+// they are drawn on does, so the loop is the whole outline drawn: on the
+// lattice of a TN-cell grid across the box, coarser only where the balls
+// reach so far past the box that it would take more than TN cells a side.
+// Scratch sized for that, reused by every layer.
 const TN = 64, TM = TN + 1, TE = 2 * TM * TM;
 const tVal = new Float32Array(TM * TM), tNb = new Int32Array(2 * TE), tPx = new Float32Array(TE), tPy = new Float32Array(TE), tSeen = new Uint8Array(TE);
 let loopA = new Float32Array(2 * TE), loopB = new Float32Array(2 * TE);
@@ -469,11 +473,11 @@ function fieldAt(x, y) {
   }
   return f;
 }
-let tstep = 0;
+let tstep = 0, tx = 0, ty = 0; // the grid's cell, and its first point
 // Edge ids: 2 * vertex + 0 for the edge going right, + 1 for the edge going down.
 function cross(e, i, j, a, b, di, dj) {
   const k = a / (a - b);
-  tPx[e] = -SPAN + (i + di * k) * tstep; tPy[e] = -SPAN + (j + dj * k) * tstep;
+  tPx[e] = tx + (i + di * k) * tstep; tPy[e] = ty + (j + dj * k) * tstep;
   return e;
 }
 function link(a, b) { tNb[2 * a + (tNb[2 * a] >= 0)] = b; tNb[2 * b + (tNb[2 * b] >= 0)] = a; }
@@ -483,23 +487,23 @@ function loopLength(L, n) {
   return s;
 }
 // The longest loop's points into loopB; returns how many.
-function longestLoop(n, lv) {
-  const m = n + 1, E = 2 * m * m;
-  tstep = 2 * SPAN / n;
-  // Only within the balls' bounds, grown by the level and the smooth
-  // minimum's reach: everywhere else is outside.
-  let x0 = SPAN, x1 = -SPAN, y0 = SPAN, y1 = -SPAN;
+function longestLoop(lv) {
+  // The balls' bounds, grown by the level and the smooth minimum's reach:
+  // everywhere beyond is outside. The grid holds them and a cell more each
+  // side, so its edge is outside too.
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (let b = 0; b < ball.length; b += 3) {
     const r = ball[b + 2] + lv + K / 4;
     if (ball[b + 2] < .005) continue;
     x0 = Math.min(x0, ball[b] - r); x1 = Math.max(x1, ball[b] + r); y0 = Math.min(y0, ball[b + 1] - r); y1 = Math.max(y1, ball[b + 1] + r);
   }
-  const i0 = clamp(Math.floor((x0 + SPAN) / tstep), 0, n), i1 = clamp(Math.ceil((x1 + SPAN) / tstep), 0, n);
-  const j0 = clamp(Math.floor((y0 + SPAN) / tstep), 0, n), j1 = clamp(Math.ceil((y1 + SPAN) / tstep), 0, n);
-  tVal.fill(1, 0, m * m);
-  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) tVal[j * m + i] = fieldAt(-SPAN + i * tstep, -SPAN + j * tstep) - lv;
+  tstep = Math.max(2 * SPAN / TN, Math.max(x1 - x0, y1 - y0) / (TN - 3));
+  const i0 = Math.floor(x0 / tstep) - 1, j0 = Math.floor(y0 / tstep) - 1;
+  const nx = Math.ceil(x1 / tstep) + 1 - i0, ny = Math.ceil(y1 / tstep) + 1 - j0, m = nx + 1, E = 2 * m * (ny + 1);
+  tx = i0 * tstep; ty = j0 * tstep;
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) tVal[j * m + i] = fieldAt(tx + i * tstep, ty + j * tstep) - lv;
   tNb.fill(-1, 0, 2 * E); tSeen.fill(0, 0, E);
-  for (let j = Math.max(0, j0 - 1); j < Math.min(n, j1 + 1); j++) for (let i = Math.max(0, i0 - 1); i < Math.min(n, i1 + 1); i++) {
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const a0 = tVal[j * m + i], a1 = tVal[j * m + i + 1], a2 = tVal[(j + 1) * m + i + 1], a3 = tVal[(j + 1) * m + i];
     const v0 = a0 < 0, v1 = a1 < 0, v2 = a2 < 0, v3 = a3 < 0;
     if (v0 === v1 && v1 === v2 && v2 === v3) continue;
@@ -1053,13 +1057,13 @@ export function layer(host) {
       if (!moved) return;
       T.set(ball, t0); a.PIPS[i] = pips; a.HOLLOW[i] = +s.hollow;
       if (pips > 0) {
-        const m = longestLoop(TN, TRACK_LEVEL), placed = m ? placeDots(m, pips, TRACK_PITCH) : 0;
+        const m = longestLoop(TRACK_LEVEL), placed = m ? placeDots(m, pips, TRACK_PITCH) : 0;
         if (dotsOf[i].length < 2 * placed) dotsOf[i] = new Float32Array(2 * placed);
         for (let d = 0; d < placed; d++) { dotsOf[i][2 * d] = dotX[d]; dotsOf[i][2 * d + 1] = dotY[d]; }
         a.NDOTS[i] = placed;
       } else a.NDOTS[i] = 0;
       if (s.hollow) {
-        const m = longestLoop(TN, 0), np = m ? outline(m) : 0;
+        const m = longestLoop(0), np = m ? outline(m) : 0;
         if (outlines[i].length < 3 * np) outlines[i] = new Float32Array(6 * np);
         outlines[i].set(line.subarray(0, 3 * np));
         a.NPTS[i] = np;
