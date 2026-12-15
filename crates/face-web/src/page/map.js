@@ -497,10 +497,7 @@ export let shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tween
 export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits), with its sheet and the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
 let shape = [];
-export const laid = new Map();      // a project's layout input, as JSON -> its layout, with its `boxes` and `lines` where it sits
-// The colours of lines: an agent's, an old version's, a call's, Max's, and
-// a result done or not. Solid, so nothing shows through anything.
-export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };
+export const laid = new Map();      // a project's layout input, as JSON -> it laid out (layout.js's `project`), with its `boxes` where it sits
 // A project's nodes, as layout.js takes them, and that as JSON (`sig`),
 // kept for the project and the widths it was measured in. A leg still
 // going ends at the latest time the project knows, so its layout is a
@@ -592,23 +589,12 @@ function place(parts, sigs, was, landed) {
     const l = was.get(p.sig) ?? landed.get(p.sig);
     laid.set(p.sig, l);
     // Its boxes where it sits, dx to the right of its own frame, kept while
-    // it sits there; its lines in its own frame, kept with it, so they are
-    // drawn once wherever it sits.
+    // it sits there; its lines are in its own frame, so they are drawn once
+    // wherever it sits.
     const dx = x - l.x0;
     if (l.dx !== dx) {
       l.dx = dx;
       l.boxes = p.ns.map((n) => { const q = l.at.get(n.id), r = n.lo - 3; return [n.id, { x: q.x + dx - r, y: q.y - n.top, w: 2 * r, h: n.top + n.foot, top: n.top }]; });
-    }
-    if (!l.lines) {
-      const by = new Map(p.ns.map((n) => [n.id, n]));
-      // Dashed into what is planned, but for a solid one's line from its
-      // own leg. A line takes its life's colour and keeps it: a life's own
-      // line and its start the colour into the dot it reaches, an old
-      // version's faint, a result how its life ended.
-      const planned = (id) => by.get(id).kind === "planned";
-      const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
-      const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
-      l.lines = l.edges.map((e) => [`${e.from}>${e.to}`, { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) }]);
     }
     for (const [id, b] of l.boxes) positions.set(id, b);
     for (const [k, r] of l.lines) routes.set(k, r);

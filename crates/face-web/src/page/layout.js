@@ -720,3 +720,42 @@ export function outline(P, W) {
   });
   return `M${left.join("L")}L${right.reverse().join("L")}Z`;
 }
+// A line's paths, as laid out, or with its points moved by `at` and those
+// of the lines over it by `ats`: its taper's outline or its stroke (`d`),
+// its centre if it is dashed (`mid`), and the bands its sheet's mask erases
+// round the lines over it, stroked (`s`) and filled (`f`).
+export function paths(r, at = null, ats = []) {
+  const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
+  r.gaps.forEach((g, i) => {
+    const Q = ats[i] ? g.P.map(ats[i]) : g.P;
+    if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP));
+    else out.s += polyline(Q);
+  });
+  return out;
+}
+
+// ─── A project, laid out and its lines drawn ───────────────────────────────
+// The colours of lines: an agent's, an old version's, a call's, Max's, and
+// a result done or not. Solid, so nothing shows through anything.
+export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };
+// A project's nodes laid out: where each is (`at`), how far the project
+// reaches, across from `x0` to `x1` and down to `y1`, and each edge's line
+// as drawn, keyed "from>to": its points and widths, sheet, gaps, colour,
+// whether it is dashed, and its `paths` as laid out. Dashed into what is
+// planned, but for a solid one's line from its own leg. A line takes its
+// life's colour and keeps it: a life's own line and its start the colour
+// into the dot it reaches, an old version's faint, a result how its life
+// ended.
+export function project(ns) {
+  const { at, edges } = layOut(ns), by = new Map(ns.map((n) => [n.id, n]));
+  let x0 = Infinity, x1 = -Infinity, y1 = 0;
+  for (const n of ns) { const q = at.get(n.id); x0 = Math.min(x0, q.x - n.lo); x1 = Math.max(x1, q.x + n.hi); y1 = Math.max(y1, q.y + n.along / 2); }
+  const planned = (id) => by.get(id).kind === "planned";
+  const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
+  const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
+  const lines = edges.map((e) => {
+    const r = { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
+    return [`${e.from}>${e.to}`, Object.assign(r, paths(r))];
+  });
+  return { at, lines, x0, x1, y1 };
+}

@@ -1,8 +1,8 @@
 import { $, el, svgEl, when, windowSize } from "./base.js";
-import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
+import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, session, STATES } from "./blobs.js";
-import { GAP, LIFE, outline, polyline } from "./layout.js";
+import { GAP, LIFE, LINE, paths } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
 import { notify, renderUsage } from "./chrome.js";
 import { renderBuilds } from "./builds.js";
@@ -298,16 +298,8 @@ function bend(key) {
 }
 // A line where it is shown, or as laid out (`bent` false): its paths.
 function line(key, r, bent) {
-  const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over)), still = !at && ats.every((a) => !a);
-  if (still && r.d) return r;
-  const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
-  r.gaps.forEach((g, i) => {
-    const Q = ats[i] ? g.P.map(ats[i]) : g.P;
-    if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP));
-    else out.s += polyline(Q);
-  });
-  if (still) Object.assign(r, out);
-  return out;
+  const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over));
+  return !at && ats.every((a) => !a) ? r : paths(r, at, ats);
 }
 const ink = (r) => (r.W ? { fill: r.colour } : { fill: "none", stroke: r.colour, "stroke-width": LIFE, "stroke-linejoin": "round" });
 const everywhere = { x: -1e5, y: -1e5, width: 2e5, height: 2e5 };
