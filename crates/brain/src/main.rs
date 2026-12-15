@@ -365,6 +365,29 @@ fn passed(pathway: Pathway, took: Duration) {
     outln!("gate: {pathway}: passed in {:.1}s", took.as_secs_f64());
 }
 
+/// Read and write at the lowest best-effort priority on every thread of
+/// this process while `low` (threads started later inherit it), and at the
+/// default again after. A disk scheduler that has no priorities, such as
+/// `none`, ignores it.
+fn yield_the_disk(low: bool) {
+    const ONE_THREAD: libc::c_int = 1; // IOPRIO_WHO_PROCESS
+    const BEST_EFFORT_LOWEST: libc::c_int = (2 << 13) | 7;
+    let priority = if low { BEST_EFFORT_LOWEST } else { 0 };
+    let Ok(threads) = std::fs::read_dir("/proc/self/task") else {
+        return;
+    };
+    for thread in threads.flatten() {
+        if let Some(tid) = thread
+            .file_name()
+            .to_str()
+            .and_then(|t| t.parse::<libc::c_int>().ok())
+        {
+            // SAFETY: ioprio_set takes three integers and touches no memory.
+            unsafe { libc::syscall(libc::SYS_ioprio_set, ONE_THREAD, tid, priority) };
+        }
+    }
+}
+
 fn run() -> Result<(), Failed> {
     let taking = handover::take()?;
     let mut args = std::env::args().skip(1);
@@ -457,6 +480,12 @@ fn run() -> Result<(), Failed> {
     // the scripted model, which sends nothing on the login, so a test
     // brain or a rehearsal's scratch brain on no login runs as before.
     let signed_out = every.as_deref() != Some(SCRIPTED) && !login.signed_in().unwrap_or(true);
+    // A rehearsal and a candidate fold the whole database beside the live
+    // brain, which needs the disk to keep serving Max.
+    let gating = check.is_some() || start == Start::Candidate;
+    if gating {
+        yield_the_disk(true);
+    }
     // An installed start makes a new database if none is there.
     let installed = match (&check, start) {
         (None, Start::Installed) => {
@@ -577,6 +606,9 @@ fn run() -> Result<(), Failed> {
             (decider, opening)
         }
     };
+    if gating {
+        yield_the_disk(false);
+    }
     let inbox = Inbox::new();
     inbox.signals()?;
     face.open(inbox.include());
