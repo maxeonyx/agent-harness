@@ -461,7 +461,7 @@ struct Learned {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Scope {
     /// Max's own scope. It never closes: the tasks he starts live in it, and
-    /// so do resumes and standing tasks such as the attention scheduler.
+    /// so do resumes and standing tasks.
     Max,
     /// The scope the spawn call opened. Its members are the tasks the call
     /// created, the siblings they added, and any aside Max opened on the
@@ -585,9 +585,8 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// faces Max and holds the [`crate::limb::MAX`] tool set.
 ///
 /// **Concept.** The one difference between an autonomous subagent, a chat
-/// with Max, and a standing agent such as the attention scheduler. A
-/// standing task does not face Max: it reaches him only through what its
-/// role's sets do, as the scheduler does through the queue's order. Each
+/// with Max, and a standing agent. A standing task does not face Max: it
+/// reaches him only through what its role's sets do. Each
 /// time it wakes it starts again on a fresh root, which the harness makes
 /// ([`Compaction::by`] empty): the root shows what it watches as it is now,
 /// and what it did on earlier wakes is there in its effects, so a wake costs

@@ -472,8 +472,8 @@ pub struct Description {
 /// Max to each agent for its part.
 ///
 /// What an answer unblocks is its step and every step after it
-/// ([`Step::after`]): how the queue ranks an ask, since some unblock hours
-/// of agent work and others unblock nothing.
+/// ([`Step::after`]), since some unblock hours of agent work and others
+/// unblock nothing.
 ///
 /// Drawn by relevance: each step is one line, its mark, its title and
 /// where it stands; the steps in play add their body and asks; the steps

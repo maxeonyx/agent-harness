@@ -258,7 +258,7 @@ pub enum AskState {
 
 /// One thing Max owes, as his queue lists it.
 ///
-/// **Concept.** The queue's unit, which `attention::Ranked` names. A task
+/// **Concept.** The queue's unit. A task
 /// waiting on him with open asks is listed by its asks, one per thing to
 /// do, each drawn whole since it carries its own frame, so an ask the agent
 /// made in the background reaches him while it works. A task waiting with

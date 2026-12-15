@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use harness_core::attention::{Focus, Ranked, Ranking};
+use harness_core::attention::Focus;
 use harness_core::delivery::{Content, Delivery};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{DeliveryId, ModelCallId, TaskId};
@@ -164,20 +164,8 @@ fn main() {
     say("both wait on Max; his queue, oldest first:");
     print_queue(&max);
 
-    title("reorder the queue: the second to the top");
-    let order: Vec<Ranked> = queue(&max)
-        .into_iter()
-        .rev()
-        .map(|(task, _)| Ranked {
-            task,
-            why: "placed by you".into(),
-        })
-        .collect();
-    let ranked = say_facts(&mut max, vec![Fact::Ranking(Ranking { order })]);
-    verdict(&mut max, "the ranking", ranked);
-    print_queue(&max);
     let (top, other) = match queue(&max)[..] {
-        [(top, _), (other, _), ..] => (top, other),
+        [top, other, ..] => (top, other),
         _ => panic!("two tasks in the queue"),
     };
 
@@ -319,7 +307,6 @@ const CONTROLS: &[&str] = &[
     " resumed",
     " interrupted",
     "response cut",
-    "queue ranked",
     "changed focus",
     "delivered to",
     "abandoned by Max",
@@ -398,8 +385,8 @@ fn children(d: &Device) -> Vec<TaskId> {
     kids
 }
 
-/// Max's queue, in order: each task, with the ranking's reason.
-fn queue(d: &Device) -> Vec<(TaskId, Option<String>)> {
+/// Max's queue, in order.
+fn queue(d: &Device) -> Vec<TaskId> {
     let Some(FaceRow::Queue(Value::Array(items))) = d.rows().get(&FaceKey::Queue) else {
         return Vec::new();
     };
@@ -407,18 +394,14 @@ fn queue(d: &Device) -> Vec<(TaskId, Option<String>)> {
         .iter()
         .filter_map(|q| {
             let task = TaskId::from_str(q["task"].as_str()?).ok()?;
-            Some((task, q["why"].as_str().map(String::from)))
+            Some(task)
         })
         .collect()
 }
 
 fn print_queue(d: &Device) {
-    for (task, why) in queue(d) {
-        println!(
-            "          {}: {}",
-            name(d, task),
-            why.as_deref().unwrap_or("unranked")
-        );
+    for task in queue(d) {
+        println!("          {}", name(d, task));
     }
 }
 

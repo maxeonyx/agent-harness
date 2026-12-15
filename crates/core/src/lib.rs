@@ -34,7 +34,7 @@
 //! | A thing outside the harness | [`outside::Thing`] of an [`outside::Source`] | [`outside::Reading`] on change, [`outside::Sweep`] per pass, [`outside::Blind`] for what nothing reads, [`outside::Tail`] | [`state::State::known`] (its [`outside::Known`], with `as_of` and [`outside::Stale`]), [`state::State::unseen`], [`state::State::blind`], the one limb granted its source ([`state::State::writer`]), what that limb watches (outside things in [`limb::LimbRow::Watch`]), [`state::State::wakes`]; [`outside::Mismatch`] still to fold |
 //! | A person other than Max | [`outside::Handle`] per source; [`outside::Person`] across them | [`outside::Person`], stated as knowledge | [`state::State::who`], [`state::State::person`], [`state::State::shared_handles`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
-//! | Max's attention | [`attention::Ranking`], [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`], and its resource [`state::State::queue_resource`] |
+//! | Max's attention | [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`] |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
 //!
 //! A scope is not an identity: it is the spawn call that owns it
@@ -88,7 +88,7 @@
 //!   children, and fresh tasks in the roles its own role lists, so a member
 //!   adding a sibling is held to its own list.
 //! - **A role is abstract, an agent concrete, a limb infrastructure.** An
-//!   orchestrator, a designer, an engineer and the attention scheduler are
+//!   orchestrator, a designer and an engineer are
 //!   each a [`role::Role`]: a role prompt, a model and request parameters,
 //!   the tool sets its agents hold, by name, and what it can start. It
 //!   names no limb and no directory. A task is in one for life, and has a

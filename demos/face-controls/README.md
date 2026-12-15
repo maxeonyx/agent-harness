@@ -11,7 +11,7 @@ What it does, in order:
 1. **Pause.** It pauses the root (`Pause::Now`). Nothing under it sends a request, and the root shows "held". Then it resumes the root (`Pause::Off`).
 2. **Pause for now.** Once both children are under way, it pauses the root for now (`Pause::Park`). Each child gets the Park prompt with its next request, brings its work to a safe point, says where it stands, and waits "parked"; the root, waiting on them, has nothing to do. Then it resumes the root: each child gets the Resume prompt and sends its next request.
 3. **Interrupt.** It interrupts each child in that request, naming it. The streaming response is cut, and both wait on Max: they are in his queue.
-4. **The queue.** It reorders the queue, focuses the new top item, and sends it words. It then ships the same record again, as a tab would after its link dropped: the brain skips it, so the record stays included and the database holds the delivery once.
+4. **The queue.** It focuses the top item of the queue, oldest first, and sends it words. It then ships the same record again, as a tab would after its link dropped: the brain skips it, so the record stays included and the database holds the delivery once.
 5. **Abandon.** It abandons the other child, which takes its tidy-up turn and ends abandoned by Max.
 6. **Refusals.** Pausing the abandoned task, or sending it words, is refused as `Finished`. Failing a task isn't Max's to say, and is refused as `Author`. Each refusal is in band, in the tab's own standing.
 7. **Live text.** It presses **Done** on the root once it waits on Max, and reads a streaming response's visible text, which arrives as `Down::Live` on the same link, for 2 seconds. Then it links again: the new link gets the response's text again from the start and carries on to its end.
@@ -22,7 +22,6 @@ Every control is one record said at the tab: a `harness_core::fact::Batch` of Ma
 Fact::Task(task, TaskEvent::Pause(Pause::Now))                  // Pause::Park for now; Pause::Off resumes
 Fact::Task(task, TaskEvent::Drain(Drain::ToMax { turn }))       // turn: the request Max watched
 Fact::Task(task, TaskEvent::Drain(Drain::Abandon { by: Abandoner::Max, within: 120_000 }))
-Fact::Ranking(Ranking { order: vec![Ranked { task, why: "placed by you".into() }] })
 Fact::Focus(Focus { task: Some(task) })
 Fact::Delivery(Delivery { id, to: task, content: Content::Words(words.id()), read: Read::Next })
 Fact::Delivery(Delivery { id, to: root, content: Content::Prompt(Prompt::Done), read: Read::Next })
@@ -36,7 +35,7 @@ A pause covers the task and everything under it, and the newest word on the way 
 - **The controls** sit beside the open node's box as small icons, drawn from one list of the task's actions: ■ **Stop** (`Drain::ToMax`, naming its newest request) while its own turn is under way: it is interrupted at once and waits on Max; ‖ **Pause** (`Pause::Now`) while it works, ▶ **Resume** (`Pause::Off`) once paused; ✕ **Abandon** (`Drain::Abandon`, within 120 s), then **End now** (within 0); ✓ **Done** in a chat. Abandon, End now and Done ask once more. A refusal shows under the box. Hovering a node shows the same actions; right-clicking it shows them as a menu.
 - **Sending** takes two presses: Enter stages the words above a divider, and Enter in the empty box sends what is staged. Words sent to a task Max paused write `Pause::Off` in the same record.
 - **While the task's request runs**, its visible text streams in at the foot of its log.
-- **What needs Max** off screen is a mark at the screen's edge, the next in the queue haloed; a click opens it. The page does not rank the queue: ranking is the example's own `Ranking` fact.
+- **What needs Max** off screen is a mark at the screen's edge, the next in the queue haloed; a click opens it.
 
 ## Real output
 
@@ -68,10 +67,8 @@ A run on Sonnet at low effort at 04:05 NZDT on 2026-10-18, on port 4377:
           brain: Build textstats with two agents in-palindromes interrupted
           brain: Build textstats with two agents in-wordcount interrupted
   34.8s  both wait on Max; his queue, oldest first:
-          Build textstats with two agents in-wordcount: unranked
-          Build textstats with two agents in-palindromes: unranked
-  34.8s  == reorder the queue: the second to the top
-          the ranking: is included
+          Build textstats with two agents in-wordcount
+          Build textstats with two agents in-palindromes
           Build textstats with two agents in-palindromes: placed by you
           Build textstats with two agents in-wordcount: placed by you
   34.9s  == focus the top item, Build textstats with two agents in-palindromes, and tell it to carry on
@@ -116,7 +113,6 @@ A run on Sonnet at low effort at 04:05 NZDT on 2026-10-18, on port 4377:
    34.1s 91f6d8960a1afee1.7  Build textstats with two agents in-wordcount interrupted
    34.1s 894c25c4f506913a.51  Build textstats with two agents in-wordcount: response cut
    34.1s 894c25c4f506913a.52  Build textstats with two agents in-palindromes: response cut
-   34.1s 91f6d8960a1afee1.8  queue ranked: 2 placed
    34.2s 91f6d8960a1afee1.9  a face changed focus
    34.2s 91f6d8960a1afee1.10  words delivered to Build textstats with two agents in-palindromes
    35.2s 91f6d8960a1afee1.11  Build textstats with two agents in-wordcount abandoned by Max, to exit within 120s
