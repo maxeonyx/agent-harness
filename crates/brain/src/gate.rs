@@ -7,8 +7,8 @@
 //! - **Decide**: what its launch would say first ([`Opening`]) is computed
 //!   and accepted by the state, and on the state it would leave, the to-do
 //!   list and the face's view are derived, none of them panicking.
-//! - **Serve**: the face's certificate loads, its port is bound, and the
-//!   face serves what it folded, read-only, while the rest is checked.
+//! - **Serve**: its port is bound, and the face serves what it folded,
+//!   read-only, while the rest is checked.
 //! - **Requests**: each live session's next request is rendered as [`next`]
 //!   would for the live brain, and the provider counts its tokens, which
 //!   generates nothing ([`Client::count`]). A session still waiting on a
@@ -33,10 +33,9 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -81,8 +80,8 @@ impl fmt::Display for Failure {
 /// Run the gate on the database at `db`, opening it as `how` says, reading
 /// the role files in `roles`, launching `signed_out` under `cap`
 /// ([`Opening::of`]) and listening as `listen` says, with `client`. Once
-/// it has decided, the fold, the port and its certificate go to `face`,
-/// which serves them read-only. Each pathway that passes is handed to `passed` with how long
+/// it has decided, the fold and the port go to `face`, which serves the
+/// fold read-only. Each pathway that passes is handed to `passed` with how long
 /// it took; every one that fails is returned. A pathway that cannot run
 /// without one before it is not run.
 #[expect(clippy::too_many_arguments)]
@@ -96,7 +95,7 @@ pub fn gate(
     cap: Cap,
     listen: Listen,
     mut passed: impl FnMut(Pathway, Duration),
-    face: impl FnOnce(&schema::Brain<Store>, TcpListener, Arc<rustls::ServerConfig>),
+    face: impl FnOnce(&schema::Brain<Store>, TcpListener),
 ) -> Result<Passed, Vec<Failure>> {
     let mut failures = Vec::new();
     let mut check = |pathway: Pathway, run: Result<(), Vec<String>>, started: Instant| match run {
@@ -126,7 +125,7 @@ pub fn gate(
     // so would the face.
     if opening.is_ok() {
         let started = Instant::now();
-        let served = serve(listen).map(|(listener, tls)| face(&decider, listener, tls));
+        let served = serve(listen).map(|listener| face(&decider, listener));
         check(Pathway::Serve, served.map_err(|why| vec![why]), started);
     }
 
@@ -357,22 +356,15 @@ pub enum Listen {
     Inherited(TcpListener),
 }
 
-/// The face's certificate, and its listener.
-pub fn serve(listen: Listen) -> Result<(TcpListener, Arc<rustls::ServerConfig>), String> {
-    let certs = PathBuf::from(std::env::var("HOME").map_err(|e| format!("$HOME: {e}"))?)
-        .join(".config/dev-certs/shared-local");
-    let tls = harness_face_web::tls(
-        &certs.join("wildcard-local.crt"),
-        &certs.join("wildcard-local.key"),
-    )
-    .map_err(|e| format!("the certificate: {e}"))?;
-    let listener = match listen {
-        Listen::Inherited(listener) => listener,
-        Listen::Port(port) => {
-            TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("port {port}: {e}"))?
-        }
-    };
-    Ok((listener, tls))
+/// The face's listener. A port is bound on loopback only: whatever reaches
+/// the face from another machine comes through a proxy on this one, which
+/// terminates TLS.
+pub fn serve(listen: Listen) -> Result<TcpListener, String> {
+    match listen {
+        Listen::Inherited(listener) => Ok(listener),
+        Listen::Port(port) => (TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
+            .map_err(|e| format!("port {port}: {e}")),
+    }
 }
 
 /// The newest model of `family` among those `offered`.
