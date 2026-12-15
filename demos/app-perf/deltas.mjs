@@ -61,8 +61,12 @@
 // leaves alone) of the message's task, and of every task in the second
 // after it (the frames it caused) less what the page costs idle over a
 // second, measured before the Steps, p50, p95 and max, with the forced
-// layouts inside the message's task. `--budget appearance=8,...` fails the
-// run when a class's p95 over that second passes its budget.
+// layouts inside the message's task. The page's open is a class of its
+// own, `load`: the View's task, and every task until the page has drawn
+// it and idled. `--budget appearance=8,...` fails the
+// run when a class's p95 over that second passes its budget;
+// `--budget longest:structural-biggest=70` when the p95 of each Step's
+// longest main-thread task does.
 // With `--motion`, the cost's pages move as Max's does, so a Step's glide
 // runs its frames, and each class adds its frames in the 600 ms after it
 // (those that ran an animation frame): the script of each (its animation
@@ -308,11 +312,13 @@ const init = (clock) => `(() => {
     console.timeStamp(label);
     try { l.onmessage({ data }); ok(); } catch (e) { no(e); }
   }));
-  // Until what the message started has drawn: fonts, then frames. From a
-  // frame on, so its reads are not counted in the message's task.
-  window.__settle = async () => {
+  // Until what the message started has drawn: fonts, then (with \`drain\`)
+  // the map drawn from a layout begun after the message, then frames. From
+  // a frame on, so its reads are not counted in the message's task.
+  window.__settle = async (drain) => {
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
     await document.fonts.ready;
+    if (drain) await (await import("/page/" + document.documentElement.innerHTML.match(/\\/page\\/([0-9a-f]+)\\//)[1] + "/draw.js")).refresh();
     for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 60)));
   };
 })()`;
@@ -453,8 +459,10 @@ async function pageOn(msg, clock, moving = false) {
   await feed(tab, msg, clock, "open");
   return tab;
 }
-async function feed(tab, msg, clock, label) {
-  await evaluate(tab.S, `__clock(${clock}); __feed(${JSON.stringify(msg)}, ${JSON.stringify(label)}).then(() => __settle())`);
+// `drain`: until the map is drawn from it, however long its layout takes;
+// a traced Step leaves that to the second after it, which is measured.
+async function feed(tab, msg, clock, label, drain = true) {
+  await evaluate(tab.S, `__clock(${clock}); __feed(${JSON.stringify(msg)}, ${JSON.stringify(label)}).then(() => __settle(${drain}))`);
   if (tab.errors.length) throw new Error(`the page failed at ${label}: ${tab.errors.join("; ")}`);
 }
 // The card for task `id` opened, as Max's click on its node opens it.
@@ -465,7 +473,7 @@ async function openCard(tab, id) {
     location.hash = "#" + ${JSON.stringify(id)};
     for (let i = 0; i < 100 && K.openId !== ${JSON.stringify(id)}; i++) { await new Promise((r) => setTimeout(r, 50)); await K.moving; }
     await K.moving;
-    await __settle();
+    await __settle(true);
     return K.openId;
   })()`);
   if (got !== id) throw new Error(`the card for ${id} did not open: ${got} is open`);
@@ -511,14 +519,15 @@ async function compareStream(stream, { skip = -1, quiet = false } = {}) {
 
 // ─── Cost ──────────────────────────────────────────────────────────────────
 async function costStream(stream) {
-  const tab = await pageOn(stream.open.msg, stream.open.clock, motion);
-  await wait(1500);
+  let tab;
   const { events } = await traced(ITS, async () => {
+    tab = await pageOn(stream.open.msg, stream.open.clock, motion);
+    await wait(1500);
     await evaluate(tab.S, `console.timeStamp("deltas idle")`);
     await wait(3000);
     for (const [i, s] of stream.steps.entries()) {
       if (s.open) { await evaluate(tab.S, `console.timeStamp("deltas step ${i}")`); await openCard(tab, s.open); }
-      else await feed(tab, s.msg, s.clock, `deltas step ${i}`);
+      else await feed(tab, s.msg, s.clock, `deltas step ${i}`, false);
       await wait(1000);
     }
   });
@@ -535,7 +544,11 @@ async function costStream(stream) {
   if (idleAt === undefined) throw new Error(`${stream.name}: no idle stamp in the trace`);
   const idle = tops.filter((t) => t.ts >= idleAt && t.end < stamps[0].ts).reduce((a, t) => a + t.cpu, 0) / (stamps[0].ts - idleAt);
   console.log(`  ${stream.name}: the page idle costs ${(idle * 1e6).toFixed(0)} ms CPU a second (load ${load()})`);
-  return stamps.map(({ i, ts }, j) => {
+  const openAt = all.find((e) => e.name === "TimeStamp" && e.args?.data?.message === "open")?.ts;
+  if (openAt === undefined) throw new Error(`${stream.name}: no open stamp in the trace`);
+  const opened = tops.find((t) => t.ts <= openAt && openAt <= t.end), opening = tops.filter((t) => t.ts >= opened.ts && t.end < idleAt);
+  const open = { cls: "load", task: opened.cpu, total: opening.reduce((a, t) => a + t.cpu, 0), longest: Math.max(...opening.map((t) => t.cpu)), layouts: 0, bytes: stream.open.msg.length, frames: [] };
+  return [open, ...stamps.map(({ i, ts }, j) => {
     const end = Math.min(ts + 1e6, stamps[j + 1]?.ts ?? Infinity);
     const task = tops.find((t) => t.ts <= ts && ts <= t.end);
     if (!task) throw new Error(`${stream.name}: no task holds Step ${i + 1}'s stamp`);
@@ -544,7 +557,7 @@ async function costStream(stream) {
     return { cls: stream.steps[i].cls, task: task.cpu, total: Math.max(task.cpu, after.reduce((a, t) => a + t.cpu, 0) - idle * (end - task.ts)), longest: Math.max(...after.map((t) => t.cpu)),
       layouts: xs.filter((e) => e.name === "Layout" && e.ts >= task.ts && e.ts < task.end).length, bytes: stream.steps[i].msg?.length ?? 0,
       frames: frames.map((f) => ({ script: f.script, cpu: f.t.cpu })) };
-  });
+  })];
 }
 function printCost(rows) {
   const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
@@ -564,10 +577,11 @@ function printCost(rows) {
     }
   }
   for (const [key, ms] of Object.entries(budgets)) {
-    const frame = key.startsWith("frame:"), cls = frame ? key.slice(6) : key, rs = by.get(cls);
+    const [kind, cls] = key.includes(":") ? key.split(":") : ["total", key], rs = by.get(cls);
+    if (!["total", "frame", "longest"].includes(kind)) { failed(`budget ${key}: no measure ${kind}`); continue; }
     if (!rs) { failed(`budget ${key}: no Step of that class ran`); continue; }
-    if (frame && !motion) { failed(`budget ${key}: frames are measured only with --motion`); continue; }
-    const xs = frame ? rs.flatMap((r) => r.frames.map((x) => x.script)) : rs.map((r) => r.total);
+    if (kind === "frame" && !motion) { failed(`budget ${key}: frames are measured only with --motion`); continue; }
+    const xs = kind === "frame" ? rs.flatMap((r) => r.frames.map((x) => x.script)) : rs.map((r) => r[kind]);
     if (!xs.length) { failed(`budget ${key}: no frame ran after a Step of that class`); continue; }
     const p95 = q(xs, .95);
     if (p95 > ms) failed(`budget ${key}=${ms}: p95 ${f(p95)} ms`);
