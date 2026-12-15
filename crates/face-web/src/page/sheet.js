@@ -75,7 +75,7 @@ export function sheetTop() {
 // without wheel events, or once the wheel speeds up again: a wheel left to
 // coast (a free-spinning wheel, a trackpad's momentum) only slows, so a
 // flow of scroll, |deltaY| decaying over FLOW ms, that rises to RISE times
-// its low since it last began to fall is a new flick.
+// its lowest since the gesture began is a new flick.
 // The keys and the scrollbar pass, as do the page's own moves (`sheetMoved`),
 // and a sideways swipe or a pinch. Only a chat with a page waits on the
 // two listeners that can stop a scroll (`hold`).
@@ -84,7 +84,7 @@ const PUSH = 120, QUIET = 250, FLOW = 100, RISE = 2;
 // last scroll; by: what moves the scroll ("wheel", "touch", or null for the
 // keys and the scrollbar); push: how far this wheel gesture has pushed at
 // the edge, null for one not begun there; flow, low: the wheel's flow and
-// its low since it began to fall; touch: a touch begun at the edge.
+// its lowest since the gesture began; touch: a touch begun at the edge.
 let open = false, prev = null, by = null, push = null, lastWheel = -Infinity, flow = 0, low = Infinity, touch = null;
 const rel = () => { const top = sheetTop(); return top == null ? null : scrollEl.scrollTop - top; };
 // The page scrolled the log itself: no gesture of his to stop.
