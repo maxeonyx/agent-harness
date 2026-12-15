@@ -12,7 +12,7 @@ What happens:
 2. The chat starts a `browser` agent with a brief. The agent opens tabs of its own by running the `tab` tool through `background`. It reads the receipts with `page` (JavaScript in the tab, returning text), goes to the claim form in the same tab, and fills the form with a `browser` script that clicks **Add line** and fills every field in one go, with no screenshots. It checks the result by reading the form back, and leaves **Submit** alone.
 3. Its tab is a running background call, so handing it on is `pass`. The agent passes the tab to the chat and finishes. The chat, which has no browser tools, passes it to you. It is now yours: it shows under the chat as handed to Max.
 4. The script reads the browser over DevTools as you would see it: the form filled in, and not submitted.
-5. You stop the call (`act PORT stop CALL`, the Stop button on it in the face), which closes the tab. Then you press Done, and the chat writes its result.
+5. You stop the call (`act PORT stop CALL`, the Stop button on it in the face), which closes the tab. Then you say the work is done, and the chat marks it so and writes its result.
 
 The browser is the limb's `browser` set, which launches Playwright's `chrome-headless-shell` with a profile of its own, in the set's state (`~/.local/state/harness/limbs/<limb>/browser/profile`; on a test brain, under `.drive.ignore/browser/state`). The brain's `--browser SET=REACH` says otherwise (`harness-brain --help`); Max's own Edge is reached through the Edge keeper (`demos/edge-client`).
 

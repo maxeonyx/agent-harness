@@ -25,6 +25,7 @@ use harness_core::id::{DeliveryId, ModelCallId};
 use harness_core::model_call::ModelCallEvent;
 use harness_core::schema::Harness;
 use harness_core::task::{Drain, TaskEvent};
+use harness_face_tab::FaceRow;
 use harness_store::Store;
 use harness_substrate::{Status, Storage, What};
 use serde_json::{Value, json};
@@ -191,14 +192,24 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
     println!("  PC: its Done {}", status(&pc, done));
     brain.wait("the task is done");
     let late = phone.done(session);
-    phone.pump_until(|d| !matches!(d.tab.status(late), Status::Pending));
+    phone.pump_until(|d| !matches!(d.tab.status(late), Status::Pending) && held(d).is_some());
     println!(
-        "  phone, which had seen the brain as of {stale}: its Done {}",
-        status(&phone, late)
+        "  phone, which had seen the brain as of {stale}: its Done {}, and its words are held: {}",
+        status(&phone, late),
+        held(&phone).unwrap_or_default()
     );
     brain.signal("INT");
     brain.wait_exit();
     println!("\nThe database: {}", db.display());
+}
+
+/// Why a draft's Send did not deliver, for the first held draft the
+/// device sees.
+fn held(device: &Device) -> Option<String> {
+    device.rows().values().find_map(|row| match row {
+        FaceRow::Draft(draft) => draft.held.clone(),
+        _ => None,
+    })
 }
 
 fn title(text: &str) {
