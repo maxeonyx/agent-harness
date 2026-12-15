@@ -572,3 +572,138 @@ pub struct Hello {
     pub replica: ReplicaId,
     pub build: Option<BuildId>,
 }
+
+/// What a limb carries into the build it moves onto: its memory, which
+/// `execve` loses.
+///
+/// **Concept.** A limb superseded by another build
+/// ([`LimbRow::Superseded`]) moves onto it in its own process. It executes
+/// the bytes of the `attach` that links it (its link's peer's executable,
+/// hashed to the build it was asked for), so its pid and everything the
+/// kernel holds for it stay: its children and their exit statuses, the
+/// reaper above it and the orphans that reaper adopted, its systemd scope,
+/// and the descriptors it keeps open across the exec. Only its threads and
+/// its memory are lost, and this is that memory: written to `carried.json`
+/// in the limb's state directory just before the exec, read by the new
+/// image at once, and deleted once its calls run again. The old image
+/// first runs the new executable as `serve <limb> --check carried.json`,
+/// which reads it with the new build's types and touches nothing; if that
+/// fails, the limb stays on its build, saying why, and its calls carry on.
+///
+/// It crosses between two builds either way round, since a relaunch that
+/// goes back moves the limb back: a field one of them may lack has a
+/// default and unknown fields are ignored, as in facts. A descriptor never
+/// has a default. The new image takes every descriptor, setting
+/// close-on-exec, before it starts any thread or process: one leaked into
+/// a command's daemon would hold the limb's lock after the limb ended.
+///
+/// **Vision.** "relaunch the harness with no disruption to me and with no
+/// disruption to even agents that are currently executing" (It upgrades
+/// itself), reaching the limbs as well as the brain: a server passed to
+/// Max, a browser agent's held tab or a four-minute build carries on
+/// through a relaunch, and the new build's fixes reach it, while there
+/// stays one limb process per brain on each machine (S4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carried {
+    /// The build it moved from, for the line the new image logs.
+    #[serde(default)]
+    pub from: Option<BuildId>,
+    /// The descriptor of the limb's `flock`ed state lock, held through the
+    /// exec, so no other instance starts on its state in between.
+    pub lock: i32,
+    /// The descriptor of its listening socket: a brain that dials during
+    /// the exec waits in its backlog.
+    pub listener: i32,
+    /// The pid of the reaper above it, which the new image does not fork
+    /// again: it is still its parent, and the orphans it adopted are still
+    /// its children.
+    #[serde(default)]
+    pub reaper: Option<i32>,
+    #[serde(default)]
+    pub sets: Vec<CarriedSet>,
+    #[serde(default)]
+    pub calls: Vec<Moved>,
+}
+
+/// A tool set a moving limb had open: its offer, so the new image opens it
+/// before any brain links again, and what the set itself remembers.
+///
+/// **Concept.** `state` is read by the set alone, as its offer's settings
+/// are: for the workspace, each agent's own commands and observations, so a
+/// `write` after the move isn't refused for the agent's own change; for a
+/// browser, the one it launched, by pid, and how it reaches it.
+///
+/// **Vision.** A move must look like nothing happened, to the agents as to
+/// Max: memory left behind would surface as a refused write or a leaked
+/// browser rather than as a lost call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedSet {
+    pub offer: Offer,
+    #[serde(default)]
+    pub state: String,
+}
+
+/// A call that was running when its limb moved: stopped where all it waits
+/// on is outside the limb's memory, and run on from there by the new
+/// image's set. It settles once, with its whole outcome, as if no move
+/// happened.
+///
+/// **Concept.** Only a call to a tool its set says can move is moved: a
+/// command (`bash`), whose process tree and output pipe the kernel keeps,
+/// and a held `tab`, whose target the browser keeps. Any other running
+/// call keeps the limb on its build until it settles: most end within
+/// moments, and `relaunch`, whose judge must never run the build it
+/// judges, within minutes. A call that was only queued behind another of
+/// its task's is not moved: it had not started, and the new image starts
+/// it from the brain's view.
+///
+/// **Vision.** A relaunch disrupts no running agent: its call runs on and
+/// settles as it would have, never as `Unknown`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub id: CallId,
+    pub call: Call,
+    /// Its input's bytes, which the new image needs before any brain ships
+    /// it a view.
+    pub input: Bytes,
+    #[serde(default)]
+    pub owner: Option<Owner>,
+    #[serde(default)]
+    pub dir: Option<PathBuf>,
+    /// The tool set that runs it, by its offer's name.
+    pub set: String,
+    /// Whether its time limit was lifted, as it is for a call passed to Max,
+    /// so the new image doesn't stop it at its old deadline.
+    #[serde(default)]
+    pub lifted: bool,
+    /// The descriptors it holds across the exec, such as its command's
+    /// output pipe. The new image takes them with the limb's own, and closes
+    /// those of a call its set cannot run on, which then settles as failed,
+    /// saying why.
+    #[serde(default)]
+    pub fds: Vec<i32>,
+    /// What its set needs to run it on, read by the set alone: for a
+    /// command, its process group's leader and scope, its deadline, and its
+    /// output so far as its truncation holds it; for a tab, its target and
+    /// whether it was let go.
+    #[serde(default)]
+    pub state: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carried_reads_what_another_build_wrote() {
+        let newer = r#"{"lock": 3, "listener": 4, "reaper": 17, "next": [1]}"#;
+        let carried: Carried = serde_json::from_str(newer).unwrap();
+        assert_eq!((carried.lock, carried.listener), (3, 4));
+        assert_eq!(carried.reaper, Some(17));
+        assert!(carried.sets.is_empty() && carried.calls.is_empty());
+
+        let without_lock = r#"{"listener": 4}"#;
+        let refused = serde_json::from_str::<Carried>(without_lock).unwrap_err();
+        assert!(refused.to_string().contains("lock"), "{refused}");
+    }
+}
