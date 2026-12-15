@@ -299,7 +299,8 @@ pub fn turn(
     // or a response cut short) rather than start a new one?
     // A carry carries on the turn of the compaction it ends. Max's
     // interrupt ended the turn, though its cut calls' results come now.
-    let interrupted = task.head().is_some_and(|h| state.interrupted(h));
+    let cut = task.head().and_then(|h| state.interrupted(h));
+    let interrupted = cut.is_some();
     let mid_turn = !interrupted
         && (!forked.is_empty()
             || task.pending.iter().any(|p| matches!(p, Input::Result(_)))
@@ -320,6 +321,26 @@ pub fn turn(
             Rendered::Note(Note::Moved { from }),
             vec![text(&moved(state, task, from))],
         );
+    }
+    // Max cut the turn: say so, and quote what the cut response had shown,
+    // which is not the model's.
+    let ended = state.last_turn(task.id);
+    if let Some(cut) = cut {
+        let partial = match ended.map(|e| &e.ending) {
+            Some(Ending::Cut { partial: Some(p) }) => Some(visible(&values(*p))),
+            _ => None,
+        };
+        let how = match cut {
+            Draining::Interrupting => "[harness] Max interrupted you to be heard now",
+            _ => "[harness] Max stopped you",
+        };
+        let said = match partial {
+            Some(partial) => format!(
+                "{how}. Your response was cut off there and none of it was acted on; it had shown him this:\n\n{partial}"
+            ),
+            None => format!("{how}."),
+        };
+        texts.push(Rendered::Note(Note::Continue), vec![text(&said)]);
     }
     for pending in &task.pending {
         match *pending {
@@ -358,9 +379,13 @@ pub fn turn(
                 if let Content::Words(words) = content
                     && !body.is_empty()
                 {
-                    let at = match interrupted {
-                        true => " after he stopped you".to_string(),
-                        false => when(state, task, delivered, mid_turn),
+                    let at = match cut {
+                        Some(Draining::Interrupting) => when(state, task, delivered, true),
+                        Some(_) if ended.is_some_and(|e| e.at.seq < delivered.at.seq) => {
+                            " after he stopped you".to_string()
+                        }
+                        Some(_) => when(state, task, delivered, true),
+                        None => when(state, task, delivered, mid_turn),
                     };
                     said.push(text(&format!(
                         "[harness] Max wrote this{at} (`{}` quotes it in a brief):",
@@ -989,13 +1014,16 @@ fn backgrounded(state: &State, call: CallId) -> String {
     let listening: Vec<String> = (state.listening(call).iter())
         .map(|t| format!("`{}`", t.name))
         .collect();
-    let why = match state.held(call) {
-        true => format!("`{}` runs only in the background", record.call.tool),
-        false if !listening.is_empty() => format!(
+    let cut = state.origin(call).and_then(|r| state.interrupted(r));
+    let why = match (state.held(call), cut) {
+        (true, _) => format!("`{}` runs only in the background", record.call.tool),
+        (false, Some(Draining::Interrupting)) => "Max interrupted you to be heard now".into(),
+        (false, Some(_)) => "Max stopped you".into(),
+        (false, None) if !listening.is_empty() => format!(
             "{} waits to hear from you, so this would never end by itself",
             listening.join(", ")
         ),
-        false => {
+        (false, None) => {
             let who = (state.call_owner(call).and_then(|t| state.task(t)))
                 .and_then(|t| writers(state, t));
             format!(

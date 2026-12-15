@@ -20,7 +20,13 @@
 //!                         the page continues a finished chat
 //! act PORT interrupt CHAT TURN
 //!                         Interrupt the chat CHAT in the turn of request
-//!                         TURN (a task's `turn` in the brain's `/view`)
+//!                         TURN (a task's `turn` in the brain's `/view`), as
+//!                         the face's Stop does: the move is his, and
+//!                         anything pending sends at once
+//! act PORT halt CHAT      Stop the chat CHAT: what it is doing is cut off,
+//!                         and it waits for his next act on it
+//! act PORT interrupt CHAT Have the chat CHAT hear his unread words now: its
+//!                         request is cut, its round moves to the background
 //! act PORT back CHAT ENTRY
 //!                         Move the chat CHAT back to ENTRY, where it has been
 //! act PORT pause TASK     Pause TASK: nothing in it or under it sends a
@@ -122,6 +128,21 @@ fn main() {
                         harness_core::task::TaskEvent::Drain(harness_core::task::Drain::ToMax {
                             turn,
                         }),
+                    )],
+                })
+            }
+            [word, chat] if word == "halt" || word == "interrupt" => {
+                let Ok(chat) = chat.parse() else { usage() };
+                let drain = if word == "halt" {
+                    harness_core::task::Drain::Stop
+                } else {
+                    harness_core::task::Drain::Interrupt
+                };
+                tab.say(harness_core::fact::Batch {
+                    values: Vec::new(),
+                    facts: vec![harness_core::fact::Fact::Task(
+                        chat,
+                        harness_core::task::TaskEvent::Drain(drain),
                     )],
                 })
             }

@@ -83,7 +83,7 @@ pub fn rows(
         let newest = turns.entry(record.call.task).or_insert(id);
         *newest = (*newest).max(id);
         let head = record.call.head();
-        if !state.interrupted(head) {
+        if state.interrupted(head).is_none() {
             continue;
         }
         let at = cuts.entry(record.call.task).or_default();

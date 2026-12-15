@@ -772,9 +772,8 @@ pub struct Step {
 /// for the rest of a cut response is unmeasured, and the brain's choice to
 /// cut rather than read the stream to its end turns on it.
 ///
-/// Not yet folded: [`Drain::Stop`], [`Drain::Interrupt`] and an abandon
-/// with `said` are refused from everyone until their fold is built
-/// (`State::authorised`).
+/// Not yet folded: an abandon with `said` is refused from everyone until
+/// its fold is built (`State::authorised`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Drain {
     /// Max interrupted, as his face's Stop writes it until [`Drain::Stop`]
@@ -2029,8 +2028,10 @@ impl Task {
             }
             Content::Prompt(Prompt::Resume) => {
                 let live = self.live_mut()?;
+                // In records from before, a resume of a task an edit has
+                // since moved on: it says nothing.
                 if live.parking.is_none() && live.phase != Phase::Stopped {
-                    return Err(Rejected::NotForTask);
+                    return Ok(());
                 }
                 live.parking = None;
                 self.pending.push(Input::Delivery(delivery.id));
@@ -2055,6 +2056,10 @@ impl Task {
             && let Life::Live(live) = &mut self.life
         {
             live.owed_since = None;
+            // His new words move on a task he stopped; nothing else does.
+            if live.phase == Phase::Stopped && live.drain.is_none() {
+                self.enter(Phase::Ready, at);
+            }
         }
         if self.drain().is_none() {
             self.woken(at);
@@ -2332,9 +2337,6 @@ impl Task {
         live.failures = 0;
         // The move it asked for went with the round that asked for it.
         *moving = None;
-        if live.phase == Phase::Stopped {
-            return Ok(());
-        }
         if ended_turn {
             self.await_max(at);
         } else {

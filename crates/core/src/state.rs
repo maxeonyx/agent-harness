@@ -196,9 +196,9 @@ struct Open {
     requests: OrdMap<EntryId, ModelCallId>,
     /// The model call whose response made each agent call.
     made_in: OrdMap<CallId, ModelCallId>,
-    /// The heads at which an interrupt ended a task's turn: where Max's
-    /// next words begin a turn, as after an answer.
-    interrupted: OrdSet<EntryId>,
+    /// The heads at which Max's stop or interrupt ended a task's turn, and
+    /// which it was: where his next words begin a turn, as after an answer.
+    interrupted: OrdMap<EntryId, Draining>,
     /// The agent calls whose work changed a resource: each change's call,
     /// or the agent call its background work runs under.
     changed: OrdSet<CallId>,
@@ -609,14 +609,12 @@ impl State {
     /// Store a task's new state, and whether it is still open.
     fn put(&mut self, task: Task) {
         if let Some(old) = self.tasks.get(&task.id)
-            && matches!(
-                old.drain(),
-                Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting)
-            )
+            && let Some(drain @ (Draining::ToMax | Draining::Stopping | Draining::Interrupting)) =
+                old.drain()
             && task.drain().is_none()
             && let Some(head) = task.head()
         {
-            self.open.interrupted.insert(head);
+            self.open.interrupted.insert(head, drain.clone());
         }
         if task.is_done() {
             self.open.tasks.remove(&task.id);
@@ -1170,7 +1168,7 @@ impl State {
         // everyone until their fold is built.
         if let Fact::Task(
             _,
-            TaskEvent::Drain(Drain::Stop | Drain::Interrupt | Drain::Abandon { said: Some(_), .. })
+            TaskEvent::Drain(Drain::Abandon { said: Some(_), .. })
             | TaskEvent::Close { .. }
             | TaskEvent::Unsent(_),
         ) = fact
@@ -1857,15 +1855,17 @@ impl State {
         }
     }
 
-    /// Whether Max's interrupt ended a turn at `entry`, the head it left.
-    pub fn interrupted(&self, entry: EntryId) -> bool {
-        self.open.interrupted.contains(&entry)
+    /// How Max ended a turn at `entry`, the head it left, if he stopped or
+    /// interrupted it: [`Draining::Stopping`], [`Draining::Interrupting`],
+    /// or in records from before [`Draining::ToMax`].
+    pub fn interrupted(&self, entry: EntryId) -> Option<&Draining> {
+        self.open.interrupted.get(&entry)
     }
 
     /// Whether a model turn ended at `entry`: a response that ended it, a
     /// compaction's report, or the head an interrupt left.
     pub(crate) fn ended_turn(&self, entry: EntryId) -> bool {
-        self.interrupted(entry)
+        self.interrupted(entry).is_some()
             || self.reported(entry)
             || self.response(entry).is_some_and(|m| {
                 matches!(
@@ -3914,12 +3914,14 @@ impl State {
             if let Some(live) = task.live()
                 && live.drain.is_none()
             {
-                let asked = live.parking.is_some() || live.phase == Phase::Stopped;
+                // A stopped task is moved on by Max alone, not by a resume.
+                let parking = live.parking.is_some();
+                let asked = parking || live.phase == Phase::Stopped;
                 match self.pause(task.id) {
                     Some((Pause::Park, _)) if !asked && task.mid_loop() && !self.scoped(task) => {
                         todo.push(Todo::Park(task.id));
                     }
-                    None if asked => todo.push(Todo::Resume(task.id)),
+                    None if parking => todo.push(Todo::Resume(task.id)),
                     _ => {}
                 }
             }
