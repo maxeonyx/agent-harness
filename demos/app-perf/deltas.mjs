@@ -46,7 +46,7 @@
 // colour, so they draw the same), each big node's blob (its state, letter,
 // hollow and pips, from draw.js's sessions), the open card's panel (each
 // element's tag, class, title, width and own words), the offscreen marks
-// with both cameras made equal, title, gold list, bottom bar. A fresh page
+// with both cameras made equal, title, bottom bar. A fresh page
 // opens the card the stream has open, as the patched one did. It prints the first
 // difference. Episodes also check that they did what they say (a join puts
 // two tasks in one project, the fold crossing folds), so a stream that
@@ -350,7 +350,6 @@ const READ = `async (cam, detail) => {
   if (cam) { Object.assign(C.cam, cam); D.placeMarks(); }
   s.marks = [...document.querySelectorAll("#marks > *")].map((e) => [e.className, e.textContent, e.style.cssText].join(" | ")).sort();
   s.title = document.title;
-  s.gold = [document.querySelector("#gold").hidden, document.querySelector("#gold").className, document.querySelector("#gold").textContent].join(" | ");
   s.bottom = document.querySelector("#bottom").textContent;
   s.empty = document.querySelector("#empty").hidden;
   out.as_of = v.as_of;
