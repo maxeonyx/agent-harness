@@ -1,7 +1,7 @@
 import { $, el, svgEl, when, windowSize } from "./base.js";
 import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
-import { ICON, layer, MARK, session, STATES } from "./blobs.js";
+import { ICON, layer, MARK, ROLE, session, STATES } from "./blobs.js";
 import { GAP, LIFE, outline, polyline } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
 import { notify, renderUsage } from "./chrome.js";
@@ -27,19 +27,19 @@ function sessionOf(n) {
   return dress(s, n.t);
 }
 // What task t's blob shows, on its map node and in its chat's dock alike:
-// its state, hollow with how many it waits on for its letter while its own
-// node is a planned join waiting on its work, and its compactions; or
-// `state` in place of its own.
+// its state; its role's icon, or its letter for a role with none, or,
+// hollow, how many it waits on while its own node is a planned join
+// waiting on its work; and its compactions; or `state` in place of its own.
 export function dress(s, t, jump = false, state = stateFor(t)) {
   const n = graph.nodes.get(t.id);
   s.set(state, jump);
   const hollow = n?.kind === "planned" && !n.solid;
-  s.dress(hollow ? String(waitingOn(t).n) : glyph(t), hollow, n?.pips ?? 0);
+  s.dress(hollow ? String(waitingOn(t).n) : Object.hasOwn(ROLE, t.role) ? t.role : glyph(t), hollow, n?.pips ?? 0);
   return s;
 }
 function stateFor(t) { return trouble(t) ? "held" : stateOf(t); }
 // The colours of task t's blob, for what shows its state as a dot: its fill,
-// its edge and its letter.
+// its edge and its mark.
 function colours(t) {
   const [fill, edge, ink] = STATES[stateFor(t)].col;
   return { fill: `rgb(${fill})`, edge: `rgb(${edge})`, ink: `rgb(${ink})` };
