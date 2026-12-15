@@ -121,8 +121,7 @@ pub struct Message {
 /// their owner, who coordinates them and so should hear. Max's chats are
 /// the exception, because their owner is Max, and he is not a relay. Max
 /// himself is no one's kin: a chat talks to him in its turn, an autonomous
-/// agent through its owner, and a question is an ask ([`crate::ask`]).
-/// A standing task is reached through its own tools, never told things,
+/// agent through its owner. A standing task is reached through its own tools, never told things,
 /// so no agent lobbies one.
 ///
 /// **Vision.** "If an agent has a tool, it should always be allowed to use

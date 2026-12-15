@@ -14,7 +14,6 @@ use crate::fact::{Author, Fact, Rejected, Stated};
 use crate::id::{CallId, DeliveryId, LimbId, ModelCallId, RoleId, TaskId, Timestamp, ValueId};
 use crate::limb::Workdir;
 use crate::model_call::{Ending, ModelCallEvent, Stop};
-use crate::page::Description;
 use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::role::{Binding, Tuning};
 use crate::state::{Mark, State};
@@ -126,8 +125,6 @@ pub struct Task {
     /// Max's actions in its chat that have not settled. Each settlement
     /// rides into its next request without waking it.
     pub max_actions: Vec<CallId>,
-    /// What its agent says about itself: its title and its plan.
-    pub description: Description,
     /// What it wears, once the harness has given it ([`TaskEvent::Looked`]).
     /// `None` for a fork, a resume or an aside, which wear their source's
     /// ([`State::look`]).
@@ -953,9 +950,9 @@ pub enum TaskEvent {
     Created(Box<Created>),
     ModeSet(Mode),
     Renamed(String),
-    /// Its agent's `describe`: what it says about itself, each field given
-    /// replacing only itself ([`Description::and`]).
-    Described(Description),
+    /// What its agent said about itself, in records only: it folds to
+    /// nothing.
+    Described {},
     /// The harness gives it what it wears ([`Look`]). Stated by the brain.
     Looked(Look),
     /// Max sets the model and effort its next requests run at
@@ -1107,8 +1104,8 @@ impl TaskEvent {
             | TaskEvent::Expired
             | TaskEvent::Looked(_)
             | TaskEvent::Unsent(_)
-            | TaskEvent::Pause(_) => {}
-            TaskEvent::Described(description) => description.values(out),
+            | TaskEvent::Pause(_)
+            | TaskEvent::Described {} => {}
         }
     }
 }
@@ -1392,7 +1389,6 @@ impl Task {
             pending,
             background: Vec::new(),
             max_actions,
-            description: Description::default(),
             look: None,
             life,
         })
@@ -1582,7 +1578,7 @@ impl Task {
                 }
             }
             TaskEvent::Renamed(name) => self.name = name.clone(),
-            TaskEvent::Described(said) => self.description = self.description.and(said),
+            TaskEvent::Described {} => {}
             TaskEvent::Looked(look) => self.look = Some(look.clone()),
             TaskEvent::Tuned(tuning) => self.tuning = tuning.clone(),
             TaskEvent::Moved(Move::Root(start)) => {

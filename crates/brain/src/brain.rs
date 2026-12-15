@@ -418,18 +418,6 @@ impl Brain {
             Todo::Abandon(task) => self.stop_member(task),
             Todo::Tidy(task) => self.prompt(task, Prompt::Tidy),
             Todo::Expire(task) => self.fact(Fact::Task(task, TaskEvent::Expired)),
-            Todo::Pressed(call) => {
-                let state = self.state();
-                match page::pressed(state, &|v| self.value(v), call) {
-                    Ok(done) => {
-                        self.append(Batch {
-                            values: done.values,
-                            facts: done.facts,
-                        });
-                    }
-                    Err(why) => errln!("harness-brain: Max's press on {call}: {why}"),
-                }
-            }
             Todo::Settle(call) => {
                 match self.state().call(call).is_some_and(|c| c.waits.is_some()) {
                     true => self.settle_wait(call),
@@ -1224,16 +1212,14 @@ impl Brain {
         self.answer(id, batch)
     }
 
-    /// Run an agent's page or ask tool, settling it in the batch of its
-    /// dispatch with what it did ([`page::run`]). An ask's own background
-    /// call is only dispatched: it is open until it settles.
+    /// Run an agent's page tool, settling it in the batch of its dispatch
+    /// with what it did ([`page::run`]).
     fn page(&mut self, id: CallId, call: &Call) {
         let mut batch = Batch {
             values: Vec::new(),
             facts: vec![Fact::Call(id, CallEvent::Dispatched)],
         };
         let task = match call.caller {
-            Caller::Background { .. } if call.tool == page::ASK => return self.answer(id, batch),
             Caller::Agent { task, .. } => task,
             _ => {
                 let said = format!("The harness offers Max no tool `{}`.", call.tool);
