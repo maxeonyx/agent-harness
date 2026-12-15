@@ -39,7 +39,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Sandbox | A smaller world given whole, such as a JS engine that reaches only its host's functions: full control of that world, not a filter on a bigger one. | Partly: `crates/script` runs one; no shell is sandboxed. |
 | Agent | The concrete one: a context, a working directory and a role. A model working in a loop toward a result. | `task::Task` |
 | Working directory | Where an agent's shell and file tools run, on one limb: given when the agent is created and copied to its forks. The agent moves to another with `compact_and_continue`'s `dir`, which roots it afresh there, so its instructions are that directory's. | `task::Task::workdir`, a `limb::Workdir` |
-| Chat | An agent Max started or opened: user-facing. It waits on him whenever its turn ends, and only he says it is done. | `task::Mode::UserFacing`; `state::Waiting::Max` |
+| Chat | An agent Max started or opened: user-facing. It waits on him whenever its turn ends, and only he says it is done, in words its agent marks with `done`. | `task::Mode::UserFacing`; `task::TaskEvent::Close`; `state::Waiting::Max` |
 | Request | One call to the model. | `model_call::ModelCall` |
 | Call | One tool call. | `call::Call` |
 | Scope | The set of tasks a spawn starts. In a foreground spawn the parent makes no further decision until every result is in; in a background spawn it carries on and joins later. A task may add siblings to its own scope. | Partly: `task::Scope`, owned by its spawn call; every spawn is foreground. |
@@ -51,7 +51,8 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Initialise, refurbish | With compaction, the three things done to a context. Initialising writes its system prompt: for a new task, a compaction or a refurbishment. Refurbishing transforms the existing context to use fewer tokens without compacting it, with code and perhaps a utility model. Not "rebuild". | Partly: initialising is `program::render::root`; refurbishing is not built. |
 | Context | The immutable, content-addressed tree of exactly what was sent to the model. | `context::Entry`, `context::EntryId` |
 | Notice | A dated message telling an agent that something in its context changed after a turn. | `resource::Change`, `state::State::stale` |
-| Pause, stop, abandon | The three acts over a subtree: freeze at once and spend nothing; ask each agent to wind down; say the work is no longer needed, then tidy up and end. | Stop: `core/src/cancel.rs` |
+| Pause, stop, interrupt, abandon | Max's ways to get in the way of work. Pause freezes a subtree at once and spends nothing, cutting nothing. Stop cuts one agent's response and running calls and holds it for him. Interrupt cuts them and sends at once with his waiting words. Abandon says the work is no longer needed, then tidies up and ends, reaching everything below. | `task::Pause`; `task::Drain::Stop` (records name it `Halt`); `task::Drain::Interrupt`; `task::Drain::Abandon`; `core/src/cancel.rs` |
+| Take back | Max withdrawing words he sent that no request has read yet; they return to his box. | `task::TaskEvent::Unsent` |
 | Tidy-up turn | One last request to a stopped agent, asking it to report and clean up. | |
 | Drain | On shutdown, waiting for requests already streaming before exiting, so they aren't paid for twice. Ctrl-C once drains; twice kills. | |
 
