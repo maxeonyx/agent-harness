@@ -1,22 +1,23 @@
-// node shots.mjs VIEW NOW WITH OUT AREA... [--top] [--port PORT]
+// node shots.mjs VIEW NOW WITH OUT AREA... [--at top|bottom|CHAT] [--port PORT]
 // One picture per AREA (the start of its name) and size, from a saved GET
 // /view (VIEW): on the left labelled Now, laid out by NOW (a copy of
 // layout.js), and on the right labelled With change, laid out by WITH, in
 // place of the one the face serves. Both halves are at one scale, which
 // fits the wider of the two layouts, and each is centred on its own area,
-// since the areas beside it move with their widths. Without --top, the
-// whole area fits; with it, at most life size from the area's top: the
-// start of its history, for an area too tall to read whole. On a desktop
-// (1920x1080) and a phone (390x844, twice the pixels):
-// OUT-<area>-desktop.png and -phone.png. Read-only, as capture.mjs: the
-// face at PORT (default 4320) draws them, its websockets closed and every
-// request but a GET refused. Needs ImageMagick's magick.
+// since the areas beside it move with their widths. Without --at, the
+// whole area fits; with it, for an area too tall to read whole, at most
+// life size and as wide as fits, at its top (the start of its history),
+// its bottom (the present), or round the chat named CHAT (the start of
+// its name). On a desktop (1920x1080) and a phone (390x844, twice the
+// pixels): OUT-<area>[-<at>]-desktop.png and -phone.png. Read-only, as
+// capture.mjs: the face at PORT (default 4320) draws them, its websockets
+// closed and every request but a GET refused. Needs ImageMagick's magick.
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 
 const args = process.argv.slice(2), at = args.indexOf("--port");
 const PORT = at < 0 ? "4320" : args.splice(at, 2)[1];
-const top = args.includes("--top") && !!args.splice(args.indexOf("--top"), 1);
+const on = args.indexOf("--at"), AT = on < 0 ? null : args.splice(on, 2)[1];
 const [VIEW, NOW, WITH, OUT, ...AREAS] = args;
 const pw = process.env.PLAYWRIGHT ?? `${process.env.HOME}/jturn/tests/node_modules/playwright-core/index.mjs`;
 const { chromium } = await import(pw);
@@ -49,29 +50,37 @@ try {
     }
     for (const area of AREAS) {
       // Each layout's box round the area: x0, x1, y0, y1.
-      const boxes = await Promise.all(pages.map(({ page }) => page.evaluate((area) => {
+      // Each layout's box round the area, and round the chat AT names: f0, f1.
+      const boxes = await Promise.all(pages.map(({ page }) => page.evaluate(({ area, at }) => {
         const c = M.graph.comps.find((c) => !c.folded && M.shortName(c.root).startsWith(area));
         if (!c) return null;
-        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-        for (const n of c.nodes) { const p = M.positions.get(n.id); if (p) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + p.w); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + p.h); } }
-        return { x0, x1, y0, y1 };
-      }, area)));
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, f0 = Infinity, f1 = -Infinity;
+        for (const n of c.nodes) {
+          const p = M.positions.get(n.id);
+          if (!p) continue;
+          x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + p.w); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + p.h);
+          if (at && n.t && M.shortName(n.t).startsWith(at)) { f0 = Math.min(f0, p.y); f1 = Math.max(f1, p.y + p.h); }
+        }
+        return { x0, x1, y0, y1, f0, f1 };
+      }, { area, at: AT })));
       if (boxes.includes(null)) { console.error(`no unfolded area named ${area}…`); continue; }
       const wide = Math.max(...boxes.map((x) => x.x1 - x.x0)), tall = Math.max(...boxes.map((x) => x.y1 - x.y0));
-      const k = top ? Math.min(1, w / (wide + 60)) : Math.min(w / (wide + 160), h / (tall + 120));
-      const halves = [];
+      if (AT && !["top", "bottom"].includes(AT) && boxes.some((x) => x.f0 === Infinity)) { console.error(`no chat named ${AT}… in ${area}`); continue; }
+      const k = AT ? Math.min(1, w / (wide + 60)) : Math.min(w / (wide + 160), h / (tall + 120));
+      const halves = [], name = `${OUT}-${slug(area)}${AT ? "-" + slug(AT) : ""}`;
       for (const [i, { page }] of pages.entries()) {
-        const { x0, x1, y0, y1 } = boxes[i];
+        const { x0, x1, y0, y1, f0, f1 } = boxes[i];
+        const y = !AT ? h / 2 - ((y0 + y1) / 2) * k : AT === "top" ? 40 - y0 * k : AT === "bottom" ? h - 40 - y1 * k : h / 2 - ((f0 + f1) / 2) * k;
         await page.evaluate(async (to) => {
           C.setFramed(false);
           await C.glide(to, { T: 0 });
           await new Promise((r) => setTimeout(r, 2500));
-        }, { k, x: w / 2 - ((x0 + x1) / 2) * k, y: top ? 40 - y0 * k : h / 2 - ((y0 + y1) / 2) * k });
-        const half = `${OUT}-${slug(area)}-${size}.half${i}.ignore.png`;
-        await page.screenshot({ path: half, timeout: 180000 });
+        }, { k, x: w / 2 - ((x0 + x1) / 2) * k, y });
+        const half = `${name}-${size}.half${i}.ignore.png`;
+        await page.screenshot({ path: half, timeout: 600000 });
         halves.push(half);
       }
-      const out = `${OUT}-${slug(area)}-${size}.png`, pt = size === "phone" ? 40 : 28;
+      const out = `${name}-${size}.png`, pt = size === "phone" ? 40 : 28;
       const label = (half, text, ...more) => ["(", half, "-gravity", "north", "-background", "white", "-splice", `0x${pt * 2}`, "-pointsize", `${pt}`, "-annotate", "+0+10", text, ...more, ")"];
       // A grey bar down the right half's left edge parts the two.
       execFileSync("magick", [...label(halves[0], "Now"), ...label(halves[1], "With change", "-gravity", "west", "-background", "#888", "-splice", "8x0"), "+append", out]);
