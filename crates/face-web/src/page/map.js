@@ -161,15 +161,27 @@ export function derive(openId) {
   const tasks = [...view.tasks].sort(order);
   const nodes = new Map();
   const add = (n) => { nodes.set(n.id, n); return n; };
+  const now = Date.now();
   for (const t of tasks) {
     const legs = t.legs || [];
-    const mine = new Set(legs.map((l) => l.key));
+    const byKey = new Map(legs.map((l) => [l.key, l]));
+    // The leg of its own each leg went on from.
+    const before = (l) => l.on.find((d) => byKey.has(d.leg))?.leg;
     // The path to the head: from its leg, back along its own legs. Any
     // other leg of it is an old version.
     const path = new Set();
     for (let k = t.leg; k && !path.has(k);) {
       path.add(k);
-      k = legs.find((l) => l.key === k)?.on.find((d) => mine.has(d.leg))?.leg;
+      k = byKey.has(k) ? before(byKey.get(k)) : undefined;
+    }
+    // A leg's time: from when it began to when the next leg of its task
+    // began, or its task finished, or now.
+    const ended = isDone(t) ? t.waiting.since : now;
+    const until = new Map();
+    const timed = legs.filter((l) => typeof l.at === "number").sort((a, b) => b.at - a.at);
+    for (let i = 0, next = ended; i < timed.length; i++) {
+      if (i && timed[i - 1].at > timed[i].at) next = timed[i - 1].at;
+      until.set(timed[i], next);
     }
     // A leg is named by the entry that began it, so two fresh contexts
     // that open with the same words (a carry said twice) name one leg: it
@@ -181,11 +193,11 @@ export function derive(openId) {
       const old = !path.has(l.key);
       let life = lifeOf(t);
       if (old) {
-        const before = l.on.find((d) => mine.has(d.leg))?.leg;
-        life = oldLife.get(before) ?? `o:${l.key}`;
+        life = oldLife.get(before(l)) ?? `o:${l.key}`;
         oldLife.set(l.key, life);
       }
       add({ id: l.key, kind: "leg", t, life, line: old ? "faint" : "ink", began: l.began, at: l.at, open: l.first, old,
+        time: until.has(l) ? [l.at, Math.max(l.at, until.get(l))] : undefined,
         carry: l.began === "carry" && path.has(l.key), deps: l.on.map((d) => d.leg ?? `w:${d.work}`) });
     }
     const own = nodes.get(t.leg);
@@ -282,7 +294,6 @@ export function derive(openId) {
     comps.get(c).nodes.push(n);
     comps.get(c).tasks.add(n.t);
   }
-  const now = Date.now();
   const list = [...comps.values()].map((c) => {
     const ts = [...c.tasks].sort(order);
     const root = ts[0];
@@ -329,16 +340,6 @@ function extent(n) {
     planned: n.kind === "planned" && !n.solid };
 }
 
-// A node's time, in ms: a ring's, when it was passed; a leg's, from when it
-// began to when the next leg of its task began, or its task finished, or now.
-function time(n) {
-  if (n.time) return n.time;
-  if (n.kind !== "leg" || typeof n.at !== "number") return undefined;
-  const next = (n.t.legs || []).map((l) => l.at).filter((a) => typeof a === "number" && a > n.at);
-  const end = next.length ? Math.min(...next) : isDone(n.t) ? n.t.waiting.since : Date.now();
-  return [n.at, Math.max(n.at, end)];
-}
-
 export let positions = new Map();   // id -> {x, y, w, h, top}: its box laid out; its centre is (x + w / 2, y + top)
 export let shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tweened)
 export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out, with its sheet and the pieces of the lines over it where they cross
@@ -349,7 +350,7 @@ const laid = new Map();             // a project's shape -> its layout
 // a result done or not. Solid, so nothing shows through anything.
 export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };
 // A project's nodes, as layout.js takes them.
-export const nodesOf = (c) => c.nodes.map((n) => ({ id: n.id, deps: n.deps, ...extent(n), time: time(n), kind: n.kind, light: n.kind === "chip" || n.kind === "ring", life: n.life, line: n.line, end: n.end, old: n.old, solid: n.solid,
+export const nodesOf = (c) => c.nodes.map((n) => ({ id: n.id, deps: n.deps, ...extent(n), time: n.time, kind: n.kind, light: n.kind === "chip" || n.kind === "ring", life: n.life, line: n.line, end: n.end, old: n.old, solid: n.solid,
   fork: n.kind === "leg" && n.t.origin === "fork" }));
 
 // Each project laid out on its own (layout.js), and again only when its
