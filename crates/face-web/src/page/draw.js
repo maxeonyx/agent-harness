@@ -33,9 +33,8 @@ function sessionOf(n) {
 export function dress(s, t, jump = false, state = stateFor(t)) {
   const n = graph.nodes.get(t.id);
   s.set(state, jump);
-  s.hollow = n?.kind === "planned" && !n.solid;
-  s.letter = s.hollow ? String(waitingOn(t).n) : glyph(t);
-  s.pips = n?.pips ?? 0;
+  const hollow = n?.kind === "planned" && !n.solid;
+  s.dress(hollow ? String(waitingOn(t).n) : glyph(t), hollow, n?.pips ?? 0);
   return s;
 }
 function stateFor(t) { return trouble(t) ? "held" : stateOf(t); }

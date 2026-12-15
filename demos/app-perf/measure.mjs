@@ -51,7 +51,7 @@ const PROBE = `(() => {
     constructor(u, p) { super(u, p); mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
     send() { T.dropped++; }
     get onmessage() { return super.onmessage; }
-    set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.ws.some((w) => w.kind === "View") && String(m.data).startsWith('{"Step')) return; const t0 = performance.now(); f.call(this, m); T.ws.push({ t0, t1: performance.now(), bytes: m.data?.length ?? 0, kind: String(m.data).slice(2, 6) }); }; }
+    set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.viewed && String(m.data).startsWith('{"Step')) return; if (String(m.data).startsWith('{"View')) T.viewed = true; const t0 = performance.now(); f.call(this, m); T.ws.push({ t0, t1: performance.now(), bytes: m.data?.length ?? 0, kind: String(m.data).slice(2, 6) }); }; }
   };
   new PerformanceObserver((l) => { for (const e of l.getEntries()) T.long.push({ t: e.startTime, d: e.duration }); }).observe({ type: "longtask", buffered: true });
   new PerformanceObserver((l) => { for (const e of l.getEntries()) T.paint.push({ n: e.name, t: e.startTime }); }).observe({ type: "paint", buffered: true });
@@ -61,8 +61,18 @@ const PROBE = `(() => {
     if (n && n.childElementCount > 0) { seen.disconnect(); mark("nodes in DOM", { count: n.childElementCount }); requestAnimationFrame(() => setTimeout(() => mark("nodes painted"))); }
   });
   seen.observe(document, { childList: true, subtree: true });
-  // Frames, from rAF, from now on.
-  T.frames = []; (function f(t) { T.frames.push(t); requestAnimationFrame(f); })(performance.now());
+  // Frames, from rAF, until "still" is set: idle, the page's own frames are what is measured.
+  T.frames = []; (function f(t) { T.frames.push(t); if (!T.still) requestAnimationFrame(f); })(performance.now());
+  // The blobs' WebGL: canvas redraws (clears), and the blob program's draws and instances.
+  T.gl = { clears: 0, draws: 0, blobs: 0 };
+  const G = WebGL2RenderingContext.prototype, src = new WeakMap(), blobProgs = new WeakSet();
+  let cur = null;
+  const wrap = (name, f) => { const g = G[name]; G[name] = function (...a) { f(...a); return g.apply(this, a); }; };
+  wrap("shaderSource", (sh, t) => src.set(sh, t));
+  wrap("attachShader", (p, sh) => { if (src.get(sh)?.includes("smin(")) blobProgs.add(p); });
+  wrap("useProgram", (p) => { cur = p; });
+  wrap("clear", () => { T.gl.clears++; });
+  wrap("drawArraysInstanced", (m, f, c, n) => { if (blobProgs.has(cur)) { T.gl.draws++; T.gl.blobs += n; } });
 })()`;
 
 async function tabIn(contextId, dev) {
@@ -88,6 +98,21 @@ async function tabIn(contextId, dev) {
 
 // ─── A trace of the main thread ────────────────────────────────────────────
 const traced = (fn) => tracedIn(browser, fn, args.includes("--why") ? ["disabled-by-default-devtools.timeline.stack"] : []);
+// Each named thread's CPU a second over a trace `secs` long, but the
+// renderer's main thread: its top-level tasks' thread time, the busiest
+// thread of each name.
+function threads(events, secs) {
+  const names = new Map(), cpu = new Map();
+  for (const e of events) if (e.ph === "M" && e.name === "thread_name") names.set(`${e.pid}:${e.tid}`, e.args.name);
+  for (const e of events) {
+    if (e.ph !== "X" || !/^(ThreadControllerImpl::RunTask|RunTask)$/.test(e.name)) continue;
+    const k = `${e.pid}:${e.tid}`;
+    cpu.set(k, (cpu.get(k) ?? 0) + (e.tdur ?? e.dur) / 1000);
+  }
+  const by = new Map();
+  for (const [k, ms] of cpu) { const n = names.get(k) ?? "?"; if (n !== "CrRendererMain" && ms > (by.get(n) ?? 0)) by.set(n, ms); }
+  return [...by].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, ms]) => `${n} ${(ms / secs).toFixed(0)}`).join(", ");
+}
 // A sampled JS profile of `fn`: the functions with the most self time.
 async function profiled(S, fn) {
   await S("Profiler.enable");
@@ -278,12 +303,25 @@ for (const dev of DEVICES.filter((d) => !only || d.name === only)) for (let run 
     continue;
   }
   if (args.includes("--idle")) {
-    const { incl, top } = await profiled(tab.S, async () => { await evaluate(tab.S, `__t.ws.length = 0; __t.long.length = 0; 1`); await wait(8000); });
-    const heard = await evaluate(tab.S, `({ ws: __t.ws, long: __t.long })`);
-    const steps = heard.ws.filter((w) => w.kind === "Step");
-    console.log(`  idle 8 s (load ${load()}): Steps ${steps.length} (${(steps.reduce((a, w) => a + w.bytes, 0) / 1e3).toFixed(0)} kB), handled in ${steps.reduce((a, w) => a + w.t1 - w.t0, 0).toFixed(0)} ms; long tasks ${heard.long.length} (${heard.long.reduce((a, l) => a + l.d, 0).toFixed(0)} ms)`);
-    console.log(`    inclusive ms: ${[...incl].filter(([k]) => /^(\(anon\) tab|tabCall|down|view|persist|viewArrived|takeView|assemble|refresh|derive|layout|drawMap|drawEdges|drawNodes|render|settleLocal|parse|decode|liveArrived|positions|routes|frame blobs)/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")}`);
-    console.log(`    self ms: ${top.map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")}`);
+    // The page left alone, its probe's own frames stopped: what it costs
+    // per second, by thread, in CPU time; and what the blobs drew.
+    const SECS = 8;
+    await evaluate(tab.S, `__t.still = true; __t.ws.length = 0; __t.long.length = 0; __t.gl = { clears: 0, draws: 0, blobs: 0 }; 1`);
+    await wait(500);
+    const t0 = await evaluate(tab.S, `__t.gl.clears = __t.gl.draws = __t.gl.blobs = 0; performance.now()`);
+    const { events } = await traced(() => wait(SECS * 1000));
+    const heard = await evaluate(tab.S, `({ ws: __t.ws, gl: __t.gl, t1: performance.now() })`);
+    const secs = (heard.t1 - t0) / 1000, steps = heard.ws.filter((w) => w.kind === "Step");
+    const { xs, tops } = mainThread(events);
+    const main = tops.reduce((a, t) => a + t.cpu, 0) / secs;
+    const self = (n) => xs.filter((e) => e.name === n).reduce((a, e) => a + (e.tdur ?? e.dur) / 1000, 0) / secs;
+    const { gl } = heard;
+    console.log(`  idle ${secs.toFixed(1)} s (load ${load()}): Steps ${steps.length}; main thread ${main.toFixed(0)} ms CPU a second (animation frames ${self("FireAnimationFrame").toFixed(0)}, commits ${self("Commit").toFixed(0)}, paint ${self("Paint").toFixed(0)}); other threads, ms CPU a second: ${threads(events, secs)}`);
+    console.log(`    blob canvases redrawn ${(gl.clears / secs).toFixed(1)} a second, ${gl.draws ? (gl.blobs / gl.draws).toFixed(1) : 0} blobs a draw`);
+    if (args.includes("--why")) {
+      const { top } = await profiled(tab.S, () => wait(SECS * 1000));
+      console.log(`    JS self ms (sampled, wall): ${top.map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")}`);
+    }
     await send("Target.closeTarget", { targetId: tab.targetId });
     continue;
   }

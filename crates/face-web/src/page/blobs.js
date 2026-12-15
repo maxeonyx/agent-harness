@@ -28,11 +28,18 @@
 // off its canvas is neither animated nor drawn, and while every blob shown
 // is still and its springs at rest, nothing runs at all.
 //
+// A layer draws again only once what it shows has changed by more than
+// the eye can see: a ball, a turn or the box moved STEP device px, a colour
+// half a level, or anything else at all. So a wobble, a fraction of a pixel
+// a frame, is drawn a few times a second, and each draw costs the page a
+// commit; a blob is traced again only once its balls have moved STEP.
+//
 //   const s = session();               what one session is doing
 //   const blobs = layer(host);         null without WebGL2
 //   const box = blobs.add(56, s);      an empty box the canvas draws a blob in
 //   s.set("streaming"); s.packet();    and the blob follows
 //   s.offer(["stop"]);                 Max's controls it shows
+//   s.dress("O", false, 2);            its letter, whether hollow, its dots
 //   s.scaled(72 / 128);                what its host's transform scales it by
 //   blobs.at(box, x, y);               the ball under a client point
 //
@@ -51,8 +58,8 @@
 //   blobs.cover({ l, t, r, b });       a rect of `host` something opaque hides
 //
 // A blob wholly under the cover is not drawn, as one off the canvas is not;
-// with no blob to draw and nothing else changed, the canvas is left as it
-// was, so the browser has no new frame of it to take.
+// with nothing changed, the canvas is left as it was, so the browser has no
+// new frame of it to take.
 //
 // `onFrame(step)` runs `step(now)` at the start of each frame, before any
 // layer draws, while it returns true: a camera moved there is drawn in the
@@ -148,6 +155,10 @@ export function session(state = "starting") {
       if (controls.length === this.offers.size && controls.every((c) => this.offers.has(c))) return;
       this.offers = new Set(controls); wake();
     },
+    dress(letter, hollow, pips) {
+      if (letter === this.letter && hollow === this.hollow && pips === this.pips) return;
+      this.letter = letter; this.hollow = hollow; this.pips = pips; wake();
+    },
     shown(now) { return now < this.via ? "brain" : this.state; },
     set(next, jump = false) {
       if (next === this.state && !jump) return;
@@ -160,7 +171,7 @@ export function session(state = "starting") {
       if (this.voice === null) this.heard = performance.now();
       this.voice = level; wake();
     },
-    packet() { this.lastPacket = performance.now(); },
+    packet() { this.lastPacket = performance.now(); wake(); },
     // Whether its blob moves even once its springs are at rest.
     moving(now) { return !STATES[this.state].still || this.voice !== null || now - this.lastPacket < DISK_MS; } };
 }
@@ -180,6 +191,16 @@ const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const K = .22; // the smooth minimum's reach: balls closer than this melt together
 const DISKS = 8, DISK_MS = 1400, DISK_GAP = 200; // at most one disk per 0.2 s
 const INST = 56; // floats per blob instance: 14 vec4
+// What change in an instance's float is drawn: in device px, any above
+// STEP (the box's place and size, and in blob units the balls, the letter
+// and the quad's reach); a colour, above half a level; a turn, its arc on
+// its ball above STEP; anything else, any change.
+const STEP = .25, EXACT = 0, PX = 1, UNITS = 2, COLOUR = 3, TURN = 4;
+const KIND = new Uint8Array(INST);
+for (const k of [0, 1, 2]) KIND[k] = PX;
+for (const k of [4, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 47, 48, 49, 50, 52, 53, 54]) KIND[k] = UNITS;
+for (const k of [20, 21, 22, 24, 25, 26, 28, 29, 30, 32, 33, 34]) KIND[k] = COLOUR;
+KIND[23] = KIND[27] = TURN; // the model's turn, on its ball's radius (10); the gear's (14)
 // In blob units: the outline's width (1.3 px on a 64 px blob), the letter's
 // size per unit of the centre's radius, and a compaction dot's radius. A
 // hollow blob's outline is DASHES dashes, each drawn on DUTY of its share.
@@ -707,21 +728,23 @@ export function layer(host) {
   };
   build();
   cv.addEventListener("webglcontextlost", (e) => e.preventDefault());
-  cv.addEventListener("webglcontextrestored", () => { build(); blank = null; wake(); });
+  cv.addEventListener("webglcontextrestored", () => { build(); shown = null; wake(); });
 
   // The blobs, struct-of-arrays: per blob, its box, the session it shows,
   // its box's size and place in `host`, a hollow one's outline as last traced
   // (the balls it was traced from, and how many points), its balls'
-  // radii and gaps and their velocities, its colours, turns and disks.
+  // radii and gaps and their velocities, its colours, turns and disks, its
+  // track's dots as last traced, and its instance as last drawn.
   let cap = 0, count = 0;
-  const boxes = [], sessions = [], outlines = [];
+  const boxes = [], sessions = [], outlines = [], dotsOf = [];
   const a = {};
   const FIELDS = [["SIZE", Float32Array, 1], ["DOCX", Float32Array, 1], ["DOCY", Float32Array, 1],
     ["R", Float32Array, 1 + NS], ["RV", Float32Array, 1 + NS], ["G", Float32Array, NS], ["GV", Float32Array, NS],
     ["X", Float32Array, NS], ["Y", Float32Array, NS], ["COL", Float32Array, 9], ["SPIN", Float32Array, 1], ["GEAR", Float32Array, 1],
     ["DISK", Float64Array, DISKS], ["DISKAT", Uint8Array, 1], ["LASTDISK", Float64Array, 1], ["SEEN", Float64Array, 1],
     ["BASE", Float32Array, 1], ["WX", Float32Array, 1], ["WY", Float32Array, 1], ["WORLD", Uint8Array, 1],
-    ["MID", Float32Array, 2], ["MIDV", Float32Array, 2], ["TRACED", Float32Array, 3 * (1 + NS)], ["NPTS", Uint16Array, 1]];
+    ["MID", Float32Array, 2], ["MIDV", Float32Array, 2], ["TRACED", Float32Array, 3 * (1 + NS)], ["NPTS", Uint16Array, 1],
+    ["PIPS", Float32Array, 1], ["HOLLOW", Uint8Array, 1], ["NDOTS", Uint16Array, 1], ["SHOWN", Float32Array, INST]];
   // The world's camera, and its marks.
   let cam = { x: 0, y: 0, k: 1 }, marks = new Float32Array(0), nmarks = 0, marksVersion = 0;
   let inst = new Float32Array(0), dots = new Float32Array(4 * 64), segs = new Float32Array(8 * 64);
@@ -738,7 +761,8 @@ export function layer(host) {
   let dirty = true, hostW = 0, hostH = 0;
   const resized = new ResizeObserver(() => { hostW = host.clientWidth; hostH = host.clientHeight; dirty = true; wake(); });
   resized.observe(host);
-  let cover = null, blank = null; // the cover, and what a canvas left with no blob showed
+  let cover = null, shown = null; // the cover, and the scene last drawn
+  const order = []; // the blobs last drawn, by instance
   let atBox = null; // the box `at` measured this frame, and its rect
   const measure = () => {
     const h = host.getBoundingClientRect(), k = host.offsetWidth ? h.width / host.offsetWidth : 1;
@@ -758,8 +782,10 @@ export function layer(host) {
     for (let k = 0; k < NS; k++) { a.R[(1 + NS) * i + 1 + k] = k < SAT_KEYS.length ? IDLE.r : 0; a.G[NS * i + k] = k < SAT_KEYS.length ? IDLE.g : CONTROL.g; }
     a.COL.set((s.hollow ? st.hollowCol : st.col).flat(), 9 * i);
     a.MID.set(st.mid, 2 * i);
-    a.TRACED[3 * (1 + NS) * i] = NaN; outlines[i] = new Float32Array(0);
+    a.TRACED[3 * (1 + NS) * i] = NaN; outlines[i] = new Float32Array(0); dotsOf[i] = new Float32Array(0);
   };
+  // How many compaction dots blob i shows: none below DETAIL.
+  const pipsOf = (i) => sessions[i].pips > 0 && a.SIZE[i] >= DETAIL ? sessions[i].pips : 0;
   // Blob i's balls into `ball`, for tracing.
   const balls = (i) => {
     const { R, X, Y } = a;
@@ -785,7 +811,8 @@ export function layer(host) {
       const i = boxes.indexOf(box);
       if (i < 0) return;
       const j = --count;
-      boxes[i] = boxes[j]; sessions[i] = sessions[j]; outlines[i] = outlines[j]; boxes.length = sessions.length = outlines.length = count;
+      boxes[i] = boxes[j]; sessions[i] = sessions[j]; outlines[i] = outlines[j]; dotsOf[i] = dotsOf[j];
+      boxes.length = sessions.length = outlines.length = dotsOf.length = count;
       for (const [name, , per] of FIELDS) a[name].copyWithin(i * per, j * per, (j + 1) * per);
       kept.moved();
     },
@@ -838,7 +865,7 @@ export function layer(host) {
       if (dirty) measure();
       const dpr = Math.min(3, devicePixelRatio || 1), W = Math.round(hostW * dpr), H = Math.round(hostH * dpr);
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
-      let drawn = 0, ndots = 0, nsegs = 0, moving = false;
+      let drawn = 0, moving = false, changed = false;
       const kc = 1 - Math.exp(-dt / .18);
       for (let i = 0; i < count; i++) {
         let x, y;
@@ -856,12 +883,20 @@ export function layer(host) {
         if (cover && x >= cover.l * dpr && y >= cover.t * dpr && x + size <= cover.r * dpr && y + size <= cover.b * dpr) continue;
         const o = drawn++;
         if (this.blob(i, o, now, dt, kc, x, y, size)) moving = true;
-        ndots = this.dots(i, ndots, inst[INST * o], inst[INST * o + 1], size);
-        nsegs = this.dashes(i, nsegs, inst[INST * o], inst[INST * o + 1], size, inst[INST * o + 3]);
+        if (order[o] !== i) { order[o] = i; changed = true; }
+        if (!changed && this.changed(i, o)) changed = true;
       }
-      const scene = `${W} ${H} ${cam.x} ${cam.y} ${cam.k} ${marksVersion}`;
-      if (drawn === 0 && blank === scene) return moving;
-      blank = drawn === 0 ? scene : null;
+      const scene = `${W} ${H} ${cam.x} ${cam.y} ${cam.k} ${marksVersion} ${atlasVersion} ${drawn}`;
+      if (!changed && shown === scene) return moving;
+      shown = scene;
+      let ndots = 0, nsegs = 0;
+      for (let o = 0; o < drawn; o++) {
+        const i = order[o], b = INST * o;
+        a.SHOWN.set(inst.subarray(b, b + INST), INST * i);
+        this.trace(i, inst[b + 2]);
+        ndots = this.dots(i, ndots, inst[b], inst[b + 1], inst[b + 2]);
+        nsegs = this.dashes(i, nsegs, inst[b], inst[b + 1], inst[b + 2], inst[b + 3]);
+      }
       gl.viewport(0, 0, W, H);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -992,41 +1027,63 @@ export function layer(host) {
       inst[b0 + 47] = Math.max(1, (reach + K) / SPAN);
       return stirring;
     },
-    // Blob i's compaction dots, on the longest loop of its track, written
-    // from dot `n`, its quad at x, y; returns the next.
-    dots(i, n, x, y, size) {
-      const pips = sessions[i].pips;
-      if (!(pips > 0) || a.SIZE[i] < DETAIL) return n;
-      balls(i);
-      const m = longestLoop(TN, TRACK_LEVEL);
-      const placed = m ? placeDots(m, pips, TRACK_PITCH) : 0, unit = size / (2 * SPAN);
-      if (4 * (n + placed) > dots.length) { const d = new Float32Array(dots.length * 2 + 4 * placed); d.set(dots); dots = d; }
-      for (let d = 0; d < placed; d++) {
-        const b = 4 * n++;
-        dots[b] = x + size / 2 + dotX[d] * unit; dots[b + 1] = y + size / 2 + dotY[d] * unit;
-        dots[b + 2] = DOT * unit; dots[b + 3] = Math.max(.22, .7 - d * .07);
+    // Whether blob i's instance `o` differs from what was last drawn of it
+    // by more than the eye can see (KIND), or its dots, the one thing it
+    // shows that its instance doesn't hold, have changed in number.
+    changed(i, o) {
+      if (pipsOf(i) !== a.PIPS[i]) return true;
+      const b = INST * o, s = INST * i, S = a.SHOWN, unit = inst[b + 2] / (2 * SPAN);
+      for (let k = 0; k < INST; k++) {
+        const d = Math.abs(inst[b + k] - S[s + k]), kind = KIND[k];
+        const tol = kind === PX ? STEP : kind === UNITS ? STEP / unit : kind === COLOUR ? .5 / 255
+          : kind === TURN ? STEP / (unit * Math.max(inst[b + (k === 23 ? 10 : 14)], 1e-3)) : 0;
+        if (!(d <= tol)) return true;
       }
-      return n;
+      return false;
     },
-    // Blob i's dashes, if it is hollow, written from segment `n` in its
-    // edge's colour, its quad at x, y, `dpr` device px a css px; traced
-    // again only once its balls have moved, and laid on the outline each
-    // frame, its round ends inside its length at any zoom, so a small
-    // blob's gaps stay open. Returns the next.
-    dashes(i, n, x, y, size, dpr) {
-      if (!sessions[i].hollow) return n;
+    // Blob i's track's dots, if it has compactions and is big enough to
+    // show them, and its outline, if it is hollow, in blob units, traced
+    // again only once its balls have moved STEP device px, at `size`, or
+    // what it needs has changed.
+    trace(i, size) {
+      const s = sessions[i], pips = pipsOf(i), T = a.TRACED, t0 = ball.length * i, tol = STEP * 2 * SPAN / size;
       balls(i);
-      const T = a.TRACED, t0 = ball.length * i;
-      let moved = false;
-      for (let k = 0; k < ball.length; k++) if (!(Math.abs(ball[k] - T[t0 + k]) < 1e-4)) moved = true;
-      if (moved) {
-        T.set(ball, t0);
+      let moved = pips !== a.PIPS[i] || +s.hollow !== a.HOLLOW[i];
+      for (let k = 0; k < ball.length && !moved; k++) if (!(Math.abs(ball[k] - T[t0 + k]) <= tol)) moved = true;
+      if (!moved) return;
+      T.set(ball, t0); a.PIPS[i] = pips; a.HOLLOW[i] = +s.hollow;
+      if (pips > 0) {
+        const m = longestLoop(TN, TRACK_LEVEL), placed = m ? placeDots(m, pips, TRACK_PITCH) : 0;
+        if (dotsOf[i].length < 2 * placed) dotsOf[i] = new Float32Array(2 * placed);
+        for (let d = 0; d < placed; d++) { dotsOf[i][2 * d] = dotX[d]; dotsOf[i][2 * d + 1] = dotY[d]; }
+        a.NDOTS[i] = placed;
+      } else a.NDOTS[i] = 0;
+      if (s.hollow) {
         const m = longestLoop(TN, 0), np = m ? outline(m) : 0;
         if (outlines[i].length < 3 * np) outlines[i] = new Float32Array(6 * np);
         outlines[i].set(line.subarray(0, 3 * np));
         a.NPTS[i] = np;
       }
-      if (a.NPTS[i] < 2) return n;
+    },
+    // Blob i's compaction dots, as last traced, written from dot `n`, its
+    // quad at x, y; returns the next.
+    dots(i, n, x, y, size) {
+      const placed = a.NDOTS[i], at = dotsOf[i], unit = size / (2 * SPAN);
+      if (placed === 0) return n;
+      if (4 * (n + placed) > dots.length) { const d = new Float32Array(dots.length * 2 + 4 * placed); d.set(dots); dots = d; }
+      for (let d = 0; d < placed; d++) {
+        const b = 4 * n++;
+        dots[b] = x + size / 2 + at[2 * d] * unit; dots[b + 1] = y + size / 2 + at[2 * d + 1] * unit;
+        dots[b + 2] = DOT * unit; dots[b + 3] = Math.max(.22, .7 - d * .07);
+      }
+      return n;
+    },
+    // Blob i's dashes, if it is hollow, written from segment `n` in its
+    // edge's colour, its quad at x, y, `dpr` device px a css px; laid on
+    // the outline as last traced each draw, its round ends inside its
+    // length at any zoom, so a small blob's gaps stay open. Returns the next.
+    dashes(i, n, x, y, size, dpr) {
+      if (!sessions[i].hollow || a.NPTS[i] < 2) return n;
       const unit = size / (2 * SPAN), cx = x + size / 2, cy = y + size / 2, w = Math.max(EDGE * unit, dpr), col = a.COL;
       const placed = layDashes(outlines[i], a.NPTS[i], w / 2 / unit);
       if (8 * (n + placed) > segs.length) { const g = new Float32Array(segs.length * 2 + 8 * placed); g.set(segs); segs = g; }
