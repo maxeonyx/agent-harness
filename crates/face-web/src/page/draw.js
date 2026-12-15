@@ -1,5 +1,5 @@
 import { $, el, svgEl, when } from "./base.js";
-import { BIG, byId, centre, derive, glyph, graph, isDone, label, laid, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
+import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, session, STATES } from "./blobs.js";
 import { GAP, LIFE, outline, polyline } from "./layout.js";
@@ -23,7 +23,7 @@ const sessions = new Map(), handles = new Map();
 // A node's blob session: one per task, kept while it shows.
 function sessionOf(n) {
   let s = sessions.get(n.t.id);
-  if (!s) sessions.set(n.t.id, s = session(n.big));
+  if (!s) sessions.set(n.t.id, s = session(stateFor(n.t)));
   return dress(s, n.t);
 }
 // What task t's blob shows, on its map node and in its chat's dock alike:
@@ -316,7 +316,8 @@ function stack(L, S) {
 }
 // A share drawn in layer L: its lines where they are shown if it is bent,
 // else as laid out. Its lines of one kind and colour are one path, as are
-// its gears of one colour, its dashes, and its bands in each sheet.
+// its gears of one colour, its dashes, and its bands in each sheet. Whether
+// its paths need stacking.
 function drawShare(L, S) {
   const W = new Map(), add = (k, d, attrs, at, rank = -1) => {
     if (!d) return;
@@ -346,8 +347,8 @@ function drawShare(L, S) {
     if (!sameList(p.parts, w.parts)) { p.parts = w.parts; p.setAttribute("d", w.parts.join("")); }
   }
   for (const [k, p] of S.paths) if (!W.has(k)) { p.remove(); S.paths.delete(k); }
-  if (fresh) stack(L, S);
   S.drawn = S.gears;
+  return fresh;
 }
 function undraw(S) {
   for (const p of S.paths.values()) p.remove();
@@ -423,13 +424,18 @@ export function drawEdges() {
     placed.push([L, q.shares]);
   }
   if (bent.length) placed.push([bentLayer ??= newLayer(true), bent]);
-  // Each share drawn where it is new, bent or its gears changed; else moved
-  // to its layer as it is.
+  // Each share drawn where it is new, bent or its gears changed. A layer
+  // with a share new to it is stacked again, its shares in their order, so
+  // the page stacks what it shows as it would drawn afresh.
   const next = new Set();
-  for (const [L, shares] of placed) for (const S of shares) {
-    next.add(S);
-    if (S.bent || !S.drawn || !sameGears(S.drawn, S.gears)) drawShare(L, S);
-    else if (S.layer !== L) stack(L, S);
+  for (const [L, shares] of placed) {
+    let restack = false;
+    for (const S of shares) {
+      next.add(S);
+      if (S.bent || !S.drawn || !sameGears(S.drawn, S.gears)) restack = drawShare(L, S) || restack;
+      restack ||= S.layer !== L;
+    }
+    if (restack) for (const S of shares) stack(L, S);
   }
   for (const S of live) if (!next.has(S)) undraw(S);
   live = next;
@@ -465,11 +471,18 @@ export function trouble(t) {
 let shownBefore = false;
 // The view folded into the map: what it is, where everything goes.
 export async function rebuild() {
-  derive(openId);
-  const changed = layout();
+  const changed = layout(openId, Date.now());
+  foldWhenDue();
   if (openId) setSeam(seamFor(openId) || seam);
   drawMap();
   return changed;
+}
+// The map again when the next finished project's fold falls due, and not
+// before: a timer can fire early.
+let foldTimer = null;
+function foldWhenDue() {
+  clearTimeout(foldTimer);
+  if (foldsAt < Infinity) foldTimer = setTimeout(() => (Date.now() >= foldsAt ? refresh() : foldWhenDue()), foldsAt - Date.now());
 }
 // The map redrawn from the view. It resolves once a layout that began after
 // the call has landed, so a caller can rely on what this view put there:
@@ -496,6 +509,8 @@ export function refresh() {
 // A face that arrives after the labels were measured changes their widths;
 // a face only the card uses changes nothing on the map.
 document.fonts.addEventListener("loadingdone", (e) => { if (remeasure(e.fontfaces)) refresh(); });
+// A tab in the background may wake late: its folds caught up on its return.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 export function render() {
   if (!view) return;
