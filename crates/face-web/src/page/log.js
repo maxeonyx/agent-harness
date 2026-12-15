@@ -110,7 +110,12 @@ async function drawn(s, id) {
       // compaction() reads the same context first, and sets `holds`.
       await contextOf(p.dataset.from);
       if (logState !== s) return null;
-      if (p.isConnected && p.holds?.has(id)) { p.draw(); opened = true; break; }
+      // Brought to the view first, as scrolling up to it would, so sight()
+      // keeps it drawn rather than unloading it as far away.
+      if (p.isConnected && p.holds?.has(id)) {
+        scrollTo(scrollEl.scrollTop + p.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top);
+        p.draw(); opened = true; break;
+      }
     }
     if (opened) continue;
     const all = [...logEl.querySelectorAll(`[data-entry="${id}"]`)];
@@ -424,14 +429,13 @@ function swap(old, now) {
   if (old.getBoundingClientRect().top < scrollEl.getBoundingClientRect().top) keep(old.nextElementSibling, replace);
   else replace();
 }
-// An earlier context is in sight from NEAR px above the view, as far up as
-// he has scrolled, to PASSED screens below it, so one a fling carried past
-// in a frame is drawn as well as one he reaches. Each is checked whenever
-// he scrolls and once it can be drawn, so one nested in another is drawn
-// once the one holding it is. Drawing one moves the log, so the lowest is
-// drawn first and the rest are measured again. One more than FAR screens
-// away goes back to its placeholder.
-const NEAR = 200, PASSED = 3, FAR = 4;
+// An earlier context is in sight from NEAR px above the view to PASSED
+// screens below it, so one a fling carried past is drawn as well as one he
+// reaches. Each is checked whenever he scrolls and once it can be drawn, so
+// one nested in another is drawn once the one holding it is. Drawing one
+// moves the log, so the lowest is drawn first and the rest are measured
+// again. One FAR screens away goes back to its placeholder.
+const NEAR = 200, PASSED = 1, FAR = 3;
 export function scrollTo(top) { scrollEl.scrollTop = top; sheetMoved(); }
 function sight() {
   const v = scrollEl.getBoundingClientRect(), far = FAR * v.height;
