@@ -15,9 +15,10 @@
   const sent = new Set();
   const origin = `${location.origin}/page/{build}/`;
   const clip = (s, n) => s.length > n ? `${s.slice(0, n)}…` : s;
-  const text = (x) => x?.doing === undefined ? String(x) : x.message;
   const frames = (x) => String(x?.stack ?? "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("at "))
     .slice(0, 3).map((l) => l.replaceAll(origin, "")).join(" < ");
+  // A `fail`ed error says what it wraps, and where that was thrown.
+  const text = (x) => x?.doing === undefined ? String(x) : [String(x.cause), frames(x.cause)].filter(Boolean).join(" ");
   // An error that repeats is reported once.
   const ship = (doing, error) => {
     if (sent.has(`${doing}\n${error}`)) return;

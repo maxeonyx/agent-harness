@@ -39,7 +39,13 @@ export async function renderLog(t) {
     // Its versions mark it when they come: a context the page holds draws at once.
     versions.then((v) => { if (logState === s && s.seen === seen) { s.versions = v; stick(() => markVersions(s)); } });
   }
-  stick(() => renderTail(s, t));
+  stick(() => {
+    try { renderTail(s, t); } catch (err) {
+      const tail = $(".tail", logEl);
+      delete tail.dataset.key;
+      tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err));
+    }
+  });
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t);
   const fresh = renderSheet(t);
   const drawn = s.head || !t.head;
@@ -127,17 +133,7 @@ function appendChain(s, chain, t) {
     const e = chain[i];
     const into = el("div", "chunk");
     into.dataset.entry = e.id;
-    try {
-      if (s.exact) exactEntry(into, e);
-      else {
-        const carry = carryBefore(chain, i);
-        if (carry) into.append(compaction(carry, t));
-        entry(s, into, e, i, t, ids[i - 1]);
-      }
-    } catch (err) {
-      closeGroup(s);
-      into.replaceChildren(broken(`entry ${e.id} of task ${t.id}`, err));
-    }
+    drawEntry(s, into, chain, i, t);
     into.dataset.role = e.role;
     s.rendered.push({ id: e.id, el: into });
     const tail = $(".tail", logEl);
@@ -145,6 +141,29 @@ function appendChain(s, chain, t) {
   }
 }
 
+// Entry `i` of `chain` into `into`, after the compaction it carries. Each
+// is contained: one that throws while drawing costs only what it drew.
+function drawEntry(s, into, chain, i, t, part) {
+  const e = chain[i];
+  contain(s, into, `the compaction before entry ${e.id} of task ${t.id}`, () => {
+    const carry = !s.exact && carryBefore(chain, i);
+    if (carry) into.append(compaction(carry, t));
+  });
+  contain(s, into, `entry ${e.id} of task ${t.id}`, () => {
+    if (s.exact) exactEntry(into, e);
+    else entry(s, into, e, i, t, chain[i - 1]?.id, part);
+  });
+}
+// `draw` into `into`; if it throws, what it drew is taken back and a line
+// says so in its place.
+function contain(s, into, what, draw) {
+  const had = into.childNodes.length;
+  try { draw(); } catch (err) {
+    closeGroup(s);
+    while (into.childNodes.length > had) into.lastChild.remove();
+    into.append(broken(what, err));
+  }
+}
 // What shows in place of something in the log that threw while drawing, so
 // it costs only itself: the error goes to the brain's log as a page error.
 function broken(what, err) {
@@ -379,14 +398,7 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
   for (let i = from; i < to; i++) {
     const chunk = el("div", "chunk");
     chunk.dataset.entry = chain[i].id;
-    try {
-      const carry = carryBefore(chain, i);
-      if (carry) chunk.append(compaction(carry, t));
-      entry(s, chunk, chain[i], i, t, chain[i - 1]?.id, only(i));
-    } catch (err) {
-      closeGroup(s);
-      chunk.replaceChildren(broken(`entry ${chain[i].id} of task ${t.id}`, err));
-    }
+    drawEntry(s, chunk, chain, i, t, only(i));
     into.append(chunk);
   }
 }
@@ -860,17 +872,11 @@ function renderTail(s, t) {
   // Not read yet: dashed, until the request that reads it.
   for (const p of t.pending || []) {
     const when = `${clock(p.at)}${p.from ? `, from ${p.from}` : ""}, not read yet`;
-    try {
-      parts.push(p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words"));
-    } catch (err) { parts.push(broken(`words not read yet in task ${t.id}`, err)); }
+    parts.push(p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words"));
   }
   // Sent from this tab, and not yet taken by a brain.
   const unsent = sending(t.id);
-  for (const p of unsent) {
-    try {
-      parts.push(said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words"));
-    } catch (err) { parts.push(broken(`words not sent yet in task ${t.id}`, err)); }
-  }
+  for (const p of unsent) parts.push(said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words"));
   if (!t.head && !isDone(t)) parts.push(t.owner ? unread(t) : said(t.mandate || "", "Not read yet", "queued-words"));
   const bad = trouble(t);
   if (bad) parts.push(el("div", "entry card ended", bad));
