@@ -1,9 +1,10 @@
 //! `serve <limb>`: the limb itself.
 //!
-//! It takes its state's lock (another instance holding it is an error, so
-//! two instances never write one state), leaves the process group and
-//! session of whoever started it, and becomes the subreaper of what it
-//! starts, so a command's orphans stay its to end. Then it listens on its
+//! It leaves the process group and session of whoever started it, goes on
+//! below a reaper ([`harness_runtime::reaper`]) that adopts and reaps its
+//! commands' orphans, so they stay the limb's to end and none is left a
+//! zombie, and takes its state's lock (another instance holding it is an
+//! error, so two instances never write one state). Then it listens on its
 //! socket. Each connection is told [`Hello`] at once; the newest one to
 //! ship a whole view becomes the link, closing the one before, so a link
 //! the network dropped silently is replaced the moment the brain dials
@@ -62,6 +63,10 @@ enum Event {
 }
 
 pub fn run(limb: LimbId, sets: &'static [(&'static str, Open)]) -> Result<ExitCode, String> {
+    // SAFETY: setsid takes no arguments. It fails only for a process that
+    // already leads a group, which is then on its own anyway.
+    unsafe { libc::setsid() };
+    harness_runtime::reaper().map_err(|e| format!("its reaper: {e}"))?;
     let state = State::enter(limb).map_err(|e| e.to_string())?;
     let Some(_lock) = state.lock().map_err(|e| format!("its lock: {e}"))? else {
         return Err(format!(
@@ -69,10 +74,6 @@ pub fn run(limb: LimbId, sets: &'static [(&'static str, Open)]) -> Result<ExitCo
             state.dir().display()
         ));
     };
-    // SAFETY: setsid takes no arguments. It fails only for a process that
-    // already leads a group, which is then on its own anyway.
-    unsafe { libc::setsid() };
-    harness_runtime::subreaper().map_err(|e| format!("subreaper: {e}"))?;
     let socket = state.socket();
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket)
@@ -93,17 +94,9 @@ pub fn run(limb: LimbId, sets: &'static [(&'static str, Open)]) -> Result<ExitCo
         }
     });
     let signalled = events.clone();
-    // A process a command left that has since exited is the limb's to
-    // reap, at once, so a `kill -0` sees it gone.
-    signals::forward(
-        &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGCHLD],
-        move |s| match s {
-            libc::SIGCHLD => reap_orphans(),
-            _ => {
-                let _ = signalled.send(Event::Signal(s));
-            }
-        },
-    )
+    signals::forward(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP], move |s| {
+        let _ = signalled.send(Event::Signal(s));
+    })
     .map_err(|e| format!("signals: {e}"))?;
 
     let mut served = Served {
@@ -390,19 +383,21 @@ fn write_line(stream: &mut UnixStream, value: &impl serde::Serialize) -> io::Res
     stream.write_all(&line)
 }
 
-/// End every process the limb adopted as subreaper and still has: what its
-/// commands left that no mark accounts for. It has no calls by now, so
-/// every child is such an orphan.
+/// End every process the limb still holds: what its commands left that no
+/// mark accounts for, adopted by its reaper. It has no calls by now, so
+/// every such process is an orphan.
 fn end_adopted(cancel: &Cancel) {
     let Ok(mut waiter) = cancel.waiter() else {
         return;
     };
     let deadline = cancel.deadline().unwrap_or_else(Instant::now);
-    let members = || {
-        harness_runtime::reap_children();
-        harness_runtime::children()
-    };
-    match harness_runtime::end(&mut waiter, deadline, Some(libc::SIGTERM), members, || None) {
+    match harness_runtime::end(
+        &mut waiter,
+        deadline,
+        Some(libc::SIGTERM),
+        harness_runtime::held,
+        || None,
+    ) {
         Ok(ended) => {
             for survivor in ended.survivors {
                 eprintln!(
@@ -412,41 +407,5 @@ fn end_adopted(cancel: &Cancel) {
             }
         }
         Err(e) => eprintln!("ending what was left: {e}"),
-    }
-    harness_runtime::reap_children();
-}
-
-/// Reap every child that has exited and that no thread of the limb waits
-/// on: an orphan of a command the limb adopted as subreaper. What the limb
-/// started itself (a clone, a browser) is in its own process group, and a
-/// command's leader leads its own, so neither is taken from the thread
-/// that waits on it.
-fn reap_orphans() {
-    let me = std::process::id();
-    // SAFETY: getpgid(0) and getsid(0) read this process's own.
-    let (group, session) = unsafe { (libc::getpgid(0), libc::getsid(0)) };
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return;
-    };
-    for pid in dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<libc::pid_t>().ok()) {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        let Some(close) = stat.rfind(')') else {
-            continue;
-        };
-        let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
-        let field = |n: usize| fields.get(n).and_then(|f| f.parse::<libc::pid_t>().ok());
-        let (Some(parent), Some(pgid), Some(sid)) = (field(1), field(2), field(3)) else {
-            continue;
-        };
-        let orphan = fields.first() == Some(&"Z")
-            && u32::try_from(parent).is_ok_and(|p| p == me)
-            && (sid != session || (pgid != pid && pgid != group));
-        if orphan {
-            let mut status = 0;
-            // SAFETY: waitpid writes only the status.
-            unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-        }
     }
 }

@@ -647,7 +647,7 @@ impl Instance {
                 .opened()
                 .iter()
                 .any(|(_, set)| guard(|| set.holds()).unwrap_or(false))
-            || !harness_runtime::children().is_empty()
+            || !harness_runtime::held().is_empty()
     }
 
     /// Stop every call, each to be gone `within` from now, and start
