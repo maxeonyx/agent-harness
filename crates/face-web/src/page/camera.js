@@ -353,14 +353,18 @@ const lerpRect = (a, b, e) => ({ x: lerp(a.x, b.x, e), y: lerp(a.y, b.y, e), w: 
 const bottom = $("#bottom"), corner = $("#corner");
 // Where the corner ends in the bottom bar, kept while it is in the card's dock.
 let cornerRight = 0;
+// The card hides the map's blobs under it, all but its rounded corners.
+const CORNER = 18;
 export function coverCheck() {
-  let covered = false;
+  let covered = false, under = null;
   if (openId && cardShown) {
     if (corner.parentElement === bottom) cornerRight = chrome().find((b) => b.el === corner)?.right ?? 0;
     const l = cam.x + cardShown.x * cam.k, r = l + cardShown.w * cam.k;
     const t = cam.y + cardShown.y * cam.k, b = t + cardShown.h * cam.k;
     covered = b > innerHeight - 60 && t < innerHeight && (l < cornerRight + 24 || r > innerWidth - 120);
+    under = { l: l + CORNER, t: t + CORNER, r: r - CORNER, b: b - CORNER };
   }
+  blobs?.cover(under);
   document.body.classList.toggle("covered", covered);
   const dock = covered ? $(".compose .dock", panel) : null;
   if (dock && corner.parentElement !== dock) dock.append(corner);

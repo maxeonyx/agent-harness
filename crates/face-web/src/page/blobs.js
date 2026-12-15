@@ -43,6 +43,11 @@
 //   const b = blobs.put(64, s);        a blob in a 64 px box, at k = 1,
 //   b.at(wx, wy); b.hide(true);        centred on a point of the world
 //   blobs.marks(m, n);                 n plain marks under the blobs (MARK)
+//   blobs.cover({ l, t, r, b });       a rect of `host` something opaque hides
+//
+// A blob wholly under the cover is not drawn, as one off the canvas is not;
+// with no blob to draw and nothing else changed, the canvas is left as it
+// was, so the browser has no new frame of it to take.
 //
 // `onFrame(step)` runs `step(now)` at the start of each frame, before any
 // layer draws, while it returns true: a camera moved there is drawn in the
@@ -224,17 +229,21 @@ function glyph(ch) {
     if (ic.fill) g.fill(path);
     else { g.lineWidth = 2; g.lineCap = g.lineJoin = "round"; g.stroke(path); }
   }));
-  if (!glyphs.has("letter " + ch)) glyphs.set("letter " + ch, addCell(letter(ch)));
+  if (!glyphs.has("letter " + ch)) glyphs.set("letter " + ch, addCell(letter(ch, serif())));
   return glyphs.get("letter " + ch);
 }
-const letter = (ch) => (g) => {
-  g.font = `600 80px ${getComputedStyle(document.body).getPropertyValue("--serif")}`;
+const serif = () => getComputedStyle(document.body).getPropertyValue("--serif");
+const letter = (ch, face) => (g) => {
+  g.font = `600 80px ${face}`;
   g.textAlign = "center"; g.textBaseline = "middle";
   g.fillText(ch, CELL / 2, CELL / 2);
 };
-// A face that arrives after the letters were drawn draws them again, in their cells.
-document.fonts.addEventListener("loadingdone", () => {
-  for (const [k, n] of glyphs) if (k.startsWith("letter ")) addCell(letter(k.slice(7)), n);
+// A face of the letters' that arrives after they were drawn draws them
+// again, in their cells. Any other face changes nothing here.
+document.fonts.addEventListener("loadingdone", (e) => {
+  const face = serif(), families = face.split(",").map((f) => f.trim().replace(/^["']|["']$/g, ""));
+  if (!e.fontfaces.some((f) => families.includes(f.family.replace(/^["']|["']$/g, "")))) return;
+  for (const [k, n] of glyphs) if (k.startsWith("letter ")) addCell(letter(k.slice(7), face), n);
   wake();
 });
 
@@ -667,7 +676,7 @@ export function layer(host) {
   };
   build();
   cv.addEventListener("webglcontextlost", (e) => e.preventDefault());
-  cv.addEventListener("webglcontextrestored", () => { build(); wake(); });
+  cv.addEventListener("webglcontextrestored", () => { build(); blank = null; wake(); });
 
   // The blobs, struct-of-arrays: per blob, its box, the session it shows,
   // its box's size and place in `host`, a hollow one's outline as last traced
@@ -694,9 +703,11 @@ export function layer(host) {
 
   // Where each box is in `host`, and its size, read only when the layout
   // changes. A box not in the page is put far off.
-  let dirty = true;
-  const resized = new ResizeObserver(() => { dirty = true; wake(); });
+  // The host's size is read as it is observed, after layout, never mid-frame.
+  let dirty = true, hostW = 0, hostH = 0;
+  const resized = new ResizeObserver(() => { hostW = host.clientWidth; hostH = host.clientHeight; dirty = true; wake(); });
   resized.observe(host);
+  let cover = null, blank = null; // the cover, and what a canvas left with no blob showed
   const measure = () => {
     const h = host.getBoundingClientRect(), k = host.offsetWidth ? h.width / host.offsetWidth : 1;
     for (let i = 0; i < count; i++) {
@@ -764,10 +775,11 @@ export function layer(host) {
     camera(x, y, k) { cam = { x, y, k }; wake(); },
     // The marks, MARK floats each, as they are now.
     marks(m, n) { marks = m; nmarks = n; marksVersion++; wake(); },
+    cover(rect) { cover = rect; wake(); },
     draw(now, dt) {
       if (gl.isContextLost()) return false;
       if (dirty) measure();
-      const dpr = Math.min(3, devicePixelRatio || 1), W = Math.round(host.clientWidth * dpr), H = Math.round(host.clientHeight * dpr);
+      const dpr = Math.min(3, devicePixelRatio || 1), W = Math.round(hostW * dpr), H = Math.round(hostH * dpr);
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       let drawn = 0, ndots = 0, nsegs = 0, moving = false;
       const kc = 1 - Math.exp(-dt / .18);
@@ -784,11 +796,15 @@ export function layer(host) {
         if (sessions[i].moving(now)) moving = true;
         const px = a.SIZE[i], size = px * dpr;
         if (x + size < 0 || y + size < 0 || x > W || y > H) continue;
+        if (cover && x >= cover.l * dpr && y >= cover.t * dpr && x + size <= cover.r * dpr && y + size <= cover.b * dpr) continue;
         const o = drawn++;
         if (this.blob(i, o, now, dt, kc, x, y, size)) moving = true;
         ndots = this.dots(i, ndots, inst[INST * o], inst[INST * o + 1], size);
         nsegs = this.dashes(i, nsegs, inst[INST * o], inst[INST * o + 1], size, inst[INST * o + 3]);
       }
+      const scene = `${W} ${H} ${cam.x} ${cam.y} ${cam.k} ${marksVersion}`;
+      if (drawn === 0 && blank === scene) return moving;
+      blank = drawn === 0 ? scene : null;
       gl.viewport(0, 0, W, H);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -955,5 +971,5 @@ export function layer(host) {
     },
   };
   layers.push(kept);
-  return { add: kept.add, remove: kept.remove, moved: kept.moved, put: kept.put, camera: kept.camera, marks: kept.marks };
+  return { add: kept.add, remove: kept.remove, moved: kept.moved, put: kept.put, camera: kept.camera, marks: kept.marks, cover: kept.cover };
 }
