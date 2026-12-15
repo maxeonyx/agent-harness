@@ -59,7 +59,7 @@ export async function renderLog(t) {
     if (!s.shown) { pinned = false; s.follow = false; scrollTo(sheetTop()); }
     sheetSeen(t);
   }
-  if (drawn) s.shown = true;
+  if (drawn) { s.shown = true; fill(); }
 }
 // Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
 // the entry that made the call.
@@ -105,7 +105,8 @@ async function landAt(s) {
 // drawn (contexts compacted afresh share their first entries, and A's start
 // is the first one's); none if no context of the log holds it. One that
 // shows nothing of its own (a request of only results) is drawn with the
-// context that holds the calls they answer.
+// context that holds the calls they answer. One in the history not drawn
+// yet draws the rest of it first.
 async function drawn(s, id) {
   for (;;) {
     let opened = false;
@@ -122,31 +123,71 @@ async function drawn(s, id) {
     }
     if (opened) continue;
     const all = [...logEl.querySelectorAll(`[data-entry="${id}"]`)];
-    return all.filter((c) => c.offsetHeight).pop() || all.pop() || null;
+    const found = all.filter((c) => c.offsetHeight).pop() || all.pop();
+    if (found || !s.from) return found || null;
+    keep(s.rendered[s.from].el, () => drawEntries(s, 0, s.from, byId[s.id]));
   }
 }
 
 // New entries append; entries no longer in the chain (Max moved it back, to
 // another version, or a compaction replaced them) go, and the chain is drawn
-// on from where the two share their prefix.
+// on from where the two share their prefix. A log drawn afresh draws its
+// live end, and the history before it as Max nears it (`fill`), so a long
+// chat opens at the cost of what shows. `s.rendered` holds every entry of
+// the chain, its `el` once drawn; the first `s.from` are not drawn yet.
 function appendChain(s, chain, t) {
   const ids = chain.map((e) => e.id);
   let keep = s.rendered.findIndex((r, i) => r.id !== ids[i]);
   if (keep === -1) keep = Math.min(s.rendered.length, ids.length);
+  // A change in the history not drawn yet draws the log afresh.
+  if (keep < s.from) keep = 0;
   if (keep < s.rendered.length) {
-    for (const r of s.rendered.splice(keep)) r.el.remove();
+    for (const r of s.rendered.splice(keep)) r.el?.remove();
     s.group = null; s.prevText = null;
   }
-  for (let i = s.rendered.length; i < chain.length; i++) {
+  s.chain = chain;
+  if (s.rendered.length || !chain.length) { drawEntries(s, s.rendered.length, chain.length, t); return; }
+  s.rendered = chain.map((e) => ({ id: e.id, el: null }));
+  s.from = chain.length;
+  drawEntries(s, turnStart(chain, s.from), s.from, t);
+}
+// The history not drawn yet, drawn a request at a time above what Max sees,
+// leaving it where it was, until a screen of it lies above the view.
+function fill() {
+  const s = logState;
+  if (!s?.from || !logEl.contains(s.rendered[s.from].el)) return;
+  const v = scrollEl.getBoundingClientRect();
+  while (s.from && s.rendered[s.from].el.getBoundingClientRect().top > v.top - v.height) {
+    keep(s.rendered[s.from].el, () => drawEntries(s, turnStart(s.chain, s.from), s.from, byId[s.id]));
+  }
+}
+// Where the turn ending before entry `to` starts: the agent's
+// last request before it, or the chain's start. From one of the agent's
+// requests on, the log draws the same on its own as after the rest: each
+// request starts a new group of calls, and a result answers a call of the
+// request just before it.
+function turnStart(chain, to) {
+  let i = to - 1;
+  while (i > 0 && chain[i].role !== "assistant") i--;
+  return i;
+}
+// Entries `from` to `to` of `s.chain`, before the drawn entry after them,
+// or at the live end.
+function drawEntries(s, from, to, t) {
+  const chain = s.chain, next = s.rendered[to]?.el ?? $(".tail", logEl), group = s.group;
+  if (to < chain.length) s.group = null;
+  for (let i = from; i < to; i++) {
     const e = chain[i];
     const into = el("div", "chunk");
     into.dataset.entry = e.id;
     drawEntry(s, into, chain, i, t);
     into.dataset.role = e.role;
-    s.rendered.push({ id: e.id, el: into });
-    const tail = $(".tail", logEl);
-    if (tail) tail.before(into); else logEl.append(into);
+    s.rendered[i] = { id: e.id, el: into };
+    markVersions(s, s.rendered[i]);
+    if (next) next.before(into); else logEl.append(into);
   }
+  if (to < chain.length) s.group = group;
+  if (from < s.from) s.from = from;
 }
 
 // Entry `i` of `chain` into `into`, after the compaction it carries. Each
@@ -451,6 +492,7 @@ function swap(old, now) {
 const NEAR = 200, PASSED = 1, FAR = 3;
 export function scrollTo(top) { scrollEl.scrollTop = top; sheetMoved(); }
 function sight() {
+  fill();
   const v = scrollEl.getBoundingClientRect(), far = FAR * v.height;
   for (const b of logEl.querySelectorAll(".replaced")) {
     const r = b.getBoundingClientRect();
@@ -711,8 +753,9 @@ function moves(list) {
 }
 // Each drawn entry's versions, drawn anew: the arrows between its siblings,
 // and how many times the model gave it, when more than once.
-function markVersions(s) {
-  for (const r of s.rendered) {
+function markVersions(s, ...only) {
+  for (const r of only.length ? only : s.rendered) {
+    if (!r.el) continue;
     $(".versions", r.el)?.remove();
     const v = s.versions?.[r.id];
     if (v) r.el.prepend(versionArrows(v, r.el.dataset.role));
