@@ -69,7 +69,8 @@ for b in stop max; do echo "      $b's tap area: $(across $b)"; done
 tap "$s" stop out >/dev/null
 check "after a tap 4 px outside Stop, it is" "$(kind "$s")" model
 check "after a tap 4 px outside the microphone, it shows" "$(tap "$s" max out)" Dictate
-check "after a tap on the microphone's edge, it shows" "$(tap "$s" max in)" "Stop dictating"
+check "after a tap on the microphone's edge, it shows" "$(tap "$s" max in sleep 800 shot "$shots/dictating-phone.png")" "Stop dictating"
+page --size phone open "$s" sleep 2500 eval 'document.querySelector("#panel .scroll").scrollBy(0, -400)' sleep 1500 shot "$shots/docked-phone.png" >/dev/null
 tap "$s" stop in sleep 1500 shot "$shots/stopped-phone.png" >/dev/null
 check "after a tap on Stop's edge, it is" "$(kind "$s")" stopped
 
