@@ -55,8 +55,11 @@ pub fn unit(call: CallId) -> String {
 /// Every agent's slice, `harness-<task>.slice`, sits in `harness.slice`.
 /// Make what runs there yield to the brains and the tunnel the page comes
 /// through: a fifth of their CPU share, a tenth of their disk share where
-/// the host enforces it (`dev/host-io`), and its memory reclaimed before
-/// theirs once it passes 60% of the machine's. Agents' builds and copies
+/// the host enforces it (`dev/host-io`), its memory reclaimed before theirs
+/// once it passes 60% of the machine's, and a quota of the machine's CPUs
+/// less one (at least one), so together they never take every CPU, whatever
+/// the weights say. On a VM, the host's share is kept by the VM's own CPU
+/// limit, which a quota here cannot see past. Agents' builds and copies
 /// had swapped the live brain out and stalled the disk for tens of
 /// seconds, dropping Max's page and dictation. For the user manager's
 /// lifetime, so each limb that starts sets it again.
@@ -64,9 +67,12 @@ pub fn yield_to_the_harness() {
     if !scope::user_manager() {
         return;
     }
+    // The machine's CPUs, not this process's share of them.
+    let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    let quota = format!("CPUQuota={}%", (cpus - 1).max(1) * 100);
     let set = std::process::Command::new("systemctl")
         .args(["--user", "set-property", "--runtime", "harness.slice"])
-        .args(["CPUWeight=20", "IOWeight=10", "MemoryHigh=60%"])
+        .args(["CPUWeight=20", "IOWeight=10", "MemoryHigh=60%", &quota])
         .output();
     match set {
         Ok(out) if out.status.success() => {}
