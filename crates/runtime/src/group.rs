@@ -90,6 +90,37 @@ impl Group {
         })
     }
 
+    /// The tree `leader` leads, marked with `mark`, as [`Group::spawn`]
+    /// started it in an earlier image of this process: after an `execve`,
+    /// which keeps the leader a child of this process and its exit status
+    /// this process's to collect. Fails unless `leader` is a child of this
+    /// process not yet reaped.
+    pub fn adopt(leader: libc::pid_t, mark: &str) -> io::Result<Group> {
+        let pidfd = pidfd(leader)?;
+        let me = std::process::id() as libc::pid_t;
+        match stat(leader) {
+            Some((p, _)) if p.parent == me => {}
+            Some((p, _)) => {
+                return Err(io::Error::other(format!(
+                    "process {leader} is a child of {}, not of this process",
+                    p.parent
+                )));
+            }
+            None => return Err(io::Error::other(format!("process {leader} is gone"))),
+        }
+        Ok(Group {
+            leader,
+            pidfd,
+            mark: format!("{MARK}{mark}"),
+            status: None,
+        })
+    }
+
+    /// The pid of its leader, which leads its process group.
+    pub fn leader(&self) -> libc::pid_t {
+        self.leader
+    }
+
     /// The leader's pidfd, readable once it has exited.
     pub fn exits(&self) -> RawFd {
         self.pidfd.as_raw_fd()

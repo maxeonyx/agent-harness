@@ -27,7 +27,7 @@ use harness_core::limb::{
 use harness_core::live::Live;
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::value::Bytes;
-use harness_limb::{Instance, Open, SHUTDOWN, now};
+use harness_limb::{Instance, Kind, SHUTDOWN, now};
 use harness_substrate::{Publisher, ReplicaId, Standing, Up, View, What};
 use serde_json::{Value, json};
 
@@ -35,7 +35,11 @@ use serde_json::{Value, json};
 const BRAIN: ReplicaId = ReplicaId(0xb7a1);
 
 /// The one tool set this limb offers.
-const SETS: &[(&str, Open)] = &[(WORKSPACE, harness_limb_workspace::open)];
+const SETS: &[Kind] = &[Kind {
+    name: WORKSPACE,
+    open: harness_limb_workspace::open,
+    check: harness_limb_workspace::check,
+}];
 
 /// The limb, as the brain's first event.
 const LIMB: LimbId = LimbId(EventId {

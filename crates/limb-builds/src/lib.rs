@@ -32,7 +32,7 @@ use harness_core::call::Outcome;
 use harness_core::id::Digest;
 use harness_core::limb::{self, Audience, Instruction, Offer, Tool};
 use harness_core::resource::{Observation, ResourceKey, Version};
-use harness_limb::{Opening, Report, Running, ToolSet, Voice, lock};
+use harness_limb::{Opening, Ran, Report, Running, ToolSet, Voice, lock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -140,7 +140,13 @@ agent's work would be lost.\n",
     /// The relaunch, to its end ([`relaunch::relaunch`]). Never stopped
     /// part way: stopping the brain mid-way is the one thing it must not
     /// leave half done.
-    fn run(&self, running: &Running<'_>, report: &mut Report) -> Outcome {
+    fn run(&self, running: &Running<'_>, report: &mut Report) -> Ran {
+        self.outcome(running, report).into()
+    }
+}
+
+impl Builds {
+    fn outcome(&self, running: &Running<'_>, report: &mut Report) -> Outcome {
         if running.call.tool != RELAUNCH {
             return report.failed(&format!(
                 "the builds set has no tool `{}`",

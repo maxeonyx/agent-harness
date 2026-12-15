@@ -14,26 +14,41 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use harness_limb::Open;
+use harness_limb::{Kind, carries_nothing};
 use harness_limb_builds::relaunch::{self, Asked, Ended};
 
-/// Every tool set a limb of this build can offer, by name.
-const SETS: &[(&str, Open)] = &[
-    (
-        harness_limb_workspace::WORKSPACE,
-        harness_limb_workspace::open,
-    ),
-    (
-        harness_limb_workspace::config::SET,
-        harness_limb_workspace::config::open,
-    ),
-    (harness_limb_browser::SET, harness_limb_browser::open),
-    (harness_limb_github::SET, harness_limb_github::open),
-    (harness_limb_builds::SET, harness_limb_builds::open),
-    (
-        harness_limb_transcripts::SET,
-        harness_limb_transcripts::open,
-    ),
+/// Every kind of tool set a limb of this build can offer.
+const SETS: &[Kind] = &[
+    Kind {
+        name: harness_limb_workspace::WORKSPACE,
+        open: harness_limb_workspace::open,
+        check: harness_limb_workspace::check,
+    },
+    Kind {
+        name: harness_limb_workspace::config::SET,
+        open: harness_limb_workspace::config::open,
+        check: carries_nothing,
+    },
+    Kind {
+        name: harness_limb_browser::SET,
+        open: harness_limb_browser::open,
+        check: harness_limb_browser::check,
+    },
+    Kind {
+        name: harness_limb_github::SET,
+        open: harness_limb_github::open,
+        check: carries_nothing,
+    },
+    Kind {
+        name: harness_limb_builds::SET,
+        open: harness_limb_builds::open,
+        check: carries_nothing,
+    },
+    Kind {
+        name: harness_limb_transcripts::SET,
+        open: harness_limb_transcripts::open,
+        check: carries_nothing,
+    },
 ];
 
 const USAGE: &str = "usage: harness-limb relaunch UNIT TARGET [--one-way] [-- ARG...] | install CLONE | start UNIT ARGV...";

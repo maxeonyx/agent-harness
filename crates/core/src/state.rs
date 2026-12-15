@@ -2654,8 +2654,8 @@ impl State {
     }
 
     /// The executable the current launch would start for `limb`, when the
-    /// limb is connected running another: it should exit once nothing it
-    /// holds would die with it, so the next attach starts this one. A launch
+    /// limb is connected running another: it moves onto this one in its own
+    /// process ([`crate::limb::Carried`]) once every call it runs can. A launch
     /// is written only once its build has passed the gate, so limbs move
     /// with it at once, and back with a build that goes back. `None` for a
     /// limb on the launch's own build, one that did not say what it runs, or one the
@@ -3099,6 +3099,11 @@ impl State {
                 ..
             } => None,
         }
+    }
+
+    /// What the brain last recorded of its connection to a limb.
+    pub fn reach(&self, limb: LimbId) -> Option<&Reach> {
+        Some(&self.reach.get(&limb)?.reach)
     }
 
     /// Why a limb's process ended before it connected, if its last one did.

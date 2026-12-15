@@ -25,6 +25,9 @@
 //! - [`reaper`] puts a process below a parent that adopts and reaps every
 //!   orphan of what it starts, so the process waits only on its own
 //!   children and [`held`] still finds the orphans.
+//! - [`keep`] and [`take`] hand descriptors to the image an `execve`
+//!   starts, and [`below`] and [`Group::adopt`] take up the reaper and the
+//!   commands an earlier image started.
 //! - [`signals`] turns the process's own signals into messages in its
 //!   owner's inbox.
 //!
@@ -40,12 +43,14 @@
 //! A cgroup per limb would close the first escape.
 
 mod cancel;
+mod exec;
 mod group;
 mod reaper;
 pub mod signals;
 mod socket;
 
 pub use cancel::{Cancel, Cancelled, Waiter, Wake};
+pub use exec::{keep, take};
 pub use group::{Ended, Group, Member, Process, end, marked};
-pub use reaper::{held, reaper};
+pub use reaper::{below, held, reaper, reaper_pid};
 pub use socket::Socket;

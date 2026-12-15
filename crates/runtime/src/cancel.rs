@@ -121,6 +121,12 @@ impl Waiter {
         &self.cancel
     }
 
+    /// A descriptor readable once its cancel is requested: to wait on a
+    /// second cancel beside the first, among another waiter's descriptors.
+    pub fn fd(&self) -> RawFd {
+        self.event.as_raw_fd()
+    }
+
     /// Block until one of `fds` is ready for its events (`libc::POLLIN`,
     /// `libc::POLLOUT`), the cancel changes, or `until`.
     pub fn wait(&mut self, fds: &[(RawFd, i16)], until: Option<Instant>) -> io::Result<Wake> {

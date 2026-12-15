@@ -74,6 +74,7 @@ mod trunc;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -84,10 +85,11 @@ use harness_core::call::{Call, Caller, Outcome};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, Digest, TaskId};
 pub use harness_core::limb::WORKSPACE;
-use harness_core::limb::{self, Branch, Instruction, LimbKey, LimbRow, Offer, Prepared};
+use harness_core::limb::{self, Branch, Instruction, LimbKey, LimbRow, Moved, Offer, Prepared};
 use harness_core::resource::{Observation, ResourceKey, Version};
-use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, guard, lock};
+use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
 use harness_substrate::Time;
+use serde::{Deserialize, Serialize};
 
 use crate::record::{Marks, Outputs};
 
@@ -96,16 +98,22 @@ const FILE: &str = "file";
 const INSTRUCTIONS: &str = "instructions";
 
 /// Open the workspace set: it has no settings of its own. Ends what an
-/// earlier instance's commands left running.
+/// earlier instance's commands left running, other than the commands that
+/// moved with it from an earlier image, and takes on what each agent's own
+/// calls did, which it carried.
 pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String> {
     let state = &opening.state;
+    let own = match opening.carried.as_deref() {
+        Some(carried) if !carried.is_empty() => carried_own(carried)?,
+        _ => HashMap::new(),
+    };
     let inner = Inner {
         voice: opening.voice.clone(),
         marks: Marks::open(state.join("running")).map_err(|e| e.to_string())?,
         outputs: Outputs::open(state.join("outputs")).map_err(|e| e.to_string())?,
         dirs: Mutex::default(),
         agents: Mutex::default(),
-        own: Mutex::default(),
+        own: Mutex::new(own),
         watched: Mutex::default(),
         files: Mutex::default(),
     };
@@ -113,7 +121,7 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
     // each carrying its call's mark, in its call's scope.
     match inner.marks.orphans() {
         Ok(orphans) => {
-            for call in orphans {
+            for call in orphans.into_iter().filter(|c| !opening.moved.contains(c)) {
                 if let Err(e) = shell::end_orphan(call) {
                     eprintln!("ending what call {call} left running: {e}");
                 }
@@ -126,6 +134,39 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
     Ok(Arc::new(Workspace {
         inner: Arc::new(inner),
     }))
+}
+
+/// The workspace's [`harness_limb::Check`]: whether this build reads what
+/// another build's workspace carried, and the `bash` calls that moved.
+pub fn check(_offer: &Offer, state: &str, moved: &[&Moved]) -> Result<(), String> {
+    if !state.is_empty() {
+        carried_own(state)?;
+    }
+    for m in moved {
+        if m.call.tool != "bash" {
+            return Err(format!("the `{}` call {} cannot move", m.call.tool, m.id));
+        }
+        let moved: MovedCall = serde_json::from_str(&m.state)
+            .map_err(|e| format!("what the call {} carried: {e}", m.id))?;
+        serde_json::from_str::<shell::Carried>(&moved.command)
+            .map_err(|e| format!("what the command of call {} carried: {e}", m.id))?;
+    }
+    Ok(())
+}
+
+/// What each task's own calls did, as a workspace carried it.
+fn carried_own(state: &str) -> Result<HashMap<TaskId, Own>, String> {
+    let own: Vec<(TaskId, Own)> =
+        serde_json::from_str(state).map_err(|e| format!("what its agents' own calls did: {e}"))?;
+    Ok(own.into_iter().collect())
+}
+
+/// What a workspace call carries onto another build: when it began, and
+/// what its command carried.
+#[derive(Serialize, Deserialize)]
+struct MovedCall {
+    started: SystemTime,
+    command: String,
 }
 
 /// The workspace set of one limb.
@@ -258,15 +299,54 @@ impl ToolSet for Workspace {
         tools::rerun(tool)
     }
 
-    fn run(&self, running: &Running<'_>, report: &mut Report) -> Outcome {
-        let Some(dir) = running.dir else {
-            return report.failed("the call names no working directory to run in");
-        };
-        match absolute(dir).and_then(|d| d.canonicalize()) {
+    fn run(&self, running: &Running<'_>, report: &mut Report) -> Ran {
+        match root(running) {
             Ok(root) => self.inner.run(&root, running, report),
-            Err(e) => report.failed(&format!("its working directory {}: {e}", dir.display())),
+            Err(why) => report.failed(&why).into(),
         }
     }
+
+    fn moves(&self, tool: &str) -> bool {
+        tool == "bash"
+    }
+
+    /// While a directory is being made ready: a clone dies with the limb.
+    fn stays(&self) -> Option<String> {
+        let dirs = lock(&self.inner.dirs);
+        let (dir, _) = dirs.iter().find(|(_, d)| matches!(d, Dir::Preparing))?;
+        Some(format!("it is making {} ready", dir.display()))
+    }
+
+    /// What each agent's own calls did. The rest it holds is the brain's
+    /// rows and the disk, which a new image reads again.
+    fn carry(&self) -> Result<String, String> {
+        let own = lock(&self.inner.own);
+        let own: Vec<(&TaskId, &Own)> = own.iter().collect();
+        serde_json::to_string(&own).map_err(|e| format!("what its agents' own calls did: {e}"))
+    }
+
+    fn resume(
+        &self,
+        running: &Running<'_>,
+        state: &str,
+        fds: Vec<OwnedFd>,
+        report: &mut Report,
+    ) -> Ran {
+        match root(running) {
+            Ok(_) => self.inner.resume(running, state, fds, report),
+            Err(why) => report.failed(&why).into(),
+        }
+    }
+}
+
+/// Where a call runs: its working directory, absolute and canonical.
+fn root(running: &Running<'_>) -> Result<PathBuf, String> {
+    let Some(dir) = running.dir else {
+        return Err("the call names no working directory to run in".into());
+    };
+    absolute(dir)
+        .and_then(|d| d.canonicalize())
+        .map_err(|e| format!("its working directory {}: {e}", dir.display()))
 }
 
 /// `dir` as an absolute path: `~/…` in `$HOME`.
@@ -369,11 +449,68 @@ impl Inner {
 
     /// Run one call in `root`: as its caller wrote it, noting what it made
     /// and what it did.
-    fn run(&self, root: &Path, running: &Running<'_>, report: &mut Report) -> Outcome {
+    fn run(&self, root: &Path, running: &Running<'_>, report: &mut Report) -> Ran {
         let started = SystemTime::now();
         let written = self.as_written(running.id, running.call.clone());
+        let ran = self.execute(root, running, &written, report);
+        self.ran(running, started, ran, report)
+    }
+
+    /// Run on a call that moved from an earlier image of the limb.
+    fn resume(
+        &self,
+        running: &Running<'_>,
+        state: &str,
+        fds: Vec<OwnedFd>,
+        report: &mut Report,
+    ) -> Ran {
+        let moved: MovedCall = match serde_json::from_str(state) {
+            Ok(moved) => moved,
+            Err(e) => return report.failed(&format!("what the call carried: {e}")).into(),
+        };
+        let ran = (self.resume_bash(running, &moved.command, fds, report))
+            .unwrap_or_else(|message| report.failed(&message).into());
+        self.ran(running, moved.started, ran, report)
+    }
+
+    /// A call that began at `started` ran: if it settled, note what it made
+    /// and what it did; if it moved, carry when it began.
+    fn ran(
+        &self,
+        running: &Running<'_>,
+        started: SystemTime,
+        ran: Ran,
+        report: &mut Report,
+    ) -> Ran {
+        let outcome = match ran {
+            Ran::Settled(outcome) => outcome,
+            Ran::Moved { state, fds } => {
+                let moved = MovedCall {
+                    started,
+                    command: state,
+                };
+                return match serde_json::to_string(&moved) {
+                    Ok(state) => Ran::Moved { state, fds },
+                    // Unreachable for these types; the command runs on
+                    // unowned, as a crash would leave it.
+                    Err(e) => Ran::Settled(
+                        report.failed(&format!("cannot carry the call onto the new build: {e}")),
+                    ),
+                };
+            }
+        };
+        Ran::Settled(self.settled(running, started, outcome, report))
+    }
+
+    /// Note what a call that began at `started` and settled made and did.
+    fn settled(
+        &self,
+        running: &Running<'_>,
+        started: SystemTime,
+        mut outcome: Outcome,
+        report: &mut Report,
+    ) -> Outcome {
         let command = running.call.tool == "bash";
-        let mut outcome = self.execute(root, running, &written, report);
         let ran = (started, SystemTime::now());
         let made = self.rescan(report, command.then_some(ran));
         if let Outcome::Completed(output)
@@ -598,6 +735,7 @@ fn dir_instructions(inner: &Inner, root: &Path, branch: Option<&Branch>) -> Vec<
 }
 
 /// What one task's own calls did.
+#[derive(Serialize, Deserialize)]
 struct Own {
     /// The record that made its latest response's calls, which their ids
     /// share, and what those calls have observed so far.

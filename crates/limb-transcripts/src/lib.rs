@@ -65,7 +65,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use harness_core::build::BuildId;
-use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{Digest, ValueId};
 use harness_core::limb::{self, Offer};
@@ -74,7 +73,7 @@ use harness_core::outside::{
 };
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Said};
-use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, lock};
+use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, lock};
 use serde::Deserialize;
 
 use store::{Copies, Copy, Not, Store};
@@ -275,8 +274,8 @@ impl ToolSet for Transcripts {
         *lock(&self.0.standing) = Some(standing);
     }
 
-    fn run(&self, _call: &Running<'_>, report: &mut Report) -> Outcome {
-        report.failed("The transcripts set has no tools.")
+    fn run(&self, _call: &Running<'_>, report: &mut Report) -> Ran {
+        report.failed("The transcripts set has no tools.").into()
     }
 }
 

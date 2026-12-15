@@ -32,26 +32,31 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_core::build::BuildId;
-use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{Digest, Timestamp, ValueId};
 use harness_core::limb::{self, Offer};
 use harness_core::outside::{self, Performer, Prefix, Reading, Sight, Source, Thing, Unseen};
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Said};
-use harness_limb::{Open, Opening, Report, Running, ToolSet, Voice};
+use harness_limb::{Kind, Opening, Ran, Report, Running, ToolSet, Voice};
 use serde::Deserialize;
 
-const SETS: &[(&str, Open)] = &[
-    (
-        harness_limb_workspace::WORKSPACE,
-        harness_limb_workspace::open,
-    ),
-    (
-        harness_limb_workspace::config::SET,
-        harness_limb_workspace::config::open,
-    ),
-    ("reader", open),
+const SETS: &[Kind] = &[
+    Kind {
+        name: harness_limb_workspace::WORKSPACE,
+        open: harness_limb_workspace::open,
+        check: harness_limb_workspace::check,
+    },
+    Kind {
+        name: harness_limb_workspace::config::SET,
+        open: harness_limb_workspace::config::open,
+        check: harness_limb::carries_nothing,
+    },
+    Kind {
+        name: "reader",
+        open,
+        check: harness_limb::carries_nothing,
+    },
 ];
 
 fn main() -> ExitCode {
@@ -137,8 +142,8 @@ impl ToolSet for Reader {
         }
     }
 
-    fn run(&self, _call: &Running<'_>, report: &mut Report) -> Outcome {
-        report.failed("The reader has no tools.")
+    fn run(&self, _call: &Running<'_>, report: &mut Report) -> Ran {
+        report.failed("The reader has no tools.").into()
     }
 }
 
