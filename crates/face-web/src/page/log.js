@@ -155,7 +155,7 @@ function appendChain(s, chain, t) {
 // leaving it where it was, until a screen of it lies above the view.
 function fill() {
   const s = logState;
-  if (!s?.from || !logEl.contains(s.rendered[s.from].el)) return;
+  if (!s?.from) return;
   const v = scrollEl.getBoundingClientRect();
   while (s.from && s.rendered[s.from].el.getBoundingClientRect().top > v.top - v.height) {
     keep(s.rendered[s.from].el, () => drawEntries(s, turnStart(s.chain, s.from), s.from, byId[s.id]));
