@@ -112,7 +112,7 @@ class Replica {
     return this.flushing;
   }
   connect() {
-    const ws = this.ws = new WebSocket(`wss://${location.host}/link?replica=${this.id}`);
+    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}`);
     ws.onopen = () => { this.link.received(); this.shipUnsent(); if (this === tab) wire(); };
     ws.onmessage = (m) => {
       this.link.received();

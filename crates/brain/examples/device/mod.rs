@@ -1,5 +1,5 @@
 //! One of Max's devices, played by the same `Tab` the page runs as wasm:
-//! a replica on the face's link, over TLS checked against the dev CA.
+//! a replica on the face's link, over plain HTTP on this machine.
 
 // Shared by the examples; each uses part of it.
 #![allow(dead_code)]
@@ -7,8 +7,6 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::TcpStream;
-use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, thread};
 
@@ -27,15 +25,8 @@ use harness_core::task::{
 use harness_core::value::Bytes;
 use harness_face_tab::{Down, FaceKey, FaceRow, Tab, Up};
 use harness_substrate::Status;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::json;
 use tungstenite::{Message, WebSocket};
-
-/// The face's name in its certificate: `$DRIVE_HOST`, on a machine whose
-/// certificate names it otherwise (`localhost`).
-const HOST: &str = "mx-hv-mj.local";
 
 pub fn now() -> Timestamp {
     Timestamp(
@@ -145,16 +136,14 @@ pub fn status(device: &Device, n: u64) -> String {
     }
 }
 
-type Tls = StreamOwned<ClientConnection, TcpStream>;
-
 /// One of Max's devices: a tab, as a replica, on its own link.
 pub struct Device {
     pub name: &'static str,
     pub tab: Tab,
-    socket: WebSocket<Tls>,
+    socket: WebSocket<TcpStream>,
 }
 
-fn link_within(name: &str, replica: ReplicaId, port: u16) -> WebSocket<Tls> {
+fn link_within(name: &str, replica: ReplicaId, port: u16) -> WebSocket<TcpStream> {
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         match link(replica, port) {
@@ -470,28 +459,13 @@ fn random() -> [u8; 8] {
     bytes
 }
 
-/// A tab's link to the face at `port`, over TLS checked against the dev CA.
-fn link(replica: ReplicaId, port: u16) -> Result<WebSocket<Tls>, String> {
-    let home = env::var("HOME").unwrap();
-    let ca = Path::new(&home).join(".config/dev-certs/shared-local/ca/dev-ca.crt");
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(CertificateDer::from_pem_file(&ca).expect("the dev CA"))
-        .unwrap();
-    let config =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+/// A tab's link to the face at `port`.
+fn link(replica: ReplicaId, port: u16) -> Result<WebSocket<TcpStream>, String> {
     let tcp = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     tcp.set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
-    let host = env::var("DRIVE_HOST").unwrap_or_else(|_| HOST.to_owned());
-    let name = ServerName::try_from(host.clone()).unwrap();
-    let tls = StreamOwned::new(ClientConnection::new(Arc::new(config), name).unwrap(), tcp);
-    let url = format!("wss://{host}:{port}/link?replica={replica}");
-    let mut attempt = tungstenite::client::client(url.as_str(), tls);
+    let url = format!("ws://127.0.0.1:{port}/link?replica={replica}");
+    let mut attempt = tungstenite::client::client(url.as_str(), tcp);
     loop {
         match attempt {
             Ok((socket, _)) => return Ok(socket),

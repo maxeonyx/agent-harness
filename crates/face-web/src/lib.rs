@@ -83,9 +83,11 @@
 //! relayed to Anthropic's speech-to-text endpoint, the transcript arriving in
 //! the box as editable text.
 //!
-//! Transport is std's TCP, rustls, one static page and the tab's wasm,
-//! built from `harness-face-tab` by this crate's build script; the
-//! sockets are WebSockets (tungstenite, without its TLS).
+//! Transport is std's TCP, plain HTTP behind a proxy that terminates TLS
+//! (or rustls, for a client that opens with TLS: see [`serve`]), one
+//! static page and the tab's wasm, built from `harness-face-tab` by this
+//! crate's build script; the sockets are WebSockets (tungstenite, without
+//! its TLS).
 //!
 //! **One build per page.** The document (`/`) is never stored by a browser
 //! or a proxy. Everything it runs, the modules `page/*.js` and the tab's
@@ -123,7 +125,7 @@
 //!   participant api as Anthropic voice_stream
 //!   participant brain as The brain
 //!   page->>page: Max presses the microphone: the page makes 16-bit PCM<br/>compose.js dictate: getUserMedia, an AudioWorklet
-//!   page->>face: open the dictation socket<br/>wss /dictation?rate=Hz: Face::dictate
+//!   page->>face: open the dictation socket<br/>/dictation?rate=Hz: Face::dictate
 //!   Note over page: what the microphone hears while the socket opens is held, and sent first once it is open
 //!   face->>api: open the speech stream with the login's token, and keep it alive<br/>Dictation::relay, session, connect: wss, KeepAlive
 //!   face-->>page: listening
@@ -1158,10 +1160,13 @@ pub fn tls(cert: &Path, key: &Path) -> io::Result<Arc<rustls::ServerConfig>> {
     Ok(Arc::new(config))
 }
 
-/// Serve the face over HTTPS, a thread per connection, until the listener
-/// fails or the face is closed ([`Face::close`]); then return once every
-/// open connection has ended. Only this host and the peers `allow` admits
-/// may connect.
+/// Serve the face, a thread per connection, until the listener fails or the
+/// face is closed ([`Face::close`]); then return once every open connection
+/// has ended. Only this host and the peers `allow` admits may connect.
+///
+/// A connection is plain HTTP, or HTTPS when its first byte opens a TLS
+/// handshake (`0x16`). The HTTPS side lasts until every build that a relaunch
+/// can hand over from or fall back to reaches its face over plain HTTP.
 pub fn serve<S: Source>(
     face: &Face<S>,
     listener: TcpListener,
@@ -1179,6 +1184,11 @@ pub fn serve<S: Source>(
             s.spawn(move || {
                 tcp.set_read_timeout(Some(Duration::from_secs(10))).ok();
                 tcp.set_write_timeout(Some(Duration::from_secs(30))).ok();
+                let mut first = [0];
+                if !matches!(tcp.peek(&mut first), Ok(1) if first[0] == 0x16) {
+                    let _ = face.handle(tcp);
+                    return;
+                }
                 let Ok(connection) = rustls::ServerConnection::new(tls) else {
                     return;
                 };
