@@ -323,7 +323,10 @@ const READ = `async (cam, detail) => {
   s.shown = sortMap(M.shown, (p) => JSON.stringify(p, r2));
   s.nodes = sortMap(D.nodeEls, (a) => ({ cls: a.className, text: a.textContent, transform: a.style.transform, width: a.style.width, st: a.style.getPropertyValue("--st") }));
   s.strays = [...document.querySelectorAll("#nodes > *")].filter((e) => ![...D.nodeEls.values()].includes(e)).length;
-  s.edges = lit().map((p) => [p.closest("[mask]")?.getAttribute("mask") ?? "", ...[...p.attributes].filter((a) => a.name !== "d").map((a) => a.name + "=" + a.value).sort(), hash(p.getAttribute("d").split(/(?=M)/).sort().join(""))].join(" "));
+  // Each path: the masks over it, by kind (their ids are only names), where
+  // its groups move it, and its own attributes.
+  const over = (p) => { const m = [], at = []; for (let e = p.parentElement; e && e.id !== "edges"; e = e.parentElement) { const k = e.getAttribute("mask"), t = e.getAttribute("transform"); if (k) m.push(k.replace(/^url\\(#(dashes|sheet)\\d+/, "$1")); if (t && t !== "translate(0 0)") at.push(t); } return [m.join(","), at.join(",")]; };
+  s.edges = lit().map((p) => [...over(p), ...[...p.attributes].filter((a) => a.name !== "d").map((a) => a.name + "=" + a.value).sort(), hash(p.getAttribute("d").split(/(?=M)/).sort().join(""))].join(" "));
   if (cam) { Object.assign(C.cam, cam); D.placeMarks(); }
   s.marks = [...document.querySelectorAll("#marks > *")].map((e) => [e.className, e.textContent, e.style.cssText].join(" | ")).sort();
   s.title = document.title;
