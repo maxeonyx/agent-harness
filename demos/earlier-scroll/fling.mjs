@@ -6,8 +6,10 @@
 // the entries the log has drawn and the "Earlier context" lines that show
 // in the view though they could be drawn. It prints both, at the top and
 // back at the live end, against the entries the chat's contexts hold,
-// takes SHOT-top.png and SHOT-end.png, and exits 1 if, after the trip, an
-// entry was never drawn or a line showed.
+// takes SHOT-top.png and SHOT-end.png, then opens the chat afresh at an
+// entry one and two earlier contexts deep. It exits 1 if, after the trip,
+// an entry was never drawn or a line showed, if a fling stopped short of
+// its end, or if an opening did not land on its entry.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,13 +23,15 @@ const get = async (p) => (await fetch(base + p)).json();
 // Every entry of every context the chat has had, following its compactions.
 const view = await get("/view");
 const task = Object.values(view.rows).map((r) => r.Task).find((t) => t?.id === chat);
-const recorded = new Set(), seen = new Set();
+const recorded = new Set(), seen = new Set(), notes = new Map();
 for (const todo = [task.head]; todo.length; ) {
   const head = todo.pop();
   if (seen.has(head)) continue;
   seen.add(head);
   for (const e of await get(`/context/${head}`)) {
     recorded.add(e.id);
+    const note = /Turn (\d+), note 1/.exec(e.content);
+    if (note) notes.set(+note[1], e.id);
     for (const w of e.by || []) if (w?.by === "compacted" && w.from) todo.push(w.from);
   }
 }
@@ -83,12 +87,16 @@ await ev(`(() => {
 })()`);
 const scroll = () => ev(`(() => { const s = document.querySelector("#panel .scroll"); return [s.scrollTop, s.scrollHeight - s.clientHeight]; })()`);
 const x = +width / 2;
-// Flings towards the top (`up`) or the live end, until the log stops there.
+// Flings towards the top (`up`) or the live end, until the log stops there;
+// false if it stops short.
 async function fling(up) {
-  for (let still = 0, last = -1, i = 0; still < 8 && i < 400; i++) {
+  let still = 0;
+  for (let last = -1, i = 0; still < 8 && i < 400; i++) {
     if (how === "touch") {
-      // A swipe across the middle 60% of the screen in 60 ms, let go at speed.
-      const [y0, y1] = up ? [height * 0.2, height * 0.8] : [height * 0.8, height * 0.2];
+      // A swipe across 45% of the screen in 60 ms, let go at speed. It stays
+      // above the bottom fifth: one starting there does not scroll the log under
+      // emulation.
+      const [y0, y1] = up ? [height * 0.2, height * 0.65] : [height * 0.65, height * 0.2];
       for (let k = 0; k <= 6; k++) {
         await send("Input.dispatchTouchEvent", { type: k ? "touchMove" : "touchStart", touchPoints: [{ x, y: y0 + (y1 - y0) * k / 6 }] });
         await sleep(10);
@@ -104,19 +112,41 @@ async function fling(up) {
     last = t;
   }
   await sleep(1000);
+  return still === 8;
 }
 const count = async () => {
   const drawn = new Set(await ev(`[...window.drawnEntries]`));
   return { missing: [...recorded].filter((id) => !drawn.has(id)).length, lines: await ev(`window.shownLines.size`) };
 };
-await fling(true);
+const reached = [await fling(true)];
 await snap(`${shot}-top.png`);
 const up = await count();
-await fling(false);
+reached.push(await fling(false));
 await snap(`${shot}-end.png`);
 const there = await count();
-console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.lines} "Earlier context" lines shown in the view; and back to the live end, ${there.missing} never drawn and ${there.lines} lines shown${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
+// Opens the chat afresh at turn N's first note, in an earlier context held
+// by the live one (11) or by one of those (6); true if the log drew it and
+// scrolled it into the view.
+async function land(n) {
+  await send("Page.navigate", { url: "about:blank" });
+  await send("Page.navigate", { url: `${base}/#${chat}@${notes.get(n)}` });
+  for (let i = 0; i < 60; i++, await sleep(500)) {
+    const inView = await ev(`(() => {
+      const v = document.querySelector("#panel .scroll")?.getBoundingClientRect();
+      const c = [...document.querySelectorAll('#panel .log [data-entry="${notes.get(n)}"]')].find((c) => c.offsetHeight);
+      if (!v || !c) return false;
+      const r = c.getBoundingClientRect();
+      return r.bottom > v.top && r.top < v.bottom;
+    })()`);
+    if (inView && i >= 6) return true;
+  }
+  return false;
+}
+const landed = [];
+for (const n of [11, 6]) landed.push(`turn ${n}: ${(await land(n)) ? "landed" : "did not land"}`);
+const short = ["the top", "the live end"].filter((_, i) => !reached[i]);
+console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.lines} "Earlier context" lines shown in the view; and back to the live end, ${there.missing} never drawn and ${there.lines} lines shown${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
 chrome.kill();
 await new Promise((r) => chrome.on("exit", r));
 fs.rmSync(profile, { recursive: true, force: true });
-process.exit(there.missing || there.lines || errors.length ? 1 : 0);
+process.exit(there.missing || there.lines || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);

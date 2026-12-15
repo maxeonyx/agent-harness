@@ -9,8 +9,10 @@
 # stream. Each run counts the entries the chat's contexts hold against
 # those the log drew, and the "Earlier context" lines that showed in the
 # view though they could be drawn; screenshots at the top and back at the
-# live end go to $SHOTS (default .drive.ignore/earlier-scroll/). Fails if
-# an entry was never drawn or a line showed. Leaves the brain
+# live end go to $SHOTS (default .drive.ignore/earlier-scroll/). Then it
+# opens the chat at an entry one and two earlier contexts deep
+# (#CHAT@ENTRY). Fails if an entry was never drawn, a line showed, a fling
+# stopped short, or an opening did not land on its entry. Leaves the brain
 # `earlier-scroll` up:
 # `node dev/drive.mjs down --brain earlier-scroll` ends it.
 set -euo pipefail
