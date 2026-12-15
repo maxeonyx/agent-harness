@@ -3,7 +3,7 @@
 //! schema ([`schema::Harness`]) on the data flow substrate
 //! (`harness-substrate`).
 //!
-//! Everything else (the brain's loop, limbs, faces, the scheduler) is
+//! Everything else (the brain's loop, limbs, faces) is
 //! written in terms of these types. Each concept exists once here; a second
 //! mechanism for one of them is a sign the model is wrong.
 //!
@@ -323,7 +323,7 @@
 //! siblings (until the first one's first byte); retry and give-up
 //! thresholds, including when an account limit or a bad billing claim stops
 //! sending; what to do after a stop short of a turn's end
-//! ([`model_call::Stop`]); and everything the scheduler decides.
+//! ([`model_call::Stop`]).
 //!
 //! # Bx
 //!

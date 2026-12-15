@@ -19,8 +19,8 @@ use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::role::{Binding, Tuning};
 use crate::state::{Mark, State};
 
-/// The fold of the facts about one task: everything the brain, a face or
-/// the scheduler needs to know about it now.
+/// The fold of the facts about one task: everything the brain or a face
+/// needs to know about it now.
 ///
 /// **Concept.** A task is the unit of structured concurrency and the thing
 /// Max watches, talks to, and is asked to attend to. It has a [`Mandate`],
