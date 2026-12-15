@@ -51,8 +51,6 @@ pub struct Page {
     pub stage: Option<Stage>,
     /// What Max was shown, oldest first, kept for the task's life.
     pub versions: Vec<Version>,
-    /// The `present` call that last showed him the page.
-    pub presented: Option<CallId>,
     /// The end as Max last agreed with it ([`Page::agree`]), kept for the
     /// records.
     pub agreed: Option<End>,
@@ -250,7 +248,6 @@ impl Page {
             task,
             stage: None,
             versions: Vec::new(),
-            presented: None,
             agreed: None,
             asks: Vec::new(),
         }
@@ -287,7 +284,6 @@ impl Page {
                 }
             }
             PageEvent::Presented { by } => {
-                self.presented = Some(*by);
                 let sheet = &self.stage.as_ref()?.sheet;
                 match self.versions.last_mut() {
                     Some(newest) if newest.sheet == *sheet => newest.held = at,

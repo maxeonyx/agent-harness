@@ -22,6 +22,7 @@ const landed = new Set();
 export function renderSheet(t) {
   const p = t.page;
   sheetEl.hidden = !p;
+  hold(!!p);
   if (!p) { sheetEl.drawn = null; sheetEl.task = null; return false; }
   const key = JSON.stringify([t.id, p, t.look]);
   if (sheetEl.drawn !== key) {
@@ -71,7 +72,9 @@ export function sheetTop() {
 // top of the view, that pushes up PUSH px more carries on into the history,
 // which then scrolls as usual until he comes back down onto the page. A
 // gesture is fresh after QUIET ms without wheel events, or with a new touch.
-// The keys and the scrollbar pass, as do the page's own moves (`sheetMoved`).
+// The keys and the scrollbar pass, as do the page's own moves (`sheetMoved`),
+// and a sideways swipe or a pinch. Only a chat with a page waits on the
+// two listeners that can stop a scroll (`hold`).
 const PUSH = 120, QUIET = 250;
 // open: the edge lets him up; prev: the view's top less the page's, at the
 // last scroll; by: what moves the scroll ("wheel", "touch", or null for the
@@ -99,34 +102,40 @@ function halt() {
   scrollEl.scrollTop = sheetTop();
   prev = 0;
 }
-scrollEl.addEventListener("wheel", (e) => {
+function hold(on) {
+  const how = on ? "addEventListener" : "removeEventListener";
+  scrollEl[how]("wheel", wheel, { passive: false });
+  scrollEl[how]("touchmove", touchmove, { passive: false });
+}
+function wheel(e) {
   by = "wheel";
   const fresh = e.timeStamp - lastWheel > QUIET, r = rel();
   lastWheel = e.timeStamp;
-  if (r == null || r < -1 || open) return;
+  if (r < -1 || open) return;
   if (fresh) push = r <= 1 ? 0 : null;
   const dy = e.deltaY * [1, 16, scrollEl.clientHeight][e.deltaMode];
   if (dy >= 0 || r + dy >= 0) return;
   e.preventDefault();
   if (r > 1) { scrollEl.scrollTop = sheetTop(); prev = 0; }
   else if (push != null && (push -= dy) > PUSH) open = true;
-}, { passive: false });
+}
 scrollEl.addEventListener("touchstart", (e) => {
   by = "touch";
   const r = rel();
-  touch = !open && r != null && Math.abs(r) <= 1 ? { y: e.touches[0].clientY, top: scrollEl.scrollTop } : null;
+  const [f] = e.touches;
+  touch = !open && r != null && Math.abs(r) <= 1 ? { x: f.clientX, y: f.clientY, top: scrollEl.scrollTop } : null;
 }, { passive: true });
 // Begun at the edge, a pull up holds against it, then, past PUSH, drags
 // the history down for the rest of the touch.
-scrollEl.addEventListener("touchmove", (e) => {
+function touchmove(e) {
   if (!touch) return;
-  const dy = e.touches[0].clientY - touch.y;
-  if (!open && dy <= 0) { touch = null; return; }
+  const [f] = e.touches, dx = f.clientX - touch.x, dy = f.clientY - touch.y;
+  if (e.touches.length > 1 || (!open && (dy <= 0 || Math.abs(dx) > dy))) { touch = null; return; }
   e.preventDefault();
   open = dy > PUSH;
   scrollEl.scrollTop = touch.top - Math.max(0, dy - PUSH);
   prev = rel();
-}, { passive: false });
+}
 scrollEl.addEventListener("touchend", () => { touch = null; }, { passive: true });
 addEventListener("keydown", (e) => { if (!e.target.closest?.("input, textarea, [contenteditable]")) by = null; });
 scrollEl.addEventListener("mousedown", (e) => { if (e.target === scrollEl) by = null; });

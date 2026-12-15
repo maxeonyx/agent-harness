@@ -944,7 +944,7 @@ function following() {
 }
 function stick(change) {
   const atBottom = following() || logState?.follow, page = sheetTop();
-  if (!atBottom && page != null && page < scrollEl.scrollTop + scrollEl.clientHeight) return keep($(".sheet", panel), change);
+  if (!atBottom && page != null && page <= scrollEl.scrollTop + 1) return keep($(".sheet", panel), change);
   change();
   // Followed to where its reading starts: a page not yet landed on, at its
   // top; otherwise the live end.

@@ -17,7 +17,7 @@
   /* What a page change altered, tinted for a moment (sheet.js `flash`):
      the changed blocks, or the whole page, fainter, when none is new. */
   .sheet .flash, .sheet.flash { animation: sheet-flash 1.6s ease-out; }
-  .sheet .flash { --flash: color-mix(in srgb, var(--accent) 20%, transparent); }
+  .sheet .flash { --flash: color-mix(in srgb, var(--accent) 30%, transparent); }
   .sheet.flash { --flash: color-mix(in srgb, var(--accent) 8%, transparent); }
   @keyframes sheet-flash { from { background-color: var(--flash); } }
   .sheet p { margin: 0 0 .7em; }
