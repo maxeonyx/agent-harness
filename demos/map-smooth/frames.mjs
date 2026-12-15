@@ -1,24 +1,29 @@
 #!/usr/bin/env node
 // How smoothly the map pans and zooms, measured on the home brain's map.
 //
-//   node demos/map-smooth/frames.mjs [--page DIR] [--view FILE] [--out FILE] [--only NAME] [--check] [--shots DIR]
+//   node demos/map-smooth/frames.mjs [--page DIR] [--view FILE] [--out FILE] [--only NAME] [--check] [--blobs] [--shots DIR]
 //
-// It draws a saved /view (default: GET https://localhost:4320/view, saved
-// beside this file as view.ignore.json and reused) on the page in DIR
-// (default: this clone's crates/face-web/src/page), in one headless
-// Chromium, read-only: the document and modules come from DIR, only the
-// tab's wasm from the home brain, its websocket never opens, and every
-// request but a GET is refused. Then it drives the map as a finger or a
-// mouse does, through Chromium's input (so the page's own handlers run):
-// a drag, a fling that coasts, a pinch (phone) or the wheel (desktop), at
-// the zoom that shows the whole map and zoomed in, on a phone (390x844 at
-// DPR 2, touch, its CPU slowed 4x and 6x) and a desktop (1920x1080). For
+// It needs a brain answering at $BRAIN (default https://localhost:4320,
+// the home brain), read-only: its /view once (saved beside this file as
+// view.ignore.json and reused; --view FILE draws another), and its tab's
+// wasm, by its build. And Playwright's Chromium (~/.cache/ms-playwright),
+// or $CHROME.
+//
+// It draws the view on the page in DIR (default: this clone's
+// crates/face-web/src/page) in one headless Chromium: the document and
+// modules come from DIR, the websocket never opens, and every request but
+// a GET is refused. Then it drives the map as a finger or a mouse does,
+// through Chromium's input (so the page's own handlers run): a drag, a
+// fling that coasts, a pinch (phone) or the wheel (desktop), at the zoom
+// that shows the whole map and zoomed in, on a phone (390x844 at DPR 2,
+// touch, its CPU slowed 4x and 6x) and a desktop (1920x1080); and on the
+// phone a zoom out from close in, for the tiles kept once it rests. For
 // each it prints the frames' intervals (median, 95th percentile, longest,
 // and how many frames a 60 Hz screen dropped), the main thread's work per
-// frame by kind from a trace, and the long tasks. With --check it fails
-// unless every gesture holds the bars at the bottom of this file. --out
-// writes every frame's interval as JSON, for a chart. --shots DIR measures
-// nothing and saves each gesture's screen at rest before it and after it.
+// frame by kind and its long tasks, from a trace. With --check it fails
+// unless every gesture holds the bars in "The bars" below. --out writes
+// every frame's interval as JSON, for a chart. --shots DIR measures nothing
+// and saves each gesture's screen at rest before it and after it.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -30,8 +35,8 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
 const pageDir = path.resolve(opt("--page", path.join(repo, "crates/face-web/src/page")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
-const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check");
-const HOME = "https://localhost:4320";
+const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check"), blobs = args.includes("--blobs");
+const HOME = process.env.BRAIN ?? "https://localhost:4320";
 
 if (!fs.existsSync(viewFile)) {
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
@@ -59,10 +64,11 @@ const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--
 const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
 process.on("exit", cleanup);
 let port;
-for (let i = 0; i < 100 && !port; i++) {
+for (let i = 0; i < 600 && !port; i++) {
   await new Promise((r) => setTimeout(r, 100));
   try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { /* not yet */ }
 }
+if (!port) throw new Error(`Chromium (${chrome()}) did not open its DevTools port within a minute`);
 const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
 const ws = new WebSocket(webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener("open", r, { once: true }));
@@ -99,6 +105,10 @@ async function open(dev) {
   await S("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   // No link to the brain: a websocket that never opens.
   await S("Page.addScriptToEvaluateOnNewDocument", { source: "window.WebSocket = class extends EventTarget { static OPEN = 1; readyState = 0; send() {} close() {} };" });
+  // Without --blobs, no WebGL, so the page draws no session blobs: here their
+  // canvas is drawn in software and read back every frame, which a real GPU
+  // never does, and it would hide the page's own frame time.
+  if (!blobs) await S("Page.addScriptToEvaluateOnNewDocument", { source: "{ const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return t === 'webgl2' ? null : get.call(this, t, ...a); }; }" });
   await S("Emulation.setDeviceMetricsOverride", { width: dev.w, height: dev.h, deviceScaleFactor: dev.dpr, mobile: dev.touch });
   if (dev.touch) await S("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await S("Page.enable");
@@ -171,9 +181,7 @@ function gestures(dev) {
 // trace of the renderer's main thread.
 const CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "toplevel", "gpu", ...(process.env.DEBUG ? ["viz", "cc", "skia"] : [])];
 async function measure(S, gesture) {
-  await evaluate(S, `window.__f = { t: [], long: [] };
-    window.__lo ??= new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__f.long.push(e.duration); });
-    window.__lo.observe({ type: "longtask" });
+  await evaluate(S, `window.__f = { t: [] };
     (function f(t) { if (!window.__f.stop) { window.__f.t.push(t); requestAnimationFrame(f); } })(performance.now()); 1`);
   const events = [];
   const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
@@ -189,19 +197,23 @@ async function measure(S, gesture) {
   listeners.delete(collect);
   const ts = f.t.filter((t) => t >= t0);
   const dt = ts.slice(1).map((t, i) => t - ts[i]);
-  return { dt, long: f.long, work: breakdown(events, ts.length - 1) };
+  return { dt, ...breakdown(events, ts.length - 1) };
 }
 // The renderer main thread's time, by kind, per frame: each event's own
 // time, not its children's, so a layout a script forced counts as layout.
+// It is the thread's CPU time, slowed as the device is: what the work takes
+// on that device, which the box's load from other work leaves alone, as the
+// frames' intervals it does not. So is a long task: one of 50 ms.
 const KIND = {
   script: ["FunctionCall", "EvaluateScript", "EventDispatch", "FireAnimationFrame", "TimerFire", "v8.compile", "V8.Execute", "RunMicrotasks", "v8.callFunction", "v8.run"],
   style: ["UpdateLayoutTree", "RecalculateStyles", "ScheduleStyleRecalculation"],
   layout: ["Layout", "UpdateLayerTree", "HitTest"],
   paint: ["Paint", "PrePaint", "PaintImage", "Layerize"],
   composite: ["CompositeLayers", "Commit", "UpdateLayer"],
-  // Waiting on the GPU process for the blobs' WebGL canvas: software GL here,
-  // a phone's GPU there, so it is counted apart from the page's own work.
-  gl: ["CommandBufferProxyImpl::WaitForGetOffset", "CommandBufferProxyImpl::WaitForToken", "GLES2::ReadPixels"],
+  // Waiting on another thread: the GPU process for the blobs' WebGL canvas
+  // (software GL here, a phone's GPU there), or the compositor for a commit.
+  // Counted apart from the page's own work, and no part of a long task.
+  wait: ["CommandBufferProxyImpl::WaitForGetOffset", "CommandBufferProxyImpl::WaitForToken", "GLES2::ReadPixels", "LayerTreeHost::WaitForCommitCompletion"],
   gc: ["MinorGC", "MajorGC", "BlinkGC.AtomicPhase", "V8.GC_SCAVENGER", "V8.GC_MC_BACKGROUND_MARKING"],
 };
 const kindOf = new Map(Object.entries(KIND).flatMap(([k, ns]) => ns.map((n) => [n, k])));
@@ -213,18 +225,26 @@ function breakdown(events, frames) {
   const busy = (k) => events.filter((e) => `${e.pid}:${e.tid}` === k && e.ph === "X").reduce((s, e) => s + (e.dur || 0), 0);
   const tid = main.sort((a, b) => busy(b) - busy(a))[0];
   const xs = events.filter((e) => `${e.pid}:${e.tid}` === tid && e.ph === "X" && e.dur !== undefined).sort((a, b) => a.ts - b.ts || b.dur - a.dur);
+  if (process.env.DEBUG) {
+    const top = xs.filter((e) => (e.tdur ?? e.dur) > 40000);
+    for (const t of top) console.log("  · long:", ((t.tdur ?? t.dur) / 1000).toFixed(0), t.name, xs.filter((e) => e.ts >= t.ts && e.ts < t.ts + t.dur && (e.tdur ?? e.dur) > 4000 && e !== t).map((e) => `${e.name} ${((e.tdur ?? e.dur) / 1000).toFixed(0)}${e.args?.data?.functionName ? " " + e.args.data.functionName : ""}${e.args?.data?.url ? " " + e.args.data.url.split("/").pop() + ":" + e.args.data.lineNumber : ""}`).join(", "));
+  }
   const total = Object.fromEntries([...Object.keys(KIND), "other"].map((k) => [k, 0]));
-  const raster = events.filter((e) => e.ph === "X" && e.name === "RasterTask").reduce((s, e) => s + e.dur, 0);
+  const raster = events.filter((e) => e.ph === "X" && e.name === "RasterTask").reduce((s, e) => s + (e.tdur ?? e.dur), 0);
   // Walk the nesting: each event's own time goes to its kind, or its parent's.
   const stack = [], selfs = new Map();
+  const tops = [];
   for (const e of xs) {
     while (stack.length && stack.at(-1).end <= e.ts) stack.pop();
     const parent = stack.at(-1), kind = kindOf.get(e.name) ?? (parent ? parent.kind : e.name === "RunTask" ? "other" : null);
     if (!kind) continue;
-    const node = { end: e.ts + e.dur, kind };
-    if (process.env.DEBUG) { selfs.set(e.name, (selfs.get(e.name) ?? 0) + e.dur / 1000); if (parent) selfs.set(parent.name, selfs.get(parent.name) - e.dur / 1000); node.name = e.name; }
-    if (parent) total[parent.kind] -= e.dur / 1000;
-    total[kind] += e.dur / 1000;
+    const t = (e.tdur ?? e.dur) / 1000, node = { end: e.ts + e.dur, kind, work: t };
+    node.top = parent ? parent.top : node;
+    if (kind === "wait" && parent?.kind !== "wait") node.top.work -= t;
+    if (!parent) tops.push(node);
+    if (process.env.DEBUG) { selfs.set(e.name, (selfs.get(e.name) ?? 0) + t); if (parent) selfs.set(parent.name, selfs.get(parent.name) - t); node.name = e.name; }
+    if (parent) total[parent.kind] -= t;
+    total[kind] += t;
     stack.push(node);
   }
   // Every thread's busy time, by its tasks: where a frame waits off the main thread.
@@ -245,8 +265,49 @@ function breakdown(events, frames) {
   }
   if (process.env.DEBUG) console.log("  · threads, ms per frame:", Object.entries(threads).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(", "));
   const per = Object.fromEntries(Object.entries({ ...total, raster: raster / 1000 }).map(([k, v]) => [k, Math.max(0, v) / Math.max(1, frames)]));
-  return per;
+  return { per, long: tops.filter((n) => n.work >= 50).length };
 }
+
+// The tiles the browser holds for the page, in MB, from a memory dump.
+async function tiles() {
+  const events = [];
+  const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
+  listeners.add(collect);
+  const done = new Promise((r) => listeners.add(function l(m) { if (m.method === "Tracing.tracingComplete") { listeners.delete(l); r(); } }));
+  await send("Tracing.start", { traceConfig: { includedCategories: ["disabled-by-default-memory-infra"], memoryDumpConfig: { triggers: [] } }, transferMode: "ReportEvents" });
+  await send("Tracing.requestMemoryDump", { deterministic: true, levelOfDetail: "detailed" });
+  await send("Tracing.end");
+  await done;
+  listeners.delete(collect);
+  return events.filter((e) => e.ph === "v").reduce((s, e) => s + parseInt(e.args?.dumps?.allocators?.["cc/tile_memory"]?.attrs?.size?.value ?? "0", 16), 0) / 1e6;
+}
+
+// ─── The bars ──────────────────────────────────────────────────────────────
+// Each fails on a map that does work the camera need not, with the numbers
+// it was set from (the PR that set them; no blobs, see --blobs). Each is in
+// CPU time, which the box's load leaves alone, as it does not the frames'
+// intervals, so none is on dropped frames.
+// - A pan, a fling or a pinch starts and ends as a frame like any other: no
+//   long task on a phone slowed 4x (main had one at its start or its rest).
+// - A pinch on that phone keeps its frame's work small: at most 12 ms of
+//   the main thread's a frame (it does 6 to 9, the pans 3 to 6).
+// - The wheel moves the camera and nothing else: at most 1 ms of script a
+//   frame (main's was 2.5, redrawing every line each step).
+// - A pan or a fling draws nothing again: at most 2 ms of raster a frame
+//   (main's was 2.5 to 6, as the map was drawn again once it rested).
+// - Once a zoom out from close in has rested, the pictures drawn for the
+//   close zoom are freed: at most 60 MB of tiles (main's 6).
+const mainThread = (r) => Object.entries(r.work).reduce((s, [k, v]) => s + (["raster", "wait", "gc"].includes(k) ? 0 : v), 0);
+const BARS = [
+  { what: "long tasks", on: (r) => r.device === "phone 4x" && ["pan", "fling", "zoom"].includes(r.gesture), value: (r) => r.long, max: 0 },
+  { what: "main thread ms a frame", on: (r) => r.device === "phone 4x" && r.gesture === "zoom", value: mainThread, max: 12 },
+  { what: "script ms a frame", on: (r) => r.device === "desktop" && r.gesture === "zoom", value: (r) => r.work.script, max: 1 },
+  { what: "raster ms a frame", on: (r) => r.device === "desktop" && ["pan", "fling"].includes(r.gesture), value: (r) => r.work.raster, max: 2 },
+  { what: "MB of tiles", on: (r) => r.gesture === "zoom out", value: (r) => r.tileMB, max: 60 },
+];
+// The box's load only ever adds time, so with --check a gesture over a bar
+// is measured again, up to three times, and each bar takes its best try.
+const over = (tries) => BARS.filter((b) => b.on(tries[0]) && Math.min(...tries.map(b.value)) > b.max);
 
 // ─── The runs ──────────────────────────────────────────────────────────────
 const DEVICES = [
@@ -260,10 +321,15 @@ const ZOOMS = {
     const k = Math.max(.15, Math.min(1, innerWidth / (x1 - x0), innerHeight / (y1 - y0))); return { k, x: innerWidth / 2 - (x0 + x1) / 2 * k, y: innerHeight / 2 - (y0 + y1) / 2 * k }; })()`,
   "zoomed in": `(() => { const c = C.framing(); const k = 1.6; return { k, x: innerWidth / 2 - (innerWidth / 2 - c.x) * k, y: innerHeight / 2 - (innerHeight / 2 - c.y) * k }; })()`,
 };
+const SETTLE = +(process.env.SETTLE ?? 1500);
 const results = [];
 const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : NaN; };
+function show(r) {
+  const w = Object.entries(r.work).filter(([, v]) => v >= .05).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(", ");
+  console.log(`  ${r.gesture.padEnd(5)} ${r.zoom.padEnd(9)}  frames ${String(r.frames).padStart(3)}  median ${r.median.toFixed(1).padStart(5)} ms  p95 ${r.p95.toFixed(1).padStart(5)}  max ${r.max.toFixed(0).padStart(4)}  dropped ${String(r.dropped).padStart(3)}  long tasks ${r.long}  per frame, ms: ${w}`);
+}
 for (const dev of DEVICES) {
-  if (only && !Object.keys(ZOOMS).some((z) => ["pan", "fling", "zoom"].some((g) => `${dev.name}, ${g}, ${z}`.includes(only)))) continue;
+  if (only && ![...Object.keys(ZOOMS).flatMap((z) => ["pan", "fling", "zoom"].map((g) => `${dev.name}, ${g}, ${z}`)), `${dev.name}, zoom out`].some((n) => n.includes(only))) continue;
   const { S, targetId } = await open(dev);
   const counts = await evaluate(S, `({ dom: document.querySelectorAll("*").length, svg: document.querySelectorAll("#edges *").length, nodes: M.positions.size, pathBytes: [...document.querySelectorAll("#edges path")].reduce((s, p) => s + (p.getAttribute("d") || "").length, 0) })`);
   console.log(`${dev.name}: ${counts.nodes} nodes on the map; ${counts.dom} elements, ${counts.svg} of them in the lines' SVG, whose paths hold ${(counts.pathBytes / 1e6).toFixed(2)} MB of path data`);
@@ -271,7 +337,7 @@ for (const dev of DEVICES) {
   for (const [zoom, cam] of Object.entries(ZOOMS)) for (const [g, run] of Object.entries(gestures(dev))) {
     const name = `${dev.name}, ${g}, ${zoom}`;
     if (only && !name.includes(only)) continue;
-    await evaluate(S, `(async () => { C.setFramed(false); await C.glide(${cam}, { T: 0 }); await new Promise((r) => setTimeout(r, 1500)); })()`);
+    await evaluate(S, `(async () => { C.setFramed(false); await C.glide(${cam}, { T: 0 }); await new Promise((r) => setTimeout(r, ${SETTLE})); })()`);
     if (shots) {
       // The map at rest, and again once this gesture has come back to the same camera and rested.
       const shot = async (as) => fs.writeFileSync(path.join(shots, `${name.replaceAll(", ", "-").replaceAll(" ", "")}-${as}.png`), Buffer.from((await S("Page.captureScreenshot", { format: "png" })).data, "base64"));
@@ -281,34 +347,40 @@ for (const dev of DEVICES) {
       await shot("after");
       continue;
     }
-    const m = await measure(S, run);
-    const r = { name, device: dev.name, gesture: g, zoom, frames: m.dt.length, median: pct(m.dt, .5), p95: pct(m.dt, .95), max: Math.max(...m.dt),
-      dropped: m.dt.reduce((s, d) => s + Math.max(0, Math.round(d / (1000 / 60)) - 1), 0), long: m.long.length, longest: Math.max(0, ...m.long), work: m.work, dt: m.dt };
-    results.push(r);
-    const w = Object.entries(r.work).filter(([, v]) => v >= .05).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(", ");
-    console.log(`  ${g.padEnd(5)} ${zoom.padEnd(9)}  frames ${String(r.frames).padStart(3)}  median ${r.median.toFixed(1).padStart(5)} ms  p95 ${r.p95.toFixed(1).padStart(5)}  max ${r.max.toFixed(0).padStart(4)}  dropped ${String(r.dropped).padStart(3)}  long tasks ${r.long}${r.long ? ` (longest ${r.longest.toFixed(0)} ms)` : ""}  per frame, ms: ${w}`);
+    const tries = [];
+    do {
+      if (tries.length) { console.log(`  (over ${over(tries).map((b) => b.what).join(", ")}: again)`); await evaluate(S, `(async () => { await C.glide(${cam}, { T: 0 }); await new Promise((r) => setTimeout(r, ${SETTLE})); })()`); }
+      const m = await measure(S, run);
+      const r = { name, device: dev.name, gesture: g, zoom, frames: m.dt.length, median: pct(m.dt, .5), p95: pct(m.dt, .95), max: Math.max(...m.dt),
+        dropped: m.dt.reduce((s, d) => s + Math.max(0, Math.round(d / (1000 / 60)) - 1), 0), long: m.long, work: m.per, dt: m.dt };
+      tries.push(r);
+      show(r);
+    } while (check && tries.length < 3 && over(tries).length);
+    results.push({ ...tries.at(-1), tries });
+  }
+  // A pinch out from close in, a finger held so it rests only when let go:
+  // once it has rested, the tiles the browser holds (it frees old ones a
+  // few seconds late).
+  if (dev.touch && !shots && (!only || `${dev.name}, zoom out`.includes(only))) {
+    const to = (k) => `(async () => { const f = C.framing(); await C.glide({ k: ${k}, x: innerWidth / 2 - (innerWidth / 2 - f.x) * ${k} / f.k, y: innerHeight / 2 - (innerHeight / 2 - f.y) * ${k} / f.k }, { T: 0 }); })()`;
+    await evaluate(S, to(3)); await wait(1500);
+    await S("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 30, y: dev.h - 150, id: 0 }] });
+    for (const k of [2, 1.2, .6, .3, .15]) { await evaluate(S, to(k)); await wait(80); }
+    await wait(500);
+    await S("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await wait(6000);
+    const tileMB = await tiles();
+    const r = { name: `${dev.name}, zoom out`, device: dev.name, gesture: "zoom out", zoom: "3 to .15", tileMB };
+    results.push({ ...r, tries: [r] });
+    console.log(`  zoom out from 3 to .15, 6 s after it rests: ${tileMB.toFixed(1)} MB of tiles`);
   }
   await send("Target.closeTarget", { targetId });
 }
 if (out) fs.writeFileSync(out, JSON.stringify(results));
 
-// ─── The bars ──────────────────────────────────────────────────────────────
-// Each holds on any load the box had while they were set, and fails on a
-// map that does the work the camera need not (numbers: the PR that set them).
-// - A gesture starts and ends as a frame like any other: no long task on a
-//   phone slowed 4x (each pan and fling had one at its start or its rest).
-// - The wheel moves the camera and nothing else: under 1 ms of script a
-//   frame (it was 2.5 to 6, redrawing every line each step).
-// - A pan or a fling draws nothing again: under 2.5 ms of raster a frame
-//   (it was 2.5 to 6, as the map was drawn again once it rested).
-const BARS = [
-  { what: "long tasks", on: (r) => r.device === "phone 4x" && r.gesture !== "zoom", value: (r) => r.long, max: 0 },
-  { what: "script ms a frame", on: (r) => r.device === "desktop" && r.gesture === "zoom", value: (r) => r.work.script, max: 1 },
-  { what: "raster ms a frame", on: (r) => r.device === "desktop" && r.gesture !== "zoom", value: (r) => r.work.raster, max: 2.5 },
-];
 let failed = 0;
 if (check) for (const bar of BARS) for (const r of results.filter(bar.on)) {
-  const v = bar.value(r), ok = v <= bar.max;
+  const v = Math.min(...r.tries.map(bar.value)), ok = v <= bar.max;
   if (!ok) failed++;
   console.log(`${ok ? "pass" : "FAIL"}  ${r.name}: ${bar.what} ${+v.toFixed(1)}, at most ${bar.max}`);
 }
