@@ -71,16 +71,21 @@ export function sheetTop() {
 // top halts there; only a fresh gesture, begun with the page's top at the
 // top of the view, that pushes up PUSH px more carries on into the history,
 // which then scrolls as usual until he comes back down onto the page. A
-// gesture is fresh after QUIET ms without wheel events, or with a new touch.
+// gesture is fresh with a new touch, or, for the wheel, after QUIET ms
+// without wheel events, or once the wheel speeds up again: a wheel left to
+// coast (a free-spinning wheel, a trackpad's momentum) only slows, so a
+// flow of scroll, |deltaY| decaying over FLOW ms, that rises to RISE times
+// its low since it last began to fall is a new flick.
 // The keys and the scrollbar pass, as do the page's own moves (`sheetMoved`),
 // and a sideways swipe or a pinch. Only a chat with a page waits on the
 // two listeners that can stop a scroll (`hold`).
-const PUSH = 120, QUIET = 250;
+const PUSH = 120, QUIET = 250, FLOW = 100, RISE = 2;
 // open: the edge lets him up; prev: the view's top less the page's, at the
 // last scroll; by: what moves the scroll ("wheel", "touch", or null for the
 // keys and the scrollbar); push: how far this wheel gesture has pushed at
-// the edge, null for one not begun there; touch: a touch begun at the edge.
-let open = false, prev = null, by = null, push = null, lastWheel = -Infinity, touch = null;
+// the edge, null for one not begun there; flow, low: the wheel's flow and
+// its low since it began to fall; touch: a touch begun at the edge.
+let open = false, prev = null, by = null, push = null, lastWheel = -Infinity, flow = 0, low = Infinity, touch = null;
 const rel = () => { const top = sheetTop(); return top == null ? null : scrollEl.scrollTop - top; };
 // The page scrolled the log itself: no gesture of his to stop.
 export const sheetMoved = () => { prev = rel(); };
@@ -109,11 +114,14 @@ function hold(on) {
 }
 function wheel(e) {
   by = "wheel";
-  const fresh = e.timeStamp - lastWheel > QUIET, r = rel();
+  const gap = e.timeStamp - lastWheel, was = flow, r = rel();
+  const dy = e.deltaY * [1, 16, scrollEl.clientHeight][e.deltaMode];
+  flow = flow * Math.exp(-gap / FLOW) + Math.abs(dy);
+  const fresh = gap > QUIET || flow > RISE * low;
+  low = fresh ? Infinity : flow < was ? Math.min(low, flow) : low;
   lastWheel = e.timeStamp;
   if (r < -1 || open) return;
   if (fresh) push = r <= 1 ? 0 : null;
-  const dy = e.deltaY * [1, 16, scrollEl.clientHeight][e.deltaMode];
   if (dy >= 0 || r + dy >= 0) return;
   e.preventDefault();
   if (r > 1) { scrollEl.scrollTop = sheetTop(); prev = 0; }
