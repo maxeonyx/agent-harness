@@ -169,8 +169,8 @@ pub struct Attributed {
 ///
 /// **Concept.** Data, not a variant per tool, so a new tool needs no change
 /// to the record. The session is a [`Thing`], the same one the importer's
-/// [`crate::outside::Tail`] names: `claude-code.mc-wsl-fd/session:0f1e2d3c-…`,
-/// `opencode.mx-hv-mj/session:ses_…`, or a brain's own chat,
+/// [`crate::outside::Tail`] names: `claude-code.HOST/session:0f1e2d3c-…`,
+/// `opencode.HOST/session:ses_…`, or a brain's own chat,
 /// `harness.home/chat:<task id>`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Place {
