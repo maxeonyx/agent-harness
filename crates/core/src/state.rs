@@ -461,9 +461,9 @@ pub enum Waiting {
     Paused {
         since: Timestamp,
     },
-    /// Parked: it brought its work to a safe point and waits for Max to
-    /// resume it.
-    Parked {
+    /// Stopped by Max ([`Phase::Stopped`]): it waits for his next act on
+    /// its loop, and nothing else moves it.
+    Stopped {
         since: Timestamp,
     },
     /// On the account: ready, and every task waits with it.
@@ -609,7 +609,10 @@ impl State {
     /// Store a task's new state, and whether it is still open.
     fn put(&mut self, task: Task) {
         if let Some(old) = self.tasks.get(&task.id)
-            && matches!(old.drain(), Some(Draining::ToMax))
+            && matches!(
+                old.drain(),
+                Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting)
+            )
             && task.drain().is_none()
             && let Some(head) = task.head()
         {
@@ -1163,17 +1166,37 @@ impl State {
         {
             return self.authorised_outside(by, fact);
         }
+        // Not folded yet (the loop-control build tasks): refused from
+        // everyone until their fold is built.
+        if let Fact::Task(
+            _,
+            TaskEvent::Drain(Drain::Stop | Drain::Interrupt | Drain::Abandon { said: Some(_), .. })
+            | TaskEvent::Close { .. }
+            | TaskEvent::Unsent(_),
+        ) = fact
+        {
+            return false;
+        }
         match by {
             Author::Brain => match fact {
                 Fact::Delivery(Delivery {
                     content: Content::Words(_) | Content::Prompt(Prompt::Done),
                     ..
                 })
+                // An abandon on his say-so carries his words, which the fold
+                // checks; one without them is his own act.
                 | Fact::Task(
                     _,
-                    TaskEvent::Drain(Drain::Abandon {
-                        by: Abandoner::Max, ..
-                    }),
+                    TaskEvent::Drain(
+                        Drain::Stop
+                        | Drain::Interrupt
+                        | Drain::Abandon {
+                            by: Abandoner::Max,
+                            said: None,
+                            ..
+                        },
+                    )
+                    | TaskEvent::Unsent(_),
                 )
                 | Fact::Focus(_)
                 | Fact::Seen(_)
@@ -1239,11 +1262,17 @@ impl State {
                     TaskEvent::Drain(drain) => matches!(
                         drain,
                         Drain::ToMax { .. }
+                            | Drain::Stop
+                            | Drain::Interrupt
                             | Drain::Abandon {
                                 by: Abandoner::Max,
+                                said: None,
                                 ..
                             }
                     ),
+                    // His words make a done; his agent marks it.
+                    TaskEvent::Close { .. } => false,
+                    TaskEvent::Unsent(_) => true,
                     TaskEvent::Expired => false,
                     TaskEvent::Moved(movement) => matches!(movement, Move::Back { .. }),
                     TaskEvent::Described(_) | TaskEvent::Looked(_) | TaskEvent::Moving(_) => false,
@@ -1579,6 +1608,11 @@ impl State {
                     return Err(Rejected::Detached);
                 }
             }
+            TaskEvent::Drain(Drain::Interrupt) => {
+                if self.unread_words(task).is_empty() {
+                    return Err(Rejected::Read);
+                }
+            }
             TaskEvent::Drain(Drain::ToMax { turn }) => {
                 let named = self.model_calls.get(turn).ok_or(Rejected::Unknown)?;
                 if named.call.task != id {
@@ -1602,6 +1636,7 @@ impl State {
             TaskEvent::Drain(Drain::Abandon {
                 by: Abandoner::Owner,
                 within,
+                ..
             }) => {
                 let owner = self.owner(id).and_then(|o| self.tasks.get(&o));
                 match owner.and_then(Task::drain) {
@@ -1614,10 +1649,12 @@ impl State {
                     }
                     Some(Draining::Failing(_)) => {}
                     // Its owner stopped the spawn it is a member of.
-                    Some(Draining::ToMax) | None
+                    Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting) | None
                         if matches!(task.scope, Scope::Spawn(spawn)
                             if self.calls.get(&spawn).is_some_and(|c| c.abandoned)) => {}
-                    Some(Draining::ToMax) | None => return Err(Rejected::NotForTask),
+                    Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting) | None => {
+                        return Err(Rejected::NotForTask);
+                    }
                 }
             }
             _ => {}
@@ -3582,8 +3619,14 @@ impl State {
                     .copied()
                     .collect()
             }
-            Some(Draining::ToMax) => (step.outstanding.iter())
+            Some(Draining::ToMax | Draining::Stopping) => (step.outstanding.iter())
                 .filter(|c| self.open.scopes.contains_key(&Scope::Spawn(**c)) || self.held(**c))
+                .copied()
+                .collect(),
+            // Every call of the round at once, but a wait, which his words
+            // settle instead.
+            Some(Draining::Interrupting) => (step.outstanding.iter())
+                .filter(|c| self.calls.get(c).is_none_or(|r| r.waits.is_none()))
                 .copied()
                 .collect(),
             Some(_) => Vec::new(),
@@ -3741,7 +3784,7 @@ impl State {
                 background: t.background.clone(),
                 since,
             },
-            Phase::Parked => Waiting::Parked { since },
+            Phase::Stopped => Waiting::Stopped { since },
         })
     }
 
@@ -3871,7 +3914,7 @@ impl State {
             if let Some(live) = task.live()
                 && live.drain.is_none()
             {
-                let asked = live.parking.is_some() || live.phase == Phase::Parked;
+                let asked = live.parking.is_some() || live.phase == Phase::Stopped;
                 match self.pause(task.id) {
                     Some((Pause::Park, _)) if !asked && task.mid_loop() && !self.scoped(task) => {
                         todo.push(Todo::Park(task.id));
@@ -4009,9 +4052,10 @@ fn interrupts(id: CallId, call: &Call, readers: &[&Task]) -> bool {
     }
     readers.iter().all(|t| match t.drain() {
         None => false,
-        Some(Draining::ToMax) => {
+        Some(Draining::ToMax | Draining::Stopping) => {
             matches!(t.phase(), Some(Phase::Acting(step)) if step.outstanding.contains(&id))
         }
+        Some(Draining::Interrupting) => false,
         Some(Draining::Abandoning(s)) => !s.tidying || s.hard,
         Some(Draining::Failing(_)) => true,
     })

@@ -484,6 +484,7 @@ impl Brain {
         let stop = Drain::Abandon {
             by: Abandoner::Owner,
             within,
+            said: None,
         };
         self.fact(Fact::Task(task, TaskEvent::Drain(stop)));
     }

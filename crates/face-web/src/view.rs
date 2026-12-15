@@ -538,7 +538,7 @@ fn waiting(state: &State, value: Text, w: &Waiting) -> Value {
         }),
         Waiting::Brain { since } => json!({"kind": "harness", "since": since.0}),
         Waiting::Paused { since } => json!({"kind": "held", "since": since.0}),
-        Waiting::Parked { since } => json!({"kind": "parked", "since": since.0}),
+        Waiting::Stopped { since } => json!({"kind": "stopped", "since": since.0}),
         Waiting::Held {
             hold: Hold::Limited { until },
             since,
@@ -706,10 +706,12 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             TaskEvent::Moving(Some(w)) => format!("{} moves to {}", name(*id), w.dir.display()),
             TaskEvent::Moving(None) => format!("{} stays where it is", name(*id)),
             TaskEvent::Drain(Drain::ToMax { .. }) => format!("{} interrupted", name(*id)),
-            TaskEvent::Drain(Drain::Abandon { by, within: 0 }) => {
+            TaskEvent::Drain(Drain::Stop) => format!("{} stopped", name(*id)),
+            TaskEvent::Drain(Drain::Interrupt) => format!("{} hears Max now", name(*id)),
+            TaskEvent::Drain(Drain::Abandon { by, within: 0, .. }) => {
                 format!("{} abandoned by {by:?}, now", name(*id))
             }
-            TaskEvent::Drain(Drain::Abandon { by, within }) => format!(
+            TaskEvent::Drain(Drain::Abandon { by, within, .. }) => format!(
                 "{} abandoned by {by:?}, to exit within {}s",
                 name(*id),
                 within / 1000
@@ -719,6 +721,8 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             TaskEvent::Pause(Pause::Now) => format!("{} paused", name(*id)),
             TaskEvent::Pause(Pause::Park) => format!("{} paused for now", name(*id)),
             TaskEvent::Pause(Pause::Off) => format!("{} resumed", name(*id)),
+            TaskEvent::Close { .. } => format!("{} marked done, as Max said", name(*id)),
+            TaskEvent::Unsent(d) => format!("Max took back {d} from {}", name(*id)),
         },
         Fact::ModelCall(id, event) => {
             let task = state.model_call(*id).map(|m| name(m.call.task));
