@@ -1,4 +1,4 @@
-import { ago, when } from "./base.js";
+import { ago, when, windowSize } from "./base.js";
 import { layOut } from "./layout.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
@@ -170,7 +170,7 @@ export function stateOf(t) {
 // other tool calls.
 export function waitingOn(t) {
   const w = t.waiting || {};
-  const agents = view.tasks.filter((m) => m.owner === t.id && m.due && !isDone(m)).length;
+  const agents = index().agents.get(t.id) ?? 0;
   const out = held(t).filter((b) => b.running && b.due);
   const background = out.length;
   const tools = w.kind === "calls" ? w.calls.filter((c) => !c.children?.length && c.status !== "settled" && c.tool !== "wait").length : 0;
@@ -179,15 +179,21 @@ export function waitingOn(t) {
     .filter(([k]) => k).map(([k, what]) => `${k} ${what}${k === 1 ? "" : "s"}`);
   return { n, text: !n ? "" : parts.length === 1 ? `Waiting on ${parts[0]}` : `Waiting on ${n}: ${parts.join(", ")}` };
 }
-// The background work a task holds now: its own, and what was passed to it.
-let holding = { of: null, by: new Map() };
-function held(t) {
-  if (holding.of !== view) {
-    holding = { of: view, by: new Map() };
-    for (const m of view.tasks) for (const w of m.work || []) (holding.by.get(w.holder) ?? holding.by.set(w.holder, []).get(w.holder)).push(w);
+// Across the tasks, once for each list of them: the background work each
+// holds (`by`), and how many of its members are due to it and still run
+// (`agents`).
+let indexed = { of: null, by: new Map(), agents: new Map() };
+function index() {
+  if (indexed.of === view.tasks) return indexed;
+  indexed = { of: view.tasks, by: new Map(), agents: new Map() };
+  for (const m of view.tasks) {
+    for (const w of m.work || []) (indexed.by.get(w.holder) ?? indexed.by.set(w.holder, []).get(w.holder)).push(w);
+    if (m.owner && m.due && !isDone(m)) indexed.agents.set(m.owner, (indexed.agents.get(m.owner) ?? 0) + 1);
   }
-  return holding.by.get(t.id) ?? [];
+  return indexed;
 }
+// The background work a task holds now: its own, and what was passed to it.
+const held = (t) => index().by.get(t.id) ?? [];
 // Waiting on its children: on a spawn, or a `wait` on one.
 const waitsOnKids = (t) => t.waiting?.kind === "calls" && t.waiting.calls.some((c) => c.children?.length);
 // How a finished task shows, whoever started it: done green, failed red,
@@ -528,7 +534,7 @@ export function layout(openId, now) {
     }
     return { c, ...input(c) };
   });
-  const sigs = [...parts.map((p) => p.sig), innerWidth > 760];
+  const sigs = [...parts.map((p) => p.sig), windowSize.w > 760];
   if (sigs.length === shape.length && sigs.every((s, i) => s === shape[i])) return false;
   shape = sigs;
   const was = new Map(laid);
@@ -571,9 +577,9 @@ export function layout(openId, now) {
   }
   // The archive: its cards, most recently finished first, on shelves below.
   const cards = parts.filter((p) => p.c.folded).sort((a, b) => b.c.last - a.c.last);
-  const room = Math.max(360, innerWidth - 40);
+  const room = Math.max(360, windowSize.w - 40);
   // Shelved just below the fold of the first framing, which puts the present row two thirds down.
-  let cx = 0, cy = Math.max(y1 + 80, innerHeight / 3 + 40);
+  let cx = 0, cy = Math.max(y1 + 80, windowSize.h / 3 + 40);
   for (const p of cards) {
     if (cx && cx + p.w > room) { cx = 0; cy += CARD_H + 14; }
     positions.set(p.c.rootId, { x: cx, y: cy, w: p.w, h: CARD_H, top: CARD_H / 2, card: true });

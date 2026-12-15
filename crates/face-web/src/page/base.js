@@ -15,11 +15,16 @@ export const svgEl = (tag) => document.createElementNS("http://www.w3.org/2000/s
 const hourMinute = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
 export const clock = (ms) => { const d = new Date(ms); return isNaN(d) ? String(d) : hourMinute.format(d); };
 // A moment hours or days away, always with its day: "Mon 11:00".
-export const when = (ms) => `${new Date(ms).toLocaleDateString([], { weekday: "short" })} ${clock(ms)}`;
+const weekday = new Intl.DateTimeFormat([], { weekday: "short" });
+export const when = (ms) => `${weekday.format(new Date(ms))} ${clock(ms)}`;
 export const ago = (ms) => {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m` : `${Math.floor(s / 86400)}d`;
 };
+// The window's size, read once each time it changes: read after a write to
+// the document, as every pass reads it, it forces a layout.
+export const windowSize = { w: innerWidth, h: innerHeight };
+addEventListener("resize", () => { windowSize.w = innerWidth; windowSize.h = innerHeight; });
 export const kTokens = (n) => n == null ? "?" : n < 1000 ? `${n}` : n < 1e6 ? `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k` : `${+(n / 1e6).toFixed(1)}M`;
 // A failure the page handles by showing something else, reported as well, to
 // the brain's log (the first script in head.html): `doing` is what the page

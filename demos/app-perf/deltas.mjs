@@ -32,7 +32,8 @@
 //   clock moving past its fold, a parent renamed, a row gone and back, a
 //   dependency joining two families and then removed, the queue, harness and draft rows changed,
 //   set and gone, an as-of-only Step, and a relink (a whole View, rows
-//   changed and one gone, its keys shuffled) with a Step after it.
+//   changed and one gone, its keys shuffled) with a Step after it. Half
+//   way, a small family's card opens, and stays open to the end.
 //
 // Compare: a page is fed the stream; at each checkpoint (every synthetic
 // Step; every Nth recorded Step and the last) a second page is opened fresh
@@ -42,8 +43,11 @@
 // included), each project's layout input (`nodesOf`), positions and
 // routes; and visible state: node elements (class, text, transform),
 // the SVG's non-empty paths in order (each one's pieces in any order: one
-// colour, so they draw the same), the offscreen marks with both
-// cameras made equal, title, bottom bar. It prints the first
+// colour, so they draw the same), each big node's blob (its state, letter,
+// hollow and pips, from draw.js's sessions), the open card's panel (each
+// element's tag, class, title, width and own words), the offscreen marks
+// with both cameras made equal, title, bottom bar. A fresh page
+// opens the card the stream has open, as the patched one did. It prints the first
 // difference. Episodes also check that they did what they say (a join puts
 // two tasks in one project, the fold crossing folds), so a stream that
 // changed nothing cannot pass. Self-test: two Steps (an appearance and a
@@ -61,8 +65,8 @@
 //
 // What it does not cover: that derive's picture is right (both pages run
 // the same derive), only that patching equals deriving from scratch; the
-// blobs' canvas (their state, letter and pips live in blobs.js, outside
-// the DOM); a card open.
+// blobs' pixels (what each blob is given to show is compared, not what
+// the canvas draws of it); the card's log, which the demo serves empty.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -171,7 +175,7 @@ function synthetic() {
   const noNode = (id) => (r) => (r.model.nodes[id] ? `node ${id} is still there` : null);
 
   let t = task(S1);
-  t.waiting = { kind: "model", since: clock, streaming: true };
+  t.waiting = { kind: "model", call: newId(), since: clock, streaming: true };
   step("a small family's task starts writing", "appearance", [put(t)], [], { drop: "row" });
   t = task(S1); t.waiting = { kind: "max", since: clock, calls: [] };
   step("it waits on Max", "appearance", [put(t)]);
@@ -181,7 +185,7 @@ function synthetic() {
   step("a new leg in the biggest family", "structural-biggest", [put(newLeg(task(B), "carry", [task(B).leg]))], [], { expect: hasNode(B) });
   const parent = task(S1), K1 = newId(), K2 = newId();
   const kid = (id, i, due) => ({ ...structuredClone(parent), id, name: `${parent.name}-kid${i}`, created: { seq: 1e9 + i, at: clock }, origin: "fresh", from: null, owner: parent.id, due,
-    legs: [{ key: `${id}/start`, began: "start", first: hex(), at: clock, on: [{ leg: parent.leg, at: hex() }] }], leg: `${id}/start`, work: [], head: hex(), waiting: { kind: "model", since: clock, streaming: false }, outcome: null, mandate: "a kid" });
+    legs: [{ key: `${id}/start`, began: "start", first: hex(), at: clock, on: [{ leg: parent.leg, at: hex() }] }], leg: `${id}/start`, work: [], head: hex(), waiting: { kind: "model", call: newId(), since: clock, streaming: false }, outcome: null, mandate: "a kid" });
   step("a spawn: two members", "structural-small", [put(kid(K1, 1, false)), put(kid(K2, 2, true))], [], { drop: "nodes", expect: (r) => hasNode(K1)(r) ?? hasNode(K2)(r) ?? sameProject(S1, K1)(r) });
   const call = newId();
   t = task(S1); t.work = [...(t.work ?? []), { call, name: "build", leg: t.leg, at: hex(), running: true, ended: null, failed: false, stopped: false, holder: S1, passed: [], due: true }];
@@ -196,6 +200,7 @@ function synthetic() {
   step("a small family's last live task finishes", "structural-small", [put(t)]);
   clock += 31 * 60_000;
   steps.push({ desc: "31 minutes on, no Step: the finished family folds", cls: "clock", clock, check: true, msg: null, expect: (r) => (r.model.folded.includes(rootOf(byId.get(F))) || r.model.folded.some((root) => r.model.compTasks[root]?.includes(F)) ? null : `${F}'s project did not fold`) });
+  steps.push({ desc: `${S1}'s card opened`, cls: "open", clock, check: true, msg: null, open: S1 });
   t = task(S1); t.name = `${t.name} renamed`;
   step("a parent renamed: its members' labels change", "structural-small", [put(t)]);
   const kept = task(K2);
@@ -216,7 +221,7 @@ function synthetic() {
   step("and gone", "appearance", [], [newDraft]);
   step("an as-of-only Step", "appearance", []);
   // A relink: the whole view again, a few rows changed and one gone, keys shuffled.
-  t = task(S1); t.waiting = { kind: "model", since: clock, streaming: false }; cur.set(`task:${S1}`, { Task: t });
+  t = task(S1); t.waiting = { kind: "model", call: newId(), since: clock, streaming: false }; cur.set(`task:${S1}`, { Task: t });
   t = task(K1); t.name = `${t.name} again`; cur.set(`task:${K1}`, { Task: t });
   cur.delete(`task:${K2}`);
   clock += 1000;
@@ -273,6 +278,15 @@ const init = (clock) => `(() => {
     addEventListener() {}
     removeEventListener() {}
   }
+  // The open card's log is the brain's: here every context is empty, and
+  // so is every task's list of versions.
+  const F = window.fetch;
+  window.fetch = (u, o) => {
+    const at = new URL(u instanceof Request ? u.url : String(u), location.href).pathname;
+    if (at.startsWith("/context/")) return Promise.resolve(new Response("[]", { headers: { "content-type": "application/json" } }));
+    if (at.startsWith("/versions/")) return Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } }));
+    return F(u, o);
+  };
   window.WebSocket = new Proxy(WebSocket, { construct(W, a) { return String(a[0]).includes("/link?") ? new Replay(a[0]) : new W(...a); } });
   // A message, delivered in a task of its own as a socket's is.
   window.__feed = (data, label) => new Promise((ok, no) => setTimeout(() => {
@@ -282,8 +296,10 @@ const init = (clock) => `(() => {
     console.timeStamp(label);
     try { l.onmessage({ data }); ok(); } catch (e) { no(e); }
   }));
-  // Until what the message started has drawn: fonts, then frames.
+  // Until what the message started has drawn: fonts, then frames. From a
+  // frame on, so its reads are not counted in the message's task.
   window.__settle = async () => {
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
     await document.fonts.ready;
     for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 60)));
   };
@@ -322,6 +338,10 @@ const READ = `async (cam, detail) => {
   m.routes = sortMap(M.routes, ({ P, W, sheet, gaps, colour, dashed }) => hash(JSON.stringify({ P, W, sheet, gaps, colour, dashed }, r2)));
   s.shown = sortMap(M.shown, (p) => JSON.stringify(p, r2));
   s.nodes = sortMap(D.nodeEls, (a) => ({ cls: a.className, text: a.textContent, transform: a.style.transform, width: a.style.width, st: a.style.getPropertyValue("--st") }));
+  if (!D.sessions || !D.handles) throw new Error("draw.js exports no sessions and handles to read the blobs from");
+  s.blobs = Object.fromEntries([...D.handles.keys()].sort().map((id) => { const b = D.sessions.get(M.graph.nodes.get(id)?.t?.id); return [id, b ? [b.state, b.letter, b.hollow, b.pips].join(" ") : "no session"]; }));
+  const P = document.querySelector("#panel");
+  s.panel = P.hidden ? null : [...P.querySelectorAll("*")].filter((e) => !e.closest("[hidden]")).map((e) => [e.tagName.toLowerCase(), e.className?.baseVal ?? e.className, e.title, e.style.width, e.children.length ? "" : e.textContent].join(" | "));
   s.strays = [...document.querySelectorAll("#nodes > *")].filter((e) => ![...D.nodeEls.values()].includes(e)).length;
   // Each path: the masks over it, by kind (their ids are only names), where
   // its groups move it, and its own attributes.
@@ -402,6 +422,22 @@ async function feed(tab, msg, clock, label) {
   await evaluate(tab.S, `__clock(${clock}); __feed(${JSON.stringify(msg)}, ${JSON.stringify(label)}).then(() => __settle())`);
   if (tab.errors.length) throw new Error(`the page failed at ${label}: ${tab.errors.join("; ")}`);
 }
+// The card for task `id` opened, as Max's click on its node opens it.
+async function openCard(tab, id) {
+  const got = await evaluate(tab.S, `(async () => {
+    const B = document.documentElement.innerHTML.match(/\\/page\\/([0-9a-f]+)\\//)[1];
+    const K = await import("/page/" + B + "/card.js");
+    location.hash = "#" + ${JSON.stringify(id)};
+    for (let i = 0; i < 100 && K.openId !== ${JSON.stringify(id)}; i++) { await new Promise((r) => setTimeout(r, 50)); await K.moving; }
+    await K.moving;
+    await __settle();
+    return K.openId;
+  })()`);
+  if (got !== id) throw new Error(`the card for ${id} did not open: ${got} is open`);
+  if (tab.errors.length) throw new Error(`the page failed opening ${id}'s card: ${tab.errors.join("; ")}`);
+}
+// The card open after a stream's first `upto` Steps, or null.
+const openAfter = (stream, upto) => stream.steps.slice(0, upto).findLast((s) => s.open)?.open ?? null;
 async function close(tab) { await ITS.send("Target.closeTarget", { targetId: tab.targetId }); await ITS.send("Target.disposeBrowserContext", { browserContextId: tab.context }).catch(() => {}); }
 
 // ─── Compare ───────────────────────────────────────────────────────────────
@@ -414,9 +450,10 @@ async function compareStream(stream, { skip = -1, quiet = false } = {}) {
   const checks = [];
   try {
     for (const [i, s] of stream.steps.entries()) {
-      if (i !== skip) await feed(patched, s.msg, s.clock, s.desc);
+      if (i !== skip) await (s.open ? openCard(patched, s.open) : feed(patched, s.msg, s.clock, s.desc));
       if (skip >= 0 ? i !== skip : !s.check) continue;
       const fresh = await pageOn(viewAfter(stream, i + 1), s.clock);
+      if (openAfter(stream, i + 1)) await openCard(fresh, openAfter(stream, i + 1));
       const ds = await compare(patched, fresh);
       const wrong = s.expect && skip < 0 ? s.expect(await read(fresh)) : null;
       if (wrong) failed(`${stream.name} step ${i + 1} (${s.desc}) did not do what it says: ${wrong}`);
@@ -444,7 +481,11 @@ async function costStream(stream) {
   const { events } = await traced(ITS, async () => {
     await evaluate(tab.S, `console.timeStamp("deltas idle")`);
     await wait(3000);
-    for (const [i, s] of stream.steps.entries()) { await feed(tab, s.msg, s.clock, `deltas step ${i}`); await wait(1000); }
+    for (const [i, s] of stream.steps.entries()) {
+      if (s.open) { await evaluate(tab.S, `console.timeStamp("deltas step ${i}")`); await openCard(tab, s.open); }
+      else await feed(tab, s.msg, s.clock, `deltas step ${i}`);
+      await wait(1000);
+    }
   });
   await close(tab);
   const { all, xs, tops } = mainThread(events);

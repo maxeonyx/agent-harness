@@ -1,4 +1,4 @@
-import { $, el, svgEl, when } from "./base.js";
+import { $, el, svgEl, when, windowSize } from "./base.js";
 import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, session, STATES } from "./blobs.js";
@@ -18,7 +18,8 @@ import { finding, found } from "./newchat.js";
 // card. A small dot has no element: a press on the ground finds it (`hitAt`).
 export const nodeEls = new Map();
 export const blobs = layer($("#map"));
-const sessions = new Map(), handles = new Map();
+// `sessions` and `handles` are exported for demos/app-perf/deltas.mjs to read.
+export const sessions = new Map(), handles = new Map();
 // A node's blob session: one per task, kept while it shows.
 function sessionOf(n) {
   let s = sessions.get(n.t.id);
@@ -59,11 +60,23 @@ export function dot(d, t) {
   return paint(d, t);
 }
 
+// The map drawn: its elements and blobs made again where the layout moved,
+// what each shows, and every node placed.
 export function drawMap() {
+  if (built !== positions) { build(); built = positions; }
+  dressNodes();
+  drawNodes();
+}
+// The elements and blobs for the nodes laid out, made and removed, and each
+// new node shown where it grows from: a function of the layout, which holds
+// every input of `elOf`, so it runs only when the layout changed.
+let built = null;
+const bigs = new Set();
+function build() {
   for (const [id, a] of nodeEls) if (!positions.has(id) || !elOf(id)) { a.remove(); nodeEls.delete(id); }
   for (const [id, h] of handles) if (!positions.has(id) || !graph.nodes.get(id)?.big || positions.get(id).card) { h.remove(); handles.delete(id); }
   for (const id of shown.keys()) if (!positions.has(id)) shown.delete(id);
-  const folded = new Map(graph.comps.filter((c) => c.folded).map((c) => [c.root.id, c]));
+  bigs.clear();
   for (const [id, p] of positions) {
     const n = graph.nodes.get(id);
     // A new node grows out of what it hangs from.
@@ -71,37 +84,49 @@ export function drawMap() {
       const from = n?.deps.map((d) => shown.get(d)).find(Boolean);
       shown.set(id, from && !p.card ? { ...p, x: from.x + from.w / 2 - p.w / 2, y: from.y + from.top - p.top } : { ...p });
     }
-    const faded = finding && !found.has(n?.t.id ?? id) ? " unmatched" : "";
     if (n?.big && !p.card) {
-      const s = sessionOf(n);
-      if (!handles.has(id) && blobs) handles.set(id, blobs.put(BIG, s));
-      handles.get(id)?.set(s);
+      bigs.add(id);
+      if (!handles.has(id) && blobs) handles.set(id, blobs.put(BIG, sessionOf(n)));
     }
     const kind = elOf(id);
-    if (!kind) continue;
-    let a = nodeEls.get(id);
-    if (!a) {
-      a = el(kind === "work" ? "div" : "a", "node");
-      if (kind === "card") a.append(el("span", "name"));
-      else a.append(el("span", "hit"), el("span", "name"));
-      if (kind === "work") {
-        const g = el("span", "g");
-        g.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICON.tools.path}"/></svg>`;
-        a.append(g);
-        a.addEventListener("click", () => { if (!drag?.moved) openAt(graph.nodes.get(id)); });
-      } else {
-        a.href = `#${id}`;
-        a.addEventListener("click", (e) => { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); if (!drag?.moved) go(id); });
-      }
-      hoverable(a, id);
-      nodesLayer.append(a);
-      nodeEls.set(id, a);
+    if (!kind || nodeEls.has(id)) continue;
+    const a = el(kind === "work" ? "div" : "a", "node");
+    if (kind === "card") a.append(el("span", "name"));
+    else a.append(el("span", "hit"), el("span", "name"));
+    if (kind === "work") {
+      const g = el("span", "g");
+      g.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICON.tools.path}"/></svg>`;
+      a.append(g);
+      a.addEventListener("click", () => { if (!drag?.moved) openAt(graph.nodes.get(id)); });
+    } else {
+      a.href = `#${id}`;
+      a.addEventListener("click", (e) => { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); if (!drag?.moved) go(id); });
     }
+    hoverable(a, id);
+    nodesLayer.append(a);
+    nodeEls.set(id, a);
+  }
+}
+// What each element and blob shows, read from the rows as they are now: a
+// task's state, and what one task's row shows on another's node (a
+// parent's count of what it waits on, a pause from above, the queue's
+// numbers). Over only the nodes that have an element or a blob, so every
+// pass, whatever changed.
+function dressNodes() {
+  // The graph is ahead of the layout while a card flies (`refresh`): a
+  // node gone from it keeps its element until then, as it was.
+  for (const id of bigs) { const n = graph.nodes.get(id); if (n) sessionOf(n); }
+  const folded = new Map(graph.comps.filter((c) => c.folded).map((c) => [c.root.id, c]));
+  for (const [id, a] of nodeEls) {
+    const n = graph.nodes.get(id), kind = elOf(id);
+    if (!kind) continue;
+    const faded = finding && !found.has(n?.t.id ?? id) ? " unmatched" : "";
     if (kind === "card") {
       const fc = folded.get(id), t = byId[id];
+      if (!fc || !t) continue;
       a.className = `node archived${faded}`;
       a.style.setProperty("--st", colours(t).fill);
-      a.style.width = `${p.w}px`;
+      a.style.width = `${positions.get(id).w}px`;
       $(".name", a).textContent = shortName(t);
       let more = $(".more", a);
       if (fc.tasks.length > 1) {
@@ -112,7 +137,6 @@ export function drawMap() {
       $(".name", a).textContent = label(n);
     }
   }
-  drawNodes();
   if (tipFor) fillTip();
 }
 // Which element a node has: a card, a big node's, a running chip's (`work`:
@@ -477,25 +501,33 @@ export function trouble(t) {
 
 // ─── The whole page, from the view ─────────────────────────────────────────
 let shownBefore = false;
-// The view folded into the map: what it is, where everything goes.
+// The view folded into the map: what it is, where everything goes, drawn
+// again where that moved. Whether it moved.
 export async function rebuild() {
   const changed = layout(openId, Date.now());
   foldWhenDue();
+  if (!changed) return false;
   if (openId) setSeam(seamFor(openId) || seam);
   drawMap();
-  return changed;
+  return true;
 }
 // The map again when the next finished project's fold falls due, and not
-// before: a timer can fire early.
-let foldTimer = null;
-function foldWhenDue() {
+// before: a timer can fire early. Set again only when that moves.
+let foldTimer = null, timerFor = Infinity;
+function foldWhenDue(early = false) {
+  if (foldsAt === timerFor && !early) return;
   clearTimeout(foldTimer);
-  if (foldsAt < Infinity) foldTimer = setTimeout(() => (Date.now() >= foldsAt ? refresh() : foldWhenDue()), foldsAt - Date.now());
+  timerFor = foldsAt;
+  if (foldsAt < Infinity) foldTimer = setTimeout(() => (Date.now() >= foldsAt ? refresh() : foldWhenDue(true)), foldsAt - Date.now());
 }
 // The map redrawn from the view. It resolves once a layout that began after
 // the call has landed, so a caller can rely on what this view put there:
 // a call while one runs waits for the one after it, which all such calls share.
-let running = null, queued = null;
+// Each pass costs what changed: the layout is the same objects while its
+// input is, so the map is drawn again, and glides to where it now goes,
+// only when the layout or the open card's place (`seam`, which `target`
+// reads) is new; what the nodes show is read again every pass.
+let running = null, queued = null, glided = { positions: null, seam: null };
 export function refresh() {
   if (!view) return Promise.resolve();
   if (running) return queued ??= running.catch(() => {}).then(() => { queued = null; return refresh(); });
@@ -504,7 +536,11 @@ export function refresh() {
       // A card opening or closing finishes before the map moves under it.
       await moving;
       const changed = await rebuild();
-      glide(null, { T: shownBefore ? 420 : 0 });
+      if (!changed) dressNodes();
+      if (glided.positions !== positions || glided.seam !== seam) {
+        glided = { positions, seam };
+        glide(null, { T: shownBefore ? 420 : 0 });
+      }
       if (changed && framed && !openId) fit(shownBefore, true);
       shownBefore = true;
       render();
@@ -532,7 +568,6 @@ export function render() {
   else if (openId) renderPanel();
   syncCompose();
   renderOthers();
-  chromeChanged();
   placeMarks();
 }
 
@@ -543,7 +578,8 @@ export function render() {
 const marksEl = $("#marks"), markEls = new Map();
 // The boxes of the chrome over the map, each with its element: the bottom
 // bar's buttons and corner. Read once each time one changes, never as the
-// camera moves.
+// camera moves: a size by the observer below, and what hides or moves one
+// by its writer (`coverCheck`) calling `chromeChanged`.
 let boxes = null;
 export function chromeChanged() { boxes = null; }
 export function chrome() {
@@ -558,14 +594,14 @@ export function placeMarks() {
   // The marks run round a rectangle inset from the screen, clear of the
   // bottom bar; each sits where the line from the middle to its node crosses
   // it, so it slides as the camera moves, round corners too.
-  const m = 20, l = m, t = m, r = innerWidth - m, b = innerHeight - m - 40;
-  const w = r - l, h = b - t, P = 2 * (w + h), ox = innerWidth / 2, oy = (t + b) / 2;
+  const m = 20, l = m, t = m, r = windowSize.w - m, b = windowSize.h - m - 40;
+  const w = r - l, h = b - t, P = 2 * (w + h), ox = windowSize.w / 2, oy = (t + b) / 2;
   const marks = [];
   for (const q of view.queue || []) {
     const id = q.task, p = shown.get(id);
     if (!p || id === openId) continue;
     const c = centre(p), x = cam.x + c.x * cam.k, y = cam.y + c.y * cam.k;
-    if (x >= 0 && x <= innerWidth && y >= 0 && y <= innerHeight) continue;
+    if (x >= 0 && x <= windowSize.w && y >= 0 && y <= windowSize.h) continue;
     const dx = x - ox, dy = y - oy, f = Math.min(Math.abs(w / 2 / dx), Math.abs(h / 2 / dy));
     const ex = ox + dx * f, ey = oy + dy * f;
     // Distance along the perimeter, clockwise from the top left corner.
