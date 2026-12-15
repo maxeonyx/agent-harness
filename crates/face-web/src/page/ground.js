@@ -1,4 +1,4 @@
-import { el, fail, logEl, panel, scrollEl } from "./base.js";
+import { $, el, fail, logEl, panel, scrollEl } from "./base.js";
 import { paint, paints } from "./painter.js";
 import { hash, load, paintedInks, veilStyle, wear } from "./theme.js";
 
@@ -134,3 +134,19 @@ const settles = new ResizeObserver(() => {
 });
 settles.observe(scrollEl);
 settles.observe(winEl);
+// Each block of the window within a screen of the view is `near`, and only
+// those run their soft veil's view timeline (card.css), so what moving the
+// log costs stays that of a few screens, however long the log grows.
+const near = new IntersectionObserver((seen) => {
+  for (const s of seen) s.target.classList.toggle("near", s.isIntersecting);
+}, { root: scrollEl, rootMargin: "100% 0px" });
+const blocks = new MutationObserver((changes) => {
+  for (const c of changes) {
+    for (const n of c.removedNodes) if (n instanceof Element) near.unobserve(n);
+    for (const n of c.addedNodes) if (n instanceof Element) near.observe(n);
+  }
+});
+for (const holder of [logEl, $(".sheet", panel)]) {
+  for (const b of holder.children) near.observe(b);
+  blocks.observe(holder, { childList: true });
+}
