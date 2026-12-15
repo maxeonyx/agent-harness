@@ -158,15 +158,17 @@ function appendChain(s, chain, t) {
 }
 // The first `to` entries of the chain, not drawn yet: an empty placeholder
 // that draws their last turns once it is in sight (`onSight`), after a
-// placeholder for the rest. Each draw takes whole turns, at least as many
-// entries as are drawn after them, so a screen of short turns costs a few
-// draws and layouts, not one for each turn.
+// placeholder for the rest. Each draw takes whole turns, at least BATCH
+// entries, so a screen of short turns costs a draw and a layout, not one
+// for each turn, and no draw grows with the history; `sight` draws another
+// while the new placeholder is still in sight.
+const BATCH = 16;
 function history(s, to) {
   const p = el("div", "earlier");
   p.holds = new Set(s.rendered.slice(0, to).map((r) => r.id));
   onSight(p, () => {
     let from = to;
-    do from = turnStart(s.chain, from); while (from && to - from < s.chain.length - to);
+    do from = turnStart(s.chain, from); while (from && to - from < BATCH);
     const turns = new DocumentFragment();
     if (from) turns.append(history(s, from));
     drawEntries(s, from, to, byId[s.id], turns);
@@ -494,11 +496,11 @@ function onSight(placeholder, draw) {
   };
 }
 // What Max sees stays where it was: what follows `old`, when it starts
-// above the view, as it is when he scrolls up to it, or when he is at the
-// live end; what precedes it otherwise.
+// above the middle of the view, as it is when he scrolls up to it or is at
+// the log's top, or when he is at the live end; what precedes it otherwise.
 function swap(old, now) {
-  const replace = () => old.replaceWith(now);
-  if (old.getBoundingClientRect().top < scrollEl.getBoundingClientRect().top || below() < 4) keep(old.nextElementSibling, replace);
+  const replace = () => old.replaceWith(now), v = scrollEl.getBoundingClientRect();
+  if (old.getBoundingClientRect().top < v.top + v.height / 2 || below() < 4) keep(old.nextElementSibling, replace);
   else replace();
 }
 // An earlier context is in sight from a screen above the view to `passed`
