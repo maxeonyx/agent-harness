@@ -3959,8 +3959,9 @@ impl State {
             if let Some(live) = task.live()
                 && live.drain.is_none()
             {
-                // A stopped task is moved on by Max alone, not by a resume.
-                let parking = live.parking.is_some();
+                // A task he stopped is moved on by him alone; one that
+                // parked, by a resume.
+                let parking = live.parking.is_some() || live.parked;
                 let asked = parking || live.phase == Phase::Stopped;
                 match self.pause(task.id) {
                     Some((Pause::Park, _)) if !asked && task.mid_loop() && !self.scoped(task) => {

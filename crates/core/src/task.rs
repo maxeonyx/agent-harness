@@ -179,6 +179,12 @@ pub struct Live {
     /// until the turn that read it ended. Cleared when it was resumed or
     /// interrupted.
     pub parking: Option<DeliveryId>,
+    /// In records from before only: it parked ([`Pause::Park`]) and is
+    /// [`Phase::Stopped`] until a resume ([`Prompt::Resume`]), an interrupt
+    /// or an abandon, as it was then: his words wait with the resume, and a
+    /// move back keeps it there. Cleared when it leaves.
+    #[serde(default)]
+    pub parked: bool,
     /// Max said the work is done and its agent marked it so
     /// ([`TaskEvent::Close`]; in records from before, his
     /// [`crate::delivery::Prompt::Done`]): the end of a turn completes it as
@@ -195,6 +201,7 @@ impl Live {
             owed_since: None,
             failures: 0,
             parking: None,
+            parked: false,
             closing: false,
         }
     }
@@ -238,8 +245,9 @@ pub enum Phase {
     /// stopped it, background results, messages and the harness's prompts
     /// arrive and wait unread. His new words move it, as does an interrupt
     /// sending the words it has not read ([`Drain::Interrupt`]), a move back
-    /// ([`Move::Back`]: what follows is read off the entry), an abandon, or
-    /// in records from before a resume ([`Prompt::Resume`]).
+    /// ([`Move::Back`]: what follows is read off the entry), or an abandon.
+    /// One that parked waits as it did then ([`Live::parked`]), for a
+    /// resume ([`Prompt::Resume`]), an interrupt or an abandon.
     ///
     /// **Concept.** The floor is Max's until he takes it. A turn that ended
     /// ([`Phase::AwaitingMax`]) is his move too, but anything pending takes
@@ -2044,10 +2052,8 @@ impl Task {
             }
             Content::Prompt(Prompt::Resume) => {
                 let live = self.live_mut()?;
-                // In records from before, a resume of a task an edit has
-                // since moved on: it says nothing.
-                if live.parking.is_none() && live.phase != Phase::Stopped {
-                    return Ok(());
+                if live.parking.is_none() && !live.parked {
+                    return Err(Rejected::NotForTask);
                 }
                 live.parking = None;
                 self.pending.push(Input::Delivery(delivery.id));
@@ -2073,7 +2079,7 @@ impl Task {
         {
             live.owed_since = None;
             // His new words move on a task he stopped; nothing else does.
-            if live.phase == Phase::Stopped && live.drain.is_none() {
+            if live.phase == Phase::Stopped && live.drain.is_none() && !live.parked {
                 self.enter(Phase::Ready, at);
             }
         }
@@ -2144,6 +2150,7 @@ impl Task {
             && !self.pending.contains(&Input::Delivery(asked))
         {
             live.parking = None;
+            live.parked = true;
             return self.enter(Phase::Stopped, at);
         }
         let completes = self.closes() && self.background.is_empty();
@@ -2244,6 +2251,7 @@ impl Task {
             Some(Draining::Stopping) => {
                 live.drain = None;
                 live.parking = None;
+                live.parked = false;
                 live.owed_since.get_or_insert(at);
                 self.enter(Phase::Stopped, at);
             }
@@ -2280,6 +2288,7 @@ impl Task {
         if let Life::Live(live) = &mut self.life
             && live.phase != phase
         {
+            live.parked &= phase == Phase::Stopped;
             live.phase = phase;
             self.since = at;
         }
@@ -2353,6 +2362,9 @@ impl Task {
         live.failures = 0;
         // The move it asked for went with the round that asked for it.
         *moving = None;
+        if live.parked {
+            return Ok(());
+        }
         if ended_turn {
             self.await_max(at);
         } else {
