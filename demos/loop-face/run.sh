@@ -56,7 +56,7 @@ tap() {
   page --size phone open "$1" sleep 2500 \
     cdp Input.dispatchTouchEvent "{\"type\":\"touchStart\",\"touchPoints\":[{\"x\":$x,\"y\":$y}]}" \
     cdp Input.dispatchTouchEvent '{"type":"touchEnd","touchPoints":[]}' sleep 300 \
-    eval 'document.querySelector(".compose .mic").title' "${@:4}" | grep '^"' | jq -r . || true
+    eval 'document.querySelector(".compose .status").title' "${@:4}" | grep '^"' | jq -r . || true
 }
 balls() { jq -r '.balls | keys | join(" ")' <<<"$probe"; }
 across() { jq -r ".balls.$1 | \"\(.across) px across, \(.box[0])x\(.box[1]) box\"" <<<"$probe"; }
@@ -71,8 +71,8 @@ check "a Done button" "$(jq .done <<<"$probe")" false
 for b in stop max; do echo "      $b's tap area: $(across $b)"; done
 tap "$s" stop out >/dev/null
 check "after a tap 4 px outside Stop, it is" "$(kind "$s")" model
-check "after a tap 4 px outside the microphone, it shows" "$(tap "$s" max out)" Dictate
-check "after a tap on the microphone's edge, it shows" "$(tap "$s" max in sleep 800 shot "$shots/dictating-phone.png")" "Stop dictating"
+check "after a tap 4 px outside the microphone, its status" "$(tap "$s" max out)" ""
+has "after a tap on the microphone's edge, its status" "$(tap "$s" max in sleep 800 shot "$shots/dictating-phone.png")" "^(Connecting|Listening)$"
 page --size phone open "$s" sleep 2500 eval 'document.querySelector("#panel .scroll").scrollBy(0, -400)' sleep 1500 shot "$shots/docked-phone.png" >/dev/null
 tap "$s" stop in sleep 1500 shot "$shots/stopped-phone.png" >/dev/null
 check "after a tap on Stop's edge, it is" "$(kind "$s")" stopped

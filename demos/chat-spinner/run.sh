@@ -7,7 +7,7 @@
 # Scroll up: the blob shrinks to hover, shadowed, above the entry box, and
 # a tap on it goes back to the bottom. When the chat waits on you the blob
 # stays, still, showing the mic: a tap on it also starts dictation, and
-# the blob pulses with your voice; a tap on it or on the box's mic stops it.
+# the blob pulses with your voice; a tap on it again stops it.
 # The chat's top-left corner is its name and a dot in its state's colour.
 # The brain stays up.
 set -euo pipefail
