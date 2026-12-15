@@ -566,12 +566,6 @@ pub enum Todo {
     /// The account waits for a sign-in ([`Hold::SignedOut`]): if the
     /// harness has a login now, commit [`Fact::SignedIn`]. Due until then.
     SignIn,
-    /// Max parked the task, it is in the middle of its own loop, and it has
-    /// not been asked yet: deliver [`Prompt::Park`].
-    Park(TaskId),
-    /// The task parked, or was asked to, and Max has resumed it: deliver
-    /// [`Prompt::Resume`].
-    Resume(TaskId),
     /// Max pressed an answer to this open ask and sent it: settle it as
     /// [`crate::ask::Settled::Answered`] ([`State::pressed`]).
     Pressed(CallId),
@@ -3485,16 +3479,9 @@ impl State {
 
     /// Whether nothing new of the task's own may start now, because Max
     /// paused it: no request, and no dispatch of its calls. An abandoned
-    /// task's tidy-up turn runs paused or not, and a task asked to park runs
-    /// until it has.
+    /// task's tidy-up turn runs paused or not.
     fn gated(&self, task: &Task) -> bool {
-        let abandoning = matches!(task.drain(), Some(Draining::Abandoning(_)));
-        let parking = task.live().is_some_and(|l| l.parking.is_some());
-        match self.pause(task.id) {
-            None => false,
-            Some((Pause::Park, _)) if parking => false,
-            Some(_) => !abandoning,
-        }
+        self.pause(task.id).is_some() && !matches!(task.drain(), Some(Draining::Abandoning(_)))
     }
 
     /// The limbs a task needs now: those hosting its tool sets, and its
@@ -3548,18 +3535,6 @@ impl State {
                 _ => false,
             },
             Some(Runs::Nothing) | None => false,
-        }
-    }
-
-    /// Whether the task's round waits on a scope with members still running:
-    /// that wait is theirs, not its own loop, so parking it asks for no turn.
-    fn scoped(&self, task: &Task) -> bool {
-        match task.phase() {
-            Some(Phase::Acting(step)) => step.outstanding.iter().any(|c| {
-                self.members(Scope::Spawn(*c)).any(|m| !m.is_done())
-                    || self.calls.get(c).is_some_and(|r| r.waits.is_some())
-            }),
-            _ => false,
         }
     }
 
@@ -3932,21 +3907,6 @@ impl State {
                 && now >= s.deadline
             {
                 todo.push(Todo::Expire(task.id));
-            }
-            if let Some(live) = task.live()
-                && live.drain.is_none()
-            {
-                // A task he stopped is moved on by him alone; one that
-                // parked, by a resume.
-                let parking = live.parking.is_some() || live.parked;
-                let asked = parking || live.phase == Phase::Stopped;
-                match self.pause(task.id) {
-                    Some((Pause::Park, _)) if !asked && task.mid_loop() && !self.scoped(task) => {
-                        todo.push(Todo::Park(task.id));
-                    }
-                    None if parking => todo.push(Todo::Resume(task.id)),
-                    _ => {}
-                }
             }
         }
         // In the order they were made, so a limb is sent one response's

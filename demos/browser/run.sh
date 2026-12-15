@@ -45,7 +45,7 @@ target/release/examples/act "$port" stop "$call"
 until [ -z "$(c /view | jq -c "$root | .handed[]")" ]; do sleep 0.5; done
 node demos/browser/look.mjs "$browser"
 echo
-echo "== Max presses Done, and the chat writes its result"
+echo "== Max says the work is done, and the chat writes its result"
 target/release/examples/act "$port" done "$chat"
 until grep -q 'the task is done' "$at/brain.log"; do sleep 0.5; done
 sleep 0.5

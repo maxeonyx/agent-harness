@@ -150,7 +150,7 @@ launch d "Start \`./worker.sh\` in the background: call the \`background\` tool 
   'say Started worker.sh and passed it to Max.' 'say Done: worker.sh runs on with Max.')"
 say "its own background work, and what it passed to Max:"
 q "$root | {background: [.background[].name], handed: [.handed[] | {name, owner, why: .passed.why}]}" | sed 's/^/          /'
-say "Max presses Done: it finishes, as nothing it owns still runs"
+say "Max says the work is done: it finishes, as nothing it owns still runs"
 target/release/examples/act "$port" done "$chat" | sed 's/^/          the brain: /'
 until_root '.outcome != null' 180
 say "finished: $(q "$root | .outcome.kind"); left running:"

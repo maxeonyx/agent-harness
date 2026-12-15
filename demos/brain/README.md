@@ -14,7 +14,7 @@ What it does:
 4. Launch 2 (`node dev/drive.mjs up --brain brain` again) starts the brain on the same database, its limbs still running. It folds its records and carries on:
    - the request that was in flight is said to be lost and sent again, reading the prompt cache;
    - the workspaces outlive the brain. Each is a replica with its own log, and keeps running its calls while its link is down; it reconnects to the new brain with the same replica, ships what it recorded meanwhile, and the running `./check.sh` completes as if nothing happened. Had the brain stayed away 15 minutes, the workspace would have stopped its calls, recorded them as interrupted, and exited; a call is unknown only when the workspace died too, before it could record how the call ended.
-5. The orchestrator gets both results when the scope closes, runs `./check.sh`, commits, reports, and waits on you: like every task you start, it is a chat with you. `done.sh` presses **Done** for you at a tab (`target/release/examples/act PORT done`), and the orchestrator's last turn writes its result. The script prints that result and the repository's log.
+5. The orchestrator gets both results when the scope closes, runs `./check.sh`, commits, reports, and waits on you: like every task you start, it is a chat with you. `done.sh` says the work is done for you at a tab (`target/release/examples/act PORT done`), the orchestrator marks it done with its `done` tool, and that last turn writes its result. The script prints that result and the repository's log.
 
 To serve a finished run again: `node dev/drive.mjs up --brain brain`. A database whose root is done does nothing but serve. `node dev/drive.mjs down --brain brain` ends it.
 

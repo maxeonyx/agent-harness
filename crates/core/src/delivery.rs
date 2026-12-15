@@ -100,11 +100,9 @@ pub enum Prompt {
     /// a safe point, start nothing new, keep or stop its background work as
     /// it sees fit, and end the turn saying where things stand. It is not
     /// the end of the task: the turn that reads this ends
-    /// [`crate::task::Phase::Stopped`]. Said once per park, by the brain
-    /// ([`crate::state::Todo::Park`]).
+    /// [`crate::task::Phase::Stopped`]. Said once per park, by the brain.
     Park,
     /// In records from before only. Max resumed a task that parked or was
-    /// asked to: carry on from where
-    /// it left off. Said by the brain ([`crate::state::Todo::Resume`]).
+    /// asked to: carry on from where it left off. Said by the brain.
     Resume,
 }

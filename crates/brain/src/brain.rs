@@ -450,8 +450,6 @@ impl Brain {
                     self.fact(Fact::Task(task, TaskEvent::Looked(look)));
                 }
             }
-            Todo::Park(task) => self.prompt(task, Prompt::Park),
-            Todo::Resume(task) => self.prompt(task, Prompt::Resume),
             Todo::SignIn => {
                 if let Ok(true) = self.client.login().signed_in() {
                     self.fact(Fact::SignedIn);

@@ -175,14 +175,13 @@ pub struct Live {
     pub failures: u32,
     /// In records from before only, when Max could park a task
     /// ([`Pause::Park`]): it had been asked to park, by this delivery of
-    /// [`Prompt::Park`], and had not parked yet, so it ran as if not paused
-    /// until the turn that read it ended. Cleared when it was resumed or
-    /// interrupted.
+    /// [`Prompt::Park`], and had not parked yet: the turn that read it ends
+    /// [`Phase::Stopped`]. Cleared when it was resumed or interrupted.
     pub parking: Option<DeliveryId>,
     /// In records from before only: it parked ([`Pause::Park`]) and is
-    /// [`Phase::Stopped`] until a resume ([`Prompt::Resume`]), an interrupt
-    /// or an abandon, as it was then: his words wait with the resume, and a
-    /// move back keeps it there. Cleared when it leaves.
+    /// [`Phase::Stopped`] until an interrupt or an abandon (or, in records
+    /// from before, a resume: [`Prompt::Resume`]), as it was then: his words
+    /// wait, and a move back keeps it there. Cleared when it leaves.
     #[serde(default)]
     pub parked: bool,
     /// Max said the work is done and its agent marked it so
@@ -246,8 +245,8 @@ pub enum Phase {
     /// arrive and wait unread. His new words move it, as does an interrupt
     /// sending the words it has not read ([`Drain::Interrupt`]), a move back
     /// ([`Move::Back`]: what follows is read off the entry), or an abandon.
-    /// One that parked waits as it did then ([`Live::parked`]), for a
-    /// resume ([`Prompt::Resume`]), an interrupt or an abandon.
+    /// One that parked waits as it did then ([`Live::parked`]), for an
+    /// interrupt or an abandon.
     ///
     /// **Concept.** The floor is Max's until he takes it. A turn that ended
     /// ([`Phase::AwaitingMax`]) is his move too, but anything pending takes
@@ -1043,8 +1042,9 @@ pub enum Pause {
     /// In records from before only: nothing writes it now. "Pause for now,
     /// please": as [`Pause::Now`], but each task under it that was in the
     /// middle of its own loop was asked to bring its work to a safe point
-    /// ([`crate::delivery::Prompt::Park`]) and ran as if not paused until
-    /// that turn ended, when it was [`Phase::Stopped`].
+    /// ([`crate::delivery::Prompt::Park`]), and the turn that read it ended
+    /// [`Phase::Stopped`] ([`Live::parking`]). It pauses as [`Pause::Now`]
+    /// does.
     Park,
 }
 
@@ -1454,18 +1454,6 @@ impl Task {
     }
 
     /// Since when Max has owed it a word, if he does.
-    /// Whether it is in the middle of its own loop, so parking it costs a
-    /// turn: a request in flight, a round of calls running, or results to
-    /// answer. A round waiting only on running members is not its own work
-    /// (the state checks that).
-    pub(crate) fn mid_loop(&self) -> bool {
-        match self.phase() {
-            Some(Phase::Thinking(_) | Phase::Acting(_)) => true,
-            Some(Phase::Ready) => self.pending.iter().any(|p| matches!(p, Input::Result(_))),
-            _ => false,
-        }
-    }
-
     pub fn owed_since(&self) -> Option<Timestamp> {
         self.live().and_then(|l| l.owed_since)
     }

@@ -14,6 +14,9 @@
 #   Pause and Abandon, and once abandoned, End now.
 # - Edit on his message while the reply to it streams stops the chat and
 #   puts the message in the box.
+# - ‹ on a message with two versions while a reply streams stops the chat
+#   and, once stopped, moves it to the other version.
+# - Edit on a chat's first message gives it that mandate.
 # Each probe lays the tap areas it found over a screenshot (probe.js):
 # shots in demos/loop-face/shots.ignore (or $SHOTS). Fails, saying where,
 # if any check does. Free (scripted model), about 3 min; it leaves the
@@ -114,6 +117,32 @@ sleep 3
 box=$(page open "$e" sleep 2000 eval '[...document.querySelectorAll(".log .moves .mv")].at(-1).click()' sleep 1500 eval 'document.querySelector(".compose textarea").value' shot "$shots/edit.png" | last)
 check "after Edit on his message, it is" "$(kind "$e")" stopped
 check "and the box holds" "$box" "slow 200 long 900"
+
+echo "== Another version while a reply streams"
+v=$(drive chat chat "$PWD/$at/work" "say One.")
+drive settle "$v" >/dev/null
+drive say "$v" "say Two." >/dev/null
+drive settle "$v" >/dev/null
+# His second message edited: it has two versions, the edit's the newer.
+page open "$v" sleep 2000 eval '[...document.querySelectorAll(".log .moves .mv")].at(-1).click()' sleep 800 \
+  eval 'const t = document.querySelector(".compose textarea"); t.value = "say Deux."; t.dispatchEvent(new Event("input", { bubbles: true }))' key Enter sleep 500 key Enter sleep 2000 >/dev/null
+drive settle "$v" >/dev/null
+drive say "$v" "slow 200 long 900" >/dev/null
+sleep 3
+versions=$(page open "$v" sleep 2000 eval '[...document.querySelectorAll(".versions .mv")].find((b) => b.title === "The version before").click()' \
+  sleep 5000 eval '[...document.querySelectorAll(".versions")].map((v) => v.textContent).join(" ")' shot "$shots/version.png" | last)
+check "after ‹ on his edited message, it is" "$(kind "$v")" max
+check "on the version" "$versions" "‹1/2›"
+has "and its newest reply" "$(drive log "$v" | grep '^agent:' | tail -1)" "^agent: Two[.]$"
+
+echo "== Edit the first message"
+f=$(drive chat chat "$PWD/$at/work" "say Ready.")
+drive settle "$f" >/dev/null
+page open "$f" sleep 2000 eval '[...document.querySelectorAll(".log .moves .mv")].at(0).click()' sleep 800 \
+  eval 'const t = document.querySelector(".compose textarea"); t.value = "say Edited."; t.dispatchEvent(new Event("input", { bubbles: true }))' key Enter sleep 500 key Enter sleep 2000 >/dev/null
+drive settle "$f" >/dev/null
+has "its mandate, as the model reads it" "$(drive log "$f" | grep '^max:' | head -1)" "^max: say Edited[.]$"
+has "and the reply" "$(drive log "$f" | grep '^agent:' | tail -1)" "^agent: Edited[.]$"
 
 echo
 echo "shots: $shots"

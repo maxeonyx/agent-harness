@@ -9,7 +9,6 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **`Task` means an agent.** In the vision a task is anything asynchronous and an agent is an agent; requests and calls have lifecycles of their own instead of being tasks in one tree ([glossary](glossary.md#agents-and-work)).
 - **The brain is "the one decider".** The vision decides per object, at the replica that owns it (S1).
 
-- **Park outlived its button.** Stop interrupts now, so nothing writes `Pause::Park` any more, and the phase it parked in is `Phase::Stopped`, where a stop holds an agent. Yet `Pause::Park`, `Prompt::Park` and `Prompt::Resume`, `Todo::Park` and `Todo::Resume` and `Live::parking` remain. Delete them; records that hold `Pause::Park` or a Park or Resume prompt must still be read, so it needs a reading step first.
 
 ## Substrate (S1)
 

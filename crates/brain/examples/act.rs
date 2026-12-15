@@ -2,7 +2,8 @@
 //! `PORT`, one act, and how the brain took it.
 //!
 //! ```text
-//! act PORT done CHAT      Done on the chat CHAT
+//! act PORT done CHAT      Say the work in the chat CHAT is done, and have
+//!                         its agent mark it so (a scripted model's script)
 //! act PORT abandon CHAT MS
 //!                         Abandon it, with MS milliseconds to finish
 //! act PORT stop CALL      Stop a call, such as one passed to Max
@@ -17,11 +18,6 @@
 //! act PORT continue TASK TEXT
 //!                         Continue the finished task TASK with TEXT, as
 //!                         the page continues a finished chat
-//! act PORT interrupt CHAT TURN
-//!                         Interrupt the chat CHAT in the turn of request
-//!                         TURN (a task's `turn` in the brain's `/view`), as
-//!                         the face's Stop does: the move is his, and
-//!                         anything pending sends at once
 //! act PORT halt CHAT      Stop the chat CHAT: what it is doing is cut off,
 //!                         and it waits for his next act on it
 //! act PORT interrupt CHAT Have the chat CHAT hear his unread words now: its
@@ -57,7 +53,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT interrupt CHAT TURN | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT attribute SESSION [ENTRY] WHO"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT attribute SESSION [ENTRY] WHO"
         );
         exit(2)
     };
@@ -119,20 +115,6 @@ fn main() {
                 Duration::from_millis(ms.parse().unwrap_or_else(|_| usage())),
             ),
             [stop, call] if stop == "stop" => tab.stop(call.parse().unwrap_or_else(|_| usage())),
-            [interrupt, chat, turn] if interrupt == "interrupt" => {
-                let (Ok(chat), Ok(turn)) = (chat.parse(), turn.parse()) else {
-                    usage()
-                };
-                tab.say(harness_core::fact::Batch {
-                    values: Vec::new(),
-                    facts: vec![harness_core::fact::Fact::Task(
-                        chat,
-                        harness_core::task::TaskEvent::Drain(harness_core::task::Drain::ToMax {
-                            turn,
-                        }),
-                    )],
-                })
-            }
             [word, chat] if word == "halt" || word == "interrupt" => {
                 let Ok(chat) = chat.parse() else { usage() };
                 let drain = if word == "halt" {
