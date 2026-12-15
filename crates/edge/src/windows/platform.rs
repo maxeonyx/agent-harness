@@ -12,7 +12,9 @@
 //!   the last-used profile: it changes as Max moves between windows. The
 //!   keeper learns which profile each context is, once per context: the
 //!   default one's from a hidden `edge://version` tab ("Profile path"), any
-//!   other's from its host tab. For a profile that isn't the default when
+//!   other's from its host tab. A profile has one context while it is
+//!   open, and a new one each time Edge reopens it, so the one learnt last
+//!   replaces any other of the same profile. For a profile that isn't the default when
 //!   a client names it or opens a tab in it, the keeper keeps a host tab:
 //!   it opens a window in the profile through Edge's command line, which
 //!   takes focus, minimises it at once, which gives focus back, and checks
@@ -38,7 +40,7 @@ use serde_json::{Value as Json, json};
 
 use super::{allow, build, edge};
 use crate::browser::Browser;
-use crate::platform::{Platform, Profile, Sighting};
+use crate::platform::{NewTab, Platform, Profile, Sighting};
 
 /// How often the keeper looks at Edge when nothing in `User Data` changed.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -66,7 +68,8 @@ const VERSION_URL: &str = "edge://version/#harness-edge-own";
 
 pub struct Windows {
     user_data: PathBuf,
-    /// The profile directory of each browser context, once learnt.
+    /// The profile directory of each browser context, once learnt: one
+    /// context per directory, the last learnt.
     contexts: Mutex<BTreeMap<String, String>>,
     /// The host tab of each other profile it has, by directory. Held while
     /// a host tab is opened or used, so one is opened per profile and each
@@ -114,9 +117,16 @@ impl Windows {
         if !lock(&self.contexts).contains_key(&context) {
             let dir = default_dir(browser, &context)?;
             eprintln!("browser context {context} is profile {dir}");
-            lock(&self.contexts).insert(context.clone(), dir);
+            self.learn(&context, &dir);
         }
         Ok(context)
+    }
+
+    /// Profile `dir` is in browser `context` now.
+    fn learn(&self, context: &str, dir: &str) {
+        let mut contexts = lock(&self.contexts);
+        contexts.retain(|_, d| d != dir);
+        contexts.insert(context.to_string(), dir.to_string());
     }
 
     /// The host tab of profile `dir`, opening one if it has none.
@@ -133,7 +143,7 @@ impl Windows {
             return Ok(host.clone());
         }
         let host = self.open_host(browser, dir)?;
-        lock(&self.contexts).insert(host.context.clone(), dir.to_string());
+        self.learn(&host.context, dir);
         hosts.insert(dir.to_string(), host.clone());
         Ok(host)
     }
@@ -204,7 +214,7 @@ impl Platform for Windows {
             }
             once
         });
-        let default = self.default(browser)?;
+        self.default(browser)?;
         let mut hosts = lock(&self.hosts);
         for profile in &local {
             let known = lock(&self.contexts).values().any(|dir| *dir == profile.dir);
@@ -220,14 +230,7 @@ impl Platform for Windows {
         Ok(local
             .iter()
             .filter_map(|profile| {
-                // A profile seen in two contexts, as after Edge reopened it,
-                // is in the default one if either is.
-                let mut seen = contexts.iter().filter(|(_, dir)| **dir == profile.dir);
-                let context = seen
-                    .clone()
-                    .find(|(context, _)| **context == default)
-                    .or_else(|| seen.next())?
-                    .0;
+                let (context, _) = contexts.iter().find(|(_, dir)| **dir == profile.dir)?;
                 Some(Profile {
                     identity: profile.identity().to_string(),
                     dir: profile.dir.clone(),
@@ -238,25 +241,23 @@ impl Platform for Windows {
             .collect())
     }
 
-    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String> {
-        if self.default(browser)? == profile.context {
+    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<NewTab, String> {
+        let default = self.default(browser)?;
+        if lock(&self.contexts).get(&default) == Some(&profile.dir) {
             let made = browser.call(
                 "Target.createTarget",
-                json!({ "url": url, "browserContextId": profile.context, "background": true }),
+                json!({ "url": url, "browserContextId": default, "background": true }),
             )?;
-            return made["targetId"]
+            let target = made["targetId"]
                 .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| "Target.createTarget named no targetId".into());
+                .ok_or("Target.createTarget named no targetId")?;
+            return Ok(NewTab {
+                target: target.to_string(),
+                context: default,
+            });
         }
         let mut hosts = lock(&self.hosts);
         let host = self.host(&mut hosts, browser, &profile.dir)?;
-        if host.context != profile.context {
-            return Err(format!(
-                "profile {} is in browser context {} now, not {}: Edge reopened it, so say Hello again",
-                profile.dir, host.context, profile.context
-            ));
-        }
         let before = page_ids(browser)?;
         let foreground = allow::foreground();
         in_tab(browser, &host.target, |session| {
@@ -276,7 +277,10 @@ impl Platform for Windows {
             profile.dir,
             allow::foreground()
         );
-        Ok(tab)
+        Ok(NewTab {
+            target: tab,
+            context: host.context,
+        })
     }
 
     fn is_own(&self, info: &Json) -> bool {

@@ -649,29 +649,34 @@ impl Inner {
         loop {
             let held = lock(&self.held).get(&id).cloned();
             let released = held.as_ref().is_some_and(|h| h.released);
+            // Stopping the call is how a tab is closed or let go: its
+            // plain end, not an interruption.
             if cancel.is_requested() {
-                let text = if released {
-                    format!(
+                if released {
+                    let text = format!(
                         "Let go of the tab `{name}`, at {}: it stays open in Max's Edge.",
                         seen.url
-                    )
-                } else {
-                    if let Ok(cdp) = self.connect() {
-                        let _ = cdp.call(
-                            None,
-                            "Target.closeTarget",
-                            json!({ "targetId": target }),
-                            COMMAND,
-                        );
+                    );
+                    return report.completed(&text, Vec::new());
+                }
+                let closed = self.connect().and_then(|cdp| {
+                    let params = json!({ "targetId": target });
+                    cdp.call(None, "Target.closeTarget", params, COMMAND)
+                });
+                return match closed {
+                    Ok(_) => {
+                        let text = format!("Closed the tab `{name}`, at {}.", seen.url);
+                        report.completed(&text, Vec::new())
                     }
-                    format!("Closed the tab `{name}`, at {}.", seen.url)
-                };
-                return Outcome::Interrupted {
-                    partial: Some(Output {
-                        model: report.text(&text),
-                        full: None,
-                        observes: Vec::new(),
-                    }),
+                    // Closed already, by Max or with its window.
+                    Err(_) if !lock(&self.targets).contains_key(&target) => {
+                        let text = format!("The tab `{name}` was closed, at {}.", seen.url);
+                        report.completed(&text, Vec::new())
+                    }
+                    Err(e) => report.failed(&format!(
+                        "Could not close the tab `{name}`, at {}: {e}",
+                        seen.url
+                    )),
                 };
             }
             if let Some(lost) = held.and_then(|h| h.lost) {
