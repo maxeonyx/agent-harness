@@ -67,10 +67,8 @@ A run on Sonnet at low effort at 04:05 NZDT on 2026-10-18, on port 4377:
           brain: Build textstats with two agents in-palindromes interrupted
           brain: Build textstats with two agents in-wordcount interrupted
   34.8s  both wait on Max; his queue, oldest first:
-          Build textstats with two agents in-wordcount
           Build textstats with two agents in-palindromes
-          Build textstats with two agents in-palindromes: placed by you
-          Build textstats with two agents in-wordcount: placed by you
+          Build textstats with two agents in-wordcount
   34.9s  == focus the top item, Build textstats with two agents in-palindromes, and tell it to carry on
           focus: is included
           words: is included
