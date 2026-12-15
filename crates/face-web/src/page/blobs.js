@@ -1,7 +1,9 @@
 // ─── Blobs: a session's spinner, as metaballs ──────────────────────────────
 // A session drawn as one blob of four balls. The centre ball is the session
 // itself (its role letter); around it sit the model (the Claude mark), tool
-// calls (a gear) and Max (a microphone). The one it waits on grows out of
+// calls (a gear) and Max (a microphone). A chat's own spinner can offer Max
+// two more, grown out of the microphone: Stop (a square) and Interrupt (a
+// megaphone); `at` says which ball a point is on. The one it waits on grows out of
 // the centre and merges with it; going from one to another, the growth
 // passes through the centre. Each piece of data sends a soft disk out from
 // behind the active ball, at most one each 0.2 s; compactions are dots on a
@@ -18,7 +20,7 @@
 // letter and dots go, and it is just a blob in its state's colour. Its
 // outline is never thinner than a css px, so a small stuck blob still shows
 // red. While Max dictates, the microphone ball swells with his voice, its
-// icon is a stop square, and a ring pulses out from it. The blobs' state
+// icon is a recording dot, and a ring pulses out from it. The blobs' state
 // is struct-of-arrays in typed arrays, and nothing is allocated per
 // frame. Only the compaction dots and the dashes need the CPU: marching
 // squares traces the track or the outline, and a draw each puts a dot or a
@@ -30,6 +32,9 @@
 //   const blobs = layer(host);         null without WebGL2
 //   const box = blobs.add(56, s);      an empty box the canvas draws a blob in
 //   s.set("streaming"); s.packet();    and the blob follows
+//   s.offer(["stop"]);                 Max's controls it shows
+//   s.scaled(72 / 128);                what its host's transform scales it by
+//   blobs.at(box, x, y);               the ball under a client point
 //
 // The canvas fills `host`, so whatever moves `host` (a scroll, a sticky
 // position) moves the blobs with it on the compositor. Each blob is drawn
@@ -65,6 +70,16 @@ const tint = (c, k) => C.paper.map((p, i) => p + (c[i] - p) * k);
 // at fixed angles: the model at twelve o'clock, tools at four, Max at eight.
 const SATS = { model: -Math.PI / 2, tools: Math.PI / 6, max: 5 * Math.PI / 6 };
 const SAT_KEYS = Object.keys(SATS), SAT_ANG = SAT_KEYS.map((k) => SATS[k]);
+// Max's controls: the microphone, offered, is at least CONTROL.mic and
+// shows its icon whatever the state; Stop and Interrupt sit at fixed angles
+// from it, up and down its left, each CONTROL.r while offered and 0
+// otherwise, its gap to the microphone wide enough to show a neck and
+// narrow enough to stay joined (see below). Shrunk by its host, each of
+// these three is still at least CONTROL.px css px in radius as shown.
+const CONTROLS = { stop: Math.PI * 225 / 180, interrupt: Math.PI * 145 / 180 };
+const CONTROL = { r: .34, mic: .28, g: .06, px: 12 };
+// Every ball but the centre: the satellites, then the controls.
+const BALLS = [...SAT_KEYS, ...Object.keys(CONTROLS)], NS = BALLS.length, MIC = SAT_KEYS.indexOf("max");
 const SPAN = 1.45;
 
 // Joined or apart. A satellite sits at the centre's radius plus its own plus
@@ -124,9 +139,15 @@ for (const [name, st] of Object.entries(STATES)) {
 // so the growth passes through the centre; `jump` goes straight there, for
 // a blob now showing another session. In a still state its blob settles and stops moving; while Max
 // dictates, `voice` is his level from 0 to 1 (null when he is not
-// dictating), since `heard`.
+// dictating), since `heard`. `offers` holds the controls it shows, and
+// `scale` what its host's transform shrinks it by, so they stay legible.
 export function session(state = "starting") {
-  return { state, since: performance.now(), via: 0, pips: 0, letter: "?", hollow: false, lastPacket: 0, voice: null, heard: 0,
+  return { state, since: performance.now(), via: 0, pips: 0, letter: "?", hollow: false, lastPacket: 0, voice: null, heard: 0, offers: new Set(), scale: 1,
+    scaled(k) { if (k !== this.scale) { this.scale = k; wake(); } },
+    offer(controls) {
+      if (controls.length === this.offers.size && controls.every((c) => this.offers.has(c))) return;
+      this.offers = new Set(controls); wake();
+    },
     shown(now) { return now < this.via ? "brain" : this.state; },
     set(next, jump = false) {
       if (next === this.state && !jump) return;
@@ -145,18 +166,20 @@ export function session(state = "starting") {
 }
 
 // Icons, 24x24, as Path2D. The Claude mark is Anthropic's (via Simple Icons);
-// the gear and microphone are Lucide's (ISC).
+// the gear, microphone and megaphone are Lucide's (ISC).
 export const ICON = {
   model: { fill: true, path: "m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z" },
   tools: { fill: false, path: "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0" },
   max: { fill: false, path: "M12 19v3M19 10v2a7 7 0 0 1-14 0v-2M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z" },
-  stop: { fill: true, path: "M8.5 6.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z" },
+  dictating: { fill: true, path: "M12 5a7 7 0 1 1 0 14 7 7 0 1 1 0-14z" },
+  stopLoop: { fill: true, path: "M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" },
+  interrupt: { fill: false, path: "m3 11 18-5v12L3 14v-3zM11.6 16.8a3 3 0 1 1-5.8-1.6" },
 };
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const K = .22; // the smooth minimum's reach: balls closer than this melt together
 const DISKS = 8, DISK_MS = 1400, DISK_GAP = 200; // at most one disk per 0.2 s
-const INST = 48; // floats per blob instance: 12 vec4
+const INST = 56; // floats per blob instance: 14 vec4
 // In blob units: the outline's width (1.3 px on a 64 px blob), the letter's
 // size per unit of the centre's radius, and a compaction dot's radius. A
 // hollow blob's outline is DASHES dashes, each drawn on DUTY of its share.
@@ -167,6 +190,9 @@ const DETAIL = 32;
 // While Max dictates: how much his loudest voice adds to the microphone
 // ball's radius, and how often a ring pulses out from it, in ms.
 const VOICE = .12, RING_MS = 1400;
+// A tap's reach, in css px: a ball's visible disc and this margin, and at
+// least a finger's 44 px across.
+const HIT = { margin: 6, min: 44 };
 // A mark: centre x, y, radius and ring width in world px; fill, then ring,
 // as straight rgba 0-1; and how many dashes its ring has (0: solid).
 export const MARK = 16;
@@ -250,27 +276,30 @@ document.fonts.addEventListener("loadingdone", (e) => {
 // ─── The shaders ───────────────────────────────────────────────────────────
 const BLOB_VS = `#version 300 es
 layout(location = 0) in vec2 corner;
-${[...Array(12)].map((_, k) => `layout(location = ${k + 1}) in vec4 a${k};`).join("\n")}
+${[...Array(INST / 4)].map((_, k) => `layout(location = ${k + 1}) in vec4 a${k};`).join("\n")}
 uniform vec2 view;
 out vec2 p;
-${[...Array(12)].map((_, k) => `flat out vec4 v${k};`).join("\n")}
+${[...Array(INST / 4)].map((_, k) => `flat out vec4 v${k};`).join("\n")}
 void main() {
-  vec2 dev = a0.xy + corner * a0.z;
+  vec2 dev = a0.xy + (.5 + (corner - .5) * a11.w) * a0.z;
   gl_Position = vec4(dev.x / view.x * 2. - 1., 1. - dev.y / view.y * 2., 0., 1.);
-  p = (corner * 2. - 1.) * ${SPAN};
-  ${[...Array(12)].map((_, k) => `v${k} = a${k};`).join(" ")}
+  p = (corner * 2. - 1.) * ${SPAN} * a11.w;
+  ${[...Array(INST / 4)].map((_, k) => `v${k} = a${k};`).join(" ")}
 }`;
 // v0: device x, y, size, device px per css px. v1: centre radius, active
 // ball (0 centre, 1-3 a satellite), letter cell, letter size. v2-v4: the
 // satellites' x, y, r and icon alpha. v5-v7: fill, edge and icon colours,
 // with the model's and gear's turns and the ring's age, 0-1 (0: no ring,
-// and the microphone, not the stop square). v8: letter colour and alpha.
+// and the microphone, not the recording dot). v8: letter colour and alpha.
 // v9-v10: the disks' ages, 0-1, or -1. v11: the fill's and the outline's
-// alpha (a hollow blob's dashes are drawn apart).
+// alpha (a hollow blob's dashes are drawn apart), and 1 if the microphone
+// is offered (its icon then in the icon colour), and how far past its box
+// its balls reach, so its quad grows to hold them (1: within). v12-v13: Stop's and
+// Interrupt's x, y, r and icon alpha.
 const BLOB_FS = `#version 300 es
 precision highp float;
 in vec2 p;
-${[...Array(12)].map((_, k) => `flat in vec4 v${k};`).join("\n")}
+${[...Array(INST / 4)].map((_, k) => `flat in vec4 v${k};`).join("\n")}
 uniform sampler2D atlas;
 uniform vec2 atlasSize;
 out vec4 o;
@@ -300,7 +329,7 @@ vec4 ring(vec4 c, vec3 b, float age, float unit) {
 // holds it at 4 px a unit with a 4-unit margin, as the distance from its
 // fill or its 2-unit stroke.
 vec4 icon(vec4 c, vec4 b, float a, float cell, vec3 col, float unit) {
-  if (b.w <= 0.) return c;
+  if (b.w <= 0. || b.z < .005) return c;
   float s = b.z * 1.15 / 24., cs = cos(a), sn = sin(a);
   vec2 q = mat2(cs, -sn, sn, cs) * (p - b.xy) / s + 12.;
   float d = sdf(cell, (q + 4.) * 4.) / 4.;
@@ -308,7 +337,7 @@ vec4 icon(vec4 c, vec4 b, float a, float cell, vec3 col, float unit) {
 }
 void main() {
   float unit = v0.z / ${2 * SPAN};
-  float f = smin(smin(smin(length(p) - v1.x, v2.xyz), v3.xyz), v4.xyz);
+  float f = smin(smin(smin(smin(smin(length(p) - v1.x, v2.xyz), v3.xyz), v4.xyz), v12.xyz), v13.xyz);
   float fpx = f / max(length(vec2(dFdx(f), dFdy(f))), 1e-6); // device px
 
   int act = int(v1.y);
@@ -323,7 +352,9 @@ void main() {
 
   c = icon(c, v2, v5.w, 0., act == 1 ? v7.rgb : v6.rgb, unit);
   c = icon(c, v3, v6.w, 1., act == 2 ? v7.rgb : v6.rgb, unit);
-  c = icon(c, v4, 0., v7.w > 0. ? 3. : 2., act == 3 ? v7.rgb : v6.rgb, unit);
+  c = icon(c, v4, 0., v7.w > 0. ? 3. : 2., act == 3 || v11.z > 0. ? v7.rgb : v6.rgb, unit);
+  c = icon(c, v12, 0., 4., v7.rgb, unit);
+  c = icon(c, v13, 0., 5., v7.rgb, unit);
 
   float k = v1.w / 80.; // the letter is drawn 80 px high in its cell
   float d = sdf(v1.z, (p - vec2(0., v1.x * .05)) / k + CELL / 2.) * k * unit;
@@ -405,10 +436,10 @@ void main() {
 const TN = 64, TM = TN + 1, TE = 2 * TM * TM;
 const tVal = new Float32Array(TM * TM), tNb = new Int32Array(2 * TE), tPx = new Float32Array(TE), tPy = new Float32Array(TE), tSeen = new Uint8Array(TE);
 let loopA = new Float32Array(2 * TE), loopB = new Float32Array(2 * TE);
-const ball = new Float32Array(12); // x, y, r of the traced blob's four balls
+const ball = new Float32Array(3 * (1 + NS)); // x, y, r of the traced blob's balls
 function fieldAt(x, y) {
   let f = 1e9;
-  for (let b = 0; b < 12; b += 3) {
+  for (let b = 0; b < ball.length; b += 3) {
     const r = ball[b + 2];
     if (r < .005) continue;
     const dx = x - ball[b], dy = y - ball[b + 1], d = Math.sqrt(dx * dx + dy * dy) - r;
@@ -437,7 +468,7 @@ function longestLoop(n, lv) {
   // Only within the balls' bounds, grown by the level and the smooth
   // minimum's reach: everywhere else is outside.
   let x0 = SPAN, x1 = -SPAN, y0 = SPAN, y1 = -SPAN;
-  for (let b = 0; b < 12; b += 3) {
+  for (let b = 0; b < ball.length; b += 3) {
     const r = ball[b + 2] + lv + K / 4;
     if (ball[b + 2] < .005) continue;
     x0 = Math.min(x0, ball[b] - r); x1 = Math.max(x1, ball[b] + r); y0 = Math.min(y0, ball[b + 1] - r); y1 = Math.max(y1, ball[b + 1] + r);
@@ -686,11 +717,11 @@ export function layer(host) {
   const boxes = [], sessions = [], outlines = [];
   const a = {};
   const FIELDS = [["SIZE", Float32Array, 1], ["DOCX", Float32Array, 1], ["DOCY", Float32Array, 1],
-    ["R", Float32Array, 4], ["RV", Float32Array, 4], ["G", Float32Array, 3], ["GV", Float32Array, 3],
-    ["X", Float32Array, 3], ["Y", Float32Array, 3], ["COL", Float32Array, 9], ["SPIN", Float32Array, 1], ["GEAR", Float32Array, 1],
+    ["R", Float32Array, 1 + NS], ["RV", Float32Array, 1 + NS], ["G", Float32Array, NS], ["GV", Float32Array, NS],
+    ["X", Float32Array, NS], ["Y", Float32Array, NS], ["COL", Float32Array, 9], ["SPIN", Float32Array, 1], ["GEAR", Float32Array, 1],
     ["DISK", Float64Array, DISKS], ["DISKAT", Uint8Array, 1], ["LASTDISK", Float64Array, 1], ["SEEN", Float64Array, 1],
     ["BASE", Float32Array, 1], ["WX", Float32Array, 1], ["WY", Float32Array, 1], ["WORLD", Uint8Array, 1],
-    ["MID", Float32Array, 2], ["MIDV", Float32Array, 2], ["TRACED", Float32Array, 12], ["NPTS", Uint16Array, 1]];
+    ["MID", Float32Array, 2], ["MIDV", Float32Array, 2], ["TRACED", Float32Array, 3 * (1 + NS)], ["NPTS", Uint16Array, 1]];
   // The world's camera, and its marks.
   let cam = { x: 0, y: 0, k: 1 }, marks = new Float32Array(0), nmarks = 0, marksVersion = 0;
   let inst = new Float32Array(0), dots = new Float32Array(4 * 64), segs = new Float32Array(8 * 64);
@@ -708,6 +739,7 @@ export function layer(host) {
   const resized = new ResizeObserver(() => { hostW = host.clientWidth; hostH = host.clientHeight; dirty = true; wake(); });
   resized.observe(host);
   let cover = null, blank = null; // the cover, and what a canvas left with no blob showed
+  let atBox = null; // the box `at` measured this frame, and its rect
   const measure = () => {
     const h = host.getBoundingClientRect(), k = host.offsetWidth ? h.width / host.offsetWidth : 1;
     for (let i = 0; i < count; i++) {
@@ -722,17 +754,17 @@ export function layer(host) {
   // A new blob: its balls idle, in its state's colours and place.
   const start = (i, s) => {
     const st = STATES[s.state];
-    a.LASTDISK[i] = -1e9; a.SEEN[i] = s.lastPacket; a.R[4 * i] = .4;
-    for (let k = 0; k < 3; k++) { a.R[4 * i + 1 + k] = IDLE.r; a.G[3 * i + k] = IDLE.g; }
+    a.LASTDISK[i] = -1e9; a.SEEN[i] = s.lastPacket; a.R[(1 + NS) * i] = .4;
+    for (let k = 0; k < NS; k++) { a.R[(1 + NS) * i + 1 + k] = k < SAT_KEYS.length ? IDLE.r : 0; a.G[NS * i + k] = k < SAT_KEYS.length ? IDLE.g : CONTROL.g; }
     a.COL.set((s.hollow ? st.hollowCol : st.col).flat(), 9 * i);
     a.MID.set(st.mid, 2 * i);
-    a.TRACED[12 * i] = NaN; outlines[i] = new Float32Array(0);
+    a.TRACED[3 * (1 + NS) * i] = NaN; outlines[i] = new Float32Array(0);
   };
   // Blob i's balls into `ball`, for tracing.
   const balls = (i) => {
     const { R, X, Y } = a;
-    ball[0] = 0; ball[1] = 0; ball[2] = R[4 * i];
-    for (let k = 0; k < 3; k++) { ball[3 + 3 * k] = X[3 * i + k]; ball[4 + 3 * k] = Y[3 * i + k]; ball[5 + 3 * k] = R[4 * i + 1 + k]; }
+    ball[0] = 0; ball[1] = 0; ball[2] = R[(1 + NS) * i];
+    for (let k = 0; k < NS; k++) { ball[3 + 3 * k] = X[NS * i + k]; ball[4 + 3 * k] = Y[NS * i + k]; ball[5 + 3 * k] = R[(1 + NS) * i + 1 + k]; }
   };
   const kept = {
     // An empty box of css size px, for the canvas to draw `s`'s blob in.
@@ -773,6 +805,31 @@ export function layer(host) {
       return h;
     },
     camera(x, y, k) { cam = { x, y, k }; wake(); },
+    // Which ball of box's blob the client point x, y is on, by name
+    // ("centre", a satellite's or a control's), or null: each ball takes
+    // its visible disc, and around it its reach, the disc grown by
+    // HIT.margin css px and at least HIT.min across. A point on discs goes
+    // to the one whose edge is furthest; one only in reaches, to the one
+    // whose middle is nearest for its reach, so a small ball wedged between
+    // big ones keeps its share. The box is measured once a frame at most,
+    // so a pointer's every move costs no layout.
+    at(box, x, y) {
+      const i = boxes.indexOf(box);
+      if (i < 0) return null;
+      if (atBox?.box !== box) { atBox = { box, rect: box.getBoundingClientRect() }; requestAnimationFrame(() => { atBox = null; }); }
+      const b = atBox.rect, unit = b.width / (2 * SPAN);
+      const cx = b.left + b.width / 2 - a.MID[2 * i] * unit, cy = b.top + b.height / 2 - a.MID[2 * i + 1] * unit;
+      let on = null, inside = 0, best = null, near = Infinity;
+      for (let k = 0; k <= NS; k++) {
+        const r = a.R[(1 + NS) * i + k] * unit;
+        if (r < 1) continue;
+        const bx = k ? cx + a.X[NS * i + k - 1] * unit : cx, by = k ? cy + a.Y[NS * i + k - 1] * unit : cy;
+        const d = Math.hypot(x - bx, y - by), reach = Math.max(r + HIT.margin, HIT.min / 2), name = k ? BALLS[k - 1] : "centre";
+        if (d <= r && r - d > inside) { inside = r - d; on = name; }
+        if (d <= reach && d / reach < near) { near = d / reach; best = name; }
+      }
+      return on ?? best;
+    },
     // The marks, MARK floats each, as they are now.
     marks(m, n) { marks = m; nmarks = n; marksVersion++; wake(); },
     cover(rect) { cover = rect; wake(); },
@@ -862,8 +919,8 @@ export function layer(host) {
 
       // The balls: each radius and gap springs towards the state's; Max's
       // voice swells the microphone, on a stiffer spring that keeps up with it.
-      let stirring = pull(R, RV, 4 * i, st.centre, dt, 17);
-      const c0 = R[4 * i];
+      let stirring = pull(R, RV, (1 + NS) * i, st.centre, dt, 17);
+      const c0 = R[(1 + NS) * i], least = CONTROL.px * 2 * SPAN / (px * s.scale);
       for (let k = 0; k < 2; k++) if (pull(MID, MIDV, 2 * i + k, st.mid[k], dt, 26)) stirring = true;
       for (let k = 0; k < 3; k++) {
         let gr = satR(st, k), gg = satG(st, k);
@@ -873,13 +930,22 @@ export function layer(host) {
           gr = .2 * Math.sin(Math.PI * ph); gg = .25 + .5 * ph - st.centre - gr;
         }
         if (name === "loading") gr = IDLE.r + .07 * Math.sin(t * 5 - k * 2 * Math.PI / 3); // circling the centre, swelling in turn
-        const r = 4 * i + 1 + k, g = 3 * i + k, an = SAT_ANG[k] + (name === "loading" ? t * 2.2 : 0), heard = SAT_KEYS[k] === "max" && s.voice !== null;
+        const r = (1 + NS) * i + 1 + k, g = NS * i + k, an = SAT_ANG[k] + (name === "loading" ? t * 2.2 : 0), heard = SAT_KEYS[k] === "max" && s.voice !== null;
+        if (k === MIC && s.offers.has("max")) gr = Math.max(gr, CONTROL.mic, least);
         if (heard) gr += VOICE * s.voice;
         if (heard ? pull(R, RV, r, gr, dt, 28, 400) : pull(R, RV, r, gr, dt, 17)) stirring = true;
         if (pull(G, GV, g, gg, dt, 26)) stirring = true;
         if (R[r] < 0) R[r] = 0;
         const d = c0 + R[r] + G[g] + (st.still ? 0 : WOB * Math.sin(now / 700 + an * 3));
         X[g] = Math.cos(an) * d; Y[g] = Math.sin(an) * d;
+      }
+      // The controls, out of the microphone's ball.
+      for (let k = SAT_KEYS.length; k < NS; k++) {
+        const r = (1 + NS) * i + 1 + k, g = NS * i + k, mic = NS * i + MIC, an = CONTROLS[BALLS[k]];
+        if (pull(R, RV, r, s.offers.has(BALLS[k]) ? Math.max(CONTROL.r, least) : 0, dt, 17)) stirring = true;
+        if (R[r] < 0) R[r] = 0;
+        const d = R[(1 + NS) * i + 1 + MIC] + R[r] + CONTROL.g;
+        X[g] = X[mic] + Math.cos(an) * d; Y[g] = Y[mic] + Math.sin(an) * d;
       }
       for (let k = 0; k < 9; k++) {
         const off = col[k / 3 | 0][k % 3] - COL[9 * i + k];
@@ -902,10 +968,10 @@ export function layer(host) {
       const unit = a.WORLD[i] ? 0 : size / (2 * SPAN);
       inst[b0] = x - MID[2 * i] * unit; inst[b0 + 1] = y - MID[2 * i + 1] * unit; inst[b0 + 2] = size; inst[b0 + 3] = size / px;
       inst[b0 + 4] = c0; inst[b0 + 5] = active; inst[b0 + 6] = glyph(s.letter); inst[b0 + 7] = c0 * LETTER;
-      for (let k = 0; k < 3; k++) {
-        const r = R[4 * i + 1 + k], b = b0 + 8 + 4 * k;
-        inst[b] = X[3 * i + k]; inst[b + 1] = Y[3 * i + k]; inst[b + 2] = r;
-        inst[b + 3] = show * (active === k + 1 ? (name === "first" ? .55 : 1) : st.bare ? 0 : .45);
+      for (let k = 0; k < NS; k++) {
+        const r = R[(1 + NS) * i + 1 + k], b = b0 + (k < SAT_KEYS.length ? 8 + 4 * k : 48 + 4 * (k - SAT_KEYS.length));
+        inst[b] = X[NS * i + k]; inst[b + 1] = Y[NS * i + k]; inst[b + 2] = r;
+        inst[b + 3] = show * (k >= SAT_KEYS.length || active === k + 1 || s.offers.has(BALLS[k]) ? (name === "first" && k === 0 ? .55 : 1) : st.bare ? 0 : .45);
       }
       for (let k = 0; k < 9; k++) inst[b0 + 20 + 4 * (k / 3 | 0) + k % 3] = COL[9 * i + k] / 255;
       inst[b0 + 23] = SPIN[i]; inst[b0 + 27] = GEAR[i];
@@ -920,7 +986,10 @@ export function layer(host) {
         const t1 = DISK[DISKS * i + (DISKAT[i] + k) % DISKS], age = (now - t1) / DISK_MS; // oldest first
         inst[b0 + 36 + k] = t1 > 0 && age < 1 ? age : -1;
       }
-      inst[b0 + 44] = inst[b0 + 45] = s.hollow ? 0 : 1;
+      inst[b0 + 44] = inst[b0 + 45] = s.hollow ? 0 : 1; inst[b0 + 46] = +s.offers.has("max");
+      let reach = c0;
+      for (let k = 0; k < NS; k++) reach = Math.max(reach, Math.max(Math.abs(X[NS * i + k]), Math.abs(Y[NS * i + k])) + R[(1 + NS) * i + 1 + k]);
+      inst[b0 + 47] = Math.max(1, (reach + K) / SPAN);
       return stirring;
     },
     // Blob i's compaction dots, on the longest loop of its track, written
@@ -947,9 +1016,9 @@ export function layer(host) {
     dashes(i, n, x, y, size, dpr) {
       if (!sessions[i].hollow) return n;
       balls(i);
-      const T = a.TRACED, t0 = 12 * i;
+      const T = a.TRACED, t0 = ball.length * i;
       let moved = false;
-      for (let k = 0; k < 12; k++) if (!(Math.abs(ball[k] - T[t0 + k]) < 1e-4)) moved = true;
+      for (let k = 0; k < ball.length; k++) if (!(Math.abs(ball[k] - T[t0 + k]) < 1e-4)) moved = true;
       if (moved) {
         T.set(ball, t0);
         const m = longestLoop(TN, 0), np = m ? outline(m) : 0;
@@ -971,5 +1040,5 @@ export function layer(host) {
     },
   };
   layers.push(kept);
-  return { add: kept.add, remove: kept.remove, moved: kept.moved, put: kept.put, camera: kept.camera, marks: kept.marks, cover: kept.cover };
+  return { add: kept.add, remove: kept.remove, moved: kept.moved, put: kept.put, camera: kept.camera, marks: kept.marks, cover: kept.cover, at: kept.at };
 }

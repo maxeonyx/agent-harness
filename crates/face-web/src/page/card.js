@@ -4,7 +4,6 @@ import { byId, graph, parentOf, unfolded, view } from "./map.js";
 import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, refocus, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { dot, nodeEls, rebuild, render } from "./draw.js";
 import { hideTip, hoverable } from "./hover.js";
-import { actionButton, actionsKey, actionsOf } from "./actions.js";
 import { blocksOf, contextOf, renderLog, scrollTo, stopFollowing } from "./log.js";
 import { dressWindow } from "./ground.js";
 import { buildCompose, dictation, renderComposeState, say, stopDictation } from "./compose.js";
@@ -179,7 +178,6 @@ export function renderPanel() {
   const mix = $(".mix", panel);
   if (!t.tokens) mix.hidden = true;
   else if (!mix.hidden) renderMix(t);
-  renderControls(t);
   dressWindow(t);
   renderLog(t);
   renderComposeState(t);
@@ -273,15 +271,6 @@ async function renderMix(t) {
   box.replaceChildren(head, stack, table, exact);
 }
 $(".ctx", panel).onclick = () => { const m = $(".mix", panel); m.hidden = !m.hidden; m.dataset.key = ""; if (!m.hidden && byId[openId]) renderMix(byId[openId]); };
-
-// What Max can do to the task itself, as icons beside the log's blob.
-function renderControls(t) {
-  const row = $(".pane > .acts", panel);
-  const list = actionsOf(t), key = `${t.id}:${actionsKey(list)}`;
-  if (row.dataset.key === key) return;
-  row.dataset.key = key;
-  row.replaceChildren(...list.map((a) => actionButton(a, false, (why) => say(why, true))));
-}
 
 // A task Max starts from what he wrote: its mandate his words, what he
 // attached delivered with them: a new chat, or a finished chat continued.

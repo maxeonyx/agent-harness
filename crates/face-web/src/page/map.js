@@ -55,7 +55,7 @@ export function look(t) {
     case "starting": return { cls: "starting", text: w.limbs.length ? `Making ${w.limbs.join(", ")}` : "Starting" };
     case "harness": return { cls: "working" + stopping, text: "In the harness" + since };
     case "held": { const h = heldBy(t); return { cls: "paused", text: h && h !== t ? `Paused with ${h.name}` : "Paused" }; }
-    case "stopped": return { cls: "paused", text: "Stopped" + since };
+    case "stopped": return { cls: "needs", text: "Stopped" + since };
     case "limited": return { cls: "stuck", text: `Limited until ${when(w.until)}` };
     case "capped": return { cls: "stuck", text: `At your cap until ${when(w.until)}` };
     case "signedOut": return { cls: "stuck", text: "Waits for a sign-in" };
@@ -94,16 +94,17 @@ const ancestry = (t) => { const out = []; for (let p = parentOf(t); p && byId[p]
 export const heldBy = (t) => !t.pause ? null : t.pause.by === t.id ? t : ancestry(t).find((a) => a.id === t.pause.by) || null;
 
 // What a task's blob shows (blobs.js's states). Paused, it waits on Max
-// to resume it, not on its children, though they finish what they run.
+// to resume it, not on its children, though they finish what they run;
+// stopped, it waits on his words, as on its turn.
 export function stateOf(t) {
   const w = t.waiting || {};
   switch (w.kind) {
     case "model": return w.streaming ? "streaming" : "first";
     case "calls": return !waitsOnKids(t) ? "tools" : t.pause ? "paused" : "children";
-    case "max": return "max";
+    case "max": case "stopped": return "max";
     case "done": return ended(t);
     case "starting": return "starting";
-    case "held": case "stopped": return "paused";
+    case "held": return "paused";
     case "limited": case "capped": case "signedOut": return "held";
     case "listening": return "listening";
   }
