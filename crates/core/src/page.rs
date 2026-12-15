@@ -34,9 +34,9 @@ use crate::outside::{Party, Thing};
 /// in every face's view like the rest of the brain's state, the same at
 /// work and at home, and versioned without git.
 ///
-/// **Where it sits.** In the task's chat, after the response that last
-/// presented it, so scrolling up from the page shows the chat that led to
-/// it, and what came after it follows it. The chat opens at the page's top
+/// **Where it sits.** At the very bottom of the task's chat, below
+/// everything the agent did, so scrolling up from the page, past its top
+/// edge, shows the chat that led to it. The chat opens at the page's top
 /// the first time it shows a new version.
 ///
 /// Serves: "the agent
@@ -51,9 +51,6 @@ pub struct Page {
     pub stage: Option<Stage>,
     /// What Max was shown, oldest first, kept for the task's life.
     pub versions: Vec<Version>,
-    /// The `present` call that last showed him the page: the response that
-    /// made it holds the quick answer, the line above the page.
-    pub presented: Option<CallId>,
     /// The end as Max last agreed with it ([`Page::agree`]), kept for the
     /// records.
     pub agreed: Option<End>,
@@ -86,8 +83,8 @@ pub struct Stage {
 pub struct Version {
     pub n: u32,
     pub sheet: Sheet,
-    /// When it was presented: where it sits among the chat's entries, and
-    /// what `Fact::Seen` is compared with for what changed since he looked.
+    /// When it was presented: what `Fact::Seen` is compared with for what
+    /// changed since he looked.
     pub at: Timestamp,
     /// When a `present` last found it unchanged: whether it is current
     /// for the turn Max is answering. Never drawn: a current page needs no
@@ -100,8 +97,8 @@ pub struct Version {
 /// What the agent writes on its page.
 ///
 /// **Concept.** One body of markdown, free in structure: Max said "Pages
-/// should not have an enforced structure". Drawn whole in the chat window,
-/// where the response that presented it sits.
+/// should not have an enforced structure". Drawn whole at the bottom of the
+/// chat window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
     /// The body's markdown. `None` only on a page stored before pages had
@@ -251,7 +248,6 @@ impl Page {
             task,
             stage: None,
             versions: Vec::new(),
-            presented: None,
             agreed: None,
             asks: Vec::new(),
         }
@@ -288,7 +284,6 @@ impl Page {
                 }
             }
             PageEvent::Presented { by } => {
-                self.presented = Some(*by);
                 let sheet = &self.stage.as_ref()?.sheet;
                 match self.versions.last_mut() {
                     Some(newest) if newest.sheet == *sheet => newest.held = at,

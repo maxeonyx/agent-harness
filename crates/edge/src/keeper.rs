@@ -14,7 +14,7 @@ use std::time::Instant;
 use serde_json::{Value as Json, json};
 
 use crate::browser::{Browser, Reader};
-use crate::platform::{Channel, Listener, Platform, Profile, Sighting};
+use crate::platform::{Channel, Listener, NewTab, Platform, Profile, Sighting};
 use crate::{
     BROWSER_METHODS, CLOSING, Closing, FRAME_END, Gone, Hello, PATIENCE, RECLAIM, RELEASE,
     Unavailable, Welcome,
@@ -73,8 +73,9 @@ enum Msg {
         r#gen: u64,
         conn: Conn,
         name: String,
+        identity: String,
         id: Json,
-        opened: Result<String, String>,
+        opened: Result<NewTab, String>,
     },
 }
 
@@ -244,13 +245,16 @@ struct Link {
 
 struct Ready {
     product: String,
+    /// Each with its context as last learnt, which every client of the
+    /// profile works in.
     profiles: Vec<Profile>,
 }
 
 #[derive(Clone)]
 struct Client {
     name: String,
-    profile: Profile,
+    /// Its profile's [`Profile::identity`], in [`Ready::profiles`].
+    identity: String,
     out: Sender<Json>,
     discover: bool,
 }
@@ -408,13 +412,14 @@ impl Keeper {
                 r#gen,
                 conn,
                 name,
+                identity,
                 id,
                 opened,
             } => {
                 if let Edge::Linked(link) = &mut self.edge
                     && link.r#gen == r#gen
                 {
-                    link.opened(conn, name, id, opened);
+                    link.opened(conn, name, &identity, id, opened);
                 }
             }
             Msg::Left { conn } => {
@@ -776,7 +781,7 @@ impl Link {
             waiting.conn,
             Client {
                 name,
-                profile,
+                identity: profile.identity,
                 out: waiting.out,
                 discover: false,
             },
@@ -853,9 +858,18 @@ impl Link {
         }
     }
 
-    fn in_view(&self, client: &Client, target: &str) -> bool {
+    /// The profile `client` works in, unless Edge no longer has it.
+    fn profile(&self, client: &Client) -> Option<&Profile> {
+        let ready = self.ready.as_ref()?;
+        ready
+            .profiles
+            .iter()
+            .find(|p| p.identity == client.identity)
+    }
+
+    fn in_view(&self, profile: &Profile, target: &str) -> bool {
         self.targets.get(target).is_some_and(|info| {
-            info["browserContextId"] == client.profile.context.as_str() && self.visible(info)
+            info["browserContextId"] == profile.context.as_str() && self.visible(info)
         })
     }
 
@@ -889,10 +903,18 @@ impl Link {
 
     /// Answer a client's `Target.createTarget` that the platform carried
     /// out, owning the tab as one the client opened.
-    fn opened(&mut self, conn: Conn, name: String, id: Json, opened: Result<String, String>) {
+    fn opened(
+        &mut self,
+        conn: Conn,
+        name: String,
+        identity: &str,
+        id: Json,
+        opened: Result<NewTab, String>,
+    ) {
         let answer = match opened {
-            Ok(target) => {
+            Ok(NewTab { target, context }) => {
                 eprintln!("{name}: opened {target}");
+                self.moved(identity, &context);
                 self.owned.insert(target.clone(), name.clone());
                 self.left_behind(&name);
                 json!({ "id": id, "result": { "targetId": target } })
@@ -903,6 +925,36 @@ impl Link {
             }
         };
         self.send(conn, answer);
+    }
+
+    /// The profile `identity` is in browser `context` now, a new one if
+    /// Edge reopened it: its clients' views follow, and each discovering
+    /// client learns the tabs of its new view.
+    fn moved(&mut self, identity: &str, context: &str) {
+        let Some(profile) = (self.ready.as_mut())
+            .and_then(|ready| ready.profiles.iter_mut().find(|p| p.identity == identity))
+        else {
+            return;
+        };
+        if profile.context == context {
+            return;
+        }
+        eprintln!(
+            "profile {} is in browser context {context} now, not {}: Edge reopened it",
+            profile.dir, profile.context
+        );
+        profile.context = context.to_string();
+        let to: Vec<Conn> = (self.clients.iter())
+            .filter(|(_, c)| c.discover && c.identity == identity)
+            .map(|(conn, _)| *conn)
+            .collect();
+        for info in self.view(context) {
+            let created =
+                json!({ "method": "Target.targetCreated", "params": { "targetInfo": info } });
+            for conn in &to {
+                self.send(*conn, created.clone());
+            }
+        }
     }
 
     fn on_client(&mut self, conn: Conn, mut frame: Json) {
@@ -950,11 +1002,16 @@ impl Link {
         let method = frame["method"].as_str().unwrap_or_default().to_string();
         let params = &mut frame["params"];
         let target = params["targetId"].as_str().unwrap_or_default().to_string();
-        let profile = known(&client.profile);
+        let Some(profile) = self.profile(client).cloned() else {
+            return error(
+                SERVER,
+                format!("Edge no longer has the profile {}", client.identity),
+            );
+        };
         let not_in_view = || {
             error(
                 INVALID,
-                format!("No tab {target:?} in the profile {profile}"),
+                format!("No tab {target:?} in the profile {}", known(&profile)),
             )
         };
         match method.as_str() {
@@ -962,7 +1019,6 @@ impl Link {
             "Target.setDiscoverTargets" => {
                 let discover = params["discover"].as_bool().unwrap_or(false);
                 let was = client.discover;
-                let context = client.profile.context.clone();
                 if let Some(client) = self.clients.get_mut(&conn) {
                     client.discover = discover;
                 }
@@ -971,7 +1027,7 @@ impl Link {
                     // starts; so does the keeper, after its answer.
                     let id = frame["id"].clone();
                     self.send(conn, json!({ "id": id, "result": {} }));
-                    for info in self.view(&context) {
+                    for info in self.view(&profile.context) {
                         let created = json!({
                             "method": "Target.targetCreated",
                             "params": { "targetInfo": info },
@@ -982,9 +1038,7 @@ impl Link {
                 }
                 Ok(Some(json!({})))
             }
-            "Target.getTargets" => Ok(Some(
-                json!({ "targetInfos": self.view(&client.profile.context) }),
-            )),
+            "Target.getTargets" => Ok(Some(json!({ "targetInfos": self.view(&profile.context) }))),
             "Target.createTarget" => {
                 // Edge opens tabs by CDP only in its last-used profile, so
                 // the platform opens them, off this thread.
@@ -992,13 +1046,13 @@ impl Link {
                 let (platform, tx, browser) =
                     (self.platform.clone(), self.tx.clone(), self.browser.clone());
                 let (r#gen, name, id) = (self.r#gen, client.name.clone(), frame["id"].clone());
-                let profile = client.profile.clone();
                 thread::spawn(move || {
                     let opened = platform.open_tab(&browser, &profile, &url);
                     let _ = tx.send(Msg::Opened {
                         r#gen,
                         conn,
                         name,
+                        identity: profile.identity,
                         id,
                         opened,
                     });
@@ -1006,7 +1060,7 @@ impl Link {
                 Ok(None)
             }
             "Target.attachToTarget" => {
-                if !self.in_view(client, &target) {
+                if !self.in_view(&profile, &target) {
                     return not_in_view();
                 }
                 params["flatten"] = json!(true);
@@ -1020,13 +1074,14 @@ impl Link {
                 self.forward(conn, frame, Then::Nothing)
             }
             "Target.activateTarget" => {
-                if !self.in_view(client, &target) {
+                if !self.in_view(&profile, &target) {
                     return not_in_view();
                 }
                 self.forward(conn, frame, Then::Nothing)
             }
             "Target.closeTarget" => {
-                if !self.in_view(client, &target) || self.owned.get(&target) != Some(&client.name) {
+                if !self.in_view(&profile, &target) || self.owned.get(&target) != Some(&client.name)
+                {
                     return error(
                         INVALID,
                         format!(
@@ -1215,7 +1270,7 @@ impl Link {
         let to: HashSet<Conn> = self
             .clients
             .iter()
-            .filter(|(_, c)| c.discover && c.profile.context == context)
+            .filter(|(_, c)| c.discover && self.profile(c).is_some_and(|p| p.context == context))
             .map(|(conn, _)| *conn)
             .collect();
         for conn in to {

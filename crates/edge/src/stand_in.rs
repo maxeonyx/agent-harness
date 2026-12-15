@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde_json::{Value as Json, json};
 
 use crate::browser::Browser;
-use crate::platform::{Channel, Listener, Platform, Profile, Sighting};
+use crate::platform::{Channel, Listener, NewTab, Platform, Profile, Sighting};
 
 /// The stand-in profiles: identity, directory and name of each, given a
 /// browser context in that order.
@@ -101,15 +101,18 @@ impl Platform for StandIn {
         Ok(())
     }
 
-    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String> {
+    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<NewTab, String> {
         let made = browser.call(
             "Target.createTarget",
             json!({ "url": url, "browserContextId": profile.context, "background": true }),
         )?;
-        made["targetId"]
+        let target = made["targetId"]
             .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| "Target.createTarget named no targetId".into())
+            .ok_or("Target.createTarget named no targetId")?;
+        Ok(NewTab {
+            target: target.to_string(),
+            context: profile.context.clone(),
+        })
     }
 
     fn is_own(&self, _: &Json) -> bool {
