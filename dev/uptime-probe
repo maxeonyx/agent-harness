@@ -74,12 +74,13 @@ probe() {
   if [ -n "${UPTIME_WAKE:-}" ] && tail -n 3 "$log" | awk "$up { exit 1 }"; then wake; fi
 }
 
-# Wake $UPTIME_WAKE with the failing probes, unless it was woken in the
-# last 24 h.
+# Wake $UPTIME_WAKE with the failing run, unless it was woken in the
+# last 24 h. The timeout keeps a stalled brain from holding up the
+# next probes.
 wake() {
   [ -z "$(find "$state/wake.last" -mmin -1440 2>/dev/null)" ] || return 0
   local act=~/.local/share/agent-harness/home/build/bin/act
-  "$act" 4320 say "$UPTIME_WAKE" "The uptime probe failed: $(outages | tail -n 3)
+  timeout 10 "$act" 4320 say "$UPTIME_WAKE" "From dev/uptime-probe, not Max: the harness is failing probes: $(outages | tail -n 1)
 Run dev/uptime-probe outages, find the root cause, report it, and stop." \
     >/dev/null 2>&1 && touch "$state/wake.last" || true
 }
@@ -150,5 +151,5 @@ case ${1:-probe} in
   outages) outages ;;
   press) press ;;
   install) install "${2:-}" ;;
-  *) echo "usage: $0 [install|outages|press]" >&2; exit 2 ;;
+  *) echo "usage: $0 [install [CHAT]|outages|press]" >&2; exit 2 ;;
 esac
