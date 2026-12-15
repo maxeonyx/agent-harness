@@ -2,7 +2,7 @@ import { $, el, fail, icon, ICONS, kTokens, panel, parse, report } from "./base.
 import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
-import { hear, renderLog, unmovable, working } from "./log.js";
+import { contextOf, hear, renderLog, unmovable, working } from "./log.js";
 import { halt } from "./actions.js";
 import { newRole, startNew } from "./newchat.js";
 
@@ -573,6 +573,10 @@ async function submit() {
   say("");
   const continues = isDone(t);
   if (continues && !text.trim()) return say("Write something to go with what is attached", true);
+  // An edit of the first message gives the chat a new mandate, which is text.
+  const at = view.drafts.find((d) => d.id === draftOf(key))?.at;
+  const mandate = !!at && (await contextOf(t.head))?.[0]?.id === at;
+  if (mandate && files.length) return say("Not sent: the first message takes words, not attachments", true);
   let draft = takeWords(key);
   // Words to a task Max paused carry it on.
   const release = t.pause?.by === t.id && !isDone(t) ? [{ Task: [t.id, { Pause: "Off" }] }] : [];
@@ -584,7 +588,7 @@ async function submit() {
     local.delete(draft);
     return;
   }
-  const sent = JSON.stringify(message(blocks)), id = digest(sent);
+  const sent = mandate ? text : JSON.stringify(message(blocks)), id = digest(sent);
   let as = null;
   const sending = act((at) => {
     as = `${at}.0`;

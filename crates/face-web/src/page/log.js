@@ -5,7 +5,7 @@ import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
-import { controlsOf } from "./actions.js";
+import { controlsOf, halt } from "./actions.js";
 import { renderSheet, sheetMoved, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
@@ -26,6 +26,8 @@ const versionsOf = (task) => getJson(`/versions/${task}`, `loading the versions 
 export async function renderLog(t) {
   const s = logState;
   if (!s || s.id !== t.id) return;
+  // The version he chose while it worked, once his stop has landed.
+  if (s.back && !working(t)) { const to = s.back; s.back = null; moveBack(to); }
   // A chat just opened: its own blob at once, not the last chat's while its log loads.
   if (!dock.hidden && blobTask !== t.id) showBlob(t);
   const seen = `${t.head} ${t.ended}`;
@@ -479,8 +481,9 @@ function said(text, when, cls = "") {
   d.append(bubble);
   return d;
 }
-// A standard prompt, as the act it is: Max's Done; an abandon, his or the
-// agent's owner's; his Stop, which parks it. The harness's instruction is a line under it, in full
+// A standard prompt, as the act it is: an abandon, his or the agent's
+// owner's; in records from before, his Done, and his Stop, which parked
+// it. The harness's instruction is a line under it, in full
 // when clicked. Other standard prompts are the harness's notes.
 const PROMPTS = { Done: "Done", Tidy: "Abandon", Park: "Stop" };
 function prompted(prompt, text) {
@@ -741,13 +744,19 @@ export function unmovable(t) {
   return null;
 }
 export const working = (t) => ["model", "calls"].includes(t.waiting?.kind);
-// Why another version cannot be chosen now, if it cannot.
-const unversionable = (t) => unmovable(t) ?? (working(t) ? "it is working: stop it first" : null);
+// Another version: one that is working stops first, and moves there once
+// the stop has landed, since a task moves only while it waits.
 async function moveBack(to) {
-  const t = byId[logState?.id];
-  const blocked = unversionable(t);
+  const s = logState, t = byId[s?.id];
+  const blocked = unmovable(t);
   if (blocked) return say(`Version: ${blocked}`, true);
   if (!to) return;
+  if (working(t)) {
+    const why = await act(halt(t));
+    if (why) return say(`Version: ${why}`, true);
+    s.back = to;
+    return;
+  }
   const why = await act({ Task: [t.id, { Moved: { Back: { to } } }] });
   if (why) say(`Version: ${why}`, true);
 }
@@ -870,7 +879,7 @@ function renderTail(s, t) {
   let tail = $(".tail", logEl);
   if (!tail) { tail = el("div", "tail"); logEl.append(tail); }
   for (const [id] of s.rows) fillMembers(s, id);
-  logEl.classList.toggle("unversionable", unversionable(t) !== null);
+  logEl.classList.toggle("unversionable", unmovable(t) !== null);
   // Running calls of the round: their rows show them running.
   for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
     if (c.children.length) continue;

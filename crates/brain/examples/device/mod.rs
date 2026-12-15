@@ -14,7 +14,6 @@ use std::{env, fs, thread};
 
 use harness_core::call::CallEvent;
 use harness_core::context::EntryId;
-use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::draft::DraftEvent;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{
@@ -223,17 +222,19 @@ impl Device {
         })
     }
 
+    /// Max says the work in `session` is done, and its agent marks it so
+    /// with its `done` tool: the record of the second message.
     pub fn done(&mut self, session: TaskId) -> u64 {
-        let id = DeliveryId(self.tab.next().event(0));
-        println!("  {}: Max presses Done", self.name);
-        self.say(Batch {
-            values: Vec::new(),
-            facts: vec![Fact::Delivery(Delivery {
-                id,
-                to: session,
-                content: Content::Prompt(Prompt::Done),
-            })],
-        })
+        let said = "This work is done.";
+        self.message(session, said);
+        // His words' label, as the chat's requests show it. The scripted
+        // model reads the second message as its script; a real one, as
+        // what to do.
+        let label = format!("max-{}", &blocks(said).id().to_string()[..8]);
+        self.message(
+            session,
+            &format!("tool done {{\"said\": \"{label}\"}}\nsay Done."),
+        )
     }
 
     /// The harness row's `list`, such as its roles:

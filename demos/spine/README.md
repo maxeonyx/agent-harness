@@ -9,7 +9,7 @@ It runs brains on the scripted model (no cost; each message is a script) on one 
 What it shows, in order:
 
 - **1. Dictate on the phone, finish and send on the PC.** The phone says a draft beside the chat; the brain holds it, and the PC's replica shows it. The PC sends it with its own words. Both tabs show it sent: its row is gone from both replicas.
-- **6. A request interrupted before its first byte.** Max sends, and at once interrupts the turn, naming it. The response is cut without a byte.
+- **6. A request stopped before its first byte.** Max sends, and at once stops the chat. The response is cut without a byte, and his next words move it on.
 - **5. Ctrl-C mid-command.** The agent runs `sleep 8`; the brain gets SIGINT, drains and exits. The next launch, given only the database, carries the agent on: the tabs link again and ship what it hadn't included, and on a real model the first request reads the prompt cache (`cache_read`), its new tail written to the hour-long cache (`cache_write_long`).
 - **5. Ctrl-C twice mid-request.** The second SIGINT stops it at once; the next launch sends the lost request again, reading the cache on a real model.
 - **2. Done on a chat the brain already finished.** The PC presses Done, and the task ends. The phone, which had seen the brain only as of before, presses Done too: its record is refused, in its own standing.
@@ -35,9 +35,9 @@ A run on the scripted model at 04:03 NZDT on 2026-10-18.
   phone: the draft row is gone from its replica too (as of 62b64bb8964e321e.5): sent
   agent: A demonstration chat: responded, EndTurn, 0 calls (5321 in, 0 cached, 53 out)
 
-== 6. A request interrupted before its first byte
+== 6. A request stopped before its first byte
   pc: Max sends "slow 2000 long 40"
-  the interrupt naming 62b64bb8964e321e.21.0: is included
+  the stop: is included
   brain: A demonstration chat: response cut
   it had a first byte before it ended: false
 

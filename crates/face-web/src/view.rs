@@ -382,15 +382,9 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
         "window": state.role(t.role).map(|r| harness_provider::context_window(t.tuning.model(r))),
         "tuning": state.role(t.role).map(|r| tuning(value, t, r, last)),
         "workdir": state.workdir(t).map(|w| w.dir),
-        // Whether Max has paused it, how, and on which task: itself or an
+        // Whether Max has paused it, and on which task: itself or an
         // ancestor.
-        "pause": state.pause(t.id).map(|(how, by)| json!({
-            "how": match how {
-                Pause::Park => "park",
-                Pause::Now | Pause::Off => "now",
-            },
-            "by": by.to_string(),
-        })),
+        "pause": state.pause(t.id).map(|(_, by)| json!({"by": by.to_string()})),
         // Whether its abandon is past its deadline, or had none: stopped hard.
         "stop": match t.drain() {
             Some(Draining::Abandoning(s)) => json!({"hard": s.hard}),

@@ -4,7 +4,7 @@
 //!
 //! 1. The phone dictates a draft; the PC finishes it and sends it. Both
 //!    tabs show it sent, from their own replicas.
-//! 6. A request interrupted before its first byte.
+//! 6. A request stopped before its first byte.
 //! 5. Ctrl-C mid-command: the brain drains and exits, and the next launch
 //!    carries the agent on, reading the prompt cache. Ctrl-C twice
 //!    mid-request: it exits at once, and the next launch sends the lost
@@ -120,7 +120,7 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
     );
     println!("  agent: {}", brain.wait("responded, EndTurn"));
 
-    title("6. A request interrupted before its first byte");
+    title("6. A request stopped before its first byte");
     let asked = pc.message(
         session,
         ask(
@@ -129,15 +129,12 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
         ),
     );
     pc.pump_until(|d| matches!(d.tab.status(asked), Status::Included));
-    let turn = pc
-        .turn(session)
-        .expect("the message's request is the session's newest");
-    let interrupt = pc.say(Batch {
+    let stop = pc.say(Batch {
         values: Vec::new(),
-        facts: vec![Fact::Task(session, TaskEvent::Drain(Drain::ToMax { turn }))],
+        facts: vec![Fact::Task(session, TaskEvent::Drain(Drain::Stop))],
     });
-    pc.pump_until(|d| !matches!(d.tab.status(interrupt), Status::Pending));
-    println!("  the interrupt naming {turn}: {}", status(&pc, interrupt));
+    pc.pump_until(|d| !matches!(d.tab.status(stop), Status::Pending));
+    println!("  the stop: {}", status(&pc, stop));
     let seen = brain.until(": response cut");
     let first = seen.iter().any(|l| l.contains("first byte"));
     println!("  brain: {}", seen.last().unwrap());
