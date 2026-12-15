@@ -38,8 +38,7 @@ export async function renderLog(t) {
     const versions = versionsOf(t.id), chain = moved && head ? await contextOf(head) : [];
     if (logState !== s || s.seen !== seen) return;
     if (!chain) { s.seen = undefined; return; }
-    // What is in sight once it is drawn and stuck draws (`sight`).
-    if (moved) { s.head = head; stick(() => appendChain(s, chain, t)); sight(); }
+    if (moved) { s.head = head; stick(() => appendChain(s, chain, t)); }
     // Its versions mark it when they come: a context the page holds draws at once.
     versions.then((v) => { if (logState === s && s.seen === seen) { s.versions = v; stick(() => markVersions(s)); } });
   }
@@ -60,7 +59,8 @@ export async function renderLog(t) {
     if (!s.shown) { pinned = false; s.follow = false; scrollTo(sheetTop()); }
     sheetSeen(t);
   }
-  if (drawn) s.shown = true;
+  // What is in sight of where it lands draws (`sight`).
+  if (drawn) { s.shown = true; sight(); }
 }
 // Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
 // the entry that made the call.
@@ -157,16 +157,20 @@ function appendChain(s, chain, t) {
   if (s.from) s.rendered[s.from].el.before(history(s, s.from));
 }
 // The first `to` entries of the chain, not drawn yet: an empty placeholder
-// that draws their last turn once it is in sight (`onSight`), after a
-// placeholder for the rest.
+// that draws their last turns once it is in sight (`onSight`), after a
+// placeholder for the rest. Each draw takes whole turns, at least as many
+// entries as are drawn after them, so a screen of short turns costs a few
+// draws and layouts, not one for each turn.
 function history(s, to) {
   const p = el("div", "earlier");
   p.holds = new Set(s.rendered.slice(0, to).map((r) => r.id));
   onSight(p, () => {
-    const from = turnStart(s.chain, to), turn = new DocumentFragment();
-    if (from) turn.append(history(s, from));
-    drawEntries(s, from, to, byId[s.id], turn);
-    return turn;
+    let from = to;
+    do from = turnStart(s.chain, from); while (from && to - from < s.chain.length - to);
+    const turns = new DocumentFragment();
+    if (from) turns.append(history(s, from));
+    drawEntries(s, from, to, byId[s.id], turns);
+    return turns;
   });
   return p;
 }
@@ -490,11 +494,11 @@ function onSight(placeholder, draw) {
   };
 }
 // What Max sees stays where it was: what follows `old`, when it starts
-// above the view, as it is when he scrolls up to it; what precedes it
-// otherwise.
+// above the view, as it is when he scrolls up to it, or when he is at the
+// live end; what precedes it otherwise.
 function swap(old, now) {
   const replace = () => old.replaceWith(now);
-  if (old.getBoundingClientRect().top < scrollEl.getBoundingClientRect().top) keep(old.nextElementSibling, replace);
+  if (old.getBoundingClientRect().top < scrollEl.getBoundingClientRect().top || below() < 4) keep(old.nextElementSibling, replace);
   else replace();
 }
 // An earlier context is in sight from a screen above the view to `passed`
