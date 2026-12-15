@@ -231,7 +231,7 @@ export function renderOthers() {
 // Edit one of Max's messages: a draft at the entry before it, holding his
 // words, which becomes the box's. Its Send moves the chat back there and
 // says them, as one fact; what he was typing stays a draft beside it.
-const editing = new Set(); // edit drafts this tab opened, until their rows arrive
+const editing = new Map(); // edit drafts this tab opened, and the entry each is at, until their rows arrive
 // Take back his words no request has read: they leave the task, and go
 // back into his draft, staged ahead of what is staged there.
 export async function takeBack(session, delivery, content) {
@@ -254,7 +254,7 @@ export async function editMessage(session, at, text) {
   const why = await act((now) => {
     id = `${now}.0`;
     local.set(id, { staged: [], text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
-    editing.add(id);
+    editing.set(id, at);
     bound.set(session, id);
     shown(text);
     const open = [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
@@ -574,7 +574,7 @@ async function submit() {
   const continues = isDone(t);
   if (continues && !text.trim()) return say("Write something to go with what is attached", true);
   // An edit of the first message gives the chat a new mandate, which is text.
-  const at = view.drafts.find((d) => d.id === draftOf(key))?.at;
+  const at = view.drafts.find((d) => d.id === draftOf(key))?.at ?? editing.get(draftOf(key));
   const mandate = !!at && (await contextOf(t.head))?.[0]?.id === at;
   if (mandate && files.length) return say("Not sent: the first message takes words, not attachments", true);
   let draft = takeWords(key);
