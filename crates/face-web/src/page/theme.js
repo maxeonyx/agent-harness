@@ -5,9 +5,9 @@
 //   { name, about, palette, display, slots, paint(ctx, scene) }
 // palette holds design.rs's `Palette` fields as hex colours (figure: four); display its `Face`
 // ({ family, files, weights, bold, axes }), its files served beside this module as page files (see
-// `faces`); slots the identities'
-// places in the theme's range of colour, in [0, 1), in the order checked by eye: slot 0 the area's
-// main agent, then each next agent as far from those before as the art allows.
+// `faces`); slots the identities' places in the theme's range of colour, in [0, 1), in the order
+// checked by eye: slot 0 the area's main agent, then each next agent as far from those before as
+// the art allows.
 //
 // paint draws into a 2D context already scaled to CSS pixels, given
 //   scene = { w, h, dpr, seed, slot, at, line, root, rng, stream, noise, quiet, column, veil, kit }
