@@ -4,9 +4,9 @@
 // that a live node depends on sits just above it, and what waits hangs
 // below. Across, it is the standard layered layout Graphviz `dot` uses: a
 // line that spans rows passes through a hidden point on each row between,
-// rows are ordered by barycentre sweeps, and each node is placed as near
-// what it links to as the room in its row allows. A life's own line is
-// stiff, so it runs straight wherever it can. Nothing here asks the browser
+// rows are ordered by barycentre sweeps, and then every point is placed at
+// once, where its lines travel least sideways and the whole is narrowest
+// (`place`). Nothing here asks the browser
 // for geometry: sizes come in with the nodes, and lines are points.
 //
 // A node: { id, deps, life, light, old, big, r, lo, hi, along, top, foot,
@@ -41,12 +41,6 @@ const STEEP = Math.PI / 6;
 const WIDE = Math.PI / 3, STEP = Math.PI / 9, LEAN = .5;
 // A big node's half width, for where lines meet it.
 const BIG_HALF = 13;
-// How much stiffer than a plain line a lifeline pulls: enough to keep it
-// straight. How stiffly a long line resists bending, against how hard it
-// pulls: a turn spreads over about sqrt(BEND) rows.
-const STIFF = 40, BEND = 4;
-// How hard a point reaching out past the widest row is pulled back in.
-const HINGE = 8;
 // A life's dots, from its first, share sides in runs of BAG, half each side,
 // shuffled; a dot with an odd line out sends it to its own.
 const BAG = 4;
@@ -185,43 +179,26 @@ function kinds(V, edges) {
 // either side of it, the rest either side of those), so siblings fan out
 // either side of the line their maker goes on down. Each sweep ends by
 // swapping neighbours that cross less swapped, and the order kept is the
-// sweep's with fewest crossings. Then across, each line
-// a spring pulling its ends together, each row placed as near its
-// neighbours as the gaps allow (PAVA). A line's spring is shared evenly
-// by its links, so a long line pulls its ends as hard as a short one and
-// runs straight between them where nothing is in its way; it is also a
-// beam, so where something is, it bends round it over several rows rather
-// than at a corner. A lifeline is a much stiffer spring, so a life runs
-// straight and its forks pack around it. The widest row, packed, sets the
-// width: a point that reaches out past where that row now spans is pulled
-// back in, by a hinge of HINGE. After each sweep, each life moves with all
-// it started as one (`lives`), the hinge on its points included. Sets each
-// node's x; each edge's hidden points, top down, as `mid`.
-// Returns the rows.
+// sweep's with fewest crossings. Then across, every point at once, where
+// one convex cost is least (`place`). Sets each node's x; each edge's
+// hidden points, top down, as `mid`. Returns the rows.
 function layered(V, edges) {
-  const layers = [];
+  const layers = [], chains = [];
   const put = (v) => (layers[v.rank] ??= []).push(v);
-  for (const v of V) { Object.assign(v, { up: [], down: [], lo: v.n.lo, hi: v.n.hi, own: new Map(), k: new Map(), line: v.n.life }); put(v); }
+  for (const v of V) { Object.assign(v, { up: [], down: [], lo: v.n.lo, hi: v.n.hi, own: new Map() }); put(v); }
   for (const e of edges) {
     const { v, d } = e, chain = [v];
     for (let r = v.rank - 1; r > d.rank; r--) {
-      const x = { dummy: true, rank: r, key: d.key + .5, up: [], down: [], lo: 1, hi: 1, own: new Map(), k: new Map(), line: e.kind === "life" ? v.line : null, life: e.kind === "grow" || e.kind === "branch" ? v.life : d.life };
+      const x = { dummy: true, rank: r, key: d.key + .5, up: [], down: [], lo: 1, hi: 1, own: new Map() };
       put(x);
       chain.push(x);
     }
     chain.push(d);
-    for (let i = 0; i < chain.length - 1; i++) {
-      const a = chain[i], b = chain[i + 1];
-      a.up.push(b); b.down.push(a);
-      // Along its own line: the next point up (`lu`) and down (`ld`).
-      if (e.kind === "life" || a.dummy) a.lu = b;
-      if (e.kind === "life" || b.dummy) b.ld = a;
-      const k = (e.kind === "life" ? STIFF : 1) * (chain.length - 1);
-      a.k.set(b, k); b.k.set(a, k);
-    }
+    for (let i = 0; i < chain.length - 1; i++) { chain[i].up.push(chain[i + 1]); chain[i + 1].down.push(chain[i]); }
     if (e.foot) v.own.set(chain[1], e.foot);
     if (e.top) d.own.set(chain.at(-2), e.top);
     e.mid = chain.slice(1, -1).reverse();
+    chains.push({ P: chain, life: e.kind === "life" });
   }
   for (let r = 0; r < layers.length; r++) layers[r] ??= [];
   for (const L of layers) { L.sort((a, b) => a.key - b.key); L.forEach((v, i) => (v.pos = i)); }
@@ -262,82 +239,192 @@ function layered(V, edges) {
     L.forEach((v, i) => { if (i) x += gaps[r][i - 1]; v.x = x; });
     for (const v of L) v.x -= x / 2;
   }
-  for (const L of layers) for (const v of L) v.nb = [...v.up, ...v.down];
-  // The widest row, packed: it sets the width.
-  const packed = (r) => (layers[r].length ? layers[r][0].lo + layers[r].at(-1).hi + gaps[r].reduce((s, g) => s + g, 0) : 0);
-  const wide = layers.reduce((m, _, r) => (packed(r) > packed(m) ? r : m), 0), widest = layers[wide];
-  const most = layers.reduce((m, L) => Math.max(m, L.length), 0), trees = lives(layers, gaps, wide);
-  const t = new Float64Array(most), w = new Float64Array(most);
-  for (let it = 0; it < 24; it++) {
-    const down = it % 2 === 0, both = it >= 10;
-    const left = widest[0].x - widest[0].lo, right = widest.at(-1).x + widest.at(-1).hi;
-    for (let j = 0; j < layers.length; j++) {
-      const r = down ? j : layers.length - 1 - j, L = layers[r];
-      if (!L.length) continue;
-      for (let i = 0; i < L.length; i++) {
-        const v = L[i], nb = both ? v.nb : down ? v.up : v.down;
-        if (!nb.length) { t[i] = v.x; w[i] = .02; }
-        else {
-          let sx = 0, sw = 0;
-          for (const u of nb) { const k = v.k.get(u); sx += k * u.x; sw += k; }
-          // A line also bends as a beam, as little as it can, at each point
-          // inside it, a lifeline's dots too: its own turn, and the turns
-          // of its line's points either side.
-          const a = v.lu, b = v.ld;
-          if (both && a && b) {
-            const B = BEND * Math.min(v.k.get(a), v.k.get(b));
-            sx += 2 * B * (a.x + b.x); sw += 4 * B;
-            if (a.line === v.line && a.lu) { sx += B * (2 * a.x - a.lu.x); sw += B; }
-            if (b.line === v.line && b.ld) { sx += B * (2 * b.x - b.ld.x); sw += B; }
-          }
-          t[i] = sx / sw; w[i] = sw;
-          if (t[i] - v.lo < left) { t[i] = (sw * t[i] + HINGE * (left + v.lo)) / (sw + HINGE); w[i] += HINGE; }
-          else if (t[i] + v.hi > right) { t[i] = (sw * t[i] + HINGE * (right - v.hi)) / (sw + HINGE); w[i] += HINGE; }
-        }
-      }
-      pava(L, t, w, gaps[r]);
-    }
-    for (const move of trees) move(widest[0].x - widest[0].lo, widest.at(-1).x + widest.at(-1).hi);
-  }
+  const heights = layers.map((L) => L.reduce((h, v) => Math.max(h, v.dummy ? 0 : v.n.along), 0));
+  place(layers, chains, gaps, heights);
   return layers;
 }
-// Each life with all it started, the lives started from its dots and
-// theirs, deepest first: a rigid body, so a sweep need not creep it point
-// by point to where its lines out pull it. Each moves, without bending, to
-// where its lines to the rest balance, with the hinge on its points that
-// reach outside from..to (but a body holding the widest row, which sets
-// them), if that fits in every row it spans;
-// else it stays: it moves the whole way to sit alongside what is there, or
-// not at all, never part of the way. A hidden point belongs to the life its
-// line starts (for a start), otherwise to the life it leaves. Which lines
-// leave a body and which of its points meet a row neighbour outside it are
-// fixed once the rows are ordered, so they are found once.
-function lives(layers, gaps, wide) {
-  const anc = new Map(), own = new Map();
-  const above = (l) => anc.get(l) ?? anc.set(l, new Set([l, ...(l.from ? above(l.from.life) : [])])).get(l);
-  for (const L of layers) for (const p of L) for (const l of above(p.life)) (own.get(l) ?? own.set(l, []).get(l)).push(p);
-  return [...own].sort((a, b) => anc.get(b[0]).size - anc.get(a[0]).size).map(([l, P]) => {
-    const inside = (u) => anc.get(u.life).has(l), out = [], left = [], right = [];
-    for (const p of P) {
-      for (const u of p.nb) if (!inside(u)) out.push([p, u, p.k.get(u)]);
-      const L = layers[p.rank], i = p.pos, g = gaps[p.rank];
-      if (i > 0 && !inside(L[i - 1])) left.push([p, L[i - 1], g[i - 1]]);
-      if (i + 1 < L.length && !inside(L[i + 1])) right.push([p, L[i + 1], g[i]]);
-    }
-    const sets = P.some((p) => p.rank === wide);
-    return (from, to) => {
-      let f = 0, w = 0, lo = -Infinity, hi = Infinity;
-      for (const [p, u, k] of out) { f += k * (u.x - p.x); w += k; }
-      if (!sets) for (const p of P) {
-        const e = Math.max(0, from + p.lo - p.x) - Math.max(0, p.x + p.hi - to);
-        if (e) { f += HINGE * e; w += HINGE; }
-      }
-      for (const [p, u, g] of left) lo = Math.max(lo, u.x + g - p.x);
-      for (const [p, u, g] of right) hi = Math.min(hi, u.x - g - p.x);
-      const s = w && lo <= f / w && f / w <= hi ? f / w : 0;
-      if (s) for (const p of P) p.x += s;
-    };
+
+// The cost `place` minimises, over every point's x:
+//   Σ links  a·|Δx| + B·Δx²/Δy      each two consecutive points of a line
+// + LAMBDA·(R − L)                   the width of the whole box
+// + EPS_C·Σ rows (last − first)      each row's own width, to break ties
+// + EPS_0·Σ x²                       so the least is one point
+// with each row in its order, at least its gap apart, and the box round
+// every row. A link's |Δx| is its line's sideways travel, charged once
+// however long the line, so a side pull weaker than twice a moves nothing,
+// and a line moves all the way to where it is pulled or not at all; a
+// life's own links have a = A_LIFE, the rest A_LINE, so a life moves whole.
+// Among lines that travel as far, B·Δx²/Δy (Δy the rows' distance, from
+// their heights) picks the straight one. A line held out of the box's way
+// by less than LAMBDA comes in. Measured on Max's map against weights half
+// and double these (demos/graph-upright): lower A_LIFE wiggles lifelines,
+// lower LAMBDA leaves outliers out, higher LAMBDA makes lines travel.
+const A_LIFE = 16, A_LINE = 1, LAMBDA = 12, B = .05, EPS_C = .05, EPS_0 = 1e-6;
+// Sets each point's x where that cost is least, the box centred on 0.
+function place(rows, chains, gaps, heights) {
+  const start = [0];
+  rows.forEach((L, r) => { L.forEach((v, i) => (v.i = start[r] + i)); start[r + 1] = start[r] + L.length; });
+  const n = start.at(-1);
+  const lp = [], lq = [], la = [], lw = [];
+  for (const { P, life } of chains) for (let i = 0; i + 1 < P.length; i++) {
+    const r = P[i].rank;
+    lp.push(P[i].i); lq.push(P[i + 1].i); la.push(life ? A_LIFE : A_LINE); lw.push(1 / (heights[r - 1] / 2 + heights[r] / 2 + 17));
+  }
+  const F = [], E = [], lo = [], hi = [], c = new Float64Array(n), x0 = new Float64Array(n);
+  rows.forEach((L, r) => {
+    if (!L.length) return;
+    F.push(start[r]); E.push(start[r + 1] - 1); lo.push(L[0].lo); hi.push(L.at(-1).hi);
+    c[start[r]] -= EPS_C; c[start[r + 1] - 1] += EPS_C;
+    for (const v of L) x0[v.i] = v.x;
   });
+  const x = interior({ n, x0, lp, lq, la, lw, start, gaps, F, E, lo, hi, c });
+  let L = Infinity, R = -Infinity;
+  F.forEach((i, j) => { L = Math.min(L, x[i] - lo[j]); R = Math.max(R, x[E[j]] + hi[j]); });
+  for (const row of rows) for (const v of row) v.x = x[v.i] - (L + R) / 2;
+}
+// The least of `place`'s cost by a primal-dual interior point (Mehrotra's
+// predictor-corrector), over x, each link's travel t ≥ |Δx|, and the box's
+// ends L and R: exact to TOL, in 10 to 30 steps on Max's map. Each step
+// solves one system in x, L and R, the travel eliminated: x in a skyline
+// (points are stored row by row, so a point's band reaches back only to the
+// row above), L and R two full rows at its end. Starts from x0.
+const TOL = 1e-4, STEPS = 100;
+function interior({ n, x0, lp, lq, la, lw, start, gaps, F, E, lo, hi, c }) {
+  const m = lp.length, nr = F.length, N = n + 2, Lv = n, Rv = n + 1;
+  const gi = [], gv = [];
+  for (let r = 0; r + 1 < start.length; r++) for (let i = start[r]; i + 1 < start[r + 1]; i++) { gi.push(i); gv.push(gaps[r][i - start[r]]); }
+  const ng = gi.length, M = 2 * m + ng + 2 * nr;
+  // Constraints C·y ≥ h, y = (x, L, R, t): m of t − Δx, m of t + Δx, the
+  // gaps, each row's left end past L, each right end short of R.
+  const h = new Float64Array(M);
+  for (let j = 0; j < ng; j++) h[2 * m + j] = gv[j];
+  for (let j = 0; j < nr; j++) { h[2 * m + ng + j] = lo[j]; h[2 * m + ng + nr + j] = hi[j]; }
+  const Cy = (x, t, out) => {
+    for (let k = 0; k < m; k++) { const d = x[lp[k]] - x[lq[k]]; out[k] = t[k] - d; out[m + k] = t[k] + d; }
+    for (let j = 0; j < ng; j++) out[2 * m + j] = x[gi[j] + 1] - x[gi[j]];
+    for (let j = 0; j < nr; j++) { out[2 * m + ng + j] = x[F[j]] - x[Lv]; out[2 * m + ng + nr + j] = x[Rv] - x[E[j]]; }
+  };
+  const CTw = (w, gx, gt) => {
+    gx.fill(0);
+    for (let k = 0; k < m; k++) { const v = w[m + k] - w[k]; gx[lp[k]] += v; gx[lq[k]] -= v; gt[k] = w[k] + w[m + k]; }
+    for (let j = 0; j < ng; j++) { gx[gi[j] + 1] += w[2 * m + j]; gx[gi[j]] -= w[2 * m + j]; }
+    for (let j = 0; j < nr; j++) { const a = w[2 * m + ng + j], b = w[2 * m + ng + nr + j]; gx[F[j]] += a; gx[Lv] -= a; gx[Rv] += b; gx[E[j]] -= b; }
+  };
+  // The skyline: row i from column f[i], at off[i].
+  const f = new Int32Array(N);
+  for (let i = 0; i < N; i++) f[i] = i;
+  const reach = (i, j) => { if (i < j) [i, j] = [j, i]; f[i] = Math.min(f[i], j); };
+  for (let k = 0; k < m; k++) reach(lp[k], lq[k]);
+  for (const i of gi) reach(i, i + 1);
+  f[Lv] = 0; f[Rv] = 0;
+  const off = new Int32Array(N + 1);
+  for (let i = 0; i < N; i++) off[i + 1] = off[i] + i - f[i] + 1;
+  const at = (i, j) => (i < j ? off[j] + i - f[j] : off[i] + j - f[i]);
+  const pair = (D, i, j, w) => { D[at(i, i)] += w; D[at(j, j)] += w; D[at(i, j)] -= w; };
+  // Q, the cost's quadratic, and Q·x + p, its gradient in x, L and R.
+  const Q = new Float64Array(off[N]);
+  for (let i = 0; i < n; i++) Q[at(i, i)] += 2 * EPS_0;
+  for (let k = 0; k < m; k++) pair(Q, lp[k], lq[k], 2 * B * lw[k]);
+  const grad = (x, out) => {
+    out.fill(0);
+    for (let i = 0; i < n; i++) out[i] = c[i] + 2 * EPS_0 * x[i];
+    for (let k = 0; k < m; k++) { const g = 2 * B * lw[k] * (x[lp[k]] - x[lq[k]]); out[lp[k]] += g; out[lq[k]] -= g; }
+    out[Lv] = -LAMBDA; out[Rv] = LAMBDA;
+  };
+  // Start: x0, t just over |Δx|, the box just round it, every slack at
+  // least 1, every dual 1.
+  const x = new Float64Array(N), t = new Float64Array(m);
+  x.set(x0);
+  x[Lv] = Math.min(...F.map((i, j) => x0[i] - lo[j])); x[Rv] = Math.max(...E.map((i, j) => x0[i] + hi[j]));
+  for (let k = 0; k < m; k++) t[k] = Math.abs(x0[lp[k]] - x0[lq[k]]) + 1;
+  const s = new Float64Array(M), z = new Float64Array(M).fill(1);
+  Cy(x, t, s);
+  for (let i = 0; i < M; i++) s[i] = Math.max(s[i] - h[i], 1);
+  const D = new Float64Array(off[N]), cy = new Float64Array(M), rp = new Float64Array(M), qx = new Float64Array(N), gx = new Float64Array(N), gt = new Float64Array(m);
+  const rdx = new Float64Array(N), rdt = new Float64Array(m), W = new Float64Array(M), dx = new Float64Array(N), dt = new Float64Array(m), ds = new Float64Array(M), dz = new Float64Array(M);
+  const rc = new Float64Array(M), dsA = new Float64Array(M), dzA = new Float64Array(M);
+  // One Newton direction towards s∘z = rc's target:
+  // (Q + CᵀS⁻¹ZC)·Δy = −r_d − Cᵀ·S⁻¹·(rc + Z·r_p), Δt eliminated.
+  const direction = () => {
+    for (let i = 0; i < M; i++) W[i] = (rc[i] + z[i] * rp[i]) / s[i];
+    CTw(W, gx, gt);
+    for (let i = 0; i < N; i++) dx[i] = -rdx[i] - gx[i];
+    for (let k = 0; k < m; k++) {
+      const d1 = z[k] / s[k], d2 = z[m + k] / s[m + k], e = (d2 - d1) / (d1 + d2) * (-rdt[k] - gt[k]);
+      dx[lp[k]] -= e; dx[lq[k]] += e;
+    }
+    solve(D, f, off, N, dx);
+    for (let k = 0; k < m; k++) {
+      const d1 = z[k] / s[k], d2 = z[m + k] / s[m + k];
+      dt[k] = (-rdt[k] - gt[k] - (d2 - d1) * (dx[lp[k]] - dx[lq[k]])) / (d1 + d2);
+    }
+    Cy(dx, dt, ds);
+    for (let i = 0; i < M; i++) { ds[i] += rp[i]; dz[i] = -(rc[i] + z[i] * ds[i]) / s[i]; }
+  };
+  // The longest step along ds, dz that keeps s and z positive, up to 1.
+  const longest = () => { let a = 1; for (let i = 0; i < M; i++) { if (ds[i] < 0) a = Math.min(a, -s[i] / ds[i]); if (dz[i] < 0) a = Math.min(a, -z[i] / dz[i]); } return a; };
+  for (let it = 0; ; it++) {
+    // Residuals: dual r_d = Q·y + p − Cᵀz, primal r_p = C·y − h − s.
+    grad(x, qx);
+    CTw(z, gx, gt);
+    for (let i = 0; i < N; i++) rdx[i] = qx[i] - gx[i];
+    for (let k = 0; k < m; k++) rdt[k] = la[k] - gt[k];
+    Cy(x, t, cy);
+    for (let i = 0; i < M; i++) rp[i] = cy[i] - h[i] - s[i];
+    let mu = 0, res = 0;
+    for (let i = 0; i < M; i++) mu += s[i] * z[i];
+    mu /= M;
+    for (const r of [rdx, rdt, rp]) for (const v of r) res = Math.max(res, Math.abs(v));
+    if (res < TOL && mu < TOL) break;
+    if (it === STEPS) { console.warn(`layout: placement stopped after ${STEPS} steps, ${res} px off and ${mu} short of the least cost`); break; }
+    D.set(Q);
+    for (let k = 0; k < m; k++) { const d1 = z[k] / s[k], d2 = z[m + k] / s[m + k]; pair(D, lp[k], lq[k], 4 * d1 * d2 / (d1 + d2)); }
+    for (let j = 0; j < ng; j++) pair(D, gi[j], gi[j] + 1, z[2 * m + j] / s[2 * m + j]);
+    for (let j = 0; j < nr; j++) { pair(D, F[j], Lv, z[2 * m + ng + j] / s[2 * m + ng + j]); pair(D, E[j], Rv, z[2 * m + ng + nr + j] / s[2 * m + ng + nr + j]); }
+    cholesky(D, f, off, N);
+    // Predictor: straight for s∘z = 0.
+    for (let i = 0; i < M; i++) rc[i] = s[i] * z[i];
+    direction();
+    const aA = longest();
+    let muA = 0;
+    for (let i = 0; i < M; i++) muA += (s[i] + aA * ds[i]) * (z[i] + aA * dz[i]);
+    const sigma = (muA / M / mu) ** 3;
+    dsA.set(ds); dzA.set(dz);
+    // Corrector: for s∘z = σμ, with the predictor's second-order term.
+    for (let i = 0; i < M; i++) rc[i] = s[i] * z[i] + dsA[i] * dzA[i] - sigma * mu;
+    direction();
+    const a = .99 * longest();
+    for (let i = 0; i < N; i++) x[i] += a * dx[i];
+    for (let k = 0; k < m; k++) t[k] += a * dt[k];
+    for (let i = 0; i < M; i++) { s[i] += a * ds[i]; z[i] += a * dz[i]; }
+  }
+  return x.subarray(0, n);
+}
+// Cholesky in place on a symmetric matrix stored as its lower triangle by
+// rows, row i from column f[i] at off[i].
+function cholesky(D, f, off, n) {
+  for (let i = 0; i < n; i++) {
+    const fi = f[i], oi = off[i] - fi;
+    for (let j = fi; j <= i; j++) {
+      const oj = off[j] - f[j];
+      let s = D[oi + j];
+      for (let k = Math.max(fi, f[j]); k < j; k++) s -= D[oi + k] * D[oj + k];
+      D[oi + j] = j < i ? s / D[oj + j] : Math.sqrt(s);
+    }
+  }
+}
+// y solved in place for L·Lᵀ·x = y, L as `cholesky` left it.
+function solve(D, f, off, n, y) {
+  for (let i = 0; i < n; i++) {
+    const oi = off[i] - f[i];
+    let s = y[i];
+    for (let k = f[i]; k < i; k++) s -= D[oi + k] * y[k];
+    y[i] = s / D[oi + i];
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    const oi = off[i] - f[i], xi = (y[i] /= D[oi + i]);
+    for (let k = f[i]; k < i; k++) y[k] -= D[oi + k] * xi;
+  }
 }
 // Which side each dot's odd one out goes, where a level of the lines it
 // starts is odd round more central ones. A life's dots, in the order they
@@ -406,23 +493,6 @@ function transpose(layers) {
     }
   }
 }
-// Isotonic regression with minimum gaps: each node of row L as near its
-// target t[i] (weighted w[i]) as it can be, in order, each at least gap[i]
-// right of the one before.
-function pava(L, t, w, gap) {
-  const n = L.length, OFF = [0], BS = [], BW = [], BN = [];
-  for (let i = 1; i < n; i++) OFF[i] = OFF[i - 1] + gap[i - 1];
-  let k = 0;
-  for (let i = 0; i < n; i++) {
-    BS[k] = w[i] * (t[i] - OFF[i]); BW[k] = w[i]; BN[k] = 1; k++;
-    while (k > 1 && BS[k - 2] / BW[k - 2] > BS[k - 1] / BW[k - 1]) { BS[k - 2] += BS[k - 1]; BW[k - 2] += BW[k - 1]; BN[k - 2] += BN[k - 1]; k--; }
-  }
-  for (let b = 0, i = 0; b < k; b++) {
-    const m = BS[b] / BW[b];
-    for (let j = 0; j < BN[b]; j++, i++) L[i].x = m + OFF[i];
-  }
-}
-
 // ─── Lines ─────────────────────────────────────────────────────────────────
 // Where a ray from node v's middle, along unit u, leaves it, plus gap.
 function edge(v, u, gap) {
