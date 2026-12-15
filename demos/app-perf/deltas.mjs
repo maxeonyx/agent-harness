@@ -319,7 +319,7 @@ const READ = `async (cam, detail) => {
   m.comps.forEach((c, i) => { m.compTasks[c.root] = c.tasks; for (const t of c.tasks) m.taskComp[t] = i; });
   m.sigs = Object.fromEntries(M.graph.comps.filter((c) => !c.folded).map((c) => [c.root.id, hash(JSON.stringify(M.nodesOf(c), r2))]));
   m.positions = sortMap(M.positions, (p) => JSON.stringify(p, r2));
-  m.routes = sortMap(M.routes, ({ P, W, sheet, gaps, colour, dashed, dx }) => hash(JSON.stringify({ P, W, sheet, gaps, colour, dashed, dx }, r2)));
+  m.routes = sortMap(M.routes, ({ P, W, sheet, gaps, colour, dashed }) => hash(JSON.stringify({ P, W, sheet, gaps, colour, dashed }, r2)));
   s.shown = sortMap(M.shown, (p) => JSON.stringify(p, r2));
   s.nodes = sortMap(D.nodeEls, (a) => ({ cls: a.className, text: a.textContent, transform: a.style.transform, width: a.style.width, st: a.style.getPropertyValue("--st") }));
   s.strays = [...document.querySelectorAll("#nodes > *")].filter((e) => ![...D.nodeEls.values()].includes(e)).length;

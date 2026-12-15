@@ -234,11 +234,11 @@ function bend(key) {
 function line(key, r, bent) {
   const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over)), still = !at && ats.every((a) => !a);
   if (still && r.d) return r;
-  const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W, r.dx) : polyline(P, r.dx), mid: r.dashed ? polyline(P, r.dx) : "", s: "", f: "" };
+  const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
   r.gaps.forEach((g, i) => {
     const Q = ats[i] ? g.P.map(ats[i]) : g.P;
-    if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP), r.dx);
-    else out.s += polyline(Q, r.dx);
+    if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP));
+    else out.s += polyline(Q);
   });
   if (still) Object.assign(r, out);
   return out;
@@ -305,7 +305,9 @@ function parentOf(L, [slot, n]) {
 // the `paths` it is drawn in, by their keys, in the `layer` they are in,
 // with the gears they show (`drawn`). Its paths stack in their own order,
 // apart from other shares': no two projects overlap.
-const share = (bent) => ({ keys: [], routes: [], gears: [], bent, paths: new Map(), layer: null, drawn: null });
+// Its lines and gears are in its project's own frame, and its paths moved
+// `dx` from it, where the project sits.
+const share = (bent) => ({ keys: [], routes: [], gears: [], bent, paths: new Map(), layer: null, drawn: null, dx: 0 });
 const sameList = (a, b) => a.length === b.length && a.every((v, j) => v === b[j]);
 const sameGear = (a, b) => a.colour === b.colour && a.x === b.x && a.y === b.y && a.radius === b.radius;
 const sameGears = (a, b) => a.length === b.length && a.every((v, j) => sameGear(v, b[j]));
@@ -340,6 +342,7 @@ function drawShare(L, S) {
     if (!p) {
       p = svgEl("path");
       for (const [a, v] of Object.entries(w.attrs.P ? ink(w.attrs) : w.attrs)) p.setAttribute(a, v);
+      p.setAttribute("transform", `translate(${S.dx} 0)`);
       Object.assign(p, { at: w.at, rank: w.rank, parts: [] });
       S.paths.set(k, p);
       fresh = true;
@@ -398,10 +401,15 @@ export function drawEdges() {
       part.push(j);
       // A gear in its piece, where it is laid out.
       const n = graph.nodes.get(id);
-      if (n?.kind === "chip" && !n.running && !s.card) gears.push([j, centre(p), n]);
+      if (n?.kind === "chip" && !n.running && !s.card) gears.push([j, centre({ ...p, x: p.x - l.dx }), n]);
     }
     let w = split.get(l);
     if (!w || w.lines !== l.lines || !sameList(w.part, part)) split.set(l, w = shareOut(l, part, local.length));
+    for (const S of [...w.shares, w.bent]) {
+      if (S.dx === l.dx) continue;
+      S.dx = l.dx;
+      for (const p of S.paths.values()) p.setAttribute("transform", `translate(${S.dx} 0)`);
+    }
     for (const S of w.shares) S.gears = [];
     for (const [j, c, n] of gears) w.shares[j].gears.push({ colour: GEAR[n.end], x: c.x, y: c.y, radius: radius(n) });
     w.shares.forEach((S, j) => { if (S.keys.length || S.gears.length) local[j].shares.push(S); });

@@ -489,7 +489,7 @@ function extent(n) {
 
 export let positions = new Map();   // id -> {x, y, w, h, top}: its box laid out; its centre is (x + w / 2, y + top)
 export let shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tweened)
-export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed, dx}: an edge's line, laid out in its project's own frame, which sits dx to the right, with its sheet and the pieces of the lines over it where they cross
+export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits), with its sheet and the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
 let shape = [];
 export const laid = new Map();      // a project's layout input, as JSON -> its layout, with its `boxes` and `lines` where it sits
@@ -545,12 +545,15 @@ export function layout(openId, now) {
       for (const n of p.ns) { const q = l.at.get(n.id); l.x0 = Math.min(l.x0, q.x - n.lo); l.x1 = Math.max(l.x1, q.x + n.hi); l.y1 = Math.max(l.y1, q.y + n.along / 2); }
     }
     laid.set(p.sig, l);
-    // Its boxes and lines where it sits, kept while it sits there, so
-    // its lines are drawn once.
+    // Its boxes where it sits, dx to the right of its own frame, kept while
+    // it sits there; its lines in its own frame, kept with it, so they are
+    // drawn once wherever it sits.
     const dx = x - l.x0;
     if (l.dx !== dx) {
       l.dx = dx;
       l.boxes = p.ns.map((n) => { const q = l.at.get(n.id), r = n.lo - 3; return [n.id, { x: q.x + dx - r, y: q.y - n.top, w: 2 * r, h: n.top + n.foot, top: n.top }]; });
+    }
+    if (!l.lines) {
       const by = new Map(p.ns.map((n) => [n.id, n]));
       // Dashed into what is planned, but for a solid one's line from its
       // own leg. A line takes its life's colour and keeps it: a life's own
@@ -559,7 +562,7 @@ export function layout(openId, now) {
       const planned = (id) => by.get(id).kind === "planned";
       const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
       const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
-      l.lines = l.edges.map((e) => [`${e.from}>${e.to}`, { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e), dx }]);
+      l.lines = l.edges.map((e) => [`${e.from}>${e.to}`, { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) }]);
     }
     for (const [id, b] of l.boxes) positions.set(id, b);
     for (const [k, r] of l.lines) routes.set(k, r);
