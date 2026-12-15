@@ -668,6 +668,11 @@ impl Inner {
                         let text = format!("Closed the tab `{name}`, at {}.", seen.url);
                         report.completed(&text, Vec::new())
                     }
+                    // Closed already, by Max or with its window.
+                    Err(_) if !lock(&self.targets).contains_key(&target) => {
+                        let text = format!("The tab `{name}` was closed, at {}.", seen.url);
+                        report.completed(&text, Vec::new())
+                    }
                     Err(e) => report.failed(&format!(
                         "Could not close the tab `{name}`, at {}: {e}",
                         seen.url
