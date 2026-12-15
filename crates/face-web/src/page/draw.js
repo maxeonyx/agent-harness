@@ -64,8 +64,8 @@ export function dot(d, t) {
 // what each shows, and every node placed.
 export function drawMap() {
   if (built !== positions) { build(); built = positions; }
-  dressNodes();
   drawNodes();
+  dressNodes();
 }
 // The elements and blobs for the nodes laid out, made and removed, and each
 // new node shown where it grows from: a function of the layout, which holds
@@ -139,6 +139,7 @@ function dressNodes() {
       $(".name", a).textContent = label(n);
     }
   }
+  if (dressMarks()) blobs?.marks(marks, nmarks);
   if (tipFor) fillTip();
 }
 // Which element a node has: a card, a big node's, a running chip's (`work`:
@@ -150,10 +151,12 @@ function elOf(id) {
 
 // Every node where it is shown now, or only those in `ids`, which moved: the
 // elements moved, the blobs placed, and the marks written for the canvas.
-// What a mark shows is written in a pass over every node, which keeps where
-// each node's mark is (`slots`), so a pass over the moved nodes writes only
-// where theirs are. The open node's blob hides.
+// Which nodes have a mark is decided in a pass over every node, which keeps
+// where each node's mark is (`slots`), so a pass over the moved nodes writes
+// only where theirs are, and `dressMarks` only what theirs show. The open
+// node's blob hides.
 let marks = new Float32Array(0), nmarks = 0, hidden = null;
+const look1 = new Float32Array(MARK);
 const slots = new Map();
 const rgb = (r, g, b) => [r / 255, g / 255, b / 255];
 const INK = rgb(20, 20, 19), PAPER = rgb(250, 249, 245), STRETCH = rgb(131, 129, 123), OLD = rgb(196, 194, 186), RUNNING = rgb(58, 109, 176);
@@ -165,11 +168,16 @@ function place(id, s) {
   handles.get(id)?.at(c.x, c.y);
   return c;
 }
+// A node shown as `s` with a mark: a finished call is a gear (drawEdges),
+// and Max's running one a card.
+const marked = (n, s) => n && !n.big && !s.card && !(n.kind === "chip" && (!n.running || n.yours));
 export function drawNodes(ids) {
   if (ids) {
     for (const id of ids) {
       const s = shown.get(id), m = slots.get(id);
       if (!s) continue;
+      // A node turning into a card, or back, takes or gives up its mark.
+      if (!marked(graph.nodes.get(id), s) !== (m === undefined)) return drawNodes();
       const c = place(id, s);
       if (m !== undefined) { marks[m] = c.x; marks[m + 1] = c.y; }
     }
@@ -183,35 +191,52 @@ export function drawNodes(ids) {
   for (const [id, s] of shown) {
     const n = graph.nodes.get(id), c = place(id, s);
     handles.get(id)?.hide(id === openId);
-    // A finished call is a gear (drawEdges), and Max's running one a card.
-    if (!n || n.big || s.card || (n.kind === "chip" && (!n.running || n.yours))) continue;
-    const dim = finding && !found.has(n.t.id) ? .12 : 1;
+    if (!marked(n, s)) continue;
     const m = k++ * MARK;
     slots.set(id, m);
-    marks[m] = c.x; marks[m + 1] = c.y; marks[m + 2] = radius(n);
-    marks[m + 3] = 0; marks[m + 11] = 0; marks[m + 12] = 0;
+    marks[m] = c.x; marks[m + 1] = c.y;
+  }
+  hidden = openId;
+  nmarks = k;
+  dressMarks();
+  blobs?.marks(marks, k);
+}
+// What each mark shows, read from the rows as they are now, written only
+// where it changed: whether any did.
+function dressMarks() {
+  let changed = false;
+  for (const [id, m] of slots) {
+    const n = graph.nodes.get(id);
+    if (!n) continue;
+    look1.fill(0);
+    const dim = finding && !found.has(n.t.id) ? .12 : 1;
+    look1[2] = radius(n);
     if (n.kind === "leg") {
       // A finished task's own node in its blob's colour, as its chat's dock
       // shows it; an old version's pale; any other the stretch's grey.
       const st = id === n.t.id && isDone(n.t) ? STATES[stateFor(n.t)].col[0] : null;
-      marks.set(st ? rgb(...st) : n.old ? OLD : STRETCH, m + 4); marks[m + 7] = dim;
+      look1.set(st ? rgb(...st) : n.old ? OLD : STRETCH, 4); look1[7] = dim;
     } else if (n.kind === "planned") {
       // A planned join: paper, with a dotted ring.
-      marks[m + 3] = 1.3;
-      marks.set(PAPER, m + 4); marks[m + 7] = dim;
-      marks.set(INK, m + 8); marks[m + 11] = .5 * dim;
-      marks[m + 12] = Math.round((2 * Math.PI * radius(n)) / 3.2);
+      look1[3] = 1.3;
+      look1.set(PAPER, 4); look1[7] = dim;
+      look1.set(INK, 8); look1[11] = .5 * dim;
+      look1[12] = Math.round((2 * Math.PI * radius(n)) / 3.2);
     } else {
       // Where work was passed on: a ring in its life's colour. Running work:
       // paper, ringed blue, under its gear.
-      marks[m + 3] = 1.4;
-      marks.set(PAPER, m + 4); marks[m + 7] = dim;
-      marks.set(n.kind === "ring" ? RING[n.line] : RUNNING, m + 8); marks[m + 11] = dim;
+      look1[3] = 1.4;
+      look1.set(PAPER, 4); look1[7] = dim;
+      look1.set(n.kind === "ring" ? RING[n.line] : RUNNING, 8); look1[11] = dim;
+    }
+    for (let i = 2; i < MARK; i++) {
+      if (marks[m + i] === look1[i]) continue;
+      marks.set(look1.subarray(2), m + 2);
+      changed = true;
+      break;
     }
   }
-  hidden = openId;
-  nmarks = k;
-  blobs?.marks(marks, k);
+  return changed;
 }
 
 // The small node at a point on the screen, if any: within 12 px of it.
