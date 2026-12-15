@@ -2,7 +2,7 @@
 // The project's dashboard: the vision, what main has built, and the plan
 // between, rendered from main itself, with what is in flight beside them.
 //
-//   node dev/dashboard/serve.mjs [--port 4330] [--rev origin/main] [--tls DIR]
+//   node dev/dashboard/serve.mjs [--port 4330] [--rev origin/main]
 //
 // It reads the repo at REV through git (fetching origin at most once a
 // minute), never the working tree, so it shows main whatever branch its
@@ -13,7 +13,8 @@
 // the clones beside this one that are on a branch or hold unpushed work.
 // The workspace is the directory this clone sits in.
 //
-// TLS uses DIR/wildcard-local.{crt,key} (default ~/.config/dev-certs/shared-local).
+// It serves plain HTTP on 127.0.0.1: a proxy on the machine terminates TLS
+// for a browser elsewhere.
 // Max's instance is the user unit harness-dashboard:
 //   systemctl --user cat harness-dashboard   # its WorkingDirectory is the clone it runs from
 // The docs shown are those of REV, but this code runs from the clone's working
@@ -21,8 +22,7 @@
 // from (it should be on main) and restart the unit.
 import { execFile, spawn } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { createServer, get } from "node:https";
-import { homedir } from "node:os";
+import { createServer, get } from "node:http";
 import { basename, dirname, extname, join, posix } from "node:path";
 import { promisify } from "node:util";
 
@@ -30,13 +30,12 @@ const run = promisify(execFile);
 const here = dirname(new URL(import.meta.url).pathname);
 const args = {};
 for (let i = 2; i < process.argv.length; i += 2) {
-  const flag = process.argv[i].match(/^--(port|rev|tls)$/)?.[1];
-  if (flag === undefined || process.argv[i + 1] === undefined) throw new Error(`usage: serve.mjs [--port N] [--rev REV] [--tls DIR], not ${process.argv[i]}`);
+  const flag = process.argv[i].match(/^--(port|rev)$/)?.[1];
+  if (flag === undefined || process.argv[i + 1] === undefined) throw new Error(`usage: serve.mjs [--port N] [--rev REV], not ${process.argv[i]}`);
   args[flag] = process.argv[i + 1];
 }
 const port = Number(args.port ?? 4330);
 const rev = args.rev ?? "origin/main";
-const tls = args.tls ?? join(homedir(), ".config/dev-certs/shared-local");
 const root = (await run("git", ["rev-parse", "--show-toplevel"], { cwd: here })).stdout.trim();
 const workspace = dirname(root);
 const github = (await git("remote", "get-url", "origin")).trim().match(/github\.com[:/](.+?)(\.git)?$/)?.[1];
@@ -331,7 +330,7 @@ async function prs() {
 
 function view(port) {
   return new Promise((resolve, reject) => {
-    const req = get({ host: "localhost", port, path: "/view", rejectUnauthorized: false, timeout: 3000 }, (res) => {
+    const req = get({ host: "127.0.0.1", port, path: "/view", timeout: 3000 }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => {
@@ -340,8 +339,7 @@ function view(port) {
       });
     });
     req.on("timeout", () => req.destroy(new Error(`/view on ${port} timed out`)));
-    // Connecting to localhost can fail on both ::1 and 127.0.0.1: an AggregateError with no message of its own.
-    req.on("error", (e) => reject(e.message === "" ? new Error(`/view on ${port}: ${e.errors?.[0]?.message ?? e.code ?? "failed"}`) : e));
+    req.on("error", reject);
   });
 }
 
@@ -427,7 +425,7 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 const page = new Set(readdirSync(here).filter((f) => extname(f) in types));
 
 async function respond(req, res) {
-  const url = new URL(req.url, "https://localhost");
+  const url = new URL(req.url, "http://127.0.0.1");
   const json = (v) => {
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify(v));
@@ -444,10 +442,10 @@ async function respond(req, res) {
   res.end(readFileSync(join(here, file)));
 }
 
-createServer({ cert: readFileSync(join(tls, "wildcard-local.crt")), key: readFileSync(join(tls, "wildcard-local.key")) }, (req, res) => {
+createServer((req, res) => {
   respond(req, res).catch((e) => {
     console.error(`${req.url}: ${e.stack}`);
     res.writeHead(500, { "content-type": "text/plain" });
     res.end(e.message);
   });
-}).listen(port, () => console.log(`dashboard: https://localhost:${port}/ rendering ${rev} of ${root}`));
+}).listen(port, "127.0.0.1", () => console.log(`dashboard: http://127.0.0.1:${port}/ rendering ${rev} of ${root}`));

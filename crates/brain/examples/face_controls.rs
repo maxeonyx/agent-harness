@@ -50,7 +50,7 @@ fn main() {
     let roles = role_args(&device::model("sonnet/low"));
     let mut brain = Brain::launch(&db, &roles, port);
     brain.serving();
-    println!("  watch it at https://mx-hv-mj.local:{port}");
+    println!("  watch it at http://localhost:{port}");
     let mut max = Device::connect("tab", port);
     max.pump_until(|d| d.role("orchestrator").is_some());
     let orchestrator = max.role("orchestrator").unwrap();
