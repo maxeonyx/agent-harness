@@ -296,8 +296,10 @@ const init = (clock) => `(() => {
     console.timeStamp(label);
     try { l.onmessage({ data }); ok(); } catch (e) { no(e); }
   }));
-  // Until what the message started has drawn: fonts, then frames.
+  // Until what the message started has drawn: fonts, then frames. From a
+  // frame on, so its reads are not counted in the message's task.
   window.__settle = async () => {
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
     await document.fonts.ready;
     for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 60)));
   };
