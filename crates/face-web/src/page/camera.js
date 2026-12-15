@@ -1,4 +1,4 @@
-import { $, el, lerp, panel, phone, reduced } from "./base.js";
+import { $, el, lerp, panel, phone, reduced, windowSize } from "./base.js";
 import { byId, centre, graph, look, positions, shown, view } from "./map.js";
 import { blobs, chrome, chromeChanged, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
@@ -85,9 +85,9 @@ export function framing() {
   const big = [...graph.nodes.values()].filter((n) => n.big && positions.has(n.id));
   if (!big.some((n) => n.id === focus)) focus = latest(big);
   const p = focus && positions.get(focus);
-  if (p) return { k: 1, x: innerWidth / 2 - centre(p).x, y: Math.round(innerHeight * 2 / 3) };
+  if (p) return { k: 1, x: windowSize.w / 2 - centre(p).x, y: Math.round(windowSize.h * 2 / 3) };
   const b = bounds(null);
-  return b && { k: 1, x: innerWidth / 2 - (b.x0 + b.x1) / 2, y: innerHeight / 2 - (b.y0 + b.y1) / 2 };
+  return b && { k: 1, x: windowSize.w / 2 - (b.x0 + b.x1) / 2, y: windowSize.h / 2 - (b.y0 + b.y1) / 2 };
 }
 // The big node of the chat that, itself or through the agents under it, did
 // something last; an agent's only when no chat is live.
@@ -244,7 +244,7 @@ export let newPoint = null;   // where a new chat's card opens, in the world
 // Another area moves the camera's state through these: an import is read-only.
 export const setFramed = (f) => { framed = f; }, setSeam = (s) => { seam = s; };
 export const setCardShown = (r) => { cardShown = r; }, setNewPoint = (p) => { newPoint = p; };
-const centrePoint = () => ({ x: (innerWidth / 2 - cam.x) / cam.k, y: (innerHeight * .3 - cam.y) / cam.k, sx: innerWidth / 2, sy: innerHeight * .3 });
+const centrePoint = () => ({ x: (windowSize.w / 2 - cam.x) / cam.k, y: (windowSize.h * .3 - cam.y) / cam.k, sx: windowSize.w / 2, sy: windowSize.h * .3 });
 
 // Room kept right of the card for the task's controls, which float there
 // (on a phone they float inside it).
@@ -253,8 +253,8 @@ const controlsRoom = () => phone() ? 0 : 48;
 // its width, so its fields can wrap and its words grow without spilling.
 function cardSize(id) {
   const m = phone() ? 6 : 16;
-  const W = Math.min(id === NEW ? 640 : 880, innerWidth - 2 * m - controlsRoom());
-  const H = id === NEW ? contentHeight(W) : innerHeight - 2 * m;
+  const W = Math.min(id === NEW ? 640 : 880, windowSize.w - 2 * m - controlsRoom());
+  const H = id === NEW ? contentHeight(W) : windowSize.h - 2 * m;
   return { W, H };
 }
 function contentHeight(W) {
@@ -318,15 +318,15 @@ export function dotRect(id) {
 // screen, so the card opens where Max was looking. Its controls show too.
 export function camFor(card, at) {
   const m = phone() ? 6 : 16;
-  const p = at || { x: card.x + card.w / 2, y: card.y, sx: innerWidth / 2, sy: m };
+  const p = at || { x: card.x + card.w / 2, y: card.y, sx: windowSize.w / 2, sy: m };
   const c = { k: 1, x: p.sx - p.x, y: p.sy - p.y };
   const r = { ...card, w: card.w + controlsRoom() };
   const left = c.x + r.x, top = c.y + r.y;
-  if (r.w > innerWidth - 2 * m) c.x = (innerWidth - r.w) / 2 - r.x;
+  if (r.w > windowSize.w - 2 * m) c.x = (windowSize.w - r.w) / 2 - r.x;
   else if (left < m) c.x += m - left;
-  else if (left + r.w > innerWidth - m) c.x -= left + r.w - (innerWidth - m);
+  else if (left + r.w > windowSize.w - m) c.x -= left + r.w - (windowSize.w - m);
   if (top < m) c.y += m - top;
-  else if (top + r.h > innerHeight - m) c.y -= top + r.h - (innerHeight - m);
+  else if (top + r.h > windowSize.h - m) c.y -= top + r.h - (windowSize.h - m);
   return c;
 }
 // A node's place as the card will have it, held where the node is on screen.
@@ -361,7 +361,7 @@ export function coverCheck() {
     if (corner.parentElement === bottom) cornerRight = chrome().find((b) => b.el === corner)?.right ?? 0;
     const l = cam.x + cardShown.x * cam.k, r = l + cardShown.w * cam.k;
     const t = cam.y + cardShown.y * cam.k, b = t + cardShown.h * cam.k;
-    covered = b > innerHeight - 60 && t < innerHeight && (l < cornerRight + 24 || r > innerWidth - 120);
+    covered = b > windowSize.h - 60 && t < windowSize.h && (l < cornerRight + 24 || r > windowSize.w - 120);
     under = { l: l + CORNER, t: t + CORNER, r: r - CORNER, b: b - CORNER };
   }
   blobs?.cover(under);
@@ -411,7 +411,7 @@ function sleepCheck() {
   if (openId && cardShown && !flight) {
     const r = cardShown, k = cam.k;
     const l = cam.x + r.x * k, t = cam.y + r.y * k, w = r.w * k, h = r.h * k;
-    const vl = Math.max(0, l), vt = Math.max(0, t), vr = Math.min(innerWidth, l + w), vb = Math.min(innerHeight, t + h);
+    const vl = Math.max(0, l), vt = Math.max(0, t), vr = Math.min(windowSize.w, l + w), vb = Math.min(windowSize.h, t + h);
     const seen = Math.max(0, vr - vl) * Math.max(0, vb - vt) / (w * h);
     // A little apart, so it does not flicker at the edge.
     sleep = asleep ? k < .75 || seen < .6 : k < .7 || seen < .5;
@@ -436,30 +436,30 @@ function sleepCheck() {
 
 // ─── Motion ────────────────────────────────────────────────────────────────
 // One frame loop moves all that moves: the nodes, the card, the camera; the
-// marks at the screen's edges follow each frame, and the nodes and lines do
-// while what moves is more than the camera (`nodes`). It runs at the start
-// of the canvas's frame (blobs.js), so the canvas draws the camera the
-// layers have.
+// marks at the screen's edges follow each frame, and the nodes a motion
+// moves (`ids`) are drawn again where they are, with their projects' lines.
+// It runs at the start of the canvas's frame (blobs.js), so the canvas draws
+// the camera the layers have.
 const anims = new Map();
 let looping = false;
 const easeOut = (u) => 1 - Math.pow(1 - u, 3);
-function animate(name, T, step, nodes = true, ease = easeOut) {
+function animate(name, T, step, ids = null, ease = easeOut) {
   anims.get(name)?.done();
-  if (document.hidden) { anims.delete(name); step(1); drawNodes(); drawEdges(); applyCamera(); return Promise.resolve(); }
+  if (document.hidden) { anims.delete(name); step(1); if (ids) { drawNodes(ids); drawEdges(ids); } applyCamera(); return Promise.resolve(); }
   return new Promise((done) => {
-    anims.set(name, { t0: performance.now(), T, step, done, nodes, ease });
+    anims.set(name, { t0: performance.now(), T, step, done, ids, ease });
     if (!looping) { looping = true; onFrame(frame); }
   });
 }
 function frame(now) {
-  let nodes = false;
+  let ids = null;
   for (const [name, a] of anims) {
     const u = a.T ? Math.max(0, Math.min(1, (now - a.t0) / a.T)) : 1;
     a.step(a.ease(u));
-    nodes ||= a.nodes;
+    if (a.ids) ids = ids ? new Set([...ids, ...a.ids]) : a.ids;
     if (u >= 1) { anims.delete(name); a.done(); }
   }
-  if (nodes) { drawNodes(); drawEdges(); }
+  if (ids) { drawNodes(ids); drawEdges(ids); }
   applyCamera();
   looping = anims.size > 0;
   return looping;
@@ -497,7 +497,7 @@ function coast(trail, t) {
   const along = (t) => TAU * (v + f) * (1 - Math.exp(-t / TAU)) - f * t;
   const D = along(T), c0 = { ...cam }, t0 = performance.now();
   let frames = 0;
-  const ran = animate("coast", T, (e) => { frames++; cam = { ...cam, x: c0.x + vx / v * D * e, y: c0.y + vy / v * D * e }; }, false, (u) => along(u * T) / D)
+  const ran = animate("coast", T, (e) => { frames++; cam = { ...cam, x: c0.x + vx / v * D * e, y: c0.y + vy / v * D * e }; }, null, (u) => along(u * T) / D)
     .then(() => ({ frames, took: performance.now() - t0 }));
   return { v, D, T, ran };
 }
@@ -539,12 +539,15 @@ export function glide(to = null, { T = 240, cardFrom, cardTo, box, strong = fals
     && (!r0 && !r1 || r0 && r1 && Math.abs(r0.w - r1.w) < .5 && Math.abs(r0.h - r1.h) < .5 && Math.abs(r0.x - r1.x) < .5 && Math.abs(r0.y - r1.y) < .5);
   if (still) return Promise.resolve();
   if (b) placeCard(b);
+  // Only the nodes shown anywhere but where they go move, and are drawn.
+  const moving = new Map();
+  for (const [id, p] of goal) {
+    const f = from.get(id);
+    if (!f || f.x !== p.x || f.y !== p.y || f.w !== p.w || f.h !== p.h || f.top !== p.top || f.card !== p.card) moving.set(id, [f ?? p, p]);
+  }
   return animate("glide", reduced() ? 0 : T, (e) => {
-    for (const [id, p] of goal) {
-      const f = from.get(id) || p;
-      shown.set(id, { ...p, x: lerp(f.x, p.x, e), y: lerp(f.y, p.y, e) });
-    }
+    for (const [id, [f, p]] of moving) shown.set(id, { ...p, x: lerp(f.x, p.x, e), y: lerp(f.y, p.y, e) });
     if (to) cam = { k: lerp(c0.k, to.k, e), x: lerp(c0.x, to.x, e), y: lerp(c0.y, to.y, e) };
     if (r0 && r1 && b) { cardShown = lerpRect(r0, r1, e); clipCard(cardShown, b); }
-  });
+  }, new Set(moving.keys()));
 }
