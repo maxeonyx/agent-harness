@@ -45,8 +45,9 @@
 // the SVG's non-empty paths in order (each one's pieces in any order: one
 // colour, so they draw the same), each big node's blob (its state, letter,
 // hollow and pips, from draw.js's sessions), the open card's panel (each
-// element's tag, class, title, width and own words), the offscreen marks
-// with both cameras made equal, title, bottom bar. A fresh page
+// element's tag, class, title, width and own words), the canvas's marks
+// as it was last given them (each one's place and what it shows), the
+// offscreen marks with both cameras made equal, title, bottom bar. A fresh page
 // opens the card the stream has open, as the patched one did. It prints the first
 // difference. Episodes also check that they did what they say (a join puts
 // two tasks in one project, the fold crossing folds), so a stream that
@@ -203,6 +204,10 @@ function synthetic() {
   step("the work finished", "structural-small", [put(t)]);
   t = task(K1); t.waiting = { kind: "done", since: clock }; t.outcome = { kind: "result" }; t.due = true;
   step("a member finishes and becomes due", "structural-small", [put(t)]);
+  const D1 = biggest.find((x) => x.waiting?.kind === "done" && x.outcome?.kind === "result");
+  if (!D1) throw new Error(`${viewFile}: the biggest family has no finished task to recolour`);
+  t = task(D1.id); t.outcome = { kind: "failed" };
+  step("a finished task turns out failed: its node's mark goes red", "appearance", [put(t)]);
   t = task(F); t.waiting = { kind: "done", since: clock }; t.outcome = { kind: "result" };
   step("a small family's last live task finishes", "structural-small", [put(t)]);
   clock += 31 * 60_000;
@@ -354,6 +359,11 @@ const READ = `async (cam, detail) => {
   // its groups move it, and its own attributes.
   const over = (p) => { const m = [], at = []; for (let e = p.parentElement; e && e.id !== "edges"; e = e.parentElement) { const k = e.getAttribute("mask"), t = e.getAttribute("transform"); if (k) m.push(k.replace(/^url\\(#(dashes|sheet)\\d+/, "$1")); if (t && t !== "translate(0 0)") at.push(t); } return [m.join(","), at.join(",")]; };
   s.edges = lit().map((p) => [...over(p), ...[...p.attributes].filter((a) => a.name !== "d").map((a) => a.name + "=" + a.value).sort(), hash(p.getAttribute("d").split(/(?=M)/).sort().join(""))].join(" "));
+  // The canvas's marks as it was last given them (pageOn keeps a copy):
+  // each one's place and what it shows, in any order; a ring drawn with no
+  // alpha is no ring.
+  const given = window.__marks;
+  if (given) s.canvas = Array.from({ length: given.n }, (_, i) => Array.from(given.m.subarray(i * given.MARK, (i + 1) * given.MARK), (x) => Math.round(x * 100) / 100)).map((k) => (k[11] ? k : [...k.slice(0, 3), 0, ...k.slice(4, 8), 0, 0, 0, 0, 0, ...k.slice(13)]).join(" ")).sort();
   if (cam) { Object.assign(C.cam, cam); D.placeMarks(); }
   s.marks = [...document.querySelectorAll("#marks > *")].map((e) => [e.className, e.textContent, e.style.cssText].join(" | ")).sort();
   s.title = document.title;
@@ -389,7 +399,17 @@ async function compare(patched, fresh) {
   // page's draws the same: a glide ends a float's rounding away from where
   // it was going, and the path's numbers are rounded to a tenth.
   const out = [];
+  // The canvas's marks as those on one page alone.
+  if (ds.some((d) => d.startsWith(".visible.canvas"))) {
+    const left = new Map();
+    for (const k of ra.visible.canvas ?? []) left.set(k, (left.get(k) ?? 0) + 1);
+    const fresh = [];
+    for (const k of rb.visible.canvas ?? []) if (left.get(k)) left.set(k, left.get(k) - 1); else fresh.push(k);
+    const patched = [...left].flatMap(([k, n]) => Array(n).fill(k));
+    out.push(`.visible.canvas: ${patched.length} marks on the patched page alone, ${fresh.length} on the fresh one: [${patched.slice(0, 2).join("; ")}] patched, [${fresh.slice(0, 2).join("; ")}] fresh`);
+  }
   for (const d of ds) {
+    if (d.startsWith(".visible.canvas")) continue;
     const edge = d.match(/^\.visible\.edges\[(\d+)\]/)?.[1];
     if (edge === undefined) { out.push(d); continue; }
     const pa = await read(patched, null, { edge: +edge }), pb = await read(fresh, null, { edge: +edge });
@@ -410,7 +430,8 @@ const HOME = `https://localhost:${fs.readFileSync(path.join(repo, ".drive.ignore
 const source = await (await fetch(`${HOME}/wiring`)).json();
 console.log(`page from ${repo} (${execFileSync("git", ["-C", repo, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim()}${execFileSync("git", ["-C", repo, "status", "--porcelain", "crates/face-web/src/page"], { encoding: "utf8" }).trim() ? "+dirty" : ""}, build ${source.build}); phone profile, ${motion ? "motion for the cost" : "reduced motion"}; load ${load()}`);
 
-// A page in a context of its own, opened on `msg` (a View) at `clock`.
+// A page in a context of its own, opened on `msg` (a View) at `clock`; one
+// not `moving` keeps a copy of the marks it gives the canvas, for `read`.
 async function pageOn(msg, clock, moving = false) {
   const { browserContextId } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
   const tab = await tabIn(ITS, browserContextId, PHONE, init(clock));
@@ -422,6 +443,13 @@ async function pageOn(msg, clock, moving = false) {
     if (i > 600) throw new Error("the page did not open its link in a minute");
     await wait(100);
   }
+  if (!moving) await evaluate(tab.S, `(async () => {
+    const B = document.documentElement.innerHTML.match(/\\/page\\/([0-9a-f]+)\\//)[1];
+    const { blobs } = await import("/page/" + B + "/draw.js"), { MARK } = await import("/page/" + B + "/blobs.js");
+    if (!blobs) throw new Error("the page has no canvas to read the marks from");
+    const give = blobs.marks.bind(blobs);
+    blobs.marks = (m, n) => { window.__marks = { m: m.slice(0, n * MARK), n, MARK }; give(m, n); };
+  })()`);
   await feed(tab, msg, clock, "open");
   return tab;
 }
