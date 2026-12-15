@@ -9,7 +9,6 @@ import { renderBuilds } from "./builds.js";
 import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { finding, found } from "./newchat.js";
-import { placeGold, renderGold } from "./gold.js";
 
 // ─── Drawing the map ───────────────────────────────────────────────────────
 // Three layers, moved by the camera together: the lines, in one SVG under
@@ -65,8 +64,6 @@ export function drawMap() {
   for (const [id, h] of handles) if (!positions.has(id) || !graph.nodes.get(id)?.big || positions.get(id).card) { h.remove(); handles.delete(id); }
   for (const id of shown.keys()) if (!positions.has(id)) shown.delete(id);
   const folded = new Map(graph.comps.filter((c) => c.folded).map((c) => [c.root.id, c]));
-  // Each chat waiting on Max wears its number in his queue, in gold (gold.js).
-  const place = new Map((view.queue || []).map((q, i) => [q.task, i + 1]));
   for (const [id, p] of positions) {
     const n = graph.nodes.get(id);
     // A new node grows out of what it hangs from.
@@ -111,12 +108,8 @@ export function drawMap() {
         if (!more) { a.append(more = el("button", "more", "⌄")); more.title = "Unfold the project"; more.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); unfolded.add(id); refresh(); }); }
       } else more?.remove();
     } else {
-      const no = place.get(id);
-      a.className = `node ${kind}${n.yours ? " yours" : ""}${id === openId ? " selected" : ""}${no === 1 ? " first" : ""}${faded}`;
+      a.className = `node ${kind}${n.yours ? " yours" : ""}${id === openId ? " selected" : ""}${faded}`;
       $(".name", a).textContent = label(n);
-      let num = $(".num", a);
-      if (no) { if (!num) a.append(num = el("span", "num")); num.textContent = no; }
-      else num?.remove();
     }
   }
   drawNodes();
@@ -535,7 +528,6 @@ export function render() {
   const q = view.queue || [];
   document.title = q.length ? `(${q.length}) Harness` : "Harness";
   notify(q);
-  renderGold();
   if (openId && openId !== NEW && successor(openId) !== openId) goStaying(successor(openId));
   else if (openId) renderPanel();
   syncCompose();
@@ -546,22 +538,21 @@ export function render() {
 
 // ─── What needs Max, off screen ────────────────────────────────────────────
 // What waits on Max where the camera does not show it is a mark at the
-// screen's edge, a pin whose point is toward it, holding its number in his
-// queue, the next one haloed; a click brings it to the middle of the
-// screen, where a click on it opens it.
+// screen's edge, a pin whose point is toward it; a click brings it to the
+// middle of the screen, where a click on it opens it.
 const marksEl = $("#marks"), markEls = new Map();
 // The boxes of the chrome over the map, each with its element: the bottom
-// bar's buttons and corner, and the gold list. Read once each time one
-// changes, never as the camera moves.
+// bar's buttons and corner. Read once each time one changes, never as the
+// camera moves.
 let boxes = null;
 export function chromeChanged() { boxes = null; }
 export function chrome() {
-  return boxes ??= [...document.querySelectorAll("#bottom > :not(.spacer), #gold:not([hidden], .aside)")]
+  return boxes ??= [...document.querySelectorAll("#bottom > :not(.spacer)")]
     .map((el) => Object.assign(el.getBoundingClientRect().toJSON(), { el })).filter((r) => r.width > 0);
 }
 addEventListener("resize", chromeChanged);
 const resized = new ResizeObserver(chromeChanged);
-for (const e of [$("#bottom"), $("#gold"), $("#corner")]) resized.observe(e);
+for (const e of [$("#bottom"), $("#corner")]) resized.observe(e);
 export function placeMarks() {
   if (!view) return;
   // The marks run round a rectangle inset from the screen, clear of the
@@ -570,17 +561,17 @@ export function placeMarks() {
   const m = 20, l = m, t = m, r = innerWidth - m, b = innerHeight - m - 40;
   const w = r - l, h = b - t, P = 2 * (w + h), ox = innerWidth / 2, oy = (t + b) / 2;
   const marks = [];
-  (view.queue || []).forEach((q, i) => {
+  for (const q of view.queue || []) {
     const id = q.task, p = shown.get(id);
-    if (!p || id === openId) return;
+    if (!p || id === openId) continue;
     const c = centre(p), x = cam.x + c.x * cam.k, y = cam.y + c.y * cam.k;
-    if (x >= 0 && x <= innerWidth && y >= 0 && y <= innerHeight) return;
+    if (x >= 0 && x <= innerWidth && y >= 0 && y <= innerHeight) continue;
     const dx = x - ox, dy = y - oy, f = Math.min(Math.abs(w / 2 / dx), Math.abs(h / 2 / dy));
     const ex = ox + dx * f, ey = oy + dy * f;
     // Distance along the perimeter, clockwise from the top left corner.
     const s = Math.abs(ey - t) < 0.5 ? ex - l : Math.abs(ex - r) < 0.5 ? w + ey - t : Math.abs(ey - b) < 0.5 ? w + h + r - ex : 2 * w + h + b - ey;
-    marks.push({ id, x, y, s, d: Math.hypot(dx, dy), no: i + 1 });
-  });
+    marks.push({ id, x, y, s, d: Math.hypot(dx, dy) });
+  }
   // Neighbours closer than a mark's width push each other apart evenly, so a
   // group spreads and moves as one. Nodes in line with the middle, as a
   // column is when one of it is centred, go in order of distance.
@@ -600,7 +591,7 @@ export function placeMarks() {
     return s < w ? [l + s, t] : s < w + h ? [r, t + s - w] : s < 2 * w + h ? [r - (s - w - h), b] : [l, b - (s - 2 * w - h)];
   };
   // A mark never covers what Max presses: one under the open card or the
-  // bottom bar's buttons or the gold list or an archive card fades out.
+  // bottom bar's buttons or an archive card fades out.
   // What is in the world is where the camera puts it; what is on the
   // screen is read once each time it changes, never as the camera moves.
   const ui = [...chrome()];
@@ -608,7 +599,7 @@ export function placeMarks() {
   if (openId && cardShown) ui.push(onScreen(cardShown));
   for (const s of shown.values()) if (s.card) ui.push(onScreen(s));
   const seen = new Set();
-  for (const { id, x, y, s, no } of marks) {
+  for (const { id, x, y, s } of marks) {
     seen.add(id);
     let a = markEls.get(id);
     if (!a) {
@@ -622,15 +613,12 @@ export function placeMarks() {
       markEls.set(id, a);
     }
     a.title = byId[id]?.name || "";
-    a.classList.toggle("next", no === 1);
-    if (a.dataset.n !== String(no)) a.dataset.n = no;
     const [cx, cy] = at(s);
     a.classList.toggle("under", ui.some((u) => cx > u.left - 12 && cx < u.right + 12 && cy > u.top - 12 && cy < u.bottom + 12));
     a.style.transform = `translate(${cx}px, ${cy}px)`;
     $("svg", a).style.transform = `rotate(${Math.atan2(y - cy, x - cx)}rad)`;
   }
   for (const [id, a] of markEls) if (!seen.has(id)) { a.remove(); markEls.delete(id); }
-  placeGold();
 }
 // The camera, at the zoom it has, moved to put a node in the middle.
 function centreOn(id) {

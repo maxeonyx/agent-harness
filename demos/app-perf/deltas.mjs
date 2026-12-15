@@ -43,7 +43,7 @@
 // routes; and visible state: node elements (class, text, transform),
 // the SVG's non-empty paths in order (each one's pieces in any order: one
 // colour, so they draw the same), the offscreen marks with both
-// cameras made equal, title, gold list, bottom bar. It prints the first
+// cameras made equal, title, bottom bar. It prints the first
 // difference. Episodes also check that they did what they say (a join puts
 // two tasks in one project, the fold crossing folds), so a stream that
 // changed nothing cannot pass. Self-test: two Steps (an appearance and a
@@ -330,7 +330,6 @@ const READ = `async (cam, detail) => {
   if (cam) { Object.assign(C.cam, cam); D.placeMarks(); }
   s.marks = [...document.querySelectorAll("#marks > *")].map((e) => [e.className, e.textContent, e.style.cssText].join(" | ")).sort();
   s.title = document.title;
-  s.gold = [document.querySelector("#gold").hidden, document.querySelector("#gold").className, document.querySelector("#gold").textContent].join(" | ");
   s.bottom = document.querySelector("#bottom").textContent;
   s.empty = document.querySelector("#empty").hidden;
   out.as_of = v.as_of;
