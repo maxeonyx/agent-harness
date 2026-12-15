@@ -11,10 +11,10 @@
 # role in roles/, the engineer running a long `bash` (blue, the gear), the
 # others, each named for its role, waiting on Max (orange, the
 # microphone); and a chat that has started a designer and a max-advocate,
-# which wait on words. A screenshot of the map, framed to show every node,
-# goes to shots.ignore/map.png, and the page's own blobs are read: every
-# task whose role has an icon shows it. Fails if either check does. Takes
-# the brain down at the end.
+# which wait on words. Four screenshots of the map, each framed on a few
+# nodes so their icons can be read, go to shots.ignore/map-{1,2,3,4}.png,
+# and the page's own blobs are read: every task whose role has an icon
+# shows it. Fails if either check does. Takes the brain down at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 here=demos/role-icons
@@ -38,23 +38,31 @@ sleep 4
 
 # The page's own modules, as it loaded them.
 at='const at = (f) => performance.getEntriesByType("resource").map((e) => e.name).find((n) => n.endsWith("/" + f));'
-# Every node in view, as big as fits.
-frame="(async () => { $at"'
+# Nodes FROM to TO (or the end) of the map, left to right, as big as fits, from the
+# left edge: the view ends where the next node starts, so the last one's
+# label is in it and the next node is not.
+frame() { echo "(async () => { $at"'
   const [{ positions }, { glide }] = await Promise.all(["map.js", "camera.js"].map((f) => import(at(f))));
-  const bs = [...positions.values()], x0 = Math.min(...bs.map((b) => b.x)), x1 = Math.max(...bs.map((b) => b.x + b.w));
-  const y0 = Math.min(...bs.map((b) => b.y)), y1 = Math.max(...bs.map((b) => b.y + b.h)), W = innerWidth, H = innerHeight;
-  const k = Math.min(2.5, W * .9 / (x1 - x0), H * .7 / (y1 - y0));
-  await glide({ k, x: W / 2 - k * (x0 + x1) / 2, y: H / 2 - k * (y0 + y1) / 2 }, { T: 1 });
+  const all = [...positions.values()].sort((a, b) => a.x - b.x), from = '"$1"', to = Math.min('"${2:-Infinity}"', all.length), bs = all.slice(from, to);
+  const x0 = all[from].x - 30, x1 = to < all.length ? all[to].x - 30 : Math.max(...bs.map((b) => b.x + b.w)) + 300;
+  const W = innerWidth, H = innerHeight;
+  const y0 = Math.min(...bs.map((b) => b.y)) - 20, y1 = Math.max(...bs.map((b) => b.y + b.h)) + 20;
+  const k = Math.min(4, W / (x1 - x0), H * .8 / (y1 - y0));
+  await glide({ k, x: -k * x0, y: H / 2 - k * (y0 + y1) / 2 }, { T: 1 });
   return k.toFixed(2);
-})()'
+})()'; }
 check="(async () => { $at"'
   const [{ sessions }, { ROLE }, { byId }] = await Promise.all(["draw.js", "blobs.js", "map.js"].map((f) => import(at(f))));
   const shown = [...sessions].map(([id, s]) => [byId[id]?.role, s.mark ?? s.letter]);
   const wrong = shown.filter(([role, mark]) => ROLE !== undefined && Object.hasOwn(ROLE, role) ? mark !== role : true);
   return `${wrong.length ? "FAIL" : "PASS"}: ${shown.map(([r, m]) => `${r} shows ${m}`).join(", ")}`;
 })()'
-out=$(drive page --size 2200x700@2 sleep 4000 eval "$frame" sleep 1500 shot "$PWD/$shots/map.png" eval "$check")
+out=$(drive page --size 1400x500@2 sleep 4000 \
+  eval "$(frame 0 3)" sleep 1500 shot "$PWD/$shots/map-1.png" \
+  eval "$(frame 3 6)" sleep 1500 shot "$PWD/$shots/map-2.png" \
+  eval "$(frame 6 8)" sleep 1500 shot "$PWD/$shots/map-3.png" \
+  eval "$(frame 8)" sleep 1500 shot "$PWD/$shots/map-4.png" eval "$check")
 echo "$out" | grep -E "PASS|FAIL" || { echo "$out"; status=1; }
 echo "$out" | grep -q "PASS:" || status=1
-echo "map: $shots/map.png"
+echo "map: $shots/map-{1,2,3,4}.png"
 exit $status
