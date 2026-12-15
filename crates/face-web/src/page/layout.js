@@ -45,12 +45,8 @@ const BIG_HALF = 13;
 // straight. How stiffly a long line resists bending, against how hard it
 // pulls: a turn spreads over about sqrt(BEND) rows.
 const STIFF = 40, BEND = 4;
-// How hard a life's own line is pulled to its column, the mean of its
-// points' x: UP per point, for a line of up to about UPRIGHT points, and
-// UP · UPRIGHT shared out over a longer one. So a life with no reason to
-// lean stands upright, but a long life's lean costs what its size costs,
-// not its length: a bias it bends against at its ends, not a lane.
-const UP = 32, UPRIGHT = 100;
+// How hard a point reaching out past the widest row is pulled back in.
+const HINGE = 8;
 // A life's dots, from its first, share sides in runs of BAG, half each side,
 // shuffled; a dot with an odd line out sends it to its own.
 const BAG = 4;
@@ -196,11 +192,11 @@ function kinds(V, edges) {
 // runs straight between them where nothing is in its way; it is also a
 // beam, so where something is, it bends round it over several rows rather
 // than at a corner. A lifeline is a much stiffer spring, so a life runs
-// straight and its forks pack around it. It is also pulled to its own
-// column, so it runs upright: stiffness alone charges a lean of d over n
-// rows only d²/n, so a long life leant wherever its ends were pulled.
-// After each sweep, each life moves with all it started as one (`lives`).
-// Sets each node's x; each edge's hidden points, top down, as `mid`.
+// straight and its forks pack around it. The widest row, packed, sets the
+// width: a point that reaches out past where that row now spans is pulled
+// back in, by a hinge of HINGE. After each sweep, each life moves with all
+// it started as one (`lives`), the hinge on its points included. Sets each
+// node's x; each edge's hidden points, top down, as `mid`.
 // Returns the rows.
 function layered(V, edges) {
   const layers = [];
@@ -267,13 +263,14 @@ function layered(V, edges) {
     for (const v of L) v.x -= x / 2;
   }
   for (const L of layers) for (const v of L) v.nb = [...v.up, ...v.down];
-  const most = layers.reduce((m, L) => Math.max(m, L.length), 0), trees = lives(layers, gaps);
+  // The widest row, packed: it sets the width.
+  const packed = (r) => (layers[r].length ? layers[r][0].lo + layers[r].at(-1).hi + gaps[r].reduce((s, g) => s + g, 0) : 0);
+  const wide = layers.reduce((m, _, r) => (packed(r) > packed(m) ? r : m), 0), widest = layers[wide];
+  const most = layers.reduce((m, L) => Math.max(m, L.length), 0), trees = lives(layers, gaps, wide);
   const t = new Float64Array(most), w = new Float64Array(most);
   for (let it = 0; it < 24; it++) {
     const down = it % 2 === 0, both = it >= 10;
-    // Each line's column, as it stands: [sum of x, points].
-    const col = new Map();
-    for (const L of layers) for (const v of L) if (v.line != null) { const c = col.get(v.line) ?? col.set(v.line, [0, 0]).get(v.line); c[0] += v.x; c[1]++; }
+    const left = widest[0].x - widest[0].lo, right = widest.at(-1).x + widest.at(-1).hi;
     for (let j = 0; j < layers.length; j++) {
       const r = down ? j : layers.length - 1 - j, L = layers[r];
       if (!L.length) continue;
@@ -293,26 +290,29 @@ function layered(V, edges) {
             if (a.line === v.line && a.lu) { sx += B * (2 * a.x - a.lu.x); sw += B; }
             if (b.line === v.line && b.ld) { sx += B * (2 * b.x - b.ld.x); sw += B; }
           }
-          if (v.line != null) { const [s, c] = col.get(v.line), u = (UP * UPRIGHT) / (UPRIGHT + c); if (c > 1) { sx += (u * s) / c; sw += u; } }
           t[i] = sx / sw; w[i] = sw;
+          if (t[i] - v.lo < left) { t[i] = (sw * t[i] + HINGE * (left + v.lo)) / (sw + HINGE); w[i] += HINGE; }
+          else if (t[i] + v.hi > right) { t[i] = (sw * t[i] + HINGE * (right - v.hi)) / (sw + HINGE); w[i] += HINGE; }
         }
       }
       pava(L, t, w, gaps[r]);
     }
-    for (const move of trees) move();
+    for (const move of trees) move(widest[0].x - widest[0].lo, widest.at(-1).x + widest.at(-1).hi);
   }
   return layers;
 }
 // Each life with all it started, the lives started from its dots and
 // theirs, deepest first: a rigid body, so a sweep need not creep it point
 // by point to where its lines out pull it. Each moves, without bending, to
-// where its lines to the rest balance, if that fits in every row it spans;
+// where its lines to the rest balance, with the hinge on its points that
+// reach outside from..to (but a body holding the widest row, which sets
+// them), if that fits in every row it spans;
 // else it stays: it moves the whole way to sit alongside what is there, or
 // not at all, never part of the way. A hidden point belongs to the life its
 // line starts (for a start), otherwise to the life it leaves. Which lines
 // leave a body and which of its points meet a row neighbour outside it are
 // fixed once the rows are ordered, so they are found once.
-function lives(layers, gaps) {
+function lives(layers, gaps, wide) {
   const anc = new Map(), own = new Map();
   const above = (l) => anc.get(l) ?? anc.set(l, new Set([l, ...(l.from ? above(l.from.life) : [])])).get(l);
   for (const L of layers) for (const p of L) for (const l of above(p.life)) (own.get(l) ?? own.set(l, []).get(l)).push(p);
@@ -324,9 +324,14 @@ function lives(layers, gaps) {
       if (i > 0 && !inside(L[i - 1])) left.push([p, L[i - 1], g[i - 1]]);
       if (i + 1 < L.length && !inside(L[i + 1])) right.push([p, L[i + 1], g[i]]);
     }
-    return () => {
+    const sets = P.some((p) => p.rank === wide);
+    return (from, to) => {
       let f = 0, w = 0, lo = -Infinity, hi = Infinity;
       for (const [p, u, k] of out) { f += k * (u.x - p.x); w += k; }
+      if (!sets) for (const p of P) {
+        const e = Math.max(0, from + p.lo - p.x) - Math.max(0, p.x + p.hi - to);
+        if (e) { f += HINGE * e; w += HINGE; }
+      }
       for (const [p, u, g] of left) lo = Math.max(lo, u.x + g - p.x);
       for (const [p, u, g] of right) hi = Math.min(hi, u.x - g - p.x);
       const s = w && lo <= f / w && f / w <= hi ? f / w : 0;

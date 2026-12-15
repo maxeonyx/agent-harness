@@ -3,7 +3,8 @@
 # Lays out every area of Max's map twice, with main's layout.js and this
 # clone's, and measures each against properties 1 and 2 of the graph's
 # layout (width set by the widest section; no tilt) and against what must
-# stay as good (straight lines, no wiggle, crossings): see measure.mjs.
+# stay as good (straight lines, no wiggle, no shallow X, crossings, no
+# line reaching past its ends): see measure.mjs.
 # VIEW is a saved GET /view; without one it saves the home brain's, read-
 # only. capture.mjs turns it into the nodes the map lays out, in a headless
 # Chromium on the home brain's face, read-only; measure.mjs then runs in
