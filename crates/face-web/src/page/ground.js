@@ -139,8 +139,12 @@ settles.observe(winEl);
 // the log costs stays that of a few screens, however long the log grows. A
 // block is born running it, and a scroll and a change of the log's size are
 // each heard before the frame that shows them is painted, so no frame shows
-// a block in view without it. A scroll moves the near ones alone; a change
-// of size, which may bring blocks, marks every block.
+// a block in view without it. A scroll moves the near ones alone: it starts
+// the timelines of the blocks it brings near in its frame's animation
+// callbacks, and stops those it leaves once that frame is painted. Either
+// done in the scroll event, or a stop before the paint, ends a finger's
+// fling in Chromium (demos/page-bottom). A change of size, which may bring
+// blocks, marks every block.
 const holders = [logEl, $(".sheet", panel)];
 let near = new Set();
 function nearOnly(everyBlock) {
@@ -156,10 +160,15 @@ function nearOnly(everyBlock) {
     for (let i = from; i < to; i++) now.add(c[i]);
     if (everyBlock) for (let i = 0; i < c.length; i++) if (i < from || i >= to) c[i].classList.add("far");
   }
-  for (const b of near) if (!now.has(b)) b.classList.add("far");
+  const left = [...near].filter((b) => !now.has(b));
+  setTimeout(() => { for (const b of left) if (!near.has(b)) b.classList.add("far"); });
   for (const b of now) b.classList.remove("far");
   near = now;
 }
-scrollEl.addEventListener("scroll", () => nearOnly(false), { passive: true });
+let moved = false;
+scrollEl.addEventListener("scroll", () => {
+  if (!moved) requestAnimationFrame(() => { moved = false; nearOnly(false); });
+  moved = true;
+}, { passive: true });
 const grows = new ResizeObserver(() => nearOnly(true));
 for (const el of [scrollEl, ...holders]) grows.observe(el);
