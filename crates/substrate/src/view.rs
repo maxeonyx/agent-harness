@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -96,18 +96,12 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
             self.shipped = Some(view.clone());
             return Some(Down::View(view));
         };
-        let set: Vec<(K, R)> = view
-            .rows
-            .iter()
-            .filter(|(k, r)| shipped.rows.get(*k) != Some(*r))
+        let (set, gone) = diff(&shipped.rows, &view.rows);
+        let set: Vec<(K, R)> = set
+            .into_iter()
             .map(|(k, r)| (k.clone(), r.clone()))
             .collect();
-        let gone: Vec<K> = shipped
-            .rows
-            .keys()
-            .filter(|k| !view.rows.contains_key(*k))
-            .cloned()
-            .collect();
+        let gone: Vec<K> = gone.into_iter().cloned().collect();
         let standing = (view.standing != shipped.standing).then(|| view.standing.clone());
         let step = Step {
             as_of: view.as_of,
@@ -138,25 +132,76 @@ impl<K: Ord, R, F> Mirror<K, R, F> {
     pub fn view(&self) -> Option<&View<K, R, F>> {
         self.view.as_ref()
     }
+}
 
-    /// Take in what the decider shipped. A step for a view this mirror
-    /// does not hold is ignored: the decider ships a whole view on connect.
-    pub fn apply<L>(&mut self, down: Down<K, R, F, L>) {
+impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
+    /// Take in what the decider shipped, and say which rows changed: each
+    /// key whose row differs from the one held before, set or gone, once,
+    /// in key order. For a view, that is each key whose row it holds with
+    /// another value than the view held, and each key the view held that
+    /// it lacks; with no view held, every key it holds. For a step, each
+    /// key it sets to another value than the one held, and each key it
+    /// removes that was held. A step for a view this mirror does not hold
+    /// is ignored and changes nothing: the decider ships a whole view on
+    /// connect.
+    pub fn apply<L>(&mut self, down: Down<K, R, F, L>) -> Vec<K> {
         match down {
-            Down::View(view) => self.view = Some(view),
-            Down::Step(step) => {
-                if let Some(view) = &mut self.view {
-                    view.as_of = step.as_of;
-                    if let Some(standing) = step.standing {
-                        view.standing = standing;
+            Down::View(view) => {
+                let changed = match &self.view {
+                    None => view.rows.keys().cloned().collect(),
+                    Some(held) => {
+                        let (set, gone) = diff(&held.rows, &view.rows);
+                        let mut keys: Vec<K> = set
+                            .into_iter()
+                            .map(|(k, _)| k)
+                            .chain(gone)
+                            .cloned()
+                            .collect();
+                        keys.sort();
+                        keys
                     }
-                    for key in step.gone {
-                        view.rows.remove(&key);
-                    }
-                    view.rows.extend(step.set);
-                }
+                };
+                self.view = Some(view);
+                changed
             }
-            Down::Live(_) => {}
+            Down::Step(step) => {
+                let Some(view) = &mut self.view else {
+                    return Vec::new();
+                };
+                view.as_of = step.as_of;
+                if let Some(standing) = step.standing {
+                    view.standing = standing;
+                }
+                let mut changed = BTreeSet::new();
+                for key in step.gone {
+                    if view.rows.remove(&key).is_some() {
+                        changed.insert(key);
+                    }
+                }
+                for (key, row) in step.set {
+                    if view.rows.get(&key) != Some(&row) {
+                        changed.insert(key.clone());
+                        view.rows.insert(key, row);
+                    }
+                }
+                changed.into_iter().collect()
+            }
+            Down::Live(_) => Vec::new(),
         }
     }
+}
+
+/// How `new` differs from `old`: each key whose row `new` holds with
+/// another value than `old` (or that `old` lacks), with that row; and each
+/// key `old` holds that `new` lacks. Both in key order, each key once.
+fn diff<'a, K: Ord, R: PartialEq>(
+    old: &'a BTreeMap<K, R>,
+    new: &'a BTreeMap<K, R>,
+) -> (Vec<(&'a K, &'a R)>, Vec<&'a K>) {
+    let set = new
+        .iter()
+        .filter(|(k, r)| old.get(*k) != Some(*r))
+        .collect();
+    let gone = old.keys().filter(|k| !new.contains_key(*k)).collect();
+    (set, gone)
 }

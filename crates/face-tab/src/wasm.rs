@@ -121,15 +121,20 @@ pub extern "C" fn say(handle: u32, clock: f64) {
 }
 
 /// Take in a message from the brain: `{"live"}` if it was live progress
-/// to show, else `{}` and the view has moved on.
+/// to show, `{"fresh": true}` if it was a whole view (the link is new),
+/// else `{}`, and the view has moved on: [`changed`] says how.
 #[unsafe(no_mangle)]
 pub extern "C" fn down(handle: u32) {
     let text = input();
     with_tab(handle, |tab| match serde_json::from_slice::<Down>(&text) {
-        Ok(down) => match tab.down(down) {
-            Some(live) => json!({ "live": live }),
-            None => json!({}),
-        },
+        Ok(down) => {
+            let fresh = matches!(down, harness_substrate::Down::View(_));
+            match tab.down(down) {
+                Some(live) => json!({ "live": live }),
+                None if fresh => json!({ "fresh": true }),
+                None => json!({}),
+            }
+        }
         Err(e) => json!({ "error": format!("not a view: {e}") }),
     });
 }
@@ -160,11 +165,24 @@ pub extern "C" fn writes(handle: u32) {
     with_tab(handle, |tab| json!(tab.writes()));
 }
 
-/// The view held: `{"as_of", "standing", "rows"}`, or `null` before one
-/// has arrived.
+/// The rows that changed since the last call: `{"as_of", "set": [[key,
+/// row]...], "gone": [key...]}`, written from the rows held without a copy.
 #[unsafe(no_mangle)]
-pub extern "C" fn view(handle: u32) {
-    with_tab(handle, |tab| json!(tab.view()));
+pub extern "C" fn changed(handle: u32) {
+    let out = TABS.with_borrow_mut(|tabs| {
+        let tab = tabs.get_mut(handle as usize).and_then(Option::as_mut)?;
+        Some(match tab.changed() {
+            Some(changed) => serde_json::to_vec(&changed),
+            None => Ok(json!({ "error": "no view has arrived" })
+                .to_string()
+                .into_bytes()),
+        })
+    });
+    match out {
+        Some(Ok(bytes)) => IO.set(bytes),
+        Some(Err(e)) => error(e),
+        None => error("no such tab"),
+    }
 }
 
 /// Where record `n` stands: `"pending"`, `"included"`, or
