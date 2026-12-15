@@ -35,10 +35,10 @@ export function callActionsOf(call) {
 }
 // Its loop would go on without Max: it is not waiting on him, paused or
 // finished.
-const runsOnItsOwn = (t) => !["max", "held", "parked", "done"].includes(t.waiting?.kind);
+const runsOnItsOwn = (t) => !["max", "held", "stopped", "done"].includes(t.waiting?.kind);
 // Its own turn is under way, so Stop interrupts it: a turn has begun and
 // not ended with it waiting on Max, on what it listens to, or finished.
-const midTurn = (t) => !!t.turn && !["starting", "parked", "max", "listening", "done"].includes(t.waiting?.kind);
+const midTurn = (t) => !!t.turn && !["starting", "stopped", "max", "listening", "done"].includes(t.waiting?.kind);
 // What an action list looks like, to know when to draw it again.
 export const actionsKey = (list) => list.map((a) => `${a.label}:${a.title}`).join("|");
 

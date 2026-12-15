@@ -427,8 +427,16 @@ pub enum Rejected {
     Detached,
     /// Routed to a task or limb it does not concern.
     NotForTask,
-    /// A quote that is not Max's words heard by the task quoting them.
+    /// A quote that is not Max's words heard by the task quoting them, or a
+    /// done or abandon on his say-so ([`crate::task::TaskEvent::Close`], an
+    /// abandon's `said`) citing words he did not say to that task, or that
+    /// none of its requests has read.
     Unheard,
+    /// About Max's words a task has not read, when a request has read them
+    /// all: an interrupt with none of his words waiting
+    /// ([`crate::task::Drain::Interrupt`]), or taking back words a request
+    /// has rendered ([`crate::task::TaskEvent::Unsent`]).
+    Read,
     /// Its author may not state it, or it comes from a replica that is no
     /// one's, or claims Max had seen a view the brain has not yet shown.
     Author,
@@ -443,8 +451,8 @@ pub enum Rejected {
     /// parse.
     Malformed(ValueId),
     /// The change would leave an autonomous task waiting on nothing, so it
-    /// would never move again: mark it done ([`crate::delivery::Prompt::Done`]),
-    /// or say something with the change.
+    /// would never move again: say something with the change, or abandon
+    /// it.
     Idle,
     /// A message to a task that is not its sender's kin: not its owner, a
     /// live agent it started, or another of Max's chats when it is one
@@ -508,11 +516,12 @@ impl std::fmt::Display for Rejected {
             Rejected::Redefined => "a limb's new version changes its host or kind",
             Rejected::Detached => "not on the task's chain",
             Rejected::NotForTask => "does not concern what it is routed to",
-            Rejected::Unheard => "quotes words Max did not say to the quoting task",
+            Rejected::Unheard => "quotes or cites words Max did not say to the task",
+            Rejected::Read => "a request has already read his words",
             Rejected::Author => "its author may not state it",
             Rejected::Minted => "creates something under an id its event did not mint",
             Rejected::Idle => {
-                "the task would wait on nothing; mark it done, or say something with the change"
+                "the task would wait on nothing; say something with the change, or abandon it"
             }
             Rejected::Unreachable => "a message to a task its sender cannot reach",
         };

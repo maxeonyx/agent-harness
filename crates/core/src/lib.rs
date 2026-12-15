@@ -233,13 +233,15 @@
 //!   Thinking -->|"the turn ended, with words or news already waiting:<br/>Task::turn_ended"| Ready
 //!   Thinking -->|"the turn ended in a user-facing task:<br/>Task::turn_ended"| AwaitingMax
 //!   Thinking -->|"the turn ended in a standing task,<br/>or in an autonomous or closing one with a background call running:<br/>Task::turn_ended"| Listening
-//!   Thinking -->|"the turn ended after Max parked it:<br/>Task::turn_ended, after Prompt::Park"| Parked
+//!   Thinking -->|"Max stopped it: the request is cut<br/>Drain::Stop, Task::drained"| Stopped
+//!   Acting -->|"Max stopped it, and its round's calls have stopped:<br/>Drain::Stop, Task::drained"| Stopped
+//!   Acting -->|"Max interrupted, his words waiting: the round moves to the background<br/>Drain::Interrupt, Task::drained"| Ready
 //!   AwaitingMax -->|"Max's words or other news arrive:<br/>Task::woken, woken_by"| Ready
 //!   Listening -->|"words, news, or a background call settling:<br/>Task::woken, woken_by"| Ready
-//!   Parked -->|"Max resumes it:<br/>Prompt::Resume, Task::deliver"| Ready
+//!   Stopped -->|"his new words, an interrupt sending what he queued, or a move back:<br/>Task::deliver, Drain::Interrupt, Task::back"| Ready
 //! ```
 //!
-//! `Task::turn_ended` and `Task::drained` decide what follows a round, so every path out of one goes through them; a compaction with a report ends a turn the same way. A drain ([`task::Drain`]) replaces what `Task::drained` would do: `Drain::ToMax` goes to AwaitingMax, `Drain::Abandon` is drawn in the brain's "Stopping a task", and `Drain::Fail` interrupts its calls and ends the task Failed once they have settled. A compaction without a report keeps the phase, a change of mode makes a waiting task choose its wait again (`Task::wait`), and a move back (`Task::back`) puts a waiting task in Ready, or in AwaitingMax when it lands on a turn's end; none of these is drawn.
+//! `Task::turn_ended` and `Task::drained` decide what follows a round, so every path out of one goes through them; a compaction with a report ends a turn the same way. A drain ([`task::Drain`]) replaces what `Task::drained` would do: `Drain::Stop` goes to Stopped and `Drain::Interrupt` to Ready (an interrupt's cut request is the Thinking-to-Ready edge), `Drain::ToMax`, before them, to AwaitingMax, `Drain::Abandon` is drawn in the brain's "Stopping a task", and `Drain::Fail` interrupts its calls and ends the task Failed once they have settled. A compaction without a report keeps the phase, a change of mode makes a waiting task choose its wait again (`Task::wait`), and a move back (`Task::back`) puts a waiting task in Ready, or in AwaitingMax when it lands on a turn's end; none of these is drawn.
 //!
 //! # Lifecycle of a request
 //!

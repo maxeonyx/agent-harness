@@ -486,6 +486,7 @@ fn main() {
             TaskEvent::Drain(Drain::Abandon {
                 by: Abandoner::Max,
                 within: 30_000,
+                said: None,
             }),
         )],
     };

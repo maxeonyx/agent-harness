@@ -55,7 +55,7 @@ export function look(t) {
     case "starting": return { cls: "starting", text: w.limbs.length ? `Making ${w.limbs.join(", ")}` : "Starting" };
     case "harness": return { cls: "working" + stopping, text: "In the harness" + since };
     case "held": { const h = heldBy(t); return { cls: "paused", text: h && h !== t ? `Paused with ${h.name}` : "Paused" }; }
-    case "parked": return { cls: "paused", text: "Parked" + since };
+    case "stopped": return { cls: "paused", text: "Stopped" + since };
     case "limited": return { cls: "stuck", text: `Limited until ${when(w.until)}` };
     case "capped": return { cls: "stuck", text: `At your cap until ${when(w.until)}` };
     case "signedOut": return { cls: "stuck", text: "Waits for a sign-in" };
@@ -103,7 +103,7 @@ export function stateOf(t) {
     case "max": return "max";
     case "done": return ended(t);
     case "starting": return "starting";
-    case "held": case "parked": return "paused";
+    case "held": case "stopped": return "paused";
     case "limited": case "capped": case "signedOut": return "held";
     case "listening": return "listening";
   }

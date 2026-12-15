@@ -193,9 +193,9 @@ struct Open {
     requests: OrdMap<EntryId, ModelCallId>,
     /// The model call whose response made each agent call.
     made_in: OrdMap<CallId, ModelCallId>,
-    /// The heads at which an interrupt ended a task's turn: where Max's
-    /// next words begin a turn, as after an answer.
-    interrupted: OrdSet<EntryId>,
+    /// The heads at which Max's stop or interrupt ended a task's turn, and
+    /// which it was: where his next words begin a turn, as after an answer.
+    interrupted: OrdMap<EntryId, Draining>,
     /// The agent calls whose work changed a resource: each change's call,
     /// or the agent call its background work runs under.
     changed: OrdSet<CallId>,
@@ -458,9 +458,9 @@ pub enum Waiting {
     Paused {
         since: Timestamp,
     },
-    /// Parked: it brought its work to a safe point and waits for Max to
-    /// resume it.
-    Parked {
+    /// Stopped by Max ([`Phase::Stopped`]): it waits for his next act on
+    /// its loop, and nothing else moves it.
+    Stopped {
         since: Timestamp,
     },
     /// On the account: ready, and every task waits with it.
@@ -601,11 +601,12 @@ impl State {
     /// Store a task's new state, and whether it is still open.
     fn put(&mut self, task: Task) {
         if let Some(old) = self.tasks.get(&task.id)
-            && matches!(old.drain(), Some(Draining::ToMax))
+            && let Some(drain @ (Draining::ToMax | Draining::Stopping | Draining::Interrupting)) =
+                old.drain()
             && task.drain().is_none()
             && let Some(head) = task.head()
         {
-            self.open.interrupted.insert(head);
+            self.open.interrupted.insert(head, drain.clone());
         }
         if task.is_done() {
             self.open.tasks.remove(&task.id);
@@ -1153,11 +1154,20 @@ impl State {
                     content: Content::Words(_) | Content::Prompt(Prompt::Done),
                     ..
                 })
+                // An abandon on his say-so carries his words, which the fold
+                // checks; one without them is his own act.
                 | Fact::Task(
                     _,
-                    TaskEvent::Drain(Drain::Abandon {
-                        by: Abandoner::Max, ..
-                    }),
+                    TaskEvent::Drain(
+                        Drain::Stop
+                        | Drain::Interrupt
+                        | Drain::Abandon {
+                            by: Abandoner::Max,
+                            said: None,
+                            ..
+                        },
+                    )
+                    | TaskEvent::Unsent(_),
                 )
                 | Fact::Focus(_)
                 | Fact::Seen(_)
@@ -1223,11 +1233,17 @@ impl State {
                     TaskEvent::Drain(drain) => matches!(
                         drain,
                         Drain::ToMax { .. }
+                            | Drain::Stop
+                            | Drain::Interrupt
                             | Drain::Abandon {
                                 by: Abandoner::Max,
+                                said: None,
                                 ..
                             }
                     ),
+                    // His words make a done; his agent marks it.
+                    TaskEvent::Close { .. } => false,
+                    TaskEvent::Unsent(_) => true,
                     TaskEvent::Expired => false,
                     TaskEvent::Moved(movement) => matches!(movement, Move::Back { .. }),
                     TaskEvent::Described(_) | TaskEvent::Looked(_) | TaskEvent::Moving(_) => false,
@@ -1563,6 +1579,51 @@ impl State {
                     return Err(Rejected::Detached);
                 }
             }
+            TaskEvent::Drain(Drain::Interrupt) => {
+                if self.unread_words(task).is_empty() {
+                    return Err(Rejected::Read);
+                }
+            }
+            // His words are what ends the work, so the agent names them; an
+            // owner's abandon is no one's words.
+            TaskEvent::Drain(Drain::Abandon {
+                by,
+                said: Some(said),
+                ..
+            }) => {
+                if *by != Abandoner::Max {
+                    return Err(Rejected::Author);
+                }
+                if !self.read_words(task, *said) {
+                    return Err(Rejected::Unheard);
+                }
+            }
+            TaskEvent::Close { said } => {
+                if !self.read_words(task, *said) {
+                    return Err(Rejected::Unheard);
+                }
+                let scopes = task.awaited().map(Scope::Spawn);
+                if !task.background.is_empty()
+                    || scopes
+                        .into_iter()
+                        .any(|s| self.members(s).any(|t| !t.is_done()))
+                {
+                    return Err(Rejected::Busy);
+                }
+            }
+            // Only his own words, and only while no request has read them.
+            TaskEvent::Unsent(delivery) => {
+                let delivered = self.deliveries.get(delivery).ok_or(Rejected::Unknown)?;
+                if delivered.delivery.to != id {
+                    return Err(Rejected::NotForTask);
+                }
+                if !self.unread_words(task).iter().any(|(d, _)| d == delivery) {
+                    return Err(match (&delivered.by, &delivered.delivery.content) {
+                        (Author::Max, Content::Words(_)) => Rejected::Read,
+                        _ => Rejected::Author,
+                    });
+                }
+            }
             TaskEvent::Drain(Drain::ToMax { turn }) => {
                 let named = self.model_calls.get(turn).ok_or(Rejected::Unknown)?;
                 if named.call.task != id {
@@ -1586,6 +1647,7 @@ impl State {
             TaskEvent::Drain(Drain::Abandon {
                 by: Abandoner::Owner,
                 within,
+                ..
             }) => {
                 let owner = self.owner(id).and_then(|o| self.tasks.get(&o));
                 match owner.and_then(Task::drain) {
@@ -1598,10 +1660,12 @@ impl State {
                     }
                     Some(Draining::Failing(_)) => {}
                     // Its owner stopped the spawn it is a member of.
-                    Some(Draining::ToMax) | None
+                    Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting) | None
                         if matches!(task.scope, Scope::Spawn(spawn)
                             if self.calls.get(&spawn).is_some_and(|c| c.abandoned)) => {}
-                    Some(Draining::ToMax) | None => return Err(Rejected::NotForTask),
+                    Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting) | None => {
+                        return Err(Rejected::NotForTask);
+                    }
                 }
             }
             _ => {}
@@ -1804,15 +1868,17 @@ impl State {
         }
     }
 
-    /// Whether Max's interrupt ended a turn at `entry`, the head it left.
-    pub fn interrupted(&self, entry: EntryId) -> bool {
-        self.open.interrupted.contains(&entry)
+    /// How Max ended a turn at `entry`, the head it left, if he stopped or
+    /// interrupted it: [`Draining::Stopping`], [`Draining::Interrupting`],
+    /// or in records from before [`Draining::ToMax`].
+    pub fn interrupted(&self, entry: EntryId) -> Option<&Draining> {
+        self.open.interrupted.get(&entry)
     }
 
     /// Whether a model turn ended at `entry`: a response that ended it, a
     /// compaction's report, or the head an interrupt left.
     pub(crate) fn ended_turn(&self, entry: EntryId) -> bool {
-        self.interrupted(entry)
+        self.interrupted(entry).is_some()
             || self.reported(entry)
             || self.response(entry).is_some_and(|m| {
                 matches!(
@@ -3566,8 +3632,14 @@ impl State {
                     .copied()
                     .collect()
             }
-            Some(Draining::ToMax) => (step.outstanding.iter())
+            Some(Draining::ToMax | Draining::Stopping) => (step.outstanding.iter())
                 .filter(|c| self.open.scopes.contains_key(&Scope::Spawn(**c)) || self.held(**c))
+                .copied()
+                .collect(),
+            // Every call of the round at once, but a wait, which his words
+            // settle instead.
+            Some(Draining::Interrupting) => (step.outstanding.iter())
+                .filter(|c| self.calls.get(c).is_none_or(|r| r.waits.is_none()))
                 .copied()
                 .collect(),
             Some(_) => Vec::new(),
@@ -3590,6 +3662,22 @@ impl State {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether Max said `words` to `task` and one of its requests has read
+    /// them.
+    pub fn read_words(&self, task: &Task, words: ValueId) -> bool {
+        let his = |d: &DeliveryId| {
+            self.deliveries.get(d).is_some_and(|d| {
+                d.delivery.to == task.id
+                    && d.by == Author::Max
+                    && d.delivery.content == Content::Words(words)
+            })
+        };
+        (self.model_calls.values())
+            .filter(|m| m.call.task == task.id)
+            .flat_map(|m| &m.call.renders)
+            .any(|r| matches!(&r.from, Rendered::Delivery(d) if his(d)))
     }
 
     /// Messages to the task that no request has read yet, oldest first: of
@@ -3725,7 +3813,7 @@ impl State {
                 background: t.background.clone(),
                 since,
             },
-            Phase::Parked => Waiting::Parked { since },
+            Phase::Stopped => Waiting::Stopped { since },
         })
     }
 
@@ -3843,12 +3931,15 @@ impl State {
             if let Some(live) = task.live()
                 && live.drain.is_none()
             {
-                let asked = live.parking.is_some() || live.phase == Phase::Parked;
+                // A task he stopped is moved on by him alone; one that
+                // parked, by a resume.
+                let parking = live.parking.is_some() || live.parked;
+                let asked = parking || live.phase == Phase::Stopped;
                 match self.pause(task.id) {
                     Some((Pause::Park, _)) if !asked && task.mid_loop() && !self.scoped(task) => {
                         todo.push(Todo::Park(task.id));
                     }
-                    None if asked => todo.push(Todo::Resume(task.id)),
+                    None if parking => todo.push(Todo::Resume(task.id)),
                     _ => {}
                 }
             }
@@ -3975,9 +4066,10 @@ fn interrupts(id: CallId, call: &Call, readers: &[&Task]) -> bool {
     }
     readers.iter().all(|t| match t.drain() {
         None => false,
-        Some(Draining::ToMax) => {
+        Some(Draining::ToMax | Draining::Stopping) => {
             matches!(t.phase(), Some(Phase::Acting(step)) if step.outstanding.contains(&id))
         }
+        Some(Draining::Interrupting) => false,
         Some(Draining::Abandoning(s)) => !s.tidying || s.hard,
         Some(Draining::Failing(_)) => true,
     })

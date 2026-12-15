@@ -3,7 +3,7 @@ import { act, can } from "./tab.js";
 import { byId, glyph, isDone, look, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
-import { dictate, dictation, editMessage, modelName, readOnly, say, sending } from "./compose.js";
+import { dictate, dictation, editMessage, modelName, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
 import { renderSheet, sheetMoved, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
 
@@ -875,7 +875,9 @@ function renderTail(s, t) {
   // Not read yet: dashed, until the request that reads it.
   for (const p of t.pending || []) {
     const when = `${clock(p.at)}${p.from ? `, from ${p.from}` : ""}, not read yet`;
-    parts.push(p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words"));
+    const words = p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words");
+    if (p.id) words.append(moves([["undo", "Take back", "Take these words back before it reads them: they go back into your draft", () => takeBack(t.id, p.id, p.content)]]));
+    parts.push(words);
   }
   // Sent from this tab, and not yet taken by a brain.
   const unsent = sending(t.id);
