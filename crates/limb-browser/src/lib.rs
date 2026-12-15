@@ -21,9 +21,10 @@
 //! limb lets a script use only its own task's tabs and Max's: the tabs
 //! passed to him, and those he opened himself, which no call holds and no
 //! script can close. A popup a held tab opened (its opener, through any
-//! popups between) is that tab's holder's. A tab is a resource of kind `tab`, named by its
-//! target id, whose version is its URL: a result that read a tab observes
-//! it, so Max navigating the tab is a notice at the agent's next turn.
+//! popups between) is that tab's holder's. A tab is a resource of kind
+//! `tab`, named by its target id, whose version is its URL: a result that
+//! read a tab observes it, so Max navigating the tab is a notice at the
+//! agent's next turn.
 //!
 //! The tools read pages with scripts rather than pictures: `browser` runs
 //! a script that drives tabs in a QuickJS sandbox ([`harness_script`]),
