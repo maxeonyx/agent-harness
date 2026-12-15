@@ -4,7 +4,7 @@
 // painting is kept (IndexedDB, KEEP of them, the least recently used going first) under the build
 // the page's files were served as, so a reload, or a return to a chat, paints nothing; a deploy
 // changes the build, and paintings kept for another build are deleted when this worker starts.
-import { load, paintInto, settle, veilFacts } from "./theme.js";
+import { faces as faceFiles, load, paintInto, settle, veilFacts } from "./theme.js";
 
 // What a job may read from its painting, by name.
 const DERIVE = {
@@ -66,7 +66,7 @@ function face(theme) {
   const d = theme.display;
   if (!faces.has(d.family)) {
     const url = (file) => `url(${new URL(`./${file}`, import.meta.url)})`;
-    faces.set(d.family, Promise.all(d.files.map((file) => new FontFace(d.family, url(file), { weight: d.weights }).load()))
+    faces.set(d.family, Promise.all(faceFiles(d, url).map((f) => f.load()))
       .then((loaded) => { for (const f of loaded) self.fonts.add(f); return true; })
       .catch((e) => { faces.delete(d.family); warn(d.family, `${d.family} didn't load, so a ground lettering in it falls back: ${e}`); return false; }));
   }

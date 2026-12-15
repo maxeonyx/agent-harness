@@ -4,7 +4,8 @@
 // A theme is the module theme-<name>.js, whose default export is
 //   { name, about, palette, display, slots, paint(ctx, scene) }
 // palette holds design.rs's `Palette` fields as hex colours (figure: four); display its `Face`
-// ({ family, files, weights, bold, axes }), its files served beside this module as page files; slots the identities'
+// ({ family, files, weights, bold, axes }), its files served beside this module as page files (see
+// `faces`); slots the identities'
 // places in the theme's range of colour, in [0, 1), in the order checked by eye: slot 0 the area's
 // main agent, then each next agent as far from those before as the art allows.
 //
@@ -42,6 +43,14 @@
 // display.weights is the weight range its files cover, as FontFace takes it. A face shipped as one
 // static file declares "400 700", the weights the window sets it at, so a browser sets the file as it
 // is at both: declared lighter than the window asks for, a browser may thicken it with a synthetic bold.
+
+// A display face's FontFaces, one per file. A file is its name, or { file, ...descriptors } for one
+// that covers only part of the face: Pixel takes its digits from another pixel face, as
+// { file, unicodeRange, sizeAdjust }, since Pixelify Sans's 5 and 9 read as S and 8.
+export function faces(d, url) {
+  return d.files.map((f) => typeof f === "string" ? { file: f } : f)
+    .map(({ file, ...part }) => new FontFace(d.family, url(file), { weight: d.weights, ...part }));
+}
 
 // FNV-1a over the seed string, so an agent's id always gives the same number.
 export function hash(str) {
@@ -426,10 +435,11 @@ export async function wear(el, theme) {
   s.setProperty("--display-bold", String(d.bold));
   s.setProperty("--display-var", d.axes ?? "normal");
   if (![...document.fonts].some((f) => f.family.replace(/"/g, "") === d.family)) {
-    for (const file of d.files) document.fonts.add(new FontFace(d.family, `url(${new URL(`./${file}`, import.meta.url)})`, { weight: d.weights }));
+    for (const f of faces(d, (file) => `url(${new URL(`./${file}`, import.meta.url)})`)) document.fonts.add(f);
   }
-  // A face that fails to load leaves the fallback: the page never waits on it.
-  await document.fonts.load(`${d.bold} 34px "${d.family}"`).catch(() => {});
+  // A face that fails to load leaves the fallback: the page never waits on it. The text names a
+  // digit too, so a face split by range has every file in before a title is measured.
+  await document.fonts.load(`${d.bold} 34px "${d.family}"`, "Aa0").catch(() => {});
 }
 
 // paintInto's time is the script's alone: the browser rasters the canvas, and runs shaders, later,

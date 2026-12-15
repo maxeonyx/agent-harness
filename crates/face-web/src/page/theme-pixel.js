@@ -48,7 +48,12 @@ const SCENES = [
 export default {
   name: "pixel",
   about: "A sunlit coast as 16-colour game art of about 1990: cliffs, sea and clouds in chunky pixels and ordered dither, each agent a different time of day.",
-  display: { family: "Pixelify Sans", files: ["font-pixelify-sans.woff2"], weights: "400 700", bold: 600, axes: null },
+  // Digits from Jersey 15 (Sarah Cadigan-Fried, OFL), lifted to Pixelify's cap height: Pixelify's own
+  // 5 and 9 read as S and 8 in a title ("$25,000"), at every size.
+  display: {
+    family: "Pixelify Sans", weights: "400 700", bold: 600, axes: null,
+    files: ["font-pixelify-sans.woff2", { file: "font-jersey-15.woff2", unicodeRange: "U+0030-0039", sizeAdjust: "115%" }],
+  },
   palette: {
     paper: "#f0f1ee", tint: "#f8f9f6", line: "#d8dcd9",
     // The cover ink and the quiet text's set the veil, a shade lighter than the reading ink, so
