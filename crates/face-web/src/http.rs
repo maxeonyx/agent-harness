@@ -1,18 +1,53 @@
 //! Just enough HTTP/1.1 for one page, its wasm, its contexts and its two
 //! sockets (the tab's link and dictation): each request answered on its
-//! own connection. Nothing is posted: what a tab says goes up its link,
-//! except an error report, which is a GET, as the link may be what failed.
+//! own connection. A GET only reads; a request that changes anything is a
+//! POST (an error report, a sign-in) or one of the sockets, which only the
+//! page's script can open. What a page embeds, an agent's `<img>` or a link
+//! Max follows, can only GET, so it can change nothing. A POST's body is
+//! never read: what it says is in its query.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 
 pub struct Request {
+    /// Whether it is a POST; otherwise it is a GET.
+    pub post: bool,
     pub path: String,
     query: String,
     /// `Sec-WebSocket-Key`, when the request asks to become a WebSocket.
     pub websocket_key: Option<String>,
+    host: Option<String>,
+    forwarded_host: Option<String>,
+    origin: Option<String>,
+    fetch_site: Option<String>,
+    fetch_dest: Option<String>,
 }
 
 impl Request {
+    /// Whether a page of another site sent this request, as Max's browser
+    /// says. Whoever reaches the face can act as Max, and a page he has open
+    /// elsewhere can reach it through his browser: a WebSocket is not held to
+    /// CORS, and a GET runs whether or not the page may read the answer. So
+    /// the face answers only its own page, and a tab opened on it from
+    /// elsewhere. A request is another site's when its `Origin` is not the
+    /// host it was sent to, or when the browser marks it as from another site
+    /// (`Sec-Fetch-Site`) and it is not a tab opening the page
+    /// (`Sec-Fetch-Dest: document`): a frame of the page inside another
+    /// site's would work for clicks that site steers. The host it was sent to
+    /// is a proxy's `X-Forwarded-Host` when it names one, as Caddy does when
+    /// it sends its upstream's as `Host`; a page cannot set that header on
+    /// another site's request without a preflight, which the face refuses.
+    /// A client that is not a browser sends none of these, and is answered.
+    pub fn sent_by_another_site(&self) -> bool {
+        let origin_elsewhere = self.origin.as_deref().is_some_and(|origin| {
+            let authority = origin.split_once("://").map_or(origin, |(_, a)| a);
+            Some(authority) != self.forwarded_host.as_deref().or(self.host.as_deref())
+        });
+        let fetched_from_elsewhere =
+            matches!(self.fetch_site.as_deref(), Some("cross-site" | "same-site"))
+                && !(self.fetch_dest.as_deref() == Some("document") && self.path == "/");
+        origin_elsewhere || fetched_from_elsewhere
+    }
+
     /// A query parameter's value, undecoded.
     pub fn query(&self, name: &str) -> Option<&str> {
         self.query.split('&').find_map(|p| {
@@ -31,14 +66,20 @@ pub fn read_request<S: Read + Write>(stream: S) -> io::Result<(Request, S)> {
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
-    let (Some("GET"), Some(target)) = (parts.next(), parts.next()) else {
-        return Err(invalid("not a GET"));
+    let (Some(method @ ("GET" | "POST")), Some(target)) = (parts.next(), parts.next()) else {
+        return Err(invalid("not a GET or a POST"));
     };
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut request = Request {
+        post: method == "POST",
         path: path.to_string(),
         query: query.to_string(),
         websocket_key: None,
+        host: None,
+        forwarded_host: None,
+        origin: None,
+        fetch_site: None,
+        fetch_dest: None,
     };
     loop {
         line.clear();
@@ -52,9 +93,15 @@ pub fn read_request<S: Read + Write>(stream: S) -> io::Result<(Request, S)> {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        let value = value.trim();
-        if name.eq_ignore_ascii_case("sec-websocket-key") {
-            request.websocket_key = Some(value.to_string());
+        let value = Some(value.trim().to_string());
+        match name.to_ascii_lowercase().as_str() {
+            "sec-websocket-key" => request.websocket_key = value,
+            "host" => request.host = value,
+            "x-forwarded-host" => request.forwarded_host = value,
+            "origin" => request.origin = value,
+            "sec-fetch-site" => request.fetch_site = value,
+            "sec-fetch-dest" => request.fetch_dest = value,
+            _ => {}
         }
     }
     Ok((request, reader.into_inner().into_inner()))

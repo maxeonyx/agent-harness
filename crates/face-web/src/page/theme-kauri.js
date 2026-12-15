@@ -1,12 +1,12 @@
 // Kauri: inside the Waipoua forest, in lit mist. Great kauri trunks stand at every distance: the near
 // ones dark and close, their hammered bark catching the light along one edge; the further ones
-// narrower and paler, until they are ghosts in the mist behind the lead. Light comes through the
+// narrower and paler, until they are ghosts in the mist behind the quiet box. Light comes through the
 // canopy in shafts, high from one side, straight down through a gap, or low across the trunks; the
 // canopy's leaves hang dark along the top; the undergrowth lies in low banks, and the floor is mist.
 //
 // Who the agent is: its place `at`, planned by the harness, picks the light on a ring of the forest's
 // hours: amber evening, dawn gold, green noon, silver rain, blue mist, and back. Agents on screen
-// together stand in clearly different light. identity(at) is that light, for the map. The seed picks
+// together stand in clearly different light. The seed picks
 // the rest, each part from its own stream: the arrangement (a colonnade, one giant close by, a
 // clearing, or a grove looking up), the light's direction, the trunks, the undergrowth and the ferns.
 //
@@ -16,11 +16,11 @@
 // patches of paler fallen flakes, paling toward the mist by
 // its distance), nearer undergrowth, the shafts and the floor mist. The near ferns are 2D, drawn
 // small and blurred as foliage close to the eye is, each leaflet lit by how much light reaches it.
-// Then grain. The lead sits on the mist: near trunks and leaves keep out of its box, and what passes
+// Then grain. The first text sits on the mist: near trunks and leaves keep out of its box, and what passes
 // behind it is far enough off to be pale.
 // No rings and no contour lines, so it never looks like Harbour.
 
-import { oklch, fromOklch } from "./theme.js";
+import { canvas } from "./theme.js";
 
 const MAX_TRUNKS = 18;
 
@@ -54,7 +54,7 @@ vec2 beams(vec2 px, float U, float m){
 }
 
 // The air: lit mist in drifting banks, brighter toward the light, deepening a little low in the
-// forest, and the canopy's leaves along the top. calm is 1 in the lead's box.
+// forest, and the canopy's leaves along the top. calm is 1 in the quiet box.
 vec3 air(vec2 px, vec2 uv, float U, float calm, out float m){
   vec2 q = px / (U * 1000.);
   m = fbm(q * vec2(1.1, 4.2) + vec2(u_seed, 0.) + vec2(1.3 * fbm(q * vec2(.5, 1.6) + 3.1), 0.));
@@ -129,7 +129,7 @@ vec4 trunk(vec2 px, vec4 T, float U, float calm, vec3 behind, float m, float bm)
   vec3 col = alb * (fill * (.17 + .14 * nz) + key * (dif * .5 + bm * 1.1 * nz));
   col += key * pow(clamp(u * side, 0., 1.), 6.) * .16;
   // Far off, a trunk keeps its shape and loses its bark, paling toward the mist behind it; in the
-  // lead's calm it pales further, to a ghost.
+  // quiet box's calm it pales further, to a ghost.
   float fog = pow(T.z, .95) * (.92 + .2 * (m - .5)) + .62 * calm * smoothstep(.15, .5, T.z);
   fog += .55 * smoothstep(u_floor, 1.04, yy);
   vec3 far = behind * (.74 + .16 * T.z + .12 * calm) * (.9 + .1 * nz);
@@ -139,7 +139,7 @@ vec4 trunk(vec2 px, vec4 T, float U, float calm, vec3 behind, float m, float bm)
 void main(){
   vec2 px = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y) / u_dpr, uv = px / u_size;
   float U = sqrt(u_size.x * u_size.y) / 1000.;
-  // The lead's calm: a rounded pool round its box, so no edge of the box shows.
+  // The quiet box's calm: a rounded pool round its box, so no edge of the box shows.
   vec2 qc = u_quiet.xy + u_quiet.zw * .5, qh = u_quiet.zw * .5 + 24. * U;
   vec2 qd = abs(px - qc) / qh;
   float sd = pow(pow(qd.x, 4.) + pow(qd.y, 4.), .25);
@@ -183,12 +183,6 @@ function hourAt(t) {
 }
 const hex = (c) => "#" + c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("");
 
-// The agent's own colour, for its node on the map: its light, deep enough to read as a colour.
-function identity(at) {
-  const [, C, H] = oklch(hex(hourAt(at).light));
-  return fromOklch(0.72, Math.max(C * 1.3, 0.07), H);
-}
-
 export default {
   name: "kauri",
   about: "Inside the kauri forest: great grey trunks at every distance in lit mist, light falling through the canopy.",
@@ -202,13 +196,16 @@ export default {
   },
   // The five hours of light, each next as far round the ring from those before as it allows.
   slots: [0, 2 / 5, 4 / 5, 1 / 5, 3 / 5],
-  map: { tone: "#3f6b45", duo: 0.85 },
-  identity,
 
-  paint(ctx, { w, h, dpr, at, stream, quiet, kit }) {
+  paint(ctx, { w, h, dpr, at, stream, quiet, column, kit }) {
     const U = Math.sqrt(w * h) / 1000;
     const q = quiet || { x: w * 0.25, y: h * 0.2, w: w * 0.5, h: h * 0.3 };
-    const wide = q.w > w * 0.7;
+    // On a page with gutters the text scrolls down the column over the whole window: the trunks,
+    // the undergrowth and the ferns stand in the gutters, and the column is mist and light. A
+    // narrow window keeps them round the quiet box, as a thumbnail does.
+    const tb = kit.textBox({ w, h, quiet: q, column });
+    const keep = tb?.wide ? tb : q;
+    const wide = !tb?.wide && q.w > w * 0.7;
     const hour = hourAt(at ?? 0);
     const lay = stream("layout"), lit = stream("light");
     const layout = lay.pick(["colonnade", "colonnade", "colonnade", "giant", "giant", "clearing", "clearing", "grove", "grove"]);
@@ -224,7 +221,7 @@ export default {
     const vp = [w * lay.range(0.38, 0.62), layout === "grove" ? -h * lay.range(1.4, 2.2) : -h * lay.range(5, 9)];
     const floor = Math.max(0.8, below / h + 0.18);
     const calmPx = (wide ? 170 : 90) * U + 30;
-    const trunks = placeTrunks({ w, h, U, q, r: stream("trunks"), vp, layout, giantSide, wide, fx: src[0] });
+    const trunks = placeTrunks({ w, h, U, q: keep, r: stream("trunks"), vp, layout, giantSide, wide, fx: src[0] });
     // The canopy: sometimes open sky through the mist, sometimes full; heavier to one side or level.
     const cr = stream("canopy"), crown = cr.pick(["open", "thin", "full", "full", "side", "side"]);
     const canopy = crown === "open" ? [0, 0, 0, 0]
@@ -234,7 +231,7 @@ export default {
     // Shafts only where the light comes through leaves; a low light or a clear sky gives a glow.
     const beamy = mode !== "low" && crown !== "open" ? lit.range(0.6, 0.9) : mode === "low" ? lit.range(0.3, 0.5) : 0;
     const uni = {
-      u_dpr: 1, u_size: [w, h], u_quiet: [q.x, q.y, q.w, q.h], u_seed: stream("mist")() * 100,
+      u_dpr: 1, u_size: [w, h], u_quiet: [keep.x, keep.y, keep.w, keep.h], u_seed: stream("mist")() * 100,
       u_light: hour.light, u_shade: hour.shade, u_haze: hour.haze, u_bark: hour.bark,
       u_src: [src[0], src[1], Math.cos(ang), Math.sin(ang)], u_beams: [lit.range(2.4, 4), beamy, lit() * 50],
       u_floor: floor, u_vp: vp, u_calm: calmPx, u_n: trunks.length, u_canopy: canopy,
@@ -252,14 +249,14 @@ export default {
       grad.addColorStop(0, hex(hour.haze)); grad.addColorStop(1, hex(hour.haze.map((v) => v * 0.85)));
       ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
     }
-    drawUndergrowth(ctx, { w, h, U, r: stream("undergrowth"), q, floor, hour, focus: src, trunks, vp });
-    drawFerns(ctx, { w, h, U, r: stream("ferns"), q, layout, giantSide, focus: src, floor, hour });
+    drawUndergrowth(ctx, { w, h, U, r: stream("undergrowth"), q: keep, floor, hour, focus: src, trunks, vp });
+    drawFerns(ctx, { w, h, U, r: stream("ferns"), q: keep, layout, giantSide, focus: src, floor, hour });
     kit.grain(ctx, w, h, 0.05, `kauri-grain-${uni.u_seed}`);
   },
 };
 
 // Where the trunks stand, far to near: [x at the foot, width, distance 0..1, seed]. The further, the
-// narrower and the more of them. Near trunks stand clear of the lead's box; where the box spans the
+// narrower and the more of them. Near trunks stand clear of the quiet box; where the box spans the
 // width, they show only an edge, in its margin.
 function placeTrunks({ w, h, U, q, r, vp, layout, giantSide, wide, fx }) {
   const at = (x, y) => x + (vp[0] - x) * ((h - y) / (h - vp[1]));
@@ -413,14 +410,12 @@ function drawFerns(ctx, { w, h, U, r, q, layout, giantSide, focus, floor, hour }
 
 // An offscreen layer at a fraction of the size, to be blurred back up.
 function layer(w, h, k) {
-  const c = document.createElement("canvas");
-  c.width = Math.ceil(w * k); c.height = Math.ceil(h * k);
+  const c = canvas(Math.ceil(w * k), Math.ceil(h * k));
   const x = c.getContext("2d"); x.scale(k, k);
   return { c, ctx: x };
 }
 function blit(ctx, { c }, w, h, blur) {
-  const b = document.createElement("canvas");
-  b.width = c.width; b.height = c.height;
+  const b = canvas(c.width, c.height);
   const bx = b.getContext("2d");
   bx.filter = `blur(${blur}px)`;
   bx.drawImage(c, 0, 0);
@@ -428,7 +423,7 @@ function blit(ctx, { c }, w, h, blur) {
   ctx.drawImage(b, 0, 0, w, h);
 }
 
-// Whether a frond would reach into the lead's box.
+// Whether a frond would reach into the quiet box.
 function reachesBox(f, q) {
   return spine(f, () => 0).some(([x, y]) => x > q.x - 20 && x < q.x + q.w + 20 && y > q.y - 20 && y < q.y + q.h + 40);
 }

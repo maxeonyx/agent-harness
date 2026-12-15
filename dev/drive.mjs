@@ -2,7 +2,7 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK]
+//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
@@ -37,7 +37,9 @@
 // the claude.ai login in DB rather than the home brain's (the brain's
 // flags): an empty database is a brain that is signed out. `--roles DIR`
 // defines its roles from DIR rather than this clone's roles/, so a demo can
-// change one while it runs. `--cap FIVE_HOUR/WEEK` is the brain's: how full
+// change one while it runs. `--browser SET=REACH`, repeatable, is the
+// brain's: a browser tool set of its limb; so are `--offer SET=CONFIG`,
+// any other set, and `--limbs DIR`, the harness-limb its limb runs. `--cap FIVE_HOUR/WEEK` is the brain's: how full
 // the plan's windows may get before every task waits.
 //
 // `chat` starts a chat as Max does at a tab, with no browser (the `act`
@@ -55,9 +57,11 @@
 // `--mic WAV`, that recording played once from when it opens, and runs the
 // steps in order:
 //
-//   chat ROLE DIR WORDS  start a chat by the clicks Max makes: +, its
-//                        role, its working directory (- for none), the
-//                        words, send twice; prints its id
+//   chat ROLE WORDS      start a chat by the clicks Max makes: +, its
+//                        role (- for the one chosen), the words, send
+//                        twice; prints its id. Its dictation, which +
+//                        starts, is stopped first. A role that works in
+//                        a directory starts in ~.
 //   open ID              open a chat by its link
 //   click CSS / hover CSS / type CSS TEXT / key KEY (Enter, Escape, Tab, a letter)
 //                        (on a phone a click is a tap, and there is no hover)
@@ -167,8 +171,10 @@ async function up(brain, args) {
   const flags = [...flag("--sample", "a WAV"), ...flag("--login", "a database")];
   const cap = args.indexOf("--cap");
   if (cap >= 0) flags.push(...args.splice(cap, 2));
+  for (const repeated of ["--browser", "--offer", "--limbs"])
+    for (let at; (at = args.indexOf(repeated)) >= 0;) flags.push(...args.splice(at, 2));
   const roles = flag("--roles", "a directory")[1] ?? path.join(repo, "roles");
-  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK]");
+  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
   const model = args[0] ?? "scripted";
   execFileSync("cargo", ["build", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
   await stop(brain);
@@ -609,23 +615,22 @@ const visible = (css) => `(${pick(css)} !== undefined)`;
 
 // Each step: how many words it takes, and what it does with them.
 const steps = {
-  async chat(b, role, dir, words) {
+  async chat(b, role, words) {
     await b.click("#new");
     await b.until("the new chat's card", visible(".compose textarea"));
-    if (await b.eval(visible("#n-role"))) {
-      await b.click("#n-role");
+    if (await b.eval(visible('.compose .mic.on'))) {
+      await b.click(".compose .mic");
+      await b.until("its dictation to finish", `document.querySelector('.compose .status').title !== "Finishing"`);
+    }
+    if (role !== "-") {
       const why = await b.eval(`(() => {
-        const all = [...document.querySelectorAll(".menu button")], it = all.find((o) => o.firstChild.textContent === ${JSON.stringify(role)});
-        if (!it) return "no role ${role} among " + all.map((o) => o.firstChild.textContent).join(", ");
-        it.click();
+        const all = [...document.querySelectorAll(".compose .role")], it = all.find((o) => o.textContent === ${JSON.stringify(role)});
+        if (it) return it.click();
+        if (all.length) return "no role ${role} among " + all.map((o) => o.textContent).join(", ");
+        return "there is no choice of role; use - for ${role}";
       })()`);
       if (why) fail(why);
     }
-    else if (role !== "-") fail(`there is no choice of role; use - for ${role}`);
-    const works = await b.eval(`!!document.querySelector(".compose .workdir")`);
-    if (works && dir === "-") fail(`${role} needs a working directory`);
-    if (!works && dir !== "-") fail(`${role} works in no directory: use -`);
-    if (works) await b.type(".compose .workdir", path.resolve(dir));
     await b.type(".compose textarea", words);
     await b.click(".compose .go.send");
     await b.click(".compose .go.send");

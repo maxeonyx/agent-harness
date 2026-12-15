@@ -26,7 +26,7 @@ use crate::state::{Mark, State};
 /// Max watches, talks to, and is asked to attend to. It has a [`Mandate`],
 /// a [`Scope`] that owns it, a [`Mode`] that says what the end of a turn
 /// means, a [role](crate::role::Role) for life, a
-/// [working directory](Workdir) for life if its role works in one, and a
+/// [working directory](Workdir) if its role works in one, and a
 /// [`Life`]: starting, live in a [`Context`], or done. A task is an
 /// identity; its context is a value. The head moves through the context tree
 /// (a fork starts a task on its parent's response, a compaction replaces
@@ -72,7 +72,7 @@ use crate::state::{Mark, State};
 /// record with a per-kind checkpoint that must be migrated. None treats the
 /// mandate as data the harness can restate, and none folds status from
 /// history.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,
     /// Short and descriptive, growing with depth (`tk-prodsync-findfiles`).
@@ -82,10 +82,17 @@ pub struct Task {
     /// version of the role reaches it at its next root.
     pub role: RoleId,
     /// Where its shell and file tools run, if its role works in a
-    /// directory. Fixed for life, and shared by its forks. A task from
+    /// directory. Copied to its forks when they are made. It moves only
+    /// with a fresh root that names another ([`Start::workdir`]), so the
+    /// context always describes the directory it works in. A task from
     /// before limbs were per machine has its workspace limb's directory,
     /// naming that old limb, which [`State::workdir`] resolves.
     pub workdir: Option<Workdir>,
+    /// Where its next compaction moves it ([`TaskEvent::Moving`]): the
+    /// limb makes the directory ready meanwhile, and the compaction roots
+    /// it there afresh. Max moving it back drops it with the round that
+    /// asked for it.
+    pub moving: Option<Workdir>,
     pub scope: Scope,
     pub origin: Origin,
     /// The meta call that created it; `None` when Max did. Whoever made
@@ -129,7 +136,7 @@ pub struct Task {
 }
 
 /// Where a task is in its life. Exactly one holds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Life {
     /// Created, with no context yet: some limb hosting its tool sets has
     /// not connected or described itself, or its working directory is not
@@ -148,7 +155,7 @@ pub enum Life {
 }
 
 /// What a live task has, and only a live task.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Live {
     pub context: Context,
     pub phase: Phase,
@@ -200,7 +207,7 @@ impl Live {
 /// turn has ended is woken by its background work as well as by Max
 /// ([`Phase::AwaitingMax`]). An autonomous turn that ends while its work
 /// runs is not its result: it lingers, told once ([`Prompt::Lingering`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     /// The task's move: the brain builds and sends its next request, unless
     /// it is paused or the account is limited (derived, not stored here). An
@@ -233,7 +240,7 @@ pub enum Phase {
 /// runs each of its tools, and what it embodies. A compaction onto a fresh
 /// root replaces all but what it embodies; Max's words and actions pending
 /// for the task survive any compaction, since they are for the task.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     /// Where it began: its root, or the entry it was forked, resumed or
     /// opened at. A move back cannot go before it.
@@ -414,7 +421,7 @@ impl Context {
 }
 
 /// What a task's context knows of one resource.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
     /// The version the context embodies.
     pub has: Version,
@@ -425,7 +432,7 @@ pub struct Known {
 
 /// What one request changed in what its context knows: each resource's
 /// value before it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Learned {
     head: EntryId,
     before: Vec<(ResourceKey, Option<Known>)>,
@@ -521,6 +528,11 @@ pub struct Start {
     /// shared by every member that names them, so N siblings share one read
     /// and one cache prefix.
     pub awaits: Vec<CallId>,
+    /// The directory a compaction moves the task to, which the root's
+    /// instructions describe: its [`Task::moving`]. `None` keeps the one it
+    /// works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<Workdir>,
 }
 
 impl Start {
@@ -530,6 +542,7 @@ impl Start {
             binding: _,
             observes: _,
             awaits: _,
+            workdir: _,
         } = self;
         let Root {
             model: _,
@@ -580,14 +593,14 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// and what it did on earlier wakes is there in its effects, so a wake costs
 /// the same however many came before, and its context never fills. A
 /// user-facing task faces Max, and each of its roots holds the `max`
-/// set on top of its role's sets: the tools that reach him (its page,
-/// `ask`, `open_chat`) and the instructions for talking with him (say what
+/// set on top of its role's sets: the tools that reach him (its page
+/// tools and `open_chat`) and the instructions for talking with him (say what
 /// you take him to want, talk as you go, end your turn when you have
 /// answered him or need him). An autonomous task holds none of it, so it
 /// reaches Max only through whoever started it, and no call of its is
 /// refused for not having him: it has no such call. A fork or a resume
 /// continues a context, so it holds what that context's root holds: a fork
-/// of a chat can ask Max for the chat, and its own turn still ends its work.
+/// of a chat can write the chat's page, and its own turn still ends its work.
 /// A task that comes to face Max, such as a finished subagent he resumes,
 /// holds the set from its next root.
 ///
@@ -672,7 +685,7 @@ pub struct Mandate {
 /// harness prompt, work the agent asked to hear back from, and for a
 /// standing task a change to what it embodies. A round's results and Max's
 /// actions in the chat ride on the next request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Input {
     /// A settled call of the last round. The next request must render every
     /// one, since each tool use needs its result first.
@@ -718,7 +731,7 @@ impl Input {
 }
 
 /// The outstanding calls of one round.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     /// The response whose tool uses these are; `None` for a fresh context's
     /// attachments, whose tool uses the harness writes when it renders them.
@@ -758,7 +771,7 @@ pub enum Drain {
 
 /// A drain under way on a live task: what its [`Drain`] facts asked, with
 /// what has happened since.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Draining {
     ToMax,
     Abandoning(Abandoning),
@@ -768,7 +781,7 @@ pub enum Draining {
 /// A task being abandoned, and how far through the stop protocol it is
 /// ([`crate::cancel`]): first everything it owns stops, then its tidy-up
 /// turn, then it ends; or, from its deadline, nothing more of its own runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Abandoning {
     pub by: Abandoner,
     /// When it must have exited: the earliest deadline it has been given.
@@ -849,6 +862,11 @@ pub enum TaskEvent {
     /// ([`Tuning`]), the whole setting at once.
     Tuned(Tuning),
     Moved(Move),
+    /// Its agent asked to move to another directory with its compaction
+    /// (`compact_and_continue`'s `dir`), as the brain resolved it; `None`
+    /// when the directory could not be made, so the compaction stays where
+    /// it is. Stated by the brain.
+    Moving(Option<Workdir>),
     Drain(Drain),
     /// The deadline of the task's abandonment has come: from now nothing
     /// more of its own runs, and everything it owns is stopped at once. The
@@ -898,7 +916,7 @@ pub enum Pause {
 
 /// What Max last said about pausing a task, and when: the newest word on a
 /// chain of tasks wins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paused {
     pub pause: Pause,
     pub at: Timestamp,
@@ -934,6 +952,7 @@ impl TaskEvent {
                     carry,
                     renders: _,
                     report,
+                    stands: _,
                 } = &**compaction;
                 if let Onto::Fresh(start) = onto {
                     start.values(out);
@@ -942,6 +961,7 @@ impl TaskEvent {
                 out.extend(report);
             }
             TaskEvent::Moved(Move::Back { to: _ })
+            | TaskEvent::Moving(_)
             | TaskEvent::Tuned(_)
             | TaskEvent::ModeSet(_)
             | TaskEvent::Renamed(_)
@@ -974,7 +994,8 @@ pub struct Created {
     pub mode: Mode,
     pub mandate: Mandate,
     /// The model and effort it runs at, over its role's: chosen by
-    /// Max in the card that starts a chat. A fork, an aside or a resume
+    /// Max in the card that starts a chat, or the effort an agent's
+    /// `spawn` or `open_chat` names for it. A fork, an aside or a resume
     /// takes its source's where this says nothing.
     #[serde(default)]
     pub tuning: Tuning,
@@ -1122,6 +1143,14 @@ pub struct Compaction {
     /// turn: the report the agent left with its compaction, its last
     /// message in the new context. `None` carries on in the same turn.
     pub report: Option<ValueId>,
+    /// Whether `report` is the result once nothing the task started runs,
+    /// whatever arrived unread during the turn that wrote it. The brain
+    /// writes it with every report; a record that lacks it, written before
+    /// 2 Dec 2026 (NZDT), folds as the turn's end its brain folded, which
+    /// took another turn for anything unread, so replay reaches the state
+    /// its brain reached.
+    #[serde(default)]
+    pub stands: bool,
 }
 
 /// Where a compaction resumes the context.
@@ -1132,7 +1161,9 @@ pub enum Onto {
     /// A new root, rendered from the role's current version, where a
     /// changed role, model, instructions or tool set takes effect: the
     /// harness's choice when the old root is stale or the checkpoints have
-    /// grown long. It has no attachments of its own: they are in the carry.
+    /// grown long, and always when the task moves to another directory
+    /// ([`Start::workdir`]). It has no attachments of its own: they are in
+    /// the carry.
     Fresh(Box<Start>),
 }
 
@@ -1208,6 +1239,7 @@ impl Task {
             name: created.name.clone(),
             role,
             workdir,
+            moving: None,
             scope: created.scope,
             origin: created.origin.clone(),
             by: created.by,
@@ -1435,6 +1467,10 @@ impl Task {
                 self.compact(compaction, at, world)?;
             }
             TaskEvent::Moved(Move::Back { to }) => self.back(*to, at, world)?,
+            TaskEvent::Moving(workdir) => {
+                self.live_mut()?;
+                self.moving.clone_from(workdir);
+            }
             TaskEvent::Drain(drain) => match &mut self.life {
                 Life::Starting => match drain {
                     Drain::ToMax { .. } => return Err(Rejected::Starting),
@@ -1570,10 +1606,16 @@ impl Task {
         learn(&mut context, &compaction.renders, carry, world)?;
         live.context = context;
         pending.retain(|p| !matches!(p, Input::Result(_)));
+        if let Onto::Fresh(start) = &compaction.onto
+            && let Some(workdir) = &start.workdir
+        {
+            self.workdir = Some(workdir.clone());
+        }
+        self.moving = None;
         if let Some(report) = compaction.report_entry() {
             let entry = report.id();
             self.live_mut()?.context.head = entry;
-            self.turn_ended(entry, at, world);
+            self.turn_ended(entry, compaction.stands, at, world);
         }
         Ok(())
     }
@@ -1661,7 +1703,7 @@ impl Task {
                                 at,
                             );
                         } else if *stop == Stop::EndTurn {
-                            self.turn_ended(entry, at, world);
+                            self.turn_ended(entry, false, at, world);
                         } else {
                             // Stopped short of ending its turn: the brain
                             // carries on with a continue note, roots a
@@ -1785,7 +1827,9 @@ impl Task {
                 // A round that presented its page ends the turn on Max's
                 // move, as a response with no tool uses would.
                 match response.filter(|r| presented(world, *r, (call, outcome))) {
-                    Some(entry) if self.drain().is_none() => self.turn_ended(entry, at, world),
+                    Some(entry) if self.drain().is_none() => {
+                        self.turn_ended(entry, false, at, world)
+                    }
                     _ => self.drained(at),
                 }
             }
@@ -1910,8 +1954,10 @@ impl Task {
             .any(|s| s.wakes || self.mode == Mode::Standing)
     }
 
-    /// The model ended its turn at `entry`: complete, wait, or carry on.
-    fn turn_ended(&mut self, entry: EntryId, at: Timestamp, world: &State) {
+    /// The model ended its turn at `entry`, a compaction's report that
+    /// stands if `reported` ([`Compaction::stands`]): complete, wait, or
+    /// carry on.
+    fn turn_ended(&mut self, entry: EntryId, reported: bool, at: Timestamp, world: &State) {
         match self.drain() {
             // The tidy-up turn is over: its last message is the report.
             Some(Draining::Abandoning(s)) if s.tidying && !s.hard && self.background.is_empty() => {
@@ -1932,11 +1978,23 @@ impl Task {
             live.parking = None;
             return self.enter(Phase::Parked, at);
         }
-        if self.carries_on(world) || self.news(world) {
+        let completes = self.closes() && self.background.is_empty();
+        // A report is the agent's word that its work is done: once nothing
+        // it started runs, it is the result, and what arrived unread during
+        // the turn that wrote it (a stopped call's outcome, a prompt) earns
+        // no turn whose answer would replace it: it goes up with the result
+        // ([`Task::unread_landed`]). Only Max's words to a chat he marked
+        // done still reopen it.
+        let reopens = if reported && completes {
+            self.mode != Mode::Autonomous && !world.unread_words(self).is_empty()
+        } else {
+            self.carries_on(world) || self.news(world)
+        };
+        if reopens {
             // Max's words, a prompt, or news arrived during the turn.
             return self.enter(Phase::Ready, at);
         }
-        if self.closes() && self.background.is_empty() {
+        if completes {
             return self.finish(Outcome::Result { entry }, at);
         }
         self.wait(at, world);
@@ -1955,6 +2013,18 @@ impl Task {
             _ => Vec::new(),
         };
         (self.pending.iter()).any(|p| p.wakes() && !late.iter().any(|d| *p == Input::Delivery(*d)))
+    }
+
+    /// Calls whose outcome landed for it and no request has read: of a
+    /// finished task, what landed while it wrote its report, which goes up
+    /// to its owner with its result.
+    pub fn unread_landed(&self) -> Vec<CallId> {
+        (self.pending.iter())
+            .filter_map(|p| match p {
+                Input::Background(call) | Input::Late(call) => Some(*call),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the end of a turn completes it, once nothing it started
@@ -2041,7 +2111,12 @@ impl Task {
     /// has checked it has been at. What follows is read off the entry.
     fn back(&mut self, to: EntryId, at: Timestamp, world: &State) -> Result<(), Rejected> {
         let id = self.id;
-        let Task { pending, life, .. } = self;
+        let Task {
+            pending,
+            life,
+            moving,
+            ..
+        } = self;
         let Life::Live(live) = life else {
             return Err(Rejected::Finished);
         };
@@ -2099,6 +2174,8 @@ impl Task {
         context.move_to(to, id, world)?;
         context.moved = (!world.left(id, from, to).is_empty()).then_some(from);
         live.failures = 0;
+        // The move it asked for went with the round that asked for it.
+        *moving = None;
         if live.phase == Phase::Parked {
             return Ok(());
         }

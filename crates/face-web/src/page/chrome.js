@@ -86,15 +86,18 @@ export function renderUsage() {
   span.classList.toggle("signed-out", !!view.signedOut);
 }
 // Signing the harness in to claude.ai, when it is not: every task waits
-// until it is. One click on Sign in opens `/login` in a new tab, which
+// until it is. One click on Sign in posts `/login` from a new tab, which
 // begins a sign-in and goes on to claude.ai, and at the same time shows a
 // box here for the code claude.ai shows; pasting it finishes the sign-in.
-const signInLink = el("a", "sign-in", "Signed out · Sign in");
-signInLink.href = "/login";
-signInLink.target = "_blank";
-signInLink.rel = "noopener";
-signInLink.title = "Not signed in to claude.ai, so work waits";
-$("#usage").append(signInLink);
+// A post, as beginning one forgets any sign-in already begun.
+const signIn = el("form", "sign-in");
+signIn.method = "post";
+signIn.action = "/login";
+signIn.target = "_blank";
+signIn.rel = "noopener";
+signIn.title = "Not signed in to claude.ai, so work waits";
+signIn.append(el("button", "", "Signed out · Sign in"));
+$("#usage").append(signIn);
 const codeBox = el("dialog", "sign-in-box");
 const codeForm = el("form");
 const codeInput = el("input");
@@ -109,7 +112,7 @@ codeActions.append(codeCancel, el("button", "", "Sign in"));
 codeForm.append(el("b", "", "Sign in to claude.ai"), el("p", "", "Approve the sign-in in the tab that opened, then paste the code it shows here."), codeInput, codeSaid, codeActions);
 codeBox.append(codeForm);
 document.body.append(codeBox);
-signInLink.onclick = () => {
+signIn.onsubmit = () => {
   codeInput.value = "";
   codeSaid.textContent = "";
   codeBox.showModal();
@@ -118,7 +121,7 @@ async function finishSignIn() {
   const code = codeInput.value.trim();
   if (!code) return;
   codeSaid.textContent = "Signing in…";
-  const r = await fetch(`/login?code=${encodeURIComponent(code)}`).catch((e) => e);
+  const r = await fetch(`/login?code=${encodeURIComponent(code)}`, { method: "POST" }).catch((e) => e);
   const said = r instanceof Response ? await r.text() : String(r);
   if (r.ok) return codeBox.close();
   codeSaid.textContent = said;

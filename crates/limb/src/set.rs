@@ -21,7 +21,10 @@ use crate::{Limit, Report, Rows, Voice};
 /// ([`crate::Calls`]), and a panic in [`ToolSet::run`] settles the call as
 /// failed; a panic anywhere else fails only that step of the set.
 pub trait ToolSet: Send + Sync {
-    /// What a new link hears of it: its tools and instructions.
+    /// Its tools and instructions: what a new link hears of it. A set whose
+    /// description changes between links says so with
+    /// [`crate::Voice::redescribe`], and the limb dispatches calls to the
+    /// tools it last described.
     fn describe(&self) -> limb::ToolSet;
 
     /// Take a new version of its offer's settings, which may still be

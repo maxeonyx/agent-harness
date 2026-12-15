@@ -9,11 +9,14 @@ description = "harness-limb: the one limb process per brain, machine and user, w
 harness-limb = { path = "../limb" }
 harness-limb-browser = { path = "../limb-browser" }
 harness-limb-builds = { path = "../limb-builds" }
+harness-limb-github = { path = "../limb-github" }
+harness-limb-transcripts = { path = "../limb-transcripts" }
 harness-limb-workspace = { path = "../limb-workspace" }
 
 [dev-dependencies]
 harness-core = { path = "../core" }
 harness-substrate = { path = "../substrate" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [[bin]]

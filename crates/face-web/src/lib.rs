@@ -100,6 +100,15 @@
 //! web app manifest (`/page/manifest.webmanifest`) and its icon
 //! (`/icon.png`).
 //!
+//! The page loads from no other host on its way in. Its libraries are page
+//! files like the rest, each the ES module its npm package ships, byte for
+//! byte, its version in its opening comment and its licence beside it, as
+//! each font has: `marked.js` is `marked`'s `lib/marked.esm.js`, `purify.js`
+//! is `dompurify`'s `dist/purify.es.mjs`, and `highlight.js` is
+//! `@highlightjs/cdn-assets`' `es/highlight.min.js`, its common languages.
+//! Only mermaid comes from a CDN, and only when a chat first draws a diagram
+//! (`diagram` in `page/base.js`).
+//!
 //! # Dictation
 //!
 //! One press of the microphone. The page streams PCM to the face, which relays it with the login's token, since the page must never hold it. Nothing reaches the brain from the relay: the transcript lands in the box as typed text does, and is saved as the draft like it. Pressing send while dictating stops the dictation and stages the text; a second press sends it once the final text is in (`dictation.then`, `finishDictation`). The send itself is drawn in the brain's "A real turn".
@@ -389,6 +398,16 @@ impl<S: Source> Face<S> {
     /// Serve one connection: read its request, answer it.
     fn handle(&self, stream: impl Socket) -> io::Result<()> {
         let (request, mut stream) = http::read_request(stream)?;
+        if request.sent_by_another_site() {
+            return http::refuse(
+                &mut stream,
+                "403 Forbidden",
+                "only the face's own page is answered",
+            );
+        }
+        if request.post {
+            return self.act(&mut stream, &request);
+        }
         match request.path.as_str() {
             "/" => match self.build().and_then(|build| {
                 let document = DOCUMENT
@@ -430,41 +449,18 @@ impl<S: Source> Face<S> {
                     false,
                 )
             }
-            "/report" => {
-                let field = |name| request.query(name).map(find::decode);
-                let (Some(tab), Some(doing), Some(error)) =
-                    (field("tab"), field("doing"), field("error"))
-                else {
-                    return http::refuse(
-                        &mut stream,
-                        "400 Bad Request",
-                        "expected ?tab=<replica>&doing=<what>&error=<why>",
-                    );
-                };
-                (self.wiring.report)(PageError { tab, doing, error });
-                http::respond(&mut stream, "text/plain", b"", false)
-            }
             "/view" => self.view(&mut stream),
+            "/words" => {
+                let held = view::held(&self.read(), &|id| self.source.value(id));
+                http::respond(
+                    &mut stream,
+                    "application/json",
+                    held.to_string().as_bytes(),
+                    false,
+                )
+            }
             "/link" => self.link(stream, &request),
             "/dictation" => self.dictate(stream, &request),
-            // A sign-in: opened in a tab of its own, `/login` begins one and
-            // sends the tab on to claude.ai; then `?code=CODE` finishes it
-            // with what claude.ai showed. Only Max reaches the face.
-            "/login" => {
-                let Some(login) = &self.wiring.login else {
-                    return http::not_found(&mut stream);
-                };
-                let done = match request.query("code").map(find::decode) {
-                    None => login.begin().map(|url| http::redirect(&mut stream, &url)),
-                    Some(code) => login
-                        .finish(&code)
-                        .map(|()| http::respond(&mut stream, "text/plain", b"Signed in.", false)),
-                };
-                match done {
-                    Ok(sent) => sent,
-                    Err(e) => http::refuse(&mut stream, "400 Bad Request", &e.to_string()),
-                }
-            }
             "/find" => {
                 let query = find::decode(request.query("q").unwrap_or(""));
                 let tasks = harness_program::history::own_entries(&self.read());
@@ -527,6 +523,49 @@ impl<S: Source> Face<S> {
                     None => http::not_found(&mut stream),
                 }
             }
+        }
+    }
+
+    /// A POST: what the page's script does, other than over its link, that
+    /// changes something. Only the page's own script and form can POST, so
+    /// nothing it embeds, like an agent's `<img>`, can.
+    fn act(&self, stream: &mut impl Write, request: &http::Request) -> io::Result<()> {
+        match request.path.as_str() {
+            // An error in a tab, into the brain's log: sent here rather
+            // than up the link, as the link may be what failed.
+            "/report" => {
+                let field = |name| request.query(name).map(find::decode);
+                let (Some(tab), Some(doing), Some(error)) =
+                    (field("tab"), field("doing"), field("error"))
+                else {
+                    return http::refuse(
+                        stream,
+                        "400 Bad Request",
+                        "expected ?tab=<replica>&doing=<what>&error=<why>",
+                    );
+                };
+                (self.wiring.report)(PageError { tab, doing, error });
+                http::respond(stream, "text/plain", b"", false)
+            }
+            // A sign-in: posted from a tab of its own, `/login` begins one
+            // and sends the tab on to claude.ai; then `?code=CODE` finishes
+            // it with what claude.ai showed. Only Max reaches the face.
+            "/login" => {
+                let Some(login) = &self.wiring.login else {
+                    return http::not_found(stream);
+                };
+                let done = match request.query("code").map(find::decode) {
+                    None => login.begin().map(|url| http::redirect(stream, &url)),
+                    Some(code) => login
+                        .finish(&code)
+                        .map(|()| http::respond(stream, "text/plain", b"Signed in.", false)),
+                };
+                match done {
+                    Ok(sent) => sent,
+                    Err(e) => http::refuse(stream, "400 Bad Request", &e.to_string()),
+                }
+            }
+            _ => http::not_found(stream),
         }
     }
 
@@ -780,8 +819,9 @@ fn send<S: Socket>(tab: &mut WebSocket<S>, down: &Down) -> io::Result<()> {
 enum Author {
     /// The harness's own words.
     Harness,
-    /// A tool's result, or a background call's settlement.
-    Call,
+    /// A tool's result, or a background call's settlement; `stopped` when
+    /// the call was stopped on request, which is not a failure.
+    Call { stopped: bool },
     /// The mandate an agent gave the task. A mandate Max gave is his words.
     Mandate,
     /// The brief a spawn's members share.
@@ -881,7 +921,10 @@ fn author(state: &State, task: TaskId, from: &Rendered) -> Author {
             // where it was read.
             Some(_) | None => Author::Harness,
         },
-        Rendered::Call(_) => Author::Call,
+        Rendered::Call(call) => Author::Call {
+            stopped: (state.call(*call).and_then(|r| r.outcome()))
+                .is_some_and(|o| matches!(o, harness_core::call::Outcome::Interrupted { .. })),
+        },
         // A task Max started, an aside or a resume, opens with his words.
         Rendered::Note(Note::Mandate) => match state.task(task) {
             Some(t) if t.by.is_none() => Author::Max {
@@ -892,10 +935,7 @@ fn author(state: &State, task: TaskId, from: &Rendered) -> Author {
         },
         Rendered::Note(Note::Brief) => Author::Brief,
         Rendered::Note(Note::Kept { words }) => match state.said(*words) {
-            Some(mark) => Author::Max {
-                words: *words,
-                at: mark.at,
-            },
+            Some(at) => Author::Max { words: *words, at },
             None => Author::Harness,
         },
         Rendered::Note(_) => Author::Harness,
@@ -932,7 +972,7 @@ fn authors(
                         Author::Max { at, .. } if said => json!({"by": "max", "at": at.0}),
                         Author::Max { .. } => json!({"by": "label"}),
                         Author::Harness => json!({"by": "harness"}),
-                        Author::Call => json!({"by": "call"}),
+                        Author::Call { stopped } => json!({"by": "call", "stopped": stopped}),
                         Author::Mandate => json!({"by": "mandate"}),
                         Author::Brief => json!({"by": "brief"}),
                         Author::Prompt(p) => json!({"by": "prompt", "prompt": format!("{p:?}")}),

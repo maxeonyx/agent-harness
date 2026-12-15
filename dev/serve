@@ -23,8 +23,10 @@
 #   copy, the brain drains (its requests in flight get up to five
 #   minutes), the new build starts as a candidate on the same database
 #   with the same flags, and it waits until the build has opened and run
-#   3 minutes, or has gone back to the build before. It keeps the flags
-#   the brain runs with: stop the unit to change them.
+#   3 minutes, or has gone back to the build before. With no flags it
+#   keeps the ones the brain runs with; with flags, the new build runs
+#   with PORT and those instead, once its gate on the copy has passed with
+#   them, and the unit's restarts run them once it has opened.
 #
 # ~/.local/share/agent-harness/NAME/build links to the build a restart of
 # NAME runs, the last that opened, so its `act` is
@@ -54,9 +56,12 @@ unit=harness-$name.service
 home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
 
 if systemctl --user -q is-active "$unit"; then
-    [[ $# -eq 0 ]] || echo "dev/serve: $unit keeps the flags it runs with; stop it to change them" >&2
     pid=$(systemctl --user show -p MainPID --value "$unit")
-    exec "$(dirname "$(readlink -f "/proc/$pid/exe")")/harness-limb" relaunch "$unit" "$(git rev-parse HEAD)"
+    limb=$(dirname "$(readlink -f "/proc/$pid/exe")")/harness-limb
+    [[ $# -eq 0 ]] && exec "$limb" relaunch "$unit" "$(git rev-parse HEAD)"
+    data=$home/$name
+    exec "$limb" relaunch "$unit" "$(git rev-parse HEAD)" -- \
+        --db "$data/brain.sqlite" --port "$port" --roles "$data/build/roles" "$@"
 fi
 
 build=$(cargo run -q --release -p harness-limb-machine -- install "$repo")

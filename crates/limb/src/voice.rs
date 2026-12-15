@@ -2,7 +2,7 @@
 //! shipped; the brain's rows for it, as they stand; and its tool sets.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,10 +12,9 @@ use harness_core::fact::{Batch, Fact, Refusal};
 use harness_core::id::Digest;
 use harness_core::id::{CallId, LimbId, ReplicaId, Timestamp, ValueId};
 use harness_core::limb;
-use harness_core::limb::{
-    Defined, Description, Instruction, LimbDown, LimbKey, LimbRow, Offer, Tool,
-};
+use harness_core::limb::{Defined, Description, Instruction, LimbDown, LimbKey, LimbRow, Offer};
 use harness_core::live::Live;
+use harness_core::outside::{Tail, Thing};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::schema::{Harness, Record};
 use harness_core::value::Bytes;
@@ -34,6 +33,14 @@ pub struct Voice {
     limb: LimbId,
     log: Mutex<Log<Harness, Store>>,
     out: Out,
+    /// What it last described: what a set that changes describes itself
+    /// into, and the tools calls are dispatched to.
+    described: Mutex<Option<Description>>,
+    /// What its sets said before it first described itself, said right
+    /// after that: `None` once it has. So whatever a set says, however
+    /// early it starts, comes after the description that offers it, on
+    /// every connection.
+    early: Mutex<Option<Vec<Batch>>>,
 }
 
 impl Voice {
@@ -47,8 +54,17 @@ impl Voice {
         lock(&self.log).here()
     }
 
-    /// Say a batch at the limb's replica: stored, then shipped.
+    /// Say a batch at the limb's replica: stored, then shipped, or, before
+    /// the limb has first described itself, held until it has.
     pub fn say(&self, batch: Batch) {
+        if let Some(early) = lock(&self.early).as_mut() {
+            early.push(batch);
+            return;
+        }
+        self.store(batch);
+    }
+
+    fn store(&self, batch: Batch) {
         let record = lock(&self.log).say(now(), |_| batch);
         match record {
             Ok(record) => (self.out)(Up::Record(record)),
@@ -60,13 +76,57 @@ impl Voice {
 
     /// Describe the limb: what a new link hears first.
     pub fn describe(&self, description: Description) {
-        self.say(Batch {
+        // Held while it says, so a set describing itself again says its
+        // change after this, not before.
+        let mut described = lock(&self.described);
+        self.store(Batch {
             values: Vec::new(),
             facts: vec![Fact::Described {
                 limb: self.limb,
-                description,
+                description: description.clone(),
             }],
         });
+        *described = Some(description);
+        let mut early = lock(&self.early);
+        for batch in early.take().unwrap_or_default() {
+            self.store(batch);
+        }
+    }
+
+    /// Say `then`, after describing the limb again if `set` now describes
+    /// itself otherwise than the limb last said: a set whose instructions
+    /// change says so, and a root built on hearing of the change renders
+    /// them. It compares with what was said, so a description of the whole
+    /// limb made before an edit and said after this is corrected the next
+    /// time the set says how it is.
+    pub fn redescribe(&self, set: limb::ToolSet, then: Vec<Fact>) {
+        let mut described = lock(&self.described);
+        let mut facts = Vec::new();
+        if let Some(description) = described.as_mut()
+            && let Some(old) = description.sets.iter_mut().find(|s| s.name == set.name)
+            && *old != set
+        {
+            *old = set;
+            facts.push(Fact::Described {
+                limb: self.limb,
+                description: description.clone(),
+            });
+        }
+        facts.extend(then);
+        if !facts.is_empty() {
+            self.say(Batch {
+                values: Vec::new(),
+                facts,
+            });
+        }
+    }
+
+    /// Whether the set `set`'s tool `tool`, as last described, is held;
+    /// `None` when it has no such tool.
+    fn held(&self, set: &str, tool: &str) -> Option<bool> {
+        let described = lock(&self.described);
+        let set = described.as_ref()?.set(set)?;
+        Some(set.tools.iter().find(|t| t.name == tool)?.held)
     }
 
     /// Ship what a running call has output so far.
@@ -87,6 +147,65 @@ impl Voice {
                 .any(|f| matches!(f, Fact::Call(id, CallEvent::Settled(_)) if *id == call)),
             What::Included(_) | What::Unread(_) => false,
         })
+    }
+
+    /// What the limb has said that the brain standing at `rows` has not
+    /// included, in order: on its way, or held for the next link. What the
+    /// brain refused it included, so it is not here.
+    pub fn unincluded(&self, rows: &Rows) -> Vec<Batch> {
+        let upto = rows.standing.upto;
+        (lock(&self.log).records())
+            .filter(|r| r.at.n > upto)
+            .filter_map(|r| match &r.what {
+                What::Said(batch) => Some(batch.clone()),
+                What::Included(_) | What::Unread(_) => None,
+            })
+            .collect()
+    }
+
+    /// Where the brain's record stands on the outside things this limb
+    /// reads, as it will once what the limb has said is in: the brain's
+    /// `Watch` row (each thing at the version of its newest reading) and its
+    /// `Tail` rows (each log's watermark), each overtaken by a newer reading
+    /// or watermark the limb has said and the brain has not included. Those
+    /// will land or be refused, and a refusal counts as included, so this
+    /// never runs ahead of the record. Every reader takes its rows through
+    /// this, so a fact on its way is never stated twice, nor a log read
+    /// again from behind it.
+    pub fn outside(&self, rows: &Rows) -> Outside {
+        let mut outside = Outside::default();
+        for (key, row) in &rows.rows {
+            match (key, row) {
+                (LimbKey::Watch, LimbRow::Watch { known }) => {
+                    for seen in known {
+                        if let ResourceKey::Outside(thing) = &seen.resource {
+                            (outside.versions).insert(thing.clone(), seen.version);
+                        }
+                    }
+                }
+                (LimbKey::Tail(thing), LimbRow::Tail(tail)) => {
+                    outside.tails.insert(thing.clone(), tail.clone());
+                }
+                _ => {}
+            }
+        }
+        for batch in self.unincluded(rows) {
+            for fact in batch.facts {
+                match fact {
+                    Fact::Reading(reading) => {
+                        let version = Version::Is(reading.says.0);
+                        outside.pending.insert(reading.thing.clone());
+                        outside.versions.insert(reading.thing, version);
+                    }
+                    Fact::Tail(tail) => {
+                        outside.pending.insert(tail.thing.clone());
+                        outside.tails.insert(tail.thing.clone(), tail);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        outside
     }
 
     /// Say how the report's call ended.
@@ -111,6 +230,7 @@ impl Voice {
                     first_sent_to,
                     owner,
                     dir,
+                    set,
                 },
             ) => Some(CallRow {
                 id: *id,
@@ -122,12 +242,26 @@ impl Voice {
                 stopping: *stopping,
                 owner: *owner,
                 dir: dir.as_deref(),
+                set: set.as_deref(),
                 earlier: *first_sent_to != here,
             }),
             _ => None,
         };
         rows.rows.iter().filter_map(|(k, r)| row(k, r)).collect()
     }
+}
+
+/// Where the record stands, or will, on a limb's outside things
+/// ([`Voice::outside`]).
+#[derive(Clone, Debug, Default)]
+pub struct Outside {
+    /// Each thing at the version of its newest reading.
+    pub versions: BTreeMap<Thing, Version>,
+    /// Each log's watermark.
+    pub tails: BTreeMap<Thing, Tail>,
+    /// The things a reading or watermark on its way is about: neither
+    /// included nor refused yet.
+    pub pending: BTreeSet<Thing>,
 }
 
 /// One call row, as a kind runs it.
@@ -141,6 +275,8 @@ pub struct CallRow<'a> {
     pub owner: Option<Owner>,
     /// The caller's working directory, as the brain named it.
     pub dir: Option<&'a Path>,
+    /// The set that runs it, if the brain said.
+    pub set: Option<&'a str>,
     /// It was first sent to an instance of this limb whose state is lost,
     /// which may have run it.
     pub earlier: bool,
@@ -244,8 +380,6 @@ pub struct Instance {
 struct Opened {
     config: String,
     set: Result<Arc<dyn ToolSet>, String>,
-    /// Its tools, as it last described them.
-    tools: Vec<Tool>,
 }
 
 impl Instance {
@@ -262,6 +396,8 @@ impl Instance {
             limb,
             log: Mutex::new(log),
             out,
+            described: Mutex::default(),
+            early: Mutex::new(Some(Vec::new())),
         });
         Ok(Instance {
             calls: Calls::open(voice.clone(), &state.join("calls/started"))?,
@@ -306,14 +442,17 @@ impl Instance {
             Some(LimbRow::Definition(definition)) => self.define(definition, connected),
             _ => false,
         };
+        // Described on every connection before any set acts on the rows,
+        // and before anything a set said since it opened ([`Voice::say`]):
+        // the description offers the sources a reader set states about.
+        if connected || changed {
+            self.describe();
+        }
         let sets = self.opened();
-        for (name, set, _) in &sets {
+        for (name, set) in &sets {
             if let Err(why) = guard(|| set.apply(view, connected)) {
                 eprintln!("the tool set `{name}`, taking the brain's rows: {why}");
             }
-        }
-        if connected || changed {
-            self.describe();
         }
         for row in self.voice.calls(view) {
             self.dispatch(row, &sets);
@@ -371,7 +510,10 @@ impl Instance {
 
     fn open_set(&self, offer: &Offer) -> Opened {
         let state = self.state.join(&offer.set);
-        let set = match self.known.iter().find(|(name, _)| *name == offer.set) {
+        // An instance (`browser:max`) opens as its kind, with its own
+        // settings and state.
+        let kind = limb::kind(&offer.set);
+        let set = match self.known.iter().find(|(name, _)| *name == kind) {
             None => Err(format!(
                 "this build of the limb has no tool set `{}`",
                 offer.set
@@ -386,36 +528,29 @@ impl Instance {
                     guard(|| open(offer, &opening)).and_then(|r| r)
                 }),
         };
-        let tools = match &set {
-            Ok(set) => guard(|| set.describe())
-                .map(|d| d.tools)
-                .unwrap_or_default(),
-            Err(why) => {
-                eprintln!("the tool set `{}` cannot open: {why}", offer.set);
-                Vec::new()
-            }
-        };
+        if let Err(why) = &set {
+            eprintln!("the tool set `{}` cannot open: {why}", offer.set);
+        }
         Opened {
             config: offer.config.clone(),
             set,
-            tools,
         }
     }
 
-    /// The sets that opened, with their tools.
-    fn opened(&self) -> Vec<(String, Arc<dyn ToolSet>, Vec<Tool>)> {
+    /// The sets that opened.
+    fn opened(&self) -> Vec<(String, Arc<dyn ToolSet>)> {
         lock(&self.sets)
             .iter()
-            .filter_map(|(name, o)| Some((name.clone(), o.set.clone().ok()?, o.tools.clone())))
+            .filter_map(|(name, o)| Some((name.clone(), o.set.clone().ok()?)))
             .collect()
     }
 
     /// Say what the limb offers: each set as it describes itself, and a set
     /// that could not open or describe itself with why, and no tools.
     fn describe(&self) {
-        let mut sets = lock(&self.sets);
+        let sets = lock(&self.sets);
         let mut described = Vec::new();
-        for (name, opened) in sets.iter_mut() {
+        for (name, opened) in sets.iter() {
             let set = opened
                 .set
                 .as_ref()
@@ -425,7 +560,6 @@ impl Instance {
                 Ok(set) => set,
                 Err(why) => self.unavailable(name, &why),
             };
-            opened.tools = set.tools.clone();
             described.push(set);
         }
         drop(sets);
@@ -436,10 +570,11 @@ impl Instance {
     fn unavailable(&self, name: &str, why: &str) -> limb::ToolSet {
         let text = format!("The tool set `{name}` is not available here: {why}");
         limb::ToolSet {
+            sight: Default::default(),
             name: name.into(),
             instructions: vec![Instruction {
                 observes: Observation {
-                    resource: ResourceKey {
+                    resource: ResourceKey::Limb {
                         limb: self.voice.limb(),
                         kind: "instructions".into(),
                         name: name.into(),
@@ -453,16 +588,34 @@ impl Instance {
     }
 
     /// Run a call row with the set that has its tool.
-    fn dispatch(&self, row: CallRow<'_>, sets: &[(String, Arc<dyn ToolSet>, Vec<Tool>)]) {
+    fn dispatch(&self, row: CallRow<'_>, sets: &[(String, Arc<dyn ToolSet>)]) {
         let tool = row.call.tool.clone();
-        let found = (sets.iter()).find_map(|(_, set, tools)| {
-            let held = tools.iter().find(|t| t.name == tool)?.held;
-            Some((set, held))
-        });
-        let Some((set, held)) = found else {
-            return self.calls.call(row, true, false, move |_, _, _, report| {
-                report.failed(&format!("this limb offers no tool `{tool}`"))
-            });
+        // The set the brain named, or the one set that has the tool: of
+        // several (instances of a kind), none is guessed.
+        let found: Vec<_> = (sets.iter())
+            .filter(|(name, _)| row.set.is_none_or(|s| s == name))
+            .filter_map(|(name, set)| Some((name, set, self.voice.held(name, &tool)?)))
+            .collect();
+        let (set, held) = match found.as_slice() {
+            [(_, set, held)] => (*set, *held),
+            [] => {
+                let named = (row.set)
+                    .map(|s| format!(" in the set `{s}`"))
+                    .unwrap_or_default();
+                return self.calls.call(row, true, false, move |_, _, _, report| {
+                    report.failed(&format!("this limb offers no tool `{tool}`{named}"))
+                });
+            }
+            several => {
+                let names: Vec<_> = several.iter().map(|(n, _, _)| format!("`{n}`")).collect();
+                let why = format!(
+                    "the brain did not say which set runs `{tool}`, and {} all have it",
+                    names.join(", ")
+                );
+                return self
+                    .calls
+                    .call(row, true, false, move |_, _, _, report| report.failed(&why));
+            }
         };
         let set = set.clone();
         let rerun = guard(|| set.rerun(&tool)).unwrap_or(false);
@@ -493,7 +646,7 @@ impl Instance {
             || self
                 .opened()
                 .iter()
-                .any(|(_, set, _)| guard(|| set.holds()).unwrap_or(false))
+                .any(|(_, set)| guard(|| set.holds()).unwrap_or(false))
             || !harness_runtime::children().is_empty()
     }
 
@@ -506,7 +659,7 @@ impl Instance {
     /// Wait until every call has settled, then close every set.
     pub fn join(&self) {
         self.calls.join();
-        for (name, set, _) in self.opened() {
+        for (name, set) in self.opened() {
             if let Err(why) = guard(|| set.close()) {
                 eprintln!("the tool set `{name}`, closing: {why}");
             }

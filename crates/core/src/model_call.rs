@@ -205,7 +205,8 @@ pub enum Ending {
         retry: Option<Timestamp>,
     },
     /// The subscription's limit refused it: every task on the account waits
-    /// until `until`. Not the task's failure, so it never counts towards
+    /// until `until`, or until a reading of the plan's usage shows room
+    /// ([`crate::fact::Fact::LimitLifted`]). Not the task's failure, so it never counts towards
     /// giving up on it.
     Limited { until: Timestamp },
     /// Nothing was sent: the harness has no claude.ai login, never signed in
@@ -255,6 +256,14 @@ pub struct Usage {
     pub cache_write_short: u64,
     pub cache_write_long: u64,
     pub output: u64,
+}
+
+impl Usage {
+    /// How many tokens the context holds once this response is in: what
+    /// was sent, and what came back, thinking included.
+    pub fn context(&self) -> u64 {
+        self.input + self.cache_read + self.cache_write_short + self.cache_write_long + self.output
+    }
 }
 
 /// The subscription's usage as one response reported it: a free gauge on

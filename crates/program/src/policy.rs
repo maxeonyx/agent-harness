@@ -194,7 +194,7 @@ pub fn keep_at(window: u64) -> u64 {
 /// Whether a resource is one a root embodies, so only a new root takes up
 /// its change.
 pub fn rooted(resource: &ResourceKey) -> bool {
-    resource.kind == "role" || resource.kind == "instructions"
+    resource.kind() == "role" || resource.kind() == "instructions"
 }
 
 /// Why `task`'s next compaction starts a new root, if it does, for a model

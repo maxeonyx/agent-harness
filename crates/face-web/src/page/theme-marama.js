@@ -10,22 +10,22 @@
 // into slivers by the ripples and fading as it nears. Every edge is antialiased in the shader. Canvas
 // strokes then lay ripples across the water and the glade: glints as tapered ellipses gathered on the
 // faces of the swell, a near-solid band at the horizon breaking up as it nears; long and narrow on
-// glassy water, wide and scattered on a ruffled one. A few faint stars, none behind the lead. Grain.
+// glassy water, wide and scattered on a ruffled one. A few faint stars, none behind the quiet box. Grain.
 //
-// Calm: the horizon sits at least 9% of the height below the lead's box, and the moon is always below
-// the lead, so the brightest thing on the screen is never beside the text; the sky behind the text is a
+// Calm: the horizon sits at least 9% of the height below the quiet box, and the moon is always below
+// the quiet box, so the brightest thing on the screen is never beside the text; the sky behind the text is a
 // smooth dark gradient.
 //
 // Who the agent is: its place `at`, planned by the harness, sets the night's hue, from deep teal
 // through prussian, ultramarine and indigo to plum, so agents on screen together wear clearly
-// different nights; identity(at) is that hue as the agent's colour on the map.
+// different nights.
 // Its seed sets the rest, each part from its own stream: the moon's place (rising through the horizon,
-// low over it, high in the sky below the lead, or breaking through a bank of cloud), its size and phase, the sky
+// low over it, high in the sky below the quiet box, or breaking through a bank of cloud), its size and phase, the sky
 // (clear, stratus, a bank on the horizon, or a veil over the moon), the shore (open sea, a headland,
 // islands, or a bay between two headlands, sometimes a far range) and the water (glassy, calm or ruffled).
 //
 // What it keeps clear of: a moon that reads as a sticker on a ruled horizon or pulls the eye from
-// beside the lead, a reflection that reads as a black slab, a disc showing through a cloud bank over
+// beside the quiet box, a reflection that reads as a black slab, a disc showing through a cloud bank over
 // a bright path, islands small enough to read as barges, a thin strip of stratus that reads as a
 // contrail, and every seed the same postcard: the variety is what keeps a moon over the sea from
 // being a stock night image.
@@ -208,8 +208,6 @@ function night(at) {
   const hue = hueOf(at), c = (L, C) => fromOklch(L, C, hue);
   return { sky0: c(0.13, 0.022), sky1: c(0.33, 0.092), mist: c(0.42, 0.09), sea0: c(0.29, 0.082), halo: c(0.8, 0.058), ripple: c(0.53, 0.095) };
 }
-// The agent's colour on the map: its night's hue, light enough to read on the map's paper.
-function identity(at) { return fromOklch(0.6, 0.12, hueOf(at)); }
 
 const hex3 = (h) => { const n = parseInt(h.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
 const OFF = [0, 0, 0, -1];
@@ -224,24 +222,22 @@ export default {
   },
   // The night's hue, from teal to plum (hueOf): the two ends, then the middles.
   slots: [0, 1, 1 / 2, 1 / 4, 3 / 4],
-  map: { tone: "#41507f", duo: 0.6 },
-  identity,
-  paint(ctx, { w, h, dpr, at, stream, noise, quiet, kit }) {
+  paint(ctx, { w, h, dpr, at, stream, noise, quiet, column, kit }) {
     const N = night(at);
     const portrait = h > w;
-    // A thumbnail has no lead: compose as if one sat where a page puts it.
+    // A thumbnail has no first text: compose as if it sat where a page puts it.
     const q = quiet || (portrait ? { x: w * 0.04, y: h * 0.2, w: w * 0.92, h: h * 0.38 } : { x: w * 0.27, y: h * 0.2, w: w * 0.46, h: h * 0.3 });
     const qb = (q.y + q.h) / h;
-    // The horizon sits clear below the lead, so the moon and its haze never reach the text.
+    // The horizon sits clear below the quiet box, so the moon and its haze never reach the text.
     const hr = stream("horizon");
     const hz = Math.min(0.86, Math.max(qb + (portrait ? 0.12 : 0.09), portrait ? hr.range(0.62, 0.74) : hr.range(0.6, 0.84)));
 
-    // The moon: rising through the horizon, low over it, or high in the sky where the lead leaves room
-    // below it; never beside the lead. Its place across is free, since it is always below the text.
+    // The moon: rising through the horizon, low over it, or high in the sky where the quiet box leaves room
+    // below it; never beside the quiet box. Its place across is free, since it is always below the text.
     const mo = stream("moon");
     const right = mo.chance(0.5);
     const mr = mo.range(0.017, 0.029) * (portrait ? 0.8 : 1);
-    const floor = qb + (portrait ? 0.035 : 0.07) + mr;   // the highest the moon may stand: clear below the lead
+    const floor = qb + (portrait ? 0.035 : 0.07) + mr;   // the highest the moon may stand: clear below the quiet box
     const pose = mo();
     let mx = portrait ? (right ? mo.range(0.6, 0.78) : mo.range(0.22, 0.4)) : (right ? mo.range(0.58, 0.85) : mo.range(0.15, 0.42));
     let my;
@@ -249,6 +245,20 @@ export default {
     else if (pose < 0.72 || hz - floor < mr * 6) my = Math.max(floor, hz - mr * mo.range(1.6, 4.5));
     else my = mo.range(floor, hz - mr * 5);
     my = Math.min(my, hz + mr * 0.35);      // never set: at least two thirds of the disc above the horizon
+    // On a page, the text scrolls down the column over the painting. A window with gutters keeps the
+    // moon in the gutter on its side, anywhere up the sky, its path down the gutter, and the column
+    // open sky and sea. (A narrow window already has it at the foot, under the quiet box's floor.)
+    const tb = kit.textBox({ w, h, quiet, column });
+    if (tb?.wide) {
+      const g0 = right ? (tb.x + tb.w) / w : 0, g1 = right ? 1 : tb.x / w, pad = (mr * h * 1.9) / w;
+      const t = Math.min(1, Math.max(0, (mx - (right ? 0.58 : 0.15)) / 0.27));
+      mx = g0 + pad + t * Math.max(0, g1 - g0 - 2 * pad);
+      // On the left `pad` counts from the window's edge, so a gutter too narrow for the moon and its
+      // halo would stand it in the column: keep the disc 1.3 radii from the column, running off the
+      // window's edge instead. (On the right `pad` counts from the column already.)
+      if (!right) mx = Math.min(mx, g1 - (mr * h * 1.3) / w);
+      if (pose >= 0.4) my = 0.08 + mr + ((my - floor) / Math.max(1e-6, hz - floor)) * Math.max(0, hz - mr * 2.5 - 0.08 - mr);
+    }
     const phaseDraw = mo(), phaseRange = mo.range(0.45, 1.35), tiltSign = mo.chance(0.5) ? 1 : -1, tiltK = mo.range(0.25, 1.1);
     const hideDraw = mo();
 
@@ -269,7 +279,7 @@ export default {
         strip(yy, x0, x0 + sk.range(0.4, 0.9), sk.range(0.013, 0.026) * (0.6 + 0.4 * (yy - zoneTop) / (zoneBot - zoneTop + 1e-6)));
       }
     } else if (skyKind < 0.84) {
-      // A bank of billows on the horizon, low enough to stay well clear of the lead.
+      // A bank of billows on the horizon, low enough to stay well clear of the quiet box.
       bankTop = Math.min(sk.range(0.035, 0.075), (hz - qb) * 0.45);
       const base = bankTop * sk.range(0.22, 0.35);
       const x0 = Math.min(sk.range(-0.3, 0.15), mx - 0.2), x1 = Math.max(x0 + sk.range(0.8, 1.3), mx + 0.2);
@@ -281,7 +291,7 @@ export default {
         bankTop = peekTop; bank[0] = Math.min(bank[0], bankTop * 0.3);
         my = hz - bankTop * 0.97 + mr * mo.range(0.05, 0.35); vis = 0.6;
       } else {
-        // Clear above it: where the lead leaves too little room, the bank lies lower, or not at all.
+        // Clear above it: where the quiet box leaves too little room, the bank lies lower, or not at all.
         bankTop = Math.min(bankTop, (hz - floor - mr * 1.25) / 1.05);
         if (bankTop < 0.015) { bank = [0, 0, 0, 0]; bankTop = 0; }
         else { bank[0] = Math.min(bank[0], bankTop * 0.35); my = Math.min(my, hz - bankTop * 1.05 - mr * 1.25); }
@@ -338,6 +348,20 @@ export default {
       headland(true, Math.max(sh.range(0.7, 0.88), mx + 0.08));
       for (const l of lands) l[2] *= 0.75;
     }
+    // A window with gutters keeps the land in them too: an island over the column moves out to its
+    // nearer side, past the frame if it must, and a headland's foot stops at the column.
+    if (tb?.wide) {
+      const a = tb.x / w, b = (tb.x + tb.w) / w;
+      for (const l of lands) {
+        if (l[3] === 0 && l[1] > a && l[0] < b) {
+          const wd = l[1] - l[0];
+          if (l[0] + wd / 2 < 0.5) { l[1] = a; l[0] = a - wd; } else { l[0] = b; l[1] = b + wd; }
+        } else if (l[3] === 1) l[1] = Math.min(l[1], a);
+        else if (l[3] === 2) l[0] = Math.max(l[0], b);
+      }
+    }
+    // A narrow page's text passes over the whole foot, where the land is: there it lies low.
+    if (tb && !tb.wide) for (const l of lands) l[2] *= 0.5;
     for (const l of lands) l[2] = Math.min(l[2], (hz - qb) * 0.5);
     let far = [0, 0, 0, 0];
     if (sh.chance(0.45)) { const x0 = sh.range(-0.3, 0.5); far = [sh.range(0.007, 0.02) * scale, sh.range(3, 9), x0, x0 + sh.range(0.45, 1.1)]; }
@@ -428,7 +452,7 @@ export default {
       y += Math.max(0.7, (0.8 + 8 * t * t + gl() * (0.8 + 4 * t)) * k);
     }
     ctx.globalAlpha = 1;
-    // A few stars, faint and high, away from the moon, and none behind the lead.
+    // A few stars, faint and high, away from the moon, and none behind the quiet box.
     const st = stream("stars");
     for (let i = 0; i < Math.round((w * h) / 16000); i++) {
       const x = st() * w, sy = st() ** 1.3 * H0 * 0.8, m = st() ** 3;

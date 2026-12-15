@@ -1,21 +1,19 @@
-import { $, diagram, el, fail, logEl, panel, scrollEl } from "./base.js";
-import { answer, answered } from "./compose.js";
-import { load, paintInto, wear } from "./theme.js";
+import { $, diagram, el, fail, logEl, panel, scrollEl, unlinked } from "./base.js";
+import DOMPurify from "./purify.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───
 // The brain parses every body (harness-body) and the row carries what it
 // parsed, so this draws exactly what the brain checked: the agent gives
 // structure, and the look is the theme's alone, through the language's CSS
-// tokens on `.sheet` (theme.js `wear` sets them; sheet.css has the plain
+// tokens, which the chat window wears (ground.js; sheet.css has the plain
 // default).
 //
-// A chat with a page shows it whole, the agent working or not, in the log
-// where it was presented (`placeSheet`): what came after it, down to what
-// streams now, follows it. The card opens at its top until this tab has
-// landed on that version, then at the live end; or at one of its asks
-// (`askTop`).
+// A chat with a page shows it whole, the agent working or not, at the very
+// bottom of its chat: the history, down to what streams now, grows above
+// it. The card opens at its top until this tab has landed on that version,
+// then at the live end, the page's end. A change to the page leaves Max
+// where he is on it, and tints for a moment what it changed (`flash`).
 const sheetEl = $(".sheet", panel);
-let unfolded = null;
 // The versions this tab has landed on, one key each (`shown`).
 const landed = new Set();
 
@@ -24,204 +22,136 @@ const landed = new Set();
 export function renderSheet(t) {
   const p = t.page;
   sheetEl.hidden = !p;
-  if (!p) { sheetEl.drawn = null; return false; }
-  const key = JSON.stringify([t.id, p, t.look, unfolded]);
+  hold(!!p);
+  if (!p) { sheetEl.drawn = null; sheetEl.task = null; return false; }
+  const key = JSON.stringify([t.id, p, t.look]);
   if (sheetEl.drawn !== key) {
     sheetEl.drawn = key;
-    try { sheetEl.replaceChildren(...page(p, t)); dress(t); }
+    const list = p.body?.blocks ?? [], was = sheetEl.task === t.id ? sheetEl.blocks : null;
+    if (sheetEl.task !== t.id) { sheetEl.task = t.id; open = false; prev = null; }
+    sheetEl.blocks = list.map((b) => JSON.stringify(b));
+    // Nothing above the page changes, so where he is on it is where the
+    // scroll is: it stays there, whatever the browser anchors to.
+    const top = scrollEl.scrollTop;
+    try { sheetEl.replaceChildren(...blocks(list)); }
     catch (e) {
       sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
       fail(`drawing ${t.name}'s page`, e);
     }
+    scrollEl.scrollTop = top;
+    prev = rel();
+    if (was) flash(was);
   }
   return !landed.has(shown(t));
+}
+// Each block the page did not hold before (`was`, as JSON) tints for a
+// moment; a change that only took blocks out or moved them tints the page.
+function flash(was) {
+  const old = new Set(was);
+  const now = sheetEl.blocks.map((b, i) => !old.has(b) && sheetEl.children[i]).filter(Boolean);
+  const changed = now.length ? now : JSON.stringify(was) !== JSON.stringify(sheetEl.blocks) ? [sheetEl] : [];
+  for (const b of changed) {
+    b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash");
+    b.addEventListener("animationend", () => b.classList.remove("flash"), { once: true });
+  }
 }
 // Each present is landed on once: a new version, or one presented again.
 const shown = (t) => `${t.id} ${t.page.version} ${t.page.held}`;
 export const sheetSeen = (t) => { landed.add(shown(t)); };
 export const sheetUnseen = (t) => !!t?.page && !landed.has(shown(t));
-// Puts the page in the log just after `after`, the chunk of the response
-// that presented it; at the log's start for one the log does not draw (a
-// context compacted away), or with `after` null, at its end (a page stored
-// before pages said where they were presented, or a log still loading).
-export function placeSheet(after) {
-  const tail = $(".tail", logEl);
-  if (after === "start") { if (logEl.firstElementChild !== sheetEl) logEl.prepend(sheetEl); }
-  else if (after) { if (after.nextElementSibling !== sheetEl) after.after(sheetEl); }
-  else if (!tail) { if (logEl.lastElementChild !== sheetEl) logEl.append(sheetEl); }
-  else if (tail.previousElementSibling !== sheetEl) tail.before(sheetEl);
-}
-// Where the card lands on the page while it shows: its top, or with a quick
-// answer, the chat's line above it, the page folded below it.
+// Where the card lands on the page while it shows: its top.
 export function sheetTop() {
   if (sheetEl.hidden) return null;
-  const top = scrollEl.scrollTop + sheetEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
-  return sheetEl.classList.contains("folded") ? Math.max(0, top + sheetEl.offsetHeight - scrollEl.clientHeight) : top;
-}
-// Where the card lands on the ask the call `call` made, unfolding the page
-// to reach it: its question at the top. Null when the page holds no such ask.
-export function askTop(t, call) {
-  if (sheetEl.hidden || !asksOf(t.page).includes(call)) return null;
-  if (sheetEl.classList.contains("folded")) { unfolded = `${t.id} ${t.page.held}`; renderSheet(t); }
-  const box = [...sheetEl.querySelectorAll(".ask")].find((a) => a.dataset.call === call);
-  return !box ? null : scrollEl.scrollTop + box.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - 16;
+  return scrollEl.scrollTop + sheetEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
 }
 
-const asksOf = (p) => [...p.plan.flatMap((s) => s.asks), ...p.asks].map((a) => a.call);
-
-// The page wears its task's look: the theme's tokens, and its ground
-// painted behind the lead, once per task and width. A task with none wears
-// sheet.css's plain default.
-const grounds = new Map();
-async function dress(t) {
-  const lead = $(".lead", sheetEl);
-  if (!t.look) { sheetEl.removeAttribute("style"); return; }
-  const theme = await load(t.look.theme);
-  await wear(sheetEl, theme);
-  if (!lead?.isConnected) return;
-  const at = `${t.id} ${lead.clientWidth} ${lead.clientHeight}`;
-  let ground = grounds.get(t.id);
-  if (ground?.at !== at) {
-    ground = el("canvas", "ground");
-    ground.at = at;
-    grounds.set(t.id, ground);
-    lead.prepend(ground);
-    const h = $("h1", lead).getBoundingClientRect(), box = lead.getBoundingClientRect();
-    paintInto(ground, theme, t.look, { x: h.left - box.left, y: h.top - box.top, w: h.width, h: h.height });
-  } else lead.prepend(ground);
-}
-const redraw = () => sheetEl.dispatchEvent(new CustomEvent("sheet", { bubbles: true }));
-
-// The parts in the one order Max reads them, none of them named, and no
-// line about the page itself: the lead, the end, the now, the plan with
-// its asks (and asks no step holds), why. Presented again unchanged with a
-// quick answer and nothing in the end moved since Max agreed with it, the
-// answer is the chat's line above the page, which folds to its lead; a press
-// opens the rest. A lead new to this tab stands taller, with the end still
-// starting on the first screen; once seen, it is a short band.
-function page(p, t) {
-  const e = p.end;
-  const moved = e != null && (e.goal_changed || e.shows_changed || e.uses.some((u) => u.changed));
-  const held = p.quick && p.held > p.at && !moved;
-  const lead = el("header", `lead${landed.has(shown(t)) ? "" : " new"}`);
-  lead.append(el("h1", null, p.lead));
-  const out = [lead];
-  const at = `${t.id} ${p.held}`;
-  sheetEl.classList.toggle("folded", held && unfolded !== at);
-  if (held && unfolded !== at) {
-    lead.onclick = () => { unfolded = at; redraw(); };
-    return out;
+// ─── The page's top edge: leaving the page for the history takes effort ───
+// The page is no scroll of its own: the chat's one scroll stops at its top
+// on the way up. A fling, by wheel, trackpad or finger, that reaches the
+// top halts there; only a fresh gesture, begun with the page's top at the
+// top of the view, that pushes up PUSH px more carries on into the history,
+// which then scrolls as usual until he comes back down onto the page. A
+// gesture is fresh with a new touch, or, for the wheel, after QUIET ms
+// without wheel events, or once the wheel speeds up again: a wheel left to
+// coast (a free-spinning wheel, a trackpad's momentum) only slows, so a
+// flow of scroll, |deltaY| decaying over FLOW ms, that rises to RISE times
+// its lowest since the gesture began is a new flick.
+// The keys and the scrollbar pass, as do the page's own moves (`sheetMoved`),
+// and a sideways swipe or a pinch. Only a chat with a page waits on the
+// two listeners that can stop a scroll (`hold`).
+const PUSH = 120, QUIET = 250, FLOW = 100, RISE = 2;
+// open: the edge lets him up; prev: the view's top less the page's, at the
+// last scroll; by: what moves the scroll ("wheel", "touch", or null for the
+// keys and the scrollbar); push: how far this wheel gesture has pushed at
+// the edge, null for one not begun there; flow, low: the wheel's flow and
+// its lowest since the gesture began; touch: a touch begun at the edge.
+let open = false, prev = null, by = null, push = null, lastWheel = -Infinity, flow = 0, low = Infinity, touch = null;
+const rel = () => { const top = sheetTop(); return top == null ? null : scrollEl.scrollTop - top; };
+// The page scrolled the log itself: no gesture of his to stop.
+export const sheetMoved = () => { prev = rel(); };
+scrollEl.addEventListener("scroll", () => {
+  const now = rel();
+  if (now != null && prev != null) {
+    if (prev >= -1 && now < -1 && !open && by) { halt(); return; }
+    if (prev < -1 && now >= -1) open = false;
   }
-  if (e != null) out.push(part("end", ends(e)));
-  if (p.now != null) out.push(part("now", blocks(p.now.blocks)));
-  if (p.plan.length) out.push(part("plan", [plan(p.plan, t.id)]));
-  if (p.asks.length) out.push(part("asks", p.asks.map((a) => ask(a, t.id))));
-  if (p.why) out.push(part("why", blocks(p.why.blocks)));
-  return out;
-}
-function part(cls, children) {
-  const s = el("section", cls);
-  s.append(...children);
-  return s;
-}
-// The end: what Max wants it for, the system as it will be, and what he
-// does with it. A use reads aim first, unlike a step: what he does, then
-// its mark and where it stands today, so the uses read as the end and not
-// as the plan's first steps. What moved since he agreed with it carries
-// the gutter bar.
-const MARK = { done: "✓", failed: "✕", yours: "●", working: "◐", planned: "○", unknown: "?" };
-const bar = (cls, changed) => `${cls}${changed ? " changed" : ""}`;
-function ends(e) {
-  const out = [el("p", bar("goal", e.goal_changed), e.goal)];
-  if (e.shows) { const s = el("div", bar("shows", e.shows_changed)); s.append(...blocks(e.shows.blocks)); out.push(s); }
-  if (e.uses.length) {
-    const ul = el("ul", "uses");
-    for (const u of e.uses) {
-      const li = el("li", bar(`use ${u.state}`, u.changed));
-      const stands = el("span", "stands");
-      stands.append(el("span", "mark", MARK[u.state] ?? "○"));
-      if (u.now != null) stands.append(inlines(u.now, "span", "now"));
-      li.append(el("span", "does", u.does), stands);
-      ul.append(li);
-    }
-    out.push(ul);
+  prev = now;
+}, { passive: true });
+// Back to the page's top. A finger's fling goes on past a move of the
+// scroll, so the scroll stops for a frame, which ends it.
+function halt() {
+  if (by === "touch") {
+    scrollEl.style.overflowY = "hidden";
+    requestAnimationFrame(() => { scrollEl.style.overflowY = ""; });
   }
-  return out;
+  scrollEl.scrollTop = sheetTop();
+  prev = 0;
 }
-// The plan: each step one line, its mark, what it makes true and where it
-// stands now, so it reads as a checklist. A step in play or ahead adds its
-// body; a step behind him is its line alone.
-function plan(steps, key) {
-  const ol = el("ol", "steps");
-  for (const s of steps) {
-    const li = el("li", `step ${s.state}`);
-    const head = el("div", "head");
-    head.append(el("span", "mark", MARK[s.state] ?? "○"), el("span", "title", s.title ?? s.key));
-    if (s.now != null) head.append(inlines(s.now, "span", "now"));
-    li.append(head);
-    if (s.failed != null) li.append(el("p", "failed", s.failed));
-    if (s.body != null && s.state !== "done") li.append(...blocks(s.body.blocks));
-    li.append(...s.asks.map((a) => ask(a, key)));
-    ol.append(li);
-  }
-  return ol;
+function hold(on) {
+  const how = on ? "addEventListener" : "removeEventListener";
+  scrollEl[how]("wheel", wheel, { passive: false });
+  scrollEl[how]("touchmove", touchmove, { passive: false });
 }
-
-// An ask, standing on its own: the question; where it ends (a hollow ring)
-// and where it is now (a filled dot), end first as a step reads; why it is
-// his; what shows it; the answers; and what the agent does without one, in
-// its own words. A press is held with what he types or dictates until he sends
-// it, which carries both; pressing again takes it back. "Wrong question"
-// is always last.
-function ask(a, key) {
-  const box = el("div", "ask");
-  box.dataset.call = a.call;
-  box.append(el("p", "question", a.question));
-  // Settled, it stays where it was, quiet, saying how it settled.
-  if (a.settled != null) {
-    box.classList.add("settled");
-    box.append(el("p", "how", a.settled));
-    return box;
-  }
-  if (a.end?.length) { const e = el("p", "end"); e.append(el("span", "ring", "○"), a.end); box.append(e); }
-  if (a.now?.length) { const n = inlines(a.now, "p", "now"); n.prepend(el("span", "dot", "●")); box.append(n); }
-  if (a.why?.length) box.append(inlines(a.why, "p", "why"));
-  if (a.shows) box.append(...blocks(a.shows.blocks));
-  const want = a.want;
-  const choices = el("div", "choices");
-  const press = (label, verdict, recommended, means) => pill(key, a, label, verdict, recommended, means);
-  if (want === "Go") choices.append(press("Go", "Yes"));
-  else if (want.Choose) for (const o of want.Choose.options) choices.append(press(o.label, { Chose: o.key }, o.key === want.Choose.recommended, o.means));
-  else if (want.Do) {
-    if (want.Do.link) { const l = el("a", "do", want.Do.link.label); l.href = want.Do.link.url; l.target = "_blank"; l.rel = "noopener"; choices.append(l); }
-    if (want.Do.paste) box.append(code(null, want.Do.paste));
-    choices.append(press("Done", "Yes"));
-  }
-  choices.append(press("Wrong question", "Reject"));
-  box.append(choices);
-  if (a.otherwise != null) box.append(el("p", "otherwise", a.otherwise));
-  return box;
+function wheel(e) {
+  by = "wheel";
+  const gap = e.timeStamp - lastWheel, was = flow, r = rel();
+  const dy = e.deltaY * [1, 16, scrollEl.clientHeight][e.deltaMode];
+  flow = flow * Math.exp(-gap / FLOW) + Math.abs(dy);
+  const fresh = gap > QUIET || flow > RISE * low;
+  low = fresh ? Infinity : flow < was ? Math.min(low, flow) : low;
+  lastWheel = e.timeStamp;
+  if (r < -1 || open) return;
+  if (fresh) push = r <= 1 ? 0 : null;
+  if (dy >= 0 || r + dy >= 0) return;
+  e.preventDefault();
+  if (r > 1) { scrollEl.scrollTop = sheetTop(); prev = 0; }
+  else if (push != null && (push -= dy) > PUSH) open = true;
 }
-// One answer's pill: armed while its press is held. One press per ask, so
-// arming one disarms the others.
-function pill(key, a, label, verdict, recommended, means) {
-  const b = el("button", `btn press${recommended ? " recommended" : ""}`, label);
-  b.type = "button";
-  if (means) b.title = means;
-  const mine = JSON.stringify(verdict);
-  b.dataset.verdict = mine;
-  b.classList.toggle("armed", JSON.stringify(answered(key, a.call)) === mine);
-  b.onclick = () => {
-    answer(key, a.call, verdict);
-    const now = JSON.stringify(answered(key, a.call));
-    for (const o of b.parentElement.querySelectorAll(".press")) o.classList.toggle("armed", o.dataset.verdict === now);
-  };
-  return b;
+scrollEl.addEventListener("touchstart", (e) => {
+  by = "touch";
+  const r = rel();
+  const [f] = e.touches;
+  touch = !open && r != null && Math.abs(r) <= 1 ? { x: f.clientX, y: f.clientY, top: scrollEl.scrollTop } : null;
+}, { passive: true });
+// Begun at the edge, a pull up holds against it, then, past PUSH, drags
+// the history down for the rest of the touch.
+function touchmove(e) {
+  if (!touch) return;
+  const [f] = e.touches, dx = f.clientX - touch.x, dy = f.clientY - touch.y;
+  if (e.touches.length > 1 || (!open && (dy <= 0 || Math.abs(dx) > dy))) { touch = null; return; }
+  e.preventDefault();
+  open = dy > PUSH;
+  scrollEl.scrollTop = touch.top - Math.max(0, dy - PUSH);
+  prev = rel();
 }
+scrollEl.addEventListener("touchend", () => { touch = null; }, { passive: true });
+addEventListener("keydown", (e) => { if (!e.target.closest?.("input, textarea, [contenteditable]")) by = null; });
+scrollEl.addEventListener("mousedown", (e) => { if (e.target === scrollEl) by = null; });
 
 // ─── The body language, as harness-body parses it ──────────────────────────
 function blocks(list) { return list.map(block); }
 function block(b) {
+  if (b.Heading) return inlines(b.Heading, "h2");
   if (b.Para) return inlines(b.Para, "p");
   if (b.List) {
     const l = el(b.List.ordered ? "ol" : "ul");
@@ -249,10 +179,15 @@ function code(lang, text) {
   pre.append(el("code", lang ? `language-${lang}` : null, text));
   return pre;
 }
+// An agent's SVG keeps its shapes, ids and the theme's classes, and reaches
+// nothing past its figure: its `<style>`, whose CSS would style the whole
+// page, goes, its links lose their targets, and sheet.css keeps what it
+// draws inside the figure, whatever its `style`, `overflow` or classes say.
+const SVG_FIGURE = { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ["style"] };
 function figure(f) {
-  const fig = el("figure");
+  const fig = el("figure", f.Svg ? "svg" : null);
   if (f.Mermaid) { const pre = code("mermaid", f.Mermaid.source); fig.append(pre); diagram(pre, f.Mermaid.source); }
-  else if (f.Svg) fig.innerHTML = DOMPurify.sanitize(f.Svg.source, { USE_PROFILES: { svg: true, svgFilters: true } });
+  else if (f.Svg) { fig.innerHTML = DOMPurify.sanitize(f.Svg.source, SVG_FIGURE); unlinked(fig); }
   else if (f.Images) fig.append(pictures(f.Images));
   return fig;
 }
@@ -269,6 +204,7 @@ function pictures(list) {
     a.href = `/picture/${i.value}`;
     a.target = "_blank";
     const img = el("img");
+    img.onerror = () => fail("loading a picture the brain holds", `${a.pathname} did not load`);
     img.src = a.href;
     img.alt = i.alt;
     a.append(img);
@@ -303,6 +239,7 @@ function inlines(list, tag, cls) {
     if (i === "Break") e.append(el("br"));
     else if (i.Text != null) e.append(i.Text);
     else if (i.Code != null) e.append(el("code", null, i.Code));
+    else if (i.Strong) e.append(inlines(i.Strong, "strong"));
     else if (i.Link) { const a = el("a", null, i.Link.words); a.href = i.Link.url; a.target = "_blank"; a.rel = "noopener"; e.append(a); }
     else if (i.Live) e.append(el("span", "live", i.Live.words || JSON.stringify(i.Live.of)));
   }

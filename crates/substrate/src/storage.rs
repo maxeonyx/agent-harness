@@ -23,18 +23,60 @@ pub trait Storage<S: Schema> {
     fn commit(&mut self, put: &[Record<S>], drop: &[Time]) -> Result<(), Self::Error>;
 }
 
+/// A decider's whole working state as of one of its own records: what it
+/// opens from instead of folding every record before it.
+///
+/// **Concept.** A cache of the fold, never a fact: the state at record `n`
+/// is what folding every record up to `n` gives, so a seed can always be
+/// rebuilt from the records and dropped for a newer one. It is stored in the
+/// same commit as its record, so it is never ahead of the records and the
+/// records after `n` are exactly what it lacks. Only the build that wrote
+/// it reads it: another build may fold the same records differently, and
+/// refolds them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seed {
+    /// The decider's own record it is the state as of.
+    pub n: u64,
+    /// The build that folded it, in the embedding's words.
+    pub build: String,
+    /// The working state, as the decider encodes it.
+    pub bytes: Vec<u8>,
+}
+
+/// Storage a decider opens from: its records, and seeds of its state.
+pub trait Seeds<S: Schema>: Storage<S> {
+    /// The newest seed `build` wrote, if any.
+    fn newest(&self, build: &str) -> Result<Option<Seed>, Self::Error>;
+
+    /// The records of `after`'s replica after it, and the records they
+    /// include, in any order.
+    fn after(&self, after: Time) -> Result<Vec<Record<S>>, Self::Error>;
+
+    /// [`Storage::commit`], keeping `seed` in the same transaction, in place
+    /// of every seed but the newest of one other build: the build it may go
+    /// back to.
+    fn commit_seeded(
+        &mut self,
+        put: &[Record<S>],
+        drop: &[Time],
+        seed: &Seed,
+    ) -> Result<(), Self::Error>;
+}
+
 /// Storage in memory: a replica's storage for a demonstration, and a replica
 /// that is gone when its process is (a tab without IndexedDB). Cloning it
 /// is a crash: the clone opens as the replica would after a restart.
 #[derive(Clone, Debug)]
 pub struct Memory<S: Schema> {
     records: BTreeMap<Time, Record<S>>,
+    seeds: Vec<Seed>,
 }
 
 impl<S: Schema> Default for Memory<S> {
     fn default() -> Self {
         Memory {
             records: BTreeMap::new(),
+            seeds: Vec::new(),
         }
     }
 }
@@ -60,6 +102,38 @@ impl<S: Schema> Storage<S> for Memory<S> {
         for record in put {
             self.records.insert(record.at, record.clone());
         }
+        Ok(())
+    }
+}
+
+impl<S: Schema> Seeds<S> for Memory<S> {
+    fn newest(&self, build: &str) -> Result<Option<Seed>, Infallible> {
+        Ok((self.seeds.iter().rev())
+            .find(|s| s.build == build)
+            .cloned())
+    }
+
+    fn after(&self, after: Time) -> Result<Vec<Record<S>>, Infallible> {
+        let tail = self
+            .records
+            .range(after..)
+            .skip_while(|(at, _)| **at == after);
+        let tail: Vec<_> = (tail.map(|(_, r)| r))
+            .take_while(|r| r.at.replica == after.replica)
+            .collect();
+        let included = (tail.iter()).filter_map(|r| self.records.get(&r.includes()?));
+        Ok(included.chain(tail.iter().copied()).cloned().collect())
+    }
+
+    fn commit_seeded(
+        &mut self,
+        put: &[Record<S>],
+        drop: &[Time],
+        seed: &Seed,
+    ) -> Result<(), Infallible> {
+        self.commit(put, drop)?;
+        let other = (self.seeds.iter().rev()).find(|s| s.build != seed.build);
+        self.seeds = other.cloned().into_iter().chain([seed.clone()]).collect();
         Ok(())
     }
 }

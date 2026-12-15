@@ -22,7 +22,7 @@
 //! | A replica: the brain, a limb's instance, a face | [`id::ReplicaId`] | its own records ([`schema::Record`]); the brain includes the others' | the brain's [`state::State`], a persistent value any reader can hold; a follower's view of it |
 //! | A build of the harness | [`build::BuildId`] per executable, made from a [`build::Source`]; a version of the brain is the span a [`build::Launched`] opens | [`fact::Fact::Launched`], [`fact::Fact::Shutdown`] | [`state::State::launch`], [`state::State::shutdown`], [`state::State::superseded`] |
 //! | A value | [`id::ValueId`] | none: immutable [`value::Bytes`], arriving in the [`fact::Batch`] that first names them | itself |
-//! | Max's words | a value he said | the delivery, mandate or settlement that carried them | [`state::State::said`], [`state::State::heard`] |
+//! | Max's words | a value he said, and each saying of it, `(at, words)` | the delivery, mandate or settlement that carried them; [`words::Said`] for every send in another tool, with whose its store says it is; [`words::Attributed`], his word on whose a session's sends are; [`words::Fix`], [`words::Redacted`] | [`state::State::sayings`] (every `(at, words)` of his with its places, whose judged as [`words`] says), [`state::State::recorded`] (every send, his or held out), [`state::State::said`], [`state::State::heard`] |
 //! | A context | [`context::Entry`], named by [`context::EntryId`] | none: carried inside the fact that first sends or receives it, or the [`task::Compaction`] that appends it | [`state::State::context`], [`state::State::checkpoint`], [`state::State::compacted`] |
 //! | A task | [`task::Task`] | [`task::TaskEvent`], and the facts below that concern it | [`task::Task`]: its [`task::Life`], folded by the brain's fold ([`schema::Harness`]) |
 //! | A request | [`model_call::ModelCall`] | [`model_call::ModelCallEvent`] | [`state::ModelCallRecord`] |
@@ -30,7 +30,9 @@
 //! | Max's message | [`id::DeliveryId`]: a [`draft::Draft`], then the [`delivery::Delivery`] it becomes | [`draft::DraftEvent`], from any of his faces | [`state::State::draft`], [`state::State::fate`], the task's pending inputs |
 //! | A role | [`role::Role`], unique by name | each new version | [`state::State::role`], [`state::State::sets_of`] |
 //! | A limb: the brain, or a process on a machine as one user | [`limb::Limb`], unique by name, one per brain and [`limb::Host`]; one from before limbs were per machine, [`legacy::Limb`] | each new version, never on another host; [`fact::Fact::Described`]; [`limb::Reach`], which names the replica speaking for it and its build | [`state::State::limb`], [`state::State::brain`], [`state::State::resolve`], [`state::State::described`], [`state::State::connected`], [`state::State::limb_rows`] |
-//! | A working directory | [`limb::Workdir`]: a limb and a directory, given with a task for life | [`fact::Fact::Workdir`], what its limb found making it ready | [`state::State::workdir`], [`state::State::prepared`] |
+//! | A working directory | [`limb::Workdir`]: a limb and a directory, given with a task and moved by a compaction onto a fresh root | [`fact::Fact::Workdir`], what its limb found making it ready | [`state::State::workdir`], [`state::State::prepared`] |
+//! | A thing outside the harness | [`outside::Thing`] of an [`outside::Source`] | [`outside::Reading`] on change, [`outside::Sweep`] per pass, [`outside::Blind`] for what nothing reads, [`outside::Tail`] | [`state::State::known`] (its [`outside::Known`], with `as_of` and [`outside::Stale`]), [`state::State::unseen`], [`state::State::blind`], the one limb granted its source ([`state::State::writer`]), what that limb watches (outside things in [`limb::LimbRow::Watch`]), [`state::State::wakes`]; [`outside::Mismatch`] still to fold |
+//! | A person other than Max | [`outside::Handle`] per source; [`outside::Person`] across them | [`outside::Person`], stated as knowledge | [`state::State::who`], [`state::State::person`], [`state::State::shared_handles`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
 //! | Max's attention | [`attention::Ranking`], [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`], and its resource [`state::State::queue_resource`] |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
@@ -90,8 +92,9 @@
 //!   each a [`role::Role`]: a role prompt, a model and request parameters,
 //!   the tool sets its agents hold, by name, and what it can start. It
 //!   names no limb and no directory. A task is in one for life, and has a
-//!   [working directory](limb::Workdir) for life when its role holds the
-//!   `workspace` set; its sets are found on limbs when it is rooted
+//!   [working directory](limb::Workdir) when its role holds the
+//!   `workspace` set, which moves only with a compaction onto a fresh
+//!   root; its sets are found on limbs when it is rooted
 //!   ([`state::State::sets_of`]). A fresh task is created before its
 //!   directory exists and is rooted once the limbs hosting its sets have
 //!   connected and described themselves and its directory is ready, so the
@@ -257,7 +260,7 @@
 //!   ended -->|"Responded, Stop::EndTurn, no tool uses"| turn["Task::turn_ended"]
 //!   ended -->|"Responded, another Stop"| short["Task: Ready<br/>Brain::send: ContextWindow roots anew, Refused fails<br/>MaxTokens, PauseTurn: Note::Continue"]
 //!   ended -->|"Failed"| failed["Task: Ready, failures + 1<br/>resend after backoff_ms, or the retry time if later,<br/>after GIVE_UP, or at once when the request is rejected, Drain::Fail"]
-//!   ended -->|"Limited until"| limited["Task: Ready<br/>Hold::Limited: no Todo::Send until then"]
+//!   ended -->|"Limited until"| limited["Task: Ready<br/>Hold::Limited: no Todo::Send until then,<br/>or Fact::LimitLifted"]
 //!   ended -->|"SignedOut"| signedout["Task: Ready<br/>Hold::SignedOut: no Todo::Send, Todo::SignIn<br/>until Fact::SignedIn"]
 //!   ended -->|"Cut: Todo::Cut"| cut["Task::drained<br/>abandon, interrupt, or shutdown"]
 //!   ended -->|"Lost"| lost["Task: Ready<br/>sent again"]
@@ -349,9 +352,10 @@
 //! history, not a cache of it; inputs are not pinned, a changed input
 //! becomes a notice instead of a rebuild; the provider's cache is a store
 //! the harness can neither address nor list, so warmth is inferred; nothing
-//! is signed; a state is not content-addressed or stored, only re-derived
-//! from the brain's records; tasks and calls are mutable identities with
-//! lifecycles, which Bx's artifacts are not; going back to an entry does
+//! is signed; a state is not content-addressed, and is stored only as a
+//! seed, a cache of the brain's records that only its build reads; tasks
+//! and calls are mutable identities with lifecycles, which Bx's artifacts
+//! are not; going back to an entry does
 //! not go back in the world, since the files a context's calls wrote are
 //! not versioned with it (restoring them would be an act of its workspace's
 //! limb); a limb on another machine runs a build installed there under its
@@ -442,11 +446,12 @@ pub mod limb;
 pub mod live;
 pub mod message;
 pub mod model_call;
+pub mod outside;
 pub mod page;
 pub mod resource;
 pub mod role;
 pub mod schema;
-pub mod source;
 pub mod state;
 pub mod task;
 pub mod value;
+pub mod words;

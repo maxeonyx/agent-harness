@@ -1,8 +1,7 @@
 # browser: a chat hands a chore in real pages to a browser agent
 
 ```sh
-demos/browser/run.sh                                   # the harness launches a headless browser
-HARNESS_BROWSER=127.0.0.1:9222 demos/browser/run.sh    # or drives the one at this endpoint
+demos/browser/run.sh
 ```
 
 It runs on the test brain `browser` (`dev/drive.mjs`) and prints its link to watch. It takes under a minute and about ten requests on the subscription, every role on Sonnet at low effort (`MODEL=…` for another).
@@ -15,12 +14,7 @@ What happens:
 4. The script reads the browser over DevTools as you would see it: the form filled in, and not submitted.
 5. You stop the call (`act PORT stop CALL`, the Stop button on it in the face), which closes the tab. Then you press Done, and the chat writes its result.
 
-Where the browser is, the limb's settings say, from `HARNESS_BROWSER` when the brain starts:
-- **Unset or empty:** the limb launches Playwright's `chrome-headless-shell` with a profile of its own, in the limb's state (`~/.local/state/harness/limbs/<limb>/profile`). On a test brain that state is in `.drive.ignore/browser/state`.
-- **`host:port`, `http://…` or `ws://…`:** it attaches to a browser already running there. For a Chrome you can see on Windows, start it with a dedicated profile (never your own; Chrome refuses remote debugging on the default one anyway): `chrome.exe --remote-debugging-port=9222 --user-data-dir=%LOCALAPPDATA%\harness-chrome`. Then tunnel it into the VM from Windows with `ssh -N -R 9222:127.0.0.1:9222 mx-hv-mj.local`, and start the brain with `HARNESS_BROWSER=127.0.0.1:9222`. A tab you open yourself in that window is yours: agents can work in it when told, and never close it.
-- **Any other path:** a browser executable to launch.
-
-Changing it is a new version of the limb's definition, and a running limb switches browsers from its next call on.
+The browser is the limb's `browser` set, which launches Playwright's `chrome-headless-shell` with a profile of its own, in the set's state (`~/.local/state/harness/limbs/<limb>/browser/profile`; on a test brain, under `.drive.ignore/browser/state`). The brain's `--browser SET=REACH` says otherwise (`harness-brain --help`); Max's own Edge is reached through the Edge keeper (`demos/edge-client`).
 
 ## Real output
 
@@ -111,5 +105,3 @@ included
   - I did not re-check the form or the receipts page myself.
 - **Left undone:** Max still has to compare the form against `receipts.html` and submit it. He should check for missing work receipts and for personal ones that got in. The Mojo coffee is the likelies
 ```
-
-Attached to a browser of your own (`HARNESS_BROWSER`), its own first tab shows too: no call holds it, so it counts as Max's, and nothing closes it.

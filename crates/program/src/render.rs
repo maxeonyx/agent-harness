@@ -86,6 +86,7 @@ pub fn root(
             (
                 *limb,
                 ToolSet {
+                    sight: Default::default(),
                     tools,
                     ..(*set).clone()
                 },
@@ -210,6 +211,19 @@ pub fn late_told(values: Values, name: &str, unread: &[&Message]) -> Vec<String>
     out
 }
 
+/// What landed for the member `name` while it wrote its report, which it
+/// never read: each call's result, to follow its result.
+pub fn late_landed(state: &State, values: Values, name: &str, unread: &[CallId]) -> Vec<String> {
+    let mut out = Vec::new();
+    for call in unread {
+        out.push(text(&format!(
+            "[harness] This landed for `{name}` while it wrote its report, so it never read it:"
+        )));
+        out.extend(carried(state, values, "Its", *call));
+    }
+    out
+}
+
 /// How an agent names Max's words to quote them in a brief.
 pub fn label(words: ValueId) -> String {
     format!("max-{}", &words.to_string()[..8])
@@ -283,20 +297,23 @@ pub fn turn(
     }
     // Does this request carry on the model's turn (a tool round's results,
     // or a response cut short) rather than start a new one?
-    // A carry carries on the turn of the compaction it ends.
-    let mid_turn = !forked.is_empty()
-        || task.pending.iter().any(|p| matches!(p, Input::Result(_)))
-        || task.head().is_some_and(|h| state.compacted(h).is_some())
-        || matches!(
-            task.head()
-                .and_then(|h| state.response(h))
-                .and_then(|m| m.ended.as_ref())
-                .map(|e| &e.ending),
-            Some(Ending::Responded {
-                stop: Stop::MaxTokens | Stop::PauseTurn,
-                ..
-            })
-        );
+    // A carry carries on the turn of the compaction it ends. Max's
+    // interrupt ended the turn, though its cut calls' results come now.
+    let interrupted = task.head().is_some_and(|h| state.interrupted(h));
+    let mid_turn = !interrupted
+        && (!forked.is_empty()
+            || task.pending.iter().any(|p| matches!(p, Input::Result(_)))
+            || task.head().is_some_and(|h| state.compacted(h).is_some())
+            || matches!(
+                task.head()
+                    .and_then(|h| state.response(h))
+                    .and_then(|m| m.ended.as_ref())
+                    .map(|e| &e.ending),
+                Some(Ending::Responded {
+                    stop: Stop::MaxTokens | Stop::PauseTurn,
+                    ..
+                })
+            ));
     // Max moved the context here, off a path that changed the world.
     if let Some(from) = task.context().and_then(|c| c.moved) {
         texts.push(
@@ -341,9 +358,12 @@ pub fn turn(
                 if let Content::Words(words) = content
                     && !body.is_empty()
                 {
+                    let at = match interrupted {
+                        true => " after he stopped you".to_string(),
+                        false => when(state, task, delivered, mid_turn),
+                    };
                     said.push(text(&format!(
-                        "[harness] Max wrote this{} (`{}` quotes it in a brief):",
-                        when(state, task, delivered, mid_turn),
+                        "[harness] Max wrote this{at} (`{}` quotes it in a brief):",
                         label(*words)
                     )));
                 }
@@ -371,7 +391,7 @@ pub fn turn(
         let in_root = |s: &&Stale| crate::policy::rooted(&s.resource);
         let (rooted, names): (Vec<_>, Vec<_>) = stale.iter().partition(in_root);
         let mut said = Vec::new();
-        if rooted.iter().any(|s| s.resource.kind == "role") {
+        if rooted.iter().any(|s| s.resource.kind() == "role") {
             said.push(text(
                 "[harness] Your role's definition changed. Your request parameters follow it now; \
 its prompt and tools take effect when you next compact.",
@@ -379,11 +399,12 @@ its prompt and tools take effect when you next compact.",
         }
         let mut limbs: Vec<_> = rooted
             .iter()
-            .filter(|s| s.resource.kind == "instructions")
-            .map(|s| {
+            .filter(|s| s.resource.kind() == "instructions")
+            .filter_map(|s| s.resource.limb())
+            .map(|limb| {
                 state
-                    .limb(s.resource.limb)
-                    .map_or_else(|| s.resource.limb.to_string(), |l| format!("`{}`", l.name))
+                    .limb(limb)
+                    .map_or_else(|| limb.to_string(), |l| format!("`{}`", l.name))
             })
             .collect();
         limbs.sort();
@@ -397,7 +418,7 @@ its prompt and tools take effect when you next compact.",
         // What comes with its content is shown below, not announced.
         let names: Vec<_> = (names.iter())
             .filter(|s| s.content.is_none())
-            .map(|s| s.resource.name.as_str())
+            .map(|s| s.resource.name())
             .collect();
         if !names.is_empty() {
             said.push(text(&format!(
@@ -410,7 +431,7 @@ its prompt and tools take effect when you next compact.",
             if let Some(content) = s.content {
                 said.push(text(&format!(
                     "[harness] {}: {}",
-                    s.resource.name,
+                    s.resource.name(),
                     self::said(values, content)
                 )));
             }
@@ -464,15 +485,7 @@ its prompt and tools take effect when you next compact.",
 /// carry, or the report after it); and whether it is full enough to say so
 /// ([`crate::policy::offer_at`], [`crate::policy::limit`]).
 fn clock(state: &State, task: &Task, now: &Now) -> (String, bool) {
-    let used = state
-        .last_turn(task.id)
-        .and_then(|e| e.usage)
-        .filter(|_| {
-            !task
-                .head()
-                .is_some_and(|h| state.compacted(h).is_some() || state.reported(h))
-        })
-        .map(|u| u.input + u.cache_read + u.cache_write_short + u.cache_write_long + u.output);
+    let used = state.context_used(task);
     let rerooting = match crate::policy::reroot(state, task, now.window) {
         None => "",
         Some(crate::policy::Reroot::Stale) => {
@@ -554,6 +567,20 @@ pub struct Carry<'a> {
     pub words: &'a [Kept],
     /// Settled calls whose tool uses it replaced: the round's other results.
     pub calls: &'a [CallId],
+    /// Where it moved with this compaction, or why it could not.
+    pub moved: Option<Moved<'a>>,
+}
+
+/// A compaction's move to another directory ([`harness_core::task::Task::moving`]).
+#[derive(Clone, Copy)]
+pub enum Moved<'a> {
+    /// The new context is rooted there.
+    To(&'a std::path::Path),
+    /// The limb could not make it, so the task stays where it was.
+    Not {
+        dir: &'a std::path::Path,
+        why: &'a str,
+    },
 }
 
 /// Who compacted, and onto what.
@@ -594,6 +621,17 @@ carrying on."
 mandate. Your instructions show what you watch as it is now, with what you did before as it left it."
             .to_owned(),
     };
+    match carry.moved {
+        Some(Moved::To(dir)) => framing.push_str(&format!(
+            " You now work in `{}`: your shell and file tools run there.",
+            dir.display()
+        )),
+        Some(Moved::Not { dir, why }) => framing.push_str(&format!(
+            " You could not move to `{}` ({why}), so you work where you did.",
+            dir.display()
+        )),
+        None => {}
+    }
     if !carry.words.is_empty() {
         framing.push_str(
             " Max's words and your owner's messages from that work follow, as they were written.",
@@ -645,11 +683,20 @@ mandate. Your instructions show what you watch as it is now, with what you did b
             }
         }
     }
-    for call in carry.calls {
-        turn.push(
-            Rendered::Call(*call),
-            carried(state, values, "[harness] Your", *call),
-        );
+    // A call moved to the background is still running: its tool use is
+    // answered as it was before the compaction, by the note.
+    for &call in carry.calls {
+        if state.call(call).is_some_and(|c| c.backgrounded.is_some()) {
+            turn.push(
+                Rendered::Note(Note::Backgrounded { call }),
+                vec![backgrounded(state, call)],
+            );
+        } else {
+            turn.push(
+                Rendered::Call(call),
+                carried(state, values, "[harness] Your", call),
+            );
+        }
     }
     turn
 }
@@ -978,7 +1025,7 @@ fn outcome_content(values: Values, outcome: &Outcome) -> (Value, bool) {
         Outcome::Completed(output) => (blocks(output.model), false),
         Outcome::Failed(output) => (blocks(output.model), true),
         Outcome::Refused { current, shown } => {
-            let names: Vec<_> = current.iter().map(|o| o.resource.name.as_str()).collect();
+            let names: Vec<_> = current.iter().map(|o| o.resource.name()).collect();
             let why = format!(
                 "Refused, with no effect: {} changed since you last saw it.",
                 names.join(", ")

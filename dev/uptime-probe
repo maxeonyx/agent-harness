@@ -56,7 +56,12 @@ probe() {
   errors=$(journalctl -u cloudflared.service --cursor-file="$state/cloudflared.cursor" "${since[@]}" \
     --no-pager -q -o cat | grep -cE ' (ERR|WRN) ' || true)
   local press=
-  (($(date +%s) % 300 < 10)) && press=" press=$(press)"
+  # Its file's mtime is the last press: the timer's ticks drift, so a
+  # clock window could skip one.
+  if [ -z "$(find "$state/press.last" -mmin -5 2>/dev/null)" ]; then
+    touch "$state/press.last"
+    press=" press=$(press)"
+  fi
   echo "$(TZ=Pacific/Auckland date '+%F %T %Z') face=$face dictation=$dictation tunnel=$tunnel" \
     "cloudflared=$errors io=$(pressure io) memory=$(pressure memory)$press" >>"$log"
 }

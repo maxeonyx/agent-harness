@@ -23,12 +23,14 @@ use harness_core::schema::{Brain, Record};
 use harness_core::task::{Created, Mandate, Mode, Origin, Scope, TaskEvent};
 use harness_core::value::Bytes;
 use harness_store::Store;
-use harness_substrate::{Storage, What};
+use harness_substrate::{Open, Storage, What};
 
 /// Max's tab: a follower whose records the writer makes up.
 const FACE: ReplicaId = ReplicaId(0xface_0000_0000_0001);
 /// Tasks the writer reports created before it is killed.
 const BEFORE_KILL: u64 = 300;
+/// The build these brains fold with, which names their seeds.
+const BUILD: &str = "crash";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -73,7 +75,7 @@ fn watch(dir: &str) -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open(&file)?;
     let here = store.replica();
     let records = store.load()?.len();
-    let (brain, divergences) = Brain::open(here, store)?;
+    let (brain, opened) = Brain::open(here, store, BUILD, Open::Refold)?;
     let state = brain.state();
     let tasks = state.tasks().count() as u64;
     let standing = brain.standing(FACE);
@@ -93,7 +95,7 @@ fn watch(dir: &str) -> Result<(), Box<dyn std::error::Error>> {
         "the replica id is the one the file minted",
     );
     check(
-        divergences.is_empty(),
+        opened.divergences.is_empty(),
         "every record folds as it did when written",
     );
     check(standing.refused.is_empty(), "no face record was refused");
@@ -122,7 +124,7 @@ fn watch(dir: &str) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // The brain carries on where it left off.
-    let (mut brain, _) = Brain::open(here, Store::open(&file)?)?;
+    let (mut brain, _) = Brain::open(here, Store::open(&file)?, BUILD, Open::Seeded)?;
     let at = brain
         .say(now(), |_| launched())
         .map_err(|e| format!("{e:?}"))?;
@@ -139,7 +141,7 @@ fn write(file: &str) -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open(file)?;
     let here = store.replica();
     println!("replica {here}");
-    let (mut brain, _) = Brain::open(here, store)?;
+    let (mut brain, _) = Brain::open(here, store, BUILD, Open::Seeded)?;
     let fail = |e| format!("{e:?}");
     brain
         .say(now(), |_| {

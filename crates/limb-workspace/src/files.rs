@@ -453,10 +453,10 @@ impl Inner {
         call.expects
             .iter()
             .find(|o| {
-                o.resource.kind == key.kind
-                    && o.resource.limb == key.limb
-                    && o.resource.name.starts_with('/')
-                    && canonical(Path::new(&o.resource.name)) == place.path
+                o.resource.kind() == key.kind()
+                    && o.resource.limb() == key.limb()
+                    && o.resource.name().starts_with('/')
+                    && canonical(Path::new(&o.resource.name())) == place.path
             })
             .map(|o| o.version)
     }

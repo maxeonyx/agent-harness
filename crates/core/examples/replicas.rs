@@ -19,11 +19,13 @@ use harness_core::task::{
     Abandoner, Created, Drain, Life, Mandate, Mode, Origin, Outcome, Scope, TaskEvent,
 };
 use harness_core::value::Bytes;
-use harness_substrate::{Down, Log, Memory, Mirror, Publisher, Status, View, What};
+use harness_substrate::{Down, Log, Memory, Mirror, Open, Publisher, Status, View, What};
 
 const BRAIN: ReplicaId = ReplicaId(0xb4a1_0000_0000_0001);
 const PC: ReplicaId = ReplicaId(0x9c00_0000_0000_0002);
 const PHONE: ReplicaId = ReplicaId(0xf0e0_0000_0000_0003);
+/// The build these brains fold with, which names their seeds.
+const BUILD: &str = "replicas";
 
 /// Which row of a face's view.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -238,7 +240,7 @@ fn remember(cache: &mut BTreeMap<ValueId, String>, text: &str) -> (ValueId, Byte
 fn main() {
     let mut words_of: BTreeMap<ValueId, String> = BTreeMap::new();
 
-    let (brain, _) = Brain::open(BRAIN, Memory::default()).unwrap();
+    let (brain, _) = Brain::open(BRAIN, Memory::default(), BUILD, Open::Seeded).unwrap();
     let mut hub = Hub {
         brain,
         publishers: BTreeMap::new(),
@@ -552,8 +554,8 @@ fn main() {
 
     println!("9. The brain crashes and restarts from what it stored.");
     let stored = hub.brain.storage().clone();
-    let (brain, divergences) = Brain::open(BRAIN, stored).unwrap();
-    assert!(divergences.is_empty());
+    let (brain, opened) = Brain::open(BRAIN, stored, BUILD, Open::Refold).unwrap();
+    assert!(opened.divergences.is_empty());
     let replayed = brain.state() == hub.brain.state();
     println!("  replayed state equals live state: {replayed}");
     assert!(replayed);

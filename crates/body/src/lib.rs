@@ -11,8 +11,8 @@ use std::collections::VecDeque;
 
 use harness_core::body::{Block, Body, Cell, Figure, Fold, Image, Inline, Item, Problem, Table};
 use harness_core::id::{TaskId, ValueId};
+use harness_core::outside::Thing;
 use harness_core::page::Ref;
-use harness_core::source::ItemKey;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
 
 use html::Tok;
@@ -29,8 +29,8 @@ pub struct Found {
     pub problem: Problem,
 }
 
-/// A body's blocks, and its problems. `kinds` are the item kinds a live
-/// name may have (`github.pr`).
+/// A body's blocks, and its problems. `kinds` are the kinds of outside
+/// thing a live name may name, as `<source>/<kind>` (`github.com/pr`).
 pub fn body(markdown: &str, kinds: &[&str]) -> (Body, Vec<Found>) {
     let (body, mut found) = read(markdown, kinds);
     // A body escaped twice: its line breaks came as the two characters,
@@ -47,15 +47,9 @@ pub fn body(markdown: &str, kinds: &[&str]) -> (Body, Vec<Found>) {
 /// Whether `block`'s prose, outside code and Max's quoted words, contains
 /// `text`.
 fn prose_has(block: &Block, text: &str) -> bool {
-    let inlines = |list: &[Inline]| {
-        list.iter().any(|i| match i {
-            Inline::Text(t) => t.contains(text),
-            Inline::Link { words, .. } => words.contains(text),
-            _ => false,
-        })
-    };
+    let inlines = |list: &[Inline]| inlines_have(list, text);
     match block {
-        Block::Para(list) => inlines(list),
+        Block::Heading(list) | Block::Para(list) => inlines(list),
         Block::List { items, .. } => items
             .iter()
             .flat_map(|i| &i.blocks)
@@ -69,6 +63,15 @@ fn prose_has(block: &Block, text: &str) -> bool {
         Block::Fold(f) => f.summary.contains(text) || f.body.iter().any(|b| prose_has(b, text)),
         Block::Said { .. } | Block::Code { .. } | Block::Figure(_) => false,
     }
+}
+
+fn inlines_have(list: &[Inline], text: &str) -> bool {
+    list.iter().any(|i| match i {
+        Inline::Text(t) => t.contains(text),
+        Inline::Link { words, .. } => words.contains(text),
+        Inline::Strong(inner) => inlines_have(inner, text),
+        _ => false,
+    })
 }
 
 fn read(markdown: &str, kinds: &[&str]) -> (Body, Vec<Found>) {
@@ -240,9 +243,11 @@ impl<'m, 'k> Reader<'m, 'k> {
                     out.extend(self.para(pieces));
                 }
                 Event::Start(Tag::Heading { .. }) => {
-                    self.spot(line, Problem::Heading);
                     let pieces = self.inlines();
-                    out.extend(self.para(pieces));
+                    let words = self.words(pieces, "it sits in a heading");
+                    if !words.is_empty() {
+                        out.push(Block::Heading(words));
+                    }
                 }
                 Event::Start(Tag::BlockQuote(_)) => out.push(Block::Quote(self.blocks(false))),
                 Event::Start(Tag::CodeBlock(kind)) => out.push(self.code(kind, line)),
@@ -483,8 +488,11 @@ impl<'m, 'k> Reader<'m, 'k> {
                 out.extend(self.inlines());
             }
             Event::Start(Tag::Strong) => {
-                self.spot(line, Problem::Bold);
-                out.extend(self.inlines());
+                let pieces = self.inlines();
+                let words = self.words(pieces, "it sits amid text");
+                if !words.is_empty() {
+                    out.push(Piece::Inline(Inline::Strong(words)));
+                }
             }
             Event::Start(Tag::Link {
                 link_type,
@@ -526,17 +534,12 @@ impl<'m, 'k> Reader<'m, 'k> {
                 Err(_) => Inline::Text(words),
             };
         }
-        if let Some((kind, name)) = dest.split_once(':')
-            && kind.contains('.')
-        {
-            if self.kinds.contains(&kind) {
-                return live(Ref::Item(ItemKey {
-                    kind: kind.to_owned(),
-                    name: name.to_owned(),
-                }));
+        if let Ok(thing) = dest.parse::<Thing>() {
+            let kind = format!("{}/{}", thing.source.0, thing.kind);
+            if self.kinds.contains(&kind.as_str()) {
+                return live(Ref::Thing(thing));
             }
             let kinds = self.kinds.iter().map(|k| (*k).to_owned()).collect();
-            let kind = kind.to_owned();
             self.spot(line, Problem::Kind { kind, kinds });
             return Inline::Text(words);
         }
@@ -550,6 +553,18 @@ impl<'m, 'k> Reader<'m, 'k> {
             };
         }
         Inline::Text(words)
+    }
+
+    /// Pieces that are words only, where a picture can't be drawn: each
+    /// image becomes its words, and is listed with `why`.
+    fn words(&mut self, pieces: Vec<Piece>, why: &str) -> Vec<Inline> {
+        for p in &pieces {
+            if let Piece::Image { line, .. } = p {
+                let why = why.to_owned();
+                self.spot(*line, Problem::Picture { why });
+            }
+        }
+        merged(pieces.into_iter().map(as_inline).collect())
     }
 
     /// A paragraph, or a figure when it holds only images; `None` when it
@@ -678,6 +693,7 @@ fn inline_text(inline: &Inline) -> String {
         Inline::Text(t) | Inline::Code(t) => t.clone(),
         Inline::Link { words, .. } => words.clone(),
         Inline::Live { words, .. } => words.clone().unwrap_or_default(),
+        Inline::Strong(inner) => text(inner),
         Inline::Break => " ".into(),
     }
 }
@@ -705,7 +721,7 @@ fn flatten(block: &Block, out: &mut Vec<Inline>) {
         }
     };
     match block {
-        Block::Para(inlines) => out.extend(inlines.iter().cloned()),
+        Block::Heading(inlines) | Block::Para(inlines) => out.extend(inlines.iter().cloned()),
         Block::List { items, .. } => {
             for (n, item) in items.iter().enumerate() {
                 if n > 0 {

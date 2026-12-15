@@ -29,8 +29,11 @@
   .compose .part img { max-height: 6em; max-width: 60%; border-radius: 6px; margin-right: auto; }
   .compose .part .x { --x: 9px; --plate: 6px; width: 22px; height: 22px; flex: none; }
   .compose textarea { display: block; width: 100%; min-width: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: transparent; font: 15px/1.5 var(--sans); color: var(--ink); min-height: 1.5em; padding: .1em 0; }
-  /* Above the field even when its fade (a mask, so a layer of its own) is on. */
-  .compose .side { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; justify-self: end; align-self: end; margin: 0 6px 6px 0; }
+  /* Above the field even when its fade (a mask, so a layer of its own) is on.
+     It is as wide as Send's pill: only its buttons take a press, and the
+     rest of it lets one through to what is under it, a staged part's ×. */
+  .compose .side { pointer-events: none; position: relative; z-index: 1; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; justify-self: end; align-self: end; margin: 0 6px 6px 0; }
+  .compose .side > * { pointer-events: auto; }
   .compose .clip, .compose .mic { width: 36px; height: 36px; }
   .compose .send { width: 40px; height: 40px; }
   .compose .clip svg, .compose .mic svg, .compose .send svg { width: 20px; height: 20px; }
@@ -40,7 +43,7 @@
   .compose .mic.on { background: var(--yours); color: var(--paper); animation: breathe 1.6s infinite; }
   .compose .mic.on svg { fill: currentColor; }
   .compose .send { background: var(--ink); color: var(--paper); }
-  .compose .send:hover { background: #33322e; color: var(--paper); }
+  .compose .send:hover { background: color-mix(in srgb, var(--ink), var(--paper) 18%); color: var(--paper); }
   .compose .send:disabled { background: var(--line); cursor: default; }
   .compose .send .word:empty { display: none; }
   /* Pressing now sends what is staged: it says so. */
@@ -71,7 +74,11 @@
   .compose .picks:empty { display: none; }
   .compose .pick { font: 12.5px var(--sans); color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 999px; padding: .25em .6em; max-width: 16em; outline: 0; cursor: pointer; }
   .compose .pick:hover, .compose .pick:focus { border-color: var(--line); color: var(--ink); }
-  .compose input.pick { field-sizing: content; min-width: 7em; max-width: 30em; text-overflow: ellipsis; }
+  /* A new chat's roles, a tap each, wrapping onto more lines as they need. */
+  .compose .row2:has(.role) { flex-wrap: wrap; }
+  .compose .picks:has(.role) { flex: 1 1 22em; flex-wrap: wrap; padding: .2em .45em; }
+  .compose .row2:has(.role) .tune { margin-left: auto; }
+  .compose .pick.role.on { border-color: var(--line); color: var(--ink); background: var(--white); }
   /* Model and effort: a section each, its own menu. */
   .compose .tune { display: flex; align-items: stretch; min-width: 0; }
   .compose .tune:empty { display: none; }

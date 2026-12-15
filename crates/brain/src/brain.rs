@@ -18,12 +18,13 @@ use harness_core::id::{
 };
 use harness_core::legacy::LimbKind;
 use harness_core::limb::{
-    Defined, Hello, Host, Limb, LimbKey, LimbRow, Offer, Prepared, Reach, ToolSet, WORKSPACE,
-    Workdir, normal,
+    BROWSER, Defined, Hello, Host, Limb, LimbKey, LimbRow, Offer, Prepared, Reach, ToolSet,
+    WORKSPACE, Workdir, kind, normal,
 };
 use harness_core::live::Live;
 use harness_core::message;
 use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Window};
+use harness_core::role::Tuning;
 use harness_core::schema::{self, Record};
 use harness_core::state::{State, Todo};
 use harness_core::task::{
@@ -53,14 +54,19 @@ const TICK: Duration = Duration::from_millis(250);
 /// reach.
 const RESTART: Duration = Duration::from_secs(30);
 
+/// How often the brain reads the plan's usage while the account's limit
+/// holds every task, to learn of a reset before its time.
+const LIMIT_CHECK: Duration = Duration::from_secs(10 * 60);
+
 /// What reaches the loop from the threads it started, from its limbs'
 /// links, and from faces.
 pub enum Event {
     Link(Conn, link::Said),
     FirstByte(ModelCallId),
     Finished(ModelCallId, Result<Finished, harness_provider::Error>),
-    /// A reading of the plan's usage, for Max's call.
-    Usage(CallId, Result<BTreeMap<String, Window>, String>),
+    /// A reading of the plan's usage, for Max's call, or for the brain's
+    /// own while the account's limit holds.
+    Usage(Option<CallId>, Result<BTreeMap<String, Window>, String>),
     /// A signal asking the brain's process to stop.
     Signal(libc::c_int),
     /// The role files as they read now, or why they cannot be read.
@@ -147,6 +153,12 @@ pub struct Brain {
     links: HashMap<LimbId, Link>,
     /// The next number for a link, counting up from 1.
     attached: Conn,
+    /// When the loop last looked for a wake: a time after which what the
+    /// brain shows changes with no new fact.
+    woke: Timestamp,
+    /// When the brain last asked for the plan's usage itself, while the
+    /// account's limit held every task.
+    checked: Option<Instant>,
     /// The model and context of each request without a first byte yet:
     /// fan-out gating.
     cold: HashMap<ModelCallId, (String, HashSet<EntryId>)>,
@@ -187,14 +199,12 @@ impl Opening {
         state: &State,
         at: Time,
         roles: Option<&Path>,
+        offered: &[Offer],
         signed_out: bool,
         cap: Cap,
     ) -> Result<Opening, String> {
-        let exe = std::env::current_exe()
-            .and_then(std::fs::read)
-            .map_err(|e| format!("the brain's own executable: {e}"))?;
         let mut facts = vec![Fact::Launched(Launched {
-            build: BuildId::of(&exe),
+            build: own_build()?,
             source: crate::SOURCE.parse().ok(),
             limbs: limb_builds(),
             how: launch_how(state),
@@ -220,7 +230,7 @@ impl Opening {
         let limb = brain_limb(id(&facts, state.brain()), roles.as_deref());
         let brain = define(state, &mut facts, limb);
         let found = state.limbs().find(|l| l.host == Host::Local);
-        let limb = local_limb(id(&facts, found), found, roles.as_deref())?;
+        let limb = local_limb(id(&facts, found), found, roles.as_deref(), offered)?;
         define(state, &mut facts, limb);
         Ok(Opening {
             facts,
@@ -236,10 +246,12 @@ impl Opening {
             values: Vec::new(),
             facts: self.facts.clone(),
         };
+        let clock = now();
         let folding = Folding {
             here: at,
-            clock: now(),
+            clock,
             at,
+            said_clock: clock,
             said: &batch,
         };
         schema::Harness::fold(&mut state, folding)?;
@@ -278,6 +290,8 @@ impl Brain {
             moving: HashSet::new(),
             links: HashMap::new(),
             attached: 1,
+            woke: now(),
+            checked: None,
             cold: HashMap::new(),
             requests: HashMap::new(),
             root: None,
@@ -332,6 +346,8 @@ impl Brain {
             }
             self.reap();
             self.work();
+            self.wake();
+            self.check_limit();
             self.report();
             match self.inbox.recv_timeout(TICK) {
                 Ok(event) => self.handle(event),
@@ -346,6 +362,20 @@ impl Brain {
 
     fn state(&self) -> &State {
         self.decider.state()
+    }
+
+    /// Show the state again when one of its wakes has passed since the last
+    /// look, so a rate limit ending or a sweep falling late reaches the face
+    /// and the limbs with no new fact.
+    fn wake(&mut self) {
+        let now = now();
+        // Not a range: two looks in one millisecond, or the wall clock
+        // stepping back, would make its start pass its end, and it panics.
+        let passed = (self.state().wakes().iter()).any(|&w| self.woke < w && w <= now);
+        self.woke = now;
+        if passed {
+            self.publish();
+        }
     }
 
     fn work(&mut self) {
@@ -669,6 +699,7 @@ impl Brain {
             attention::SET => attention::set(self.brain, state, &|v| self.value(v), now()),
             // A set with nothing for an agent, such as `roles`.
             name => ToolSet {
+                sight: Default::default(),
                 name: name.to_owned(),
                 instructions: Vec::new(),
                 tools: Vec::new(),
@@ -702,9 +733,10 @@ impl Brain {
     }
 
     /// A new root for the task from its role's current version, its tool
-    /// sets as their limbs describe them and its working directory's
-    /// instructions, with the bytes it names; `None` while a limb has not
-    /// described a set or the directory is not ready.
+    /// sets as their limbs describe them and the instructions of its working
+    /// directory, or of the one it is moving to, with the bytes it names;
+    /// `None` while a limb has not described a set or the directory is not
+    /// ready.
     fn start_of(&self, id: TaskId) -> Option<Result<(TaskStart, Vec<Bytes>), String>> {
         let state = self.state();
         let task = state.task(id)?;
@@ -716,7 +748,7 @@ impl Brain {
             sets.push((limb, self.tool_set(task, &name, limb)?));
         }
         let refs: Vec<(LimbId, &ToolSet)> = sets.iter().map(|(l, s)| (*l, s)).collect();
-        let workdir = match state.workdir(task) {
+        let workdir = match task.moving.clone().or_else(|| state.workdir(task)) {
             None => Vec::new(),
             Some(w) => match &state.prepared(w.limb, &w.dir)?.prepared {
                 Prepared::Ready { instructions } => instructions.clone(),
@@ -738,6 +770,7 @@ impl Brain {
                     binding: new.binding,
                     observes: role.source.iter().cloned().chain(new.observes).collect(),
                     awaits: Vec::new(),
+                    workdir: task.moving.clone(),
                 };
                 (start, new.values)
             }),
@@ -788,11 +821,30 @@ impl Brain {
         if task.ends() && !(ask.report.is_some() && task.tidying()) {
             return false;
         }
+        // A directory it cannot be moved to: it stays where it is, and its
+        // carry says why.
+        let unmoved = task.moving.as_ref().and_then(|w| {
+            match &self.state().prepared(w.limb, &w.dir)?.prepared {
+                Prepared::Failed { why } => Some((w.dir.clone(), why.clone())),
+                Prepared::Ready { .. } => None,
+            }
+        });
+        let refreshed;
+        let task = match unmoved {
+            Some(_) => {
+                self.fact(Fact::Task(task.id, TaskEvent::Moving(None)));
+                refreshed = self.state().task(task.id).cloned();
+                refreshed.as_ref().unwrap_or(task)
+            }
+            None => task,
+        };
         let window = (self.state().role(task.role)).map_or(0, |role| {
             harness_provider::context_window(task.tuning.model(role))
         });
-        let checkpoint = (self.state().checkpoint(task))
-            .filter(|_| policy::reroot(self.state(), task, window).is_none());
+        // A move is a new root in the new directory.
+        let checkpoint = (self.state().checkpoint(task)).filter(|_| {
+            task.moving.is_none() && policy::reroot(self.state(), task, window).is_none()
+        });
         let (onto, values, why) = match checkpoint {
             Some(at) => (Onto::Checkpoint(at), Vec::new(), render::Why::Checkpoint),
             None => match self.restart(task.id) {
@@ -806,6 +858,11 @@ impl Brain {
             why,
             words: &[],
             calls: &calls,
+            moved: match (&unmoved, &task.moving) {
+                (Some((dir, why)), _) => Some(render::Moved::Not { dir, why }),
+                (None, Some(w)) => Some(render::Moved::To(&w.dir)),
+                (None, None) => None,
+            },
         };
         let report = ask.report.map(|r| words(&r));
         if !self.compacted(task, Some(call), onto, carry, values, report) {
@@ -842,6 +899,7 @@ impl Brain {
             onto,
             carry: content.id(),
             renders: turn.renders,
+            stands: report.is_some(),
             report: report.as_ref().map(Bytes::id),
         };
         values.push(content);
@@ -910,6 +968,7 @@ impl Brain {
                         why: render::Why::Full,
                         words: &[],
                         calls: &calls,
+                        moved: task.moving.as_ref().map(|w| render::Moved::To(&w.dir)),
                     };
                     let onto = Onto::Fresh(Box::new(start));
                     self.compacted(&task, None, onto, carry, values, None);
@@ -932,6 +991,7 @@ impl Brain {
                         why: render::Why::Woke,
                         words: &[],
                         calls: &[],
+                        moved: task.moving.as_ref().map(|w| render::Moved::To(&w.dir)),
                     };
                     let onto = Onto::Fresh(Box::new(start));
                     if !self.compacted(&task, None, onto, carry, values, None) {
@@ -1138,7 +1198,7 @@ impl Brain {
         let events = self.events.clone();
         thread::spawn(move || {
             let reading = client.usage(&Cancel::new());
-            let _ = events.send(Event::Usage(id, reading));
+            let _ = events.send(Event::Usage(Some(id), reading));
         });
     }
 
@@ -1237,9 +1297,6 @@ impl Brain {
         };
         let task = self.state().task(task).expect("the calling task").clone();
         let input = self.arguments(call.input);
-        let next = self.decider.next();
-        let offset = batch.facts.len();
-        let mint = |i: usize| next.event((offset + i) as u32);
         let said = page::run(
             self.state(),
             &|v| self.value(v),
@@ -1247,7 +1304,6 @@ impl Brain {
             id,
             &call.tool,
             &input,
-            &mint,
         )
         .map(|done| {
             batch.values.extend(done.values);
@@ -1258,16 +1314,65 @@ impl Brain {
         self.answer(id, batch)
     }
 
-    fn read(&mut self, id: CallId, reading: Result<BTreeMap<String, Window>, String>) {
-        match reading {
-            Ok(reading) => {
+    /// While the account's limit holds every task, read the plan's usage
+    /// every [`LIMIT_CHECK`], so a reset before its time ends the wait.
+    fn check_limit(&mut self) {
+        if self.state().limited(now()).is_none()
+            || self.checked.is_some_and(|at| at.elapsed() < LIMIT_CHECK)
+        {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        let client = self.client.clone();
+        let events = self.events.clone();
+        thread::spawn(move || {
+            let reading = client.usage(&Cancel::new());
+            let _ = events.send(Event::Usage(None, reading));
+        });
+    }
+
+    /// A reading of the plan's usage: Max's call settles with it, and room
+    /// in the plan's windows ends a limit's wait early.
+    fn read(&mut self, id: Option<CallId>, reading: Result<BTreeMap<String, Window>, String>) {
+        // Room in the plan's own windows, as a response's quota names them,
+        // and no full window that resets when the wait ends: that one, even
+        // a per-model window, is the window that refused. A per-model
+        // window full until another time limits only its own model.
+        let room = |r: &BTreeMap<String, Window>, until: Timestamp| {
+            let plan: Vec<_> = ["five_hour", "seven_day"]
+                .iter()
+                .filter_map(|n| r.get(*n))
+                .collect();
+            let refusing = |w: &Window| {
+                w.used >= 1.0 && w.resets.is_some_and(|at| (at.0 - until.0).abs() < 60_000)
+            };
+            !plan.is_empty() && plan.iter().all(|w| w.used < 1.0) && !r.values().any(refusing)
+        };
+        let lifted = (self.state().limited(now()))
+            .is_some_and(|until| reading.as_ref().is_ok_and(|r| room(r, until)));
+        let mut batch = Batch {
+            values: Vec::new(),
+            facts: Vec::new(),
+        };
+        if lifted {
+            batch.facts.push(Fact::LimitLifted);
+        }
+        match (id, reading) {
+            (Some(id), Ok(reading)) => {
                 let (values, outcome) = web::usage(&reading, now());
-                self.append(Batch {
-                    values,
-                    facts: vec![Fact::Call(id, CallEvent::Settled(outcome))],
-                });
+                batch.values = values;
+                batch
+                    .facts
+                    .push(Fact::Call(id, CallEvent::Settled(outcome)));
             }
-            Err(why) => self.fail_call(id, &format!("Could not read the plan's usage: {why}")),
+            (Some(id), Err(why)) => {
+                return self.fail_call(id, &format!("Could not read the plan's usage: {why}"));
+            }
+            (None, Err(why)) => errln!("harness-brain: reading the plan's usage: {why}"),
+            (None, Ok(_)) => {}
+        }
+        if !batch.facts.is_empty() {
+            self.append(batch);
         }
     }
 
@@ -1310,17 +1415,48 @@ Finish tidying up and end your turn with your report."
             )
         } else if meta::compacts(&call.tool) {
             // A compaction happens once its round is over ([`Brain::compact`]).
-            let asked = if call.tool == meta::COMPACT_AND_CONTINUE
-                && meta::repeats(self.state(), &parent)
-            {
-                Err("you compacted last and have made no other call since, so there is nothing to replace. \
+            // One that moves resolves its directory now, so the limb makes it
+            // ready meanwhile.
+            let directory =
+                (self.state().role(parent.role)).is_some_and(|r| r.works_in_a_directory());
+            let asked = meta::compaction(&call.tool, &input).and_then(|ask| match ask.dir {
+                Some(_) if !directory => {
+                    Err("your role works in no directory, so `dir` means nothing to you".to_string())
+                }
+                Some(dir) => self.workdir(&parent, Some(dir)).and_then(|to| {
+                    match self.state().workdir(&parent) {
+                        Some(now) if now.limb == to.limb && now.dir == to.dir => Err(format!(
+                            "you already work in `{}`",
+                            to.dir.display()
+                        )),
+                        _ => Ok(Some(to)),
+                    }
+                }),
+                None if call.tool == meta::COMPACT_AND_CONTINUE
+                    && meta::repeats(self.state(), &parent) =>
+                {
+                    Err("you compacted last and have made no other call since, so there is nothing to replace. \
 Carry on with your next step, or, if your work is done, call `compact_and_report`"
-                    .to_string())
-            } else {
-                meta::compaction(&call.tool, &input).map(|_| ())
-            };
+                        .to_string())
+                }
+                None => Ok(None),
+            });
             asked
-                .map(|()| words("Compacting once this round is over."))
+                .map(|moving| {
+                    let said = match &moving {
+                        Some(w) => format!(
+                            "Moving to `{}` and compacting once this round is over.",
+                            w.dir.display()
+                        ),
+                        None => "Compacting once this round is over.".to_owned(),
+                    };
+                    if moving.is_some() {
+                        batch
+                            .facts
+                            .push(Fact::Task(parent.id, TaskEvent::Moving(moving)));
+                    }
+                    words(&said)
+                })
                 .map_err(|why| format!("Not compacted: {why}."))
         } else if call.tool == meta::ATTACH {
             meta::attach(self.state(), &|v| self.value(v), &parent, &input)
@@ -1590,7 +1726,10 @@ comes to you as a message. `stop` it to close it.",
             let fresh = matches!(origin, Origin::Fresh { .. });
             let text = Bytes::from(member.mandate);
             let created = Created {
-                tuning: Default::default(),
+                tuning: Tuning {
+                    model: None,
+                    effort: member.effort,
+                },
                 name: member.name.clone(),
                 by: Some(call),
                 scope,
@@ -1697,6 +1836,12 @@ comes to you as a message. `stop` it to close it.",
                     })
                     .collect();
                 said.extend(render::late_told(&|v| self.value(v), &t.name, &told));
+                said.extend(render::late_landed(
+                    self.state(),
+                    &|v| self.value(v),
+                    &t.name,
+                    &t.unread_landed(),
+                ));
                 (t.name.clone(), said)
             })
             .collect();
@@ -2340,49 +2485,79 @@ fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
 /// The limb on the brain's machine, as its user, named for the machine,
 /// with the tool sets it offers and their settings: `workspace`; `config`
 /// over Max's config directory, with the skills `skills.txt` beside the
-/// role files names; `browser`, the one `$HARNESS_BROWSER` names (unset,
-/// as `found` had it); and `builds`, relaunching the brain's own service.
-fn local_limb(id: LimbId, found: Option<&Limb>, roles: Option<&Path>) -> Result<Limb, String> {
+/// role files names; the sets `offered` (`--browser`, `--offer`), with
+/// `browser` launching Playwright's headless shell unless they name it; and
+/// `builds`, relaunching the brain's own service.
+fn local_limb(
+    id: LimbId,
+    found: Option<&Limb>,
+    roles: Option<&Path>,
+    offered: &[Offer],
+) -> Result<Limb, String> {
     let home = std::env::var("HOME").map_err(|e| format!("$HOME: {e}"))?;
     let mut config = serde_json::json!({ "dir": PathBuf::from(home).join(".claude") });
     if let Some(dir) = roles {
         config["skills"] = serde_json::json!(dir.join("skills.txt"));
     }
-    let browser = match std::env::var("HARNESS_BROWSER") {
-        Ok(word) => browser(&word).to_string(),
-        Err(_) => (found.and_then(|l| l.offer("browser")))
-            .map_or_else(|| "{}".to_owned(), |o| o.config.clone()),
-    };
     let builds = match unit() {
         Some(unit) => serde_json::json!({ "unit": unit }).to_string(),
         None => "{}".to_owned(),
     };
+    let mut offers = vec![offer(WORKSPACE, "{}"), offer("config", &config.to_string())];
+    if !offered.iter().any(|o| o.set == BROWSER) {
+        offers.push(offer(
+            BROWSER,
+            &serde_json::json!({ "launch": {} }).to_string(),
+        ));
+    }
+    offers.extend(offered.iter().cloned());
+    offers.push(offer("builds", &builds));
     Ok(Limb {
         id,
         name: found.map_or_else(hostname, |l| l.name.clone()),
         host: Host::Local,
-        offers: vec![
-            offer(WORKSPACE, "{}"),
-            offer("config", &config.to_string()),
-            offer("browser", &browser),
-            offer("builds", &builds),
-        ],
+        offers,
     })
 }
 
-/// The `browser` set's settings from one word: an endpoint to attach to
-/// (`host:port`, `http://…`, `ws://…`), or else the path of a browser to
-/// launch. Empty for the limb's default.
-fn browser(word: &str) -> serde_json::Value {
-    let word = word.trim();
-    let endpoint = word.starts_with("ws://")
-        || word.starts_with("http://")
-        || (word.rsplit_once(':')).is_some_and(|(_, port)| port.parse::<u16>().is_ok());
-    match word {
-        "" => serde_json::json!({}),
-        _ if endpoint => serde_json::json!({ "endpoint": word }),
-        _ => serde_json::json!({ "chrome": word }),
+/// A browser set's offer from `--browser SET=REACH`: `SET` is `browser`
+/// or an instance of it (`browser:max`), and `REACH` says where its browser
+/// is, as `harness-brain --help` says, in the settings the browser set
+/// reads (`harness_limb_browser::Reach`).
+pub fn browser(word: &str) -> Result<Offer, String> {
+    let (set, reach) = word
+        .split_once('=')
+        .ok_or_else(|| format!("`{word}` is not SET=REACH"))?;
+    if kind(set) != BROWSER {
+        return Err(format!("`{set}` is not `{BROWSER}` or an instance of it"));
     }
+    let config = match reach.split_once(':') {
+        None if reach == "launch" => serde_json::json!({ "launch": {} }),
+        Some(("launch", chrome)) => serde_json::json!({ "launch": { "chrome": chrome } }),
+        Some(("headless", chrome)) => {
+            serde_json::json!({ "launch": { "chrome": chrome, "headless": true } })
+        }
+        Some(("keeper", place)) => match place.split_once('/') {
+            Some((destination, profile)) if !destination.is_empty() && !profile.is_empty() => {
+                serde_json::json!({ "keeper": { "destination": destination, "profile": profile } })
+            }
+            _ => return Err(format!("`{reach}` is not keeper:DEST/PROFILE")),
+        },
+        _ => {
+            return Err(format!(
+                "`{reach}` is not launch, launch:PATH, headless:PATH or keeper:DEST/PROFILE"
+            ));
+        }
+    };
+    Ok(offer(set, &config.to_string()))
+}
+
+/// The build of this brain's own executable.
+pub fn own_build() -> Result<BuildId, String> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::read)
+        .map_err(|e| format!("the brain's own executable: {e}"))?;
+    Ok(BuildId::of(&exe))
 }
 
 fn offer(set: &str, config: &str) -> Offer {

@@ -1,14 +1,14 @@
-//! A body: the markdown an agent writes inside a page's parts, as the
+//! A body: the markdown an agent writes on a page, as the
 //! design language reads it.
 //!
 //! **Concept.** The agent's whole vocabulary for content. A body is GFM
 //! markdown, stored as a value, and read by one parser, `harness-body`: the
 //! brain checks every edit with it, and parses each body for the view the
 //! face draws, so what was checked is what is drawn. The vocabulary is small and fixed:
-//! paragraphs, lists, quotes, code, and four components with rendering of
-//! their own (a figure, a table, a fold, a live name). There are no cards,
-//! grids, stat tiles, headings, bold, italic, colours or script, since the
-//! language owns emphasis and the theme owns the look. Whatever the agent
+//! headings, paragraphs, lists, quotes, code, bold, and four components with
+//! rendering of their own (a figure, a table, a fold, a live name). There
+//! are no cards, grids, stat tiles, italic, colours or script, since the
+//! theme owns the look. Whatever the agent
 //! writes outside the vocabulary is drawn as plain text and listed for it
 //! as a [`Problem`], never refused.
 //!
@@ -22,7 +22,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{DeliveryId, ValueId};
-use crate::page::{Ref, Spot};
+use crate::page::Ref;
 
 /// A parsed body: what the face draws.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +33,9 @@ pub struct Body {
 /// One block of a body, in reading order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Block {
+    /// A heading, at any markdown level: every level is drawn alike, in the
+    /// theme's display face, opening a section.
+    Heading(Vec<Inline>),
     /// Reading text, in the one reading face and measure every theme shares.
     Para(Vec<Inline>),
     List {
@@ -76,6 +79,9 @@ pub struct Item {
 pub enum Inline {
     Text(String),
     Code(String),
+    /// The few words Max must read first: drawn at the theme's bold
+    /// weight ([`crate::design::Face::bold`]).
+    Strong(Vec<Inline>),
     /// A link out: drawn underlined in the theme's accent, never as a pill.
     Link {
         url: String,
@@ -208,29 +214,9 @@ pub struct Fold {
     pub body: Vec<Block>,
 }
 
-/// Something in an agent's writing the language draws differently from how
-/// it was written, with where it is.
-///
-/// **Concept.** The language's rules, as the agent meets them. Each comes
-/// back in the result of the call that wrote it and of `page_look`, saying
-/// how to write it instead. Max never sees a problem: he sees the page
-/// drawn as well as it can be.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Spotted {
-    pub at: Spot,
-    /// The body's line, for a problem inside one.
-    pub line: Option<u32>,
-    pub problem: Problem,
-}
-
 /// A rule of the language an agent's writing broke.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Problem {
-    /// A heading: the page's parts are the only structure. Drawn as text.
-    Heading,
-    /// Bold: bold is the language's, for what Max must answer. Drawn
-    /// regular.
-    Bold,
     /// Italic: no text is italic, since it is harder to read. Drawn upright.
     Italic,
     /// HTML other than a fold, a colour, or a style. Drawn as text, or
@@ -258,26 +244,8 @@ pub enum Problem {
     Nested,
     /// A fold's summary that is a label, not what is inside.
     Summary,
-    /// A lead over 70 characters, or the task's title or the end's goal
-    /// again.
-    Lead,
-    /// A body told rather than shown: over about 80 words of paragraphs,
-    /// with no table, figure, code or quote.
-    Told,
-    /// No end, or an end that shows no figure: Max can't see what the work
-    /// is aimed at.
-    Unseen,
-    /// A goal over about twenty words, or a use or a now over about
-    /// fifteen: the detail goes in a body.
-    Wordy,
-    /// A use that doesn't work yet, or a step done or in progress and bound
-    /// to nothing, with no now: where it stands is what Max reads it for.
-    NoNow,
     /// Line breaks that arrived as the two characters `\n`, so the body
     /// draws as one paragraph: it was escaped twice. Read in its prose
     /// only, since `\n` inside code is literal text.
     Escaped,
-    /// A step's now in the same words as a use's now: the use already says
-    /// where Max stands, so the step says where its own work stands.
-    Repeated,
 }

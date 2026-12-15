@@ -111,6 +111,7 @@ fn main() {
                 first_sent_to: hello.replica,
                 owner: None,
                 dir: Some(dir.clone()),
+                set: None,
             },
         );
         calls.push((*name, id));

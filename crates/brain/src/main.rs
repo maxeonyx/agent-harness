@@ -233,6 +233,7 @@ use harness_face_web::{Dictation, Face, Feed, Folded, Source, Wiring};
 use harness_provider::{Client, Login, SCRIPTED};
 use harness_runtime::Cancel;
 use harness_store::Store;
+use harness_substrate::{Diverged, Open};
 
 use crate::brain::{Brain, Inbox, Opening};
 
@@ -253,7 +254,7 @@ const SOURCE: &str = env!("HARNESS_SOURCE");
 /// What `harness-brain --help` prints. `--model scripted` is
 /// [`harness_provider::SCRIPTED`].
 const USAGE: &str = "\
-usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR] [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
+usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [--roles DIR] [--browser SET=REACH]... [--offer SET=CONFIG]... [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
        harness-brain --check DB [--serve] [--login DB] [--roles DIR] [--port PORT] [--cap FIVE_HOUR/WEEK]
        harness-brain --version
 
@@ -264,6 +265,19 @@ usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR
                    unless named, so one sign-in serves every brain
   --roles DIR      the role files the brain reads; a new database needs it,
                    and on an existing one it moves the `roles` set to DIR
+  --browser SET=REACH
+                   a browser tool set of the machine's limb, repeatable:
+                   SET is `browser` or an instance (`browser:max`); REACH
+                   is `launch` (Playwright's headless shell), `launch:PATH`
+                   or `headless:PATH` (a browser to launch, with a window
+                   or not), or `keeper:DEST/PROFILE` (the profile of Max's
+                   Edge whose account or name is PROFILE, through the Edge
+                   keeper at `ssh DEST`). `browser` is `launch` unless
+                   named
+  --offer SET=CONFIG
+                   one more tool set of the machine's limb, with its
+                   settings as JSON, repeatable: a set only a limb named by
+                   --limbs has, such as the scripted `reader` a demo uses
   --model MODEL[/EFFORT]
                    run every role on MODEL (and at EFFORT) over its file's:
                    `sonnet/low`; `scripted` costs nothing (it answers from a
@@ -282,11 +296,16 @@ usage: harness-brain --db DB --port PORT [--candidate] [--login DB] [--roles DIR
   --limbs DIR      start the harness-limb in DIR for a machine's limb, not
                    the one beside this executable: a rehearsal's scratch
                    brain meeting the running build's limb
+  --refold         fold every record of DB, and check that opening from the
+                   newest seed of this build gives the same, as a rehearsal
+                   does (`--check`); otherwise it opens from that seed and
+                   folds only the records after it
   --candidate      open DB only once the gate has passed on it, writing
                    nothing before: then point the installed link (`build`
                    beside DB) at this build, and launch; otherwise exit 1
   --check DB       run the gate on DB, a copy of a brain's database: fold
-                   it, decide without acting, have the provider count each
+                   it from scratch and from a seed and compare, decide
+                   without acting, have the provider count each
                    live session's next request, stream one short response
                    using a tool, bind the port (any, unless named) and serve
                    the face read-only; print `signed in: yes` or `no` as it
@@ -303,10 +322,6 @@ SIGUSR2            drain, then hand over: start the candidate the `handover`
                    file beside DB names, on this brain's listener, and serve
                    read-only until it has opened
 
-HARNESS_BROWSER    the harness's browser: an endpoint to attach to
-                   (host:port, http://… or ws://…) or a browser to launch;
-                   empty for Playwright's headless shell. A changed value is a
-                   new version of the machine's limb; unset keeps the one it has
 
 Max starts a chat as he does at a tab: at the page, or from a script with
 `target/release/examples/act PORT chat ROLE DIR|- TEXT`.
@@ -356,6 +371,8 @@ fn run() -> Result<(), Failed> {
     let (mut db, mut port, mut roles, mut sample, mut model) = (None, None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
     let mut keep_serving = false;
+    let mut how = Open::Seeded;
+    let mut sets = Vec::new();
     let mut cap = Cap::default();
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -363,6 +380,16 @@ fn run() -> Result<(), Failed> {
             "--db" => db = Some(PathBuf::from(value()?)),
             "--port" => port = Some(value()?.parse().map_err(|e| format!("--port: {e}"))?),
             "--roles" => roles = Some(PathBuf::from(value()?)),
+            "--browser" => {
+                sets.push(brain::browser(&value()?).map_err(|e| format!("--browser: {e}"))?)
+            }
+            "--offer" => match value()?.split_once('=') {
+                Some((set, config)) if !set.is_empty() => sets.push(harness_core::limb::Offer {
+                    set: set.into(),
+                    config: config.into(),
+                }),
+                _ => return Err("--offer needs SET=CONFIG".into()),
+            },
             "--sample" => sample = Some(PathBuf::from(value()?)),
             "--model" => model = Some(value()?),
             "--cap" => cap = Cap::parse(&value()?).map_err(|e| format!("--cap: {e}"))?,
@@ -374,6 +401,7 @@ fn run() -> Result<(), Failed> {
             "--login" => login = Some(Login::at(PathBuf::from(value()?))),
             "--check" => check = Some(PathBuf::from(value()?)),
             "--serve" => keep_serving = true,
+            "--refold" => how = Open::Refold,
             "--limbs" => {
                 let _ = process::LIMBS.set(PathBuf::from(value()?));
             }
@@ -493,8 +521,10 @@ fn run() -> Result<(), Failed> {
     if check.is_some() {
         gate::gate(
             &db,
+            Open::Refold,
             &client,
             roles.as_deref(),
+            &sets,
             signed_out,
             cap,
             gate::Listen::Port(port),
@@ -511,15 +541,18 @@ fn run() -> Result<(), Failed> {
     }
     let (decider, opening) = match installed {
         Some(store) => {
-            let (decider, divergences) = schema::Brain::open(store.replica(), store)
-                .map_err(|e| format!("the database folds: {e}"))?;
-            for d in &divergences {
-                errln!("harness-brain: skipping the record at {}: {}", d.at, d.why);
+            let (decider, opened) = gate::open(store, how)?;
+            for d in &opened.divergences {
+                match d.why {
+                    Diverged::Seed(_) => errln!("harness-brain: the seed at {}: {}", d.at, d.why),
+                    _ => errln!("harness-brain: skipping the record at {}: {}", d.at, d.why),
+                }
             }
             let opening = Opening::of(
                 decider.state(),
                 decider.next(),
                 roles.as_deref(),
+                &sets,
                 signed_out,
                 cap,
             )?;
@@ -530,8 +563,10 @@ fn run() -> Result<(), Failed> {
         None => {
             let gate::Passed { decider, opening } = gate::gate(
                 &db,
+                how,
                 &client,
                 roles.as_deref(),
+                &sets,
                 signed_out,
                 cap,
                 listen,

@@ -3,7 +3,7 @@ import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
 import { hear, renderLog, unmovable } from "./log.js";
-import { startNew } from "./newchat.js";
+import { newRole, startNew } from "./newchat.js";
 
 // ─── What Max writes ───────────────────────────────────────────────────────
 // One box per open node, and one Send. A press with words in the box
@@ -22,20 +22,9 @@ import { startNew } from "./newchat.js";
 // edit too: an edit inside it pins the text up to the end of his edit, and
 // the words still coming go after it.
 export const compose = $(".compose", panel);
-// The answers Max pressed on a task's page, by its id: each ask's call to
-// the verdict pressed. Held with what he writes until he sends, which
-// carries them; pressing again takes one back.
-const answers = new Map();
 // Whether this tab holds what a reload would lose or cut off: dictation
-// under way, a change not yet saved, or answers pressed and not yet sent.
-export const holding = () => !!dictation || saving.size > 0 || [...answers.values()].some((m) => m.size > 0);
-export const answered = (key, call) => answers.get(key)?.get(call);
-export function answer(key, call, verdict) {
-  const held = answers.get(key) ?? new Map();
-  if (JSON.stringify(held.get(call)) === JSON.stringify(verdict)) held.delete(call); else held.set(call, verdict);
-  answers.set(key, held);
-  renderComposeState(byId[key]);
-}
+// under way, or a change not yet saved.
+export const holding = () => !!dictation || saving.size > 0;
 export let dictation = null;
 let box = null;
 // Until when sending waits, after another device changed the draft.
@@ -247,17 +236,28 @@ export async function editMessage(session, at, text) {
   const blocked = unmovable(byId[session]);
   if (blocked) return say(`Edit: ${blocked}`, true);
   const value = JSON.stringify({ staged: [], text });
+  const before = { text: box.value, bound: bound.get(session) };
   let id = null;
+  // The box holds the words as the draft is written, so when its row comes
+  // the box already matches it, and it is not taken as another device's.
   const why = await act((now) => {
     id = `${now}.0`;
     local.set(id, { staged: [], text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
     editing.add(id);
     bound.set(session, id);
+    shown(text);
     return [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
   }, [value]);
-  if (why) { local.delete(id); editing.delete(id); bound.delete(session); return say(`Edit: ${why}`, true); }
-  box.value = prev = text; renderParts(); autosize(); renderOthers(); renderComposeState(byId[session]);
-  box.focus();
+  if (why) {
+    local.delete(id); editing.delete(id);
+    if (before.bound !== undefined) bound.set(session, before.bound); else bound.delete(session);
+    shown(before.text);
+    return say(`Edit: ${why}`, true);
+  }
+  function shown(words) {
+    box.value = prev = words; renderParts(); autosize(); renderOthers(); renderComposeState(byId[session]);
+    box.focus();
+  }
 }
 
 // ─── Staging ───────────────────────────────────────────────────────────────
@@ -402,7 +402,7 @@ function finishedLine(t) {
 export const modelName = (id) => view.models?.find((m) => m.id === id)?.name || id;
 function tuneOf(t) {
   if (t) return { role: view.roles.find((r) => r.name === t.role), ...t.tuning };
-  const role = view.roles.find((r) => r.name === $("#n-role")?.value);
+  const role = newRole();
   return { role, model: drafts.get("new:model") || role?.model, effort: drafts.get("new:effort") || role?.effort, warm: null };
 }
 export function renderTune(t) {
@@ -493,7 +493,7 @@ export function renderComposeState(t) {
   if (t && compose.dataset.key === t.id && !box !== readOnly(t)) buildCompose(t.id);
   if (!box) return;
   const key = box.dataset.key, send = $(".send", compose);
-  const typed = !!box.value.trim(), staged = draftContent(key).staged.length > 0 || (answers.get(key)?.size ?? 0) > 0;
+  const typed = !!box.value.trim(), staged = draftContent(key).staged.length > 0;
   const mine = t && key === t.id;
   if (key === NEW) box.placeholder = "New chat";
   else if (mine) box.placeholder = isDone(t) ? "Continue this chat" : "Reply";
@@ -554,8 +554,8 @@ const fade = (field) => field.classList.toggle("scrolled", field.scrollTop > 0);
 async function submit() {
   if (!box) return;
   const key = box.dataset.key, t = byId[key];
-  const blocks = draftContent(key).staged, pressed = answers.get(key) ?? new Map();
-  if (!blocks.length && !pressed.size) return;
+  const blocks = draftContent(key).staged;
+  if (!blocks.length) return;
   const { text, files } = split(blocks);
   if (!t) return startNew(text, files);
   say("");
@@ -572,14 +572,13 @@ async function submit() {
     local.delete(draft);
     return;
   }
-  const presses = [...pressed].map(([ask, verdict]) => ({ ask, verdict }));
   const sent = JSON.stringify(message(blocks)), id = digest(sent);
   let as = null;
   const sending = act((at) => {
     as = `${at}.0`;
     const facts = [];
     if (!draft) { draft = as; facts.push({ Draft: [draft, { Opened: { session: t.id } }] }); }
-    facts.push({ Draft: [draft, { Send: { text: id, ...(presses.length ? { presses } : {}) } }] }, ...release);
+    facts.push({ Draft: [draft, { Send: { text: id } }] }, ...release);
     return facts;
   }, [sent]);
   // Said, it is in the log until the brain takes it, however long that is.
@@ -597,7 +596,6 @@ async function submit() {
   if (held) leaving.delete(draft);
   renderOthers();
   if (held) return say(`Held, not heard: ${held.held}`, true);
-  answers.delete(key);
   renderComposeState(t);
 }
 // What is staged leaves the box as it is sent: what Max types while it

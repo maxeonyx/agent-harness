@@ -1,11 +1,11 @@
-import { $, clock, el, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, reduced, scrollEl } from "./base.js";
+import { $, clock, el, fail, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
 import { byId, glyph, isDone, look, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending } from "./compose.js";
 import { layer, session } from "./blobs.js";
-import { askTop, placeSheet, renderSheet, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
+import { renderSheet, sheetMoved, sheetSeen, sheetTop, sheetUnseen } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
 const contexts = new Map();
@@ -39,37 +39,33 @@ export async function renderLog(t) {
     // Its versions mark it when they come: a context the page holds draws at once.
     versions.then((v) => { if (logState === s && s.seen === seen) { s.versions = v; stick(() => markVersions(s)); } });
   }
-  stick(() => renderTail(s, t));
+  stick(() => {
+    try { renderTail(s, t); } catch (err) {
+      const tail = $(".tail", logEl);
+      delete tail.dataset.key;
+      tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err));
+    }
+  });
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t);
   const fresh = renderSheet(t);
-  if (t.page) stick(() => placeSheet(presentedIn(s, t)));
+  const drawn = s.head || !t.head;
   if (s.at && s.head) land(s, t);
-  // A page opens at its top once its chat is drawn above it.
-  else if (fresh && (s.head || !t.head)) { pinned = false; s.follow = false; scrollTo(sheetTop()); sheetSeen(t); }
+  // A page opens at its top once its chat is drawn above it; a version
+  // that comes while the chat is open leaves Max where he is.
+  else if (fresh && drawn) {
+    if (!s.shown) { pinned = false; s.follow = false; scrollTo(sheetTop()); }
+    sheetSeen(t);
+  }
+  if (drawn) s.shown = true;
 }
-// The chunk of the response that presented the page: "start" when the log
-// does not draw it, null when not known yet (`placeSheet`).
-function presentedIn(s, t) {
-  const at = t.page.entry;
-  if (!at || !s.head) return null;
-  return s.rendered.find((r) => r.id === at)?.el ?? "start";
-}
-// Opened at an ask (`#TASK@CALL`, the ask's call): the page, at its
-// question, or for an ask the page does not hold, the entry that made the
-// call. Otherwise at an entry of the log.
+// Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
+// the entry that made the call.
 function land(s, t) {
   if (t.page) sheetSeen(t);
-  const top = askTop(t, s.at);
-  if (top == null) {
-    const w = t.work?.find((w) => w.call === s.at);
-    if (w) s.at = w.at;
-    return landAt(s);
-  }
-  s.at = null;
-  s.follow = pinned = false;
-  scrollTo(top);
+  const w = t.work?.find((w) => w.call === s.at);
+  if (w) s.at = w.at;
+  return landAt(s);
 }
-panel.addEventListener("sheet", () => { if (logState && byId[logState.id]) renderLog(byId[logState.id]); });
 
 // Opened at an entry (`#TASK@ENTRY`, card.js): the log scrolls to it and
 // marks it, drawing the earlier contexts it lies in as scrolling up would.
@@ -114,7 +110,12 @@ async function drawn(s, id) {
       // compaction() reads the same context first, and sets `holds`.
       await contextOf(p.dataset.from);
       if (logState !== s) return null;
-      if (p.isConnected && p.holds?.has(id)) { p.draw(); opened = true; break; }
+      // Brought to the view first, as scrolling up to it would, so sight()
+      // keeps it drawn rather than unloading it as far away.
+      if (p.isConnected && p.holds?.has(id)) {
+        scrollTo(scrollEl.scrollTop + p.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top);
+        p.draw(); opened = true; break;
+      }
     }
     if (opened) continue;
     const all = [...logEl.querySelectorAll(`[data-entry="${id}"]`)];
@@ -137,17 +138,42 @@ function appendChain(s, chain, t) {
     const e = chain[i];
     const into = el("div", "chunk");
     into.dataset.entry = e.id;
-    if (s.exact) exactEntry(into, e);
-    else {
-      const carry = carryBefore(chain, i);
-      if (carry) into.append(compaction(carry, t));
-      entry(s, into, e, i, t, ids[i - 1]);
-    }
+    drawEntry(s, into, chain, i, t);
     into.dataset.role = e.role;
     s.rendered.push({ id: e.id, el: into });
     const tail = $(".tail", logEl);
     if (tail) tail.before(into); else logEl.append(into);
   }
+}
+
+// Entry `i` of `chain` into `into`, after the compaction it carries. Each
+// is contained: one that throws while drawing costs only what it drew.
+function drawEntry(s, into, chain, i, t, part) {
+  const e = chain[i];
+  contain(s, into, `the compaction before entry ${e.id} of task ${t.id}`, () => {
+    const carry = !s.exact && carryBefore(chain, i);
+    if (carry) into.append(compaction(carry, t));
+  });
+  contain(s, into, `entry ${e.id} of task ${t.id}`, () => {
+    if (s.exact) exactEntry(into, e);
+    else entry(s, into, e, i, t, chain[i - 1]?.id, part);
+  });
+}
+// `draw` into `into`; if it throws, what it drew is taken back and a line
+// says so in its place.
+function contain(s, into, what, draw) {
+  const had = into.childNodes.length;
+  try { draw(); } catch (err) {
+    closeGroup(s);
+    while (into.childNodes.length > had) into.lastChild.remove();
+    into.append(broken(what, err));
+  }
+}
+// What shows in place of something in the log that threw while drawing, so
+// it costs only itself: the error goes to the brain's log as a page error.
+function broken(what, err) {
+  fail(`drawing ${what}`, err);
+  return el("div", "entry card ended", `This could not be drawn (${err}); the page reported it to the brain's log.`);
 }
 
 function exactEntry(into, e) {
@@ -183,7 +209,7 @@ function entry(s, into, e, index, t, parent, only) {
     blocks.forEach((b, k) => {
       const who = by[k] || { by: "harness" };
       if (run && run.by !== who.by) run = null;
-      if (b.type === "tool_result") { if (only !== "words") result(s, b); return; }
+      if (b.type === "tool_result") { if (only !== "words") result(s, b, who.stopped); return; }
       if (only === "results") return;
       closeGroup(s);
       if (b.type === "image") { into.append(image(b.source)); return; }
@@ -377,15 +403,13 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
   for (let i = from; i < to; i++) {
     const chunk = el("div", "chunk");
     chunk.dataset.entry = chain[i].id;
-    const carry = carryBefore(chain, i);
-    if (carry) chunk.append(compaction(carry, t));
-    entry(s, chunk, chain[i], i, t, chain[i - 1]?.id, only(i));
+    drawEntry(s, chunk, chain, i, t, only(i));
     into.append(chunk);
   }
 }
-// `placeholder` replaced by what `draw` makes, once Max scrolls towards it
-// (`sight`) or taps it, or something calls its `draw`; and put back once he
-// is far from it, so the log holds only the history near him.
+// `placeholder` replaced by what `draw` makes, once it is in sight (`sight`)
+// or Max taps it, or something calls its `draw`; and put back once he is far
+// from it, so the log holds only the history near him.
 function onSight(placeholder, draw) {
   placeholder.title = "Show the earlier context";
   placeholder.onclick = () => placeholder.draw();
@@ -395,6 +419,7 @@ function onSight(placeholder, draw) {
     body.unload = () => swap(body, placeholder);
     swap(placeholder, body);
   };
+  sight();
 }
 // What Max sees stays where it was: what follows `old`, when it starts
 // above the view, as it is when he scrolls up to it; what precedes it
@@ -404,28 +429,25 @@ function swap(old, now) {
   if (old.getBoundingClientRect().top < scrollEl.getBoundingClientRect().top) keep(old.nextElementSibling, replace);
   else replace();
 }
-// Only a scroll towards an earlier context draws it: one at a time, the
-// one nearest where he is going, within NEAR px of the view. Drawing one
-// moves the log the other way, so what it brings near waits for him to
-// scroll on. One FAR screens away goes back to its placeholder.
-// The page's own scrolling (`scrollTo`) is no scroll of his.
-const NEAR = 200, FAR = 3;
-let sightTop = 0;
-export function scrollTo(top) { scrollEl.scrollTop = top; sightTop = scrollEl.scrollTop; }
+// An earlier context is in sight from NEAR px above the view to PASSED
+// screens below it, so one a fling carried past is drawn as well as one he
+// reaches. Each is checked whenever he scrolls and once it can be drawn, so
+// one nested in another is drawn once the one holding it is. Drawing one
+// moves the log, so the lowest is drawn first and the rest are measured
+// again. One FAR screens away goes back to its placeholder.
+const NEAR = 200, PASSED = 1, FAR = 3;
+export function scrollTo(top) { scrollEl.scrollTop = top; sheetMoved(); }
 function sight() {
-  const top = scrollEl.scrollTop, up = top < sightTop;
-  if (top === sightTop) return;
-  sightTop = top;
   const v = scrollEl.getBoundingClientRect(), far = FAR * v.height;
   for (const b of logEl.querySelectorAll(".replaced")) {
     const r = b.getBoundingClientRect();
     if (b.isConnected && (r.bottom < v.top - far || r.top > v.bottom + far)) b.unload();
   }
-  const near = [...logEl.querySelectorAll(".earlier")].filter((p) => {
+  const inSight = (p) => {
     const r = p.getBoundingClientRect();
-    return p.draw && (up ? r.bottom > v.top - NEAR && r.top < v.bottom : r.top < v.bottom + NEAR && r.bottom > v.top);
-  });
-  (up ? near.pop() : near[0])?.draw();
+    return p.draw && r.bottom > v.top - NEAR && r.top < v.bottom + PASSED * v.height;
+  };
+  for (let p; (p = [...logEl.querySelectorAll(".earlier")].filter(inSight).pop()); ) p.draw();
 }
 scrollEl.addEventListener("scroll", sight, { passive: true });
 // A change above `anchor` that leaves what Max sees where it was.
@@ -549,7 +571,7 @@ function toolRow(s, b, t) {
   }
   // A present: the page it put in front of Max, as it stands now.
   if (b.name === "present" && t.page) {
-    const open = icon("open", "open-file", "Open the page");
+    const open = icon("open", "open-file", "Go to the page");
     open.onclick = (e) => { e.stopPropagation(); s.follow = pinned = false; scrollTo(sheetTop()); };
     line.insertBefore(open, line.lastChild);
   }
@@ -715,31 +737,38 @@ async function moveBack(to) {
   if (why) say(`Version: ${why}`, true);
 }
 
+// How a call ended, on its row: stopped on request is quiet, not a failure.
+function ended(row, how) {
+  const st = $(".st", row);
+  st.className = `st${how === "failed" ? " bad" : ""}`;
+  st.textContent = { completed: "✓", stopped: "Stopped" }[how] ?? "Failed";
+  // Its output stays open as far as it got, but no longer as live.
+  row.classList.replace("live", "watched");
+}
 // A tool use's result, shown in its row: again, if a move back drew it anew.
-function result(s, b) {
+function result(s, b, stopped) {
   const r = s.rows.get(b.tool_use_id);
   if (!r) return;
   for (const old of r.row.querySelectorAll(".res")) old.remove();
   // A call watched live folds when it settles, so its output does not stay in the chat.
-  if (r.row.classList.contains("live")) r.row.classList.remove("live", "expanded");
-  const st = $(".st", r.row);
+  if (r.row.classList.contains("live") || r.row.classList.contains("watched")) r.row.classList.remove("live", "watched", "expanded");
   const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.type === "text" ? x.text : `[${x.type}]`).join("\n");
-  st.className = `st${b.is_error ? " bad" : ""}`;
-  st.textContent = b.is_error ? "Failed" : "✓";
+  const failed = b.is_error && !stopped;
+  ended(r.row, stopped ? "stopped" : failed ? "failed" : "completed");
   const detail = $(".detail", r.row);
   const fields = parse(text);
   const out = fields && typeof fields === "object" ? readable(fields) : el("div", "io", text);
   out.classList.add("res");
-  if (b.is_error) out.classList.add("err");
+  if (failed) out.classList.add("err");
   const path = r.inner.path;
   if (r.b.name === "read" && path && /\.(md|markdown|svg|html?)$/i.test(path) && !b.is_error) {
     const raw = text.split("\n").map((l) => l.replace(/^\s*\d+[\t│|:] ?/, "")).join("\n");
     const open = icon("open", "open-file res", "Open");
     open.onclick = (e) => { e.stopPropagation(); viewFile(path, raw); };
-    $(".line", r.row).insertBefore(open, st);
+    $(".line", r.row).insertBefore(open, $(".st", r.row));
   }
   // A spawn's result is its agents' parts, each in its agent's line.
-  const byAgent = r.b.name === "spawn" && !b.is_error ? parts(b.content, new Set(memberNames(r.inner))) : null;
+  const byAgent = r.b.name === "spawn" && !failed ? parts(b.content, new Set(memberNames(r.inner))) : null;
   if (byAgent) { r.results = byAgent; fillMembers(s, b.tool_use_id); return; }
   for (const x of Array.isArray(b.content) ? b.content : []) if (x.type === "image") detail.append(image(x.source, "res", r.row));
   detail.append(out);
@@ -764,7 +793,10 @@ function image(source, cls, near) {
   const img = el("img", cls);
   if (source?.width !== undefined) { img.width = source.width; img.height = source.height; img.style.aspectRatio = `${source.width} / ${source.height}`; }
   img.dataset.src = source?.url ?? "";
-  img.onerror = () => addEventListener("online", () => { img.src = img.dataset.src; }, { once: true });
+  img.onerror = () => {
+    fail("loading a picture the brain holds", `${img.dataset.src} did not load`);
+    addEventListener("online", () => { img.src = img.dataset.src; }, { once: true });
+  };
   const at = near ?? img;
   at.waiting = [...(at.waiting ?? []), img];
   soon.observe(at);
@@ -830,6 +862,12 @@ function renderTail(s, t) {
     const r = [...s.rows.values()].findLast((r) => r.b.name === c.tool && JSON.stringify(r.b.input) === JSON.stringify(parse(c.input)));
     if (r && c.status === "running") followCall(c, r.row);
   }
+  // Settled, and not read yet: each row says how it ended at once.
+  for (const c of t.settled || []) {
+    const r = s.rows.get(c.use);
+    if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
+  }
+  drawCuts(s, t);
   const parts = [];
   if (t.waiting?.kind === "model") parts.push(followModel(t.waiting.call));
   else stopModel();
@@ -851,6 +889,20 @@ function renderTail(s, t) {
   if (tail.dataset.key !== key || parts.some((p) => p.classList?.contains("live-holder"))) {
     tail.dataset.key = key;
     tail.replaceChildren(...parts);
+  }
+}
+
+// A reply Max's Stop cut, as far as it streamed, after the entry it was
+// sent from, marked quietly as stopped.
+function drawCuts(s, t) {
+  for (const c of t.cuts || []) {
+    const at = s.rendered.find((r) => r.id === c.after)?.el;
+    if (!at || $(".cut", at)) continue;
+    const p = markdown(c.text);
+    p.classList.add("entry", "cut");
+    p.append(el("span", "stopped", "Stopped"));
+    closeGroup(s);
+    at.append(p);
   }
 }
 
@@ -912,7 +964,8 @@ function mandateCard(title) {
 // The log keeps to its bottom while Max is there, so live text scrolls into
 // view; once he scrolls up, by however little, it stays where he is, so a
 // finger dragging the log up is never pulled back down. Reaching the bottom
-// again keeps to it.
+// again keeps to it. Reading the page, below the history, he stays where he
+// is on it while the history grows above.
 let pinned = true, lastTop = 0;
 function following() {
   const top = scrollEl.scrollTop;
@@ -922,7 +975,8 @@ function following() {
   return pinned;
 }
 function stick(change) {
-  const atBottom = following() || logState?.follow;
+  const atBottom = following() || logState?.follow, page = sheetTop();
+  if (!atBottom && page != null && page <= scrollEl.scrollTop + 1) return keep($(".sheet", panel), change);
   change();
   // Followed to where its reading starts: a page not yet landed on, at its
   // top; otherwise the live end.
@@ -959,7 +1013,7 @@ function followModel(call) {
     if (pendingDraw) return;
     pendingDraw = setTimeout(() => {
       pendingDraw = null;
-      stick(() => { if (window.marked && window.DOMPurify) prose.innerHTML = DOMPurify.sanitize(marked.parse(text)); else prose.textContent = text; });
+      stick(() => { prose.innerHTML = proseHtml(text); });
     }, 80);
   });
   return holder;

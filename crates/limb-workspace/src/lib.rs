@@ -200,6 +200,7 @@ impl ToolSet for Workspace {
     fn describe(&self) -> limb::ToolSet {
         let text = tools::USE.to_string();
         limb::ToolSet {
+            sight: Default::default(),
             name: WORKSPACE.into(),
             instructions: vec![Instruction {
                 observes: Observation {
@@ -419,7 +420,7 @@ impl Inner {
     }
 
     fn key(&self, kind: &str, name: &str) -> ResourceKey {
-        ResourceKey {
+        ResourceKey::Limb {
             limb: self.voice.limb(),
             kind: kind.into(),
             name: name.into(),
@@ -455,7 +456,7 @@ impl Inner {
     /// since `before`. `None` for one this set does not keep, or cannot
     /// read.
     fn current(&self, resource: &ResourceKey, before: Option<&Seen>) -> Option<Seen> {
-        if resource.limb != self.voice.limb() {
+        if resource.limb() != Some(self.voice.limb()) {
             return None;
         }
         let text = |text: &str| Seen {
@@ -463,11 +464,11 @@ impl Inner {
             stat: None,
             modified: None,
         };
-        match resource.kind.as_str() {
-            INSTRUCTIONS if resource.name == WORKSPACE => Some(text(tools::USE)),
-            FILE | INSTRUCTIONS if resource.name.starts_with('/') => {
-                let path = canonical(Path::new(&resource.name));
-                if resource.kind == INSTRUCTIONS
+        match resource.kind() {
+            INSTRUCTIONS if resource.name() == WORKSPACE => Some(text(tools::USE)),
+            FILE | INSTRUCTIONS if resource.name().starts_with('/') => {
+                let path = canonical(Path::new(&resource.name()));
+                if resource.kind() == INSTRUCTIONS
                     && let Some(Dir::Ready { root, branch, .. }) = lock(&self.dirs)
                         .values()
                         .find(|d| matches!(d, Dir::Ready { root, .. } if *root == path))

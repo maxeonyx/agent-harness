@@ -13,8 +13,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{CallId, DeliveryId, TaskId, Timestamp, ValueId};
+use crate::outside::Party;
 use crate::page::Ref;
-use crate::source::Whose;
 
 /// The tool an ask is a call of.
 pub const ASK: &str = "ask";
@@ -252,7 +252,7 @@ pub enum Settled {
 /// his again, so an action reaches him only when it is ready to do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AskState {
-    Open { whose: Whose },
+    Open { whose: Party },
     Settled(Settled),
 }
 

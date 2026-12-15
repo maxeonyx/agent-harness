@@ -6,18 +6,21 @@
 use std::collections::BTreeMap;
 
 use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
+use harness_core::context::EntryId;
 use harness_core::context::{Began, Dep, Legs};
 use harness_core::delivery::Content;
 use harness_core::fact::Fact;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
 use harness_core::model_call::{Ending, ModelCallEvent, Window};
+use harness_core::outside::Outcome as Swept;
 use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
 use harness_core::state::{Ended, Hold, State, Waiting};
 use harness_core::task::{
     Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Scope, Task, TaskEvent,
 };
+use harness_core::words::Who;
 use harness_face_tab::{DraftRow, FaceKey, FaceRow};
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
@@ -49,7 +52,7 @@ fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
         let u = ended.usage?;
         Some(json!({
             "until": ended.at.at.0 + harness_provider::request::CACHED_FOR_MS,
-            "tokens": u.input + u.cache_read + u.cache_write_short + u.cache_write_long + u.output,
+            "tokens": u.context(),
         }))
     });
     json!({
@@ -70,17 +73,36 @@ pub fn rows(
     now: Timestamp,
 ) -> BTreeMap<FaceKey, FaceRow> {
     let mut rows = BTreeMap::new();
-    // Each task's newest request: what an interrupt names.
+    // Each task's newest request: what an interrupt names. And the replies
+    // Max's interrupt cut, as far as they streamed, each by the entry it
+    // would have followed. The newest request at each decides, so an older
+    // cut there (a restart's, retried) never shows as his Stop.
     let mut turns = BTreeMap::new();
+    let mut cuts: BTreeMap<TaskId, BTreeMap<EntryId, String>> = BTreeMap::new();
     for (id, record) in state.model_calls() {
         let newest = turns.entry(record.call.task).or_insert(id);
         *newest = (*newest).max(id);
+        let head = record.call.head();
+        if !state.interrupted(head) {
+            continue;
+        }
+        let at = cuts.entry(record.call.task).or_default();
+        let said = match record.ended.as_ref().map(|e| &e.ending) {
+            Some(Ending::Cut { partial: Some(p) }) => text(value, *p),
+            _ => None,
+        };
+        match said {
+            Some(said) => at.insert(head, visible(&said)),
+            None => at.remove(&head),
+        };
     }
     for t in state.tasks() {
         let mut row = task(state, value, t, state.last_turn(t.id), now);
         row["turn"] = json!(turns.get(&t.id).map(|id| id.to_string()));
-        let page = harness_program::page::PAGES.then(|| crate::sheet::row(state, value, t));
-        row["page"] = json!(page.flatten());
+        row["cuts"] = (cuts.get(&t.id).into_iter().flatten())
+            .map(|(after, text)| json!({"after": after.to_string(), "text": text}))
+            .collect();
+        row["page"] = json!(crate::sheet::row(state, value, t));
         rows.insert(FaceKey::Task(t.id), FaceRow::Task(row));
     }
     let queue: Vec<Value> = state
@@ -95,17 +117,6 @@ pub fn rows(
         })
         .collect();
     rows.insert(FaceKey::Queue, FaceRow::Queue(Value::Array(queue)));
-    // The directories tasks work in, each once: what a new task is offered.
-    let mut workspaces: Vec<Value> = Vec::new();
-    for workdir in state.tasks().filter_map(|t| state.workdir(t)) {
-        let row = json!({
-            "limb": workdir.limb.to_string(),
-            "dir": workdir.dir,
-        });
-        if !workspaces.contains(&row) {
-            workspaces.push(row);
-        }
-    }
     let roles: Vec<Value> = state
         .roles()
         .map(|r| {
@@ -126,7 +137,6 @@ pub fn rows(
             .map(|m| json!({"id": m.id, "name": m.name}))
             .collect::<Vec<_>>(),
         "efforts": Effort::ALL,
-        "workspaces": workspaces,
         // Where a new task's directory is: the limb on the brain's machine.
         "local": state.limbs().find(|l| l.host == Host::Local).map(|l| l.id.to_string()),
         "launch": state.launch().map(|(_, l)| l),
@@ -146,6 +156,7 @@ pub fn rows(
         },
         "brain": brain.map(|l| l.to_string()),
         "usage": usage(state, value, brain),
+        "outside": outside(state, now),
     });
     rows.insert(FaceKey::Harness, FaceRow::Harness(harness));
     // A sent draft is a delivery in its session; a discarded one is gone.
@@ -390,6 +401,15 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
             trouble(e, t.live().map_or(0, |l| l.failures))
         }),
         "pending": pending_words(state, value, t),
+        // The round's calls that have settled, before a request renders
+        // their results: each by its tool use, and how it ended.
+        "settled": t.pending.iter().filter_map(|p| match p {
+            Input::Result(c) => Some(*c),
+            _ => None,
+        }).filter_map(|c| Some(json!({
+            "use": tool_use(state, c)?.0,
+            "outcome": self::outcome(state.call(c)?.outcome()?),
+        }))).collect::<Vec<_>>(),
         "background": t.background.iter().map(|c| call(state, value, *c)).collect::<Vec<_>>(),
         // What it passed to Max that still runs: his now.
         "handed": state
@@ -397,8 +417,9 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
             .filter(|(_, r)| r.passed.last().is_some_and(|h| h.by == t.id))
             .map(|(c, _)| call(state, value, c))
             .collect::<Vec<_>>(),
-        "tokens": last.and_then(|e| e.usage).map(|u| json!({
-            "context": u.input + u.cache_read + u.cache_write_short + u.cache_write_long,
+        // Its context as its own clock counts it.
+        "tokens": state.context_used(t).zip(last.and_then(|e| e.usage)).map(|(context, u)| json!({
+            "context": context,
             "output": u.output,
         })),
         "outcome": outcome,
@@ -431,17 +452,13 @@ fn legs(task: TaskId, legs: &Legs) -> Value {
 }
 
 /// The task's background calls that are not spawns, on the legs that
-/// started them; while pages are off, not its asks either, which only a
-/// page answers.
+/// started them, but not an ask a record holds: no page draws one.
 fn work(state: &State, legs: &Legs) -> Value {
     let work = legs.work.iter();
     let rows = work
         .filter(|w| state.members(Scope::Spawn(w.call)).next().is_none())
         .map(|w| (w, state.call(w.call)))
-        .filter(|(_, record)| {
-            harness_program::page::PAGES
-                || record.is_none_or(|r| r.call.tool != harness_program::page::ASK)
-        })
+        .filter(|(_, record)| record.is_none_or(|r| r.call.tool != harness_program::page::ASK))
         .map(|(w, record)| {
             json!({
                 "call": w.call.to_string(),
@@ -449,14 +466,14 @@ fn work(state: &State, legs: &Legs) -> Value {
                     Caller::Background { name, .. } => Some(name),
                     _ => None,
                 }),
-                // The tool it is a call of: `ask` makes it Max's.
-                "tool": record.map(|r| r.call.tool.as_str()),
                 "leg": w.leg.to_string(),
                 "at": w.at.to_string(),
                 "running": record.is_some_and(|r| r.settled.is_none()),
-                // When it settled, and whether it failed.
+                // When it settled, and whether it failed or was stopped.
                 "ended": record.and_then(|r| r.settled.as_ref()).map(|s| s.at.at.0),
-                "failed": record.and_then(|r| r.outcome()).is_some_and(|o| !matches!(o, CallOutcome::Completed(_))),
+                "failed": record.and_then(|r| r.outcome()).is_some_and(|o| !matches!(o, CallOutcome::Completed(_) | CallOutcome::Interrupted { .. })),
+                // Stopped on request, which is not a failure.
+                "stopped": record.and_then(|r| r.outcome()).is_some_and(|o| matches!(o, CallOutcome::Interrupted { .. })),
                 // Who holds it now, a task's id or `max`, and each time it
                 // was passed up: to whom, and when.
                 "holder": record.map(|r| owner(r.owner)),
@@ -642,6 +659,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Shutdown { within } => format!("brain shutting down, within {}s", within / 1000),
         Fact::SignedIn => "signed in to claude.ai: work carries on".into(),
         Fact::SignedOut => "not signed in to claude.ai: work waits for a sign-in".into(),
+        Fact::LimitLifted => "the plan has room again before its reset: work carries on".into(),
         Fact::Task(id, event) => match event {
             TaskEvent::Created(c) => {
                 let how = match &c.origin {
@@ -677,9 +695,16 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                     Onto::Checkpoint(_) => "onto its latest checkpoint".to_string(),
                     Onto::Fresh(start) => format!("onto a new root, on {}", start.root.model),
                 };
-                format!("{} compacted {onto}{by}", name(*id))
+                let moved = match c.onto {
+                    Onto::Fresh(ref start) => start.workdir.as_ref(),
+                    Onto::Checkpoint(_) => None,
+                }
+                .map_or(String::new(), |w| format!(", in {}", w.dir.display()));
+                format!("{} compacted {onto}{moved}{by}", name(*id))
             }
             TaskEvent::Moved(Move::Back { to }) => format!("{} moved back to {to}", name(*id)),
+            TaskEvent::Moving(Some(w)) => format!("{} moves to {}", name(*id), w.dir.display()),
+            TaskEvent::Moving(None) => format!("{} stays where it is", name(*id)),
             TaskEvent::Drain(Drain::ToMax { .. }) => format!("{} interrupted", name(*id)),
             TaskEvent::Drain(Drain::Abandon { by, within: 0 }) => {
                 format!("{} abandoned by {by:?}, now", name(*id))
@@ -770,11 +795,11 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Change(c) => match c.by {
             Some(by) => format!(
                 "{} {} changed by {}",
-                c.resource.kind,
-                c.resource.name,
+                c.resource.kind(),
+                c.resource.name(),
                 call_name(by)
             ),
-            None => format!("{} {} changed", c.resource.kind, c.resource.name),
+            None => format!("{} {} changed", c.resource.kind(), c.resource.name()),
         },
         Fact::Role(r) => format!("role {} defined", r.name),
         Fact::Limb(Defined::Limb(l)) => format!("limb {} defined", l.name),
@@ -822,6 +847,34 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Page(id, PageEvent::Asked { .. }) => format!("an ask on {}'s page", name(*id)),
         Fact::Feedback(_, _) => "feedback for the design keeper".into(),
         Fact::Face(replica) => format!("tab {replica} is Max's"),
+        Fact::Reading(r) => format!("read {}", r.thing),
+        Fact::Sweep(s) => match &s.outcome {
+            Swept::Read {
+                confirmed,
+                unread,
+                withheld,
+            } => format!(
+                "swept {}: {} unchanged, {} unread, {} withheld",
+                s.source.0,
+                confirmed.len(),
+                unread.len(),
+                withheld.iter().map(|w| w.count).sum::<u32>()
+            ),
+            Swept::Unseen(why) => format!("swept {}: cannot read it, {why:?}", s.source.0),
+        },
+        Fact::Tail(t) => format!("imported {} up to byte {}", t.thing, t.upto.len),
+        Fact::Said(s) => format!("words sent in {}", s.place.thing),
+        Fact::Attributed(a) => match &a.entry {
+            Some(entry) => format!("Max says whose {entry} in {} is", a.session),
+            None => format!("Max says whose {} is", a.session),
+        },
+        Fact::Fix(_) => "a fix of Max's words".into(),
+        Fact::Redacted(r) => format!("redacted: {}", r.why),
+        Fact::Blind(b) => match &b.why {
+            Some(why) => format!("nothing reads {}: {why}", b.source.0),
+            None => format!("{} is no longer a gap", b.source.0),
+        },
+        Fact::Person(p) => format!("{} is known by {} handles", p.name, p.handles.len()),
         Fact::Seen(at) => format!("as seen at {at}"),
         Fact::Draft(id, event) => {
             use harness_core::draft::DraftEvent as E;
@@ -859,4 +912,133 @@ fn limb_name(state: &State, limb: LimbId) -> String {
     (state.limb(limb).map(|l| &l.name))
         .or(state.legacy(limb).map(|l| &l.name))
         .map_or_else(|| limb.to_string(), String::clone)
+}
+
+/// What the harness knows of outside things, each with its source and the
+/// time it was last confirmed; the kept sweeps; which limb is granted each
+/// source and which others offer it; how well each source is seen (its
+/// health); the reader facts refused; the sources
+/// no code reads; each import's watermark; the people and any handle two
+/// of them hold; and how many sayings of Max's it holds.
+fn outside(state: &State, now: Timestamp) -> Value {
+    let known: Vec<Value> = (state.things())
+        .filter_map(|t| Some(json!({"thing": t.to_string(), "known": state.known(t, now)?})))
+        .collect();
+    let sweeps: Vec<Value> = (state.sweeps())
+        .map(|(source, at, sweep)| json!({"source": source, "at": at.0, "sweep": sweep}))
+        .collect();
+    let readers: Vec<Value> = (state.offering().into_iter())
+        .map(|(source, offers)| {
+            let name = |limb| limb_name(state, limb);
+            json!({
+                "source": source,
+                "granted": state.writer(&source).map(name),
+                "offered": offers.into_iter().map(|(limb, _)| name(limb)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let refused: Vec<Value> = (state.refused_outside_facts())
+        .map(|(about, refused)| json!({"about": about, "refused": refused}))
+        .collect();
+    let blind: Vec<Value> = (state.blind())
+        .map(|(source, why)| json!({"source": source, "why": why}))
+        .collect();
+    let tails: Vec<Value> = (state.tails())
+        .map(|t| json!({"log": t.thing.to_string(), "upto": t.upto.len, "by": t.by}))
+        .collect();
+    let shared: Vec<Value> = (state.shared_handles().into_iter())
+        .map(|(handle, people)| json!({"handle": handle, "people": people}))
+        .collect();
+    // What is recorded, by the source of its first place and whose it is:
+    // `Max` is his sayings; the rest is held out of them, kept for a later
+    // word to move, and listed with why at `/words`.
+    let mut whose: BTreeMap<String, BTreeMap<&str, usize>> = BTreeMap::new();
+    for (source, who, n) in state.whose_counts() {
+        let who = match who {
+            Who::Max => "Max",
+            Who::Program(_) => "Program",
+            Who::Agent => "Agent",
+            Who::Unknown => "Unknown",
+        };
+        *whose
+            .entry(source.0.clone())
+            .or_default()
+            .entry(who)
+            .or_default() += n;
+    }
+    let sayings = state.sayings_count();
+    json!({
+        "known": known,
+        "sweeps": sweeps,
+        "readers": readers,
+        "health": state.health(),
+        "refused": refused,
+        "blind": blind,
+        "tails": tails,
+        "people": state.people().collect::<Vec<_>>(),
+        "shared": shared,
+        "sayings": sayings,
+        "whose": whose,
+        "held": "/words",
+    })
+}
+
+/// Every send found in another tool that is not his words, oldest hold
+/// first: where and when it was sent, its words (the first 300 bytes),
+/// whose it is and what says so, since when it has been held out and, if
+/// it was his before, the session whose send moved it; and the `act`
+/// line that says it is his. `value` reads a value's bytes.
+pub fn held(state: &State, value: &dyn Fn(ValueId) -> Option<Vec<u8>>) -> Value {
+    let held: Vec<Value> = (state.held_out().into_iter())
+        .map(|h| {
+            let saying = &h.saying;
+            let words = value(saying.id.words).map(|bytes| {
+                let cut = &bytes[..bytes.len().min(300)];
+                String::from_utf8_lossy(cut).into_owned()
+            });
+            let place = saying
+                .places
+                .iter()
+                .find(|p| !p.copy)
+                .or(saying.places.first());
+            let correct = place.map(|p| format!("act PORT attribute {} {} max", p.thing, p.entry));
+            json!({
+                "at": saying.id.at.0,
+                "words": words,
+                "places": saying.places,
+                "whose": saying.whose,
+                "since": h.since.0,
+                "because": h.because.as_ref().map(ToString::to_string),
+                "was_his": h.was_his,
+                "correct": correct,
+            })
+        })
+        .collect();
+    // What the importers could not take: each entry of a log, by where it
+    // starts and the store's id for it, and each log the newest sweep of a
+    // source of his words could not read whole (a copy unreadable, a last
+    // line left unfinished).
+    let unreadable: Vec<Value> = (state.tails())
+        .flat_map(|t| t.unreadable.iter().map(move |u| (t, u)))
+        .map(|(t, u)| {
+            json!({
+                "source": t.thing.source,
+                "session": t.thing.to_string(),
+                "at": u.at,
+                "entry": u.entry,
+                "why": u.why,
+            })
+        })
+        .collect();
+    let sources: std::collections::BTreeSet<_> = state.tails().map(|t| &t.thing.source).collect();
+    let unread: Vec<Value> = (state.sweeps())
+        .filter(|(source, ..)| sources.contains(source))
+        .flat_map(|(_, at, sweep)| match &sweep.outcome {
+            Swept::Read { unread, .. } => (unread.iter())
+                .map(|(thing, why)| json!({"log": thing.to_string(), "swept": at.0, "why": why}))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    json!({ "held": held, "unreadable": unreadable, "unread": unread })
 }

@@ -2,9 +2,8 @@
 //! ([`State::faces_max`]) on top of its role's sets: the tools that reach
 //! him, and the instructions for talking with him.
 //!
-//! Its tools are `open_chat`, and while pages are on ([`crate::page::PAGES`])
-//! the page and ask tools ([`crate::page`]) with the guide to writing a
-//! page. `open_chat` opens a user-facing chat for
+//! Its tools are the page tools ([`crate::page`]), with the guide to
+//! writing a page, and `open_chat`, which opens a user-facing chat for
 //! him as background work of its caller: a background call whose scope's
 //! one member is that chat.
 
@@ -31,11 +30,7 @@ He often watches you work, so talk to him as you go. Open with a line echoing wh
 catches a misreading before you spend anything on it; when you move to a new step, say in a sentence what you're \
 doing next. That's for him to follow along, not a report: keep it short.";
 
-/// How Max reads a turn's answer while pages are off.
-const MESSAGES: &str = "Your turn's last message is your answer: he reads it in his chat window as markdown, and \
-replies by dictating while he reads.";
-
-/// How to write a page and ask Max things: the design system's guide.
+/// How to write a page for Max and show it to him.
 const GUIDE: &str = include_str!("page-guide.md");
 
 /// What `open_chat` adds to the instructions, for a task that can start
@@ -49,25 +44,19 @@ one when Max should talk to an agent himself, rather than through you.";
 /// starts `roles`; `dir` when the task has a working directory, which a
 /// chat it opens works in unless told otherwise.
 pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
-    let mut said = String::from(FACING);
-    said.push_str("\n\n");
-    let mut tools = Vec::new();
-    if crate::page::PAGES {
-        said.push_str(GUIDE);
-        tools = crate::page::tools();
-    } else {
-        said.push_str(MESSAGES);
-    }
+    let mut said = format!("{FACING}\n\n{GUIDE}");
+    let mut tools = crate::page::tools();
     if !roles.is_empty() {
         said.push_str("\n\n");
         said.push_str(OPENS);
         tools.push(open_chat_tool(roles, dir));
     }
     ToolSet {
+        sight: Default::default(),
         name: SET.into(),
         instructions: vec![Instruction {
             observes: Observation {
-                resource: ResourceKey {
+                resource: ResourceKey::Limb {
                     limb,
                     kind: "instructions".into(),
                     name: SET.into(),
@@ -85,7 +74,8 @@ fn open_chat_tool(roles: &[&Role], dir: bool) -> Tool {
         "name": { "type": "string", "description": "Short and descriptive, such as `wordcount`." },
         "mandate": { "type": "string", "description": "What this agent is for and what Max needs from it: everything it needs, since it starts fresh." },
         "role": { "type": "string", "enum": roles.iter().map(|r| &r.name).collect::<Vec<_>>(), "description": "The role of the agent Max talks to." },
-        "quotes": { "type": "array", "items": { "type": "string" }, "description": "Labels of Max's words (`max-…`) to give it verbatim." }
+        "quotes": { "type": "array", "items": { "type": "string" }, "description": "Labels of Max's words (`max-…`) to give it verbatim." },
+        "effort": meta::effort_field("its role's")
     });
     if roles.iter().any(|r| r.works_in_a_directory()) {
         properties["dir"] =
@@ -117,7 +107,7 @@ pub fn open_chat(input: &[u8]) -> Result<Spawn, String> {
         &value,
         "`open_chat`",
         ["name", "mandate", "role"],
-        &["quotes", "dir"],
+        &["quotes", "dir", "effort"],
     )?;
     let member = Member {
         name,
@@ -126,6 +116,7 @@ pub fn open_chat(input: &[u8]) -> Result<Spawn, String> {
             role,
             dir: meta::string(&value, "dir")?,
         },
+        effort: meta::effort(&value)?,
     };
     Ok(Spawn {
         members: vec![member],

@@ -370,7 +370,7 @@ pub enum Note {
 /// of contexts": the context tree, "except that [...] as summaries enter a
 /// context, we add graph nodes". The map draws them; tapping one opens its
 /// chat at [`Leg::first`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leg {
     pub began: Began,
     /// When it began: the time of the fact that began it.
@@ -384,7 +384,7 @@ pub struct Leg {
 }
 
 /// The moment a leg began, and so its name within its task ([`LegId`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Began {
     /// The task was created: fresh, a fork, resume or aside, or a spawned
     /// member.
@@ -405,7 +405,7 @@ pub enum Began {
 /// A leg, named by its cause, never by its position: a [`Began::Version`]
 /// split inserts legs. Written `<task>/start`, `<task>/carry:<entry>`,
 /// `<task>/join:<entry>` or `<task>/version:<entry>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LegId {
     pub task: TaskId,
     pub began: Began,
@@ -423,7 +423,7 @@ impl fmt::Display for LegId {
 }
 
 /// What a leg depends on: an edge of the map's graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Dep {
     /// A leg, at the entry where this one was taken from it: a fork's
     /// source at its head, a spawner at the spawn's response, a compacted
@@ -441,7 +441,7 @@ pub enum Dep {
 ///
 /// **Vision.** "I actually like that background tool calls showing on the
 /// graph" (Max).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
     pub call: CallId,
     pub leg: LegId,
@@ -449,7 +449,7 @@ pub struct Work {
 }
 
 /// A task's legs, as the fold keeps them ([`crate::state::State::legs`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Legs {
     /// In the order they began; an old version split off sits right after
     /// the leg it was split from.

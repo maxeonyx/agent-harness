@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use imbl::{OrdMap, OrdSet};
+use serde::{Deserialize, Serialize};
 
 mod legs;
 
@@ -25,7 +26,7 @@ use crate::id::{
 };
 use crate::legacy::{self, LimbKind, Now};
 use crate::limb::{
-    Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir,
+    Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir, kind,
 };
 use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
 use crate::page::Page;
@@ -37,6 +38,11 @@ use crate::task::{
     Origin, Pause, Paused, Phase, Scope, Start, Step, Task, TaskEvent, ends,
 };
 use crate::value::Bytes;
+
+mod reading;
+mod sayings;
+
+pub use reading::Refused;
 
 /// Everything the brain's records say is true now.
 ///
@@ -98,10 +104,11 @@ use crate::value::Bytes;
 ///
 /// **Bx.** Shared: a state that is a value, named by the brain time it
 /// was folded to, which anyone can hold without it changing under them.
-/// Not shared: it is not content-addressed or stored; it is always
-/// re-derivable from the records the brain holds, which are the only thing
-/// kept.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Not shared: it is not content-addressed; it is always re-derivable
+/// from the records the brain holds, and stored only as a seed
+/// ([`harness_substrate::Seed`]) that its build opens from instead of
+/// folding them all.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     last: Option<Seq>,
     launch: Option<(Mark, Launched)>,
@@ -126,8 +133,10 @@ pub struct State {
     /// What each limb last found in each working directory.
     prepared: OrdMap<(LimbId, PathBuf), Readied>,
     resources: OrdMap<ResourceKey, Current>,
-    /// Max's words, each with when he first said them and to which task.
-    said: OrdMap<ValueId, (Mark, TaskId)>,
+    /// Max's words, each with when he first said them here.
+    said: OrdMap<ValueId, Timestamp>,
+    /// The outside world as read, and Max's words said elsewhere.
+    outside: reading::Outside,
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
@@ -154,7 +163,7 @@ pub struct State {
 
 /// A compaction as the fold keeps it: the provenance of the entries it
 /// appended, which no request did, and what they replaced.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compacted {
     pub task: TaskId,
     /// The task's head before it: the branch ending here is what it
@@ -170,7 +179,7 @@ pub struct Compacted {
 /// work ([`State::todo`], settlement, the members of a scope) cost what
 /// live work costs rather than what all history costs. Derived from the
 /// facts in [`State::apply`], never stated beside them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Open {
     /// Tasks not done.
     tasks: OrdSet<TaskId>,
@@ -238,7 +247,7 @@ enum Runs {
 /// Where and when something was recorded. The position orders it against
 /// every other fact (was this sent before the current connection?); the
 /// time is for people.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
     pub seq: Seq,
     pub at: Timestamp,
@@ -254,7 +263,7 @@ impl Mark {
 }
 
 /// A call and where it is in its life.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallRecord {
     pub call: Call,
     /// The limb that runs it: its caller's, or for an agent, its task's
@@ -284,7 +293,7 @@ pub struct CallRecord {
 /// One hand-off of a background call ([`CallEvent::Passed`]): the task that
 /// owned it, who owns it since, and the passer's reason, which the receiver
 /// is shown.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handed {
     pub by: TaskId,
     pub to: Owner,
@@ -303,7 +312,7 @@ impl CallRecord {
 }
 
 /// A call's stop under way ([`CallEvent::Stopping`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallStop {
     /// When its limb was last asked.
     pub asked: Mark,
@@ -312,7 +321,7 @@ pub struct CallStop {
 }
 
 /// A call's sends to its limb.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dispatch {
     /// The first send: since when it has been running.
     pub first: Mark,
@@ -325,14 +334,14 @@ pub struct Dispatch {
 }
 
 /// How a call ended, and when.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settlement {
     pub outcome: CallOutcome,
     pub at: Mark,
 }
 
 /// A request and what came of it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelCallRecord {
     pub call: ModelCall,
     pub sent: Mark,
@@ -345,7 +354,7 @@ pub struct ModelCallRecord {
 }
 
 /// How a request ended, and when.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ended {
     pub at: Mark,
     pub ending: Ending,
@@ -354,7 +363,7 @@ pub struct Ended {
 }
 
 /// A delivery, when, and by whom.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Delivered {
     pub delivery: Delivery,
     pub at: Mark,
@@ -364,14 +373,14 @@ pub struct Delivered {
 }
 
 /// A limb's description, and when it said it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Described {
     pub description: Description,
     pub at: Mark,
 }
 
 /// What a limb last found in a working directory, and when it said it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Readied {
     pub prepared: Prepared,
     pub at: Mark,
@@ -379,7 +388,7 @@ pub struct Readied {
 
 /// A resource's current version, who moved it there, and what its owner
 /// said a context should be shown.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Current {
     pub version: Version,
     pub by: Option<CallId>,
@@ -390,7 +399,7 @@ pub struct Current {
 }
 
 /// The brain's connection to a limb, as last recorded.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reached {
     pub reach: Reach,
     pub at: Mark,
@@ -415,7 +424,8 @@ pub struct Stale {
 /// it never counts towards giving up on one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
-    /// The subscription's limit, until it resets ([`Ending::Limited`]).
+    /// The subscription's limit, until it resets ([`Ending::Limited`]) or
+    /// a reading shows it reset early ([`Fact::LimitLifted`]).
     Limited { until: Timestamp },
     /// No claude.ai login since `since`, found by a request
     /// ([`Ending::SignedOut`]) or at a launch ([`Fact::SignedOut`]): until
@@ -627,6 +637,7 @@ impl State {
             here,
             clock,
             at,
+            said_clock,
             said,
         } = folding;
         let refuse = |fact: usize, why| Refusal {
@@ -667,10 +678,12 @@ impl State {
                     i: i as u32,
                 },
                 at: clock,
+                said_at: said_clock,
                 by,
                 fact,
                 event: at.event(i as u32),
                 seen,
+                values: &said.values,
             };
             self.apply(&stated).map_err(|why| refuse(i, why))?;
         }
@@ -684,8 +697,21 @@ impl State {
     /// that hold when Max asks, not on every later fold, so a record
     /// accepted under older rules folds as it did. Max continues what
     /// faced him; an autonomous task's result went to its owner, which
-    /// alone continues it.
+    /// alone continues it. A reader's fact comes from the limb that holds
+    /// its source's grant ([`crate::outside::Sight`]).
     pub(crate) fn admit(&self, folding: Folding<'_, Harness>) -> Result<(), Refusal> {
+        let by = self.author(folding.here.replica, folding.at.replica);
+        for (i, fact) in folding.said.facts.iter().enumerate() {
+            if let Some(source) = reading::source(fact)
+                && (self.writer(source))
+                    .is_none_or(|w| !matches!(by, Some(Author::Limb(l)) if l == w))
+            {
+                return Err(Refusal {
+                    fact: i as u32,
+                    why: Rejected::Author,
+                });
+            }
+        }
         for (i, fact) in folding.said.facts.iter().enumerate() {
             let Fact::Task(_, TaskEvent::Created(created)) = fact else {
                 continue;
@@ -706,7 +732,12 @@ impl State {
     /// another face's becomes a draft of its own, named by its event, with
     /// its words, beside the one it raced.
     pub(crate) fn refused(&mut self, folding: Folding<'_, Harness>, why: &Refusal) {
-        let Folding { at, said, .. } = folding;
+        let Folding {
+            at, said, clock, ..
+        } = folding;
+        if let Some(fact) = said.facts.get(why.fact as usize) {
+            self.refused_outside(clock, fact, &why.why);
+        }
         let Some(Fact::Draft(from, DraftEvent::Text(text))) = said.facts.get(why.fact as usize)
         else {
             return;
@@ -738,6 +769,7 @@ impl State {
         self.shutdown = None;
         // A connection belongs to the brain that made it.
         self.reach.clear();
+        self.regrant();
     }
 
     /// Who speaks from `from` to the brain at `here`: the brain itself, the
@@ -888,7 +920,7 @@ impl State {
                 let mut task = self.tasks.get(&session).ok_or(Rejected::Unknown)?.clone();
                 task.mandate.text = *words;
                 self.put(task);
-                self.say(*words, session, Mark::of(record));
+                self.say(*words, session, record);
                 Ok(())
             }
             _ => self.deliver(delivery, record),
@@ -934,6 +966,15 @@ impl State {
                 self.deliver(delivery, record)?
             }
             Fact::Change(change) => self.change(change, record)?,
+            Fact::Reading(_)
+            | Fact::Sweep(_)
+            | Fact::Tail(_)
+            | Fact::Said(_)
+            | Fact::Fix(_)
+            | Fact::Redacted(_)
+            | Fact::Blind(_)
+            | Fact::Person(_)
+            | Fact::Attributed(_) => self.fold_outside(record)?,
             Fact::Role(role) => {
                 if !self.roles.contains_key(&role.id) {
                     minted(role.id.0, record)?;
@@ -988,6 +1029,7 @@ impl State {
                         at: mark,
                     },
                 );
+                self.regrant();
             }
             Fact::Workdir {
                 limb,
@@ -1019,6 +1061,7 @@ impl State {
                         at: mark,
                     },
                 );
+                self.regrant();
             }
             Fact::Ranking(ranking) => {
                 let mut seen = BTreeSet::new();
@@ -1041,6 +1084,13 @@ impl State {
             }
             Fact::SignedOut => {
                 self.signed_out.get_or_insert(record.at);
+            }
+            // The reset made the last response's reading of the plan's
+            // usage stale: kept, it would hold every task at Max's cap
+            // until the window's old reset.
+            Fact::LimitLifted => {
+                self.limited_until = None;
+                self.open.quota = None;
             }
             Fact::Draft(id, event) => self.fold_draft(*id, event, record)?,
             Fact::Page(task, event) => {
@@ -1101,6 +1151,18 @@ impl State {
     /// definitions of roles and limbs; never what a model or a limb did.
     fn authorised(&self, by: &Author, fact: &Fact) -> bool {
         let brains = |limb: LimbId| self.runs(limb) == Some(Runs::Brain);
+        if let Fact::Reading(_)
+        | Fact::Sweep(_)
+        | Fact::Tail(_)
+        | Fact::Said(_)
+        | Fact::Fix(_)
+        | Fact::Redacted(_)
+        | Fact::Blind(_)
+        | Fact::Person(_)
+        | Fact::Attributed(_) = fact
+        {
+            return self.authorised_outside(by, fact);
+        }
         match by {
             Author::Brain => match fact {
                 Fact::Delivery(Delivery {
@@ -1144,7 +1206,7 @@ impl State {
                         }
                     })
                 }
-                Fact::Change(change) => brains(change.resource.limb),
+                Fact::Change(change) => change.resource.limb().is_some_and(brains),
                 _ => true,
             },
             Author::Limb(limb) => match fact {
@@ -1153,7 +1215,7 @@ impl State {
                     .get(id)
                     .is_some_and(|c| c.limb == Some(*limb) && c.dispatched.is_some()),
                 Fact::Change(change) => {
-                    change.resource.limb == *limb
+                    change.resource.limb() == Some(*limb)
                         && change.by.is_none_or(|call| {
                             self.calls.get(&call).is_some_and(|c| c.limb == Some(*limb))
                         })
@@ -1164,7 +1226,7 @@ impl State {
                 Fact::Role(role) => role
                     .source
                     .as_ref()
-                    .is_some_and(|s| s.resource.limb == *limb),
+                    .is_some_and(|s| s.resource.limb() == Some(*limb)),
                 _ => false,
             },
             Author::Max => match fact {
@@ -1184,7 +1246,7 @@ impl State {
                     ),
                     TaskEvent::Expired => false,
                     TaskEvent::Moved(movement) => matches!(movement, Move::Back { .. }),
-                    TaskEvent::Described(_) | TaskEvent::Looked(_) => false,
+                    TaskEvent::Described(_) | TaskEvent::Looked(_) | TaskEvent::Moving(_) => false,
                     TaskEvent::ModeSet(_)
                     | TaskEvent::Renamed(_)
                     | TaskEvent::Tuned(_)
@@ -1205,6 +1267,7 @@ impl State {
                 | Fact::Shutdown { .. }
                 | Fact::SignedIn
                 | Fact::SignedOut
+                | Fact::LimitLifted
                 | Fact::ModelCall(..)
                 | Fact::Call(..)
                 | Fact::Change(_)
@@ -1212,15 +1275,33 @@ impl State {
                 | Fact::Workdir { .. }
                 | Fact::Reach { .. }
                 | Fact::Face(_) => false,
+                Fact::Reading(_)
+                | Fact::Sweep(_)
+                | Fact::Tail(_)
+                | Fact::Said(_)
+                | Fact::Fix(_)
+                | Fact::Redacted(_)
+                | Fact::Blind(_)
+                | Fact::Person(_)
+                | Fact::Attributed(_) => unreachable!("decided above"),
             },
         }
     }
 
-    /// Max said `words` to `to`.
-    fn say(&mut self, words: ValueId, to: TaskId, at: Mark) {
+    /// Max said `words` to `to` first-hand, in the fact `record`: a saying
+    /// at its time, which `to` has heard.
+    fn say(&mut self, words: ValueId, to: TaskId, record: &Stated) {
+        let mark = Mark::of(record);
         if !self.said.contains_key(&words) {
-            self.said.insert(words, (at, to));
+            self.said.insert(words, mark.at);
         }
+        self.spoke(words, to, mark, record.event);
+        self.hear(to, words);
+    }
+
+    /// `to` has heard Max's `words`, carried to it by something other than
+    /// his saying them: a quote, a scope's result. No saying of its own.
+    fn hear(&mut self, to: TaskId, words: ValueId) {
         self.heard.entry(to).or_default().insert(words);
     }
 
@@ -1248,7 +1329,7 @@ impl State {
         for quote in &created.mandate.quotes {
             let heard = match creator {
                 Some(creator) => self.heard(creator, *quote),
-                None => self.said.contains_key(quote),
+                None => self.said(*quote).is_some(),
             };
             if !heard {
                 return Err(Rejected::Unheard);
@@ -1284,7 +1365,7 @@ impl State {
         }
         if creator.is_none() {
             // A mandate Max gives is his words.
-            self.say(created.mandate.text, id, mark);
+            self.say(created.mandate.text, id, record);
         }
         for quote in &created.mandate.quotes {
             self.heard.entry(id).or_default().insert(*quote);
@@ -1468,15 +1549,29 @@ impl State {
         let task = self.tasks.get(&id).ok_or(Rejected::Unknown)?;
         let mut root = None;
         let mut compacted = None;
+        let mut unasked = None;
         match event {
             TaskEvent::Moved(Move::Root(start)) => {
                 self.check_start(task, start)?;
+                // A first root is where the task was created.
+                if start.workdir.is_some() {
+                    return Err(Rejected::NotForTask);
+                }
                 root = Some(&start.root);
             }
             TaskEvent::Moved(Move::Compact(compaction)) => {
                 compacted = Some(self.check_compaction(id, task, compaction)?);
                 if let Onto::Fresh(start) = &compaction.onto {
                     root = Some(&start.root);
+                }
+            }
+            TaskEvent::Moving(Some(workdir)) => {
+                self.check_workdir(task.role, Some(workdir), &BTreeMap::new())?;
+                // A directory its limb is not asked for now, it has forgotten,
+                // and makes ready afresh: what it found there before is stale.
+                let key = LimbKey::Workdir(workdir.dir.clone());
+                if !self.limb_rows(workdir.limb).contains_key(&key) {
+                    unasked = Some((workdir.limb, workdir.dir.clone()));
                 }
             }
             TaskEvent::Moved(Move::Back { to }) => {
@@ -1537,6 +1632,9 @@ impl State {
         if let Some(root) = root {
             self.entries.insert(root.id(), Entry::Root(root.clone()));
         }
+        if let Some(dir) = unasked {
+            self.prepared.remove(&dir);
+        }
         if let Some((carry, kept, report)) = compacted {
             let last = report.as_ref().unwrap_or(&carry).id();
             self.leg_carry(id, carry.id(), kept.from, &kept.renders, last, record.at);
@@ -1577,6 +1675,10 @@ impl State {
                 if !start.awaits.is_empty() {
                     return Err(Rejected::NotForTask);
                 }
+                // It moves only where it asked to.
+                if start.workdir.is_some() && start.workdir != task.moving {
+                    return Err(Rejected::NotForTask);
+                }
             }
         }
         for Span { from, .. } in &compaction.renders {
@@ -1597,6 +1699,13 @@ impl State {
                 Rendered::Note(
                     Note::Compacted | Note::Kept { .. } | Note::Mandate | Note::Brief,
                 ) => {}
+                // Its own call still running in the background, answered
+                // by the note as before the compaction.
+                Rendered::Note(Note::Backgrounded { call })
+                    if (self.calls.get(call)).is_some_and(|c| {
+                        c.backgrounded.is_some()
+                            && matches!(c.call.caller, Caller::Agent { task, .. } if self.resumes(id, task))
+                    }) => {}
                 // Its owner's message, kept as it was told.
                 Rendered::Delivery(d)
                     if (self.deliveries.get(d)).is_some_and(|d| {
@@ -1711,10 +1820,15 @@ impl State {
         }
     }
 
+    /// Whether Max's interrupt ended a turn at `entry`, the head it left.
+    pub fn interrupted(&self, entry: EntryId) -> bool {
+        self.open.interrupted.contains(&entry)
+    }
+
     /// Whether a model turn ended at `entry`: a response that ended it, a
     /// compaction's report, or the head an interrupt left.
     pub(crate) fn ended_turn(&self, entry: EntryId) -> bool {
-        self.open.interrupted.contains(&entry)
+        self.interrupted(entry)
             || self.reported(entry)
             || self.response(entry).is_some_and(|m| {
                 matches!(
@@ -2326,7 +2440,7 @@ impl State {
                 .map(|(_, words)| words)
                 .collect();
             for words in late {
-                self.say(words, owner, mark);
+                self.hear(owner, words);
             }
         }
         // A settlement Max authors is his words, heard by the caller's task.
@@ -2334,7 +2448,7 @@ impl State {
             && let Some(output) = outcome.output()
             && let Some(asker) = self.call_owner(id)
         {
-            self.say(output.model, asker, mark);
+            self.say(output.model, asker, record);
         }
         let settlement = Settlement {
             outcome: outcome.clone(),
@@ -2370,11 +2484,11 @@ impl State {
             // It has heard what the message hands on.
             Content::Message(message) => {
                 for quote in &message.quotes {
-                    self.say(*quote, delivery.to, mark);
+                    self.hear(delivery.to, *quote);
                 }
             }
             Content::Words(words) => {
-                self.say(*words, delivery.to, mark);
+                self.say(*words, delivery.to, record);
                 // His reply to a page agrees with its end, unless the agent
                 // changes that after it.
                 let end = (self.tasks.get(&delivery.to)).and_then(|t| t.description.end.as_ref());
@@ -2430,8 +2544,11 @@ impl State {
         Ok(())
     }
 
+    /// A limb's resource moved: only a limb's resource is changed by a
+    /// fact, since an outside thing's version is its newest reading.
     fn change(&mut self, change: &Change, record: &Stated) -> Result<(), Rejected> {
-        if self.runs(change.resource.limb).is_none() {
+        let limb = change.resource.limb().ok_or(Rejected::NotForTask)?;
+        if self.runs(limb).is_none() {
             return Err(Rejected::Unknown);
         }
         if let Some(by) = change.by
@@ -2442,6 +2559,12 @@ impl State {
         if let Some(by) = change.by {
             self.open.changed.insert(self.agent_call(by));
         }
+        self.moved(change, record)
+    }
+
+    /// A resource is at a new version: wake each task its change wakes, and
+    /// hold the version for every context's notices.
+    fn moved(&mut self, change: &Change, record: &Stated) -> Result<(), Rejected> {
         let mut woken = Vec::new();
         for task in self.live() {
             if task.woken_by(change) {
@@ -2609,22 +2732,22 @@ impl State {
         self.deliveries.values()
     }
 
-    /// When Max first said `words`, if they are his.
-    pub fn said(&self, words: ValueId) -> Option<Mark> {
-        self.said.get(&words).map(|(at, _)| *at)
-    }
-
-    /// Every one of Max's words, with when he first said them and the task
-    /// he said them to.
-    pub fn sayings(&self) -> impl Iterator<Item = (ValueId, Mark, TaskId)> + '_ {
-        self.said.iter().map(|(words, (at, to))| (*words, *at, *to))
+    /// When Max first said `words`, here or elsewhere, if they are his. Each
+    /// time he said them is in [`State::sayings`].
+    pub fn said(&self, words: ValueId) -> Option<Timestamp> {
+        let here = self.said.get(&words).copied();
+        let elsewhere = self.said_elsewhere(words);
+        here.into_iter().chain(elsewhere).min()
     }
 
     /// Whether `task` has heard Max say `words`: sent to it, given to it as
-    /// its mandate, answered to its question, or quoted in its mandate. What
-    /// it may quote on.
+    /// its mandate, answered to its question, or quoted in its mandate; or
+    /// said in another tool, which reaches an agent only by `find` and
+    /// `context`, open to any agent that holds them, as all of his words
+    /// are. What it may quote on.
     pub fn heard(&self, task: TaskId, words: ValueId) -> bool {
         self.heard.get(&task).is_some_and(|w| w.contains(&words))
+            || self.said_elsewhere(words).is_some()
     }
 
     pub fn role(&self, id: RoleId) -> Option<&Role> {
@@ -2735,6 +2858,21 @@ impl State {
             .collect()
     }
 
+    /// The tool set of `limb` that runs `tool` for `task`: the one its role
+    /// holds of the kind whose sets on the limb have the tool. By kind, so
+    /// a set the role holds that has lost its tools (it could not open) is
+    /// still named, and the limb refuses the call rather than run it in
+    /// another instance of the kind.
+    fn set_for(&self, limb: LimbId, task: TaskId, tool: &str) -> Option<String> {
+        let role = self.role(self.tasks.get(&task)?.role)?;
+        let sets = &self.described(limb)?.description.sets;
+        let has = |name: &String| {
+            (sets.iter())
+                .any(|s| kind(&s.name) == kind(name) && s.tools.iter().any(|t| t.name == tool))
+        };
+        role.tools.iter().find(|name| has(name)).cloned()
+    }
+
     /// What a limb last said about itself, and when.
     pub fn described(&self, limb: LimbId) -> Option<&Described> {
         self.described.get(&limb)
@@ -2775,11 +2913,13 @@ impl State {
     /// dispatched to it and not settled, with its stop's deadline and its
     /// caller's working directory; each working directory a live agent
     /// works in there or an unsettled call runs in, with the agents working
-    /// there; the resources of its that live contexts embody, with every
-    /// version the brain holds of each (its current one where one is
-    /// recorded, otherwise each a live context embodies); the roles read
-    /// from its resources; and whether it is superseded. A limb from before
-    /// limbs were per machine holds only its old definition and its calls.
+    /// there, and each one a live agent is moving to; the resources of its
+    /// that live contexts embody, with every version the brain holds of
+    /// each (its current one where one is recorded, otherwise each a live
+    /// context embodies); how far the record holds each log of a source
+    /// its description reads; the roles read from its resources; and whether it
+    /// is superseded. A limb from before limbs were per machine holds only
+    /// its old definition and its calls.
     /// The bytes of the values the call rows name ([`LimbRow::Value`]) are
     /// the store's, so the brain adds them.
     pub fn limb_rows(&self, limb: LimbId) -> BTreeMap<LimbKey, LimbRow> {
@@ -2814,12 +2954,14 @@ impl State {
                 Caller::Meta { .. } => self.call_owner(*id),
             };
             let dir = working(caller.and_then(|t| self.workdir(self.tasks.get(&t)?)), None);
+            let set = caller.and_then(|t| self.set_for(limb, t, &c.call.tool));
             let row = LimbRow::Call {
                 call: c.call.clone(),
                 stopping: c.stopping.map(|s| s.deadline),
                 first_sent_to,
                 owner: Some(c.owner),
                 dir,
+                set,
             };
             rows.insert(LimbKey::Call(*id), row);
         }
@@ -2838,6 +2980,7 @@ impl State {
         }
         for task in self.live() {
             working(self.workdir(task), Some(task));
+            working(task.moving.clone(), None);
         }
         rows.extend(
             workdirs
@@ -2846,7 +2989,13 @@ impl State {
         );
         let mut known: Vec<Observation> = Vec::new();
         for context in self.live().filter_map(Task::context) {
-            for (resource, embodied) in context.knows.iter().filter(|(r, _)| r.limb == limb) {
+            // Its own resources, and the outside things whose source it
+            // holds the grant for, at their newest reading.
+            let watches = |r: &ResourceKey| match r {
+                ResourceKey::Limb { limb: of, .. } => *of == limb,
+                ResourceKey::Outside(thing) => self.writer(&thing.source) == Some(limb),
+            };
+            for (resource, embodied) in (context.knows.iter()).filter(|(r, _)| watches(r)) {
                 let version = self.resource(resource).map_or(embodied.has, |c| c.version);
                 let observation = Observation {
                     resource: resource.clone(),
@@ -2857,8 +3006,21 @@ impl State {
                 }
             }
         }
+        for observation in self.still_open(limb) {
+            if !known.contains(&observation) {
+                known.push(observation);
+            }
+        }
         if !known.is_empty() {
             rows.insert(LimbKey::Watch, LimbRow::Watch { known });
+        }
+        // Each log's watermark, to the one limb that holds its source's
+        // grant: where it resumes.
+        for tail in (self.tails()).filter(|t| self.writer(&t.thing.source) == Some(limb)) {
+            rows.insert(
+                LimbKey::Tail(tail.thing.clone()),
+                LimbRow::Tail(tail.clone()),
+            );
         }
         if let Some(by) = self.superseded(limb) {
             rows.insert(LimbKey::Superseded, LimbRow::Superseded { by });
@@ -2867,7 +3029,7 @@ impl State {
             if role
                 .source
                 .as_ref()
-                .is_some_and(|s| s.resource.limb == limb)
+                .is_some_and(|s| s.resource.limb() == Some(limb))
             {
                 rows.insert(LimbKey::Role(role.id), LimbRow::Role(role.clone()));
             }
@@ -3112,7 +3274,8 @@ impl State {
     /// report it: 0.57 * 100.0 is 56.99999999999999, so a window at
     /// exactly 57% would pass a cap of 57 compared in percent. Only a
     /// response's headers are a reading here, not the usage Max asks for
-    /// at the gauges, and nothing sends while every task waits.
+    /// at the gauges, and nothing sends while every task waits. A
+    /// [`Fact::LimitLifted`] drops the reading, which the reset made stale.
     pub fn capped(&self, now: Timestamp) -> Option<Timestamp> {
         let cap = self.cap();
         let ended = self.quota()?;
@@ -3212,6 +3375,18 @@ impl State {
             Owner::Task(task) => Some(task),
             Owner::Max => None,
         }
+    }
+
+    /// How many tokens the task's context holds after its last response
+    /// ([`crate::model_call::Usage::context`]), unless a compaction has
+    /// replaced that context since: the head is its carry, or the report
+    /// after it.
+    pub fn context_used(&self, task: &Task) -> Option<u64> {
+        let used = self.last_turn(task.id)?.usage?.context();
+        let replaced = task
+            .head()
+            .is_some_and(|h| self.compacted(h).is_some() || self.reported(h));
+        (!replaced).then_some(used)
     }
 
     /// How the task's last model call to end, ended.
@@ -3591,7 +3766,7 @@ impl State {
     /// The resource of Max's queue, on the brain's limb, once it has one:
     /// what the attention scheduler observes ([`crate::attention::unplaced`]).
     pub fn queue_resource(&self) -> Option<ResourceKey> {
-        Some(ResourceKey {
+        Some(ResourceKey::Limb {
             limb: self.brain()?.id,
             kind: crate::attention::QUEUE.into(),
             name: "Max's queue".into(),
@@ -3770,6 +3945,7 @@ impl State {
                 todo.push(Todo::Dispatch(*id));
             }
         }
+        needed.extend(self.reading_limbs());
         let connect = needed
             .into_iter()
             .filter(|l| self.runs(*l) == Some(Runs::Process) && self.connected(*l).is_none());

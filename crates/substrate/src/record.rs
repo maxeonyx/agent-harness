@@ -27,6 +27,17 @@ pub struct Record<S: Schema> {
     pub what: What<S>,
 }
 
+impl<S: Schema> Record<S> {
+    /// The record this one includes, if it is a decider's receipt.
+    pub fn includes(&self) -> Option<Time> {
+        match &self.what {
+            What::Included(included) => Some(included.of),
+            What::Unread(unread) => unread.of,
+            What::Said(_) => None,
+        }
+    }
+}
+
 /// What a record says.
 ///
 /// **Concept.** A record is an envelope and a payload. The envelope (the
@@ -181,9 +192,9 @@ pub struct Included<R> {
 /// every record); this says what the decider keeps after that.
 ///
 /// What is never stored is not a durability: it is [`Live`], which has no
-/// time. "Kept until processed" at the decider needs snapshots of its state
-/// and is not built: until then, a folded record is the decider's only
-/// memory of its effect, so it is kept.
+/// time. "Kept until processed" at the decider is not built: a
+/// [`crate::Seed`] holds a folded record's effect, but only for the build
+/// that wrote it, and another build refolds the records, so each is kept.
 ///
 /// **Vision.** "Never stored, stored until processed, current state
 /// persisted only", declared in band; the database that grows with what
@@ -234,13 +245,23 @@ pub trait Schema: Clone + fmt::Debug + PartialEq + 'static {
     type Refusal: Clone + fmt::Debug + PartialEq + Serialize + DeserializeOwned;
     /// What the facts amount to, at a decider. Cheap to clone: a record is
     /// folded into a clone, and the clone kept only once the record is
-    /// stored.
-    type State: Clone + Default;
+    /// stored. Serialised whole into a [`crate::Seed`], and read back only
+    /// by the build that wrote it.
+    type State: Clone + Default + PartialEq + Serialize + DeserializeOwned;
     /// What a [`Durability::Latest`] record supersedes by.
-    type Key: Clone + fmt::Debug + Ord;
+    type Key: Clone + fmt::Debug + Ord + Serialize + DeserializeOwned;
 
     /// How long the record saying `said` at `at` is kept.
     fn durability(at: Time, said: &Self::Said) -> Durability<Self::Key>;
+
+    /// Whether a decider keeps a [`crate::Seed`] of its state as of its own
+    /// record saying `said`, beside the one it keeps every
+    /// [`crate::SEED_EVERY`] records: a record after which it expects to
+    /// open again. By default, none.
+    fn seeds(said: &Self::Said) -> bool {
+        let _ = said;
+        false
+    }
 
     /// Fold one record into `state`, or refuse it. On a refusal `state` may
     /// be part way through the record; the decider discards it.
@@ -278,6 +299,10 @@ pub struct Folding<'a, S: Schema> {
     /// The record's own time: who said it, and the identity of what it
     /// creates.
     pub at: Time,
+    /// The clock of the replica that said it, when it said it: `clock`,
+    /// for the decider's own. A follower's clock is its own, and may run
+    /// ahead of the decider's or behind it.
+    pub said_clock: Timestamp,
     pub said: &'a S::Said,
 }
 

@@ -3,13 +3,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{CallId, Digest, LimbId, ValueId};
+use crate::outside::Thing;
 
-/// A changing thing owned by a limb, which a context can hold a copy of.
+/// A changing thing owned by a limb, or held by an outside source, which a
+/// context can hold a copy of.
 ///
 /// **Concept.** A file, a skill, the `AGENTS.md` hierarchy, a tool's schema,
 /// a role's file ([`crate::role::Role::source`]),
 /// Max's presence, Max's queue, a limb's running instance, a test watcher's
-/// last run, a page's event log. An [`Observation`] says "this context embodies
+/// last run, a page's event log, a pull request as its reader last read it. An [`Observation`] says "this context embodies
 /// `resource` at `version`"; it comes from the root a task was given
 /// ([`crate::task::Start::observes`]) and from every call result a request
 /// renders ([`crate::call::Output::observes`]). A context knows a version
@@ -61,16 +63,54 @@ use crate::id::{CallId, Digest, LimbId, ValueId};
 /// observed, so neither the notice nor the stale-write refusal costs the
 /// model anything to carry; and one mechanism carries both "your copy is
 /// out of date" and "something happened you are listening for".
+/// Untagged, so a limb's key is written as it was before outside things
+/// were resources (`{limb, kind, name}`), and a thing as a [`Thing`]
+/// (`{source, kind, name}`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ResourceKey {
-    pub limb: LimbId,
-    /// What kind of thing it is, in its limb's words: `file`, `skill`,
-    /// `instructions`, `tool`, `instance`, `queue`, `presence`, a browser's
-    /// `tab`.
-    pub kind: String,
-    /// Within the kind: a path, a skill name, a tool name. Empty for a
-    /// singleton such as the instance.
-    pub name: String,
+#[serde(untagged)]
+pub enum ResourceKey {
+    /// What a limb owns and states [`Change`]s of.
+    Limb {
+        limb: LimbId,
+        /// What kind of thing it is, in its limb's words: `file`, `skill`,
+        /// `instructions`, `tool`, `instance`, `queue`, `presence`, a
+        /// browser's `tab`.
+        kind: String,
+        /// Within the kind: a path, a skill name, a tool name. Empty for a
+        /// singleton such as the instance.
+        name: String,
+    },
+    /// A thing outside the harness: its version is its newest
+    /// [`crate::outside::Reading`]'s, so a context that was shown a pull
+    /// request is told when what GitHub says of it changes. Never the
+    /// subject of a [`Change`]: the reading is the change.
+    Outside(Thing),
+}
+
+impl ResourceKey {
+    /// The limb that owns it, if a limb does.
+    pub fn limb(&self) -> Option<LimbId> {
+        match self {
+            ResourceKey::Limb { limb, .. } => Some(*limb),
+            ResourceKey::Outside(_) => None,
+        }
+    }
+
+    /// Its kind: the limb's word, or the source's kind of thing.
+    pub fn kind(&self) -> &str {
+        match self {
+            ResourceKey::Limb { kind, .. } => kind,
+            ResourceKey::Outside(thing) => &thing.kind,
+        }
+    }
+
+    /// Its name within its kind: a path, or the source's name for a thing.
+    pub fn name(&self) -> &str {
+        match self {
+            ResourceKey::Limb { name, .. } => name,
+            ResourceKey::Outside(thing) => &thing.name,
+        }
+    }
 }
 
 /// A version of a resource.

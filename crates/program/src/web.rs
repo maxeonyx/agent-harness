@@ -43,6 +43,7 @@ pub fn set() -> ToolSet {
         held: false,
     };
     ToolSet {
+        sight: Default::default(),
         name: SET.into(),
         instructions: Vec::new(),
         tools: vec![

@@ -29,7 +29,7 @@ use harness_core::id::{CallId, Digest, LimbId, TaskId, ValueId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
-use harness_core::role::Role;
+use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
 use harness_core::task::{Context, Outcome, Phase, Task};
 use harness_core::value::Bytes;
@@ -121,13 +121,28 @@ file into the compacted context as it is now, read it in the same response.\n\n\
 When your work is done, call `compact_and_report` instead, with what you carry and your report: it compacts and ends \
 your turn, and the report is your last message in the new context, right after what you carried. Max reads it, or, if you \
 were started by another agent, it is your result, and what you read alongside it reaches that agent with it. Put \
-everything the reader needs in the report: they never see what you carried.\n\n\
-The harness decides where a compaction starts from: your latest checkpoint, or, when your role, your \
+everything the reader needs in the report: they never see what you carried.",
+    );
+    said.push_str(
+        " Your report is the message itself, even where other instructions ask for an HTML page: say everything in \
+it, rather than building one and linking to it. An image may still be linked.",
+    );
+    said.push_str(
+        "\n\nThe harness decides where a compaction starts from: your latest checkpoint, or, when your role, your \
 instructions or your model have changed or what your checkpoints keep has grown long, a new context from your role, \
 your mandate, Max's words and what you carry alone. Your turn's opening line says when your next compaction will, so \
 what you carry then holds everything else you need. A `compact_and_continue` right after another compaction, with no other \
-call since or alongside it, is refused: there is nothing to replace.\n\n\
-Each result of a call you make ends with its label, such as `[call-3fa2c1]`. `attach` gives back the outputs of the \
+call since or alongside it, is refused: there is nothing to replace.",
+    );
+    if dir {
+        said.push_str(
+            "\n\nWhen the work belongs in another directory (a clone you made, a workspace Max names, a directory he \
+tells you to work in), move there by giving `compact_and_continue` its `dir`. A move always starts a new context there, \
+from your role, that directory's instructions and what you carry, and is allowed right after another compaction.",
+        );
+    }
+    said.push_str(
+        "\n\nEach result of a call you make ends with its label, such as `[call-3fa2c1]`. `attach` gives back the outputs of the \
 calls you name by label, exactly as the harness recorded them, so whoever reads your work sees the real output (the \
 log line, the command's output) rather than your retelling of it. Attach alongside `compact_and_report`, or alone \
 right before a report you end your turn with, and the outputs follow your report to whoever reads it; attach \
@@ -159,12 +174,16 @@ and returns at once: the agent that started you gets their results with yours.",
         "input_schema": members
     });
     let carry = json!({ "type": "string", "description": "What you carry: what you did since the checkpoint, what you found and decided and why, and what is left: everything you need to carry on, and everything your report will need (friction, evidence, decisions), including what earlier compactions carried." });
+    let mut continues = json!({ "carry": carry });
+    if dir {
+        continues["dir"] = json!({ "type": "string", "description": "Move to this directory: your new context starts there, with its instructions, and your shell and files work there from then on. Relative to yours, absolute, or `~/…`; made if it does not exist." });
+    }
     let compact_and_continue = json!({
         "name": COMPACT_AND_CONTINUE,
         "description": "Replace your work since your latest checkpoint with what you carry from it, and carry on from that in the same turn, with your next step. The results of other calls in the same response are carried with it: read a file alongside it to keep it as it is now.",
         "input_schema": {
             "type": "object",
-            "properties": { "carry": carry },
+            "properties": continues,
             "required": ["carry"]
         }
     });
@@ -271,10 +290,11 @@ and returns at once: the agent that started you gets their results with yours.",
         tools.push(tool(ADD_SIBLING, sibling));
     }
     ToolSet {
+        sight: Default::default(),
         name: SET.into(),
         instructions: vec![Instruction {
             observes: Observation {
-                resource: ResourceKey {
+                resource: ResourceKey::Limb {
                     limb,
                     kind: "instructions".into(),
                     name: String::new(),
@@ -318,7 +338,7 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
     let mut properties = json!({
         "fork": list(
             "Forks of you, each continuing from this point of your context.".into(),
-            json!({ "name": name, "mandate": mandate }),
+            json!({ "name": name, "mandate": mandate, "effort": effort_field("yours") }),
             vec!["name", "mandate"],
         ),
         "resume": list(
@@ -326,7 +346,8 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
             json!({
                 "agent": { "type": "string", "description": "The name of the finished agent you started." },
                 "mandate": mandate,
-                "quotes": quotes("it, before its new mandate")
+                "quotes": quotes("it, before its new mandate"),
+                "effort": effort_field("what it last ran at")
             }),
             vec!["agent", "mandate"],
         ),
@@ -337,7 +358,8 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
             "quotes": quotes("every fresh agent, after the brief")
         });
         for role in roles {
-            let mut fields = json!({ "name": name, "mandate": mandate });
+            let mut fields =
+                json!({ "name": name, "mandate": mandate, "effort": effort_field("its role's") });
             let mut required = vec!["name", "mandate"];
             if role.works_in_a_directory() {
                 fields["dir"] = dir_field(dir, "Where it works");
@@ -355,6 +377,23 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
         });
     }
     json!({ "type": "object", "properties": properties })
+}
+
+/// A started agent's `effort` field, defaulting to `default`: the levels
+/// a face offers.
+pub(crate) fn effort_field(default: &str) -> Value {
+    json!({
+        "type": "string",
+        "enum": Effort::ALL.map(Effort::as_str),
+        "description": format!("How hard it thinks: `low` is fastest and cheapest, `xhigh` slowest and most thorough. Default: {default}.")
+    })
+}
+
+/// The `effort` `value` names, if any.
+pub(crate) fn effort(value: &Value) -> Result<Option<Effort>, String> {
+    string(value, "effort")?
+        .map(|text| text.parse().map_err(|e: UnknownEffort| e.to_string()))
+        .transpose()
 }
 
 /// A fresh agent's `dir` field, `what` it is: relative to the caller's
@@ -383,6 +422,9 @@ pub struct Compact {
     pub summary: String,
     /// `compact_and_report`'s report, which ends the turn.
     pub report: Option<String>,
+    /// `compact_and_continue`'s `dir`: where the new context starts, as the
+    /// agent named it.
+    pub dir: Option<String>,
 }
 
 /// Whether a compaction by `task` now would only repeat its last one: its
@@ -429,9 +471,17 @@ pub fn compaction(tool: &str, input: &[u8]) -> Result<Compact, String> {
     } else {
         None
     };
+    let dir = match tool {
+        COMPACT_AND_CONTINUE => field("dir"),
+        _ => None,
+    };
     // A `fresh` an older root's tools offered is the agent's guess at what
     // the harness decides ([`crate::policy::reroot`]), so it goes unread.
-    Ok(Compact { summary, report })
+    Ok(Compact {
+        summary,
+        report,
+        dir,
+    })
 }
 
 /// An `attach` call's output: each call its input names, headed by what it
@@ -863,6 +913,8 @@ pub struct Member {
     pub name: String,
     pub mandate: String,
     pub how: How,
+    /// The effort its caller chose for it, over its role's or its source's.
+    pub effort: Option<Effort>,
 }
 
 pub enum How {
@@ -899,15 +951,21 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
     }
     let mut members = Vec::new();
     for item in items(&value["fork"], "`fork`")? {
-        let [name, mandate] = fields(item, "a fork", ["name", "mandate"], &[])?;
+        let [name, mandate] = fields(item, "a fork", ["name", "mandate"], &["effort"])?;
         members.push(Member {
             name,
             mandate,
             how: How::Fork,
+            effort: effort(item)?,
         });
     }
     for item in items(&value["resume"], "`resume`")? {
-        let [agent, mandate] = fields(item, "a resume", ["agent", "mandate"], &["quotes"])?;
+        let [agent, mandate] = fields(
+            item,
+            "a resume",
+            ["agent", "mandate"],
+            &["quotes", "effort"],
+        )?;
         members.push(Member {
             name: agent.clone(),
             mandate,
@@ -915,6 +973,7 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
                 agent,
                 quotes: labels(item)?,
             },
+            effort: effort(item)?,
         });
     }
     let start = &value["start"];
@@ -925,7 +984,8 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
             for (role, list) in roles.iter().filter(|(k, _)| !SHARED.contains(&k.as_str())) {
                 for item in items(list, &format!("`start.{role}`"))? {
                     let what = format!("a fresh `{role}`");
-                    let [name, mandate] = fields(item, &what, ["name", "mandate"], &["dir"])?;
+                    let [name, mandate] =
+                        fields(item, &what, ["name", "mandate"], &["dir", "effort"])?;
                     members.push(Member {
                         name,
                         mandate,
@@ -933,6 +993,7 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
                             role: role.clone(),
                             dir: string(item, "dir")?,
                         },
+                        effort: effort(item)?,
                     });
                 }
             }
@@ -1061,7 +1122,7 @@ pub fn expects(state: &State, context: &Context, limb: Option<LimbId>) -> Vec<Ob
     context
         .knows
         .iter()
-        .filter(|(r, _)| Some(r.limb) == limb)
+        .filter(|(r, _)| r.limb() == limb)
         .map(|(resource, known)| Observation {
             resource: resource.clone(),
             version: known.has,
@@ -1107,7 +1168,8 @@ pub fn background_call(
 }
 
 /// Max's words a label names, among those `parent` has heard: his messages,
-/// the mandates he gave, his answers, and what briefs and messages quoted.
+/// the mandates he gave, his answers, what briefs and messages quoted, and
+/// what he said in other tools.
 pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, String> {
     let words = state.deliveries().flat_map(|d| match &d.delivery.content {
         Content::Words(words) => vec![*words],
@@ -1123,6 +1185,7 @@ pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, Stri
     words
         .chain(mandates)
         .chain(answers)
+        .chain(state.words_elsewhere())
         .filter(|v| state.heard(parent.id, *v))
         .find(|v| crate::render::label(*v) == label)
         .ok_or(format!(

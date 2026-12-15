@@ -2,10 +2,12 @@
 //! long the brain keeps it.
 
 use harness_substrate::{Decider, Durability, Folding, Schema, Time};
+use serde::{Deserialize, Serialize};
 
 use crate::draft::DraftEvent;
 use crate::fact::{Batch, Fact, Refusal};
 use crate::id::{DeliveryId, ReplicaId};
+use crate::outside::{Outcome, PersonId, Source, Thing};
 use crate::state::State;
 
 /// The harness's [`Schema`]: every replica says a [`Batch`] of [`Fact`]s, the
@@ -37,8 +39,10 @@ pub type Record = harness_substrate::Record<Harness>;
 ///
 /// Only facts no rule reads the history of are here, since after
 /// collection the brain folds only the newest: which task a face shows, a
-/// draft's text (a Send carries the words it sends), a clock moving on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// draft's text (a Send carries the words it sends), a clock moving on, a
+/// reader's pass over a source (the newest of each outcome kind), an import's
+/// watermark that passed no words, what Max knows of a gap or a person.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Key {
     /// Which task one face shows.
     Focus(ReplicaId),
@@ -46,6 +50,32 @@ pub enum Key {
     Draft(DeliveryId),
     /// A record that says nothing but its place's clock.
     Clock(ReplicaId),
+    /// A source's newest sweep of one outcome kind: the last that read it,
+    /// and the last that could not.
+    Sweep(Source, SweepKind),
+    /// A log's newest watermark whose batch carries no sayings.
+    Tail(Thing),
+    /// What is known of a source no code reads.
+    Blind(Source),
+    /// One person.
+    Person(PersonId),
+}
+
+/// The kind of a [`crate::outside::Sweep`]'s outcome, which its record is the
+/// newest of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SweepKind {
+    Read,
+    Unseen,
+}
+
+impl SweepKind {
+    pub fn of(outcome: &Outcome) -> SweepKind {
+        match outcome {
+            Outcome::Read { .. } => SweepKind::Read,
+            Outcome::Unseen(_) => SweepKind::Unseen,
+        }
+    }
 }
 
 impl Schema for Harness {
@@ -56,7 +86,8 @@ impl Schema for Harness {
 
     /// Kept, unless every fact but its [`Fact::Seen`] is the newest of one
     /// key. An act carries its `Seen`, so what Max had seen is kept with
-    /// what he did.
+    /// what he did; a watermark stated with the sayings it passes is kept
+    /// with them, since the sayings are.
     fn durability(at: Time, said: &Batch) -> Durability<Key> {
         let mut key = None;
         for fact in &said.facts {
@@ -64,14 +95,26 @@ impl Schema for Harness {
                 Fact::Seen(_) => continue,
                 Fact::Focus(_) => Key::Focus(at.replica),
                 Fact::Draft(id, DraftEvent::Text(_)) => Key::Draft(*id),
+                Fact::Sweep(sweep) => {
+                    Key::Sweep(sweep.source.clone(), SweepKind::of(&sweep.outcome))
+                }
+                Fact::Tail(tail) => Key::Tail(tail.thing.clone()),
+                Fact::Blind(blind) => Key::Blind(blind.source.clone()),
+                Fact::Person(person) => Key::Person(person.id),
                 _ => return Durability::Kept,
             };
-            if key.is_some_and(|key| key != this) {
+            if key.as_ref().is_some_and(|key| *key != this) {
                 return Durability::Kept;
             }
             key = Some(this);
         }
         Durability::Latest(key.unwrap_or(Key::Clock(at.replica)))
+    }
+
+    /// A seed as the brain starts shutting down, so the next brain of
+    /// this build folds only the records the drain wrote.
+    fn seeds(said: &Batch) -> bool {
+        (said.facts.iter()).any(|f| matches!(f, Fact::Shutdown { .. }))
     }
 
     fn fold(state: &mut State, folding: Folding<'_, Harness>) -> Result<(), Refusal> {

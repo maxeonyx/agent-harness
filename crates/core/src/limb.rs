@@ -17,6 +17,7 @@ use crate::build::BuildId;
 use crate::call::{Call, Owner};
 use crate::id::{CallId, LimbId, ParseError, ReplicaId, TaskId, Timestamp, ValueId};
 use crate::legacy;
+use crate::outside::{Sight, Tail, Thing};
 use crate::resource::Observation;
 use crate::role::{Role, RoleId};
 use crate::value::Bytes;
@@ -25,8 +26,38 @@ use crate::value::Bytes;
 /// directory. A role that holds it gives each of its agents a [`Workdir`].
 pub const WORKSPACE: &str = "workspace";
 
+/// The kind of tool set of a browser that agents drive with scripts. Its
+/// instances are profiles ([`kind`]): `browser` a headless browser of the
+/// harness's own on the limb's machine, `browser:max` Max's profile in his
+/// own Edge, `browser:kibra` Kibra's, the last two reached through the Edge
+/// keeper (`crates/edge`).
+pub const BROWSER: &str = "browser";
+
+/// The kind of tool set `set` is an instance of: `set` up to its first
+/// `:`, or the whole of it.
+///
+/// **Concept.** A tool set instance is one kind of tool set bound to one
+/// thing in the world: `browser:max` is the browser tools in Max's Edge
+/// profile, logged in as him, and `browser:kibra` the same tools in
+/// Kibra's. Every instance of a kind has the same tool names, so
+/// [`crate::role::Binding`] refuses a role holding two: an agent holds at
+/// most one profile, chosen by its role, and never names it in a call.
+/// Max (1 Dec): "It should ask for a tab. It should get a tab. It should be
+/// logged in. It should just do it."
+///
+/// **Vision.** Capability by construction: which profile an agent acts in
+/// is a fact of its role, and so is who can start an agent in it (the
+/// role's `starts`), with no filter on a tool it holds: "if an agent has a
+/// tool, it should always be able to use the tool". A role for Kibra's
+/// life admin can hold `browser:kibra` and nothing of Max's. The limb opens
+/// an instance as its kind with the instance's own settings ([`Offer`]), so
+/// a new instance is a setting, never code.
+pub fn kind(set: &str) -> &str {
+    set.split_once(':').map_or(set, |(kind, _)| kind)
+}
+
 /// The tool set of a task facing Max: the tools that reach him
-/// (`open_chat`, and its page and `ask`, not built yet) and the
+/// (its page tools and `open_chat`) and the
 /// instructions for talking with him. The brain hosts it. No role names
 /// it: a task holds it because of its [`crate::task::Mode`], on top of its
 /// role's sets ([`crate::state::State::sets_of`]).
@@ -42,8 +73,11 @@ pub const MAX: &str = "max";
 /// stuff? It varies." What a limb does is the tool sets it offers
 /// ([`Limb::offers`]): a shell and files in any directory ([`WORKSPACE`]),
 /// Max's own instructions and skills, a browser, the brain's service to
-/// relaunch. A limb on his desktop might offer only a browser over CDP, a
-/// locked-down one only web fetches from its network location.
+/// relaunch. A locked-down limb might offer only web fetches from its
+/// network location. Max's own Edge is reached by no limb of its own: a
+/// browser set's instance on any limb is a client of the Edge keeper on
+/// his desktop (`crates/edge`), which holds the one connection Edge
+/// approved.
 ///
 /// There is one per brain, machine and user. Every agent of a brain that
 /// works on a machine works through that machine's one limb, each in its
@@ -135,12 +169,13 @@ impl Limb {
 pub struct Offer {
     /// The tool set's name, as roles name it: on a machine, `workspace`,
     /// `config` (Max's own instructions and skills), `browser`, `builds`; in
-    /// the brain, `meta`, `web`, `history`, `max`, `attention`, `roles`.
+    /// the brain, `meta`, `web`, `history`, `max`, `attention`, `roles`. Or
+    /// an instance of one of those kinds ([`kind`]): `browser:max`.
     pub set: String,
     /// Its settings as JSON, read by the limb alone: Max's config
-    /// directory, the browser to launch, the unit to relaunch, the roles'
-    /// directory. Anything the brain or a face needs from a tool set, the
-    /// limb says in its [`ToolSet`].
+    /// directory, the browser to launch or the Edge profile to reach, the
+    /// unit to relaunch, the roles' directory. Anything the brain or a face
+    /// needs from a tool set, the limb says in its [`ToolSet`].
     pub config: String,
 }
 
@@ -170,17 +205,19 @@ pub enum Host {
 ///
 /// **Concept.** Max (29 Oct): "An agent has a context and a working
 /// directory and a role." Given when the agent is created
-/// ([`crate::task::Origin::Fresh`]) and fixed for its life; its forks share
-/// it. A fresh agent works in its parent's directory, or the one its spawn
-/// names; a clone of its own is one its parent made first. Several agents may work in one
-/// directory, as forks and siblings do: the stale-write refusal and the
+/// ([`crate::task::Origin::Fresh`]) and copied to its forks; it moves to
+/// another only with a compaction onto a fresh root there
+/// ([`crate::task::Start::workdir`]). A fresh agent works in its parent's
+/// directory, or the one its spawn names; a clone of its own is one its
+/// parent made first. Several agents may work in one directory, as forks
+/// and siblings do: the stale-write refusal and the
 /// notices are how they coordinate, and those are the limb's, by absolute
 /// path, so they also reach an agent working in a directory that nests in
 /// another's.
 ///
-/// The limb makes a directory ready before an agent's first root (makes it,
-/// or clones it) and says what it found ([`Prepared`]), when the brain asks
-/// for it ([`LimbRow::Workdir`]).
+/// The limb makes a directory ready before an agent's first root there
+/// (makes it, or clones it) and says what it found ([`Prepared`]), when the
+/// brain asks for it ([`LimbRow::Workdir`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Workdir {
     pub limb: LimbId,
@@ -244,10 +281,11 @@ pub fn normal(dir: &Path) -> PathBuf {
     parts.iter().collect()
 }
 
-/// What a limb says it offers, as a fact on each new link
-/// (`Fact::Described`): a [`ToolSet`] for each of its offers. The brain's
-/// own limb is described by the brain's code at each root instead, since
-/// what `meta` offers depends on the role holding it.
+/// What a limb says it offers, as a fact on each new link and whenever a
+/// set describes itself otherwise (`Fact::Described`): a [`ToolSet`] for
+/// each of its offers. The brain's own limb is described by the brain's
+/// code at each root instead, since what `meta` offers depends on the role
+/// holding it.
 ///
 /// A description from before limbs were per machine reads as offering no
 /// set: only a limb linked to settle its old calls states one, and nothing
@@ -282,6 +320,10 @@ pub struct ToolSet {
     /// directory's own instructions are its [`Prepared::Ready`].
     pub instructions: Vec<Instruction>,
     pub tools: Vec<Tool>,
+    /// The outside sources it reads, which makes its limb their one writer
+    /// ([`crate::outside::Sight`]). Empty for a set that reads none.
+    #[serde(default, skip_serializing_if = "Sight::is_empty")]
+    pub sight: Sight,
 }
 
 /// Which row of a limb's view of the brain.
@@ -298,6 +340,8 @@ pub enum LimbKey {
     Role(RoleId),
     Superseded,
     Workdir(PathBuf),
+    /// An append-only log of a source the limb's description reads.
+    Tail(Thing),
 }
 
 /// One row of what a limb holds of the brain: what the brain wants of it,
@@ -329,6 +373,11 @@ pub enum LimbRow {
     /// `dir`: the caller's working directory, for a [`WORKSPACE`] tool:
     /// the calling agent's, the chat's for Max's own calls. A command runs
     /// there and relative paths resolve against it.
+    ///
+    /// `set`: the tool set that runs it, the one the caller's role holds
+    /// that has the tool: instances of a kind (`browser`, `browser:max`)
+    /// have the same tools, so the tool's name alone does not say. `None`
+    /// from a brain that did not say, or for a caller with no role.
     Call {
         call: Call,
         stopping: Option<Timestamp>,
@@ -336,11 +385,23 @@ pub enum LimbRow {
         owner: Option<Owner>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<String>,
     },
     /// Watch these resources: what live contexts embody. Report, as a
     /// [`crate::resource::Change`], each whose version is none of these,
-    /// and from then on each change as it happens.
+    /// and from then on each change as it happens. An outside thing
+    /// ([`ResourceKey::Outside`](crate::resource::ResourceKey::Outside)) is
+    /// here, at the version of its newest reading, for the limb granted its
+    /// source: it reports a change as a [`crate::outside::Reading`].
     Watch { known: Vec<Observation> },
+    /// How far the brain's record holds a log of a source the limb's
+    /// description reads, and by which code's rules: its newest
+    /// [`crate::outside::Tail`]. An importer resumes from here, so it never
+    /// runs ahead of the record: after a restore from an old backup it
+    /// imports the lost part again, and after its rules change it reads
+    /// the log again from the start.
+    Tail(Tail),
     /// A value's bytes.
     Value(Bytes),
     /// The limb's current definition, so a new version reaches the running
@@ -388,6 +449,7 @@ impl std::fmt::Display for LimbKey {
             LimbKey::Role(id) => write!(f, "role:{id}"),
             LimbKey::Superseded => f.write_str("superseded"),
             LimbKey::Workdir(dir) => write!(f, "workdir:{}", dir.display()),
+            LimbKey::Tail(log) => write!(f, "tail:{log}"),
         }
     }
 }
@@ -398,7 +460,7 @@ impl std::str::FromStr for LimbKey {
     /// Also reads `environment:{id}`, what a role's row was called before.
     fn from_str(text: &str) -> Result<LimbKey, ParseError> {
         let invalid = ParseError {
-            expected: "a row: call:{id}, value:{id}, watch, definition, superseded, role:{id} or workdir:{dir}",
+            expected: "a row: call:{id}, value:{id}, watch, definition, superseded, role:{id}, workdir:{dir} or tail:{thing}",
         };
         Ok(match text.split_once(':') {
             None if text == "watch" => LimbKey::Watch,
@@ -408,6 +470,7 @@ impl std::str::FromStr for LimbKey {
             Some(("value", id)) => LimbKey::Value(id.parse()?),
             Some(("role" | "environment", id)) => LimbKey::Role(id.parse()?),
             Some(("workdir", dir)) if !dir.is_empty() => LimbKey::Workdir(PathBuf::from(dir)),
+            Some(("tail", log)) => LimbKey::Tail(log.parse().map_err(|_| invalid)?),
             _ => return Err(invalid),
         })
     }
