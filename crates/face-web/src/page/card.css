@@ -104,12 +104,13 @@
   }
   #panel.painted :is(.log > :not(:empty), .sheet > *)::after { background: var(--veil); mix-blend-mode: var(--veil-blend); }
   /* The soft veil's strength follows its block's place in the window (its
-     view timeline), run only on blocks within a screen of the view (ground.js
-     `near`): each timeline is restyled whenever the log moves, as a batch of
-     its history drawn above does, so one per block of a long log grows that
-     cost with the log. Out there it stands at full strength, unseen. */
-  #panel.painted :is(.log > :not(:empty), .sheet > *)::before { background: var(--veil-soft, transparent); mix-blend-mode: var(--veil-soft-blend, normal); }
-  #panel.painted :is(.log > :not(:empty), .sheet > *).near::before { animation: var(--soft-frames, none) linear both; animation-timeline: view(); animation-range: cover; }
+     view timeline). Each timeline is restyled whenever the log moves, as a
+     batch of its history drawn above does, so one per block of a long log
+     would grow that cost with the log: a block far from the view (ground.js
+     `nearOnly`) stops its timeline and stands at full strength, unseen. */
+  #panel.painted :is(.log > :not(:empty), .sheet > *)::before { background: var(--veil-soft, transparent); mix-blend-mode: var(--veil-soft-blend, normal);
+    animation: var(--soft-frames, none) linear both; animation-timeline: view(); animation-range: cover; }
+  #panel.painted :is(.log > :not(:empty), .sheet > *).far::before { animation: none; }
   .log { max-width: 48rem; margin: 0 auto; padding: 1.4em 1.6em 2.5em; }
   .viewer { flex: 1; min-width: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--white); }
   .viewer header { display: flex; align-items: center; gap: .6em; padding: .5em .8em; border-bottom: 1px solid var(--line); font-size: 13px; }

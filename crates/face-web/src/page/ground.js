@@ -1,4 +1,4 @@
-import { $, el, fail, logEl, panel, scrollEl } from "./base.js";
+import { $, ahead, el, fail, logEl, panel, scrollEl } from "./base.js";
 import { paint, paints } from "./painter.js";
 import { hash, load, paintedInks, veilStyle, wear } from "./theme.js";
 
@@ -134,19 +134,32 @@ const settles = new ResizeObserver(() => {
 });
 settles.observe(scrollEl);
 settles.observe(winEl);
-// Each block of the window within a screen of the view is `near`, and only
-// those run their soft veil's view timeline (card.css), so what moving the
-// log costs stays that of a few screens, however long the log grows.
-const near = new IntersectionObserver((seen) => {
-  for (const s of seen) s.target.classList.toggle("near", s.isIntersecting);
-}, { root: scrollEl, rootMargin: "100% 0px" });
-const blocks = new MutationObserver((changes) => {
-  for (const c of changes) {
-    for (const n of c.removedNodes) if (n instanceof Element) near.unobserve(n);
-    for (const n of c.addedNodes) if (n instanceof Element) near.observe(n);
+// Only the blocks of the window within `ahead` screens of the view run their
+// soft veil's view timeline; the rest are `far` (card.css), so what moving
+// the log costs stays that of a few screens, however long the log grows. A
+// block is born running it, and a scroll and a change of the log's size are
+// each heard before the frame that shows them is painted, so no frame shows
+// a block in view without it. A scroll moves the near ones alone; a change
+// of size, which may bring blocks, marks every block.
+const holders = [logEl, $(".sheet", panel)];
+let near = new Set();
+function nearOnly(everyBlock) {
+  const m = scrollEl.clientHeight * ahead, v = scrollEl.getBoundingClientRect(), now = new Set();
+  for (const holder of holders) {
+    const c = holder.children;
+    const first = (past) => {
+      let lo = 0, hi = c.length;
+      while (lo < hi) { const i = (lo + hi) >> 1; if (past(c[i].getBoundingClientRect())) lo = i + 1; else hi = i; }
+      return lo;
+    };
+    const from = first((r) => r.bottom < v.top - m), to = first((r) => r.top <= v.bottom + m);
+    for (let i = from; i < to; i++) now.add(c[i]);
+    if (everyBlock) for (let i = 0; i < c.length; i++) if (i < from || i >= to) c[i].classList.add("far");
   }
-});
-for (const holder of [logEl, $(".sheet", panel)]) {
-  for (const b of holder.children) near.observe(b);
-  blocks.observe(holder, { childList: true });
+  for (const b of near) if (!now.has(b)) b.classList.add("far");
+  for (const b of now) b.classList.remove("far");
+  near = now;
 }
+scrollEl.addEventListener("scroll", () => nearOnly(false), { passive: true });
+const grows = new ResizeObserver(() => nearOnly(true));
+for (const el of [scrollEl, ...holders]) grows.observe(el);

@@ -38,6 +38,9 @@ export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matc
 export const lerp = (a, b, e) => a + (b - a) * e;
 // The open card's fixed parts in the document, which every area writes into.
 export const panel = $("#panel"), logEl = $(".log", panel), scrollEl = $(".scroll", panel);
+// How many screens either side of the chat's view count as about to be seen:
+// what lies there gets ready to be (log.js images, ground.js soft veils).
+export const ahead = 1;
 // Icons, drawn in the colour of the text around them.
 export const ICONS = {
   mic: '<path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',

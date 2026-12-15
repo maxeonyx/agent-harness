@@ -1,4 +1,4 @@
-import { $, clock, el, fail, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
+import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
 import { byId, glyph, isDone, look, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
@@ -870,12 +870,12 @@ function memberNames(input) {
 // An image of the log, from where the face serves it, sized before it
 // comes so the log does not move when it does. It is fetched only once it
 // is about to be seen: once `near` (the image itself, or the folded tool
-// call it is in, one tap from showing it) is within a screen of the view.
+// call it is in, one tap from showing it) is within `ahead` screens of the view.
 // One that fails keeps its room, and is fetched again once the device is
 // back online.
 const soon = new IntersectionObserver((seen) => {
   for (const s of seen) if (s.isIntersecting) { soon.unobserve(s.target); for (const img of s.target.waiting) img.src = img.dataset.src; s.target.waiting = []; }
-}, { root: scrollEl, rootMargin: "100% 0px" });
+}, { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
 function image(source, cls, near) {
   const img = el("img", cls);
   if (source?.width !== undefined) { img.width = source.width; img.height = source.height; img.style.aspectRatio = `${source.width} / ${source.height}`; }
