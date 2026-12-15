@@ -8,7 +8,7 @@
 # only. capture.mjs turns it into the nodes the map lays out, in a headless
 # Chromium on the home brain's face, read-only; measure.mjs then runs in
 # plain node. Exits 1 if this clone's layout fails the properties.
-# Pictures, either layout: node shots.mjs VIEW LAYOUT OUT AREA...
+# Pictures, Now beside With change: node shots.mjs VIEW NOW WITH OUT AREA...
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)

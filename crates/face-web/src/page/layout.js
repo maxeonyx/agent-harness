@@ -45,10 +45,12 @@ const BIG_HALF = 13;
 // straight. How stiffly a long line resists bending, against how hard it
 // pulls: a turn spreads over about sqrt(BEND) rows.
 const STIFF = 40, BEND = 4;
-// How hard each point of a life's own line is pulled to the line's column,
-// the mean of its points' x: a life with no reason to lean stands upright,
-// and one pushed aside comes back rather than leaning the rest of its way.
-const UP = 32;
+// How hard a life's own line is pulled to its column, the mean of its
+// points' x: UP per point, for a line of up to about UPRIGHT points, and
+// UP · UPRIGHT shared out over a longer one. So a life with no reason to
+// lean stands upright, but a long life's lean costs what its size costs,
+// not its length: a bias it bends against at its ends, not a lane.
+const UP = 32, UPRIGHT = 100;
 // A life's dots, from its first, share sides in runs of BAG, half each side,
 // shuffled; a dot with an odd line out sends it to its own.
 const BAG = 4;
@@ -194,12 +196,11 @@ function kinds(V, edges) {
 // runs straight between them where nothing is in its way; it is also a
 // beam, so where something is, it bends round it over several rows rather
 // than at a corner. A lifeline is a much stiffer spring, so a life runs
-// straight and its forks pack around it, and each of its points is also
-// pulled to the life's own column, so it runs upright: stiffness alone
-// charges a lean of d over n rows only d²/n, so a long life leant
-// wherever its ends happened to sit. After each sweep, each life moves
-// with all it started as one (`lives`). Sets each node's x; each edge's
-// hidden points, top down, as `mid`.
+// straight and its forks pack around it. It is also pulled to its own
+// column, so it runs upright: stiffness alone charges a lean of d over n
+// rows only d²/n, so a long life leant wherever its ends were pulled.
+// After each sweep, each life moves with all it started as one (`lives`).
+// Sets each node's x; each edge's hidden points, top down, as `mid`.
 // Returns the rows.
 function layered(V, edges) {
   const layers = [];
@@ -292,7 +293,7 @@ function layered(V, edges) {
             if (a.line === v.line && a.lu) { sx += B * (2 * a.x - a.lu.x); sw += B; }
             if (b.line === v.line && b.ld) { sx += B * (2 * b.x - b.ld.x); sw += B; }
           }
-          if (v.line != null) { const [s, c] = col.get(v.line); if (c > 1) { sx += (UP * s) / c; sw += UP; } }
+          if (v.line != null) { const [s, c] = col.get(v.line), u = (UP * UPRIGHT) / (UPRIGHT + c); if (c > 1) { sx += (u * s) / c; sw += u; } }
           t[i] = sx / sw; w[i] = sw;
         }
       }

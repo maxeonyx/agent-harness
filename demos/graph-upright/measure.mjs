@@ -12,6 +12,8 @@
 //           dot to dot, coming back TURN px or more sideways, outside its
 //           first and last tenth, where a bend is allowed (property 6)
 //   cross   crossings that get a gap (property 9)
+//   out     lines' summed reach sideways past their two ends, px, forced
+//           or not (property 16; reported, not judged)
 //   ms      layout time, the fastest of three
 // It exits 1 if AFTER leaves a life leaning (tilt over SLACK in any area),
 // doesn't halve the extra width over all areas, widens an area by more
@@ -67,12 +69,17 @@ function measure(ns, layOut) {
     }
   }
   const cross = l.edges.reduce((s, e) => s + e.gaps.length, 0);
-  return { extra: R - L - widest, tilt, travel, turns, cross, ms };
+  let out = 0;
+  for (const { P } of l.edges) {
+    const lo = Math.min(P[0][0], P.at(-1)[0]), hi = Math.max(P[0][0], P.at(-1)[0]);
+    out += Math.max(0, ...P.map(([x]) => Math.max(lo - x, x - hi)));
+  }
+  return { extra: R - L - widest, tilt, travel, turns, cross, out, ms };
 }
 function median(xs) { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]; }
 
 const r = (v) => String(Math.round(v));
-const cols = ["extra", "tilt", "travel", "turns", "cross", "ms"];
+const cols = ["extra", "tilt", "travel", "turns", "cross", "out", "ms"];
 const row = (name, get) => console.log([name.slice(0, 35).padEnd(36), ...cols.map((c) => outs.map((o) => r(get(o, c)).padStart(8)).join(""))].join(""));
 console.log(["area".padEnd(36), ...cols.map((c) => outs.map((_, i) => `${c}${"AB"[i]}`.padStart(8)).join(""))].join(""));
 areas.forEach((a, i) => row(a.name, (o, c) => o[i][c]));
