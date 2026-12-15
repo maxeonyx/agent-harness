@@ -40,7 +40,8 @@ export const getJson = (url, doing, fallback) => fetch(url)
 export const parse = (s) => { try { return JSON.parse(s); } catch { return undefined; } };
 export const phone = () => matchMedia("(max-width: 760px)").matches;
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-export const lerp = (a, b, e) => a + (b - a) * e;
+// Exact at either end, so a glide lands on its goal.
+export const lerp = (a, b, e) => (e >= 1 ? b : a + (b - a) * e);
 // The open card's fixed parts in the document, which every area writes into.
 export const panel = $("#panel"), logEl = $(".log", panel), scrollEl = $(".scroll", panel);
 // How many screens either side of the chat's view count as about to be seen:
