@@ -20,9 +20,11 @@
 //! owner or to Max. The brain says who owns each call in its row, so the
 //! limb lets a script use only its own task's tabs and Max's: the tabs
 //! passed to him, and those he opened himself, which no call holds and no
-//! script can close. A tab is a resource of kind `tab`, named by its
-//! target id, whose version is its URL: a result that read a tab observes
-//! it, so Max navigating the tab is a notice at the agent's next turn.
+//! script can close. A popup a held tab opened (its opener, through any
+//! popups between) is that tab's holder's. A tab is a resource of kind
+//! `tab`, named by its target id, whose version is its URL: a result that
+//! read a tab observes it, so Max navigating the tab is a notice at the
+//! agent's next turn.
 //!
 //! The tools read pages with scripts rather than pictures: `browser` runs
 //! a script that drives tabs in a QuickJS sandbox ([`harness_script`]),
@@ -187,6 +189,8 @@ struct Inner {
 struct Target {
     url: String,
     title: String,
+    /// The tab that opened it, for a popup or `window.open`.
+    opener: Option<String>,
 }
 
 /// A tab a running `tab` call holds.
@@ -392,6 +396,7 @@ impl Inner {
         let target = Target {
             url: info["url"].as_str().unwrap_or_default().into(),
             title: info["title"].as_str().unwrap_or_default().into(),
+            opener: info["openerId"].as_str().map(Into::into),
         };
         lock(&self.targets).insert(id.into(), target);
     }
@@ -629,6 +634,7 @@ impl Inner {
         let mut seen = Target {
             url: url.into(),
             title: String::new(),
+            opener: None,
         };
         // Its own, before the browser says it was created.
         (lock(&self.targets).entry(target.clone())).or_insert_with(|| seen.clone());
@@ -710,32 +716,44 @@ impl Inner {
     fn tabs(&self, who: Who) -> Vec<(String, String, &'static str)> {
         let held = lock(&self.held);
         let targets = lock(&self.targets);
+        let holder = |target: &String| held.values().find(|h| h.target.as_ref() == Some(target));
+        // `None` for a tab `who` may not use. A task may still use a tab it
+        // opened and passed on: its own calls after the `pass` in one
+        // response run after it.
+        let whose = |h: &Held| match (who, h.owner.unwrap_or(Owner::Task(h.task))) {
+            (Who::Task(t), Owner::Task(o)) if t == o => Some("yours"),
+            (Who::Task(t), _) if t == h.task => Some("yours, passed on"),
+            (_, Owner::Max) => Some("Max's"),
+            (Who::Max, Owner::Task(_)) => Some("an agent's"),
+            (Who::Task(_), Owner::Task(_)) => None,
+        };
         let mut tabs = Vec::new();
         for h in held.values() {
             let Some(target) = &h.target else { continue };
-            if !targets.contains_key(target) {
+            if let (true, Some(whose)) = (targets.contains_key(target), whose(h)) {
+                tabs.push((h.name.clone(), target.clone(), whose));
+            }
+        }
+        for (target, info) in targets.iter() {
+            if holder(target).is_some() {
                 continue;
             }
-            let owner = h.owner.unwrap_or(Owner::Task(h.task));
-            // A task may still use a tab it opened and passed on: its own
-            // calls after the `pass` in one response run after it.
-            let whose = match (who, owner) {
-                (Who::Task(t), Owner::Task(o)) if t == o => "yours",
-                (Who::Task(t), _) if t == h.task => "yours, passed on",
-                (_, Owner::Max) => "Max's",
-                (Who::Max, Owner::Task(_)) => "an agent's",
-                (Who::Task(_), Owner::Task(_)) => continue,
-            };
-            tabs.push((h.name.clone(), target.clone(), whose));
-        }
-        for target in targets.keys() {
-            if !held.values().any(|h| h.target.as_ref() == Some(target)) {
-                tabs.push((
-                    target[..8.min(target.len())].into(),
-                    target.clone(),
-                    "Max's",
-                ));
+            // A popup is whoever's tab opened it, through popups it opened;
+            // a tab no held tab opened is Max's.
+            let mut opener = info.opener.as_ref();
+            let mut by = None;
+            for _ in 0..targets.len() {
+                let Some(o) = opener else { break };
+                by = holder(o);
+                if by.is_some() {
+                    break;
+                }
+                opener = targets.get(o).and_then(|t| t.opener.as_ref());
             }
+            let Some(whose) = by.map_or(Some("Max's"), whose) else {
+                continue;
+            };
+            tabs.push((target[..8.min(target.len())].into(), target.clone(), whose));
         }
         tabs.sort_by(|a, b| {
             let others = |t: &(String, String, &str)| !t.2.starts_with("yours");
