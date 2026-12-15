@@ -1,0 +1,122 @@
+// node fling.mjs PORT CHAT WIDTH touch|wheel SHOT
+// Opens CHAT on the face at PORT in a headless Chromium WIDTH px wide (a
+// phone below 600), each request 300 ms slower, at its live end, flings to
+// the top of its log and back: raw touch swipes, each a fast drag that the
+// page carries on as a fling, or a fast wheel stream. Every frame it notes
+// the entries the log has drawn and the "Earlier context" lines that show
+// in the view though they could be drawn. It prints both, at the top and
+// back at the live end, against the entries the chat's contexts hold,
+// takes SHOT-top.png and SHOT-end.png, and exits 1 if, after the trip, an
+// entry was never drawn or a line showed.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const [port, chat, width, how, shot] = process.argv.slice(2);
+const base = `https://localhost:${port}`;
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const get = async (p) => (await fetch(base + p)).json();
+
+// Every entry of every context the chat has had, following its compactions.
+const view = await get("/view");
+const task = Object.values(view.rows).map((r) => r.Task).find((t) => t?.id === chat);
+const recorded = new Set(), seen = new Set();
+for (const todo = [task.head]; todo.length; ) {
+  const head = todo.pop();
+  if (seen.has(head)) continue;
+  seen.add(head);
+  for (const e of await get(`/context/${head}`)) {
+    recorded.add(e.id);
+    for (const w of e.by || []) if (w?.by === "compacted" && w.from) todo.push(w.from);
+  }
+}
+
+const cache = path.join(process.env.HOME, ".cache/ms-playwright");
+const build = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort().pop();
+const scratch = path.join(import.meta.dirname, "../../.drive.ignore/earlier-scroll");
+fs.mkdirSync(scratch, { recursive: true });
+const profile = fs.mkdtempSync(path.join(scratch, "chrome-"));
+const phone = +width < 600, height = phone ? 844 : 900;
+const chrome = spawn(path.join(cache, build, "chrome-linux64/chrome"), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--ignore-certificate-errors", "--no-first-run", "--hide-scrollbars", `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
+const portFile = path.join(profile, "DevToolsActivePort");
+for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
+const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
+let tab;
+for (let i = 0; i < 100 && !tab; i++, await sleep(100)) tab = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
+const ws = new WebSocket(tab.webSocketDebuggerUrl);
+await new Promise((r) => { ws.onopen = r; });
+let next = 0;
+const waiting = new Map(), errors = [];
+ws.onmessage = (m) => {
+  const d = JSON.parse(m.data);
+  if (d.id) { waiting.get(d.id)?.(d); waiting.delete(d.id); }
+  else if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
+};
+const send = (method, params = {}) => new Promise((r) => { const id = ++next; waiting.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+const ev = async (expr) => (await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
+const snap = async (file) => fs.writeFileSync(file, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).result.data, "base64"));
+
+await send("Runtime.enable");
+await send("Emulation.setDeviceMetricsOverride", { width: +width, height, deviceScaleFactor: phone ? 2 : 1, mobile: phone });
+if (phone) await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+// Each request takes 300 ms more, as from his phone through the tunnel.
+await send("Network.enable");
+await send("Network.emulateNetworkConditions", { offline: false, latency: 300, downloadThroughput: -1, uploadThroughput: -1 });
+await send("Page.navigate", { url: `${base}/#${chat}` });
+for (let i = 0; i < 60 && !(await ev(`!!document.querySelector("#panel .log .chunk") && !document.querySelector("#panel .pane.loading")`)); i++) await sleep(500);
+await sleep(1500);
+// Each frame, the entries drawn so far, and the "Earlier context" lines
+// that show in the view undrawn.
+await ev(`(() => {
+  const ids = window.drawnEntries = new Set(), shown = window.shownLines = new Set();
+  const note = () => {
+    for (const c of document.querySelectorAll("#panel .log .chunk[data-entry]")) ids.add(c.dataset.entry);
+    const v = document.querySelector("#panel .scroll").getBoundingClientRect();
+    for (const p of document.querySelectorAll("#panel .log .earlier")) {
+      const r = p.getBoundingClientRect();
+      if (p.draw && r.height && r.bottom > v.top && r.top < v.bottom) shown.add(p.dataset.from);
+    }
+    requestAnimationFrame(note);
+  };
+  note();
+})()`);
+const scroll = () => ev(`(() => { const s = document.querySelector("#panel .scroll"); return [s.scrollTop, s.scrollHeight - s.clientHeight]; })()`);
+const x = +width / 2;
+// Flings towards the top (`up`) or the live end, until the log stops there.
+async function fling(up) {
+  for (let still = 0, last = -1, i = 0; still < 8 && i < 400; i++) {
+    if (how === "touch") {
+      // A swipe across the middle 60% of the screen in 60 ms, let go at speed.
+      const [y0, y1] = up ? [height * 0.2, height * 0.8] : [height * 0.8, height * 0.2];
+      for (let k = 0; k <= 6; k++) {
+        await send("Input.dispatchTouchEvent", { type: k ? "touchMove" : "touchStart", touchPoints: [{ x, y: y0 + (y1 - y0) * k / 6 }] });
+        await sleep(10);
+      }
+      await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await sleep(150);
+    } else {
+      await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y: height / 2, deltaX: 0, deltaY: up ? -400 : 400 });
+      await sleep(16);
+    }
+    const [t, bottom] = await scroll();
+    still = t === last && (up ? t === 0 : t >= bottom - 1) ? still + 1 : 0;
+    last = t;
+  }
+  await sleep(1000);
+}
+const count = async () => {
+  const drawn = new Set(await ev(`[...window.drawnEntries]`));
+  return { missing: [...recorded].filter((id) => !drawn.has(id)).length, lines: await ev(`window.shownLines.size`) };
+};
+await fling(true);
+await snap(`${shot}-top.png`);
+const up = await count();
+await fling(false);
+await snap(`${shot}-end.png`);
+const there = await count();
+console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.lines} "Earlier context" lines shown in the view; and back to the live end, ${there.missing} never drawn and ${there.lines} lines shown${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
+chrome.kill();
+await new Promise((r) => chrome.on("exit", r));
+fs.rmSync(profile, { recursive: true, force: true });
+process.exit(there.missing || there.lines || errors.length ? 1 : 0);
