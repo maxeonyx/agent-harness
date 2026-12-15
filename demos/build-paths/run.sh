@@ -12,11 +12,11 @@ cd "$(dirname "$0")/../.."
 node dev/drive.mjs down --brain build-paths --wipe
 node dev/drive.mjs up --brain build-paths
 port=$(cat .drive.ignore/build-paths/port)
-face=https://localhost:$port
-main=$(curl -sk "$face/" | grep -o '/page/[0-9a-f]*/main.js')
+face=http://127.0.0.1:$port
+main=$(curl -s "$face/" | grep -o '/page/[0-9a-f]*/main.js')
 for path in / "$main" "${main%main.js}tab.wasm" /page/sw.js /page/main.js /page/0000000000000000/main.js; do
   echo "== GET $path"
-  curl -sk -D- -o /dev/null "$face$path" | grep -iE '^HTTP|^cache-control'
+  curl -s -D- -o /dev/null "$face$path" | grep -iE '^HTTP|^cache-control'
 done
 
 page=crates/face-web/src/page/main.js

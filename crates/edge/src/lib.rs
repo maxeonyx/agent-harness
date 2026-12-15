@@ -122,7 +122,7 @@ pub const RECLAIM: Duration = Duration::from_secs(10 * 60);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     /// Who is asking, the same across its restarts: the brain, the limb
-    /// and the tool set, such as `home/mx-hv-mj/browser:max`. What the
+    /// and the tool set, such as `home/HOST/browser:max`. What the
     /// keeper's log names, and what [`RECLAIM`] matches.
     pub client: String,
     /// Whose Edge profile: its signed-in account, or its name if none is

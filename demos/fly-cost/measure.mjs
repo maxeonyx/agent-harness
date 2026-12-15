@@ -7,7 +7,7 @@
 // One headless Chromium, as a phone (390x844 at DPR 2, touch, its CPU
 // slowed 4x), draws a view on the page in DIR (default: this clone's
 // crates/face-web/src/page): the document and modules from DIR, the tab's
-// wasm from the brain at $BRAIN (default https://localhost:4320) by its
+// wasm from the brain at $BRAIN (default http://127.0.0.1:4320) by its
 // build, no websocket (one that never opens), and every request but a GET
 // refused. The view is the brain's /view, fetched once and kept beside this
 // file as view.ignore.json; --view FILE draws another.
@@ -36,10 +36,9 @@ const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt 
 const pageDir = path.resolve(opt("--page", path.join(here, "../../crates/face-web/src/page")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
 const taps = +opt("--taps", 6), check = args.includes("--check"), shots = opt("--shots", null);
-const HOME = process.env.BRAIN ?? "https://localhost:4320";
+const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 // A frame callback at 4x slowed has to fit one 60 Hz frame of the CPU unslowed.
 const CALLBACK = 4 * 1000 / 60;
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 
 if (!fs.existsSync(viewFile)) {
   const r = await fetch(`${HOME}/view`);
@@ -61,7 +60,7 @@ function chrome() {
   return path.join(cache, b[0], "chrome-linux64/chrome");
 }
 const profile = fs.mkdtempSync(path.join(here, "chrome-profile.ignore-"));
-const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--ignore-certificate-errors",
+const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
   "--no-first-run", "--hide-scrollbars", "--password-store=basic", "--disable-gpu", "--enable-unsafe-swiftshader",
   "--disable-features=LocalNetworkAccessChecks", "about:blank"], { stdio: "ignore" });
 const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };

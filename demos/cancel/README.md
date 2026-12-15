@@ -30,7 +30,7 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
 
 ```
    0.9s  == A. Max abandons a task whose background worker saves its state on SIGTERM
-          brain cancel-a on https://mx-hv-mj.local:4474/ (pid 116731; every role on scripted)
+          brain cancel-a on http://localhost:4474/ (pid 116731; every role on scripted)
           log …/.drive.ignore/cancel-a/brain.log
           end it with: node dev/drive.mjs down --brain cancel-a
           the brain: chat c46b9e08bbeb0df2.1.0
@@ -59,8 +59,8 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
           harness-brain 747b0e6ccb8f
               0.0s 3eaa37362f09f20d.1  brain launched, 747b0e6ccb8f
               0.0s 3eaa37362f09f20d.1  limb brain defined
-              0.0s 3eaa37362f09f20d.1  limb mx-hv-mj defined
-          face: https://mx-hv-mj.local:4474
+              0.0s 3eaa37362f09f20d.1  limb HOST defined
+          face: http://127.0.0.1:4474
               0.0s 3eaa37362f09f20d.2  role browser defined
               0.0s 3eaa37362f09f20d.2  role chat defined
               0.0s 3eaa37362f09f20d.2  role designer defined
@@ -76,9 +76,9 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
               0.2s 3eaa37362f09f20d.3  tab c46b9e08bbeb0df2 is Max's
               0.2s c46b9e08bbeb0df2.1  Start ./worker.sh in the background created (engineer)
               0.2s c46b9e08bbeb0df2.1  as seen at 3eaa37362f09f20d.2
-              0.2s 3eaa37362f09f20d.5  mx-hv-mj connected, build 0f5314a6436b
-              0.2s ad1ac05b0010de18.1  mx-hv-mj has …/target/cancel-demo/repo ready
-              0.2s ad1ac05b0010de18.2  mx-hv-mj described: 4 sets, 11 tools
+              0.2s 3eaa37362f09f20d.5  HOST connected, build 0f5314a6436b
+              0.2s ad1ac05b0010de18.1  HOST has …/target/cancel-demo/repo ready
+              0.2s ad1ac05b0010de18.2  HOST described: 4 sets, 11 tools
               0.2s 3eaa37362f09f20d.8  Start ./worker.sh in the background has a new root, on scripted
               0.5s 3eaa37362f09f20d.9  Start ./worker.sh in the background: request sent
               0.5s 3eaa37362f09f20d.10  Start ./worker.sh in the background: first byte
@@ -118,7 +118,7 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
               3.9s 3eaa37362f09f20d.25  brain shutting down, within 300s
           harness-brain: shut down
    6.1s  == B. Max abandons a task whose process ignores SIGTERM, with 6 seconds to do it
-          brain cancel-b on https://mx-hv-mj.local:4481/ (pid 117577; every role on scripted)
+          brain cancel-b on http://localhost:4481/ (pid 117577; every role on scripted)
           log …/.drive.ignore/cancel-b/brain.log
           end it with: node dev/drive.mjs down --brain cancel-b
           the brain: chat 84e8b6973a18ceac.1.0
@@ -145,8 +145,8 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
           harness-brain 747b0e6ccb8f
               0.0s 374cc6c7cf11a034.1  brain launched, 747b0e6ccb8f
               0.0s 374cc6c7cf11a034.1  limb brain defined
-              0.0s 374cc6c7cf11a034.1  limb mx-hv-mj defined
-          face: https://mx-hv-mj.local:4481
+              0.0s 374cc6c7cf11a034.1  limb HOST defined
+          face: http://127.0.0.1:4481
               0.0s 374cc6c7cf11a034.2  role browser defined
               0.0s 374cc6c7cf11a034.2  role chat defined
               0.0s 374cc6c7cf11a034.2  role designer defined
@@ -162,9 +162,9 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
               0.2s 374cc6c7cf11a034.3  tab 84e8b6973a18ceac is Max's
               0.2s 84e8b6973a18ceac.1  Start ./stubborn.sh in the background created (engineer)
               0.2s 84e8b6973a18ceac.1  as seen at 374cc6c7cf11a034.2
-              0.2s 374cc6c7cf11a034.5  mx-hv-mj connected, build 0f5314a6436b
-              0.2s 5b7f8608cfcba99e.1  mx-hv-mj has …/target/cancel-demo/repo ready
-              0.2s 5b7f8608cfcba99e.2  mx-hv-mj described: 4 sets, 11 tools
+              0.2s 374cc6c7cf11a034.5  HOST connected, build 0f5314a6436b
+              0.2s 5b7f8608cfcba99e.1  HOST has …/target/cancel-demo/repo ready
+              0.2s 5b7f8608cfcba99e.2  HOST described: 4 sets, 11 tools
               0.2s 374cc6c7cf11a034.8  Start ./stubborn.sh in the background has a new root, on scripted
               0.5s 374cc6c7cf11a034.9  Start ./stubborn.sh in the background: request sent
               0.5s 374cc6c7cf11a034.10  Start ./stubborn.sh in the background: first byte
@@ -198,8 +198,8 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
    0.00  harness-brain 747b0e6ccb8f
    0.42      0.0s 4d9cf429fb74a7f0.1  brain launched, 747b0e6ccb8f
    0.42      0.0s 4d9cf429fb74a7f0.1  limb brain defined
-   0.42      0.0s 4d9cf429fb74a7f0.1  limb mx-hv-mj defined
-   0.42  face: https://mx-hv-mj.local:4346
+   0.42      0.0s 4d9cf429fb74a7f0.1  limb HOST defined
+   0.42  face: http://127.0.0.1:4346
    0.42      0.0s 4d9cf429fb74a7f0.2  role browser defined
    0.42      0.0s 4d9cf429fb74a7f0.2  role chat defined
    0.42      0.0s 4d9cf429fb74a7f0.2  role designer defined
@@ -215,9 +215,9 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
    0.47      0.0s 4d9cf429fb74a7f0.3  tab f4806bda8af626c7 is Max's
    0.47      0.0s f4806bda8af626c7.1  Run ./slow.sh with bash (it takes created (engineer)
    0.47      0.0s f4806bda8af626c7.1  as seen at 4d9cf429fb74a7f0.2
-   0.52      0.1s 4d9cf429fb74a7f0.5  mx-hv-mj connected, build 0f5314a6436b
-   0.52      0.1s ce3ce5ecb9f899ee.1  mx-hv-mj has …/target/cancel-demo/repo ready
-   0.53      0.1s ce3ce5ecb9f899ee.2  mx-hv-mj described: 4 sets, 11 tools
+   0.52      0.1s 4d9cf429fb74a7f0.5  HOST connected, build 0f5314a6436b
+   0.52      0.1s ce3ce5ecb9f899ee.1  HOST has …/target/cancel-demo/repo ready
+   0.53      0.1s ce3ce5ecb9f899ee.2  HOST described: 4 sets, 11 tools
    0.53      0.1s 4d9cf429fb74a7f0.8  Run ./slow.sh with bash (it takes has a new root, on scripted
    0.78      0.4s 4d9cf429fb74a7f0.9  Run ./slow.sh with bash (it takes: request sent
    0.78      0.4s 4d9cf429fb74a7f0.10  Run ./slow.sh with bash (it takes: first byte
@@ -237,10 +237,10 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
   18.9s  == C2. The same database again; Ctrl-C twice while its request waits for the first byte
    0.00  harness-brain 747b0e6ccb8f
    0.57      0.0s 4d9cf429fb74a7f0.14  brain launched, 747b0e6ccb8f
-   0.57  face: https://mx-hv-mj.local:4346
-   0.57      0.0s 4d9cf429fb74a7f0.15  mx-hv-mj connected, build 0f5314a6436b
-   0.57      0.0s ce3ce5ecb9f899ee.3  mx-hv-mj has …/target/cancel-demo/repo ready
-   0.58      0.0s ce3ce5ecb9f899ee.4  mx-hv-mj described: 4 sets, 11 tools
+   0.57  face: http://127.0.0.1:4346
+   0.57      0.0s 4d9cf429fb74a7f0.15  HOST connected, build 0f5314a6436b
+   0.57      0.0s ce3ce5ecb9f899ee.3  HOST has …/target/cancel-demo/repo ready
+   0.58      0.0s ce3ce5ecb9f899ee.4  HOST described: 4 sets, 11 tools
   57.41     56.8s ce3ce5ecb9f899ee.5  Run ./slow.sh with bash (it takes's bash completed
   57.41     56.8s 4d9cf429fb74a7f0.19  Run ./slow.sh with bash (it takes: request sent
   58.21  [the terminal] Ctrl-C (1)
@@ -258,11 +258,11 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
   77.4s  == C3. Again: the request the last Ctrl-C cut is sent again, and reads the cache
    0.00  harness-brain 747b0e6ccb8f
    0.46      0.0s 4d9cf429fb74a7f0.23  brain launched, 747b0e6ccb8f
-   0.46  face: https://mx-hv-mj.local:4346
+   0.46  face: http://127.0.0.1:4346
    0.46      0.0s 4d9cf429fb74a7f0.24  Run ./slow.sh with bash (it takes: request sent
-   0.46      0.0s 4d9cf429fb74a7f0.25  mx-hv-mj connected, build 0f5314a6436b
-   0.46      0.0s ce3ce5ecb9f899ee.6  mx-hv-mj has …/target/cancel-demo/repo ready
-   0.47      0.0s ce3ce5ecb9f899ee.7  mx-hv-mj described: 4 sets, 11 tools
+   0.46      0.0s 4d9cf429fb74a7f0.25  HOST connected, build 0f5314a6436b
+   0.46      0.0s ce3ce5ecb9f899ee.6  HOST has …/target/cancel-demo/repo ready
+   0.47      0.0s ce3ce5ecb9f899ee.7  HOST described: 4 sets, 11 tools
    1.96      1.5s 4d9cf429fb74a7f0.28  Run ./slow.sh with bash (it takes: first byte
   18.48     18.0s 4d9cf429fb74a7f0.29  Run ./slow.sh with bash (it takes: responded, EndTurn, 0 calls (7858 in, 0 cached, 9 out)
   18.48  [the terminal] Ctrl-C (1)
@@ -274,7 +274,7 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
               PID    PGID     SID STAT UNIT                                     COMMAND
            118536  118536  118536 Ssl  harness-limb-4d9cf429fb74a7f0.1.2.scope  …/target/release/harness-limb serve 4d9cf429fb74a7f0.1.2
   96.8s  == D. The agent passes its background worker to Max and finishes; the worker runs on past its time limit until Max stops it
-          brain cancel-d on https://mx-hv-mj.local:4376/ (pid 120485; every role on scripted)
+          brain cancel-d on http://localhost:4376/ (pid 120485; every role on scripted)
           log …/.drive.ignore/cancel-d/brain.log
           end it with: node dev/drive.mjs down --brain cancel-d
           the brain: chat 301b9a75307a71e4.1.0
@@ -329,8 +329,8 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
           harness-brain 747b0e6ccb8f
               0.0s 7d5455ac96c7a1e1.1  brain launched, 747b0e6ccb8f
               0.0s 7d5455ac96c7a1e1.1  limb brain defined
-              0.0s 7d5455ac96c7a1e1.1  limb mx-hv-mj defined
-          face: https://mx-hv-mj.local:4376
+              0.0s 7d5455ac96c7a1e1.1  limb HOST defined
+          face: http://127.0.0.1:4376
               0.0s 7d5455ac96c7a1e1.2  role browser defined
               0.0s 7d5455ac96c7a1e1.2  role chat defined
               0.0s 7d5455ac96c7a1e1.2  role designer defined
@@ -346,9 +346,9 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
               0.2s 7d5455ac96c7a1e1.3  tab 301b9a75307a71e4 is Max's
               0.2s 301b9a75307a71e4.1  Start ./worker.sh in the background created (engineer)
               0.2s 301b9a75307a71e4.1  as seen at 7d5455ac96c7a1e1.2
-              0.2s 7d5455ac96c7a1e1.5  mx-hv-mj connected, build 0f5314a6436b
-              0.2s 8a4c15386e4e7eee.1  mx-hv-mj has …/target/cancel-demo/repo ready
-              0.2s 8a4c15386e4e7eee.2  mx-hv-mj described: 4 sets, 11 tools
+              0.2s 7d5455ac96c7a1e1.5  HOST connected, build 0f5314a6436b
+              0.2s 8a4c15386e4e7eee.1  HOST has …/target/cancel-demo/repo ready
+              0.2s 8a4c15386e4e7eee.2  HOST described: 4 sets, 11 tools
               0.3s 7d5455ac96c7a1e1.8  Start ./worker.sh in the background has a new root, on scripted
               0.5s 7d5455ac96c7a1e1.9  Start ./worker.sh in the background: request sent
               0.5s 7d5455ac96c7a1e1.10  Start ./worker.sh in the background: first byte
@@ -402,8 +402,8 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
           harness-brain 747b0e6ccb8f
               0.0s bb28c5e9569b6669.1  brain launched, 747b0e6ccb8f
               0.0s bb28c5e9569b6669.1  limb brain defined
-              0.0s bb28c5e9569b6669.1  limb mx-hv-mj defined
-          face: https://mx-hv-mj.local:4346
+              0.0s bb28c5e9569b6669.1  limb HOST defined
+          face: http://127.0.0.1:4346
               0.0s bb28c5e9569b6669.2  role browser defined
               0.0s bb28c5e9569b6669.2  role chat defined
               0.0s bb28c5e9569b6669.2  role designer defined
@@ -422,9 +422,9 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
               0.1s ba65872cd9786930.1  Run ./slow.sh with bash (it takes created (engineer)
               0.1s ba65872cd9786930.1  as seen at bb28c5e9569b6669.2
           chat ba65872cd9786930.1.0
-              0.1s bb28c5e9569b6669.5  mx-hv-mj connected, build 0f5314a6436b
-              0.1s 957b09a9695c51eb.1  mx-hv-mj has …/target/cancel-demo/repo ready
-              0.1s 957b09a9695c51eb.2  mx-hv-mj described: 4 sets, 11 tools
+              0.1s bb28c5e9569b6669.5  HOST connected, build 0f5314a6436b
+              0.1s 957b09a9695c51eb.1  HOST has …/target/cancel-demo/repo ready
+              0.1s 957b09a9695c51eb.2  HOST described: 4 sets, 11 tools
               0.1s bb28c5e9569b6669.8  Run ./slow.sh with bash (it takes has a new root, on scripted
               0.4s bb28c5e9569b6669.9  Run ./slow.sh with bash (it takes: request sent
               0.4s bb28c5e9569b6669.10  Run ./slow.sh with bash (it takes: first byte
@@ -434,14 +434,14 @@ A run on the scripted model at 23:27 NZDT on 2026-10-30, with this clone's path 
           harness-brain: SIGTERM: shutting down; requests in flight have 300s to finish (again to stop now)
               2.5s bb28c5e9569b6669.13  brain shutting down, within 300s
           limb bb28c5e9569b6669.1.2: its link ended
-              2.5s bb28c5e9569b6669.14  mx-hv-mj lost
+              2.5s bb28c5e9569b6669.14  HOST lost
           harness-brain: shut down
           harness-brain 747b0e6ccb8f
               0.0s bb28c5e9569b6669.15  brain launched, 747b0e6ccb8f
-          face: https://mx-hv-mj.local:4346
-              0.0s bb28c5e9569b6669.16  mx-hv-mj connected, build 0f5314a6436b
-              0.0s 957b09a9695c51eb.3  mx-hv-mj has …/target/cancel-demo/repo ready
-              0.0s 957b09a9695c51eb.4  mx-hv-mj described: 4 sets, 11 tools
+          face: http://127.0.0.1:4346
+              0.0s bb28c5e9569b6669.16  HOST connected, build 0f5314a6436b
+              0.0s 957b09a9695c51eb.3  HOST has …/target/cancel-demo/repo ready
+              0.0s 957b09a9695c51eb.4  HOST described: 4 sets, 11 tools
              57.6s 957b09a9695c51eb.5  Run ./slow.sh with bash (it takes's bash completed
              57.6s bb28c5e9569b6669.20  Run ./slow.sh with bash (it takes: request sent
              59.1s bb28c5e9569b6669.21  Run ./slow.sh with bash (it takes: first byte

@@ -322,7 +322,7 @@ pub enum Pathway {
     /// again. Signed out, it waits: the build's first real request after
     /// the sign-in is its first test of them.
     Response,
-    /// Its port bound with its certificate, and its face served read-only
+    /// Its port bound, and its face served read-only
     /// over what it folded, so the page Max has open shows the state it
     /// found while it checks the rest, and what he sends waits in his tab.
     Serve,

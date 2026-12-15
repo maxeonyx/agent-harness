@@ -17,7 +17,7 @@ at() { TZ=Pacific/Auckland date +%T; }
 drive down --wipe >/dev/null
 drive up
 port=$(cat .drive.ignore/readonly/port)
-view() { curl -sk "https://localhost:$port/view"; }
+view() { curl -s "http://127.0.0.1:$port/view"; }
 id_of() { view | jq -r --arg n "$1" '.rows[] | .Task? // empty | select(.name == $n) | .id'; }
 waiting() { view | jq -r --arg id "$1" '.rows["task:" + $id].Task.waiting.kind'; }
 act() { target/release/examples/act "$port" "$@" || true; }
@@ -51,4 +51,4 @@ echo "== $(at) Max marks the orchestrator's chat done, then continues it, since 
 act done "$chat"
 until [ "$(waiting "$chat")" = done ]; do sleep 0.2; done
 act continue "$chat" "say Carrying on with Max."
-echo "== the page: https://mx-hv-mj.local:$port/#$talker (finished, read-only) and https://mx-hv-mj.local:$port/#$chat"
+echo "== the page: http://localhost:$port/#$talker (finished, read-only) and http://localhost:$port/#$chat"

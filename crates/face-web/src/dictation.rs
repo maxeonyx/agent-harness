@@ -53,23 +53,13 @@ pub trait Socket: Read + Write {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
 }
 
-impl<T: Socket + ?Sized> Socket for &mut T {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        (**self).set_read_timeout(timeout)
-    }
-}
-
 impl Socket for TcpStream {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         TcpStream::set_read_timeout(self, timeout)
     }
 }
 
-impl<C, D> Socket for rustls::StreamOwned<C, TcpStream>
-where
-    C: std::ops::DerefMut + std::ops::Deref<Target = rustls::ConnectionCommon<D>>,
-    D: rustls::SideData,
-{
+impl Socket for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.sock.set_read_timeout(timeout)
     }

@@ -18,7 +18,7 @@ dir=$PWD/.drive.ignore/$b/dir
 mkdir -p "$dir"
 port=$(cat .drive.ignore/$b/port)
 tools() {
-  curl -sk "https://127.0.0.1:$port/context/$1" | jq -r '[.. | objects | select(.role? == "root")][0]
+  curl -s "http://127.0.0.1:$port/context/$1" | jq -r '[.. | objects | select(.role? == "root")][0]
     | .tools | fromjson | map(select(.input_schema)) | .[].name'
 }
 probe=$(node dev/drive.mjs chat --brain $b orchestrator "$dir" "say Listed.")

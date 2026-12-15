@@ -14,13 +14,13 @@ const { chromium } = await import(pw);
 const view = fs.readFileSync(VIEW, "utf8");
 const b = await chromium.launch();
 try {
-  const ctx = await b.newContext({ viewport: { width: 1920, height: 1080 }, ignoreHTTPSErrors: true, serviceWorkers: "block" });
+  const ctx = await b.newContext({ viewport: { width: 1920, height: 1080 }, serviceWorkers: "block" });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.error("page:", e.message));
   await page.routeWebSocket(/.*/, (ws) => ws.close());
   await page.route(/.*/, (r) => (r.request().method() === "GET" ? r.fallback() : r.abort()));
   await page.route(/\/view(\?|$)/, (r) => r.abort());
-  await page.goto(`https://localhost:${PORT}/`, { waitUntil: "load" });
+  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "load" });
   await page.waitForTimeout(2500);
   const areas = await page.evaluate(async (v) => {
     const base = performance.getEntriesByType("resource").map((e) => e.name).find((n) => n.endsWith("/map.js")).replace(/map\.js$/, "");

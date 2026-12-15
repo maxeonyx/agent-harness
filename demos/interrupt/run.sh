@@ -18,7 +18,7 @@ drive down --wipe
 drive up
 mkdir -p "$at/dir"
 port=$(cat "$at/port")
-kind() { curl -sk "https://localhost:$port/view" | jq -r --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id) | .waiting.kind'; }
+kind() { curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id) | .waiting.kind'; }
 # Stop is a ball of the chat's blob: what its tap does, by the page's own modules.
 stop='(async () => { const src = document.querySelector("script[type=module]").src;
   const [a, m, tab] = await Promise.all(["actions.js", "map.js", "tab.js"].map((f) => import(new URL(f, src))));

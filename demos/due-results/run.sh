@@ -29,7 +29,7 @@ drive up
 cargo build -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@" >/dev/null; }
-view() { curl -sk "https://localhost:$port/view"; }
+view() { curl -s "http://127.0.0.1:$port/view"; }
 q() { python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"; }
 for d in a u c f p; do mkdir -p "$at/$d"; done
 git init -q "$at/a/repo" && git -C "$at/a/repo" commit -q --allow-empty -m init
@@ -76,4 +76,4 @@ tool pass {\"call\": \"nap\", \"why\": \"Yours.\"} tool pass {\"call\": \"slow\"
 say Passed both.")
 drive settle "$p" >/dev/null
 
-echo "Open https://mx-hv-mj.local:$port/ (Abandon #$a, Unread #$u, Carry #$c, Fore #$f, Pass #$p); end it with: node dev/drive.mjs down --brain due"
+echo "Open http://localhost:$port/ (Abandon #$a, Unread #$u, Carry #$c, Fore #$f, Pass #$p); end it with: node dev/drive.mjs down --brain due"

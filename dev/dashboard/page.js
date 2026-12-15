@@ -333,7 +333,8 @@ const touched = (paths) => {
   }
   return [...[...s].sort().map((n) => chip(n)), ...[...other].sort().map((o) => h("span.tag", {}, o))];
 };
-const faceUrl = (b, id) => `https://${location.hostname}:${b.port}/#${id}`;
+// A brain's face, as a browser on the brain's machine opens it.
+const faceUrl = (b, id) => `http://localhost:${b.port}/${id === undefined ? "" : `#${id}`}`;
 
 // --- overview ---------------------------------------------------------------------
 
@@ -423,7 +424,7 @@ function needsYou(el) {
     m.questions.map((q) => h("li", {}, h("a", { href: "#/plan#questions-only-max-can-answer" }, h("b", {}, q)), " — an open question"))),
   live === null ? h("p.muted", {}, "Reading the brains for chats waiting on him…")
     : h("ul.compact.chats", {}, live.brains.filter((b) => (b.waiting ?? []).length > 0).map((b) => h("li", {},
-      h("a", { href: `https://${location.hostname}:${b.port}/`, target: "_blank", title: b.waiting.map((w) => w.name ?? w.id).join("\n") }, `${plural(b.waiting.length, "chat")} waiting on him`), ` in the ${b.name} brain: `,
+      h("a", { href: faceUrl(b), target: "_blank", title: b.waiting.map((w) => w.name ?? w.id).join("\n") }, `${plural(b.waiting.length, "chat")} waiting on him`), ` in the ${b.name} brain: `,
       h("span.muted", {}, [...new Set(b.waiting.map((w) => w.name ?? w.id))].join(" · "))))));
 }
 
@@ -663,7 +664,7 @@ function inflight() {
 function brainCard(b) {
   if (b.error !== undefined) return h("div.card", {}, h("h3", {}, b.name, h("small", {}, ` :${b.port}`)), h("p.bad", {}, b.error));
   return h("div.card", {},
-    h("h3", {}, h("a", { href: `https://${location.hostname}:${b.port}/`, target: "_blank" }, b.name), h("small", {}, ` :${b.port} · pid ${b.pid}`)),
+    h("h3", {}, h("a", { href: faceUrl(b), target: "_blank" }, b.name), h("small", {}, ` :${b.port} · pid ${b.pid}`)),
     h("p", {}, "Build ", buildLink(b, "unknown"), b.dirty ? " +dirty" : "",
       b.behind === null ? "" : b.behind > 0 ? h("span.warn", {}, `, ${b.behind} commits behind main`) : ", up to date with main", ` · ${plural(b.tasks, "task")} in all`),
     h("h4", {}, `Waiting on Max ${b.waiting.length}`),

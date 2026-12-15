@@ -31,7 +31,7 @@ cargo build -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@"; }
 mkdir -p "$at/work" "$shots"
-task() { curl -sk "https://localhost:$port/view" | jq -c --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
+task() { curl -s "http://127.0.0.1:$port/view" | jq -c --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
 kind() { task "$1" | jq -r .waiting.kind; }
 unread() { task "$1" | jq '[.pending[]? | select(.id != null)] | length'; }
 fails=0

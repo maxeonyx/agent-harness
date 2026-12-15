@@ -62,7 +62,7 @@ done
 
 offer=$(jq -cn --arg p "$root/projects" '{projects: $p, machine: "demo-box"}')
 view() {
-  curl -sk "https://127.0.0.1:$(cat "$at/port")/view" |
+  curl -s "http://127.0.0.1:$(cat "$at/port")/view" |
     jq -c '.rows.harness.Harness.outside | {sayings, whose: .whose["claude-code.demo-box"]}'
 }
 until_view() {

@@ -18,7 +18,7 @@ at() { TZ=Pacific/Auckland date +%T; }
 drive down --wipe >/dev/null
 drive up
 port=$(cat .drive.ignore/report-stands/port)
-view() { curl -sk "https://localhost:$port/view"; }
+view() { curl -s "http://127.0.0.1:$port/view"; }
 id_of() { view | jq -r --arg n "$1" '.rows[] | .Task? // empty | select(.name == $n) | .id'; }
 repo=$PWD/.drive.ignore/report-stands/repo
 demos/brain/scratch.sh "$repo" >/dev/null
@@ -53,5 +53,5 @@ for fork in stopper lander; do
   fi
 done
 [ "$failed" = 0 ] && echo "PASS: each fork's report is its result, and what landed went up with it"
-echo "== the page: https://mx-hv-mj.local:$port/#$chat"
+echo "== the page: http://localhost:$port/#$chat"
 exit "$failed"

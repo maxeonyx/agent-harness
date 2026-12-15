@@ -71,5 +71,5 @@ for c in "$chat" "$long"; do
   node demos/earlier-scroll/fling.mjs "$port" "$c" 390 touch "$shots/phone" || failed=1
   node demos/earlier-scroll/fling.mjs "$port" "$c" 1280 wheel "$shots/desktop" || failed=1
 done
-echo "== the chats: https://mx-hv-mj.local:$port/#$chat https://mx-hv-mj.local:$port/#$long"
+echo "== the chats: http://localhost:$port/#$chat http://localhost:$port/#$long"
 exit $failed

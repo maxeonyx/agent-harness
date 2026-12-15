@@ -19,7 +19,7 @@ drive up >/dev/null
 cargo build -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@"; }
-task() { curl -sk "https://localhost:$port/view" | jq --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
+task() { curl -s "http://127.0.0.1:$port/view" | jq --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
 state() { task "$1" | jq -c '.outcome // .waiting'; }
 # The label of Max's latest words to the chat, as its requests show it.
 label() { drive log "$1" --full | grep -o 'max-[0-9a-f]\{8\}' | tail -1; }
@@ -71,4 +71,4 @@ said "$b" "Abandoned"
 echo "the chat: $(state "$b")"
 
 echo
-echo "Open https://mx-hv-mj.local:$port/ (#$d, #$o, #$b); end it with: node dev/drive.mjs down --brain done-abandon"
+echo "Open http://localhost:$port/ (#$d, #$o, #$b); end it with: node dev/drive.mjs down --brain done-abandon"

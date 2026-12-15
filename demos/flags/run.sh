@@ -36,7 +36,7 @@ brain() {
 relaunch_asking() {
     while sleep 0.2; do
         printf '%s %s\n' "$(date +%T.%N | cut -c1-12)" \
-            "$(curl -sk -o /dev/null -m 5 -w '%{http_code} %{time_total}s' "https://localhost:$port/" || true)"
+            "$(curl -s -o /dev/null -m 5 -w '%{http_code} %{time_total}s' "http://127.0.0.1:$port/" || true)"
     done > "$work/requests.log" &
     local asking=$!
     "$work/clone/dev/serve" "$name" "$port" "$@"
@@ -83,7 +83,7 @@ step "kill -9 the brain: the unit's restart runs it with --cap 90/90"
 systemctl --user kill -s SIGKILL --kill-whom=main "$unit"
 for _ in $(seq 60); do
     sleep 1
-    curl -sk -o /dev/null -m 2 "https://localhost:$port/" && break
+    curl -s -o /dev/null -m 2 "http://127.0.0.1:$port/" && break
 done
 brain
 

@@ -4,7 +4,7 @@
 //
 //   node dev/frames.mjs URL ID... [--runs N] [--art off] [--throttle X] [--trace FILE]
 //
-// URL is a drive brain's face (`node dev/drive.mjs up`, then https://localhost:PORT/), each ID a
+// URL is a drive brain's face (`node dev/drive.mjs up`, then http://127.0.0.1:PORT/), each ID a
 // chat on it that wears a theme. Each run starts a fresh headless Chromium, so the browser's cache
 // and IndexedDB start empty, as a 390x844 phone at 3x with touch and its CPU slowed X times (6 by
 // default; DevTools slows the page's thread, not workers), compositing on a GPU as a phone does,
@@ -48,7 +48,7 @@ const RECORD = `
 
 async function browser() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "frames-"));
-  const chrome = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--ignore-certificate-errors",
+  const chrome = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
     "--enable-gpu", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
     "--no-first-run", "--password-store=basic", "--hide-scrollbars", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const ws = new WebSocket(await new Promise((ok, no) => {

@@ -35,7 +35,7 @@ search='["repo:maxeonyx/agent-harness is:pr is:open"]'
 token=$(jq -cn --arg bad "$bad" '["sh", "-c", "if [ -e \"$1\" ]; then printf bad; else gh auth token; fi", "token", $bad]')
 settings() { jq -cn --argjson token "$1" --argjson searches "$2" '{searches: $searches, every: 20000, token: $token}'; }
 up() { drive up scripted --offer "github=$(settings "$1" "${2:-$search}")" >/dev/null; }
-view() { curl -sk "https://127.0.0.1:$(cat "$at/port")/view" | jq '.rows.harness.Harness.outside'; }
+view() { curl -s "http://127.0.0.1:$(cat "$at/port")/view" | jq '.rows.harness.Harness.outside'; }
 # The outside row, once the jq test `$1` holds of it.
 until_view() {
   for _ in $(seq 600); do

@@ -28,7 +28,7 @@ try {
   for (const [size, w, h, dpr, mobile] of [["desktop", 1920, 1080, 1, false], ["phone", 390, 844, 2, true]]) {
     const pages = [];
     for (const file of [NOW, WITH]) {
-      const ctx = await b.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: dpr, isMobile: mobile, hasTouch: mobile, ignoreHTTPSErrors: true, serviceWorkers: "block" });
+      const ctx = await b.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: dpr, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block" });
       const page = await ctx.newPage();
       page.on("pageerror", (e) => console.error("page:", e.message));
       await page.routeWebSocket(/.*/, (ws) => ws.close());
@@ -36,7 +36,7 @@ try {
       await page.route(/\/view(\?|$)/, (r) => r.abort());
       const layout = fs.readFileSync(file, "utf8");
       await page.route(/\/layout\.js$/, (r) => r.fulfill({ contentType: "text/javascript", body: layout }));
-      await page.goto(`https://localhost:${PORT}/`, { waitUntil: "load" });
+      await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "load" });
       await page.addStyleTag({ content: "#link, #marks, #gold, #bottom, #corner, #usage, #tip { display: none !important; }" });
       await page.waitForTimeout(2500);
       await page.evaluate(async (v) => {

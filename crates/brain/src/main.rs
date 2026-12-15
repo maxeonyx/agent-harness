@@ -215,7 +215,7 @@ mod link;
 mod process;
 mod roles;
 
-use std::net::{IpAddr, TcpListener};
+use std::net::TcpListener;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -259,7 +259,7 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
        harness-brain --version
 
   --db DB          the database; a new one is made if none is there
-  --port PORT      where the face is served, over plain HTTP
+  --port PORT      where the face is served, over plain HTTP on 127.0.0.1
   --login DB       the database whose claude.ai login to use: the home
                    brain's (~/.local/share/agent-harness/home/brain.sqlite)
                    unless named, so one sign-in serves every brain
@@ -493,7 +493,7 @@ fn run() -> Result<(), Failed> {
     });
     // A copy of the listener, for the brain this one hands over to.
     let listening = OnceLock::new();
-    let serve = |decider: &schema::Brain<Store>, listener: TcpListener, tls| {
+    let serve = |decider: &schema::Brain<Store>, listener: TcpListener| {
         if let Ok(copy) = listener.try_clone() {
             let _ = listening.set(copy);
         }
@@ -505,11 +505,8 @@ fn run() -> Result<(), Failed> {
         let port = listener.local_addr().map_or(port, |a| a.port());
         outln!("face: http://127.0.0.1:{port}");
         let face = Arc::clone(&face);
-        // The Windows host, read again for each connection: DHCP can move it.
-        let allow =
-            |peer: IpAddr| Some(peer) == harness_face_web::default_gateway().map(IpAddr::V4);
         thread::spawn(move || {
-            if let Err(e) = harness_face_web::serve(&face, listener, tls, allow) {
+            if let Err(e) = harness_face_web::serve(&face, listener) {
                 errln!("harness-brain: the face stopped serving: {e}");
             }
         });
@@ -556,8 +553,7 @@ fn run() -> Result<(), Failed> {
                 signed_out,
                 cap,
             )?;
-            let (listener, tls) = gate::serve(gate::Listen::Port(port))?;
-            serve(&decider, listener, tls);
+            serve(&decider, gate::serve(gate::Listen::Port(port))?);
             (decider, opening)
         }
         None => {

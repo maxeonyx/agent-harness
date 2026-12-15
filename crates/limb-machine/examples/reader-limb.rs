@@ -8,7 +8,7 @@
 //!   {"sweep": {"source": "github.com", "unseen": {"SignedOut": "gh: Bad credentials"}}}
 //!   {"sweep": {"source": "github.com", "read": [..], "withheld": [{"asked": "..", "count": 2, "why": ".."}]}}
 //!   {"sweep": {"source": "github.com", "read": [..], "unread": {"github.com/pr:octo-org/widgets#13": "NotFound"}}}
-//!   {"tail": {"log": "claude-code.mc-wsl-fd/session:0f1e2d3c", "said": [{"words": "..", "at": MS, "entry": ".."}]}}
+//!   {"tail": {"log": "claude-code.HOST/session:0f1e2d3c", "said": [{"words": "..", "at": MS, "entry": ".."}]}}
 //!
 //! A reading's `says` is stated as given, so a line can carry bytes the
 //! brain cannot parse as a [`harness_core::outside::Says`]. A `read` sweep confirms each thing at
