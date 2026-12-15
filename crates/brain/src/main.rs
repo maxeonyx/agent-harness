@@ -259,7 +259,7 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
        harness-brain --version
 
   --db DB          the database; a new one is made if none is there
-  --port PORT      where the face is served, over HTTPS
+  --port PORT      where the face is served, over plain HTTP
   --login DB       the database whose claude.ai login to use: the home
                    brain's (~/.local/share/agent-harness/home/brain.sqlite)
                    unless named, so one sign-in serves every brain
@@ -503,7 +503,7 @@ fn run() -> Result<(), Failed> {
             standing: decider.standings().clone(),
         });
         let port = listener.local_addr().map_or(port, |a| a.port());
-        outln!("face: https://mx-hv-mj.local:{port}");
+        outln!("face: http://127.0.0.1:{port}");
         let face = Arc::clone(&face);
         // The Windows host, read again for each connection: DHCP can move it.
         let allow =
