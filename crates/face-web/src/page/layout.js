@@ -45,6 +45,10 @@ const BIG_HALF = 13;
 // straight. How stiffly a long line resists bending, against how hard it
 // pulls: a turn spreads over about sqrt(BEND) rows.
 const STIFF = 40, BEND = 4;
+// How hard each point of a life's own line is pulled to the line's column,
+// the mean of its points' x: a life with no reason to lean stands upright,
+// and one pushed aside comes back rather than leaning the rest of its way.
+const UP = 32;
 // A life's dots, from its first, share sides in runs of BAG, half each side,
 // shuffled; a dot with an odd line out sends it to its own.
 const BAG = 4;
@@ -190,7 +194,10 @@ function kinds(V, edges) {
 // runs straight between them where nothing is in its way; it is also a
 // beam, so where something is, it bends round it over several rows rather
 // than at a corner. A lifeline is a much stiffer spring, so a life runs
-// straight and its forks pack around it. After each sweep, each life moves
+// straight and its forks pack around it, and each of its points is also
+// pulled to the life's own column, so it runs upright: stiffness alone
+// charges a lean of d over n rows only d²/n, so a long life leant
+// wherever its ends happened to sit. After each sweep, each life moves
 // with all it started as one (`lives`). Sets each node's x; each edge's
 // hidden points, top down, as `mid`.
 // Returns the rows.
@@ -263,6 +270,9 @@ function layered(V, edges) {
   const t = new Float64Array(most), w = new Float64Array(most);
   for (let it = 0; it < 24; it++) {
     const down = it % 2 === 0, both = it >= 10;
+    // Each line's column, as it stands: [sum of x, points].
+    const col = new Map();
+    for (const L of layers) for (const v of L) if (v.line != null) { const c = col.get(v.line) ?? col.set(v.line, [0, 0]).get(v.line); c[0] += v.x; c[1]++; }
     for (let j = 0; j < layers.length; j++) {
       const r = down ? j : layers.length - 1 - j, L = layers[r];
       if (!L.length) continue;
@@ -282,6 +292,7 @@ function layered(V, edges) {
             if (a.line === v.line && a.lu) { sx += B * (2 * a.x - a.lu.x); sw += B; }
             if (b.line === v.line && b.ld) { sx += B * (2 * b.x - b.ld.x); sw += B; }
           }
+          if (v.line != null) { const [s, c] = col.get(v.line); if (c > 1) { sx += (UP * s) / c; sw += UP; } }
           t[i] = sx / sw; w[i] = sw;
         }
       }
