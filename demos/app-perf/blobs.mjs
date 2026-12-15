@@ -14,7 +14,9 @@
 // Idle, on the real clock for 8 s: how often a blob canvas is drawn again
 // (each draw costs the page a commit), and the main thread's CPU. It fails
 // if the working tree's phone redraws more than REDRAWS a second (default
-// 20; each frame is 60).
+// 20; each frame is 60). Then, on a page of still blobs at rest, one gains
+// compaction dots and nothing else changes: it fails if the working tree
+// does not draw that.
 //
 // The look, on a clock that steps 1/60 s a frame: after 30, 90 and 240
 // frames, the clock stops and the screen is taken, the same frames for
@@ -44,10 +46,16 @@ const PAGE = (px, small) => `<!doctype html><meta name="viewport" content="width
 <script type="module">
 import { layer, session } from "./blobs.js";
 const host = document.getElementById("host"), blobs = layer(host);
-const scene = [["brain", "O"], ["brain", "E", { pips: 3 }], ["brain", "F", { hollow: true }], ["children", "O"], ["children", "O", { pips: 6 }],
+window.sessions = [];
+// A version without session.dress has its fields set as they were.
+window.dress = (s, ...d) => s.dress ? s.dress(...d) : ([s.letter, s.hollow, s.pips] = d);
+const still = location.search === "?still";
+const scene = still ? [["done", "E"], ["paused", "F"], ["max", "O"], ["held", "B"]] : [["brain", "O"], ["brain", "E", { pips: 3 }], ["brain", "F", { hollow: true }], ["children", "O"], ["children", "O", { pips: 6 }],
   ["children", "D", { hollow: true }], ["listening", "E"], ["listening", "B", { pips: 2 }], ["max", "O", { offers: ["max"] }], ["done", "E"], ["paused", "F"], ["brain", "E"]];
 const make = ([state, letter, more = {}], size) => {
-  const s = session(state); s.letter = letter; s.hollow = more.hollow ?? false; s.pips = more.pips ?? 0;
+  const s = session(state);
+  dress(s, letter, more.hollow ?? false, more.pips ?? 0);
+  window.sessions.push(s);
   if (more.offers) s.offer(more.offers);
   host.append(blobs.add(size, s));
 };
@@ -72,7 +80,7 @@ const COUNT = `(() => {
 
 const browser = await launch(here);
 const { send, listeners } = browser;
-async function tab(dev, code, stepped) {
+async function tab(dev, code, stepped, query = "") {
   const { browserContextId } = await send("Target.createBrowserContext", { disposeOnDetach: true });
   const t = await tabIn(browser, browserContextId, dev, stepped ? STEPPED + ";" + COUNT : COUNT);
   const px = dev.touch ? 72 : 120, small = 28;
@@ -83,7 +91,7 @@ async function tab(dev, code, stepped) {
     t.S("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: type }], body: Buffer.from(body).toString("base64") });
   });
   await t.S("Fetch.enable", { patterns: [{ urlPattern: `${ORIGIN}/*` }] });
-  await t.S("Page.navigate", { url: `${ORIGIN}/` });
+  await t.S("Page.navigate", { url: `${ORIGIN}/${query}` });
   while (!(await evaluate(t.S, "!!window.ready").catch(() => false))) await wait(100);
   return t;
 }
@@ -100,6 +108,19 @@ async function idle(dev, code) {
   for (const e of t.errors) console.log(`    page error: ${e}`);
   await send("Target.closeTarget", { targetId: t.targetId });
   return { redraws: clears / secs, main: tops.reduce((a, x) => a + x.cpu, 0) / secs, frames: self("FireAnimationFrame"), commits: self("Commit") };
+}
+
+// Still blobs only, at rest: redraws in a second with nothing changing,
+// then in half a second after one blob gains compaction dots and nothing
+// else changes.
+async function dots(dev, code) {
+  const t = await tab(dev, code, false, "?still");
+  await wait(2500);
+  const quiet = await evaluate(t.S, "__gl.clears = 0; new Promise((r) => setTimeout(() => r(__gl.clears), 1000))");
+  const after = await evaluate(t.S, `(() => { const s = sessions[0]; __gl.clears = 0; dress(s, s.letter, s.hollow, 4);
+    return new Promise((r) => setTimeout(() => r(__gl.clears), 500)); })()`);
+  await send("Target.closeTarget", { targetId: t.targetId });
+  return { quiet, after };
 }
 
 // The screen after each of `at` frames on the stepped clock, as PNG base64.
@@ -150,9 +171,12 @@ for (const dev of [PHONE, DESKTOP]) {
     const r = await idle(dev, code);
     console.log(`  ${name}: idle, blob canvas redrawn ${r.redraws.toFixed(1)} a second; main thread ${r.main.toFixed(0)} ms CPU a second (animation frames ${r.frames.toFixed(0)}, commits ${r.commits.toFixed(0)})`);
     if (name === "tree" && dev === PHONE) {
-      failed = r.redraws > bar;
+      if (r.redraws > bar) failed = true;
       console.log(`  ${failed ? "FAIL" : "PASS"}: the working tree's phone redraws ${r.redraws.toFixed(1)} a second, bar ${bar}`);
     }
+    const d = await dots(dev, code), drawn = d.after > 0;
+    console.log(`  ${name}: still blobs redrawn ${d.quiet} times in a second at rest; ${d.after} in half a second after one gains dots${drawn ? "" : ": its dots are never drawn"}`);
+    if (name === "tree" && !drawn) { failed = true; console.log("  FAIL: the working tree never draws a change in compaction dots alone"); }
     shots[name] = await screens(dev, code, AT);
   }
   const [x, y] = Object.keys(versions);

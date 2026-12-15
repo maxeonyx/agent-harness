@@ -39,6 +39,7 @@
 //   const box = blobs.add(56, s);      an empty box the canvas draws a blob in
 //   s.set("streaming"); s.packet();    and the blob follows
 //   s.offer(["stop"]);                 Max's controls it shows
+//   s.dress("O", false, 2);            its letter, whether hollow, its dots
 //   s.scaled(72 / 128);                what its host's transform scales it by
 //   blobs.at(box, x, y);               the ball under a client point
 //
@@ -154,6 +155,10 @@ export function session(state = "starting") {
       if (controls.length === this.offers.size && controls.every((c) => this.offers.has(c))) return;
       this.offers = new Set(controls); wake();
     },
+    dress(letter, hollow, pips) {
+      if (letter === this.letter && hollow === this.hollow && pips === this.pips) return;
+      this.letter = letter; this.hollow = hollow; this.pips = pips; wake();
+    },
     shown(now) { return now < this.via ? "brain" : this.state; },
     set(next, jump = false) {
       if (next === this.state && !jump) return;
@@ -166,7 +171,7 @@ export function session(state = "starting") {
       if (this.voice === null) this.heard = performance.now();
       this.voice = level; wake();
     },
-    packet() { this.lastPacket = performance.now(); },
+    packet() { this.lastPacket = performance.now(); wake(); },
     // Whether its blob moves even once its springs are at rest.
     moving(now) { return !STATES[this.state].still || this.voice !== null || now - this.lastPacket < DISK_MS; } };
 }
@@ -779,6 +784,8 @@ export function layer(host) {
     a.MID.set(st.mid, 2 * i);
     a.TRACED[3 * (1 + NS) * i] = NaN; outlines[i] = new Float32Array(0); dotsOf[i] = new Float32Array(0);
   };
+  // How many compaction dots blob i shows: none below DETAIL.
+  const pipsOf = (i) => sessions[i].pips > 0 && a.SIZE[i] >= DETAIL ? sessions[i].pips : 0;
   // Blob i's balls into `ball`, for tracing.
   const balls = (i) => {
     const { R, X, Y } = a;
@@ -1021,8 +1028,10 @@ export function layer(host) {
       return stirring;
     },
     // Whether blob i's instance `o` differs from what was last drawn of it
-    // by more than the eye can see (KIND).
+    // by more than the eye can see (KIND), or its dots, the one thing it
+    // shows that its instance doesn't hold, have changed in number.
     changed(i, o) {
+      if (pipsOf(i) !== a.PIPS[i]) return true;
       const b = INST * o, s = INST * i, S = a.SHOWN, unit = inst[b + 2] / (2 * SPAN);
       for (let k = 0; k < INST; k++) {
         const d = Math.abs(inst[b + k] - S[s + k]), kind = KIND[k];
@@ -1037,7 +1046,7 @@ export function layer(host) {
     // again only once its balls have moved STEP device px, at `size`, or
     // what it needs has changed.
     trace(i, size) {
-      const s = sessions[i], pips = s.pips > 0 && a.SIZE[i] >= DETAIL ? s.pips : 0, T = a.TRACED, t0 = ball.length * i, tol = STEP * 2 * SPAN / size;
+      const s = sessions[i], pips = pipsOf(i), T = a.TRACED, t0 = ball.length * i, tol = STEP * 2 * SPAN / size;
       balls(i);
       let moved = pips !== a.PIPS[i] || +s.hollow !== a.HOLLOW[i];
       for (let k = 0; k < ball.length && !moved; k++) if (!(Math.abs(ball[k] - T[t0 + k]) <= tol)) moved = true;
