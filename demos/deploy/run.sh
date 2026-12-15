@@ -15,7 +15,7 @@ access=$!
 trap 'kill $access' EXIT
 sleep 1
 [ -s "$dir/access.log" ] || { echo "the stand-in for Access did not start" >&2; exit 1; }
-url=https://mx-hv-mj.local:$(head -1 "$dir/access.log")/
+url=https://localhost:$(head -1 "$dir/access.log")/
 echo "the stand-in for Access serves the brain at $url"
 (sleep 15; echo "the session expires"; touch "$dir/expired") &
 node dev/drive.mjs page --brain deploy-demo --size phone \

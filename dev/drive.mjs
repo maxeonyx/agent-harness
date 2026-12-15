@@ -88,7 +88,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import https from "node:https";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 
@@ -188,7 +188,7 @@ async function up(brain, args) {
     if (launched === "taken") continue;
     fs.writeFileSync(brain.file("port"), `${port}\n`);
     fs.writeFileSync(brain.file("pid"), `${launched}\n`);
-    console.log(`brain ${brain.name} on https://mx-hv-mj.local:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\nend it with: node dev/drive.mjs down --brain ${brain.name}`);
+    console.log(`brain ${brain.name} on http://localhost:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\nend it with: node dev/drive.mjs down --brain ${brain.name}`);
     return;
   }
   fail(`no free port in ${process.env.DRIVE_PORTS ?? "4340-4499"}`);
@@ -303,7 +303,7 @@ async function say(brain, [id, words, ...more]) {
 function get(brain, route) {
   const port = brain.port;
   return new Promise((resolve, reject) => {
-    https.get({ host: "127.0.0.1", port, path: route, servername: "mx-hv-mj.local", rejectUnauthorized: false }, (res) => {
+    http.get({ host: "127.0.0.1", port, path: route }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (d) => { body += d; });
@@ -684,7 +684,7 @@ async function page(brain, args) {
   const b = await Browser.open(brain, size, log, mic);
   let at = "loading the page";
   try {
-    await b.send("Page.navigate", { url: `https://mx-hv-mj.local:${port}/` });
+    await b.send("Page.navigate", { url: `http://127.0.0.1:${port}/` });
     await b.until("the page to link to the brain", `document.querySelector("#link")?.className === ""`);
     for (const [name, step, words] of plan) {
       at = [name, ...words.map((w) => JSON.stringify(w))].join(" ");
