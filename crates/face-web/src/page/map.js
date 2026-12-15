@@ -21,21 +21,39 @@ import { layOut } from "./layout.js";
 // task's id, so the card, the queue and the URL name it the way they name
 // the task.
 export let view = null;
-// The tab's rows, one per object, as the page draws them.
-function assemble(v) {
-  const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], queue: [], drafts: [], roles: [] };
-  for (const [key, row] of Object.entries(v.rows)) {
-    const id = key.slice(key.indexOf(":") + 1);
-    if (row.Task) out.tasks.push(row.Task);
-    else if (row.Queue) out.queue = row.Queue;
-    else if (row.Harness) Object.assign(out, row.Harness);
-    else if (row.Draft) out.drafts.push({ id, ...row.Draft });
-  }
-  return out;
-}
-export function takeView(v) { view = assemble(v); }
-
 export let byId = {};
+// The tab's rows, one per object, patched by what changed: a row's object
+// is replaced only when its value is, and never mutated, so the same object
+// means the same value. `view` is a new snapshot of them after each change.
+const rows = new Map();
+const drafts = new Map();
+export function takeChange(change) {
+  for (const key of change.gone) {
+    const row = rows.get(key);
+    if (row?.Task) delete byId[row.Task.id];
+    else if (row?.Draft) drafts.delete(key);
+    rows.delete(key);
+  }
+  for (const [key, row] of change.set) {
+    rows.set(key, row);
+    if (row.Task) byId[row.Task.id] = row.Task;
+    else if (row.Draft) drafts.set(key, { id: key.slice(key.indexOf(":") + 1), ...row.Draft });
+  }
+  const kinds = new Set([...change.gone, ...change.set.map(([key]) => key)].map((key) => key.split(":")[0]));
+  const touched = (kind) => view === null || kinds.has(kind);
+  view = {
+    ...rows.get("harness")?.Harness,
+    as_of: change.as_of,
+    seq: Number(change.as_of.split(".")[1]),
+    tasks: touched("task") ? Object.values(byId).sort(order) : view.tasks,
+    queue: rows.get("queue")?.Queue ?? [],
+    drafts: touched("draft") ? [...drafts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, d]) => d) : view.drafts,
+    roles: rows.get("harness")?.Harness.roles ?? [],
+  };
+}
+// The tab's rows came from another replica, which knew none of these.
+export function forgetRows() { rows.clear(); drafts.clear(); byId = {}; view = null; }
+
 export let graph = { nodes: new Map(), edges: [], comps: [] };
 
 // What a task is doing, as the map shows it: classes for its dot, and the
@@ -73,7 +91,7 @@ export function look(t) {
 export const shortName = (t) => { const o = byId[parentOf(t)]; return o && t.name.startsWith(o.name + "-") ? t.name.slice(o.name.length + 1) : t.name; };
 export const glyph = (t) => (t.role || t.name || "?").trim()[0].toUpperCase();
 // Tasks in the order they were created.
-export const order = (a, b) => a.created.seq - b.created.seq;
+export const order = (a, b) => a.created.seq - b.created.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 export const isDone = (t) => t.waiting?.kind === "done";
 // A resume Max made of one of his own chats: the same chat, continued.
 const chained = (t) => t.origin === "resume" && !t.owner && byId[t.from] && !byId[t.from].owner;
@@ -158,8 +176,7 @@ export const cardStatus = (c) => `Finished ${ago(c.last)} ago`;
 // abandoned).
 const lifeOf = (t) => (chained(t) ? lifeOf(byId[t.from]) : t.id);
 export function derive(openId) {
-  byId = Object.fromEntries(view.tasks.map((t) => [t.id, t]));
-  const tasks = [...view.tasks].sort(order);
+  const tasks = view.tasks;
   const nodes = new Map();
   const add = (n) => { nodes.set(n.id, n); return n; };
   for (const t of tasks) {

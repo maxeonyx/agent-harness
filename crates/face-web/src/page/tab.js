@@ -120,7 +120,6 @@ class Replica {
       const { out } = tabCall("down", m.data, this.h);
       if (out.error) return fail("reading a message from the brain", out.error);
       if (out.live) return liveArrived(out.live.live);
-      const fresh = m.data.startsWith('{"View"');
       this.persist();
       this.waiting = this.waiting.filter((w) => {
         const s = this.status(w.n);
@@ -128,7 +127,7 @@ class Replica {
         w.ok(s === "included" ? null : s.refused);
         return false;
       });
-      this.onView?.(fresh);
+      this.onView?.(out.fresh === true);
     };
     ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { setTimeout(() => this.reconnect(), 1000); } };
   }
@@ -150,7 +149,12 @@ class Replica {
   }
   send(up) { this.ws?.send(JSON.stringify(up)); this.link.sent(); }
   status(n) { return tabCall("status", undefined, this.h, n).out; }
-  view() { return tabCall("view", undefined, this.h).out; }
+  // The rows that changed since the last call: `{as_of, set, gone}`.
+  changed() {
+    const { out } = tabCall("changed", undefined, this.h);
+    if (out.error) throw new Error(`reading what changed in the view: ${out.error}`);
+    return out;
+  }
   next() { return tabCall("next", undefined, this.h).out; }
   records() { return tabCall("records", undefined, this.h).out; }
   settled() { return wasm.settled(this.h) === 1; }

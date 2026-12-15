@@ -26,7 +26,7 @@
 //! "ideally, we only need to implement something once".
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::rc::Rc;
@@ -143,10 +143,21 @@ impl Storage<Harness> for TabStore {
     }
 }
 
-/// One tab: its log and its replica of the brain's rows.
+/// The rows that changed since the embedding last asked: each row's
+/// current value, or that it is gone, as of `as_of`.
+#[derive(Serialize)]
+pub struct Changed<'a> {
+    pub as_of: Time,
+    pub set: Vec<(&'a FaceKey, &'a FaceRow)>,
+    pub gone: Vec<FaceKey>,
+}
+
+/// One tab: its log, its replica of the brain's rows, and which of those
+/// rows changed since the embedding last asked.
 pub struct Tab {
     log: Log<Harness, TabStore>,
     mirror: Mirror<FaceKey, FaceRow, Refusal>,
+    unseen: BTreeSet<FaceKey>,
     writes: Rc<RefCell<Vec<Write>>>,
 }
 
@@ -159,6 +170,7 @@ impl Tab {
         Tab {
             log,
             mirror: Mirror::default(),
+            unseen: BTreeSet::new(),
             writes,
         }
     }
@@ -195,7 +207,7 @@ impl Tab {
         if let harness_substrate::Down::Live(live) = down {
             return Some(live);
         }
-        self.mirror.apply::<Live>(down);
+        self.unseen.extend(self.mirror.apply::<Live>(down));
         if let Some(view) = self.mirror.view() {
             let standing = view.standing.clone();
             let Ok(()) = self.log.cover(&standing);
@@ -228,6 +240,25 @@ impl Tab {
 
     pub fn view(&self) -> Option<&View> {
         self.mirror.view()
+    }
+
+    /// The rows that changed since the last call, or since the tab opened:
+    /// `None` until a view has arrived. Taking them empties the set, so a
+    /// row that changes again is handed out again, with its newest value.
+    pub fn changed(&mut self) -> Option<Changed<'_>> {
+        let view = self.mirror.view()?;
+        let (mut set, mut gone) = (Vec::new(), Vec::new());
+        for key in std::mem::take(&mut self.unseen) {
+            match view.rows.get_key_value(&key) {
+                Some(row) => set.push(row),
+                None => gone.push(key),
+            }
+        }
+        Some(Changed {
+            as_of: view.as_of,
+            set,
+            gone,
+        })
     }
 
     /// The writes made since the last call, for the embedding to make
