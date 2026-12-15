@@ -346,11 +346,13 @@ export function buildCompose(id) {
   box.dataset.key = id;
   box.spellcheck = true;
   box.value = prev = drafts.get(id);
-  // Beside the box, what Max presses most: attach, dictate and send.
+  // Beside the box, what Max presses most: attach, dictate and send. A
+  // chat's dictation is its blob's microphone (`log.js`); only a new chat,
+  // with no blob yet, dictates from here.
   const side = el("div", "side");
   const file = el("input"); file.type = "file"; file.multiple = true; file.hidden = true;
   const clip = icon("attach", "clip", "Attach");
-  const mic = icon("mic", "mic", "Dictate"); mic.hidden = !can.dictation;
+  const mic = icon("mic", "mic", "Dictate"); mic.hidden = !can.dictation || id !== NEW;
   const send = icon("send", "go send");
   send.append(el("span", "word"));
   side.append(file, clip, mic, send);
@@ -701,8 +703,8 @@ registerProcessor("pcm", class extends AudioWorkletProcessor {
   }
 });`], { type: "application/javascript" }));
 
-// The mic, the sample and the log's blob share it: each starts it, and
-// each stops it. One is live from the press that starts it, while the
+// A new chat's mic, the sample and a chat's blob share it: each starts it,
+// and each stops it. One is live from the press that starts it, while the
 // microphone opens, so a second press stops it; and a press while one
 // finishes starts the next once its last words are in.
 export async function dictate(sample) {

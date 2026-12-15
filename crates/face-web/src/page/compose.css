@@ -1,8 +1,8 @@
   /* What Max writes: the full width of the card, with only a line above it.
      Staged parts sit at its top, each above a divider, and the words he
-     types below them; they scroll as one, under attach, dictate and send,
-     stacked at its right. Its bottom edge is a strip of sections: what went
-     wrong, and the model and effort. */
+     types below them; they scroll as one, under attach and send (and a new
+     chat's dictate between them), stacked at its right. Its bottom edge is
+     a strip of sections: what went wrong, and the model and effort. */
   .compose { padding: 0; }
   .compose .box { background: var(--white); border-top: 1px solid var(--line); border-radius: 0 0 calc(var(--r) - 1px) calc(var(--r) - 1px); }
   /* An agent's finished work, in place of the box: one quiet line. */
