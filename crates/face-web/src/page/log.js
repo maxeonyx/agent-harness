@@ -752,9 +752,9 @@ async function moveBack(to) {
   if (blocked) return say(`Version: ${blocked}`, true);
   if (!to) return;
   if (working(t)) {
-    const why = await act(halt(t));
-    if (why) return say(`Version: ${why}`, true);
     s.back = to;
+    const why = await act(halt(t));
+    if (why) { s.back = null; say(`Version: ${why}`, true); }
     return;
   }
   const why = await act({ Task: [t.id, { Moved: { Back: { to } } }] });
