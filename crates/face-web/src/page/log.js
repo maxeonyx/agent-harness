@@ -299,8 +299,19 @@ function entry(s, into, e, index, t, parent, only) {
 // by its name and the first line of what it says it does, opened to the rest
 // and its parameters.
 function rootEntry(e) {
-  const system = parse(e.system), tools = parse(e.tools) || [];
+  const tools = parse(e.tools) || [];
   const d = fold(el("span", "what", `System prompt and ${tools.length} tools`), el("span", "n", modelName(e.model)));
+  // Folded it shows only its head, so the rest is drawn the first time it opens.
+  let drawn = false;
+  $(".head", d).addEventListener("click", () => {
+    if (drawn) return;
+    drawn = true;
+    try { rootBody(d, e, tools); } catch (err) { d.append(broken(`the system prompt and tools of entry ${e.id}`, err)); }
+  });
+  return d;
+}
+function rootBody(d, e, tools) {
+  const system = parse(e.system);
   for (const b of Array.isArray(system) ? system : [{ text: e.system || "" }]) {
     const section = markdown(b.text || "");
     section.classList.add("section");
@@ -313,7 +324,6 @@ function rootEntry(e) {
     detail.append(params(input_schema || rest));
     d.append(foldRow(name, first, "", detail));
   }
-  return d;
 }
 // A tool's parameters, each by its name and what it is for, a list of
 // records by the fields of each.

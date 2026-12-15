@@ -11,7 +11,9 @@ export const el = (tag, cls, text) => {
   return e;
 };
 export const svgEl = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag);
-export const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+// One formatter for every time shown: making one is most of formatting a time.
+const hourMinute = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
+export const clock = (ms) => { const d = new Date(ms); return isNaN(d) ? String(d) : hourMinute.format(d); };
 // A moment hours or days away, always with its day: "Mon 11:00".
 export const when = (ms) => `${new Date(ms).toLocaleDateString([], { weekday: "short" })} ${clock(ms)}`;
 export const ago = (ms) => {
