@@ -317,7 +317,14 @@ function measure(text, font) {
   }
   return widths.get(k);
 }
-export function remeasure() { widths.clear(); }
+// Faces that arrived: whether the map measures with any of them, and if so
+// the widths forgotten.
+export function remeasure(faces) {
+  const fonts = `${SERIF},${SANS}`.split(",").map((f) => f.trim().replace(/^["']|["']$/g, ""));
+  if (!faces.some((f) => fonts.includes(f.family.replace(/^["']|["']$/g, "")))) return false;
+  widths.clear();
+  return true;
+}
 // How far a node reaches, from its centre: across (its label to the right)
 // and along the flow, and where lines meet it.
 function extent(n) {
