@@ -324,7 +324,7 @@ vec4 ring(vec4 c, vec3 b, float age, float unit) {
 // holds it at 4 px a unit with a 4-unit margin, as the distance from its
 // fill or its 2-unit stroke.
 vec4 icon(vec4 c, vec4 b, float a, float cell, vec3 col, float unit) {
-  if (b.w <= 0.) return c;
+  if (b.w <= 0. || b.z < .005) return c;
   float s = b.z * 1.15 / 24., cs = cos(a), sn = sin(a);
   vec2 q = mat2(cs, -sn, sn, cs) * (p - b.xy) / s + 12.;
   float d = sdf(cell, (q + 4.) * 4.) / 4.;
