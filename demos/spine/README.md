@@ -4,7 +4,7 @@
 demos/spine/run.sh
 ```
 
-It runs brains on the scripted model (no cost; each message is a script) on one database, `target/spine-demo/brain.sqlite`, on port 4398 (`PORT=` for another), and plays two of Max's tabs, his PC and his phone, with the same `harness-face-tab` the page runs as wasm. Each tab is a replica with its own log: it says records, ships them over `wss://…/link?replica=<id>` (TLS checked against the dev CA, no bypass), and reads the brain's verdict on each from its own standing, in the view the brain ships it. It takes about half a minute.
+It runs brains on the scripted model (no cost; each message is a script) on one database, `target/spine-demo/brain.sqlite`, on port 4398 (`PORT=` for another), and plays two of Max's tabs, his PC and his phone, with the same `harness-face-tab` the page runs as wasm. Each tab is a replica with its own log: it says records, ships them over `ws://127.0.0.1:PORT/link?replica=<id>`, and reads the brain's verdict on each from its own standing, in the view the brain ships it. It takes about half a minute.
 
 What it shows, in order:
 

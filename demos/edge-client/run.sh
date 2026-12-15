@@ -32,7 +32,7 @@ drive up "${MODEL:-sonnet/low}" \
   --browser 'browser:max=keeper:fake-pc/maxeonyx@gmail.com' \
   --browser 'browser:kibra=keeper:no-keeper.invalid/Kibra'
 port=$(cat "$at/port")
-c() { curl -sS --resolve "mx-hv-mj.local:$port:127.0.0.1" "https://mx-hv-mj.local:$port$1"; }
+c() { curl -sS "http://127.0.0.1:$port$1"; }
 mandate='Open a tab of your own at https://example.com, then with one script list every tab you can use (its name, whose, title, url). Pass your tab to Max, and say what you found in one short paragraph.'
 
 for role in browser-max browser-kibra; do

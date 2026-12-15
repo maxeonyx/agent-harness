@@ -53,9 +53,9 @@ left() {
   done
   [ -n "$any" ] || echo "          (none)"
 }
-c() { curl -sS --resolve "mx-hv-mj.local:$port:127.0.0.1" "$@"; }
+c() { curl -sS "$@"; }
 say() { printf "%6.1fs  %s\n" "$(awk "BEGIN { print $(date +%s.%N) - $start }")" "$*"; }
-q() { c "https://mx-hv-mj.local:$port/view" | jq -r "$1"; }
+q() { c "http://127.0.0.1:$port/view" | jq -r "$1"; }
 root='.rows[] | .Task // empty | select(.owner == null)'
 # Max abandons the root at a tab, with $1 ms to finish.
 abandon() { target/release/examples/act "$port" abandon "$chat" "$1" | sed 's/^/          the brain: /'; }

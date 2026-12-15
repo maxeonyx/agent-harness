@@ -29,7 +29,7 @@ What to do on the page:
 A run on Sonnet at low effort at 04:32 NZDT on 2026-10-18, with nobody at the page: 11 requests, the report 25 s after the chat started. What the script prints: the brain's link, then the orchestrator's chat once it waits on you (`drive log`, each tool result cut short).
 
 ```
-brain dev-process on https://mx-hv-mj.local:4470/ (pid 2429793; every role on sonnet/low)
+brain dev-process on http://localhost:4470/ (pid 2429793; every role on sonnet/low)
 log …/.drive.ignore/dev-process/brain.log
 end it with: node dev/drive.mjs down --brain dev-process
 Max's turn since 04:32:24

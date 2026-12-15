@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 view=${1:-$here/view.ignore.json}
 if [ -z "${1:-}" ]; then
-  curl -skf https://localhost:4320/view -o "$view"
+  curl -sf http://127.0.0.1:4320/view -o "$view"
   echo "Saved the home brain's /view to $view"
 fi
 node "$here/capture.mjs" "$view" "$here/areas.ignore.json"

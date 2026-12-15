@@ -46,7 +46,7 @@ step "relaunch onto $next, asking for the page every 200 ms"
 since=$(date '+%Y-%m-%d %H:%M:%S')
 while sleep 0.2; do
     printf '%s %s\n' "$(date +%T.%N | cut -c1-12)" \
-        "$(curl -sk -o /dev/null -m 5 -w '%{http_code} %{time_total}s' "https://localhost:$port/" || true)"
+        "$(curl -s -o /dev/null -m 5 -w '%{http_code} %{time_total}s' "http://127.0.0.1:$port/" || true)"
 done > "$work/requests.log" &
 asking=$!
 "$work/clone/dev/serve" "$name" "$port"

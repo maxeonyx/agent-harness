@@ -17,7 +17,7 @@ file=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit
 step() { printf '\n== %s\n' "$*"; }
 serves() {
     for _ in $(seq 60); do
-        source=$(curl -sk --max-time 2 "https://localhost:$port/view" | jq -r .rows.harness.Harness.source 2>/dev/null) || true
+        source=$(curl -s --max-time 2 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source 2>/dev/null) || true
         [[ -n $source && $source != null ]] && break
         sleep 0.5
     done

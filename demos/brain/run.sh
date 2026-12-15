@@ -27,7 +27,7 @@ echo "chat $chat"
 # Kill it while a check.sh is running: a bash call, which may not be rerun.
 # The face's view, read as the page reads it.
 running_check() {
-  curl -sS --resolve "mx-hv-mj.local:$port:127.0.0.1" "https://mx-hv-mj.local:$port/view" |
+  curl -sS "http://127.0.0.1:$port/view" |
     jq -e '[.rows[] | .Task // empty | .waiting.calls[]? | select(.tool == "bash" and (.input | contains("check.sh")))] | length > 0' >/dev/null
 }
 until running_check 2>/dev/null; do sleep 0.2; done

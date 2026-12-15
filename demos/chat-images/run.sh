@@ -40,13 +40,13 @@ for i in $(seq 1 11); do
   drive settle "$chat" --timeout 120 >/dev/null
 done
 port=$(cat .drive.ignore/chat-images/port)
-echo "== /context/$chat: $(curl -sk "https://localhost:$port/context/$chat" | wc -c) bytes, for $(cat "$dir"/art*.png | wc -c) bytes of images"
+echo "== /context/$chat: $(curl -s "http://127.0.0.1:$port/context/$chat" | wc -c) bytes, for $(cat "$dir"/art*.png | wc -c) bytes of images"
 count='(() => { const i = [...document.querySelectorAll(".log img")]; return `${i.filter((x) => x.getAttribute("src")).length} of ${i.length} images fetched; every one ${i.every((x) => x.getAttribute("width") === "800" && x.getAttribute("height") === "800") ? "is" : "is not"} 800x800 from the start`; })()'
 drive page open "$chat" text "Line 40 of 40" sleep 1500 eval "$count" \
   eval 'document.querySelector(".scroll").scrollTop = 0' sleep 1500 eval "$count" 2>&1 | grep '^"'
-entry=$(curl -sk "https://localhost:$port/context/$chat" | python3 -c 'import json,sys; print(next(e["id"] for e in json.load(sys.stdin) if "/image/" in (e.get("content") or "")))')
+entry=$(curl -s "http://127.0.0.1:$port/context/$chat" | python3 -c 'import json,sys; print(next(e["id"] for e in json.load(sys.stdin) if "/image/" in (e.get("content") or "")))')
 for at in "$entry/0" "$entry/1" "nonsense/0"; do
-  echo "== /image/${at:0:8}…${at: -2}: $(curl -sk -o /dev/null -w '%{http_code} %{content_type}, %{size_download} bytes' "https://localhost:$port/image/$at")"
+  echo "== /image/${at:0:8}…${at: -2}: $(curl -s -o /dev/null -w '%{http_code} %{content_type}, %{size_download} bytes' "http://127.0.0.1:$port/image/$at")"
 done
 echo "== the chat: the link above, then #$chat"
 echo "end it with: node dev/drive.mjs down --brain chat-images"

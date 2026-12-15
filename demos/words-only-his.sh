@@ -136,7 +136,7 @@ up() { drive up scripted --offer "transcripts=$offer" >/dev/null; }
 up
 
 view() {
-  curl -sk "https://127.0.0.1:$(cat "$at/port")/view" | jq -c '.rows.harness.Harness.outside | {sayings, whose: .whose["opencode.demo-box"]}'
+  curl -s "http://127.0.0.1:$(cat "$at/port")/view" | jq -c '.rows.harness.Harness.outside | {sayings, whose: .whose["opencode.demo-box"]}'
 }
 until_view() {
   for _ in $(seq 300); do
@@ -173,12 +173,12 @@ expect() { # WHAT JQ
 
 # Each send held out of his words, as `/words` lists it.
 held() {
-  curl -sk "https://127.0.0.1:$(cat "$at/port")/words" |
+  curl -s "http://127.0.0.1:$(cat "$at/port")/words" |
     jq -r '.held[] | [.places[0].thing.name, (.whose.who | tostring), (.words[:28] | tojson), (if .was_his then "his until \(.because | sub(".*session:"; ""))" else "" end), .whose.evidence] | @tsv'
 }
 expect_held() { # WHAT JQ over /words
   local out
-  out=$(curl -sk "https://127.0.0.1:$(cat "$at/port")/words")
+  out=$(curl -s "http://127.0.0.1:$(cat "$at/port")/words")
   echo "$out" | jq -e "$2" >/dev/null || { echo "NOT AS EXPECTED: $1" >&2; echo "$out" | jq -c . >&2; exit 1; }
 }
 # Another session opened by "hi", appended to the database as OpenCode
@@ -278,4 +278,4 @@ expect "his new message taken" \
   '.sayings == 15 and .whose == {"Max": 15, "Program": 3, "Agent": 2, "Unknown": 5}'
 expect_held "the torn message still listed" \
   '[.unreadable[] | [.session, .entry, .why]] == [["opencode.demo-box/session:ses_boat", "msg_torn", "not an entry"]]'
-curl -sk "https://127.0.0.1:$(cat "$at/port")/words" | jq -c '.unreadable[]'
+curl -s "http://127.0.0.1:$(cat "$at/port")/words" | jq -c '.unreadable[]'

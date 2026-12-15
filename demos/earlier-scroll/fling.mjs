@@ -16,8 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const [port, chat, width, how, shot] = process.argv.slice(2);
-const base = `https://localhost:${port}`;
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+const base = `http://127.0.0.1:${port}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const get = async (p) => (await fetch(base + p)).json();
 
@@ -43,7 +42,7 @@ const scratch = path.join(import.meta.dirname, "../../.drive.ignore/earlier-scro
 fs.mkdirSync(scratch, { recursive: true });
 const profile = fs.mkdtempSync(path.join(scratch, "chrome-"));
 const phone = +width < 600, height = phone ? 844 : 900;
-const chrome = spawn(path.join(cache, build, "chrome-linux64/chrome"), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--ignore-certificate-errors", "--no-first-run", "--hide-scrollbars", `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
+const chrome = spawn(path.join(cache, build, "chrome-linux64/chrome"), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
 const portFile = path.join(profile, "DevToolsActivePort");
 for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
 const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];

@@ -17,7 +17,7 @@ at=.drive.ignore/$brain
 port=$(cat "$at/port")
 dir=$PWD/$at/dir
 mkdir -p "$dir"
-trouble() { curl -sk "https://localhost:$port/view" | jq -c --arg id "$1" '.. | objects | select(.id? == $id and has("trouble")) | {failures, trouble, outcome}' | head -1; }
+trouble() { curl -s "http://127.0.0.1:$port/view" | jq -c --arg id "$1" '.. | objects | select(.id? == $id and has("trouble")) | {failures, trouble, outcome}' | head -1; }
 
 echo "== a chat whose request the provider refuses with 503, six times over"
 chat=$(drive chat chat "$dir" 'flaky 503x6 say Back, after the provider came back.')

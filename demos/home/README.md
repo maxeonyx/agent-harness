@@ -4,7 +4,7 @@
 demos/home/run.sh
 ```
 
-Then open https://mx-hv-mj.local:4320. It is `dev/serve home 4320`: one long-lived brain, the durable user unit `harness-home` (it comes back after a crash and at boot), on the build of this clone's commit (a tree with uncommitted changes is refused), with one database kept in `~/.local/share/agent-harness/home/`. Run it again after a commit and the new build takes over the same database, so everything you started carries on. Another brain: `NAME=try PORT=4460 demos/home/run.sh`; its log: `journalctl --user -u harness-home`; stop it: `systemctl --user stop harness-home` (until the next boot; `disable --now` for good). A brain already serving 4320 under another unit has to stop first, or `dev/serve` refuses the port.
+Then open http://localhost:4320. It is `dev/serve home 4320`: one long-lived brain, the durable user unit `harness-home` (it comes back after a crash and at boot), on the build of this clone's commit (a tree with uncommitted changes is refused), with one database kept in `~/.local/share/agent-harness/home/`. Run it again after a commit and the new build takes over the same database, so everything you started carries on. Another brain: `NAME=try PORT=4460 demos/home/run.sh`; its log: `journalctl --user -u harness-home`; stop it: `systemctl --user stop harness-home` (until the next boot; `disable --now` for good). A brain already serving 4320 under another unit has to stop first, or `dev/serve` refuses the port.
 
 What to do:
 
@@ -20,7 +20,7 @@ What the agents get is decided by the files in `roles/`: each role's prompt, mod
 
 The model and dictation use the harness's own claude.ai login, which it keeps fresh. It lives in the home brain's database, and every brain on the machine uses it. To sign in once, on the page: **Sign in** along the bottom opens claude.ai in a new tab and a box on the page; approve there, and paste the code claude.ai shows into the box. Or from a shell: `cargo run -q -p harness-provider --bin harness-api -- login` prints the URL, and `... -- login CODE` finishes it. Until then every task waits, and says so.
 
-It serves with the shared wildcard certificate in `~/.config/dev-certs/shared-local/` and accepts only this machine and the Windows host (the default route's gateway).
+It serves plain HTTP on 127.0.0.1 and answers only this machine: another device reaches it through a proxy on the machine that terminates TLS (`demos/deploy`).
 
 On a machine with no microphone, `SAMPLE=1 demos/home/run.sh` offers **Dictate the sample**, which streams `sample.wav` (13 s of Piper speech) to the dictation endpoint at real time (`demos/phone` dictates it in a headless page), and `speak.sh` regenerates the recording from `sample.txt`.
 

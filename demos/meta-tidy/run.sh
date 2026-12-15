@@ -58,7 +58,7 @@ PY
 chat=$(drive chat orchestrator "$repo" "$mandate")
 drive settle "$chat" --timeout 90 >/dev/null
 port=$(cat .drive.ignore/meta-tidy/port)
-context() { curl -sk "https://localhost:$port/context/$1"; }
+context() { curl -s "http://127.0.0.1:$port/context/$1"; }
 first=$(context "$chat" | grep -o 'max-[0-9a-f]\{8\}' | head -1)
 resume=$(python3 - "$first" <<'PY'
 import json, sys
@@ -68,13 +68,13 @@ PY
 drive say "$chat" "$resume" >/dev/null
 drive settle "$chat" --timeout 60 >/dev/null
 drive log "$chat"
-eng=$(curl -sk "https://localhost:$port/view" | jq -r '.rows[] | .Task? | select(.name == "eng") | .id' | head -1)
+eng=$(curl -s "http://127.0.0.1:$port/view" | jq -r '.rows[] | .Task? | select(.name == "eng") | .id' | head -1)
 echo "== The engineer, stopped mid-sleep, ends its tidy-up turn with compact_and_report:"
 drive log "$eng"
 echo "== The roles in the orchestrator's instructions:"
 context "$chat" | jq -r '.[0].system | fromjson | .[].text | select(contains("The roles you can start fresh"))' \
   | grep -A4 '^The roles you can start fresh'
-helper=$(curl -sk "https://localhost:$port/view" | jq -r '.rows[] | .Task? | select(.name == "helper" and .origin == "resume") | .id' | head -1)
+helper=$(curl -s "http://127.0.0.1:$port/view" | jq -r '.rows[] | .Task? | select(.name == "helper" and .origin == "resume") | .id' | head -1)
 echo "== The resumed helper's messages from its spawn: the quote, then its mandate. It quotes Max's first message ($first):"
 context "$helper" | jq -r '.[-3:-1][] | .content | fromjson | map(.text) | join("\n")' | cut -c1-160
 echo "== spawn's schema, for the orchestrator and for the engineer (which starts nothing fresh):"

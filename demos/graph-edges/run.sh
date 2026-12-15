@@ -47,4 +47,4 @@ p=$(drive chat chat "$PWD/$at/p" "Pips
 $steps")
 drive settle "$p" >/dev/null
 
-echo "Open https://mx-hv-mj.local:$port/ (Waits is #$w, Hi #$h, Pips #$p); end it with: node dev/drive.mjs down --brain edges"
+echo "Open http://localhost:$port/ (Waits is #$w, Hi #$h, Pips #$p); end it with: node dev/drive.mjs down --brain edges"

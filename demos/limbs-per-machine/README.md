@@ -19,7 +19,7 @@ The brain stays up after; end it with `node dev/drive.mjs down --brain limbs-per
 A run at 23:32 NZDT on 2026-10-30, with this clone's path shortened to `…/` and lines cut at 200 characters.
 
 ```
-brain limbs-per-machine on https://mx-hv-mj.local:4386/ (pid 136874; every role on scripted)
+brain limbs-per-machine on http://localhost:4386/ (pid 136874; every role on scripted)
 log …/.drive.ignore/limbs-per-machine/brain.log
 end it with: node dev/drive.mjs down --brain limbs-per-machine
 
@@ -55,7 +55,7 @@ agent: A carried on
 agent: C wrote
 
 == a child whose branch can't be made waits with git's words; the others carried on
-child a893e61c2a7893d4.40.1 "badbranch": starting mx-hv-mj; mx-hv-mj failed: git checkout --quiet --no-track -b x origin/nope: fatal: 'origin/nope' is not a commit and a branch 'x' cannot be created f
+child a893e61c2a7893d4.40.1 "badbranch": starting HOST; HOST failed: git checkout --quiet --no-track -b x origin/nope: fatal: 'origin/nope' is not a commit and a branch 'x' cannot be created f
 
 end it with: node dev/drive.mjs down --brain limbs-per-machine
 ```

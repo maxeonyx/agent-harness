@@ -25,7 +25,7 @@ tool wait {\"until\": \"all\", \"summary\": \"wait for the kids\"} tool compact_
 drive settle "$k" >/dev/null
 
 echo "== Kids's legs"
-curl -sk "https://localhost:$port/view" | jq -r --arg k "$k" '
+curl -s "http://127.0.0.1:$port/view" | jq -r --arg k "$k" '
   [.rows[] | .Task? | select(.)] as $tasks |
   ($tasks | map({key: .id, value: (if .id == $k then "Kids" else .name end)}) | from_entries) as $names |
   def cut: gsub("(?<x>[0-9a-f]{8})[0-9a-f]{56}"; .x) |
@@ -33,4 +33,4 @@ curl -sk "https://localhost:$port/view" | jq -r --arg k "$k" '
   $tasks[] | select(.id == $k) | .legs[] |
   "  \(.key | cut)" + (if .on == [] then "" else "  <- " + ([.on[] | if .leg then (.leg | cut) else "work \(.work)" end] | join(", ")) end)'
 echo
-echo "Open https://mx-hv-mj.local:$port/#$k; end it with: node dev/drive.mjs down --brain carry"
+echo "Open http://localhost:$port/#$k; end it with: node dev/drive.mjs down --brain carry"

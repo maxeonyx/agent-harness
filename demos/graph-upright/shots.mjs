@@ -36,7 +36,7 @@ try {
       await page.route(/\/view(\?|$)/, (r) => r.abort());
       const layout = fs.readFileSync(file, "utf8");
       await page.route(/\/layout\.js$/, (r) => r.fulfill({ contentType: "text/javascript", body: layout }));
-      await page.goto(`https://localhost:${PORT}/`, { waitUntil: "load" });
+      await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "load" });
       await page.addStyleTag({ content: "#link, #marks, #gold, #bottom, #corner, #usage, #tip { display: none !important; }" });
       await page.waitForTimeout(2500);
       await page.evaluate(async (v) => {

@@ -11,7 +11,7 @@ node dev/drive.mjs up --brain $b
 dir=$PWD/.drive.ignore/$b/dir
 mkdir -p "$dir"
 port=$(cat .drive.ignore/$b/port)
-view() { curl -sk "https://127.0.0.1:$port/view"; }
+view() { curl -s "http://127.0.0.1:$port/view"; }
 opener=$(node dev/drive.mjs chat --brain $b orchestrator "$dir" "$(cat demos/open-chat/mandate.md)")
 node dev/drive.mjs settle --brain $b "$opener" >/dev/null
 node dev/drive.mjs log --brain $b "$opener"

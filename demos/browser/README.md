@@ -21,7 +21,7 @@ The browser is the limb's `browser` set, which launches Playwright's `chrome-hea
 A run at 04:33 NZDT on 2026-10-18 on Sonnet at low effort, with the headless shell the limb launched. Paths are shortened to `…/`; the brain's lines are cut at 170 characters, the rest at 200.
 
 ```
-brain browser on https://mx-hv-mj.local:4405/ (pid 2427662; every role on sonnet/low)
+brain browser on http://localhost:4405/ (pid 2427662; every role on sonnet/low)
 log …/.drive.ignore/browser/brain.log
 end it with: node dev/drive.mjs down --brain browser
 == Max asks a chat, in the chat role:

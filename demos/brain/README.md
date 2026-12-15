@@ -31,7 +31,7 @@ A run on the scripted model at 04:25 NZDT on 2026-10-18, each line cut at 150 ch
 
 ```
 == launch 1: the orchestrator starts on demos/brain/script.md, every role on scripted
-brain brain on https://mx-hv-mj.local:4440/ (pid 2424397; every role on scripted)
+brain brain on http://localhost:4440/ (pid 2424397; every role on scripted)
 log …/.drive.ignore/brain/brain.log
 end it with: node dev/drive.mjs down --brain brain
 chat cc2115f03aebe96f.1.1
@@ -42,7 +42,7 @@ harness-brain 57c11971892a+dirty
     0.0s e548841920b622e7.1  limb user defined
     0.0s e548841920b622e7.1  limb browser defined
     0.0s e548841920b622e7.1  limb roles defined
-face: https://mx-hv-mj.local:4440
+face: http://127.0.0.1:4440
     0.0s e548841920b622e7.2  roles connected
     0.0s 1c747feae08f8ceb.1  environment browser defined
     0.0s 1c747feae08f8ceb.1  environment chat defined
@@ -106,7 +106,7 @@ face: https://mx-hv-mj.local:4440
 ** kill -9 the brain
 
 == launch 2: the same database and limbs, nothing else
-brain brain on https://mx-hv-mj.local:4440/ (pid 2424795; every role on scripted)
+brain brain on http://localhost:4440/ (pid 2424795; every role on scripted)
 log …/.drive.ignore/brain/brain.log
 end it with: node dev/drive.mjs down --brain brain
   act: tab fb068ee6eba43672 linked
@@ -114,7 +114,7 @@ end it with: node dev/drive.mjs down --brain brain
 included
 harness-brain 57c11971892a+dirty
     0.0s e548841920b622e7.41  brain launched, build df5b07bc35da
-face: https://mx-hv-mj.local:4440
+face: http://127.0.0.1:4440
     0.0s e548841920b622e7.42  …/target/brain-demo/repo connected
     0.0s 485c059a0d6f116c.4  …/target/brain-demo/repo described: 5 tools
     0.0s e548841920b622e7.44  …/target/brain-demo/repo-palindromes connected

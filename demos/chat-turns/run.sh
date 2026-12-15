@@ -18,7 +18,7 @@ at() { TZ=Pacific/Auckland date +%T; }
 drive down --wipe >/dev/null
 drive up
 port=$(cat .drive.ignore/chat-turns/port)
-view() { curl -sk "https://localhost:$port/view"; }
+view() { curl -s "http://127.0.0.1:$port/view"; }
 id_of() { view | jq -r --arg n "$1" '.rows[] | .Task? // empty | select(.name == $n) | .id'; }
 # What a task waits on, and the background work it still owns.
 state() {

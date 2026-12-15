@@ -3,7 +3,7 @@
 //
 //   node demos/map-smooth/frames.mjs [--page DIR] [--view FILE] [--out FILE] [--only NAME] [--check] [--blobs] [--shots DIR]
 //
-// It needs a brain answering at $BRAIN (default https://localhost:4320,
+// It needs a brain answering at $BRAIN (default http://127.0.0.1:4320,
 // the home brain), read-only: its /view once (saved beside this file as
 // view.ignore.json and reused; --view FILE draws another), and its tab's
 // wasm, by its build. And Playwright's Chromium (~/.cache/ms-playwright),
@@ -36,10 +36,9 @@ const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt 
 const pageDir = path.resolve(opt("--page", path.join(repo, "crates/face-web/src/page")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
 const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check"), blobs = args.includes("--blobs");
-const HOME = process.env.BRAIN ?? "https://localhost:4320";
+const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 
 if (!fs.existsSync(viewFile)) {
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
   const r = await fetch(`${HOME}/view`);
   if (!r.ok) throw new Error(`GET ${HOME}/view: ${r.status}`);
   fs.writeFileSync(viewFile, await r.text());
@@ -59,7 +58,7 @@ function chrome() {
   return path.join(cache, b[0], "chrome-linux64/chrome");
 }
 const profile = fs.mkdtempSync(path.join(here, "chrome-profile.ignore-"));
-const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--ignore-certificate-errors",
+const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
   "--no-first-run", "--hide-scrollbars", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--disable-gpu --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
 const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
 process.on("exit", cleanup);
@@ -128,7 +127,6 @@ async function open(dev) {
 }
 let live = null;
 async function liveBuild() {
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
   return live ??= (await (await fetch(`${HOME}/`)).text()).match(/\/page\/([0-9a-f]{16})\//)[1];
 }
 async function evaluate(S, expression) {

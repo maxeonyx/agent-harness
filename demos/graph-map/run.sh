@@ -49,10 +49,10 @@ r=$(drive chat chat "$PWD/$at/r" "$root")
 drive settle "$r" >/dev/null
 
 echo "== Running work and who holds it"
-curl -sk "https://localhost:$port/view" | jq -r '
+curl -s "http://127.0.0.1:$port/view" | jq -r '
   [.rows[] | .Task? | select(.)] as $tasks |
   ($tasks | map({key: .id, value: .name}) | from_entries) as $names |
   $tasks[] | .work[]? | select(.ended == null) |
   "  \(.name): held by \($names[.holder] // .holder)"'
 echo
-echo "Open https://mx-hv-mj.local:$port/#$r; end it with: node dev/drive.mjs down --brain map"
+echo "Open http://localhost:$port/#$r; end it with: node dev/drive.mjs down --brain map"

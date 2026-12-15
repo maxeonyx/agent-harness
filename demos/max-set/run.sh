@@ -13,12 +13,12 @@ node dev/drive.mjs up --brain $b
 dir=$PWD/.drive.ignore/$b/dir
 mkdir -p "$dir"
 port=$(cat .drive.ignore/$b/port)
-view() { curl -sk "https://127.0.0.1:$port/view"; }
+view() { curl -s "http://127.0.0.1:$port/view"; }
 id() { view | jq -r --arg n "$1" '.rows | to_entries[] | select(.value.Task.name? == $n) | .value.Task.id'; }
 # What a task's root holds: its sets (from the tool names), whether it
 # offers `open_chat`, and whether its system prompt has the facing text.
 root() {
-  curl -sk "https://127.0.0.1:$port/context/$1" | jq -c --arg who "$2" '
+  curl -s "http://127.0.0.1:$port/context/$1" | jq -c --arg who "$2" '
     [.. | objects | select(.role? == "root")][0]
     | (.tools | fromjson | map(.name)) as $tools
     | { who: $who,
@@ -41,7 +41,7 @@ for n in "$chat" builder twin helper; do
 done
 echo
 echo "== the facing text in Max's chat's root"
-curl -sk "https://127.0.0.1:$port/context/$chat" | jq -r '[.. | objects | select(.role? == "root")][0].system
+curl -s "http://127.0.0.1:$port/context/$chat" | jq -r '[.. | objects | select(.role? == "root")][0].system
     | fromjson | map(.text) | join("\n\n") | split("\n\n")[] | select(test("Max.s\\. End|talk to him as you go"))'
 echo
 echo "end it with: node dev/drive.mjs down --brain $b"
