@@ -1168,9 +1168,7 @@ impl State {
         // everyone until their fold is built.
         if let Fact::Task(
             _,
-            TaskEvent::Drain(Drain::Abandon { said: Some(_), .. })
-            | TaskEvent::Close { .. }
-            | TaskEvent::Unsent(_),
+            TaskEvent::Drain(Drain::Abandon { said: Some(_), .. }) | TaskEvent::Close { .. },
         ) = fact
         {
             return false;
@@ -1609,6 +1607,19 @@ impl State {
             TaskEvent::Drain(Drain::Interrupt) => {
                 if self.unread_words(task).is_empty() {
                     return Err(Rejected::Read);
+                }
+            }
+            // Only his own words, and only while no request has read them.
+            TaskEvent::Unsent(delivery) => {
+                let delivered = self.deliveries.get(delivery).ok_or(Rejected::Unknown)?;
+                if delivered.delivery.to != id {
+                    return Err(Rejected::NotForTask);
+                }
+                if !self.unread_words(task).iter().any(|(d, _)| d == delivery) {
+                    return Err(match (&delivered.by, &delivered.delivery.content) {
+                        (Author::Max, Content::Words(_)) => Rejected::Read,
+                        _ => Rejected::Author,
+                    });
                 }
             }
             TaskEvent::Drain(Drain::ToMax { turn }) => {

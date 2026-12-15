@@ -1661,8 +1661,27 @@ impl Task {
                 }
                 Life::Done { .. } => return Err(Rejected::Finished),
             },
-            // Not folded yet: `State::authorised` refuses both from everyone.
-            TaskEvent::Close { .. } | TaskEvent::Unsent(_) => return Err(Rejected::NotForTask),
+            // Not folded yet: `State::authorised` refuses it from everyone.
+            TaskEvent::Close { .. } => return Err(Rejected::NotForTask),
+            TaskEvent::Unsent(delivery) => {
+                let taken = Input::Delivery(*delivery);
+                if !self.pending.contains(&taken) {
+                    return Err(Rejected::Read);
+                }
+                self.pending.retain(|p| *p != taken);
+                // The words were what moved it on, and nothing else waiting
+                // would: it waits for him again, as it did.
+                let moved = world.delivery(*delivery).map(|d| d.at.at) == Some(self.since);
+                if moved && self.phase() == Some(&Phase::Ready) && !self.wakes() {
+                    let stopped = self.head().and_then(|h| world.interrupted(h));
+                    if matches!(stopped, Some(Draining::Stopping)) {
+                        self.live_mut()?.owed_since.get_or_insert(at);
+                        self.enter(Phase::Stopped, at);
+                    } else {
+                        self.await_max(at);
+                    }
+                }
+            }
             TaskEvent::Expired => {
                 let live = self.live_mut()?;
                 let Some(Draining::Abandoning(stopping)) = &mut live.drain else {

@@ -231,6 +231,16 @@ export function renderOthers() {
 // words, which becomes the box's. Its Send moves the chat back there and
 // says them, as one fact; what he was typing stays a draft beside it.
 const editing = new Set(); // edit drafts this tab opened, until their rows arrive
+// Take back his words no request has read: they leave the task, and go
+// back into his draft, staged ahead of what is staged there.
+export async function takeBack(session, delivery, content) {
+  const why = await act({ Task: [session, { Unsent: delivery }] });
+  if (why) return say(`Take back: ${why}`, true);
+  const words = parse(content);
+  const blocks = Array.isArray(words) ? words : [{ type: "text", text: content }];
+  change(session, { staged: [...blocks, ...draftContent(session).staged] });
+  if (box?.dataset.key === session) { renderParts(); autosize(); renderComposeState(byId[session]); box.focus(); }
+}
 export async function editMessage(session, at, text) {
   if (box?.dataset.key !== session || !at) return;
   const blocked = unmovable(byId[session]);

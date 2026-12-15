@@ -9,6 +9,7 @@ use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
 use harness_core::context::EntryId;
 use harness_core::context::{Began, Dep, Legs};
 use harness_core::delivery::Content;
+use harness_core::fact::Author;
 use harness_core::fact::Fact;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
@@ -488,7 +489,8 @@ fn work(state: &State, legs: &Legs) -> Value {
 
 /// What was delivered to the task that no request has rendered yet: Max's
 /// words and agents' messages the agent has not read, and a standard
-/// prompt (his Done, a stop).
+/// prompt (his Done, a stop). His own words carry their delivery's id, for
+/// him to take back.
 fn pending_words(state: &State, value: Text, t: &Task) -> Vec<Value> {
     t.pending
         .iter()
@@ -500,6 +502,7 @@ fn pending_words(state: &State, value: Text, t: &Task) -> Vec<Value> {
             Content::Words(words) => json!({
                 "at": d.at.at.0,
                 "content": text(value, *words),
+                "id": matches!(d.by, Author::Max).then_some(d.delivery.id),
             }),
             Content::Message(message) => json!({
                 "at": d.at.at.0,
