@@ -574,11 +574,16 @@ export function trouble(t) {
 // ─── The whole page, from the view ─────────────────────────────────────────
 let shownBefore = false;
 // The view folded into the map: what it is, where everything goes, drawn
-// again where that moved. Whether it moved.
+// again where that moved once its layouts have landed. Whether it moved.
 export async function rebuild() {
-  const changed = layout(openId, Date.now());
+  const plan = layout(openId, Date.now());
   foldWhenDue();
-  if (!changed) return false;
+  if (plan === null) return false;
+  await plan.ready;
+  return placed(plan);
+}
+function placed(plan) {
+  if (!plan.place()) return false;
   if (openId) setSeam(seamFor(openId) || seam);
   drawMap();
   return true;
@@ -598,16 +603,21 @@ function foldWhenDue(early = false) {
 // Each pass costs what changed: the layout is the same objects while its
 // input is, so the map is drawn again, and glides to where it now goes,
 // only when the layout or the open card's place (`seam`, which `target`
-// reads) is new; what the nodes show is read again every pass.
+// reads) is new; what the nodes show is read again every pass. While new
+// layouts are laid, the map shows what it showed, as it is now.
 let running = null, queued = null, glided = { positions: null, seam: null };
 export function refresh() {
   if (!view) return Promise.resolve();
   if (running) return queued ??= running.catch(() => {}).then(() => { queued = null; return refresh(); });
   running = (async () => {
     try {
-      // A card opening or closing finishes before the map moves under it.
-      await moving;
-      const changed = await rebuild();
+      await landed();
+      const plan = layout(openId, Date.now());
+      foldWhenDue();
+      if (plan?.waits) { dressNodes(); render(); }
+      if (plan !== null) await plan.ready;
+      await landed();
+      const changed = plan !== null && placed(plan);
       if (!changed) dressNodes();
       if (glided.positions !== positions || glided.seam !== seam) {
         glided = { positions, seam };
@@ -621,6 +631,10 @@ export function refresh() {
     }
   })();
   return running;
+}
+// A card opening, closing or moving lands before the map moves under it.
+async function landed() {
+  for (let m; m !== moving;) await (m = moving);
 }
 // A face that arrives after the labels were measured changes their widths;
 // a face only the card uses changes nothing on the map.

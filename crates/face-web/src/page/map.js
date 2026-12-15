@@ -1,5 +1,4 @@
 import { ago, when, windowSize } from "./base.js";
-import { layOut } from "./layout.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
 // The map is a graph of how contexts began, compacted, forked, spawned,
@@ -519,13 +518,54 @@ function input(c) {
 }
 export const nodesOf = (c) => input(c).ns;
 
+// Projects are laid out off the page's thread, by a few workers
+// (layout-worker.js), so a big project's layout never holds up a frame.
+// Each worker answers in the order it was asked; a project goes to the one
+// with the fewest nodes still to lay, and a project already being laid is
+// asked for once. A worker that fails fails everything it holds, and the
+// next project asked of it gets a new one.
+const POOL = Math.max(1, Math.min(4, (navigator.hardwareConcurrency ?? 2) - 1));
+const workers = [];
+const inflight = new Map();   // a project's layout input, as JSON -> its layout, landing
+function worker(i) {
+  const w = new Worker(new URL("./layout-worker.js", import.meta.url), { type: "module" });
+  const s = { w, jobs: [], size: 0 };
+  w.onmessage = (e) => { const j = s.jobs.shift(); s.size -= j.size; j.ok(e.data); };
+  w.onerror = w.onmessageerror = (e) => {
+    e.preventDefault();
+    w.terminate();
+    workers[i] = null;
+    const where = e.filename ? ` (${e.filename}:${e.lineno})` : "";
+    const why = new Error(`laying out the map in a worker: ${e.message ?? "its answer could not be read"}${where}`);
+    for (const j of s.jobs) j.no(why);
+  };
+  return s;
+}
+function lay(sig, size) {
+  if (inflight.has(sig)) return inflight.get(sig);
+  for (let i = 0; i < POOL; i++) workers[i] ??= worker(i);
+  const s = workers.reduce((a, b) => (b.size < a.size ? b : a));
+  const l = new Promise((ok, no) => s.jobs.push({ ok, no, size }));
+  s.size += size;
+  s.w.postMessage(sig);
+  inflight.set(sig, l);
+  const landed = () => inflight.delete(sig);
+  l.then(landed, landed);
+  return l;
+}
+
 // The folds at `now`, with the card `openId` open; then each project laid
-// out on its own (layout.js), and again only when its input changes.
-// Projects sit side by side in the order they began, PROJECT px apart,
-// their present rows on one line, y = 0. Finished projects' cards shelve
-// below. Whether anything moved.
+// out on its own, and again only when its input changes. Projects sit side
+// by side in the order they began, PROJECT px apart, their present rows on
+// one line, y = 0. Finished projects' cards shelve below.
+// Null when nothing would move; otherwise the layouts it `waits` for,
+// biggest first, `ready` once they have landed, and then `place()` puts
+// everything where it goes, unless a later call has been made since: the
+// map never shows a layout older than one it showed.
 const PROJECT = 56, CARD_H = 34;
+let asked = 0;
 export function layout(openId, now) {
+  const gen = ++asked;
   fold(openId, now);
   const parts = graph.comps.map((c) => {
     if (c.folded) {
@@ -535,21 +575,21 @@ export function layout(openId, now) {
     return { c, ...input(c) };
   });
   const sigs = [...parts.map((p) => p.sig), windowSize.w > 760];
-  if (sigs.length === shape.length && sigs.every((s, i) => s === shape[i])) return false;
+  if (sigs.length === shape.length && sigs.every((s, i) => s === shape[i])) return null;
+  const was = new Map(laid), landed = new Map();
+  const missing = parts.filter((p) => !p.c.folded && !was.has(p.sig)).sort((a, b) => b.ns.length - a.ns.length);
+  const ready = Promise.all(missing.map(async (p) => landed.set(p.sig, await lay(p.sig, p.ns.length))));
+  return { waits: missing.length > 0, ready, place: () => gen === asked && place(parts, sigs, was, landed) };
+}
+function place(parts, sigs, was, landed) {
   shape = sigs;
-  const was = new Map(laid);
   laid.clear();
   positions = new Map();
   routes = new Map();
   let x = 0, y1 = 0;
   for (const p of parts) {
     if (p.c.folded) continue;
-    let l = was.get(p.sig);
-    if (!l) {
-      l = layOut(p.ns);
-      l.x0 = Infinity; l.x1 = -Infinity; l.y1 = 0;
-      for (const n of p.ns) { const q = l.at.get(n.id); l.x0 = Math.min(l.x0, q.x - n.lo); l.x1 = Math.max(l.x1, q.x + n.hi); l.y1 = Math.max(l.y1, q.y + n.along / 2); }
-    }
+    const l = was.get(p.sig) ?? landed.get(p.sig);
     laid.set(p.sig, l);
     // Its boxes where it sits, dx to the right of its own frame, kept while
     // it sits there; its lines in its own frame, kept with it, so they are
