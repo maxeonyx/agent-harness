@@ -4,7 +4,7 @@
 //
 //   node demos/app-perf/deltas.mjs [--repo DIR] [--brain NAME] [--streams recorded,synthetic]
 //       [--record SECS] [--steps FILE] [--view FILE] [--every N] [--budget CLASS=MS,...]
-//       [--only cost|compare] [--keep]
+//       [--only cost|compare] [--motion] [--keep]
 //
 // The page's document, scripts and wasm come from a throwaway brain of the
 // clone at --repo (default: this one), started with `dev/drive.mjs up
@@ -62,6 +62,12 @@
 // second, measured before the Steps, p50, p95 and max, with the forced
 // layouts inside the message's task. `--budget appearance=8,...` fails the
 // run when a class's p95 over that second passes its budget.
+// With `--motion`, the cost's pages move as Max's does, so a Step's glide
+// runs its frames, and each class adds its frames in the 600 ms after it
+// (those that ran an animation frame): the script of each (its animation
+// frame callbacks) and the whole frame, p50/p95/max. A budget
+// `frame:structural-small=8` fails the run when a class's p95 script per
+// frame passes it.
 //
 // What it does not cover: that derive's picture is right (both pages run
 // the same derive), only that patching equals deriving from scratch; the
@@ -80,6 +86,7 @@ const brainName = opt("--brain", "deltas");
 const streams = opt("--streams", "recorded,synthetic").split(",");
 const every = +opt("--every", 8);
 const only = opt("--only", null);
+const motion = args.includes("--motion");
 const stepsFile = path.resolve(opt("--steps", path.join(here, "steps.ignore.jsonl")));
 const viewFile = path.resolve(opt("--view", path.join(here, "view.ignore.json")));
 const budgets = Object.fromEntries((opt("--budget", "") || "").split(",").filter(Boolean).map((b) => { const [k, v] = b.split("="); if (!(+v > 0)) throw new Error(`--budget ${b}: want CLASS=MS`); return [k, +v]; }));
@@ -401,14 +408,14 @@ const run = (cmd) => execFileSync("node", ["dev/drive.mjs", ...cmd, "--brain", b
 console.log(`brain: ${run(["up"]).split("\n")[0]}`);
 const HOME = `https://localhost:${fs.readFileSync(path.join(repo, ".drive.ignore", brainName, "port"), "utf8").trim()}`;
 const source = await (await fetch(`${HOME}/wiring`)).json();
-console.log(`page from ${repo} (${execFileSync("git", ["-C", repo, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim()}${execFileSync("git", ["-C", repo, "status", "--porcelain", "crates/face-web/src/page"], { encoding: "utf8" }).trim() ? "+dirty" : ""}, build ${source.build}); phone profile, reduced motion; load ${load()}`);
+console.log(`page from ${repo} (${execFileSync("git", ["-C", repo, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim()}${execFileSync("git", ["-C", repo, "status", "--porcelain", "crates/face-web/src/page"], { encoding: "utf8" }).trim() ? "+dirty" : ""}, build ${source.build}); phone profile, ${motion ? "motion for the cost" : "reduced motion"}; load ${load()}`);
 
 // A page in a context of its own, opened on `msg` (a View) at `clock`.
-async function pageOn(msg, clock) {
+async function pageOn(msg, clock, moving = false) {
   const { browserContextId } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
   const tab = await tabIn(ITS, browserContextId, PHONE, init(clock));
   tab.context = browserContextId;
-  await tab.S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await tab.S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: moving ? "no-preference" : "reduce" }] });
   await tab.S("Page.navigate", { url: `${HOME}/` });
   for (let i = 0; ; i++) {
     if (await evaluate(tab.S, `!!window.__links && __links.at(-1)?.readyState === 1`).catch(() => false)) break;
@@ -476,7 +483,7 @@ async function compareStream(stream, { skip = -1, quiet = false } = {}) {
 
 // ─── Cost ──────────────────────────────────────────────────────────────────
 async function costStream(stream) {
-  const tab = await pageOn(stream.open.msg, stream.open.clock);
+  const tab = await pageOn(stream.open.msg, stream.open.clock, motion);
   await wait(1500);
   const { events } = await traced(ITS, async () => {
     await evaluate(tab.S, `console.timeStamp("deltas idle")`);
@@ -489,6 +496,9 @@ async function costStream(stream) {
   });
   await close(tab);
   const { all, xs, tops } = mainThread(events);
+  // A task's animation frame callbacks' CPU, or null for a task that ran none.
+  const fires = xs.filter((e) => e.name === "FireAnimationFrame");
+  const script = (t) => { const fs = fires.filter((e) => e.ts >= t.ts && e.ts < t.end); return fs.length ? fs.reduce((a, e) => a + (e.tdur ?? e.dur) / 1000, 0) : null; };
   const stamps = all.filter((e) => e.name === "TimeStamp" && /^deltas step \d+$/.test(e.args?.data?.message ?? "")).map((e) => ({ i: +e.args.data.message.split(" ")[2], ts: e.ts }));
   if (stamps.length !== stream.steps.length) throw new Error(`${stream.name}: the trace holds ${stamps.length} of ${stream.steps.length} Steps' stamps`);
   // What the page costs with nothing arriving (its frames: the blobs move),
@@ -502,25 +512,38 @@ async function costStream(stream) {
     const task = tops.find((t) => t.ts <= ts && ts <= t.end);
     if (!task) throw new Error(`${stream.name}: no task holds Step ${i + 1}'s stamp`);
     const after = tops.filter((t) => t.ts >= task.ts && t.ts < end);
+    const frames = after.filter((t) => t !== task && t.ts < task.end + 6e5).map((t) => ({ t, script: script(t) })).filter((f) => f.script !== null);
     return { cls: stream.steps[i].cls, task: task.cpu, total: Math.max(task.cpu, after.reduce((a, t) => a + t.cpu, 0) - idle * (end - task.ts)), longest: Math.max(...after.map((t) => t.cpu)),
-      layouts: xs.filter((e) => e.name === "Layout" && e.ts >= task.ts && e.ts < task.end).length, bytes: stream.steps[i].msg?.length ?? 0 };
+      layouts: xs.filter((e) => e.name === "Layout" && e.ts >= task.ts && e.ts < task.end).length, bytes: stream.steps[i].msg?.length ?? 0,
+      frames: frames.map((f) => ({ script: f.script, cpu: f.t.cpu })) };
   });
 }
 function printCost(rows) {
   const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
   const f = (x) => x.toFixed(x < 10 ? 1 : 0);
+  const spread = (xs) => xs.length ? `${f(q(xs, .5))}/${f(q(xs, .95))}/${f(Math.max(...xs))}` : "none";
   const by = Map.groupBy(rows, (r) => r.cls);
   console.log(`cost per Step class, main-thread CPU ms (load ${load()}): the message's task p50/p95/max; with the second after it, less the page's idle cost, p50/p95/max; longest task; forced layouts in the message's task`);
   for (const [cls, rs] of by) {
     const t = rs.map((r) => r.task), w = rs.map((r) => r.total);
-    console.log(`  ${cls.padEnd(19)} ${String(rs.length).padStart(3)} Steps (${f(rs.reduce((a, r) => a + r.bytes, 0) / rs.length / 1e3)} kB each): task ${f(q(t, .5))}/${f(q(t, .95))}/${f(Math.max(...t))}; with after ${f(q(w, .5))}/${f(q(w, .95))}/${f(Math.max(...w))}; longest ${f(Math.max(...rs.map((r) => r.longest)))}; layouts ${rs.reduce((a, r) => a + r.layouts, 0)}`);
+    console.log(`  ${cls.padEnd(19)} ${String(rs.length).padStart(3)} Steps (${f(rs.reduce((a, r) => a + r.bytes, 0) / rs.length / 1e3)} kB each): task ${spread(t)}; with after ${spread(w)}; longest ${f(Math.max(...rs.map((r) => r.longest)))}; layouts ${rs.reduce((a, r) => a + r.layouts, 0)}`);
   }
-  for (const [cls, ms] of Object.entries(budgets)) {
-    const rs = by.get(cls);
-    if (!rs) { failed(`budget ${cls}: no Step of that class ran`); continue; }
-    const p95 = q(rs.map((r) => r.total), .95);
-    if (p95 > ms) failed(`budget ${cls}=${ms}: p95 ${f(p95)} ms`);
-    else console.log(`  budget ${cls}=${ms}: p95 ${f(p95)} ms, within`);
+  if (motion) {
+    console.log("frames in the 600 ms after each Step, with motion, main-thread CPU ms per frame: script p50/p95/max; whole frame p50/p95/max");
+    for (const [cls, rs] of by) {
+      const fr = rs.flatMap((r) => r.frames);
+      console.log(`  ${cls.padEnd(19)} ${String(fr.length).padStart(4)} frames: script ${spread(fr.map((x) => x.script))}; whole ${spread(fr.map((x) => x.cpu))}`);
+    }
+  }
+  for (const [key, ms] of Object.entries(budgets)) {
+    const frame = key.startsWith("frame:"), cls = frame ? key.slice(6) : key, rs = by.get(cls);
+    if (!rs) { failed(`budget ${key}: no Step of that class ran`); continue; }
+    if (frame && !motion) { failed(`budget ${key}: frames are measured only with --motion`); continue; }
+    const xs = frame ? rs.flatMap((r) => r.frames.map((x) => x.script)) : rs.map((r) => r.total);
+    if (!xs.length) { failed(`budget ${key}: no frame ran after a Step of that class`); continue; }
+    const p95 = q(xs, .95);
+    if (p95 > ms) failed(`budget ${key}=${ms}: p95 ${f(p95)} ms`);
+    else console.log(`  budget ${key}=${ms}: p95 ${f(p95)} ms, within`);
   }
 }
 
