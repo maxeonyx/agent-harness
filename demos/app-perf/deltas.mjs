@@ -1,0 +1,502 @@
+#!/usr/bin/env node
+// Whether the page patched by each Step equals a page opened fresh on the
+// same rows, and what each kind of Step costs the page's main thread.
+//
+//   node demos/app-perf/deltas.mjs [--repo DIR] [--brain NAME] [--streams recorded,synthetic]
+//       [--record SECS] [--steps FILE] [--view FILE] [--every N] [--budget CLASS=MS,...]
+//       [--only cost|compare] [--keep]
+//
+// The page's document, scripts and wasm come from a throwaway brain of the
+// clone at --repo (default: this one), started with `dev/drive.mjs up
+// --brain NAME` (default `deltas`) and ended afterwards unless --keep. So
+// to run it on another branch, run it with `--repo` naming that branch's
+// clone. The brain's own rows are never seen: an init script replaces the
+// page's `/link` socket with a replay socket the demo feeds, and drops
+// everything the page sends. Every page is a phone (390x844, DPR 2, touch,
+// CPU 4x) with reduced motion, in a browser context of its own, and its
+// `Date` frozen at the demo's clock, which the demo moves on purpose.
+//
+// Streams, each a View and then Steps:
+// - recorded: the home brain's messages to a tab, `--steps FILE` (default
+//   steps.ignore.jsonl here; `--record SECS`, or no such file, records it
+//   first, for SECS or 60 s, from the home brain at $HOME_BRAIN or
+//   https://localhost:4320, sending nothing, so the brain stores nothing
+//   of the link). The clock is each message's
+//   recorded time.
+// - synthetic: episodes made from a saved view (`--view FILE`, default
+//   view.ignore.json here, or without it the recorded stream's View), each a sequence of valid Steps: a state
+//   change, the biggest row resent, a new leg in a small family and in the
+//   biggest, a spawn, background work added, passed on and finished, a
+//   member becoming due, a task finishing and the clock moving past its
+//   fold, a parent renamed, a row gone and back, a dependency joining two
+//   families and then removed, the queue, harness and draft rows changed,
+//   set and gone, an as-of-only Step, and a relink (a whole View, rows
+//   changed and one gone, its keys shuffled) with a Step after it.
+//
+// Compare: a page is fed the stream; at each checkpoint (every synthetic
+// Step; every Nth recorded Step and the last) a second page is opened fresh
+// on the rows the demo itself accumulated from the stream, as one View,
+// and both are read in page context through the page's own modules:
+// rows, creation order, `byId`, the graph (nodes and projects, folds
+// included), each project's layout input (`nodesOf`), positions and
+// routes; and visible state: node elements (class, text, transform),
+// the SVG's non-empty paths in order (each one's pieces in any order: one
+// colour, so they draw the same), the offscreen marks with both
+// cameras made equal, title, gold list, bottom bar. It prints the first
+// difference. Episodes also check that they did what they say (a join puts
+// two tasks in one project, the fold crossing folds), so a stream that
+// changed nothing cannot pass. Self-test: two Steps (an appearance and a
+// structural one) are dropped from a page's feed in turn, and the compare
+// must report the row and the node elements that differ.
+//
+// Cost: a page fed each stream alone, traced. Per Step class
+// (appearance, big-row, structural, structural-small, structural-biggest,
+// relink), the main thread's CPU time (thread time, which the box's load
+// leaves alone) of the message's task, and of every task in the second
+// after it (the frames it caused) less what the page costs idle over a
+// second, measured before the Steps, p50, p95 and max, with the forced
+// layouts inside the message's task. `--budget appearance=8,...` fails the
+// run when a class's p95 over that second passes its budget.
+//
+// What it does not cover: that derive's picture is right (both pages run
+// the same derive), only that patching equals deriving from scratch; the
+// blobs' canvas (their state, letter and pips live in blobs.js, outside
+// the DOM); a fold that falls due with no Step after it (the page folds at
+// the next Step today, so the fold episode sends one); a card open.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { evaluate, launch, load, PHONE, tabIn, traced, mainThread, wait } from "./chromium.mjs";
+
+const here = path.dirname(new URL(import.meta.url).pathname);
+const args = process.argv.slice(2);
+const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
+const repo = path.resolve(opt("--repo", path.join(here, "../..")));
+const brainName = opt("--brain", "deltas");
+const streams = opt("--streams", "recorded,synthetic").split(",");
+const every = +opt("--every", 8);
+const only = opt("--only", null);
+const stepsFile = path.resolve(opt("--steps", path.join(here, "steps.ignore.jsonl")));
+const viewFile = path.resolve(opt("--view", path.join(here, "view.ignore.json")));
+const budgets = Object.fromEntries((opt("--budget", "") || "").split(",").filter(Boolean).map((b) => { const [k, v] = b.split("="); if (!(+v > 0)) throw new Error(`--budget ${b}: want CLASS=MS`); return [k, +v]; }));
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+const failures = [];
+const failed = (what) => { failures.push(what); console.log(`  FAIL ${what}`); };
+
+// ─── Inputs ────────────────────────────────────────────────────────────────
+if (opt("--record", null) || !fs.existsSync(stepsFile)) await record(+opt("--record", 60));
+async function record(secs) {
+  const home = process.env.HOME_BRAIN ?? "https://localhost:4320";
+  const id = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const lines = [];
+  const ws = new WebSocket(`${home.replace(/^http/, "ws")}/link?replica=${id}`);
+  ws.onmessage = (m) => { if (m.data) lines.push(JSON.stringify({ t: Date.now(), m: String(m.data) })); };
+  ws.onerror = (e) => { throw new Error(`recording from ${home}: ${e.message}`); };
+  await wait(secs * 1000);
+  ws.close();
+  if (!lines.length || !JSON.parse(lines[0]).m.startsWith('{"View"')) throw new Error(`recording from ${home}: no View in ${secs} s`);
+  fs.writeFileSync(stepsFile, lines.join("\n") + "\n");
+  console.log(`recorded ${lines.length} messages from ${home} in ${secs} s to ${stepsFile}`);
+}
+
+// A stream: its opening View and its Steps, each `{ desc, cls, clock, msg }`,
+// some with `check` (compare there) and `expect` (what the fresh page must show).
+const SHAPE = ["legs", "leg", "work", "owner", "from", "origin", "due", "pause", "stop", "outcome", "created", "name", "role"];
+function recorded() {
+  const lines = fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => !l.m.startsWith('{"Live"'));
+  const [open, ...rest] = lines;
+  if (!open.m.startsWith('{"View"')) throw new Error(`${stepsFile} does not open with a View`);
+  const rows = new Map(Object.entries(JSON.parse(open.m).View.rows));
+  const steps = rest.map((l, i) => {
+    const d = JSON.parse(l.m);
+    const cls = d.View ? "relink" : classify(d.Step, rows);
+    if (d.View) { rows.clear(); for (const [k, r] of Object.entries(d.View.rows)) rows.set(k, r); }
+    else { for (const k of d.Step.gone) rows.delete(k); for (const [k, r] of d.Step.set) rows.set(k, r); }
+    return { desc: `recorded ${i + 1}`, cls, clock: l.t, msg: l.m, check: (i + 1) % every === 0 || i === rest.length - 1 };
+  });
+  return { name: "recorded", open: { clock: open.t, msg: open.m }, steps };
+}
+// What a recorded Step changed, as the design's Step classes name it.
+function classify(step, rows) {
+  const done = (t) => t?.waiting?.kind === "done";
+  for (const k of step.gone) if (k.startsWith("task:")) return "structural";
+  for (const [k, r] of step.set) {
+    if (!r.Task) continue;
+    const old = rows.get(k)?.Task;
+    if (!old || done(old) !== done(r.Task) || SHAPE.some((f) => JSON.stringify(old[f]) !== JSON.stringify(r.Task[f]))) return "structural";
+  }
+  return step.set.some(([, r]) => JSON.stringify(r).length > 100_000) ? "big-row" : "appearance";
+}
+
+function synthetic() {
+  const saved = fs.existsSync(viewFile) ? JSON.parse(fs.readFileSync(viewFile, "utf8")) : JSON.parse(JSON.parse(fs.readFileSync(stepsFile, "utf8").split("\n")[0]).m).View;
+  const [writer, seq0] = saved.as_of.split(".");
+  let seq = +seq0;
+  const cur = new Map(Object.entries(saved.rows));
+  const tasks = [...cur.values()].filter((r) => r.Task).map((r) => r.Task);
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  let clock = Math.max(...tasks.map((t) => t.waiting?.since ?? 0)) + 60_000;
+  const open = { clock, msg: JSON.stringify({ View: { as_of: saved.as_of, standing: { upto: 0, refused: {} }, rows: saved.rows } }) };
+  const steps = [];
+  const task = (id) => structuredClone(cur.get(`task:${id}`).Task);
+  const put = (t) => [`task:${t.id}`, { Task: t }];
+  const step = (desc, cls, set, gone = [], more = {}) => {
+    clock += more.advance ?? 1000;
+    for (const k of gone) cur.delete(k);
+    for (const [k, r] of set) cur.set(k, r);
+    steps.push({ desc, cls, clock, check: true, ...more, msg: JSON.stringify({ Step: { as_of: `${writer}.${++seq}`, standing: null, set, gone } }) });
+  };
+  let n = 0;
+  const hex = () => (++n).toString(16).padStart(64, "0");
+  const newId = () => `d0d0d0d0d0d0d0d0.${++n}.0`;
+  // The families, roughly: tasks under one root by owner or from.
+  const rootOf = (t) => { for (let i = 0; i < 100; i++) { const p = t.owner ?? t.from; if (!p || !byId.has(p)) return t.id; t = byId.get(p); } return t.id; };
+  const groups = new Map();
+  for (const t of tasks) (groups.get(rootOf(t)) ?? groups.set(rootOf(t), []).get(rootOf(t))).push(t);
+  const live = (t) => t.waiting?.kind !== "done" && t.leg;
+  const bySize = [...groups].sort((a, b) => a[1].length - b[1].length || (a[0] < b[0] ? -1 : 1));
+  const pick = (what, ok) => { const g = bySize.find(([, ts]) => ok(ts)); if (!g) throw new Error(`${viewFile} has no ${what}: give another --view`); return g; };
+  const [g1, ts1] = pick("small family with a live task", (ts) => ts.length >= 2 && ts.length <= 40 && ts.some(live));
+  const [g2, ts2] = pick("second small family with a live task", (ts) => ts !== ts1 && ts.length >= 1 && ts.length <= 40 && ts.some(live) && !ts.some((t) => (t.work ?? []).some((w) => w.running)));
+  const [, tsF] = pick("small family with one live task and nothing running", (ts) => ts !== ts1 && ts !== ts2 && ts.length <= 40 && ts.filter((t) => t.waiting?.kind !== "done").length === 1 && ts.find((t) => t.waiting?.kind !== "done").leg && !ts.some((t) => (t.work ?? []).some((w) => w.running)));
+  const biggest = bySize.at(-1)[1];
+  const S1 = ts1.find(live).id, S2 = ts2.find(live).id, F = tsF.find((t) => t.waiting?.kind !== "done").id, B = biggest.find(live)?.id;
+  if (!B) throw new Error(`${viewFile}: the biggest family has no live task`);
+  const bigRow = tasks.reduce((a, t) => (JSON.stringify(t).length > JSON.stringify(a).length ? t : a));
+  console.log(`  synthetic from ${fs.existsSync(viewFile) ? path.basename(viewFile) : "the recorded View"}: small families ${g1} (${ts1.length} tasks), ${g2} (${ts2.length}); folding ${tsF[0].id}; biggest ${biggest.length} tasks; big row ${(JSON.stringify(bigRow).length / 1e3).toFixed(0)} kB`);
+  const newLeg = (t, began, on) => { const key = `${t.id}/${began}:${hex()}`; t.legs = [...t.legs, { key, began, first: hex(), at: clock, on: on.map((leg) => ({ leg, at: hex() })) }]; t.leg = key; t.head = hex(); return t; };
+  const sameProject = (a, b) => (r) => { const ca = r.model.taskComp[a], cb = r.model.taskComp[b]; return ca !== undefined && ca === cb ? null : `${a} and ${b} are not in one project`; };
+  const apart = (a, b) => (r) => (sameProject(a, b)(r) === null ? `${a} and ${b} are still in one project` : null);
+  const hasNode = (id) => (r) => (r.model.nodes[id] ? null : `no node ${id}`);
+  const noNode = (id) => (r) => (r.model.nodes[id] ? `node ${id} is still there` : null);
+
+  let t = task(S1);
+  t.waiting = { kind: "model", since: clock, streaming: true };
+  step("a small family's task starts writing", "appearance", [put(t)], [], { drop: "row" });
+  t = task(S1); t.waiting = { kind: "max", since: clock, calls: [] };
+  step("it waits on Max", "appearance", [put(t)]);
+  t = structuredClone(bigRow); t.head = hex(); t.waiting = { ...t.waiting, since: clock };
+  step(`the biggest row (${(JSON.stringify(t).length / 1e3).toFixed(0)} kB) resent`, "big-row", [put(t)]);
+  step("a new leg in a small family", "structural-small", [put(newLeg(task(S1), "carry", [task(S1).leg]))], [], { expect: hasNode(S1) });
+  step("a new leg in the biggest family", "structural-biggest", [put(newLeg(task(B), "carry", [task(B).leg]))], [], { expect: hasNode(B) });
+  const parent = task(S1), K1 = newId(), K2 = newId();
+  const kid = (id, i, due) => ({ ...structuredClone(parent), id, name: `${parent.name}-kid${i}`, created: { seq: 1e9 + i, at: clock }, origin: "fresh", from: null, owner: parent.id, due,
+    legs: [{ key: `${id}/start`, began: "start", first: hex(), at: clock, on: [{ leg: parent.leg, at: hex() }] }], leg: `${id}/start`, work: [], head: hex(), waiting: { kind: "model", since: clock, streaming: false }, outcome: null, mandate: "a kid" });
+  step("a spawn: two members", "structural-small", [put(kid(K1, 1, false)), put(kid(K2, 2, true))], [], { drop: "nodes", expect: (r) => hasNode(K1)(r) ?? hasNode(K2)(r) ?? sameProject(S1, K1)(r) });
+  const call = newId();
+  t = task(S1); t.work = [...(t.work ?? []), { call, name: "build", leg: t.leg, at: hex(), running: true, ended: null, failed: false, stopped: false, holder: S1, passed: [], due: true }];
+  step("background work added", "structural-small", [put(t)], [], { expect: hasNode(`w:${call}`) });
+  t = task(S1); t.work = t.work.map((w) => (w.call === call ? { ...w, holder: S2, passed: [{ to: S2, at: clock }] } : w));
+  step("the work passed to another task", "structural-small", [put(t)], [], { expect: hasNode(`w:${call}:0`) });
+  t = task(S1); t.work = t.work.map((w) => (w.call === call ? { ...w, running: false, ended: clock, due: false } : w));
+  step("the work finished", "structural-small", [put(t)]);
+  t = task(K1); t.waiting = { kind: "done", since: clock }; t.outcome = { kind: "result" }; t.due = true;
+  step("a member finishes and becomes due", "structural-small", [put(t)]);
+  t = task(F); t.waiting = { kind: "done", since: clock }; t.outcome = { kind: "result" };
+  step("a small family's last live task finishes", "structural-small", [put(t)]);
+  t = task(S2); t.waiting = { kind: "max", since: clock + 31 * 60_000, calls: [] };
+  step("31 minutes on, a Step elsewhere: the finished family folds", "appearance", [put(t)], [], { advance: 31 * 60_000, expect: (r) => (r.model.folded.includes(rootOf(byId.get(F))) || r.model.folded.some((root) => r.model.compTasks[root]?.includes(F)) ? null : `${F}'s project did not fold`) });
+  t = task(S1); t.name = `${t.name} renamed`;
+  step("a parent renamed: its members' labels change", "structural-small", [put(t)]);
+  const kept = task(K2);
+  step("a member's row gone", "structural-small", [], [`task:${K2}`], { expect: noNode(K2) });
+  step("and back", "structural-small", [put(kept)], [], { expect: hasNode(K2) });
+  const before = task(S2);
+  step("a new dependency joins two families", "structural-small", [put(newLeg(task(S2), "join", [task(S2).leg, task(S1).leg]))], [], { expect: sameProject(S1, S2) });
+  step("and is removed: they split", "structural-small", [put(before)], [], { expect: apart(S1, S2) });
+  const queue = structuredClone(cur.get("queue"));
+  step("the queue reordered, with a new entry", "appearance", [["queue", { Queue: [{ task: S1, since: clock, why: "Do: look at this" }, ...queue.Queue.slice().reverse()] }]]);
+  step("the queue gone", "appearance", [], ["queue"]);
+  step("the queue back", "appearance", [["queue", queue]]);
+  const h = structuredClone(cur.get("harness")); h.Harness.usage.windows.five_hour.used += 0.07;
+  step("the harness row changed", "appearance", [["harness", h]]);
+  const draftKey = [...cur.keys()].find((k) => k.startsWith("draft:"));
+  const newDraft = `draft:${newId()}`;
+  step("a draft set", "appearance", [[newDraft, structuredClone(cur.get(draftKey))]]);
+  step("and gone", "appearance", [], [newDraft]);
+  step("an as-of-only Step", "appearance", []);
+  // A relink: the whole view again, a few rows changed and one gone, keys shuffled.
+  t = task(S1); t.waiting = { kind: "model", since: clock, streaming: false }; cur.set(`task:${S1}`, { Task: t });
+  t = task(K1); t.name = `${t.name} again`; cur.set(`task:${K1}`, { Task: t });
+  cur.delete(`task:${K2}`);
+  clock += 1000;
+  steps.push({ desc: "a relink: a whole View, rows changed, one gone, keys shuffled", cls: "relink", clock, check: true, expect: noNode(K2),
+    msg: JSON.stringify({ View: { as_of: `${writer}.${++seq}`, standing: { upto: 0, refused: {} }, rows: Object.fromEntries(shuffled([...cur])) } }) });
+  t = task(S1); t.waiting = { kind: "max", since: clock, calls: [] };
+  step("a Step after the relink", "appearance", [put(t)]);
+  return { name: "synthetic", open, steps };
+}
+// A fixed shuffle, so runs repeat.
+function shuffled(xs) {
+  let s = 12345;
+  const out = [...xs];
+  for (let i = out.length - 1; i > 0; i--) { s = (s * 1103515245 + 12345) % 2147483648; const j = s % (i + 1); [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+
+// The rows a stream holds after its first `upto` Steps, as one View, its
+// keys shuffled: derived from the stream alone, never from a page.
+function viewAfter(stream, upto) {
+  const v = JSON.parse(stream.open.msg).View;
+  const rows = new Map(Object.entries(v.rows));
+  let { as_of, standing } = v;
+  for (const s of stream.steps.slice(0, upto)) {
+    const d = JSON.parse(s.msg);
+    if (d.View) { rows.clear(); for (const [k, r] of Object.entries(d.View.rows)) rows.set(k, r); ({ as_of, standing } = d.View); continue; }
+    for (const k of d.Step.gone) rows.delete(k);
+    for (const [k, r] of d.Step.set) rows.set(k, r);
+    as_of = d.Step.as_of;
+    if (d.Step.standing) standing = d.Step.standing;
+  }
+  return JSON.stringify({ View: { as_of, standing, rows: Object.fromEntries(shuffled([...rows])) } });
+}
+
+// ─── The pages ─────────────────────────────────────────────────────────────
+// Before the page's first script: Date frozen at CLOCK (moved by
+// `__clock`), and the `/link` socket a replay socket that `__feed` drives.
+const init = (clock) => `(() => {
+  let now = ${clock};
+  const D = Date;
+  window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(now); } static now() { return now; } };
+  window.__clock = (t) => { now = t; };
+  const links = window.__links = [];
+  window.__sent = 0;
+  class Replay {
+    constructor(url) { this.url = url; this.readyState = 0; links.push(this); setTimeout(() => { this.readyState = 1; this.onopen?.({}); }); }
+    send() { window.__sent++; }
+    close() { this.readyState = 3; }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+  window.WebSocket = new Proxy(WebSocket, { construct(W, a) { return String(a[0]).includes("/link?") ? new Replay(a[0]) : new W(...a); } });
+  // A message, delivered in a task of its own as a socket's is.
+  window.__feed = (data, label) => new Promise((ok, no) => setTimeout(() => {
+    const l = links.at(-1);
+    if (!l || l.readyState !== 1) return no(new Error("the page has no open link"));
+    console.timeStamp(label);
+    try { l.onmessage({ data }); ok(); } catch (e) { no(e); }
+  }));
+  // Until what the message started has drawn: fonts, then frames.
+  window.__settle = async () => {
+    await document.fonts.ready;
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 60)));
+  };
+})()`;
+
+// What a page holds and shows, canonical, read through its own modules.
+// `cam`: the camera to show the offscreen marks from.
+const READ = `async (cam, detail) => {
+  const B = document.documentElement.innerHTML.match(/\\/page\\/([0-9a-f]+)\\//)[1];
+  const M = await import("/page/" + B + "/map.js"), D = await import("/page/" + B + "/draw.js"), C = await import("/page/" + B + "/camera.js");
+  const v = M.view;
+  const rows = new Map();
+  for (const t of v.tasks) rows.set("task:" + t.id, t);
+  if (v.queue.length) rows.set("queue", v.queue);
+  for (const { id, ...d } of v.drafts) rows.set("draft:" + id, d);
+  const harness = Object.fromEntries(Object.entries(v).filter(([k]) => !["as_of", "seq", "tasks", "queue", "drafts"].includes(k)).sort());
+  rows.set("harness", harness);
+  const lit = () => [...document.querySelectorAll("#edges path")].filter((p) => p.getAttribute("d"));
+  if (detail?.row) return rows.get(detail.row) ?? null;
+  if (detail?.edge !== undefined) return lit()[detail.edge]?.getAttribute("d").split(/(?=M)/).sort() ?? null;
+  const hash = (s) => { let x = 2166136261; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0).toString(16) + "/" + s.length; };
+  const r2 = (k, x) => (typeof x === "number" ? Math.round(x * 100) / 100 : x);
+  const sortMap = (m, f) => Object.fromEntries([...m].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, x]) => [k, f(x)]));
+  const ids = (ts) => [...ts].map((t) => t.id ?? t);
+  const out = { model: {}, visible: {} }, m = out.model, s = out.visible;
+  m.rows = sortMap(rows, (r) => hash(JSON.stringify(r)));
+  m.order = v.tasks.map((t) => t.id);
+  m.byId = Object.keys(M.byId).filter((id) => M.byId[id] !== rows.get("task:" + id)).concat(v.tasks.filter((t) => M.byId[t.id] !== t).map((t) => t.id)).sort();
+  m.nodes = sortMap(M.graph.nodes, (n) => ({ kind: n.kind, task: n.t?.id, life: n.life, line: n.line, big: !!n.big, solid: n.solid ?? null, end: n.end ?? null, old: !!n.old, pips: n.pips ?? null, running: !!n.running, yours: !!n.yours, deps: [...n.deps] }));
+  m.comps = M.graph.comps.map((c) => ({ root: c.root.id, tasks: ids(c.tasks), nodes: c.nodes.map((n) => n.id).sort(), live: !!c.live, last: c.last, folded: !!c.folded }));
+  m.folded = m.comps.filter((c) => c.folded).map((c) => c.root);
+  m.taskComp = {}; m.compTasks = {};
+  m.comps.forEach((c, i) => { m.compTasks[c.root] = c.tasks; for (const t of c.tasks) m.taskComp[t] = i; });
+  m.sigs = Object.fromEntries(M.graph.comps.filter((c) => !c.folded).map((c) => [c.root.id, hash(JSON.stringify(M.nodesOf(c), r2))]));
+  m.positions = sortMap(M.positions, (p) => JSON.stringify(p, r2));
+  m.routes = sortMap(M.routes, ({ P, W, sheet, gaps, colour, dashed }) => hash(JSON.stringify({ P, W, sheet, gaps, colour, dashed }, r2)));
+  s.shown = sortMap(M.shown, (p) => JSON.stringify(p, r2));
+  s.nodes = sortMap(D.nodeEls, (a) => ({ cls: a.className, text: a.textContent, transform: a.style.transform, width: a.style.width, st: a.style.getPropertyValue("--st") }));
+  s.strays = [...document.querySelectorAll("#nodes > *")].filter((e) => ![...D.nodeEls.values()].includes(e)).length;
+  s.edges = lit().map((p) => [p.closest("[mask]")?.getAttribute("mask") ?? "", ...[...p.attributes].filter((a) => a.name !== "d").map((a) => a.name + "=" + a.value).sort(), hash(p.getAttribute("d").split(/(?=M)/).sort().join(""))].join(" "));
+  if (cam) { Object.assign(C.cam, cam); D.placeMarks(); }
+  s.marks = [...document.querySelectorAll("#marks > *")].map((e) => [e.className, e.textContent, e.style.cssText].join(" | ")).sort();
+  s.title = document.title;
+  s.gold = [document.querySelector("#gold").hidden, document.querySelector("#gold").className, document.querySelector("#gold").textContent].join(" | ");
+  s.bottom = document.querySelector("#bottom").textContent;
+  s.empty = document.querySelector("#empty").hidden;
+  out.as_of = v.as_of;
+  out.cam = { ...C.cam };
+  return out;
+}`;
+const read = (tab, cam = null, detail = null) => evaluate(tab.S, `(${READ})(${JSON.stringify(cam)}, ${JSON.stringify(detail)})`);
+
+// Every difference between a and b, as paths, up to `limit`.
+function differences(a, b, at = "", out = [], limit = 5) {
+  if (out.length >= limit) return out;
+  if (a !== null && b !== null && typeof a === "object" && typeof b === "object") {
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) differences(a[k], b[k], `${at}${Array.isArray(a) ? `[${k}]` : `.${k}`}`, out, limit);
+  } else if (a !== b) out.push(`${at}: ${short(a)} patched, ${short(b)} fresh`);
+  return out;
+}
+const short = (x) => { const s = JSON.stringify(x) ?? "absent"; return s.length > 120 ? s.slice(0, 117) + "..." : s; };
+// The differences between a patched and a fresh page's readings, the
+// model first; a differing row named field by field.
+async function compare(patched, fresh) {
+  const a = await read(patched), b = await read(fresh, a.cam);
+  const { cam: _a, ...ra } = a, { cam: _b, ...rb } = b;
+  // Up to three differences in each part, so one part's cannot hide another's.
+  const ds = [];
+  for (const side of ["model", "visible"]) for (const k of new Set([...Object.keys(ra[side]), ...Object.keys(rb[side])])) ds.push(...differences(ra[side][k], rb[side][k], `.${side}.${k}`, [], 3));
+  ds.push(...differences(ra.as_of, rb.as_of, ".as_of"));
+  const row = ds.map((d) => d.match(/^\.model\.rows\.([^:]+:?[^:]*?): /)?.[1]).find(Boolean);
+  if (row) ds.unshift(...differences(await read(patched, null, { row }), await read(fresh, null, { row }), `.rows["${row}"]`, [], 3));
+  // A path whose every coordinate is within a quarter pixel of the other
+  // page's draws the same: a glide ends a float's rounding away from where
+  // it was going, and the path's numbers are rounded to a tenth.
+  const out = [];
+  for (const d of ds) {
+    const edge = d.match(/^\.visible\.edges\[(\d+)\]/)?.[1];
+    if (edge === undefined) { out.push(d); continue; }
+    const pa = await read(patched, null, { edge: +edge }), pb = await read(fresh, null, { edge: +edge });
+    const nums = (ps) => (ps ?? []).map((p) => p.match(/-?[\d.]+(e-?\d+)?/g).map(Number));
+    const a = nums(pa), b = nums(pb);
+    const far = a.length !== b.length ? `${a.length} pieces patched, ${b.length} fresh` : a.map((x, i) => (x.length !== b[i].length || x.some((v, j) => Math.abs(v - b[i][j]) > 0.25) ? `piece ${pa[i].slice(0, 60)}... patched, ${pb[i].slice(0, 60)}... fresh` : null)).find(Boolean);
+    if (far) out.push(`.visible.edges[${edge}] (${d.split(": ")[1].split(" ").slice(0, -1).join(" ")}): ${far}`);
+  }
+  return out;
+}
+
+const all = streams.map((s) => ({ recorded, synthetic }[s] ?? (() => { throw new Error(`--streams: no stream ${s}`); }))());
+for (const s of all) console.log(`stream ${s.name}: ${s.steps.length} Steps (${[...Map.groupBy(s.steps, (x) => x.cls)].map(([k, v]) => `${v.length} ${k}`).join(", ")})`);
+const ITS = await launch(here);
+const run = (cmd) => execFileSync("node", ["dev/drive.mjs", ...cmd, "--brain", brainName], { cwd: repo, encoding: "utf8" });
+console.log(`brain: ${run(["up"]).split("\n")[0]}`);
+const HOME = `https://localhost:${fs.readFileSync(path.join(repo, ".drive.ignore", brainName, "port"), "utf8").trim()}`;
+const source = await (await fetch(`${HOME}/wiring`)).json();
+console.log(`page from ${repo} (${execFileSync("git", ["-C", repo, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim()}${execFileSync("git", ["-C", repo, "status", "--porcelain", "crates/face-web/src/page"], { encoding: "utf8" }).trim() ? "+dirty" : ""}, build ${source.build}); phone profile, reduced motion; load ${load()}`);
+
+// A page in a context of its own, opened on `msg` (a View) at `clock`.
+async function pageOn(msg, clock) {
+  const { browserContextId } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
+  const tab = await tabIn(ITS, browserContextId, PHONE, init(clock));
+  tab.context = browserContextId;
+  await tab.S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await tab.S("Page.navigate", { url: `${HOME}/` });
+  for (let i = 0; ; i++) {
+    if (await evaluate(tab.S, `!!window.__links && __links.at(-1)?.readyState === 1`).catch(() => false)) break;
+    if (i > 600) throw new Error("the page did not open its link in a minute");
+    await wait(100);
+  }
+  await feed(tab, msg, clock, "open");
+  return tab;
+}
+async function feed(tab, msg, clock, label) {
+  await evaluate(tab.S, `__clock(${clock}); __feed(${JSON.stringify(msg)}, ${JSON.stringify(label)}).then(() => __settle())`);
+  if (tab.errors.length) throw new Error(`the page failed at ${label}: ${tab.errors.join("; ")}`);
+}
+async function close(tab) { await ITS.send("Target.closeTarget", { targetId: tab.targetId }); await ITS.send("Target.disposeBrowserContext", { browserContextId: tab.context }).catch(() => {}); }
+
+// ─── Compare ───────────────────────────────────────────────────────────────
+// Feed `stream` to a page, skipping Step `skip`, comparing at each checkpoint
+// (or only at `skip`'s). After a difference the fresh page goes on as the
+// patched one, so each later difference is one of its own. Returns the
+// first checkpoint's differences, or null.
+async function compareStream(stream, { skip = -1, quiet = false } = {}) {
+  let patched = await pageOn(stream.open.msg, stream.open.clock), first = null;
+  const checks = [];
+  try {
+    for (const [i, s] of stream.steps.entries()) {
+      if (i !== skip) await feed(patched, s.msg, s.clock, s.desc);
+      if (skip >= 0 ? i !== skip : !s.check) continue;
+      const fresh = await pageOn(viewAfter(stream, i + 1), s.clock);
+      const ds = await compare(patched, fresh);
+      const wrong = s.expect && skip < 0 ? s.expect(await read(fresh)) : null;
+      if (wrong) failed(`${stream.name} step ${i + 1} (${s.desc}) did not do what it says: ${wrong}`);
+      checks.push(!ds.length);
+      if (!ds.length) {
+        await close(fresh);
+        if (!quiet) console.log(`  ${stream.name} step ${i + 1} (${s.cls}, ${s.desc}): patched equals fresh`);
+        continue;
+      }
+      first ??= { at: i, ds };
+      if (quiet) { await close(fresh); break; }
+      failed(`${stream.name} step ${i + 1} (${s.cls}, ${s.desc}): patched differs from fresh:\n      ${ds.slice(0, 6).join("\n      ")}`);
+      await close(patched);
+      patched = fresh;
+    }
+  } finally { await close(patched); }
+  if (!quiet) console.log(`  ${stream.name}: patched equals fresh at ${checks.filter(Boolean).length} of ${checks.length} checkpoints (load ${load()})`);
+  return first;
+}
+
+// ─── Cost ──────────────────────────────────────────────────────────────────
+async function costStream(stream) {
+  const tab = await pageOn(stream.open.msg, stream.open.clock);
+  await wait(1500);
+  const { events } = await traced(ITS, async () => {
+    await evaluate(tab.S, `console.timeStamp("deltas idle")`);
+    await wait(3000);
+    for (const [i, s] of stream.steps.entries()) { await feed(tab, s.msg, s.clock, `deltas step ${i}`); await wait(1000); }
+  });
+  await close(tab);
+  const { all, xs, tops } = mainThread(events);
+  const stamps = all.filter((e) => e.name === "TimeStamp" && /^deltas step \d+$/.test(e.args?.data?.message ?? "")).map((e) => ({ i: +e.args.data.message.split(" ")[2], ts: e.ts }));
+  if (stamps.length !== stream.steps.length) throw new Error(`${stream.name}: the trace holds ${stamps.length} of ${stream.steps.length} Steps' stamps`);
+  // What the page costs with nothing arriving (its frames: the blobs move),
+  // per µs, taken off each Step's second after it.
+  const idleAt = all.find((e) => e.name === "TimeStamp" && e.args?.data?.message === "deltas idle")?.ts;
+  if (idleAt === undefined) throw new Error(`${stream.name}: no idle stamp in the trace`);
+  const idle = tops.filter((t) => t.ts >= idleAt && t.end < stamps[0].ts).reduce((a, t) => a + t.cpu, 0) / (stamps[0].ts - idleAt);
+  console.log(`  ${stream.name}: the page idle costs ${(idle * 1e6).toFixed(0)} ms CPU a second (load ${load()})`);
+  return stamps.map(({ i, ts }, j) => {
+    const end = Math.min(ts + 1e6, stamps[j + 1]?.ts ?? Infinity);
+    const task = tops.find((t) => t.ts <= ts && ts <= t.end);
+    if (!task) throw new Error(`${stream.name}: no task holds Step ${i + 1}'s stamp`);
+    const after = tops.filter((t) => t.ts >= task.ts && t.ts < end);
+    return { cls: stream.steps[i].cls, task: task.cpu, total: Math.max(task.cpu, after.reduce((a, t) => a + t.cpu, 0) - idle * (end - task.ts)), longest: Math.max(...after.map((t) => t.cpu)),
+      layouts: xs.filter((e) => e.name === "Layout" && e.ts >= task.ts && e.ts < task.end).length, bytes: stream.steps[i].msg.length };
+  });
+}
+function printCost(rows) {
+  const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+  const f = (x) => x.toFixed(x < 10 ? 1 : 0);
+  const by = Map.groupBy(rows, (r) => r.cls);
+  console.log(`cost per Step class, main-thread CPU ms (load ${load()}): the message's task p50/p95/max; with the second after it, less the page's idle cost, p50/p95/max; longest task; forced layouts in the message's task`);
+  for (const [cls, rs] of by) {
+    const t = rs.map((r) => r.task), w = rs.map((r) => r.total);
+    console.log(`  ${cls.padEnd(19)} ${String(rs.length).padStart(3)} Steps (${f(rs.reduce((a, r) => a + r.bytes, 0) / rs.length / 1e3)} kB each): task ${f(q(t, .5))}/${f(q(t, .95))}/${f(Math.max(...t))}; with after ${f(q(w, .5))}/${f(q(w, .95))}/${f(Math.max(...w))}; longest ${f(Math.max(...rs.map((r) => r.longest)))}; layouts ${rs.reduce((a, r) => a + r.layouts, 0)}`);
+  }
+  for (const [cls, ms] of Object.entries(budgets)) {
+    const rs = by.get(cls);
+    if (!rs) { failed(`budget ${cls}: no Step of that class ran`); continue; }
+    const p95 = q(rs.map((r) => r.total), .95);
+    if (p95 > ms) failed(`budget ${cls}=${ms}: p95 ${f(p95)} ms`);
+    else console.log(`  budget ${cls}=${ms}: p95 ${f(p95)} ms, within`);
+  }
+}
+
+// ─── The run ───────────────────────────────────────────────────────────────
+try {
+  if (only !== "cost") {
+    console.log("compare: patched against fresh");
+    for (const s of all) await compareStream(s);
+    const syn = all.find((s) => s.name === "synthetic");
+    if (syn) for (const [kind, want] of [["row", /^\.rows\["task:|^\.model\.rows\.task:/], ["nodes", /^\.visible\.nodes\./]]) {
+      const i = syn.steps.findIndex((s) => s.drop === kind);
+      const r = await compareStream(syn, { skip: i, quiet: true });
+      const hit = r?.ds.find((d) => want.test(d));
+      if (hit) console.log(`  self-test: step ${i + 1} (${syn.steps[i].desc}) dropped: reported ${hit}`);
+      else failed(`self-test: step ${i + 1} (${syn.steps[i].desc}) dropped, and the compare did not report ${kind === "row" ? "its row" : "the node elements"}${r ? `: it reported ${r.ds[0]}` : ""}`);
+    }
+  }
+  if (only !== "compare") {
+    const rows = [];
+    for (const s of all) rows.push(...await costStream(s));
+    printCost(rows);
+  }
+} finally {
+  ITS.close();
+  if (!args.includes("--keep")) run(["down"]);
+}
+console.log(failures.length ? `${failures.length} failed` : "all passed");
+process.exit(failures.length ? 1 : 0);
