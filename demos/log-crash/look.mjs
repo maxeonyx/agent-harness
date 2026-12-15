@@ -2,9 +2,9 @@
 // and prints what its log draws against what its context holds: how many
 // entries the context has and how many the log drew, which of the WORDS
 // show, the lines saying something could not be drawn, and what the page
-// threw. Screenshots the log to SHOT. With BREAK, drawing Max's words that
-// hold BREAK throws, injected through DevTools before the page loads, as a
-// bug in one entry would. Exits 1 if the log drew fewer entries than the
+// threw. Screenshots the log to SHOT. With BREAK, drawing words or a
+// compaction's carry that hold BREAK throws, injected through DevTools
+// before the page loads, as a bug in one entry would. Exits 1 if the log drew fewer entries than the
 // context holds, if any of the WORDS is not drawn, or, with BREAK, if no
 // line says something could not be drawn.
 //
@@ -51,7 +51,7 @@ if (sabotage) {
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `{
     const append = Element.prototype.append;
     Element.prototype.append = function (...nodes) {
-      if (nodes.some((n) => n?.classList?.contains("bubble") && n.textContent.includes(${JSON.stringify(sabotage)}))) throw new Error("injected: drawing these words fails");
+      if (nodes.some((n) => (n?.classList?.contains("bubble") || n?.matches?.(".fold.one")) && n.textContent.includes(${JSON.stringify(sabotage)}))) throw new Error("injected: drawing these words fails");
       return append.apply(this, nodes);
     };
   }` });
@@ -70,7 +70,7 @@ const context = await (await fetch(`${base}/context/${task.head}`)).json();
 const seen = await ev(`(() => {
   const log = document.querySelector("#panel .log"), text = log.innerText;
   return {
-    drawn: log.querySelectorAll(".chunk[data-entry]").length,
+    drawn: log.querySelectorAll(":scope > .chunk[data-entry]").length,
     words: ${JSON.stringify(words)}.map((w) => [w, text.includes(w)]),
     broken: [...log.querySelectorAll(".card.ended")].map((c) => c.textContent).filter((t) => t.includes("could not be drawn")),
   };
