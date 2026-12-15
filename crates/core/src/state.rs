@@ -1600,10 +1600,16 @@ impl State {
                     return Err(Rejected::Read);
                 }
             }
-            // His words are what ends the work, so the agent names them.
+            // His words are what ends the work, so the agent names them; an
+            // owner's abandon is no one's words.
             TaskEvent::Drain(Drain::Abandon {
-                said: Some(said), ..
+                by,
+                said: Some(said),
+                ..
             }) => {
+                if *by != Abandoner::Max {
+                    return Err(Rejected::Author);
+                }
                 if !self.read_words(task, *said) {
                     return Err(Rejected::Unheard);
                 }

@@ -14,8 +14,7 @@ use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::Role;
 use harness_core::state::State;
-use harness_core::task::Scope;
-use harness_core::task::{Abandoner, Drain, Task, TaskEvent};
+use harness_core::task::{Abandoner, Drain, Scope, Task, TaskEvent};
 use serde_json::{Value, json};
 
 use crate::meta::{self, How, Member, Spawn};
