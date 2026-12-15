@@ -345,7 +345,12 @@ pub enum Pathway {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Through {
     /// The running build's: what the new brain meets when it opens, since
-    /// limbs move to its build only after that.
+    /// limbs move to its build only after that. Then that move itself:
+    /// while a `bash` runs in the background on it, the scratch brain
+    /// restarts with its limbs on the new build, and the limb must move
+    /// onto it in place, keeping its pid, its Hello naming the new build,
+    /// and the call settle once it ends. Unchecked when the running
+    /// build's limb cannot move (its `serve --help` has no `--carried`).
     Running,
     /// The new build's own: what its limbs move to once it has opened.
     Own,
