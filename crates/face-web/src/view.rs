@@ -446,13 +446,14 @@ fn legs(task: TaskId, legs: &Legs) -> Value {
 }
 
 /// The task's background calls that are not spawns, on the legs that
-/// started them, but not an ask a record holds: no page draws one.
+/// started them, but not an `ask`: records hold some open that nothing
+/// settles.
 fn work(state: &State, legs: &Legs) -> Value {
     let work = legs.work.iter();
     let rows = work
         .filter(|w| state.members(Scope::Spawn(w.call)).next().is_none())
         .map(|w| (w, state.call(w.call)))
-        .filter(|(_, record)| record.is_none_or(|r| r.call.tool != harness_program::page::ASK))
+        .filter(|(_, record)| record.is_none_or(|r| r.call.tool != "ask"))
         .map(|(w, record)| {
             json!({
                 "call": w.call.to_string(),
@@ -670,7 +671,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             }
             TaskEvent::ModeSet(mode) => format!("{} is now {mode:?}", name(*id)),
             TaskEvent::Renamed(new) => format!("{} renamed to {new}", name(*id)),
-            TaskEvent::Described(_) => format!("{} described itself", name(*id)),
+            TaskEvent::Described {} => format!("{} described itself", name(*id)),
             TaskEvent::Looked(look) => format!("{} wears {}", name(*id), look.theme),
             TaskEvent::Tuned(tuning) => format!(
                 "{} tuned to {} at {} effort",
@@ -844,7 +845,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         Fact::Page(id, PageEvent::Presented { .. }) => {
             format!("{} presented its page to Max", name(*id))
         }
-        Fact::Page(id, PageEvent::Asked { .. }) => format!("an ask on {}'s page", name(*id)),
+        Fact::Page(id, PageEvent::Asked {}) => format!("an ask on {}'s page", name(*id)),
         Fact::Feedback(_, _) => "feedback for the design keeper".into(),
         Fact::Face(replica) => format!("tab {replica} is Max's"),
         Fact::Reading(r) => format!("read {}", r.thing),

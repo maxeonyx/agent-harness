@@ -8,9 +8,8 @@
 //! did: an edit whose text is not in the page, a present with nothing
 //! staged.
 
-use harness_core::ask::{Ask, Verdict, Want};
 use harness_core::body::Problem;
-use harness_core::call::{CallEvent, Outcome, Output};
+use harness_core::call::Outcome;
 use harness_core::fact::Fact;
 use harness_core::id::{CallId, TaskId, ValueId};
 use harness_core::limb::{Audience, Tool};
@@ -22,17 +21,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::meta::under;
-use crate::render::{Values, blocks, text};
+use crate::render::Values;
 
 pub use harness_core::task::PRESENT;
 pub const PAGE_WRITE: &str = "page_write";
 pub const PAGE_EDIT: &str = "page_edit";
-pub use harness_core::ask::ASK;
 
-/// Every tool this module runs: the page tools, and the background call of
-/// an ask a record still holds open, which only Max's press settles
-/// ([`pressed`]).
-pub const TOOLS: [&str; 4] = [PAGE_WRITE, PAGE_EDIT, PRESENT, ASK];
+/// Every tool this module runs.
+pub const TOOLS: [&str; 3] = [PAGE_WRITE, PAGE_EDIT, PRESENT];
 
 /// Kinds of outside thing a live name may name, as `<source>/<kind>`: none
 /// has a reader yet, so every such link is drawn as its words.
@@ -282,57 +278,7 @@ fn present(state: &State, owner: TaskId, call: CallId) -> Result<Done, String> {
         said,
     })
 }
-/// Settle the open ask `call` on the answer Max pressed for it
-/// ([`State::pressed`]): what the asker reads as the call's result.
-pub fn pressed(state: &State, values: Values, call: CallId) -> Result<Done, String> {
-    let (delivery, verdict) = state.pressed(call).ok_or("no answer was pressed")?;
-    let record = state.call(call).ok_or("no such ask")?;
-    let ask: Ask = serde_json::from_slice(&values(record.call.input))
-        .map_err(|e| format!("the ask's input does not read: {e}"))?;
-    let answer = match (verdict, &ask.want) {
-        (Verdict::Yes, Want::Go) => "Go".to_string(),
-        (Verdict::Yes, Want::Do { .. }) => "Done".to_string(),
-        (Verdict::Yes, _) => "Yes".to_string(),
-        (Verdict::No, _) => "No".to_string(),
-        (Verdict::Chose(key), Want::Choose { options, .. }) => {
-            match options.iter().find(|o| &o.key == key) {
-                Some(o) => format!("{} (`{key}`)", o.label),
-                None => format!("`{key}`"),
-            }
-        }
-        (Verdict::Chose(key), _) => format!("`{key}`"),
-        (Verdict::Reject, _) => {
-            "Wrong question: he rejects its frame, so ask again, revised, or withdraw it"
-                .to_string()
-        }
-    };
-    let words = match state.delivery(*delivery).map(|d| &d.delivery.content) {
-        Some(harness_core::delivery::Content::Words(w)) => *w,
-        _ => return Err("the press came with no words".into()),
-    };
-    let said = match crate::render::words(&values(words)).is_empty() {
-        true => format!("Max answered by pressing: {answer}. He sent no words with it."),
-        false => format!(
-            "Max answered by pressing: {answer}, with his words `{}`.",
-            crate::render::label(words)
-        ),
-    };
-    let (model, outcome) = completed(&said);
-    Ok(Done {
-        values: vec![model],
-        facts: vec![Fact::Call(call, CallEvent::Settled(outcome))],
-        said,
-    })
-}
-fn completed(said: &str) -> (Bytes, Outcome) {
-    let model = blocks(&[text(said)]);
-    let output = Output {
-        model: model.id(),
-        full: None,
-        observes: Vec::new(),
-    };
-    (model, Outcome::Completed(output))
-}
+
 /// The tool definitions.
 pub fn tools() -> Vec<Tool> {
     let definitions = [

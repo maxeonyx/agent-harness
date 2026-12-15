@@ -430,7 +430,6 @@
 //! - A message wakes a chat waiting on Max for a turn he did not ask for,
 //!   and the chat keeps its place in his queue ([`message::Message`]).
 
-pub mod ask;
 pub mod attention;
 pub mod body;
 pub mod build;

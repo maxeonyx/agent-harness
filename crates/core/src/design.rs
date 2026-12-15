@@ -19,8 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{CallId, DeliveryId, RoleId, TaskId, ValueId};
-use crate::page::Spot;
+use crate::id::{DeliveryId, RoleId, TaskId, ValueId};
 use crate::resource::Observation;
 
 /// The shared design system: one visual language, the themes, the guide,
@@ -359,9 +358,6 @@ pub enum Feedback {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FeedbackEvent {
     Given(Feedback),
-    /// It needs Max first: a choice between studies, or words that
-    /// contradict what he said before. Still open.
-    Asked(CallId),
     /// A merged commit answers it: a change live on every page from its
     /// next open, or only his words recorded in the design system's files.
     /// His rejection of the answer is new feedback.
@@ -386,8 +382,6 @@ pub struct Screen {
     pub task: TaskId,
     /// The page version drawn; `None`: none was presented.
     pub version: Option<u32>,
-    /// What he was reading, from the scroll.
-    pub spot: Option<Spot>,
     pub viewport: Viewport,
     /// CSS pixels from the top.
     pub scroll: u32,
