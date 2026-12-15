@@ -375,12 +375,18 @@ export function render() {
 // queue, the next one haloed; a click brings it to the middle of the
 // screen, where a click on it opens it.
 const marksEl = $("#marks"), markEls = new Map();
-// The boxes on the screen a mark keeps clear of, until one changes.
-let fixed = null;
-export function chromeChanged() { fixed = null; }
+// The boxes of the chrome over the map, each with its element: the bottom
+// bar's buttons and corner, and the gold list. Read once each time one
+// changes, never as the camera moves.
+let boxes = null;
+export function chromeChanged() { boxes = null; }
+export function chrome() {
+  return boxes ??= [...document.querySelectorAll("#bottom > :not(.spacer), #gold:not([hidden], .aside)")]
+    .map((el) => Object.assign(el.getBoundingClientRect().toJSON(), { el })).filter((r) => r.width > 0);
+}
 addEventListener("resize", chromeChanged);
 const resized = new ResizeObserver(chromeChanged);
-for (const e of [$("#bottom"), $("#gold")]) resized.observe(e);
+for (const e of [$("#bottom"), $("#gold"), $("#corner")]) resized.observe(e);
 export function placeMarks() {
   if (!view) return;
   // The marks run round a rectangle inset from the screen, clear of the
@@ -422,8 +428,7 @@ export function placeMarks() {
   // bottom bar's buttons or the gold list or an archive card fades out.
   // What is in the world is where the camera puts it; what is on the
   // screen is read once each time it changes, never as the camera moves.
-  const ui = [...(fixed ??= [...document.querySelectorAll("#bottom > :not(.spacer), #gold:not([hidden], .aside)")]
-    .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0))];
+  const ui = [...chrome()];
   const onScreen = (s) => { const left = cam.x + s.x * cam.k, top = cam.y + s.y * cam.k; return { left, top, right: left + s.w * cam.k, bottom: top + s.h * cam.k }; };
   if (openId && cardShown) ui.push(onScreen(cardShown));
   for (const s of shown.values()) if (s.card) ui.push(onScreen(s));
