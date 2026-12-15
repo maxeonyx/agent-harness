@@ -120,7 +120,7 @@ async function open(dev) {
   await evaluate(S, `(async () => {
     const M = await import("/page/${BUILD}/map.js"), D = await import("/page/${BUILD}/draw.js"), C = await import("/page/${BUILD}/camera.js");
     Object.assign(window, { M, D, C });
-    M.takeView(${JSON.stringify(JSON.parse(view))});
+    { const v = ${view.trim()}; M.forgetRows(); M.takeChange({ as_of: v.as_of, set: Object.entries(v.rows), gone: [] }); }
     await D.refresh();
     await new Promise((r) => setTimeout(r, 3000));
   })()`);

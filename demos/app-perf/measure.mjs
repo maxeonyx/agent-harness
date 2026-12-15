@@ -277,26 +277,21 @@ for (const dev of DEVICES.filter((d) => !only || d.name === only)) for (let run 
   if (!args.includes("--bench")) await open(tab, "warm open");
   if (args.includes("--bench")) {
     const r = await evaluate(tab.S, `(async () => {
-      const T = await import("/page/${BUILD}/tab.js"), M = await import("/page/${BUILD}/map.js"), D = await import("/page/${BUILD}/draw.js"), Cd = await import("/page/${BUILD}/card.js");
-      const rows = [], took = [];
-      let v = null;
-      const orig = T.tab.view.bind(T.tab);
-      T.tab.view = () => { const t0 = performance.now(), x = orig(); took.push(performance.now() - t0); if (x) v = x; return x; };
+      const M = await import("/page/${BUILD}/map.js"), D = await import("/page/${BUILD}/draw.js"), Cd = await import("/page/${BUILD}/card.js");
+      const rows = [];
       for (let i = 0; i < 8; i++) {
         await new Promise((r) => setTimeout(r, 300));
-        while (!v) await new Promise((r) => setTimeout(r, 50));
         const t = [performance.now()];
-        t.push(t[0] + took.at(-1));
-        M.takeView(v); t.push(performance.now());
-        M.derive(Cd.openId); t.push(performance.now());
-        M.layout(); t.push(performance.now());
+        const v = await (await fetch("/view")).json(); t.push(performance.now());
+        M.forgetRows(); M.takeChange({ as_of: v.as_of, set: Object.entries(v.rows), gone: [] }); t.push(performance.now());
+        M.layout(Cd.openId, Date.now()); t.push(performance.now());
         D.drawMap(); t.push(performance.now());
         D.render(); t.push(performance.now());
         rows.push(t.slice(1).map((x, j) => x - t[j]));
       }
       return rows;
     })()`);
-    const names = ["tab.view()", "takeView", "derive", "layout", "drawMap", "render"];
+    const names = ["fetch /view", "takeChange (whole view)", "layout", "drawMap", "render"];
     const min = names.map((_, j) => Math.min(...r.map((x) => x[j]))), med = names.map((_, j) => r.map((x) => x[j]).sort((a, b) => a - b)[4]);
     console.log(`  bench, ms min/median of 8 (load ${load()}): ${names.map((n, j) => `${n} ${min[j].toFixed(0)}/${med[j].toFixed(0)}`).join(", ")}; total ${min.reduce((a, b) => a + b, 0).toFixed(0)}`);
     await send("Target.closeTarget", { targetId: tab.targetId });

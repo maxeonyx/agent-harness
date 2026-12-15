@@ -14,7 +14,8 @@
 // page's `/link` socket with a replay socket the demo feeds, and drops
 // everything the page sends. Every page is a phone (390x844, DPR 2, touch,
 // CPU 4x) with reduced motion, in a browser context of its own, and its
-// `Date` frozen at the demo's clock, which the demo moves on purpose.
+// `Date` frozen at the demo's clock, which the demo moves on purpose; a
+// timer that a move of the clock makes due runs then.
 //
 // Streams, each a View and then Steps:
 // - recorded: the home brain's messages to a tab, `--steps FILE` (default
@@ -27,9 +28,9 @@
 //   view.ignore.json here, or without it the recorded stream's View), each a sequence of valid Steps: a state
 //   change, the biggest row resent, a new leg in a small family and in the
 //   biggest, a spawn, background work added, passed on and finished, a
-//   member becoming due, a task finishing and the clock moving past its
-//   fold, a parent renamed, a row gone and back, a dependency joining two
-//   families and then removed, the queue, harness and draft rows changed,
+//   member becoming due, a task finishing and then, with no Step, the
+//   clock moving past its fold, a parent renamed, a row gone and back, a
+//   dependency joining two families and then removed, the queue, harness and draft rows changed,
 //   set and gone, an as-of-only Step, and a relink (a whole View, rows
 //   changed and one gone, its keys shuffled) with a Step after it.
 //
@@ -51,7 +52,7 @@
 //
 // Cost: a page fed each stream alone, traced. Per Step class
 // (appearance, big-row, structural, structural-small, structural-biggest,
-// relink), the main thread's CPU time (thread time, which the box's load
+// relink, clock), the main thread's CPU time (thread time, which the box's load
 // leaves alone) of the message's task, and of every task in the second
 // after it (the frames it caused) less what the page costs idle over a
 // second, measured before the Steps, p50, p95 and max, with the forced
@@ -61,8 +62,7 @@
 // What it does not cover: that derive's picture is right (both pages run
 // the same derive), only that patching equals deriving from scratch; the
 // blobs' canvas (their state, letter and pips live in blobs.js, outside
-// the DOM); a fold that falls due with no Step after it (the page folds at
-// the next Step today, so the fold episode sends one); a card open.
+// the DOM); a card open.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -194,8 +194,8 @@ function synthetic() {
   step("a member finishes and becomes due", "structural-small", [put(t)]);
   t = task(F); t.waiting = { kind: "done", since: clock }; t.outcome = { kind: "result" };
   step("a small family's last live task finishes", "structural-small", [put(t)]);
-  t = task(S2); t.waiting = { kind: "max", since: clock + 31 * 60_000, calls: [] };
-  step("31 minutes on, a Step elsewhere: the finished family folds", "appearance", [put(t)], [], { advance: 31 * 60_000, expect: (r) => (r.model.folded.includes(rootOf(byId.get(F))) || r.model.folded.some((root) => r.model.compTasks[root]?.includes(F)) ? null : `${F}'s project did not fold`) });
+  clock += 31 * 60_000;
+  steps.push({ desc: "31 minutes on, no Step: the finished family folds", cls: "clock", clock, check: true, msg: null, expect: (r) => (r.model.folded.includes(rootOf(byId.get(F))) || r.model.folded.some((root) => r.model.compTasks[root]?.includes(F)) ? null : `${F}'s project did not fold`) });
   t = task(S1); t.name = `${t.name} renamed`;
   step("a parent renamed: its members' labels change", "structural-small", [put(t)]);
   const kept = task(K2);
@@ -242,6 +242,7 @@ function viewAfter(stream, upto) {
   let { as_of, standing } = v;
   for (const s of stream.steps.slice(0, upto)) {
     const d = JSON.parse(s.msg);
+    if (!d) continue;
     if (d.View) { rows.clear(); for (const [k, r] of Object.entries(d.View.rows)) rows.set(k, r); ({ as_of, standing } = d.View); continue; }
     for (const k of d.Step.gone) rows.delete(k);
     for (const [k, r] of d.Step.set) rows.set(k, r);
@@ -258,7 +259,11 @@ const init = (clock) => `(() => {
   let now = ${clock};
   const D = Date;
   window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(now); } static now() { return now; } };
-  window.__clock = (t) => { now = t; };
+  // Timers keep real time, and a timer the clock's move made due runs then.
+  const timers = new Map(), T = setTimeout, C = clearTimeout;
+  window.setTimeout = (f, ms = 0, ...a) => { const id = T(() => { timers.delete(id); f(...a); }, ms); timers.set(id, { due: now + ms, f: () => f(...a) }); return id; };
+  window.clearTimeout = (id) => { timers.delete(id); C(id); };
+  window.__clock = (t) => { now = t; for (const [id, x] of timers) if (x.due <= now) { clearTimeout(id); T(x.f); } };
   const links = window.__links = [];
   window.__sent = 0;
   class Replay {
@@ -271,6 +276,7 @@ const init = (clock) => `(() => {
   window.WebSocket = new Proxy(WebSocket, { construct(W, a) { return String(a[0]).includes("/link?") ? new Replay(a[0]) : new W(...a); } });
   // A message, delivered in a task of its own as a socket's is.
   window.__feed = (data, label) => new Promise((ok, no) => setTimeout(() => {
+    if (data === null) { console.timeStamp(label); return ok(); }
     const l = links.at(-1);
     if (!l || l.readyState !== 1) return no(new Error("the page has no open link"));
     console.timeStamp(label);
@@ -317,7 +323,10 @@ const READ = `async (cam, detail) => {
   s.shown = sortMap(M.shown, (p) => JSON.stringify(p, r2));
   s.nodes = sortMap(D.nodeEls, (a) => ({ cls: a.className, text: a.textContent, transform: a.style.transform, width: a.style.width, st: a.style.getPropertyValue("--st") }));
   s.strays = [...document.querySelectorAll("#nodes > *")].filter((e) => ![...D.nodeEls.values()].includes(e)).length;
-  s.edges = lit().map((p) => [p.closest("[mask]")?.getAttribute("mask") ?? "", ...[...p.attributes].filter((a) => a.name !== "d").map((a) => a.name + "=" + a.value).sort(), hash(p.getAttribute("d").split(/(?=M)/).sort().join(""))].join(" "));
+  // Each path: the masks over it, by kind (their ids are only names), where
+  // its groups move it, and its own attributes.
+  const over = (p) => { const m = [], at = []; for (let e = p.parentElement; e && e.id !== "edges"; e = e.parentElement) { const k = e.getAttribute("mask"), t = e.getAttribute("transform"); if (k) m.push(k.replace(/^url\\(#(dashes|sheet)\\d+/, "$1")); if (t && t !== "translate(0 0)") at.push(t); } return [m.join(","), at.join(",")]; };
+  s.edges = lit().map((p) => [...over(p), ...[...p.attributes].filter((a) => a.name !== "d").map((a) => a.name + "=" + a.value).sort(), hash(p.getAttribute("d").split(/(?=M)/).sort().join(""))].join(" "));
   if (cam) { Object.assign(C.cam, cam); D.placeMarks(); }
   s.marks = [...document.querySelectorAll("#marks > *")].map((e) => [e.className, e.textContent, e.style.cssText].join(" | ")).sort();
   s.title = document.title;
@@ -454,7 +463,7 @@ async function costStream(stream) {
     if (!task) throw new Error(`${stream.name}: no task holds Step ${i + 1}'s stamp`);
     const after = tops.filter((t) => t.ts >= task.ts && t.ts < end);
     return { cls: stream.steps[i].cls, task: task.cpu, total: Math.max(task.cpu, after.reduce((a, t) => a + t.cpu, 0) - idle * (end - task.ts)), longest: Math.max(...after.map((t) => t.cpu)),
-      layouts: xs.filter((e) => e.name === "Layout" && e.ts >= task.ts && e.ts < task.end).length, bytes: stream.steps[i].msg.length };
+      layouts: xs.filter((e) => e.name === "Layout" && e.ts >= task.ts && e.ts < task.end).length, bytes: stream.steps[i].msg?.length ?? 0 };
   });
 }
 function printCost(rows) {
