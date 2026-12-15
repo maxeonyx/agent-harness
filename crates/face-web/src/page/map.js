@@ -318,7 +318,14 @@ function measure(text, font) {
   }
   return widths.get(k);
 }
-export function remeasure() { widths.clear(); }
+// Faces that arrived: whether the map measures with any of them, and if so
+// the widths forgotten.
+export function remeasure(faces) {
+  const fonts = `${SERIF},${SANS}`.split(",").map((f) => f.trim().replace(/^["']|["']$/g, ""));
+  if (!faces.some((f) => fonts.includes(f.family.replace(/^["']|["']$/g, "")))) return false;
+  widths.clear();
+  return true;
+}
 // How far a node reaches, from its centre: across (its label to the right)
 // and along the flow, and where lines meet it.
 function extent(n) {
@@ -345,7 +352,7 @@ export let shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tween
 export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out, with its sheet and the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
 let shape = "";
-const laid = new Map();             // a project's shape -> its layout
+export const laid = new Map();      // a project's shape -> its layout, with its `boxes` and `lines` where it sits
 // The colours of lines: an agent's, an old version's, a call's, Max's, and
 // a result done or not. Solid, so nothing shows through anything.
 export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };

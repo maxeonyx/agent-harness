@@ -1,5 +1,5 @@
 import { $, el, svgEl, when } from "./base.js";
-import { BIG, byId, centre, derive, glyph, graph, isDone, label, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
+import { BIG, byId, centre, derive, glyph, graph, isDone, label, laid, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, session, STATES } from "./blobs.js";
 import { GAP, LIFE, outline, polyline } from "./layout.js";
@@ -202,19 +202,37 @@ export function openAt(n) {
 // each sheet through one mask that erases from it a band GAP wider each
 // side than each line over one of them, near where they cross. Then each
 // finished call's gear.
+//
+// The map moves in pieces: as a card opens, each project, or each quarter
+// of the open node's, moves by one displacement, and a piece is all the
+// nodes shown at one displacement. Each piece is a layer, which moves. A
+// project's lines are shared out by the pieces its nodes are in, again only
+// when that changes: a line whose ends and whose crossings all move with
+// one piece keeps its shape, so it is drawn as laid out, in that piece's
+// share of the project; any other line a move bends, so it is drawn anew
+// each frame, where it is shown, in the project's bent share, in a layer of
+// its own that stays. A share is drawn in its own paths, again only when
+// its gears change, and moves between layers as it is. So an open draws
+// again only the open node's project, and a frame of the fly only the
+// lines it bends. At rest everything is one piece, so the map is one layer.
+const endsOf = new WeakMap();
+const ends = (key, r) => endsOf.get(r) ?? endsOf.set(r, key.split(">")).get(r);
 function bend(key) {
-  const [from, to] = key.split(">"), r = routes.get(key);
+  const r = routes.get(key);
+  if (!r) return null;
+  const [from, to] = ends(key, r);
   const move = (id) => { const p = positions.get(id), s = shown.get(id); return s && p ? [s.x - p.x, s.y - p.y] : [0, 0]; };
   const m0 = move(from), m1 = move(to);
-  if (!r || (!m0[0] && !m0[1] && !m1[0] && !m1[1])) return null;
+  if (!m0[0] && !m0[1] && !m1[0] && !m1[1]) return null;
   const y0 = r.P[0][1], y1 = r.P.at(-1)[1];
   return ([x, y]) => {
     const u = y1 === y0 ? 0 : Math.max(0, Math.min(1, (y - y0) / (y1 - y0)));
     return [x + m0[0] + (m1[0] - m0[0]) * u, y + m0[1] + (m1[1] - m0[1]) * u];
   };
 }
-function line(key, r) {
-  const at = bend(key), ats = r.gaps.map((g) => bend(g.over)), still = !at && ats.every((a) => !a);
+// A line where it is shown, or as laid out (`bent` false): its paths.
+function line(key, r, bent) {
+  const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over)), still = !at && ats.every((a) => !a);
   if (still && r.d) return r;
   const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
   r.gaps.forEach((g, i) => {
@@ -225,73 +243,199 @@ function line(key, r) {
   if (still) Object.assign(r, out);
   return out;
 }
-const paths = new Map(), sheets = [];
-let dashes = null;
-function pathFor(k, attrs, parent = edgesLayer) {
-  let p = paths.get(k);
-  if (!p) {
-    p = svgEl("path");
-    for (const [a, v] of Object.entries(attrs)) p.setAttribute(a, v);
-    p.d = "";
-    paths.set(k, p);
-    parent.append(p);
-  }
-  return p;
-}
 const ink = (r) => (r.W ? { fill: r.colour } : { fill: "none", stroke: r.colour, "stroke-width": LIFE, "stroke-linejoin": "round" });
 const everywhere = { x: -1e5, y: -1e5, width: 2e5, height: 2e5 };
-// A sheet: its mask, white but for its bands (paths `Ns` and `Nf`), and
-// its two groups through it, the dashed one inside the mask of dashes;
-// stacked as the lines over them are.
-function sheet(n) {
-  if (!sheets[n]) {
-    const mask = svgEl("mask"), rect = svgEl("rect"), g = svgEl("g"), dg = svgEl("g");
-    for (const [a, v] of Object.entries({ id: `sheet${n}`, maskUnits: "userSpaceOnUse", ...everywhere })) mask.setAttribute(a, v);
-    for (const [a, v] of Object.entries({ fill: "#fff", ...everywhere })) rect.setAttribute(a, v);
-    mask.append(rect);
-    edgesLayer.querySelector("defs").append(mask);
-    pathFor(`${n}s`, { fill: "none", stroke: "#000", "stroke-width": LIFE + 2 * GAP }, mask);
-    pathFor(`${n}f`, { fill: "#000" }, mask);
-    for (const e of [g, dg]) e.setAttribute("mask", `url(#sheet${n})`);
-    dashes.g.after(g);
-    dashes.g.prepend(dg);
-    for (const c of Object.values(LINE)) pathFor(`${n}f${c}`, { fill: c }, g);
-    for (const c of Object.values(LINE)) pathFor(`${n}s${c}`, ink({ colour: c }), g);
-    sheets[n] = { g, dg };
-  }
-  return sheets[n];
+// A layer of lines: its group, moved by `at`, and its masks: the mask of
+// dashes, over the dashed lines, and each sheet's.
+let defs = null, made = 0;
+function mask(id) {
+  const m = svgEl("mask");
+  for (const [a, v] of Object.entries({ id, maskUnits: "userSpaceOnUse", ...everywhere })) m.setAttribute(a, v);
+  defs.append(m);
+  return m;
 }
-export function drawEdges() {
-  if (!dashes) {
-    edgesLayer.innerHTML = '<defs><mask id="dashes" maskUnits="userSpaceOnUse" x="-1e5" y="-1e5" width="2e5" height="2e5"><path fill="none" stroke="#fff" stroke-width="8" stroke-dasharray="3.5 3"/></mask></defs><g mask="url(#dashes)"></g>';
-    dashes = { mask: edgesLayer.querySelector("mask path"), g: edgesLayer.querySelector("g"), d: "" };
-    // Stacked in this order: the sheets, fills, strokes, gears.
-    for (const c of Object.values(LINE)) pathFor(`f${c}`, { fill: c });
-    for (const c of Object.values(LINE)) pathFor(`s${c}`, { fill: "none", stroke: c, "stroke-width": LIFE, "stroke-linejoin": "round" });
-    for (const c of Object.values(GEAR)) pathFor(`g${c}`, { fill: c, "fill-rule": "evenodd" });
-  }
-  const ds = new Map(), add = (k, d) => { if (d) (ds.get(k) ?? ds.set(k, []).get(k)).push(d); };
-  let mask = "";
-  for (const [key, r] of routes) {
-    const { d, mid, s, f } = line(key, r), n = r.sheet, k = `${n ?? ""}${r.dashed ? "d" : ""}${r.W ? "f" : "s"}${r.colour}`;
-    // A dashed line: whole under the mask, its centre in the mask's dashes.
-    if (r.dashed) mask += mid;
-    if (n !== undefined || r.dashed) pathFor(k, ink(r), n === undefined ? dashes.g : sheet(n)[r.dashed ? "dg" : "g"]);
-    add(k, d);
-    if (n !== undefined) { add(`${n}s`, s); add(`${n}f`, f); }
-  }
-  for (const [id, s] of shown) {
-    const n = graph.nodes.get(id);
-    if (n?.kind === "chip" && !n.running && !s.card) { const c = centre(s); add(`g${GEAR[n.end]}`, gear(c.x, c.y, radius(n))); }
-  }
-  if (dashes.d !== mask) { dashes.d = mask; dashes.mask.setAttribute("d", mask); }
-  for (const [k, p] of paths) {
-    const d = (ds.get(k) || []).join("");
-    if (p.d !== d) { p.d = d; p.setAttribute("d", d); }
-  }
+function newLayer(under) {
+  if (!defs) { edgesLayer.innerHTML = "<defs></defs>"; defs = edgesLayer.firstChild; }
+  const i = made++, L = { i, g: svgEl("g"), sheets: [], at: ZERO };
+  if (under) defs.after(L.g); else edgesLayer.append(L.g);
+  L.dashes = { mask: mask(`dashes${i}`), g: svgEl("g") };
+  L.masks = [L.dashes.mask];
+  L.dashes.g.setAttribute("mask", `url(#dashes${i})`);
+  L.g.append(L.dashes.g);
+  return L;
+}
+function dropLayer(L) {
+  L.g.remove();
+  for (const m of L.masks) m.remove();
 }
 // A finished call's gear: green done, red failed, grey stopped.
 const GEAR = { green: "#4f8a55", red: "#b3352c", faint: "#a19f96" };
+// Stacked in this order: the sheets, fills, strokes, gears, each kind in
+// the order of its colours.
+const COLOURS = [...Object.values(LINE), ...Object.values(GEAR)];
+const rankOf = (kind, colour) => "fsg".indexOf(kind) * COLOURS.length + COLOURS.indexOf(colour);
+const DASHES = { fill: "none", stroke: "#fff", "stroke-width": 8, "stroke-dasharray": "3.5 3" };
+const BANDS = { s: { fill: "none", stroke: "#000", "stroke-width": LIFE + 2 * GAP }, f: { fill: "#000" } };
+// A sheet: its mask, white but for its bands, and its two groups through
+// it, the dashed one inside the mask of dashes; stacked as the lines over
+// them are.
+function sheet(L, n) {
+  if (!L.sheets[n]) {
+    const m = mask(`sheet${L.i}-${n}`), rect = svgEl("rect"), g = svgEl("g"), dg = svgEl("g");
+    for (const [a, v] of Object.entries({ fill: "#fff", ...everywhere })) rect.setAttribute(a, v);
+    m.append(rect);
+    L.masks.push(m);
+    for (const e of [g, dg]) e.setAttribute("mask", `url(#sheet${L.i}-${n})`);
+    L.dashes.g.after(g);
+    L.dashes.g.prepend(dg);
+    L.sheets[n] = { g, dg, mask: m };
+  }
+  return L.sheets[n];
+}
+// Where in a layer a path goes: the layer (`g`), the dashed lines (`d`),
+// the mask of dashes (`m`), or a sheet's lines, dashed lines or mask.
+function parentOf(L, [slot, n]) {
+  if (slot === "g") return L.g;
+  if (slot === "d") return L.dashes.g;
+  if (slot === "m") return L.dashes.mask;
+  return sheet(L, n)[{ sg: "g", sdg: "dg", sm: "mask" }[slot]];
+}
+// A share: some of a project's lines (their `keys` and `routes`), and the
+// gears of its nodes in that piece, each one's colour, centre and radius;
+// the `paths` it is drawn in, by their keys, in the `layer` they are in,
+// with the gears they show (`drawn`). Its paths stack in their own order,
+// apart from other shares': no two projects overlap.
+const share = (bent) => ({ keys: [], routes: [], gears: [], bent, paths: new Map(), layer: null, drawn: null });
+const sameList = (a, b) => a.length === b.length && a.every((v, j) => v === b[j]);
+const sameGear = (a, b) => a.colour === b.colour && a.x === b.x && a.y === b.y && a.radius === b.radius;
+const sameGears = (a, b) => a.length === b.length && a.every((v, j) => sameGear(v, b[j]));
+// A share's paths, in layer L, in their order.
+function stack(L, S) {
+  for (const p of [...S.paths.values()].sort((a, b) => a.rank - b.rank)) parentOf(L, p.at).append(p);
+  S.layer = L;
+}
+// A share drawn in layer L: its lines where they are shown if it is bent,
+// else as laid out. Its lines of one kind and colour are one path, as are
+// its gears of one colour, its dashes, and its bands in each sheet.
+function drawShare(L, S) {
+  const W = new Map(), add = (k, d, attrs, at, rank = -1) => {
+    if (!d) return;
+    let w = W.get(k);
+    if (!w) W.set(k, w = { parts: [], attrs, at, rank });
+    w.parts.push(d);
+  };
+  for (let j = 0; j < S.keys.length; j++) {
+    const r = S.routes[j], { d, mid, s, f } = line(S.keys[j], r, S.bent), n = r.sheet, kind = r.W ? "f" : "s";
+    // A dashed line: whole under the mask, its centre in the mask's dashes.
+    if (r.dashed) add("m", mid, DASHES, ["m"]);
+    const at = n === undefined ? [r.dashed ? "d" : "g"] : [r.dashed ? "sdg" : "sg", n];
+    add(`${n ?? ""}${r.dashed ? "d" : ""}${kind}${r.colour}`, d, r, at, rankOf(kind, r.colour));
+    if (n !== undefined) for (const [b, d] of [["s", s], ["f", f]]) add(`${n}${b}`, d, BANDS[b], ["sm", n]);
+  }
+  for (const { colour, x, y, radius } of S.gears) add(`g${colour}`, gear(x, y, radius), { fill: colour, "fill-rule": "evenodd" }, ["g"], rankOf("g", colour));
+  let fresh = S.layer !== L;
+  for (const [k, w] of W) {
+    let p = S.paths.get(k);
+    if (!p) {
+      p = svgEl("path");
+      for (const [a, v] of Object.entries(w.attrs.P ? ink(w.attrs) : w.attrs)) p.setAttribute(a, v);
+      Object.assign(p, { at: w.at, rank: w.rank, parts: [] });
+      S.paths.set(k, p);
+      fresh = true;
+    }
+    if (!sameList(p.parts, w.parts)) { p.parts = w.parts; p.setAttribute("d", w.parts.join("")); }
+  }
+  for (const [k, p] of S.paths) if (!W.has(k)) { p.remove(); S.paths.delete(k); }
+  if (fresh) stack(L, S);
+  S.drawn = S.gears;
+}
+function undraw(S) {
+  for (const p of S.paths.values()) p.remove();
+  Object.assign(S, { paths: new Map(), layer: null, drawn: null });
+}
+// A project's lines shared out by the pieces its nodes are in, `part`, by
+// their index in the project: -1 for none.
+function shareOut(l, part, pieces) {
+  const of = new Map(l.boxes.map(([id], k) => [id, part[k]]));
+  const shares = Array.from({ length: pieces }, () => share(false)), bent = share(true);
+  const pieceOf = (key) => {
+    const r = routes.get(key);
+    if (!r) return -1;
+    const [a, b] = ends(key, r), j = of.get(a) ?? -1;
+    return of.get(b) === j ? j : -1;
+  };
+  for (const [key, r] of l.lines) {
+    const j = pieceOf(key), S = j >= 0 && r.gaps.every((g) => pieceOf(g.over) === j) ? shares[j] : bent;
+    S.keys.push(key); S.routes.push(r);
+  }
+  return { lines: l.lines, part, shares, bent };
+}
+// Each project's lines as last shared out; the layer of the piece that has
+// not moved, those of the pieces that have, and the bent lines' layer
+// while there are any; the shares drawn.
+const ZERO = "translate(0 0)";
+const split = new WeakMap();
+let rest = null, moved = [], bentLayer = null, live = new Set();
+export function drawEdges() {
+  // The pieces: the nodes shown at one displacement from where they are
+  // laid out, to a hundredth of a pixel, as two nodes' tweens round apart.
+  // The one that has not moved first.
+  const pieces = [{ x: 0, y: 0, shares: [] }], bent = [];
+  const pieceAt = (x, y) => {
+    let q = pieces.find((q) => Math.abs(q.x - x) < .01 && Math.abs(q.y - y) < .01);
+    if (!q) pieces.push(q = { x, y, shares: [] });
+    return q;
+  };
+  for (const l of laid.values()) {
+    const part = [], local = [], gears = [];
+    for (const [id, p] of l.boxes) {
+      const s = shown.get(id);
+      if (!s) { part.push(-1); continue; }
+      const q = pieceAt(s.x - p.x, s.y - p.y);
+      let j = local.indexOf(q);
+      if (j < 0) j = local.push(q) - 1;
+      part.push(j);
+      // A gear in its piece, where it is laid out.
+      const n = graph.nodes.get(id);
+      if (n?.kind === "chip" && !n.running && !s.card) gears.push([j, centre(p), n]);
+    }
+    let w = split.get(l);
+    if (!w || w.lines !== l.lines || !sameList(w.part, part)) split.set(l, w = shareOut(l, part, local.length));
+    for (const S of w.shares) S.gears = [];
+    for (const [j, c, n] of gears) w.shares[j].gears.push({ colour: GEAR[n.end], x: c.x, y: c.y, radius: radius(n) });
+    w.shares.forEach((S, j) => { if (S.keys.length || S.gears.length) local[j].shares.push(S); });
+    if (w.bent.keys.length) bent.push(w.bent);
+  }
+  // Each piece to a layer: the one that has not moved to the one at rest;
+  // any other to the one its shares are in, unless another took it first.
+  const free = new Set(moved), placed = [];
+  moved = [];
+  for (const [j, q] of pieces.entries()) {
+    if (j && !q.shares.length) continue;
+    let L = rest ??= newLayer(false);
+    if (j) {
+      L = q.shares.map((S) => S.layer).find((M) => free.has(M)) ?? free.values().next().value ?? newLayer(false);
+      free.delete(L);
+      moved.push(L);
+    }
+    const at = `translate(${q.x} ${q.y})`;
+    if (L.at !== at) { L.at = at; L.g.setAttribute("transform", at); }
+    placed.push([L, q.shares]);
+  }
+  if (bent.length) placed.push([bentLayer ??= newLayer(true), bent]);
+  // Each share drawn where it is new, bent or its gears changed; else moved
+  // to its layer as it is.
+  const next = new Set();
+  for (const [L, shares] of placed) for (const S of shares) {
+    next.add(S);
+    if (S.bent || !S.drawn || !sameGears(S.drawn, S.gears)) drawShare(L, S);
+    else if (S.layer !== L) stack(L, S);
+  }
+  for (const S of live) if (!next.has(S)) undraw(S);
+  live = next;
+  for (const L of free) dropLayer(L);
+  if (!bent.length && bentLayer) { dropLayer(bentLayer); bentLayer = null; }
+}
 const f2 = (v) => (Math.round(v * 100) / 100).toString();
 function gear(cx, cy, R) {
   const r = R * .71, n = 8, step = (2 * Math.PI) / n, pts = [];
@@ -349,8 +493,9 @@ export function refresh() {
   })();
   return running;
 }
-// A face that arrives after the labels were measured changes their widths.
-document.fonts.addEventListener("loadingdone", () => { remeasure(); refresh(); });
+// A face that arrives after the labels were measured changes their widths;
+// a face only the card uses changes nothing on the map.
+document.fonts.addEventListener("loadingdone", (e) => { if (remeasure(e.fontfaces)) refresh(); });
 
 export function render() {
   if (!view) return;
