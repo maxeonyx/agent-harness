@@ -127,17 +127,29 @@ function appendChain(s, chain, t) {
     const e = chain[i];
     const into = el("div", "chunk");
     into.dataset.entry = e.id;
-    if (s.exact) exactEntry(into, e);
-    else {
-      const carry = carryBefore(chain, i);
-      if (carry) into.append(compaction(carry, t));
-      entry(s, into, e, i, t, ids[i - 1]);
+    try {
+      if (s.exact) exactEntry(into, e);
+      else {
+        const carry = carryBefore(chain, i);
+        if (carry) into.append(compaction(carry, t));
+        entry(s, into, e, i, t, ids[i - 1]);
+      }
+    } catch (err) {
+      closeGroup(s);
+      into.replaceChildren(broken(`entry ${e.id} of task ${t.id}`, err));
     }
     into.dataset.role = e.role;
     s.rendered.push({ id: e.id, el: into });
     const tail = $(".tail", logEl);
     if (tail) tail.before(into); else logEl.append(into);
   }
+}
+
+// What shows in place of something in the log that threw while drawing, so
+// it costs only itself: the error goes to the brain's log as a page error.
+function broken(what, err) {
+  fail(`drawing ${what}`, err);
+  return el("div", "entry card ended", `This could not be drawn (${err}); the page reported it to the brain's log.`);
 }
 
 function exactEntry(into, e) {
@@ -367,9 +379,14 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
   for (let i = from; i < to; i++) {
     const chunk = el("div", "chunk");
     chunk.dataset.entry = chain[i].id;
-    const carry = carryBefore(chain, i);
-    if (carry) chunk.append(compaction(carry, t));
-    entry(s, chunk, chain[i], i, t, chain[i - 1]?.id, only(i));
+    try {
+      const carry = carryBefore(chain, i);
+      if (carry) chunk.append(compaction(carry, t));
+      entry(s, chunk, chain[i], i, t, chain[i - 1]?.id, only(i));
+    } catch (err) {
+      closeGroup(s);
+      chunk.replaceChildren(broken(`entry ${chain[i].id} of task ${t.id}`, err));
+    }
     into.append(chunk);
   }
 }
@@ -733,7 +750,7 @@ function result(s, b, stopped) {
     const raw = text.split("\n").map((l) => l.replace(/^\s*\d+[\t│|:] ?/, "")).join("\n");
     const open = icon("open", "open-file res", "Open");
     open.onclick = (e) => { e.stopPropagation(); viewFile(path, raw); };
-    $(".line", r.row).insertBefore(open, st);
+    $(".line", r.row).insertBefore(open, $(".st", r.row));
   }
   // A spawn's result is its agents' parts, each in its agent's line.
   const byAgent = r.b.name === "spawn" && !failed ? parts(b.content, new Set(memberNames(r.inner))) : null;
@@ -843,11 +860,17 @@ function renderTail(s, t) {
   // Not read yet: dashed, until the request that reads it.
   for (const p of t.pending || []) {
     const when = `${clock(p.at)}${p.from ? `, from ${p.from}` : ""}, not read yet`;
-    parts.push(p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words"));
+    try {
+      parts.push(p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words"));
+    } catch (err) { parts.push(broken(`words not read yet in task ${t.id}`, err)); }
   }
   // Sent from this tab, and not yet taken by a brain.
   const unsent = sending(t.id);
-  for (const p of unsent) parts.push(said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words"));
+  for (const p of unsent) {
+    try {
+      parts.push(said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words"));
+    } catch (err) { parts.push(broken(`words not sent yet in task ${t.id}`, err)); }
+  }
   if (!t.head && !isDone(t)) parts.push(t.owner ? unread(t) : said(t.mandate || "", "Not read yet", "queued-words"));
   const bad = trouble(t);
   if (bad) parts.push(el("div", "entry card ended", bad));
