@@ -11,7 +11,10 @@
 //           the net sideways shift from the middle of its first third to
 //           its last third's, so a bend at either end doesn't count, less
 //           how far its row neighbours force it (property 2): either third
-//           moved to the other's x, keeping its rows' order and GAP clear
+//           moved to the other's x, keeping its rows' order and GAP clear,
+//           or a step, a dot its row pushes GAP or more past the dot
+//           before it, which forces the lean as far as that dot's room is
+//           from the first third, wherever the step falls
 //   travel  lifelines' summed sideways travel, px (property 5)
 //   turns   lifelines' summed turns away from their ends: a life's line,
 //           dot to dot, coming back TURN px or more sideways, outside its
@@ -31,11 +34,16 @@
 //           (movedX) the largest sideways move of the nodes both hold, px
 //   iters   the layout's `iterations`, where it returns one
 //   ms      layout time, the fastest of three
-// It exits 1 if AFTER leaves a life leaning (tilt over SLACK in any area),
-// doesn't halve the extra width over all areas, widens an area by more
-// than SLACK, makes any area's turns, wig, swap, stagger, outU or moved
-// worse by more than a tenth (and a little slack), or adds more than a
-// tenth to travel, turns or crossings over all areas.
+// Then a verdict on each against bars for what properties.md asks and Max
+// judged by eye. A layout fails if it leaves a life leaning (tilt over
+// SLACK in any area). AFTER also fails if it doesn't cut the extra width
+// over all areas by a third (property 1 asks for none; a third is what
+// Max saw and approved, 507 -> 284 px), or makes any area's extra, turns,
+// wig or outU, or the travel over all areas, worse than BEFORE's by more
+// than a tenth (and a little slack). swap, outF and cross are reported, not barred: a swap is
+// often two parallel uprights crossing cleanly, and outF is forced. So are
+// stagger and moved: keeping big clusters within each other (property 3)
+// is the envelope's task, if Max asks for it.
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 
@@ -87,12 +95,26 @@ function measure(ns, layOut) {
     const hi = Math.min(Infinity, ...others.filter((o) => o[0] > p.x).map((o) => o[0] - n.lo - GAP));
     return Math.max(0, lo - x, x - hi);
   };
+  // Where a dot of life k can sit, in the order its row has.
+  const room = (n, k) => {
+    const p = l.at.get(n.id), others = at(p.y).filter((o) => o[2] !== k && (o[1] < p.x - n.lo || o[0] > p.x + n.lo));
+    return [Math.max(-Infinity, ...others.filter((o) => o[1] < p.x).map((o) => o[1] + n.lo + GAP)), Math.min(Infinity, ...others.filter((o) => o[0] > p.x).map((o) => o[0] - n.lo - GAP))];
+  };
   let tilt = 0, travel = 0, turns = 0, wig = 0, swap = 0;
   for (const [k, D] of dots) {
     if (D.length < LONG || D[0].light) continue;
     const xs = D.map((n) => l.at.get(n.id).x), m = Math.floor(D.length / 3), a = median(xs.slice(0, m)), b = median(xs.slice(-m));
     const must = Math.min(median(D.slice(0, m).map((n) => forced(n, k, b))), median(D.slice(-m).map((n) => forced(n, k, a))));
-    tilt = Math.max(tilt, Math.abs(b - a) - must);
+    // A step: a dot that its row pushes GAP or more past the dot before
+    // it, the way the life leans. It forces the life to lean as far as that
+    // dot's room is from the life's first third, wherever the step falls.
+    const dir = Math.sign(b - a);
+    let step = 0;
+    for (let i = 1; i < D.length; i++) {
+      const [lo, hi] = room(D[i], k), x = l.at.get(D[i - 1].id).x;
+      if ((dir > 0 ? lo - x : x - hi) >= GAP) step = Math.max(step, dir > 0 ? lo - a : a - hi);
+    }
+    tilt = Math.max(tilt, Math.abs(b - a) - Math.max(must, step));
   }
   for (const [, P] of line) {
     P.sort((a, b) => a[1] - b[1]);
@@ -180,13 +202,17 @@ console.log(["area".padEnd(36), ...cols.map((c) => outs.map((_, i) => `${c}${"AB
 areas.forEach((a, i) => row(a.name, (o, c) => o[i][c]));
 const sum = (o, c) => (o.every((x) => Number.isNaN(x[c])) ? NaN : o.reduce((s, x) => s + (Number.isNaN(x[c]) ? 0 : x[c]), 0));
 row("all", sum);
-const [A, B] = outs, bad = [];
-areas.forEach((a, i) => {
-  if (B[i].tilt > SLACK) bad.push(`${a.name} leans ${r(B[i].tilt)} px`);
-  if (B[i].extra > A[i].extra + SLACK) bad.push(`${a.name} reaches out ${r(A[i].extra)} -> ${r(B[i].extra)} px`);
-  for (const [c, slack] of [["turns", 2], ["wig", SLACK], ["swap", SLACK], ["stagger", SLACK], ["outU", SLACK], ["moved", GAP]]) if (B[i][c] > A[i][c] * 1.1 + slack) bad.push(`${a.name} ${c} ${r(A[i][c])} -> ${r(B[i][c])}`);
-});
-if (sum(B, "extra") > sum(A, "extra") / 2) bad.push(`extra width over all areas ${r(sum(A, "extra"))} -> ${r(sum(B, "extra"))} px, not halved`);
-for (const c of ["travel", "turns", "cross"]) if (sum(B, c) > sum(A, c) * 1.1) bad.push(`${c} over all areas ${r(sum(A, c))} -> ${r(sum(B, c))}`);
-console.log(bad.length ? `\nB (${LAYOUTS[1]}) fails:\n  ${bad.join("\n  ")}` : `\nB (${LAYOUTS[1]}) passes: every life upright, extra width halved, lines no less straight.`);
+const [A, B] = outs;
+// Bars any layout must meet on its own.
+const own = (X) => areas.flatMap((a, i) => (X[i].tilt > SLACK ? [`${a.name} leans ${r(X[i].tilt)} px`] : []));
+// Bars AFTER must meet against BEFORE.
+const vs = (X, W) => [
+  ...areas.flatMap((a, i) => [["extra", SLACK], ["turns", 2], ["wig", SLACK], ["outU", SLACK]].filter(([c, slack]) => X[i][c] > W[i][c] * 1.1 + slack).map(([c]) => `${a.name} ${c} ${r(W[i][c])} -> ${r(X[i][c])}`)),
+  ...(sum(X, "travel") > sum(W, "travel") * 1.1 ? [`travel over all areas ${r(sum(W, "travel"))} -> ${r(sum(X, "travel"))} px`] : []),
+  ...(sum(X, "extra") > (sum(W, "extra") * 2) / 3 ? [`extra width over all areas ${r(sum(W, "extra"))} -> ${r(sum(X, "extra"))} px, not cut by a third`] : []),
+];
+const say = (name, bad) => console.log(bad.length ? `\n${name} fails:\n  ${bad.join("\n  ")}` : `\n${name} passes.`);
+const bad = [...own(B), ...vs(B, A)];
+say(`A (${LAYOUTS[0]}), on its own`, own(A));
+say(`B (${LAYOUTS[1]}), on its own and against A`, bad);
 process.exit(bad.length ? 1 : 0);

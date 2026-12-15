@@ -9,7 +9,7 @@
 # only. capture.mjs turns it into the nodes the map lays out, in a headless
 # Chromium on the home brain's face, read-only; measure.mjs then runs in
 # plain node, against areas-early.ignore.json too where it exists (an
-# earlier capture, for how far nodes move as history grows). Exits 1 if this clone's layout fails the properties.
+# earlier capture, for how far nodes move as history grows). Prints a verdict on each layout; exits 1 if this clone's fails.
 # Pictures, Now beside With change: node shots.mjs VIEW NOW WITH OUT AREA...
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
