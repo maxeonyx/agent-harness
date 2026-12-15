@@ -1,0 +1,167 @@
+#!/usr/bin/env node
+// What the blobs cost while nothing happens, and that they look the same.
+//
+//   node demos/app-perf/blobs.mjs [--base REF] [--bar REDRAWS] [--out DIR]
+//
+// One headless Chromium draws a still page of blobs from the working
+// tree's crates/face-web/src/page/blobs.js, and from REF's (default the
+// merge base with origin/main), on a phone (390x844 at DPR 2, CPU 4x
+// slower) and a desktop (1920x1080). The page is only blobs, in the states
+// an idle map holds most: at work on the brain (wobbling), waiting on
+// other agents and listening (wobbling, the gear a tooth every 2 s), on
+// Max, done, some hollow, some with compactions, some too small for detail.
+//
+// Idle, on the real clock for 8 s: how often a blob canvas is drawn again
+// (each draw costs the page a commit), and the main thread's CPU. It fails
+// if the working tree's phone redraws more than REDRAWS a second (default
+// 20; each frame is 60).
+//
+// The look, on a clock that steps 1/60 s a frame: after 30, 90 and 240
+// frames, the clock stops and the screen is taken, the same frames for
+// both; it prints how many pixels differ and by how much, and writes
+// both screens side by side, and their difference four times over in red,
+// as PNGs into DIR (default
+// demos/app-perf/blobs.ignore/).
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { DESKTOP, evaluate, launch, load, mainThread, PHONE, tabIn, traced, wait } from "./chromium.mjs";
+
+const here = path.dirname(new URL(import.meta.url).pathname), repo = path.resolve(here, "../..");
+const args = process.argv.slice(2);
+const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
+const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" });
+const base = opt("--base", null) ?? git("merge-base", "HEAD", "origin/main").trim();
+const bar = +opt("--bar", 20), out = path.resolve(opt("--out", path.join(here, "blobs.ignore")));
+const FILE = "crates/face-web/src/page/blobs.js";
+const versions = { tree: fs.readFileSync(path.join(repo, FILE), "utf8"), [base.slice(0, 10)]: git("show", `${base}:${FILE}`) };
+fs.mkdirSync(out, { recursive: true });
+
+const ORIGIN = "https://blobs.test";
+const PAGE = (px, small) => `<!doctype html><meta name="viewport" content="width=device-width">
+<style>body { margin: 0; background: #faf9f5; --serif: Georgia, serif } #host { position: relative; display: flex; flex-wrap: wrap; gap: 8px; padding: 16px; align-content: start }</style>
+<div id="host"></div>
+<script type="module">
+import { layer, session } from "./blobs.js";
+const host = document.getElementById("host"), blobs = layer(host);
+const scene = [["brain", "O"], ["brain", "E", { pips: 3 }], ["brain", "F", { hollow: true }], ["children", "O"], ["children", "O", { pips: 6 }],
+  ["children", "D", { hollow: true }], ["listening", "E"], ["listening", "B", { pips: 2 }], ["max", "O", { offers: ["max"] }], ["done", "E"], ["paused", "F"], ["brain", "E"]];
+const make = ([state, letter, more = {}], size) => {
+  const s = session(state); s.letter = letter; s.hollow = more.hollow ?? false; s.pips = more.pips ?? 0;
+  if (more.offers) s.offer(more.offers);
+  host.append(blobs.add(size, s));
+};
+for (const b of scene) make(b, ${px});
+for (const b of scene) make(b, ${small});
+window.ready = true;
+</script>`;
+
+// The clock, when stepped: 1/60 s a frame until __run frames have passed.
+const STEPPED = `(() => {
+  let t = 1000;
+  const raf = window.requestAnimationFrame.bind(window);
+  window.__frames = 0; window.__run = Infinity;
+  performance.now = () => t;
+  window.requestAnimationFrame = (cb) => raf(() => { if (window.__frames < window.__run) { t += 1000 / 60; window.__frames++; } cb(t); });
+})()`;
+const COUNT = `(() => {
+  window.__gl = { clears: 0 };
+  const G = WebGL2RenderingContext.prototype, clear = G.clear;
+  G.clear = function (b) { window.__gl.clears++; return clear.call(this, b); };
+})()`;
+
+const browser = await launch(here);
+const { send, listeners } = browser;
+async function tab(dev, code, stepped) {
+  const { browserContextId } = await send("Target.createBrowserContext", { disposeOnDetach: true });
+  const t = await tabIn(browser, browserContextId, dev, stepped ? STEPPED + ";" + COUNT : COUNT);
+  const px = dev.touch ? 72 : 120, small = 28;
+  listeners.add((msg) => {
+    if (msg.sessionId !== t.s || msg.method !== "Fetch.requestPaused") return;
+    const { requestId, request } = msg.params, p = new URL(request.url).pathname;
+    const [body, type] = p === "/blobs.js" ? [code, "text/javascript"] : [PAGE(px, small), "text/html"];
+    t.S("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: type }], body: Buffer.from(body).toString("base64") });
+  });
+  await t.S("Fetch.enable", { patterns: [{ urlPattern: `${ORIGIN}/*` }] });
+  await t.S("Page.navigate", { url: `${ORIGIN}/` });
+  while (!(await evaluate(t.S, "!!window.ready").catch(() => false))) await wait(100);
+  return t;
+}
+
+// Idle on the real clock: redraws and main-thread CPU a second.
+async function idle(dev, code) {
+  const t = await tab(dev, code, false);
+  await wait(2000);
+  const t0 = await evaluate(t.S, "__gl.clears = 0; performance.now()");
+  const { events } = await traced(browser, () => wait(8000));
+  const { clears, t1 } = await evaluate(t.S, "({ clears: __gl.clears, t1: performance.now() })");
+  const secs = (t1 - t0) / 1000, { xs, tops } = mainThread(events);
+  const self = (n) => xs.filter((e) => e.name === n).reduce((a, e) => a + (e.tdur ?? e.dur) / 1000, 0) / secs;
+  for (const e of t.errors) console.log(`    page error: ${e}`);
+  await send("Target.closeTarget", { targetId: t.targetId });
+  return { redraws: clears / secs, main: tops.reduce((a, x) => a + x.cpu, 0) / secs, frames: self("FireAnimationFrame"), commits: self("Commit") };
+}
+
+// The screen after each of `at` frames on the stepped clock, as PNG base64.
+async function screens(dev, code, at) {
+  const t = await tab(dev, code, true), shots = [];
+  for (const n of at) {
+    await evaluate(t.S, `window.__run = ${n}; 1`);
+    while ((await evaluate(t.S, "window.__frames")) < n) await wait(20);
+    await wait(300); // frames on a stopped clock: nothing moves, the last draw shows
+    shots.push((await t.S("Page.captureScreenshot", { format: "png" })).data);
+  }
+  await send("Target.closeTarget", { targetId: t.targetId });
+  return shots;
+}
+
+// Pixels differing between two PNGs, and the most a channel differs; and
+// the two side by side, as PNG base64. Done in a page, which decodes PNGs.
+async function compare(a, b) {
+  const t = await tabIn(browser, (await send("Target.createBrowserContext", { disposeOnDetach: true })).browserContextId, DESKTOP, "");
+  const r = await evaluate(t.S, `(async () => {
+    const img = async (d) => { const i = new Image(); i.src = "data:image/png;base64," + d; await i.decode(); return i; };
+    const [x, y] = [await img(${JSON.stringify(a)}), await img(${JSON.stringify(b)})], w = x.width, h = x.height;
+    const c = new OffscreenCanvas(3 * w, h), g = c.getContext("2d");
+    g.drawImage(x, 0, 0); g.drawImage(y, w, 0);
+    const p = g.getImageData(0, 0, w, h).data, q = g.getImageData(w, 0, w, h).data, diff = new ImageData(w, h);
+    let n = 0, n8 = 0, most = 0;
+    for (let i = 0; i < p.length; i += 4) {
+      let m = 0;
+      for (let k = 0; k < 3; k++) m = Math.max(m, Math.abs(p[i + k] - q[i + k]));
+      if (m > 0) n++; if (m > 8) n8++; most = Math.max(most, m);
+      diff.data[i] = 255; diff.data[i + 1] = diff.data[i + 2] = 255 - Math.min(255, 4 * m); diff.data[i + 3] = 255;
+    }
+    g.putImageData(diff, 2 * w, 0);
+    const blob = await c.convertToBlob({ type: "image/png" }), bytes = new Uint8Array(await blob.arrayBuffer());
+    let s = ""; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    return { n, n8, most, px: w * h, png: btoa(s) };
+  })()`);
+  await send("Target.closeTarget", { targetId: t.targetId });
+  return r;
+}
+
+const AT = [30, 90, 240];
+let failed = false;
+for (const dev of [PHONE, DESKTOP]) {
+  console.log(`${dev.name} (load ${load()})`);
+  const shots = {};
+  for (const [name, code] of Object.entries(versions)) {
+    const r = await idle(dev, code);
+    console.log(`  ${name}: idle, blob canvas redrawn ${r.redraws.toFixed(1)} a second; main thread ${r.main.toFixed(0)} ms CPU a second (animation frames ${r.frames.toFixed(0)}, commits ${r.commits.toFixed(0)})`);
+    if (name === "tree" && dev === PHONE) {
+      failed = r.redraws > bar;
+      console.log(`  ${failed ? "FAIL" : "PASS"}: the working tree's phone redraws ${r.redraws.toFixed(1)} a second, bar ${bar}`);
+    }
+    shots[name] = await screens(dev, code, AT);
+  }
+  const [x, y] = Object.keys(versions);
+  for (const [j, n] of AT.entries()) {
+    const d = await compare(shots[x][j], shots[y][j]);
+    const file = path.join(out, `${dev.name}-${n}-${x}-vs-${y}.png`);
+    fs.writeFileSync(file, Buffer.from(d.png, "base64"));
+    console.log(`  frame ${n}: ${x} vs ${y}: ${d.n} of ${d.px} pixels differ, ${d.n8} by more than 8 of 255, at most ${d.most}; ${path.relative(process.cwd(), file)}`);
+  }
+}
+browser.close();
+process.exit(failed ? 1 : 0);
