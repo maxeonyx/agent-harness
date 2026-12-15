@@ -129,8 +129,8 @@ title.after(up);
 up.onclick = () => { const p = parentOf(byId[openId] || {}); if (p) go(p); };
 function buildPanel(id, at) {
   logState = { id, at, head: undefined, rendered: [], rows: new Map(), group: null, exact: false, follow: true };
-  // The page goes with the rest; renderLog's `placeSheet` puts it back.
   logEl.replaceChildren();
+  $(".sheet", panel).hidden = true;
   logEl.classList.remove("exact");
   $(".viewer", panel).hidden = true;
   $(".mix", panel).hidden = true;
