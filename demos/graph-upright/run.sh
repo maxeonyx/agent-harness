@@ -8,7 +8,8 @@
 # VIEW is a saved GET /view; without one it saves the home brain's, read-
 # only. capture.mjs turns it into the nodes the map lays out, in a headless
 # Chromium on the home brain's face, read-only; measure.mjs then runs in
-# plain node. Exits 1 if this clone's layout fails the properties.
+# plain node, against areas-early.ignore.json too where it exists (an
+# earlier capture, for how far nodes move as history grows). Exits 1 if this clone's layout fails the properties.
 # Pictures, Now beside With change: node shots.mjs VIEW NOW WITH OUT AREA...
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,4 +24,6 @@ git -C "$repo" fetch -q origin main
 git -C "$repo" show origin/main:crates/face-web/src/page/layout.js > "$here/main.ignore.js"
 cp "$repo/crates/face-web/src/page/layout.js" "$here/this.ignore.js"
 echo "A: main ($(git -C "$repo" rev-parse --short origin/main)), B: this clone ($(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet -- crates/face-web/src/page/layout.js || echo +dirty))"
-node "$here/measure.mjs" "$here/areas.ignore.json" "$here/main.ignore.js" "$here/this.ignore.js"
+early=()
+[ -f "$here/areas-early.ignore.json" ] && early=(--early "$here/areas-early.ignore.json")
+node "$here/measure.mjs" "${early[@]}" "$here/areas.ignore.json" "$here/main.ignore.js" "$here/this.ignore.js"

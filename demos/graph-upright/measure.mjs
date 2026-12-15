@@ -1,9 +1,12 @@
-// node measure.mjs AREAS BEFORE AFTER
+// node measure.mjs [--early EARLY] AREAS BEFORE AFTER
 // Lays out each area of AREAS (from capture.mjs) with two copies of
 // layout.js and prints, per area, how each does:
 //   extra   area width minus its widest band's (bands BAND px tall, dots
 //           and lines, not labels): how far something reaches past what
 //           the widest section forces (property 1)
+//   stagger the same, window by window, at windows of 2, 4, 8 and 16
+//           bands from the present up, summed: sections that don't keep
+//           within the widest one near them (property 3)
 //   tilt    the largest unforced lean of a life with at least LONG dots:
 //           the net sideways shift from the middle of its first third to
 //           its last third's, so a bend at either end doesn't count, less
@@ -19,25 +22,33 @@
 //           while within NEAR px of each other, the height of that run, px,
 //           so a steep crossing adds little and a long shallow X a lot
 //   cross   crossings that get a gap (property 9)
-//   out     lines' summed reach sideways past their two ends, px, forced
-//           or not (property 16)
+//   outF    lines' summed reach sideways past their two ends that
+//           something forces: a dot, or another line, in the way of the
+//           point coming back in, GAP clear of it (property 16)
+//   outU    the rest of that reach, which nothing forces (property 16)
+//   moved   with --early, the same area from EARLY laid out with the same
+//           layout and aligned to it by the median shift: the median and
+//           (movedX) the largest sideways move of the nodes both hold, px
+//   iters   the layout's `iterations`, where it returns one
 //   ms      layout time, the fastest of three
 // It exits 1 if AFTER leaves a life leaning (tilt over SLACK in any area),
 // doesn't halve the extra width over all areas, widens an area by more
-// than SLACK, makes any area's turns, wig, swap or out worse by more than a
-// tenth (and a little slack), or adds more than a tenth to travel, turns
-// or crossings over all areas.
+// than SLACK, makes any area's turns, wig, swap, stagger, outU or moved
+// worse by more than a tenth (and a little slack), or adds more than a
+// tenth to travel, turns or crossings over all areas.
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 
 const BAND = 150, LONG = 10, SLACK = 24, TURN = 2, GAP = 4, NEAR = 24;
-const [AREAS, ...LAYOUTS] = process.argv.slice(2);
+const args = process.argv.slice(2), early = args[0] === "--early" ? args.splice(0, 2)[1] : null;
+const [AREAS, ...LAYOUTS] = args;
 const areas = JSON.parse(fs.readFileSync(AREAS, "utf8"));
+const earlier = new Map(early ? JSON.parse(fs.readFileSync(early, "utf8")).map((a) => [a.name, a.ns]) : []);
 const layOuts = [];
 for (const f of LAYOUTS) layOuts.push((await import(pathToFileURL(f).href)).layOut);
 // Each warmed up on every area first, so neither is timed cold.
 for (const layOut of layOuts) for (const { ns } of areas) layOut(ns);
-const outs = layOuts.map((layOut) => areas.map(({ ns }) => measure(ns, layOut)));
+const outs = layOuts.map((layOut) => areas.map(({ name, ns }) => ({ ...measure(ns, layOut), ...moved(earlier.get(name), ns, layOut) })));
 
 function measure(ns, layOut) {
   // The fastest of three, so a busy machine counts less.
@@ -48,13 +59,18 @@ function measure(ns, layOut) {
   for (const n of ns) { const p = l.at.get(n.id); pts.push([p.y, p.x - n.lo, p.x + n.lo]); }
   for (const e of l.edges) for (const [x, y] of e.P) pts.push([y, x, x]);
   const top = Math.min(...pts.map((p) => p[0])), bot = Math.max(...pts.map((p) => p[0]));
-  let L = Infinity, R = -Infinity, widest = 0;
+  const bands = [];
   for (let y = bot; y > top - BAND; y -= BAND) {
     const ps = pts.filter((p) => p[0] <= y && p[0] > y - BAND);
-    if (!ps.length) continue;
-    const l0 = Math.min(...ps.map((p) => p[1])), r0 = Math.max(...ps.map((p) => p[2]));
-    widest = Math.max(widest, r0 - l0); L = Math.min(L, l0); R = Math.max(R, r0);
+    bands.push(ps.length ? [Math.min(...ps.map((p) => p[1])), Math.max(...ps.map((p) => p[2]))] : null);
   }
+  // A run of bands' width minus its widest band's.
+  const over = (B) => {
+    const b = B.filter(Boolean);
+    return b.length ? Math.max(...b.map((x) => x[1])) - Math.min(...b.map((x) => x[0])) - Math.max(...b.map((x) => x[1] - x[0])) : 0;
+  };
+  let stagger = 0;
+  for (const w of [2, 4, 8, 16]) for (let i = 0; i < bands.length; i += w) stagger += over(bands.slice(i, i + w));
   // Each life's dots, and its own line as one run of points, top down.
   const dots = new Map(), line = new Map(), life = new Map(ns.map((n) => [n.id, n.life]));
   for (const n of ns) (dots.get(n.life) ?? dots.set(n.life, []).get(n.life)).push(n);
@@ -106,27 +122,69 @@ function measure(ns, layOut) {
     }
   }
   const cross = l.edges.reduce((s, e) => s + e.gaps.length, 0);
-  let out = 0;
-  for (const { P } of l.edges) {
-    const lo = Math.min(P[0][0], P.at(-1)[0]), hi = Math.max(P[0][0], P.at(-1)[0]);
-    out += Math.max(0, ...P.map(([x]) => Math.max(lo - x, x - hi)));
-  }
-  return { extra: R - L - widest, tilt, travel, turns, wig, swap, cross, out, ms };
+  // Each line's reach past its ends, split at what is in the way of its
+  // furthest-out point coming back in: a dot whose height spans the
+  // point's y, or another line crossing that y, between the point and its
+  // ends' side. What lies within GAP of that is forced; the rest isn't.
+  const SEG = 16, segs = new Map();
+  l.edges.forEach(({ P }, i) => {
+    for (let j = 1; j < P.length; j++) {
+      const [x0, y0] = P[j - 1], [x1, y1] = P[j];
+      for (let b = Math.floor(Math.min(y0, y1) / SEG); b <= Math.floor(Math.max(y0, y1) / SEG); b++) (segs.get(b) ?? segs.set(b, []).get(b)).push([x0, y0, x1, y1, i]);
+    }
+  });
+  const box = ns.map((n) => { const p = l.at.get(n.id); return [p.x - n.lo, p.x + n.lo, p.y - n.top, p.y + n.foot, n.id]; });
+  const inWay = (x, y, i, e) => {
+    const xs = [];
+    for (const [l0, r0, t, b, id] of box) if (y >= t && y <= b && id !== e.from && id !== e.to) xs.push([l0, r0]);
+    for (const [x0, y0, x1, y1, k] of segs.get(Math.floor(y / SEG)) ?? []) {
+      if (k === i || y < Math.min(y0, y1) || y > Math.max(y0, y1)) continue;
+      const xc = y1 === y0 ? x0 : x0 + ((x1 - x0) * (y - y0)) / (y1 - y0);
+      xs.push([xc - 1, xc + 1]);
+    }
+    return xs;
+  };
+  let outF = 0, outU = 0;
+  l.edges.forEach((e, i) => {
+    const { P } = e, lo = Math.min(P[0][0], P.at(-1)[0]), hi = Math.max(P[0][0], P.at(-1)[0]);
+    let far = 0, x = 0, y = 0;
+    for (const [px, py] of P) { const d = Math.max(lo - px, px - hi); if (d > far) [far, x, y] = [d, px, py]; }
+    if (far < 0.5) return;
+    // How far in the point can come before it meets something.
+    const right = x > hi, ws = inWay(x, y, i, e);
+    const stop = right
+      ? Math.max(hi, ...ws.filter((w) => w[1] < x && w[1] > hi - GAP).map((w) => Math.min(x, w[1] + GAP)))
+      : Math.min(lo, ...ws.filter((w) => w[0] > x && w[0] < lo + GAP).map((w) => Math.max(x, w[0] - GAP)));
+    const f = right ? stop - hi : lo - stop;
+    outF += f; outU += far - f;
+  });
+  return { extra: over(bands), stagger, tilt, travel, turns, wig, swap, cross, outF, outU, iters: l.iterations ?? NaN, ms };
+}
+
+// How far the nodes AREAS and EARLY both hold move sideways between the
+// two layouts, once the later is shifted by their median move.
+function moved(then, ns, layOut) {
+  if (!then) return { moved: NaN, movedX: NaN };
+  const a = layOut(then).at, b = layOut(ns).at, dx = [];
+  for (const [id, p] of a) if (b.has(id)) dx.push(b.get(id).x - p.x);
+  if (!dx.length) return { moved: NaN, movedX: NaN };
+  const m = median(dx), d = dx.map((x) => Math.abs(x - m));
+  return { moved: median(d), movedX: Math.max(...d) };
 }
 function median(xs) { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]; }
 
-const r = (v) => String(Math.round(v));
-const cols = ["extra", "tilt", "travel", "turns", "wig", "swap", "cross", "out", "ms"];
+const r = (v) => (Number.isNaN(v) ? "-" : String(Math.round(v)));
+const cols = ["extra", "stagger", "tilt", "travel", "turns", "wig", "swap", "cross", "outF", "outU", ...(early ? ["moved", "movedX"] : []), "iters", "ms"];
 const row = (name, get) => console.log([name.slice(0, 35).padEnd(36), ...cols.map((c) => outs.map((o) => r(get(o, c)).padStart(8)).join(""))].join(""));
 console.log(["area".padEnd(36), ...cols.map((c) => outs.map((_, i) => `${c}${"AB"[i]}`.padStart(8)).join(""))].join(""));
 areas.forEach((a, i) => row(a.name, (o, c) => o[i][c]));
-const sum = (o, c) => o.reduce((s, x) => s + x[c], 0);
+const sum = (o, c) => (o.every((x) => Number.isNaN(x[c])) ? NaN : o.reduce((s, x) => s + (Number.isNaN(x[c]) ? 0 : x[c]), 0));
 row("all", sum);
 const [A, B] = outs, bad = [];
 areas.forEach((a, i) => {
   if (B[i].tilt > SLACK) bad.push(`${a.name} leans ${r(B[i].tilt)} px`);
   if (B[i].extra > A[i].extra + SLACK) bad.push(`${a.name} reaches out ${r(A[i].extra)} -> ${r(B[i].extra)} px`);
-  for (const [c, slack] of [["turns", 2], ["wig", SLACK], ["swap", SLACK], ["out", SLACK]]) if (B[i][c] > A[i][c] * 1.1 + slack) bad.push(`${a.name} ${c} ${r(A[i][c])} -> ${r(B[i][c])}`);
+  for (const [c, slack] of [["turns", 2], ["wig", SLACK], ["swap", SLACK], ["stagger", SLACK], ["outU", SLACK], ["moved", GAP]]) if (B[i][c] > A[i][c] * 1.1 + slack) bad.push(`${a.name} ${c} ${r(A[i][c])} -> ${r(B[i][c])}`);
 });
 if (sum(B, "extra") > sum(A, "extra") / 2) bad.push(`extra width over all areas ${r(sum(A, "extra"))} -> ${r(sum(B, "extra"))} px, not halved`);
 for (const c of ["travel", "turns", "cross"]) if (sum(B, c) > sum(A, c) * 1.1) bad.push(`${c} over all areas ${r(sum(A, c))} -> ${r(sum(B, c))}`);
