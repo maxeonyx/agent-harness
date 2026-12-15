@@ -234,11 +234,11 @@ function bend(key) {
 function line(key, r, bent) {
   const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over)), still = !at && ats.every((a) => !a);
   if (still && r.d) return r;
-  const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
+  const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W, r.dx) : polyline(P, r.dx), mid: r.dashed ? polyline(P, r.dx) : "", s: "", f: "" };
   r.gaps.forEach((g, i) => {
     const Q = ats[i] ? g.P.map(ats[i]) : g.P;
-    if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP));
-    else out.s += polyline(Q);
+    if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP), r.dx);
+    else out.s += polyline(Q, r.dx);
   });
   if (still) Object.assign(r, out);
   return out;

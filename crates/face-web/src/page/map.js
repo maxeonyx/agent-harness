@@ -47,7 +47,7 @@ export function takeChange(change) {
   let joined = false;       // whether a task came or went
   for (const key of change.gone) {
     const row = rows.get(key);
-    if (row?.Task) { delete byId[row.Task.id]; shapes.delete(row.Task.id); moved.add(row.Task.id); joined = true; }
+    if (row?.Task) { delete byId[row.Task.id]; reshape(row.Task.id, null); moved.add(row.Task.id); joined = true; }
     else if (row?.Draft) drafts.delete(key);
     rows.delete(key);
   }
@@ -57,7 +57,7 @@ export function takeChange(change) {
       joined ||= !byId[row.Task.id];
       byId[row.Task.id] = row.Task;
       const s = shaped(row.Task);
-      if (s) { shapes.set(s.id, s); moved.add(s.id); }
+      if (s) { reshape(s.id, s); moved.add(s.id); }
     } else if (row.Draft) drafts.set(key, { id: key.slice(key.indexOf(":") + 1), ...row.Draft });
   }
   const kinds = new Set([...change.gone, ...change.set.map(([key]) => key)].map((key) => key.split(":")[0]));
@@ -74,7 +74,7 @@ export function takeChange(change) {
   if (moved.size) regraph(moved);
 }
 // The tab's rows came from another replica, which knew none of these.
-export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
+export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
 
 // nodes: id -> node; comps: the projects, in the order their roots began.
 // A node's `t` and a project's `root` and `tasks` are the current rows.
@@ -260,6 +260,26 @@ function protoNodes(s) {
   return out;
 }
 
+// Which tasks have a node of each key, and the keys more than one has.
+const holders = new Map(), shared = new Set();
+// Task `id`'s shape replaced by `s`, or gone (null).
+function reshape(id, s) {
+  for (const p of shapes.get(id)?.protos ?? []) {
+    const h = holders.get(p.id);
+    if (!h) continue;
+    h.delete(id);
+    if (!h.size) holders.delete(p.id);
+    if (h.size < 2) shared.delete(p.id);
+  }
+  if (!s) { shapes.delete(id); return; }
+  shapes.set(id, s);
+  for (const p of s.protos) {
+    const h = holders.get(p.id) ?? holders.set(p.id, new Set()).get(p.id);
+    h.add(id);
+    if (h.size > 1) shared.add(p.id);
+  }
+}
+
 // ─── Families, and their projects ──────────────────────────────────────────
 let families = new Map();   // task id -> its family: { ids, projects }
 // The families again, whole, after the tasks in `moved` changed shape: a
@@ -267,21 +287,21 @@ let families = new Map();   // task id -> its family: { ids, projects }
 // none of them moved.
 function regraph(moved) {
   const tasks = view.tasks.map((t) => shapes.get(t.id));
-  // Each node's task: the first, in creation order, with a node of that key.
-  const owner = new Map();
-  for (const s of tasks) for (const p of s.protos) if (!owner.has(p.id)) owner.set(p.id, s.id);
-  const up = new Map(tasks.map((s) => [s.id, s.id]));
-  const find = (k) => { while (up.get(k) !== k) { up.set(k, up.get(up.get(k))); k = up.get(k); } return k; };
-  const join = (a, b) => { if (b !== a && up.has(b)) up.set(find(a), find(b)); };
-  for (const s of tasks) {
-    join(s.id, s.owner);
-    join(s.id, s.from);
-    for (const w of s.work) join(s.id, w.holder);
-    for (const p of s.protos) join(s.id, owner.get(p.id));
-    for (const d of s.needs) join(s.id, owner.get(d));
-  }
+  const at = new Map(tasks.map((s, i) => [s.id, i]));
+  const up = tasks.map((_, i) => i);
+  const find = (i) => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
+  const join = (i, id) => { const j = at.get(id); if (j !== undefined) up[find(i)] = find(j); };
+  // Tasks sharing a key are one family; a key another task needs is one
+  // node, any of its holders'.
+  for (const key of shared) { const [a, ...rest] = holders.get(key); for (const b of rest) join(at.get(a), b); }
+  tasks.forEach((s, i) => {
+    join(i, s.owner);
+    join(i, s.from);
+    for (const w of s.work) join(i, w.holder);
+    for (const d of s.needs) { const h = holders.get(d); if (h) join(i, h.values().next().value); }
+  });
   const members = new Map();
-  for (const s of tasks) (members.get(find(s.id)) ?? members.set(find(s.id), []).get(find(s.id))).push(s.id);
+  tasks.forEach((s, i) => { const r = find(i); (members.get(r) ?? members.set(r, []).get(r)).push(s.id); });
   const was = families;
   families = new Map();
   for (const ids of members.values()) {
@@ -469,7 +489,7 @@ function extent(n) {
 
 export let positions = new Map();   // id -> {x, y, w, h, top}: its box laid out; its centre is (x + w / 2, y + top)
 export let shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tweened)
-export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out, with its sheet and the pieces of the lines over it where they cross
+export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed, dx}: an edge's line, laid out in its project's own frame, which sits dx to the right, with its sheet and the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
 let shape = [];
 export const laid = new Map();      // a project's layout input, as JSON -> its layout, with its `boxes` and `lines` where it sits
@@ -539,8 +559,7 @@ export function layout(openId, now) {
       const planned = (id) => by.get(id).kind === "planned";
       const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
       const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
-      const at = (P) => P.map(([a, b]) => [a + dx, b]);
-      l.lines = l.edges.map((e) => [`${e.from}>${e.to}`, { P: at(e.P), W: e.W, sheet: e.sheet, gaps: e.gaps.map((g) => ({ ...g, P: at(g.P) })), dashed: dashed(e), colour: colour(e) }]);
+      l.lines = l.edges.map((e) => [`${e.from}>${e.to}`, { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e), dx }]);
     }
     for (const [id, b] of l.boxes) positions.set(id, b);
     for (const [k, r] of l.lines) routes.set(k, r);

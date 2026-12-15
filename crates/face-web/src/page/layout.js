@@ -618,18 +618,18 @@ function close(a, b, p, r) {
 
 // ─── Drawing a line ────────────────────────────────────────────────────────
 const f1 = (v) => (Math.round(v * 10) / 10).toString();
-// A line of one width, as a stroke's path.
-export const polyline = (P) => `M${P.map((p) => `${f1(p[0])},${f1(p[1])}`).join("L")}`;
+// A line of one width, as a stroke's path, dx to the right.
+export const polyline = (P, dx = 0) => `M${P.map((p) => `${f1(p[0] + dx)},${f1(p[1])}`).join("L")}`;
 // A taper, as a filled outline: out along its left, back along its right,
 // so every outline winds the same way and many in one path fill as their
-// union.
-export function outline(P, W) {
+// union. Drawn dx to the right.
+export function outline(P, W, dx = 0) {
   const left = [], right = [];
   P.forEach((p, i) => {
     const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)];
     const tx = b[0] - a[0], ty = b[1] - a[1], m = Math.hypot(tx, ty) || 1, h = W[i] / 2;
-    left.push(`${f1(p[0] - (ty / m) * h)},${f1(p[1] + (tx / m) * h)}`);
-    right.push(`${f1(p[0] + (ty / m) * h)},${f1(p[1] - (tx / m) * h)}`);
+    left.push(`${f1(p[0] + dx - (ty / m) * h)},${f1(p[1] + (tx / m) * h)}`);
+    right.push(`${f1(p[0] + dx + (ty / m) * h)},${f1(p[1] - (tx / m) * h)}`);
   });
   return `M${left.join("L")}L${right.reverse().join("L")}Z`;
 }
