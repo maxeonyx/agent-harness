@@ -59,7 +59,7 @@ probe() {
   rm -f "$body"
   tunnel=$(get https://harness.maxeonyx.com/ /dev/null || true)
   local since=()
-  [ -e "$state/cloudflared.cursor" ] || since=(--since now)
+  [ -e "$state/cloudflared.cursor" ] || since=(-n 0)
   errors=$(journalctl -u cloudflared.service --cursor-file="$state/cloudflared.cursor" "${since[@]}" \
     --no-pager -q -o cat | grep -cE ' (ERR|WRN) ' || true)
   local press=
