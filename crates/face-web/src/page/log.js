@@ -402,9 +402,9 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
     into.append(chunk);
   }
 }
-// `placeholder` replaced by what `draw` makes, once Max scrolls towards it
-// (`sight`) or taps it, or something calls its `draw`; and put back once he
-// is far from it, so the log holds only the history near him.
+// `placeholder` replaced by what `draw` makes, once it is in sight (`sight`)
+// or Max taps it, or something calls its `draw`; and put back once he is far
+// from it, so the log holds only the history near him.
 function onSight(placeholder, draw) {
   placeholder.title = "Show the earlier context";
   placeholder.onclick = () => placeholder.draw();
@@ -414,6 +414,7 @@ function onSight(placeholder, draw) {
     body.unload = () => swap(body, placeholder);
     swap(placeholder, body);
   };
+  sight();
 }
 // What Max sees stays where it was: what follows `old`, when it starts
 // above the view, as it is when he scrolls up to it; what precedes it
@@ -423,28 +424,26 @@ function swap(old, now) {
   if (old.getBoundingClientRect().top < scrollEl.getBoundingClientRect().top) keep(old.nextElementSibling, replace);
   else replace();
 }
-// Only a scroll towards an earlier context draws it: one at a time, the
-// one nearest where he is going, within NEAR px of the view. Drawing one
-// moves the log the other way, so what it brings near waits for him to
-// scroll on. One FAR screens away goes back to its placeholder.
-// The page's own scrolling (`scrollTo`) is no scroll of his.
-const NEAR = 200, FAR = 3;
-let sightTop = 0;
-export function scrollTo(top) { scrollEl.scrollTop = top; sightTop = scrollEl.scrollTop; sheetMoved(); }
+// An earlier context is in sight from NEAR px above the view, as far up as
+// he has scrolled, to PASSED screens below it, so one a fling carried past
+// in a frame is drawn as well as one he reaches. Each is checked whenever
+// he scrolls and once it can be drawn, so one nested in another is drawn
+// once the one holding it is. Drawing one moves the log, so the lowest is
+// drawn first and the rest are measured again. One more than FAR screens
+// away goes back to its placeholder.
+const NEAR = 200, PASSED = 3, FAR = 4;
+export function scrollTo(top) { scrollEl.scrollTop = top; sheetMoved(); }
 function sight() {
-  const top = scrollEl.scrollTop, up = top < sightTop;
-  if (top === sightTop) return;
-  sightTop = top;
   const v = scrollEl.getBoundingClientRect(), far = FAR * v.height;
   for (const b of logEl.querySelectorAll(".replaced")) {
     const r = b.getBoundingClientRect();
     if (b.isConnected && (r.bottom < v.top - far || r.top > v.bottom + far)) b.unload();
   }
-  const near = [...logEl.querySelectorAll(".earlier")].filter((p) => {
+  const inSight = (p) => {
     const r = p.getBoundingClientRect();
-    return p.draw && (up ? r.bottom > v.top - NEAR && r.top < v.bottom : r.top < v.bottom + NEAR && r.bottom > v.top);
-  });
-  (up ? near.pop() : near[0])?.draw();
+    return p.draw && r.bottom > v.top - NEAR && r.top < v.bottom + PASSED * v.height;
+  };
+  for (let p; (p = [...logEl.querySelectorAll(".earlier")].filter(inSight).pop()); ) p.draw();
 }
 scrollEl.addEventListener("scroll", sight, { passive: true });
 // A change above `anchor` that leaves what Max sees where it was.
