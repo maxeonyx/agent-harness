@@ -50,7 +50,7 @@
 //!   attach->>attach: look for the limb's socket<br/>attach::run: State::enter, connect
 //!   alt nothing is listening
 //!     attach->>serve: start the limb in harness-limb-LIMB.scope, if there is a user manager<br/>attach::start: serve LIMB
-//!     serve->>serve: take the lock, detach, open its records, listen on the socket<br/>serve::run: setsid, reaper, Instance::open
+//!     serve->>serve: detach below a reaper, take the lock, open its records, listen on the socket<br/>serve::run: setsid, reaper, Instance::open
 //!     attach->>serve: connect, tried every 50 ms for up to 30 s
 //!   else a limb already runs, as it does after a brain restart
 //!     attach->>serve: connect
