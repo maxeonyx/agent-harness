@@ -387,24 +387,22 @@ export function drawEdges() {
     return q;
   };
   for (const l of laid.values()) {
-    const part = [], local = [];
-    for (const [id] of l.boxes) {
-      const s = shown.get(id), p = positions.get(id);
-      if (!s || !p) { part.push(-1); continue; }
+    const part = [], local = [], gears = [];
+    for (const [id, p] of l.boxes) {
+      const s = shown.get(id);
+      if (!s) { part.push(-1); continue; }
       const q = pieceAt(s.x - p.x, s.y - p.y);
       let j = local.indexOf(q);
       if (j < 0) j = local.push(q) - 1;
       part.push(j);
+      // A gear in its piece, where it is laid out.
+      const n = graph.nodes.get(id);
+      if (n?.kind === "chip" && !n.running && !s.card) gears.push([j, centre(p), n]);
     }
     let w = split.get(l);
     if (!w || w.lines !== l.lines || !sameList(w.part, part)) split.set(l, w = shareOut(l, part, local.length));
     for (const S of w.shares) S.gears = [];
-    l.boxes.forEach(([id], k) => {
-      const n = graph.nodes.get(id), s = shown.get(id);
-      if (part[k] < 0 || n?.kind !== "chip" || n.running || s.card) return;
-      const c = centre(positions.get(id));
-      w.shares[part[k]].gears.push({ colour: GEAR[n.end], x: c.x, y: c.y, radius: radius(n) });
-    });
+    for (const [j, c, n] of gears) w.shares[j].gears.push({ colour: GEAR[n.end], x: c.x, y: c.y, radius: radius(n) });
     w.shares.forEach((S, j) => { if (S.keys.length || S.gears.length) local[j].shares.push(S); });
     if (w.bent.keys.length) bent.push(w.bent);
   }
