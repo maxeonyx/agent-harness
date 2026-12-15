@@ -28,7 +28,7 @@ try {
   for (const [size, w, h, dpr, mobile] of [["desktop", 1920, 1080, 1, false], ["phone", 390, 844, 2, true]]) {
     const pages = [];
     for (const file of [NOW, WITH]) {
-      const ctx = await b.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: dpr, isMobile: mobile, hasTouch: mobile, ignoreHTTPSErrors: true, serviceWorkers: "block" });
+      const ctx = await b.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: dpr, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block" });
       const page = await ctx.newPage();
       page.on("pageerror", (e) => console.error("page:", e.message));
       await page.routeWebSocket(/.*/, (ws) => ws.close());

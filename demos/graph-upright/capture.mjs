@@ -14,7 +14,7 @@ const { chromium } = await import(pw);
 const view = fs.readFileSync(VIEW, "utf8");
 const b = await chromium.launch();
 try {
-  const ctx = await b.newContext({ viewport: { width: 1920, height: 1080 }, ignoreHTTPSErrors: true, serviceWorkers: "block" });
+  const ctx = await b.newContext({ viewport: { width: 1920, height: 1080 }, serviceWorkers: "block" });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.error("page:", e.message));
   await page.routeWebSocket(/.*/, (ws) => ws.close());

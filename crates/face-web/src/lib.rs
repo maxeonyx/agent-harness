@@ -84,9 +84,9 @@
 //! the box as editable text.
 //!
 //! Transport is std's TCP, plain HTTP on loopback behind a proxy that
-//! terminates TLS ([`serve`]), one static page and the tab's wasm, built from `harness-face-tab` by this
-//! crate's build script; the sockets are WebSockets (tungstenite, without
-//! its TLS).
+//! terminates TLS ([`serve`]), one static page and the tab's wasm, built
+//! from `harness-face-tab` by this crate's build script; the sockets are
+//! WebSockets (tungstenite, without its TLS).
 //!
 //! **One build per page.** The document (`/`) is never stored by a browser
 //! or a proxy. Everything it runs, the modules `page/*.js` and the tab's
