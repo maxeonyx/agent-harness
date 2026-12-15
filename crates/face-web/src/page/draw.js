@@ -319,14 +319,22 @@ export function trouble(t) {
 
 // ─── The whole page, from the view ─────────────────────────────────────────
 let shownBefore = false;
-// The view folded into the map: what it is, where everything goes.
+// The view folded into the map: what it is, where everything goes. Says
+// whether the layout changed, and whether anything the camera follows
+// moved: the layout, or the open card's place.
 export async function rebuild() {
   derive(openId);
   const changed = layout();
-  if (openId) setSeam(seamFor(openId) || seam);
+  let moved = changed;
+  if (openId) {
+    const s = seamFor(openId) || seam;
+    if (!sameSeam(s, seam)) { setSeam(s); moved = true; }
+  }
   drawMap();
-  return changed;
+  return { changed, moved };
 }
+const sameSeam = (a, b) => a === b || !!a && !!b && a.id === b.id && a.W === b.W && a.H === b.H && a.sx === b.sx && a.sy === b.sy
+  && a.o.x === b.o.x && a.o.y === b.o.y && a.o.w === b.o.w && a.o.h === b.o.h;
 // The map redrawn from the view. It resolves once a layout that began after
 // the call has landed, so a caller can rely on what this view put there:
 // a call while one runs waits for the one after it, which all such calls share.
@@ -338,8 +346,8 @@ export function refresh() {
     try {
       // A card opening or closing finishes before the map moves under it.
       await moving;
-      const changed = await rebuild();
-      glide(null, { T: shownBefore ? 420 : 0 });
+      const { changed, moved } = await rebuild();
+      if (moved || !shownBefore) glide(null, { T: shownBefore ? 420 : 0 });
       if (changed && framed && !openId) fit(shownBefore, true);
       shownBefore = true;
       render();
