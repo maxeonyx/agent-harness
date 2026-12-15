@@ -220,11 +220,12 @@ KIND[23] = KIND[27] = TURN; // the model's turn, on its ball's radius (10); the 
 // compaction dot's radius. A hollow blob's outline is DASHES dashes, each
 // drawn on DUTY of its share.
 const EDGE = 1.3 * 2 * SPAN / 64, DOT = .05, DASHES = 16, DUTY = .55;
-// A mark's icon is drawn as a satellite's is, on the centre's radius. A
-// text is drawn TEXT px high in its cell and on a radius TEXT_R times the
-// centre's, so its em is 1.4 times that radius and its middle .05 of it
-// below the centre.
-const TEXT = 80, TEXT_R = 1.4 / 1.15 * 96 / TEXT;
+// A role's icon is drawn on ROLE_R times the centre's radius, in a ROLE_W
+// stroke (a satellite's is 2), so it reads as plainly as a letter there:
+// at a satellite's size and stroke it was fainter. A text is drawn TEXT px
+// high in its cell and on a radius TEXT_R times the centre's, so its em is
+// 1.4 times that radius and its middle .05 of it below the centre.
+const TEXT = 80, TEXT_R = 1.4 / 1.15 * 96 / TEXT, ROLE_R = 1.3, ROLE_W = 2.75;
 // Below DETAIL css px a blob has no icons, mark or dots: they pop out
 // rather than fade, so none lingers faint.
 const DETAIL = 32;
@@ -294,15 +295,15 @@ function edt(grid) {
 function glyph(mark) {
   if (!glyphs.size) for (const ic of Object.values(ICON)) glyphs.set(ic, addCell(drawIcon(ic)));
   const key = isRole(mark) ? ROLE[mark] : mark;
-  if (!glyphs.has(key)) glyphs.set(key, addCell(isRole(mark) ? drawIcon(key) : text(mark, serif())));
+  if (!glyphs.has(key)) glyphs.set(key, addCell(isRole(mark) ? drawIcon(key, ROLE_W) : text(mark, serif())));
   return glyphs.get(key);
 }
 const isRole = (mark) => Object.hasOwn(ROLE, mark);
-const drawIcon = (ic) => (g) => {
+const drawIcon = (ic, stroke = 2) => (g) => {
   const path = new Path2D(ic.path);
   g.setTransform(4, 0, 0, 4, 16, 16);
   if (ic.fill) g.fill(path);
-  else { g.lineWidth = 2; g.lineCap = g.lineJoin = "round"; g.stroke(path); }
+  else { g.lineWidth = stroke; g.lineCap = g.lineJoin = "round"; g.stroke(path); }
 };
 const serif = () => getComputedStyle(document.body).getPropertyValue("--serif");
 const text = (t, face) => (g) => {
@@ -1029,7 +1030,7 @@ export function layer(host) {
       const b0 = INST * o, active = SAT_KEYS.indexOf(st.active) + 1, show = +(px >= DETAIL);
       const unit = a.WORLD[i] ? 0 : size / (2 * SPAN);
       inst[b0] = x - MID[2 * i] * unit; inst[b0 + 1] = y - MID[2 * i + 1] * unit; inst[b0 + 2] = size; inst[b0 + 3] = size / px;
-      inst[b0 + 4] = c0; inst[b0 + 5] = active; inst[b0 + 6] = glyph(s.mark); inst[b0 + 7] = isRole(s.mark) ? c0 : c0 * TEXT_R;
+      inst[b0 + 4] = c0; inst[b0 + 5] = active; inst[b0 + 6] = glyph(s.mark); inst[b0 + 7] = c0 * (isRole(s.mark) ? ROLE_R : TEXT_R);
       for (let k = 0; k < NS; k++) {
         const r = R[(1 + NS) * i + 1 + k], b = b0 + (k < SAT_KEYS.length ? 8 + 4 * k : 48 + 4 * (k - SAT_KEYS.length));
         inst[b] = X[NS * i + k]; inst[b + 1] = Y[NS * i + k]; inst[b + 2] = r;
