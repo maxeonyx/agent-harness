@@ -27,8 +27,7 @@
 #   the one before it arrives, the log is held at it, with the brain's
 #   reason in /view, and the one after waits; rewriting the file without
 #   it lets the log go on.
-# Free: the chat runs on the scripted model. On a machine whose face
-# certificate names `localhost`, run it with DRIVE_HOST=localhost.
+# Free: the chat runs on the scripted model.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 drive() { node dev/drive.mjs "$1" --brain words "${@:2}"; }

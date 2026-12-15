@@ -37,8 +37,7 @@
 # known), Max's word, his word on a send over his word on its session,
 # the session that moved a send out, and the torn entry carried over a
 # restart.
-# Free: no model. On a machine whose face certificate names `localhost`,
-# run it with DRIVE_HOST=localhost.
+# Free: no model.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
