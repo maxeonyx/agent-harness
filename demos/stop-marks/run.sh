@@ -18,7 +18,10 @@ at=$PWD/.drive.ignore/stop-marks
 drive down --wipe
 drive up
 mkdir -p "$at"
-stop='[aria-label=Stop]'
+# Stop is a ball of the chat's blob: what its tap does, by the page's own modules.
+stop='(async () => { const src = document.querySelector("script[type=module]").src;
+  const [a, m, tab] = await Promise.all(["actions.js", "map.js", "tab.js"].map((f) => import(new URL(f, src))));
+  return `stop: ${await tab.act(a.controlsOf(m.byId[location.hash.slice(1)]).find((c) => c.label === "Stop").facts) || "sent"}`; })()'
 failed=0
 # Each check is an eval printing `"name: what it saw"`; it passes when
 # what it saw is `want`.
@@ -32,7 +35,7 @@ row='(() => { const s = [...document.querySelectorAll(".log .fold .st")].at(-1);
 cut='`reply: ${document.querySelector(".log").innerText.includes("Line 3 of 30") ? "kept" : "gone"}`'
 
 echo "== mid-stream: Stop while the reply streams"
-out=$(drive page chat chat "slow 300 long 30" sleep 6000 click "$stop" sleep 1200 \
+out=$(drive page chat chat "slow 300 long 30" sleep 6000 eval "$stop" sleep 1200 \
   shot "$at/1-stopped-mid-stream.png" eval "$cut")
 id=$(echo "$out" | sed -n 's/^chat //p')
 check "$out" reply kept
@@ -40,7 +43,7 @@ check "$(drive page --size phone open "$id" sleep 1500 shot "$at/2-stopped-mid-s
 
 echo "== mid-call: Stop while \`sleep 60\` runs"
 drive say "$id" 'tool bash {"command":"echo started; sleep 60","summary":"Sleep a minute"}'
-out=$(drive page open "$id" sleep 3000 click "$stop" sleep 1200 shot "$at/3-stopped-mid-call.png" eval "$row")
+out=$(drive page open "$id" sleep 3000 eval "$stop" sleep 1200 shot "$at/3-stopped-mid-call.png" eval "$row")
 check "$out" row "Stopped quiet"
 check "$(drive page --size phone open "$id" sleep 1500 shot "$at/4-stopped-mid-call-phone.png" eval "$row")" row "Stopped quiet"
 
