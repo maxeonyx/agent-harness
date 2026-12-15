@@ -34,7 +34,17 @@ pub struct Profile {
     pub dir: String,
     /// Its name as Edge shows it, for [`crate::Welcome::Ready`].
     pub name: String,
-    /// The `browserContextId` of its tabs: the client's view.
+    /// The `browserContextId` of its tabs, the client's view, as last
+    /// learnt. Edge gives a profile a new one each time it reopens it, as
+    /// after Max closes the profile's last window and opens it again.
+    pub context: String,
+}
+
+/// A tab the platform opened for a client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTab {
+    pub target: String,
+    /// The `browserContextId` it opened in: its profile's now.
     pub context: String,
 }
 
@@ -62,11 +72,13 @@ pub trait Platform: Send + Sync + 'static {
     /// platform makes ready if they are Edge's profiles.
     fn profiles(&self, browser: &Browser, wanted: &[String]) -> Result<Vec<Profile>, String>;
 
-    /// Open a tab at `url` in `profile`, in the background, and return its
-    /// target id. Edge's `Target.createTarget` opens tabs only in its
-    /// last-used profile, whatever `browserContextId` says, so the platform
-    /// may need a tab of its own in the profile to open them from.
-    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<String, String>;
+    /// Open a tab at `url` in `profile`, in the background. Edge's
+    /// `Target.createTarget` opens tabs only in its last-used profile,
+    /// whatever `browserContextId` says, so the platform may need a tab of
+    /// its own in the profile to open them from. `profile.context` may be
+    /// one Edge has since replaced; the tab opens in the profile's current
+    /// one, which the keeper learns from the answer.
+    fn open_tab(&self, browser: &Browser, profile: &Profile, url: &str) -> Result<NewTab, String>;
 
     /// Whether the target Edge describes with `info` (its `TargetInfo`) is
     /// a tab the platform keeps for itself, which no client sees. Called

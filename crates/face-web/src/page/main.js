@@ -1,6 +1,6 @@
 import { $, fail } from "./base.js";
 import { boot, tab } from "./tab.js";
-import { byId, takeView, view } from "./map.js";
+import { byId, forgetRows, takeChange, view } from "./map.js";
 import "./camera.js";
 import { refresh } from "./draw.js";
 import { fillTip, tipFor } from "./hover.js";
@@ -13,9 +13,13 @@ import "./newchat.js";
 import "./hints.js";
 
 // ─── The page, started ─────────────────────────────────────────────────────
+// The replica the page's rows came from: one that replaces it, its storage
+// restored, starts from no rows.
+let source = null;
 export async function viewArrived(fresh) {
   if (fresh) liveReset();
-  takeView(tab.view());
+  if (tab !== source) { forgetRows(); source = tab; }
+  takeChange(tab.changed());
   settleLocal();
   await refresh();
   const { task } = hashed();

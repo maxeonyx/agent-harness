@@ -21,7 +21,7 @@ use harness_core::fact::{Batch, Fact};
 use harness_core::id::Digest;
 use harness_core::limb::{self, Audience, Instruction, LimbKey, LimbRow, Offer, Tool};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
-use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, guard, lock};
+use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -159,7 +159,13 @@ impl ToolSet for Config {
         true
     }
 
-    fn run(&self, running: &Running<'_>, report: &mut Report) -> Outcome {
+    fn run(&self, running: &Running<'_>, report: &mut Report) -> Ran {
+        self.outcome(running, report).into()
+    }
+}
+
+impl Config {
+    fn outcome(&self, running: &Running<'_>, report: &mut Report) -> Outcome {
         let outcome = match running.call.tool.as_str() {
             "skill" => self.skill(running.input, report),
             other => report.failed(&format!("Max's config has no tool `{other}`")),

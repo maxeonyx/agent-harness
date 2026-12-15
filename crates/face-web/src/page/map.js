@@ -1,4 +1,4 @@
-import { ago, when } from "./base.js";
+import { ago, when, windowSize } from "./base.js";
 import { layOut } from "./layout.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
@@ -20,23 +20,74 @@ import { layOut } from "./layout.js";
 // dot. A task's own node (big, or its last leg once it is done) has the
 // task's id, so the card, the queue and the URL name it the way they name
 // the task.
+//
+// Each stage below is a pure function of a declared input, kept until that
+// input changes by value, so a Step costs what it changed:
+//
+//   rows ─▶ shapes ─▶ families ─▶ projects ─▶ folds, layout inputs ─▶ layout
+//
+// - A task's shape is what the graph and its layout read of its row; the
+//   rest of the row (its state, its words) only drawing reads, through
+//   `byId`. A row whose shape is unchanged changes nothing here.
+// - A family is a connected piece of tasks under every read the graph
+//   makes across tasks (owner, from, held work, the nodes a task's legs
+//   depend on), so a family's projects are a function of its shapes alone,
+//   derived again only when one of them changed.
+// - Folds read the clock, Max's unfolds and the open card, each passed in.
 export let view = null;
-// The tab's rows, one per object, as the page draws them.
-function assemble(v) {
-  const out = { as_of: v.as_of, seq: Number(v.as_of.split(".")[1]), tasks: [], queue: [], drafts: [], roles: [] };
-  for (const [key, row] of Object.entries(v.rows)) {
-    const id = key.slice(key.indexOf(":") + 1);
-    if (row.Task) out.tasks.push(row.Task);
-    else if (row.Queue) out.queue = row.Queue;
-    else if (row.Harness) Object.assign(out, row.Harness);
-    else if (row.Draft) out.drafts.push({ id, ...row.Draft });
-  }
-  return out;
-}
-export function takeView(v) { view = assemble(v); }
-
 export let byId = {};
-export let graph = { nodes: new Map(), edges: [], comps: [] };
+// The tab's rows, one per object, patched by what changed: a row's object
+// is replaced only when its value is, and never mutated, so the same object
+// means the same value. `view` is a new snapshot of them after each change.
+const rows = new Map();
+const drafts = new Map();
+const shapes = new Map();   // task id -> its shape
+export function takeChange(change) {
+  const moved = new Set();  // the tasks whose shape changed, or that went
+  let joined = false;       // whether a task came or went
+  for (const key of change.gone) {
+    const row = rows.get(key);
+    if (row?.Task) { delete byId[row.Task.id]; reshape(row.Task.id, null); moved.add(row.Task.id); joined = true; }
+    else if (row?.Draft) drafts.delete(key);
+    rows.delete(key);
+  }
+  for (const [key, row] of change.set) {
+    rows.set(key, row);
+    if (row.Task) {
+      joined ||= !byId[row.Task.id];
+      byId[row.Task.id] = row.Task;
+      const s = shaped(row.Task);
+      if (s) { reshape(s.id, s); moved.add(s.id); }
+    } else if (row.Draft) drafts.set(key, { id: key.slice(key.indexOf(":") + 1), ...row.Draft });
+  }
+  const kinds = new Set([...change.gone, ...change.set.map(([key]) => key)].map((key) => key.split(":")[0]));
+  const touched = (kind) => view === null || kinds.has(kind);
+  view = {
+    ...rows.get("harness")?.Harness,
+    as_of: change.as_of,
+    seq: Number(change.as_of.split(".")[1]),
+    tasks: joined || !view ? Object.values(byId).sort(order) : touched("task") ? view.tasks.map((t) => byId[t.id]) : view.tasks,
+    queue: rows.get("queue")?.Queue ?? [],
+    drafts: touched("draft") ? [...drafts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, d]) => d) : view.drafts,
+    roles: rows.get("harness")?.Harness.roles ?? [],
+  };
+  if (moved.size) regraph(moved);
+}
+// The tab's rows came from another replica, which knew none of these.
+export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
+
+// nodes: id -> node; comps: the projects, in the order their roots began.
+// A node's `t` and a project's `root` and `tasks` are the current rows.
+export let graph = { nodes: new Map(), comps: [] };
+class Node {
+  constructor(fields) { Object.assign(this, fields); }
+  get t() { return byId[this.task]; }
+}
+class Project {
+  constructor(fields) { Object.assign(this, fields); }
+  get root() { return byId[this.rootId]; }
+  get tasks() { return this.ids.map((id) => byId[id]); }
+}
 
 // What a task is doing, as the map shows it: classes for its dot, and the
 // words its hover says.
@@ -55,7 +106,7 @@ export function look(t) {
     case "starting": return { cls: "starting", text: w.limbs.length ? `Making ${w.limbs.join(", ")}` : "Starting" };
     case "harness": return { cls: "working" + stopping, text: "In the harness" + since };
     case "held": { const h = heldBy(t); return { cls: "paused", text: h && h !== t ? `Paused with ${h.name}` : "Paused" }; }
-    case "parked": return { cls: "paused", text: "Parked" + since };
+    case "stopped": return { cls: "needs", text: "Stopped" + since };
     case "limited": return { cls: "stuck", text: `Limited until ${when(w.until)}` };
     case "capped": return { cls: "stuck", text: `At your cap until ${when(w.until)}` };
     case "signedOut": return { cls: "stuck", text: "Waits for a sign-in" };
@@ -69,21 +120,25 @@ export function look(t) {
   }
   return { cls: "", text: w.kind || "" };
 }
+// The relations between tasks read the tasks `get` finds: the rows by
+// default, a family's shapes while its graph is derived.
+const row = (id) => byId[id];
 // Under its owner, a task's name without the owner's name it starts with.
-export const shortName = (t) => { const o = byId[parentOf(t)]; return o && t.name.startsWith(o.name + "-") ? t.name.slice(o.name.length + 1) : t.name; };
+export const shortName = (t, get = row) => { const o = get(parentOf(t, get)); return o && t.name.startsWith(o.name + "-") ? t.name.slice(o.name.length + 1) : t.name; };
 export const glyph = (t) => (t.role || t.name || "?").trim()[0].toUpperCase();
 // Tasks in the order they were created.
-export const order = (a, b) => a.created.seq - b.created.seq;
+export const order = (a, b) => a.created.seq - b.created.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 export const isDone = (t) => t.waiting?.kind === "done";
 // A resume Max made of one of his own chats: the same chat, continued.
-const chained = (t) => t.origin === "resume" && !t.owner && byId[t.from] && !byId[t.from].owner;
+const chained = (t, get = row) => t.origin === "resume" && !t.owner && get(t.from) && !get(t.from).owner;
 // Who a task belongs to: its scope's owner, or the task a resume (not one
 // of Max's own chats continued) carries on from.
-export const parentOf = (t) => t.owner ? t.owner : t.from && byId[t.from] && !chained(t) ? t.from : null;
-// Where one of Max's chats went on: the newest resume of it, followed.
-export function successor(id) {
+export const parentOf = (t, get = row) => t.owner ? t.owner : t.from && get(t.from) && !chained(t, get) ? t.from : null;
+// Where one of Max's chats went on, among `tasks`: the newest resume of it,
+// followed.
+export function successor(id, tasks = view.tasks, get = row) {
   for (let seen = 0, next = id; seen < 50; seen++) {
-    const r = view.tasks.filter((t) => t.from === next && chained(t)).sort(order).at(-1);
+    const r = tasks.filter((t) => t.from === next && chained(t, get)).sort(order).at(-1);
     if (!r) return next;
     next = r.id;
   }
@@ -94,16 +149,17 @@ const ancestry = (t) => { const out = []; for (let p = parentOf(t); p && byId[p]
 export const heldBy = (t) => !t.pause ? null : t.pause.by === t.id ? t : ancestry(t).find((a) => a.id === t.pause.by) || null;
 
 // What a task's blob shows (blobs.js's states). Paused, it waits on Max
-// to resume it, not on its children, though they finish what they run.
+// to resume it, not on its children, though they finish what they run;
+// stopped, it waits on his words, as on its turn.
 export function stateOf(t) {
   const w = t.waiting || {};
   switch (w.kind) {
     case "model": return w.streaming ? "streaming" : "first";
     case "calls": return !waitsOnKids(t) ? "tools" : t.pause ? "paused" : "children";
-    case "max": return "max";
+    case "max": case "stopped": return "max";
     case "done": return ended(t);
     case "starting": return "starting";
-    case "held": case "parked": return "paused";
+    case "held": return "paused";
     case "limited": case "capped": case "signedOut": return "held";
     case "listening": return "listening";
   }
@@ -114,7 +170,7 @@ export function stateOf(t) {
 // other tool calls.
 export function waitingOn(t) {
   const w = t.waiting || {};
-  const agents = view.tasks.filter((m) => m.owner === t.id && m.due && !isDone(m)).length;
+  const agents = index().agents.get(t.id) ?? 0;
   const out = held(t).filter((b) => b.running && b.due);
   const background = out.length;
   const tools = w.kind === "calls" ? w.calls.filter((c) => !c.children?.length && c.status !== "settled" && c.tool !== "wait").length : 0;
@@ -123,15 +179,21 @@ export function waitingOn(t) {
     .filter(([k]) => k).map(([k, what]) => `${k} ${what}${k === 1 ? "" : "s"}`);
   return { n, text: !n ? "" : parts.length === 1 ? `Waiting on ${parts[0]}` : `Waiting on ${n}: ${parts.join(", ")}` };
 }
-// The background work a task holds now: its own, and what was passed to it.
-let holding = { of: null, by: new Map() };
-function held(t) {
-  if (holding.of !== view) {
-    holding = { of: view, by: new Map() };
-    for (const m of view.tasks) for (const w of m.work || []) (holding.by.get(w.holder) ?? holding.by.set(w.holder, []).get(w.holder)).push(w);
+// Across the tasks, once for each list of them: the background work each
+// holds (`by`), and how many of its members are due to it and still run
+// (`agents`).
+let indexed = { of: null, by: new Map(), agents: new Map() };
+function index() {
+  if (indexed.of === view.tasks) return indexed;
+  indexed = { of: view.tasks, by: new Map(), agents: new Map() };
+  for (const m of view.tasks) {
+    for (const w of m.work || []) (indexed.by.get(w.holder) ?? indexed.by.set(w.holder, []).get(w.holder)).push(w);
+    if (m.owner && m.due && !isDone(m)) indexed.agents.set(m.owner, (indexed.agents.get(m.owner) ?? 0) + 1);
   }
-  return holding.by.get(t.id) ?? [];
+  return indexed;
 }
+// The background work a task holds now: its own, and what was passed to it.
+const held = (t) => index().by.get(t.id) ?? [];
 // Waiting on its children: on a spawn, or a `wait` on one.
 const waitsOnKids = (t) => t.waiting?.kind === "calls" && t.waiting.calls.some((c) => c.children?.length);
 // How a finished task shows, whoever started it: done green, failed red,
@@ -140,104 +202,182 @@ const ended = (t) => ({ failed: "failed", result: "done" }[t.outcome?.kind]) || 
 // Waiting on its work: its planned join is big and hollow.
 const waitsOnWork = (t) => t.waiting?.kind === "listening" || waitsOnKids(t);
 
-// A finished project folds to its root once it has been finished a while,
-// or at once if Max abandoned it (his chat as he last left it, so a
-// reply to it, which carries it on, brings it back): a small card on the archive shelf, below
-// everything live.
-const FOLD_AFTER = 30 * 60 * 1000;
-export const unfolded = new Set();
-export const cardStatus = (c) => `Finished ${ago(c.last)} ago`;
+// ─── Shapes: what the graph reads of a task ────────────────────────────────
+// A task's shape, with `key` (its value as JSON), `protos`, and `needs`
+// (the keys of others' nodes its own depend on), or null when it equals the
+// shape held: so the same shape object means the same shape.
+function shaped(t) {
+  const done = isDone(t);
+  const s = { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: !!t.due,
+    legs: t.legs ?? [], leg: t.leg ?? null, work: t.work ?? [], done, outcome: done ? t.outcome?.kind ?? null : null,
+    ended: done ? t.waiting.since ?? null : null, waits: !done && waitsOnWork(t) };
+  const key = JSON.stringify(s);
+  if (shapes.get(t.id)?.key === key) return null;
+  const protos = protoNodes(s), own = new Set(protos.map((p) => p.id));
+  return Object.freeze({ ...s, key, protos, needs: [...new Set(protos.flatMap((p) => p.deps).filter((d) => !own.has(d)))] });
+}
+// A task's own nodes, before the graph joins them to anyone else's: a node
+// for each leg, a ring for each time its work was passed on, a chip for
+// each piece of work, each with the keys it depends on. A leg's life is its
+// task's (`life: null`, filled in by its family) or an old version's.
+// A leg's `time` runs from when it began to when the next of its task's
+// legs began, or the task finished, or `null` while it is the newest leg of
+// a live task.
+function protoNodes(s) {
+  const out = [];
+  const mine = new Set(s.legs.map((l) => l.key));
+  // The path to the head: from its leg, back along its own legs. Any
+  // other leg of it is an old version.
+  const path = new Set();
+  for (let k = s.leg; k && !path.has(k);) {
+    path.add(k);
+    k = s.legs.find((l) => l.key === k)?.on.find((d) => mine.has(d.leg))?.leg;
+  }
+  const ats = [...new Set(s.legs.map((l) => l.at).filter((a) => typeof a === "number"))].sort((a, b) => a - b);
+  const until = new Map(ats.map((a, i) => [a, i + 1 < ats.length ? ats[i + 1] : s.done ? Math.max(a, s.ended ?? a) : null]));
+  // An old version is a life of its own, from where it branched.
+  const oldLife = new Map();
+  for (const l of s.legs) {
+    const old = !path.has(l.key);
+    let life = null;
+    if (old) {
+      const before = l.on.find((d) => mine.has(d.leg))?.leg;
+      life = oldLife.get(before) ?? `o:${l.key}`;
+      oldLife.set(l.key, life);
+    }
+    out.push({ id: l.key, kind: "leg", life, line: old ? "faint" : "ink", began: l.began, at: l.at, open: l.first, old, fork: s.origin === "fork",
+      carry: l.began === "carry" && path.has(l.key), time: typeof l.at === "number" ? [l.at, until.get(l.at)] : undefined,
+      deps: l.on.map((d) => d.leg ?? `w:${d.work}`) });
+  }
+  for (const w of s.work) {
+    const life = `w:${w.call}`;
+    // Work handed to Max is his from when it was: his line, and while
+    // it runs his card. It opens at its call.
+    const his = w.holder === "max", open = w.at;
+    let before = w.leg;
+    (w.passed || []).forEach((p, i) => {
+      const id = `${life}:${i}`;
+      out.push({ id, kind: "ring", life, line: i && w.passed[i - 1].to === "max" ? "max" : "tool", time: [p.at, p.at], open, deps: [before] });
+      before = id;
+    });
+    out.push({ id: life, kind: "chip", life, line: his ? "max" : "tool", end: w.running ? null : w.stopped ? "faint" : w.failed ? "red" : "green",
+      work: w, running: w.running, yours: his && w.running, open, deps: [before] });
+  }
+  return out;
+}
 
-// Each task's legs into nodes, its work into chips, a planned join for
-// work out, the chains of compactions folded, and the projects. Each node
-// knows its life, the colour of its life's line into it (`line`: an
-// agent's ink, an old version's faint, a call's blue, and Max's orange for
-// an ask and from when work was handed to him), and, at the end of a
+// Which tasks have a node of each key, and the keys more than one has.
+const holders = new Map(), shared = new Set();
+// Task `id`'s shape replaced by `s`, or gone (null).
+function reshape(id, s) {
+  for (const p of shapes.get(id)?.protos ?? []) {
+    const h = holders.get(p.id);
+    if (!h) continue;
+    h.delete(id);
+    if (!h.size) holders.delete(p.id);
+    if (h.size < 2) shared.delete(p.id);
+  }
+  if (!s) { shapes.delete(id); return; }
+  shapes.set(id, s);
+  for (const p of s.protos) {
+    const h = holders.get(p.id) ?? holders.set(p.id, new Set()).get(p.id);
+    h.add(id);
+    if (h.size > 1) shared.add(p.id);
+  }
+}
+
+// ─── Families, and their projects ──────────────────────────────────────────
+let families = new Map();   // task id -> its family: { ids, projects }
+// The families again, whole, after the tasks in `moved` changed shape: a
+// family keeps its projects when it holds exactly the tasks it held and
+// none of them moved.
+function regraph(moved) {
+  const tasks = view.tasks.map((t) => shapes.get(t.id));
+  const at = new Map(tasks.map((s, i) => [s.id, i]));
+  const up = tasks.map((_, i) => i);
+  const find = (i) => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
+  const join = (i, id) => { const j = at.get(id); if (j !== undefined) up[find(i)] = find(j); };
+  // Tasks sharing a key are one family; a key another task needs is one
+  // node, any of its holders'.
+  for (const key of shared) { const [a, ...rest] = holders.get(key); for (const b of rest) join(at.get(a), b); }
+  tasks.forEach((s, i) => {
+    join(i, s.owner);
+    join(i, s.from);
+    for (const w of s.work) join(i, w.holder);
+    for (const d of s.needs) { const h = holders.get(d); if (h) join(i, h.values().next().value); }
+  });
+  const members = new Map();
+  tasks.forEach((s, i) => { const r = find(i); (members.get(r) ?? members.set(r, []).get(r)).push(s.id); });
+  const was = families;
+  families = new Map();
+  for (const ids of members.values()) {
+    const old = was.get(ids[0]);
+    const kept = old && old.ids.length === ids.length && ids.every((id) => !moved.has(id) && was.get(id) === old);
+    const f = kept ? old : { ids, projects: projectsOf(ids.map((id) => shapes.get(id))) };
+    for (const id of ids) families.set(id, f);
+  }
+  const comps = [...new Set(families.values())].flatMap((f) => f.projects).sort((a, b) => order(shapes.get(a.rootId), shapes.get(b.rootId)));
+  const nodes = new Map();
+  for (const c of comps) for (const n of c.nodes) nodes.set(n.id, n);
+  graph = { nodes, comps };
+}
+
+// One family's tasks (shapes, in creation order) into its nodes, a planned
+// join for work out, the chains of compactions folded, and the projects.
+// Each node knows its life, the colour of its life's line into it (`line`:
+// an agent's ink, an old version's faint, a call's blue, and Max's orange
+// for an ask and from when work was handed to him), and, at the end of a
 // finished life, how it ended (`end`: green done, red failed, none
 // abandoned).
-const lifeOf = (t) => (chained(t) ? lifeOf(byId[t.from]) : t.id);
-export function derive(openId) {
-  byId = Object.fromEntries(view.tasks.map((t) => [t.id, t]));
-  const tasks = [...view.tasks].sort(order);
+function projectsOf(tasks) {
+  const by = new Map(tasks.map((s) => [s.id, s]));
+  const get = (id) => by.get(id);
+  const lifeOf = (s) => (chained(s, get) ? lifeOf(get(s.from)) : s.id);
   const nodes = new Map();
-  const add = (n) => { nodes.set(n.id, n); return n; };
-  for (const t of tasks) {
-    const legs = t.legs || [];
-    const mine = new Set(legs.map((l) => l.key));
-    // The path to the head: from its leg, back along its own legs. Any
-    // other leg of it is an old version.
-    const path = new Set();
-    for (let k = t.leg; k && !path.has(k);) {
-      path.add(k);
-      k = legs.find((l) => l.key === k)?.on.find((d) => mine.has(d.leg))?.leg;
-    }
-    // A leg is named by the entry that began it, so two fresh contexts
-    // that open with the same words (a carry said twice) name one leg: it
-    // is one node, the first.
-    // An old version is a life of its own, from where it branched.
-    const oldLife = new Map();
-    for (const l of legs) {
-      if (nodes.has(l.key)) continue;
-      const old = !path.has(l.key);
-      let life = lifeOf(t);
-      if (old) {
-        const before = l.on.find((d) => mine.has(d.leg))?.leg;
-        life = oldLife.get(before) ?? `o:${l.key}`;
-        oldLife.set(l.key, life);
-      }
-      add({ id: l.key, kind: "leg", t, life, line: old ? "faint" : "ink", began: l.began, at: l.at, open: l.first, old,
-        carry: l.began === "carry" && path.has(l.key), deps: l.on.map((d) => d.leg ?? `w:${d.work}`) });
-    }
-    const own = nodes.get(t.leg);
-    if (own && isDone(t)) own.end = { result: "green", failed: "red" }[t.outcome?.kind];
-    for (const w of t.work || []) {
-      const life = `w:${w.call}`;
-      // Work handed to Max is his from when it was: his line, and while
-      // it runs his card. It opens at its call.
-      const his = w.holder === "max", open = w.at;
-      let before = w.leg;
-      (w.passed || []).forEach((p, i) => {
-        const id = `${life}:${i}`;
-        add({ id, kind: "ring", t, life, line: i && w.passed[i - 1].to === "max" ? "max" : "tool", time: [p.at, p.at], open, deps: [before] });
-        before = id;
-      });
-      add({ id: life, kind: "chip", t, life, line: his ? "max" : "tool", end: w.running ? null : w.stopped ? "faint" : w.failed ? "red" : "green",
-        work: w, running: w.running, yours: his && w.running, open, deps: [before] });
-    }
+  // A leg is named by the entry that began it, so two fresh contexts that
+  // open with the same words (a carry said twice) name one leg: it is one
+  // node, the first.
+  for (const s of tasks) {
+    for (const p of s.protos) if (!nodes.has(p.id)) nodes.set(p.id, { ...p, task: s.id, life: p.life ?? lifeOf(s) });
+    const own = nodes.get(s.leg);
+    if (own && s.done) own.end = { result: "green", failed: "red" }[s.outcome];
   }
   // A planned join under each live task with work out: members and calls
   // whose results are still due to it.
-  const members = new Map();
-  for (const t of tasks) if (t.owner && byId[t.owner]) (members.get(t.owner) ?? members.set(t.owner, []).get(t.owner)).push(t);
-  for (const t of tasks) {
-    if (isDone(t) || !t.leg) continue;
-    const out = (members.get(t.id) || []).filter((m) => m.due && m.leg).map((m) => m.leg);
-    for (const w of held(t)) if (w.due) out.push(`w:${w.call}`);
-    if (out.length) add({ id: `p:${t.id}`, kind: "planned", t, life: lifeOf(t), line: "ink", deps: [t.leg, ...out] });
+  const members = new Map(), holds = new Map();
+  for (const s of tasks) {
+    if (s.owner && by.has(s.owner)) (members.get(s.owner) ?? members.set(s.owner, []).get(s.owner)).push(s);
+    for (const w of s.work) (holds.get(w.holder) ?? holds.set(w.holder, []).get(w.holder)).push(w);
+  }
+  for (const s of tasks) {
+    if (s.done || !s.leg) continue;
+    const out = (members.get(s.id) || []).filter((m) => m.due && m.leg).map((m) => m.leg);
+    for (const w of holds.get(s.id) || []) if (w.due) out.push(`w:${w.call}`);
+    if (out.length) nodes.set(`p:${s.id}`, { id: `p:${s.id}`, kind: "planned", task: s.id, life: lifeOf(s), line: "ink", deps: [s.leg, ...out] });
   }
   // Big: each live task's own node. A task's own node, big or not, takes
   // the task's id. A planned join big while its task runs on is solid, and
   // so is its line to that task's leg.
   const rename = new Map(), ownOf = new Map();
-  for (const t of tasks) {
-    const planned = nodes.get(`p:${t.id}`);
-    const own = !isDone(t) && planned ? planned : nodes.get(t.leg);
+  for (const s of tasks) {
+    const planned = nodes.get(`p:${s.id}`);
+    const own = !s.done && planned ? planned : nodes.get(s.leg);
     if (!own) continue;
-    if (!isDone(t)) own.big = stateOf(t);
-    if (own === planned && !waitsOnWork(t)) own.solid = t.leg;
-    rename.set(own.id, t.id);
-    ownOf.set(t.leg, own.id);
+    if (!s.done) own.big = true;
+    if (own === planned && !s.waits) own.solid = s.leg;
+    rename.set(own.id, s.id);
+    ownOf.set(s.leg, own.id);
   }
   // A planned join waits on each member's own node, so joins chain through
   // members that wait on their own work.
   for (const n of nodes.values()) {
-    if (n.kind === "planned") n.deps = n.deps.map((d) => d === n.t.leg ? d : ownOf.get(d) ?? d);
+    if (n.kind === "planned") n.deps = n.deps.map((d) => d === get(n.task).leg ? d : ownOf.get(d) ?? d);
   }
   // Nodes after everything they depend on: depth first, in the order they
   // began. Then the chains of compactions fold: a carry absorbs the leg
   // before it when that is its own task's, small, and nothing else hangs
   // from it.
-  const began = (n) => n.at ?? n.t.created.at ?? 0;
+  const began = (n) => n.at ?? get(n.task).created.at ?? 0;
   const sorted = [], state = new Map();
   const visit = (n) => {
     if (state.get(n.id)) return;
@@ -252,7 +392,7 @@ export function derive(openId) {
   for (const n of sorted) {
     n.deps = n.deps.filter((d) => nodes.has(d));
     if (n.kind === "leg" && n.began === "carry") {
-      const pd = n.deps.find((d) => kept.get(d)?.t === n.t);
+      const pd = n.deps.find((d) => kept.get(d)?.task === n.task);
       const p = pd && kept.get(pd);
       if (p && p.kind === "leg" && !p.big && !rename.has(p.id) && uses.get(p.id) === 1) {
         kept.delete(p.id);
@@ -261,40 +401,53 @@ export function derive(openId) {
     }
     kept.set(n.id, n);
   }
-  // Renamed, and the pips: the compactions on the path to its head.
+  // Renamed, labelled, and the pips: the compactions on the path to its head.
   const out = new Map();
   for (const n of kept.values()) {
     n.id = rename.get(n.id) ?? n.id;
     n.deps = n.deps.map((d) => rename.get(d) ?? d);
-    if (n.big) n.pips = (n.t.legs || []).filter((l) => l.began === "carry" && nodes.get(l.key)?.carry).length;
-    out.set(n.id, n);
+    if (n.big) n.pips = get(n.task).legs.filter((l) => l.began === "carry" && nodes.get(l.key)?.carry).length;
+    n.label = n.big ? shortName(get(n.task), get) : n.kind === "chip" && n.running ? n.work.name || "background" : "";
+    out.set(n.id, new Node(n));
   }
-  const edges = [];
-  for (const n of out.values()) for (const d of n.deps) if (out.has(d)) edges.push({ from: n.id, to: d });
   // Projects: the connected pieces.
   const up = new Map([...out.keys()].map((k) => [k, k]));
   const find = (k) => { while (up.get(k) !== k) { up.set(k, up.get(up.get(k))); k = up.get(k); } return k; };
-  for (const e of edges) up.set(find(e.from), find(e.to));
+  for (const n of out.values()) for (const d of n.deps) if (out.has(d)) up.set(find(n.id), find(d));
   const comps = new Map();
   for (const n of out.values()) {
     const c = find(n.id);
     if (!comps.has(c)) comps.set(c, { nodes: [], tasks: new Set() });
     comps.get(c).nodes.push(n);
-    comps.get(c).tasks.add(n.t);
+    comps.get(c).tasks.add(n.task);
   }
-  const now = Date.now();
-  const list = [...comps.values()].map((c) => {
-    const ts = [...c.tasks].sort(order);
+  return [...comps.values()].map((c) => {
+    const ts = [...c.tasks].map(get).sort(order);
     const root = ts[0];
     // Open while anything in it runs, a server handed to Max included.
-    const running = ts.some((t) => !isDone(t) || (t.work || []).some((w) => w.running));
-    const last = Math.max(...ts.map((t) => t.waiting?.since || 0));
-    const over = byId[successor(root.id)].outcome?.kind === "abandoned" || now - last > FOLD_AFTER;
-    const folded = !running && over && !unfolded.has(root.id) && !ts.some((t) => t.id === openId && t.id !== root.id);
-    return { root, live: running, last, folded, nodes: c.nodes, tasks: ts };
+    const live = ts.some((s) => !s.done || s.work.some((w) => w.running));
+    return new Project({ rootId: root.id, ids: ts.map((s) => s.id), nodes: c.nodes, live, name: shortName(root, get),
+      last: Math.max(0, ...ts.map((s) => s.ended ?? 0)), abandoned: get(successor(root.id, tasks, get)).outcome === "abandoned", folded: false });
   });
-  list.sort((a, b) => order(a.root, b.root));
-  graph = { nodes: out, edges, comps: list };
+}
+
+// A finished project folds to its root once it has been finished a while,
+// or at once if Max abandoned it (his chat as he last left it, so a
+// reply to it, which carries it on, brings it back): a small card on the
+// archive shelf, below everything live. Never while Max has a task in it
+// open but its root, nor once he unfolded it. `foldsAt`: when the next
+// fold falls due.
+const FOLD_AFTER = 30 * 60 * 1000;
+export const unfolded = new Set();
+export let foldsAt = Infinity;
+export const cardStatus = (c) => `Finished ${ago(c.last)} ago`;
+function fold(openId, now) {
+  foldsAt = Infinity;
+  for (const c of graph.comps) {
+    const due = c.live ? Infinity : c.abandoned ? -Infinity : c.last + FOLD_AFTER;
+    c.folded = now > due && !unfolded.has(c.rootId) && !(openId !== c.rootId && c.ids.includes(openId));
+    if (now <= due) foldsAt = Math.min(foldsAt, due + 1);
+  }
 }
 
 // ─── Layout: laid out again only where the shape changes ──────────────────
@@ -306,8 +459,11 @@ const SERIF = getComputedStyle(document.documentElement).getPropertyValue("--ser
 const SANS = getComputedStyle(document.documentElement).getPropertyValue("--sans") || "sans-serif";
 export const LABEL_FONT = `600 12.5px ${SERIF}`, CHIP_FONT = `12px ${SANS}`;
 export const radius = (n) => (n.kind === "chip" ? (n.running ? 7.5 : 3) : n.kind === "planned" ? 4.6 : 3.4);
-export const label = (n) => (n.big ? shortName(n.t) : n.kind === "chip" && n.running ? n.work.name || "background" : "");
+export const label = (n) => n.label;
+// The labels' widths, as measured in the fonts there are: `epoch` moves
+// when a face arrives that changes them.
 const widths = new Map();
+let epoch = 0;
 const ctx2d = document.createElement("canvas").getContext("2d");
 function measure(text, font) {
   const k = font + "\n" + text;
@@ -317,7 +473,15 @@ function measure(text, font) {
   }
   return widths.get(k);
 }
-export function remeasure() { widths.clear(); }
+// Faces that arrived: whether the map measures with any of them, and if so
+// the widths forgotten.
+export function remeasure(faces) {
+  const fonts = `${SERIF},${SANS}`.split(",").map((f) => f.trim().replace(/^["']|["']$/g, ""));
+  if (!faces.some((f) => fonts.includes(f.family.replace(/^["']|["']$/g, "")))) return false;
+  widths.clear();
+  epoch++;
+  return true;
+}
 // How far a node reaches, from its centre: across (its label to the right)
 // and along the flow, and where lines meet it.
 function extent(n) {
@@ -329,48 +493,50 @@ function extent(n) {
     planned: n.kind === "planned" && !n.solid };
 }
 
-// A node's time, in ms: a ring's, when it was passed; a leg's, from when it
-// began to when the next leg of its task began, or its task finished, or now.
-function time(n) {
-  if (n.time) return n.time;
-  if (n.kind !== "leg" || typeof n.at !== "number") return undefined;
-  const next = (n.t.legs || []).map((l) => l.at).filter((a) => typeof a === "number" && a > n.at);
-  const end = next.length ? Math.min(...next) : isDone(n.t) ? n.t.waiting.since : Date.now();
-  return [n.at, Math.max(n.at, end)];
-}
-
 export let positions = new Map();   // id -> {x, y, w, h, top}: its box laid out; its centre is (x + w / 2, y + top)
 export let shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tweened)
-export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out, with its sheet and the pieces of the lines over it where they cross
+export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits), with its sheet and the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
-let shape = "";
-const laid = new Map();             // a project's shape -> its layout
+let shape = [];
+export const laid = new Map();      // a project's layout input, as JSON -> its layout, with its `boxes` and `lines` where it sits
 // The colours of lines: an agent's, an old version's, a call's, Max's, and
 // a result done or not. Solid, so nothing shows through anything.
 export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };
-// A project's nodes, as layout.js takes them.
-export const nodesOf = (c) => c.nodes.map((n) => ({ id: n.id, deps: n.deps, ...extent(n), time: time(n), kind: n.kind, light: n.kind === "chip" || n.kind === "ring", life: n.life, line: n.line, end: n.end, old: n.old, solid: n.solid,
-  fork: n.kind === "leg" && n.t.origin === "fork" }));
+// A project's nodes, as layout.js takes them, and that as JSON (`sig`),
+// kept for the project and the widths it was measured in. A leg still
+// going ends at the latest time the project knows, so its layout is a
+// function of the project alone and never of the clock.
+const inputs = new WeakMap();
+function input(c) {
+  let m = inputs.get(c);
+  if (m?.epoch === epoch) return m;
+  let latest = -Infinity;
+  for (const n of c.nodes) for (const x of n.time ?? []) if (x != null) latest = Math.max(latest, x);
+  const ns = c.nodes.map((n) => ({ id: n.id, deps: n.deps, ...extent(n), time: n.time && [n.time[0], n.time[1] ?? Math.max(n.time[0], latest)], kind: n.kind,
+    light: n.kind === "chip" || n.kind === "ring", life: n.life, line: n.line, end: n.end, old: n.old, solid: n.solid, fork: n.kind === "leg" && n.fork }));
+  inputs.set(c, m = { epoch, ns, sig: JSON.stringify(ns) });
+  return m;
+}
+export const nodesOf = (c) => input(c).ns;
 
-// Each project laid out on its own (layout.js), and again only when its
-// shape changes. Projects sit side by side in the order they began, PROJECT
-// px apart, their present rows on one line, y = 0. Finished projects' cards
-// shelve below.
+// The folds at `now`, with the card `openId` open; then each project laid
+// out on its own (layout.js), and again only when its input changes.
+// Projects sit side by side in the order they began, PROJECT px apart,
+// their present rows on one line, y = 0. Finished projects' cards shelve
+// below. Whether anything moved.
 const PROJECT = 56, CARD_H = 34;
-export function layout() {
+export function layout(openId, now) {
+  fold(openId, now);
   const parts = graph.comps.map((c) => {
     if (c.folded) {
-      const w = Math.min(240, Math.max(120, measure(shortName(c.root), `500 13px ${SERIF}`) + 34 + (c.tasks.length > 1 ? 14 : 0)));
-      return { c, sig: `card ${c.root.id} ${Math.round(w)}`, w };
+      const w = Math.min(240, Math.max(120, measure(c.name, `500 13px ${SERIF}`) + 34 + (c.ids.length > 1 ? 14 : 0)));
+      return { c, sig: `card ${c.rootId} ${Math.round(w)}`, w };
     }
-    const ns = nodesOf(c);
-    let sig = "";
-    for (const n of ns) sig += `${n.id}<${n.deps.join(",")}|${n.kind}@${n.life}${n.now ? "!" : ""}${n.line}${n.end ?? ""}${n.solid ? "=" : ""}${Math.round(n.hi)};`;
-    return { c, sig, ns };
+    return { c, ...input(c) };
   });
-  const sig = parts.map((p) => p.sig).join("\n") + (innerWidth > 760);
-  if (sig === shape) return false;
-  shape = sig;
+  const sigs = [...parts.map((p) => p.sig), windowSize.w > 760];
+  if (sigs.length === shape.length && sigs.every((s, i) => s === shape[i])) return false;
+  shape = sigs;
   const was = new Map(laid);
   laid.clear();
   positions = new Map();
@@ -385,12 +551,15 @@ export function layout() {
       for (const n of p.ns) { const q = l.at.get(n.id); l.x0 = Math.min(l.x0, q.x - n.lo); l.x1 = Math.max(l.x1, q.x + n.hi); l.y1 = Math.max(l.y1, q.y + n.along / 2); }
     }
     laid.set(p.sig, l);
-    // Its boxes and lines where it sits, kept while it sits there, so
-    // its lines are drawn once.
+    // Its boxes where it sits, dx to the right of its own frame, kept while
+    // it sits there; its lines in its own frame, kept with it, so they are
+    // drawn once wherever it sits.
     const dx = x - l.x0;
     if (l.dx !== dx) {
       l.dx = dx;
       l.boxes = p.ns.map((n) => { const q = l.at.get(n.id), r = n.lo - 3; return [n.id, { x: q.x + dx - r, y: q.y - n.top, w: 2 * r, h: n.top + n.foot, top: n.top }]; });
+    }
+    if (!l.lines) {
       const by = new Map(p.ns.map((n) => [n.id, n]));
       // Dashed into what is planned, but for a solid one's line from its
       // own leg. A line takes its life's colour and keeps it: a life's own
@@ -399,8 +568,7 @@ export function layout() {
       const planned = (id) => by.get(id).kind === "planned";
       const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
       const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
-      const at = (P) => P.map(([a, b]) => [a + dx, b]);
-      l.lines = l.edges.map((e) => [`${e.from}>${e.to}`, { P: at(e.P), W: e.W, sheet: e.sheet, gaps: e.gaps.map((g) => ({ ...g, P: at(g.P) })), dashed: dashed(e), colour: colour(e) }]);
+      l.lines = l.edges.map((e) => [`${e.from}>${e.to}`, { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) }]);
     }
     for (const [id, b] of l.boxes) positions.set(id, b);
     for (const [k, r] of l.lines) routes.set(k, r);
@@ -409,12 +577,12 @@ export function layout() {
   }
   // The archive: its cards, most recently finished first, on shelves below.
   const cards = parts.filter((p) => p.c.folded).sort((a, b) => b.c.last - a.c.last);
-  const room = Math.max(360, innerWidth - 40);
+  const room = Math.max(360, windowSize.w - 40);
   // Shelved just below the fold of the first framing, which puts the present row two thirds down.
-  let cx = 0, cy = Math.max(y1 + 80, innerHeight / 3 + 40);
+  let cx = 0, cy = Math.max(y1 + 80, windowSize.h / 3 + 40);
   for (const p of cards) {
     if (cx && cx + p.w > room) { cx = 0; cy += CARD_H + 14; }
-    positions.set(p.c.root.id, { x: cx, y: cy, w: p.w, h: CARD_H, top: CARD_H / 2, card: true });
+    positions.set(p.c.rootId, { x: cx, y: cy, w: p.w, h: CARD_H, top: CARD_H / 2, card: true });
     cx += p.w + 14;
   }
   return true;

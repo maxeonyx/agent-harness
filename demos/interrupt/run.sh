@@ -19,11 +19,14 @@ drive up
 mkdir -p "$at/dir"
 port=$(cat "$at/port")
 kind() { curl -sk "https://localhost:$port/view" | jq -r --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id) | .waiting.kind'; }
-stop='[aria-label=Stop]'
+# Stop is a ball of the chat's blob: what its tap does, by the page's own modules.
+stop='(async () => { const src = document.querySelector("script[type=module]").src;
+  const [a, m, tab] = await Promise.all(["actions.js", "map.js", "tab.js"].map((f) => import(new URL(f, src))));
+  return `stop: ${await tab.act(a.controlsOf(m.byId[location.hash.slice(1)]).find((c) => c.label === "Stop").facts) || "sent"}`; })()'
 
 echo "== mid-stream: Stop while the reply that asks for a tool streams"
 out=$(drive page chat chat "slow 1500 tool bash {\"command\":\"touch $at/dir/streamed-call-ran\",\"summary\":\"Touch a file\"}" \
-  sleep 2500 shot "$at/1-streaming.png" click "$stop" sleep 1500 shot "$at/2-stopped-mid-stream.png")
+  sleep 2500 shot "$at/1-streaming.png" eval "$stop" sleep 1500 shot "$at/2-stopped-mid-stream.png")
 echo "$out"
 id=$(echo "$out" | sed -n 's/^chat //p')
 sleep 3
@@ -32,7 +35,7 @@ echo "chat waits on: $(kind "$id"); the tool ran: $([ -e "$at/dir/streamed-call-
 echo "== mid-call: Stop while \`sleep 60\` runs"
 drive say "$id" "tool bash {\"command\":\"sleep 60; touch $at/dir/slept\",\"summary\":\"Sleep a minute\"}
 say slept"
-drive page open "$id" sleep 3000 shot "$at/3-sleeping.png" click "$stop" sleep 2500 shot "$at/4-stopped-mid-call.png"
+drive page open "$id" sleep 3000 shot "$at/3-sleeping.png" eval "$stop" sleep 2500 shot "$at/4-stopped-mid-call.png"
 sleep 2
 echo "chat waits on: $(kind "$id"); the command after the sleep ran: $([ -e "$at/dir/slept" ] && echo yes || echo no)"
 
@@ -46,7 +49,7 @@ echo "chat waits on: $(kind "$id")"
 echo "== write after a Stop: the agent reads its cut call and that Max stopped it"
 drive say "$id" "tool bash {\"command\":\"echo started; sleep 60\",\"summary\":\"Sleep again\"}
 say slept"
-drive page open "$id" sleep 3000 click "$stop" sleep 2500
+drive page open "$id" sleep 3000 eval "$stop" sleep 2500
 drive say "$id" "say carrying on"
 drive settle "$id"
 echo "== the chat's log"

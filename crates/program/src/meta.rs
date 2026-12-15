@@ -760,11 +760,13 @@ fn delivered(state: &State, to: &Task) -> String {
     let waits = |step: &harness_core::task::Step| {
         (step.outstanding.iter()).any(|c| state.call(*c).is_some_and(|r| r.waits.is_some()))
     };
-    let parked = matches!(state.pause(to.id), Some((p, _)) if p != harness_core::task::Pause::Off);
+    let paused = state.pause(to.id).is_some();
     let how = match to.phase() {
         None => format!("`{name}` is starting, and reads this after its mandate."),
-        Some(Phase::Parked) => format!("`{name}` is parked, and reads this when Max resumes it."),
-        _ if parked => format!("`{name}` is paused, and reads this when Max resumes it."),
+        Some(Phase::Stopped) => {
+            format!("`{name}` is stopped, and reads this when Max moves it on.")
+        }
+        _ if paused => format!("`{name}` is paused, and reads this when Max resumes it."),
         Some(Phase::AwaitingMax) => {
             format!("`{name}` was waiting on Max. This wakes it; it keeps its place in his queue.")
         }

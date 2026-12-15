@@ -3,7 +3,7 @@
 //! schema ([`schema::Harness`]) on the data flow substrate
 //! (`harness-substrate`).
 //!
-//! Everything else (the brain's loop, limbs, faces, the scheduler) is
+//! Everything else (the brain's loop, limbs, faces) is
 //! written in terms of these types. Each concept exists once here; a second
 //! mechanism for one of them is a sign the model is wrong.
 //!
@@ -34,7 +34,7 @@
 //! | A thing outside the harness | [`outside::Thing`] of an [`outside::Source`] | [`outside::Reading`] on change, [`outside::Sweep`] per pass, [`outside::Blind`] for what nothing reads, [`outside::Tail`] | [`state::State::known`] (its [`outside::Known`], with `as_of` and [`outside::Stale`]), [`state::State::unseen`], [`state::State::blind`], the one limb granted its source ([`state::State::writer`]), what that limb watches (outside things in [`limb::LimbRow::Watch`]), [`state::State::wakes`]; [`outside::Mismatch`] still to fold |
 //! | A person other than Max | [`outside::Handle`] per source; [`outside::Person`] across them | [`outside::Person`], stated as knowledge | [`state::State::who`], [`state::State::person`], [`state::State::shared_handles`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
-//! | Max's attention | [`attention::Ranking`], [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`], and its resource [`state::State::queue_resource`] |
+//! | Max's attention | [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`] |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
 //!
 //! A scope is not an identity: it is the spawn call that owns it
@@ -77,18 +77,17 @@
 //!   command's processes and the brain itself ([`cancel`]): a stop carries a
 //!   deadline that shrinks on the way down, everything owned confirms its
 //!   exit before its owner's tidy-up turn, and the deadline is a hard kill
-//!   that needs no cooperation. Max has three controls over a subtree,
+//!   that needs no cooperation. Max has two controls over a subtree,
 //!   inherited down it: pause (nothing new starts, nothing running is cut,
-//!   no turn is spent), park (each agent in the middle of its own loop
-//!   takes one turn to reach a safe point, then waits; [`task::Pause`]),
-//!   and abandon (that protocol: the work is done, but abandoned). Members are created in
+//!   no turn is spent; [`task::Pause`]) and abandon (that protocol: the
+//!   work is done, but abandoned). Members are created in
 //!   the batch that dispatches their spawn, so membership is atomic with
 //!   the scope. Only Max starts tasks in his scope; an agent starts, through
 //!   its own meta call, only forks of itself, resumes of its finished
 //!   children, and fresh tasks in the roles its own role lists, so a member
 //!   adding a sibling is held to its own list.
 //! - **A role is abstract, an agent concrete, a limb infrastructure.** An
-//!   orchestrator, a designer, an engineer and the attention scheduler are
+//!   orchestrator, a designer and an engineer are
 //!   each a [`role::Role`]: a role prompt, a model and request parameters,
 //!   the tool sets its agents hold, by name, and what it can start. It
 //!   names no limb and no directory. A task is in one for life, and has a
@@ -233,13 +232,15 @@
 //!   Thinking -->|"the turn ended, with words or news already waiting:<br/>Task::turn_ended"| Ready
 //!   Thinking -->|"the turn ended in a user-facing task:<br/>Task::turn_ended"| AwaitingMax
 //!   Thinking -->|"the turn ended in a standing task,<br/>or in an autonomous or closing one with a background call running:<br/>Task::turn_ended"| Listening
-//!   Thinking -->|"the turn ended after Max parked it:<br/>Task::turn_ended, after Prompt::Park"| Parked
+//!   Thinking -->|"Max stopped it: the request is cut<br/>Drain::Stop, Task::drained"| Stopped
+//!   Acting -->|"Max stopped it, and its round's calls have stopped:<br/>Drain::Stop, Task::drained"| Stopped
+//!   Acting -->|"Max interrupted, his words waiting: the round moves to the background<br/>Drain::Interrupt, Task::drained"| Ready
 //!   AwaitingMax -->|"Max's words or other news arrive:<br/>Task::woken, woken_by"| Ready
 //!   Listening -->|"words, news, or a background call settling:<br/>Task::woken, woken_by"| Ready
-//!   Parked -->|"Max resumes it:<br/>Prompt::Resume, Task::deliver"| Ready
+//!   Stopped -->|"his new words, an interrupt sending what he queued, or a move back:<br/>Task::deliver, Drain::Interrupt, Task::back"| Ready
 //! ```
 //!
-//! `Task::turn_ended` and `Task::drained` decide what follows a round, so every path out of one goes through them; a compaction with a report ends a turn the same way. A drain ([`task::Drain`]) replaces what `Task::drained` would do: `Drain::ToMax` goes to AwaitingMax, `Drain::Abandon` is drawn in the brain's "Stopping a task", and `Drain::Fail` interrupts its calls and ends the task Failed once they have settled. A compaction without a report keeps the phase, a change of mode makes a waiting task choose its wait again (`Task::wait`), and a move back (`Task::back`) puts a waiting task in Ready, or in AwaitingMax when it lands on a turn's end; none of these is drawn.
+//! `Task::turn_ended` and `Task::drained` decide what follows a round, so every path out of one goes through them; a compaction with a report ends a turn the same way. A drain ([`task::Drain`]) replaces what `Task::drained` would do: `Drain::Stop` goes to Stopped and `Drain::Interrupt` to Ready (an interrupt's cut request is the Thinking-to-Ready edge), `Drain::ToMax`, before them, to AwaitingMax, `Drain::Abandon` is drawn in the brain's "Stopping a task", and `Drain::Fail` interrupts its calls and ends the task Failed once they have settled. A compaction without a report keeps the phase, a change of mode makes a waiting task choose its wait again (`Task::wait`), and a move back (`Task::back`) puts a waiting task in Ready, or in AwaitingMax when it lands on a turn's end; none of these is drawn.
 //!
 //! # Lifecycle of a request
 //!
@@ -323,7 +324,7 @@
 //! siblings (until the first one's first byte); retry and give-up
 //! thresholds, including when an account limit or a bad billing claim stops
 //! sending; what to do after a stop short of a turn's end
-//! ([`model_call::Stop`]); and everything the scheduler decides.
+//! ([`model_call::Stop`]).
 //!
 //! # Bx
 //!
@@ -429,7 +430,6 @@
 //! - A message wakes a chat waiting on Max for a turn he did not ask for,
 //!   and the chat keeps its place in his queue ([`message::Message`]).
 
-pub mod ask;
 pub mod attention;
 pub mod body;
 pub mod build;

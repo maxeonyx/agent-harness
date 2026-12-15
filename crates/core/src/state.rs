@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 
 mod legs;
 
-use crate::ask::{ASK, Press, Verdict};
-use crate::attention::{Queued, Ranking};
+use crate::attention::Queued;
 use crate::call::{Call, CallEvent, Caller, Outcome as CallOutcome, Owner, Wait};
 use crate::context::{Entry, EntryId, Legs, Note, Rendered, Span};
 use crate::delivery::{Content, Delivery, Prompt};
@@ -50,7 +49,7 @@ pub use reading::Refused;
 /// into the model. [`Harness`]'s fold derives who stated a record, checks
 /// the values it names and folds each of its facts ([`crate::schema::Harness`]); the
 /// brain's [`harness_substrate::Decider`] is the only caller, and folds into
-/// a copy it keeps only once the record is stored. Every view a face, the scheduler or the brain's loop needs is a
+/// a copy it keeps only once the record is stored. Every view a face or the brain's loop needs is a
 /// method here, computed from the folded identities rather than kept beside
 /// them, so none can disagree with another: who reads a call is read off the
 /// tasks ([`Task::awaited`]), what a task is waiting on is read off its life,
@@ -87,8 +86,7 @@ pub use reading::Refused;
 /// What it leaves to the brain, as policy over these views: what to render
 /// and when (notes, wording, breakpoints), compaction timing, retry and
 /// give-up thresholds, what to do after a stop short of a turn's end,
-/// holding siblings until the first one's first byte, and the scheduler's
-/// ranking.
+/// holding siblings until the first one's first byte.
 ///
 /// **Vision.** "Strictly events + derived views"; the tree Max watches
 /// ([`State::waiting_on`] is the throbber); his queue ([`State::queue`]);
@@ -140,8 +138,6 @@ pub struct State {
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
-    /// The newest ranking, and when it was stated.
-    ranking: Option<(Ranking, Timestamp)>,
     focus: OrdMap<ReplicaId, TaskId>,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
@@ -196,9 +192,9 @@ struct Open {
     requests: OrdMap<EntryId, ModelCallId>,
     /// The model call whose response made each agent call.
     made_in: OrdMap<CallId, ModelCallId>,
-    /// The heads at which an interrupt ended a task's turn: where Max's
-    /// next words begin a turn, as after an answer.
-    interrupted: OrdSet<EntryId>,
+    /// The heads at which Max's stop or interrupt ended a task's turn, and
+    /// which it was: where his next words begin a turn, as after an answer.
+    interrupted: OrdMap<EntryId, Draining>,
     /// The agent calls whose work changed a resource: each change's call,
     /// or the agent call its background work runs under.
     changed: OrdSet<CallId>,
@@ -208,9 +204,6 @@ struct Open {
     lingered: OrdSet<TaskId>,
     /// The last model call to report the quota.
     quota: Option<ModelCallId>,
-    /// Open asks Max answered by pressing, with the words that carried each
-    /// press: [`Todo::Pressed`] until the ask settles.
-    pressed: OrdMap<CallId, (DeliveryId, Verdict)>,
 }
 
 /// What a path Max moved a task off changed in the world
@@ -461,9 +454,9 @@ pub enum Waiting {
     Paused {
         since: Timestamp,
     },
-    /// Parked: it brought its work to a safe point and waits for Max to
-    /// resume it.
-    Parked {
+    /// Stopped by Max ([`Phase::Stopped`]): it waits for his next act on
+    /// its loop, and nothing else moves it.
+    Stopped {
         since: Timestamp,
     },
     /// On the account: ready, and every task waits with it.
@@ -566,23 +559,9 @@ pub enum Todo {
     Tidy(TaskId),
     /// An abandoned task's deadline has come: commit [`TaskEvent::Expired`].
     Expire(TaskId),
-    /// What in Max's queue needs a ranking moved to this version
-    /// ([`crate::attention::unplaced`]): commit the change to
-    /// [`State::queue_resource`], showing the queue as it is now, which
-    /// wakes the attention scheduler.
-    Queue(Version),
     /// The account waits for a sign-in ([`Hold::SignedOut`]): if the
     /// harness has a login now, commit [`Fact::SignedIn`]. Due until then.
     SignIn,
-    /// Max parked the task, it is in the middle of its own loop, and it has
-    /// not been asked yet: deliver [`Prompt::Park`].
-    Park(TaskId),
-    /// The task parked, or was asked to, and Max has resumed it: deliver
-    /// [`Prompt::Resume`].
-    Resume(TaskId),
-    /// Max pressed an answer to this open ask and sent it: settle it as
-    /// [`crate::ask::Settled::Answered`] ([`State::pressed`]).
-    Pressed(CallId),
     /// A call the brain runs, which ends on something else, is due to
     /// settle: a spawn every member of whose scope is done, with their
     /// outcomes; or a wait ([`CallEvent::Waits`]) whose calls have settled
@@ -609,11 +588,12 @@ impl State {
     /// Store a task's new state, and whether it is still open.
     fn put(&mut self, task: Task) {
         if let Some(old) = self.tasks.get(&task.id)
-            && matches!(old.drain(), Some(Draining::ToMax))
+            && let Some(drain @ (Draining::ToMax | Draining::Stopping | Draining::Interrupting)) =
+                old.drain()
             && task.drain().is_none()
             && let Some(head) = task.head()
         {
-            self.open.interrupted.insert(head);
+            self.open.interrupted.insert(head, drain.clone());
         }
         if task.is_done() {
             self.open.tasks.remove(&task.id);
@@ -835,7 +815,7 @@ impl State {
                 });
                 draft.discarded = false;
             }
-            DraftEvent::Send { text, presses } => {
+            DraftEvent::Send { text } => {
                 let mut draft = self.drafts.get(&id).ok_or(Rejected::Unknown)?.clone();
                 match &draft.sent {
                     Some(sent) if sent.text == *text => {}
@@ -878,7 +858,6 @@ impl State {
                                     text: *text,
                                     at: Mark::of(record),
                                 });
-                                self.press(id, draft.session, presses);
                             }
                             Err(why) => draft.held = Some(why),
                         }
@@ -1063,15 +1042,7 @@ impl State {
                 );
                 self.regrant();
             }
-            Fact::Ranking(ranking) => {
-                let mut seen = BTreeSet::new();
-                for ranked in &ranking.order {
-                    if !self.tasks.contains_key(&ranked.task) || !seen.insert(ranked.task) {
-                        return Err(Rejected::Unknown);
-                    }
-                }
-                self.ranking = Some((ranking.clone(), record.at));
-            }
+            Fact::Ranking(_) => {}
             Fact::Face(replica) => {
                 self.faces.insert(*replica);
             }
@@ -1169,11 +1140,20 @@ impl State {
                     content: Content::Words(_) | Content::Prompt(Prompt::Done),
                     ..
                 })
+                // An abandon on his say-so carries his words, which the fold
+                // checks; one without them is his own act.
                 | Fact::Task(
                     _,
-                    TaskEvent::Drain(Drain::Abandon {
-                        by: Abandoner::Max, ..
-                    }),
+                    TaskEvent::Drain(
+                        Drain::Stop
+                        | Drain::Interrupt
+                        | Drain::Abandon {
+                            by: Abandoner::Max,
+                            said: None,
+                            ..
+                        },
+                    )
+                    | TaskEvent::Unsent(_),
                 )
                 | Fact::Focus(_)
                 | Fact::Seen(_)
@@ -1239,14 +1219,20 @@ impl State {
                     TaskEvent::Drain(drain) => matches!(
                         drain,
                         Drain::ToMax { .. }
+                            | Drain::Stop
+                            | Drain::Interrupt
                             | Drain::Abandon {
                                 by: Abandoner::Max,
+                                said: None,
                                 ..
                             }
                     ),
+                    // His words make a done; his agent marks it.
+                    TaskEvent::Close { .. } => false,
+                    TaskEvent::Unsent(_) => true,
                     TaskEvent::Expired => false,
                     TaskEvent::Moved(movement) => matches!(movement, Move::Back { .. }),
-                    TaskEvent::Described(_) | TaskEvent::Looked(_) | TaskEvent::Moving(_) => false,
+                    TaskEvent::Described {} | TaskEvent::Looked(_) | TaskEvent::Moving(_) => false,
                     TaskEvent::ModeSet(_)
                     | TaskEvent::Renamed(_)
                     | TaskEvent::Tuned(_)
@@ -1579,6 +1565,51 @@ impl State {
                     return Err(Rejected::Detached);
                 }
             }
+            TaskEvent::Drain(Drain::Interrupt) => {
+                if self.unread_words(task).is_empty() {
+                    return Err(Rejected::Read);
+                }
+            }
+            // His words are what ends the work, so the agent names them; an
+            // owner's abandon is no one's words.
+            TaskEvent::Drain(Drain::Abandon {
+                by,
+                said: Some(said),
+                ..
+            }) => {
+                if *by != Abandoner::Max {
+                    return Err(Rejected::Author);
+                }
+                if !self.read_words(task, *said) {
+                    return Err(Rejected::Unheard);
+                }
+            }
+            TaskEvent::Close { said } => {
+                if !self.read_words(task, *said) {
+                    return Err(Rejected::Unheard);
+                }
+                let scopes = task.awaited().map(Scope::Spawn);
+                if !task.background.is_empty()
+                    || scopes
+                        .into_iter()
+                        .any(|s| self.members(s).any(|t| !t.is_done()))
+                {
+                    return Err(Rejected::Busy);
+                }
+            }
+            // Only his own words, and only while no request has read them.
+            TaskEvent::Unsent(delivery) => {
+                let delivered = self.deliveries.get(delivery).ok_or(Rejected::Unknown)?;
+                if delivered.delivery.to != id {
+                    return Err(Rejected::NotForTask);
+                }
+                if !self.unread_words(task).iter().any(|(d, _)| d == delivery) {
+                    return Err(match (&delivered.by, &delivered.delivery.content) {
+                        (Author::Max, Content::Words(_)) => Rejected::Read,
+                        _ => Rejected::Author,
+                    });
+                }
+            }
             TaskEvent::Drain(Drain::ToMax { turn }) => {
                 let named = self.model_calls.get(turn).ok_or(Rejected::Unknown)?;
                 if named.call.task != id {
@@ -1602,6 +1633,7 @@ impl State {
             TaskEvent::Drain(Drain::Abandon {
                 by: Abandoner::Owner,
                 within,
+                ..
             }) => {
                 let owner = self.owner(id).and_then(|o| self.tasks.get(&o));
                 match owner.and_then(Task::drain) {
@@ -1614,10 +1646,12 @@ impl State {
                     }
                     Some(Draining::Failing(_)) => {}
                     // Its owner stopped the spawn it is a member of.
-                    Some(Draining::ToMax) | None
+                    Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting) | None
                         if matches!(task.scope, Scope::Spawn(spawn)
                             if self.calls.get(&spawn).is_some_and(|c| c.abandoned)) => {}
-                    Some(Draining::ToMax) | None => return Err(Rejected::NotForTask),
+                    Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting) | None => {
+                        return Err(Rejected::NotForTask);
+                    }
                 }
             }
             _ => {}
@@ -1820,15 +1854,17 @@ impl State {
         }
     }
 
-    /// Whether Max's interrupt ended a turn at `entry`, the head it left.
-    pub fn interrupted(&self, entry: EntryId) -> bool {
-        self.open.interrupted.contains(&entry)
+    /// How Max ended a turn at `entry`, the head it left, if he stopped or
+    /// interrupted it: [`Draining::Stopping`], [`Draining::Interrupting`],
+    /// or in records from before [`Draining::ToMax`].
+    pub fn interrupted(&self, entry: EntryId) -> Option<&Draining> {
+        self.open.interrupted.get(&entry)
     }
 
     /// Whether a model turn ended at `entry`: a response that ended it, a
     /// compaction's report, or the head an interrupt left.
     pub(crate) fn ended_turn(&self, entry: EntryId) -> bool {
-        self.interrupted(entry)
+        self.interrupted(entry).is_some()
             || self.reported(entry)
             || self.response(entry).is_some_and(|m| {
                 matches!(
@@ -2367,25 +2403,6 @@ impl State {
         Ok(())
     }
 
-    /// Keep each of Max's `presses`, sent in `delivery` to `to`, that
-    /// answers an open ask on `to`'s page: one asked by `to` or a fork of
-    /// it. A press on an ask that has settled, or another page's, answers
-    /// nothing: his words still go.
-    fn press(&mut self, delivery: DeliveryId, to: TaskId, presses: &[Press]) {
-        for press in presses {
-            let asker = match self.calls.get(&press.ask) {
-                Some(r) if r.settled.is_none() && r.call.tool == ASK => match r.call.caller {
-                    Caller::Background { task, .. } => task,
-                    _ => continue,
-                },
-                _ => continue,
-            };
-            if self.page_of(asker) == to {
-                (self.open.pressed).insert(press.ask, (delivery, press.verdict.clone()));
-            }
-        }
-    }
-
     fn settle(
         &mut self,
         id: CallId,
@@ -2393,7 +2410,6 @@ impl State {
         record: &Stated,
     ) -> Result<(), Rejected> {
         let made = self.calls.get(&id).ok_or(Rejected::Unknown)?;
-        self.open.pressed.remove(&id);
         let late = match &made.settled {
             None => false,
             Some(first) if first.outcome == CallOutcome::Unknown && made.late.is_none() => true,
@@ -2489,12 +2505,6 @@ impl State {
             }
             Content::Words(words) => {
                 self.say(*words, delivery.to, record);
-                // His reply to a page agrees with its end, unless the agent
-                // changes that after it.
-                let end = (self.tasks.get(&delivery.to)).and_then(|t| t.description.end.as_ref());
-                if let Some(page) = self.pages.get_mut(&delivery.to) {
-                    page.agree(end);
-                }
             }
             Content::Prompt(Prompt::Lingering) => {
                 self.open.lingered.insert(delivery.to);
@@ -2604,8 +2614,8 @@ impl State {
     }
 
     /// The executable the current launch would start for `limb`, when the
-    /// limb is connected running another: it should exit once nothing it
-    /// holds would die with it, so the next attach starts this one. A launch
+    /// limb is connected running another: it moves onto this one in its own
+    /// process ([`crate::limb::Carried`]) once every call it runs can. A launch
     /// is written only once its build has passed the gate, so limbs move
     /// with it at once, and back with a build that goes back. `None` for a
     /// limb on the launch's own build, one that did not say what it runs, or one the
@@ -3051,6 +3061,11 @@ impl State {
         }
     }
 
+    /// What the brain last recorded of its connection to a limb.
+    pub fn reach(&self, limb: LimbId) -> Option<&Reach> {
+        Some(&self.reach.get(&limb)?.reach)
+    }
+
     /// Why a limb's process ended before it connected, if its last one did.
     pub fn failed(&self, limb: LimbId) -> Option<&str> {
         match &self.reach.get(&limb)?.reach {
@@ -3084,12 +3099,6 @@ impl State {
             at = *from;
         }
         at
-    }
-
-    /// The answer Max pressed for an open ask, and the words that carried
-    /// it, until the ask settles.
-    pub fn pressed(&self, call: CallId) -> Option<&(DeliveryId, Verdict)> {
-        self.open.pressed.get(&call)
     }
 
     /// A task's page, once it has one.
@@ -3430,16 +3439,9 @@ impl State {
 
     /// Whether nothing new of the task's own may start now, because Max
     /// paused it: no request, and no dispatch of its calls. An abandoned
-    /// task's tidy-up turn runs paused or not, and a task asked to park runs
-    /// until it has.
+    /// task's tidy-up turn runs paused or not.
     fn gated(&self, task: &Task) -> bool {
-        let abandoning = matches!(task.drain(), Some(Draining::Abandoning(_)));
-        let parking = task.live().is_some_and(|l| l.parking.is_some());
-        match self.pause(task.id) {
-            None => false,
-            Some((Pause::Park, _)) if parking => false,
-            Some(_) => !abandoning,
-        }
+        self.pause(task.id).is_some() && !matches!(task.drain(), Some(Draining::Abandoning(_)))
     }
 
     /// The limbs a task needs now: those hosting its tool sets, and its
@@ -3493,18 +3495,6 @@ impl State {
                 _ => false,
             },
             Some(Runs::Nothing) | None => false,
-        }
-    }
-
-    /// Whether the task's round waits on a scope with members still running:
-    /// that wait is theirs, not its own loop, so parking it asks for no turn.
-    fn scoped(&self, task: &Task) -> bool {
-        match task.phase() {
-            Some(Phase::Acting(step)) => step.outstanding.iter().any(|c| {
-                self.members(Scope::Spawn(*c)).any(|m| !m.is_done())
-                    || self.calls.get(c).is_some_and(|r| r.waits.is_some())
-            }),
-            _ => false,
         }
     }
 
@@ -3582,8 +3572,14 @@ impl State {
                     .copied()
                     .collect()
             }
-            Some(Draining::ToMax) => (step.outstanding.iter())
+            Some(Draining::ToMax | Draining::Stopping) => (step.outstanding.iter())
                 .filter(|c| self.open.scopes.contains_key(&Scope::Spawn(**c)) || self.held(**c))
+                .copied()
+                .collect(),
+            // Every call of the round at once, but a wait, which his words
+            // settle instead.
+            Some(Draining::Interrupting) => (step.outstanding.iter())
+                .filter(|c| self.calls.get(c).is_none_or(|r| r.waits.is_none()))
                 .copied()
                 .collect(),
             Some(_) => Vec::new(),
@@ -3606,6 +3602,22 @@ impl State {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether Max said `words` to `task` and one of its requests has read
+    /// them.
+    pub fn read_words(&self, task: &Task, words: ValueId) -> bool {
+        let his = |d: &DeliveryId| {
+            self.deliveries.get(d).is_some_and(|d| {
+                d.delivery.to == task.id
+                    && d.by == Author::Max
+                    && d.delivery.content == Content::Words(words)
+            })
+        };
+        (self.model_calls.values())
+            .filter(|m| m.call.task == task.id)
+            .flat_map(|m| &m.call.renders)
+            .any(|r| matches!(&r.from, Rendered::Delivery(d) if his(d)))
     }
 
     /// Messages to the task that no request has read yet, oldest first: of
@@ -3741,36 +3753,24 @@ impl State {
                 background: t.background.clone(),
                 since,
             },
-            Phase::Parked => Waiting::Parked { since },
+            Phase::Stopped => Waiting::Stopped { since },
         })
     }
 
-    /// Max's queue, in order: every live task facing him, whose move is his.
+    /// Max's queue, oldest first: every live task facing him, whose move is
+    /// his.
     pub fn queue(&self) -> Vec<Queued> {
-        let queued = self
+        let mut queued: Vec<Queued> = self
             .live()
             .filter_map(|t| {
                 Some(Queued {
                     task: t.id,
                     since: t.owed_since()?,
-                    why: None,
                 })
             })
             .collect();
-        match &self.ranking {
-            Some((ranking, at)) => ranking.order(*at, queued),
-            None => Ranking::default().order(Timestamp(0), queued),
-        }
-    }
-
-    /// The resource of Max's queue, on the brain's limb, once it has one:
-    /// what the attention scheduler observes ([`crate::attention::unplaced`]).
-    pub fn queue_resource(&self) -> Option<ResourceKey> {
-        Some(ResourceKey::Limb {
-            limb: self.brain()?.id,
-            kind: crate::attention::QUEUE.into(),
-            name: "Max's queue".into(),
-        })
+        queued.sort_by_key(|q| q.since);
+        queued
     }
 
     /// What a task's context embodies that has moved since, and that it has
@@ -3817,9 +3817,6 @@ impl State {
         if self.signed_out.is_some() {
             todo.push(Todo::SignIn);
         }
-        // Before the asker's next request, so it wakes once, to his words
-        // and his answers together.
-        todo.extend(self.open.pressed.keys().map(|call| Todo::Pressed(*call)));
         let mut readers: BTreeMap<CallId, Vec<&Task>> = BTreeMap::new();
         let mut needed: BTreeSet<LimbId> = BTreeSet::new();
         let mut starting = Vec::new();
@@ -3867,18 +3864,6 @@ impl State {
                 && now >= s.deadline
             {
                 todo.push(Todo::Expire(task.id));
-            }
-            if let Some(live) = task.live()
-                && live.drain.is_none()
-            {
-                let asked = live.parking.is_some() || live.phase == Phase::Parked;
-                match self.pause(task.id) {
-                    Some((Pause::Park, _)) if !asked && task.mid_loop() && !self.scoped(task) => {
-                        todo.push(Todo::Park(task.id));
-                    }
-                    None if asked => todo.push(Todo::Resume(task.id)),
-                    _ => {}
-                }
             }
         }
         // In the order they were made, so a limb is sent one response's
@@ -3952,12 +3937,6 @@ impl State {
         todo.extend(connect.map(Todo::Connect));
         todo.extend(starting);
         todo.extend(self.looks_due().into_iter().map(Todo::Look));
-        if let Some(resource) = self.queue_resource() {
-            let version = crate::attention::unplaced(&self.queue());
-            if self.resources.get(&resource).map(|c| c.version) != Some(version) {
-                todo.push(Todo::Queue(version));
-            }
-        }
         // A brain shutting down starts nothing, and cuts what it has not
         // been able to finish by its deadline.
         if let Some(deadline) = self.shutdown {
@@ -4009,9 +3988,10 @@ fn interrupts(id: CallId, call: &Call, readers: &[&Task]) -> bool {
     }
     readers.iter().all(|t| match t.drain() {
         None => false,
-        Some(Draining::ToMax) => {
+        Some(Draining::ToMax | Draining::Stopping) => {
             matches!(t.phase(), Some(Phase::Acting(step)) if step.outstanding.contains(&id))
         }
+        Some(Draining::Interrupting) => false,
         Some(Draining::Abandoning(s)) => !s.tidying || s.hard,
         Some(Draining::Failing(_)) => true,
     })

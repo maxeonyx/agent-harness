@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use harness_core::attention::{Focus, Ranked, Ranking};
+use harness_core::attention::Focus;
 use harness_core::delivery::{Content, Delivery};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{DeliveryId, ModelCallId, TaskId};
@@ -45,7 +45,7 @@ fn main() {
         .unwrap();
     assert!(made.success(), "the scratch repo");
     let db = dir.join("brain.sqlite");
-    // Its children must be mid-request when parked and interrupted, which a
+    // Its children must be mid-request when stopped, which a
     // real model's work gives: Sonnet at low effort unless `MODEL` says.
     let roles = role_args(&device::model("sonnet/low"));
     let mut brain = Brain::launch(&db, &roles, port);
@@ -89,95 +89,47 @@ fn main() {
     );
     verdict(&mut max, "resume", released);
 
-    title(
-        "park the root once both children are under way: each brings its work to a safe point and waits",
-    );
+    title("stop both children once they are under way: each is cut off and waits for Max");
     max.listen(Duration::from_secs(180), |d| children(d).len() == 2);
     let kids = children(&max);
     assert_eq!(kids.len(), 2, "the root spawned two children");
     for &kid in &kids {
-        // A task whose limbs are still connecting has nothing to interrupt.
+        // A task whose limbs are still connecting has nothing to stop.
         max.listen(Duration::from_secs(120), |d| {
             d.turn(kid).is_some() && waiting(d, kid) != "starting"
         });
     }
-    let parked = say_facts(
-        &mut max,
-        vec![Fact::Task(root, TaskEvent::Pause(Pause::Park))],
-    );
-    verdict(&mut max, "park", parked);
-    max.listen(Duration::from_secs(300), |d| {
-        kids.iter().all(|k| waiting(d, *k) == "parked")
-    });
-    for &kid in &kids {
-        say(&format!("{}: {}", name(&max, kid), waiting(&max, kid)));
-        assert_eq!(waiting(&max, kid), "parked", "{} parked", name(&max, kid));
-    }
-    // The turn that read the park prompt is over; resuming starts another.
-    let last: Vec<_> = kids.iter().map(|k| max.turn(*k)).collect();
-    let resumed = say_facts(
-        &mut max,
-        vec![Fact::Task(root, TaskEvent::Pause(Pause::Off))],
-    );
-    verdict(&mut max, "resume", resumed);
-    max.listen(Duration::from_secs(120), |d| {
-        kids.iter()
-            .zip(&last)
-            .all(|(k, l)| d.turn(*k).is_some() && d.turn(*k) != *l)
-    });
     for &kid in &kids {
         say(&format!(
-            "{}: carrying on, on '{}'",
-            name(&max, kid),
-            waiting(&max, kid)
-        ));
-    }
-
-    title("interrupt both children in their next request");
-    for &kid in &kids {
-        let turn = max.turn(kid).expect("the child's request");
-        say(&format!(
-            "interrupt {} while it is on '{}', naming its request {turn}",
+            "stop {} while it is on '{}'",
             name(&max, kid),
             waiting(&max, kid)
         ));
         let n = say_facts(
             &mut max,
-            vec![Fact::Task(kid, TaskEvent::Drain(Drain::ToMax { turn }))],
+            vec![Fact::Task(kid, TaskEvent::Drain(Drain::Stop))],
         );
-        verdict(&mut max, "interrupt", n);
+        verdict(&mut max, "stop", n);
     }
     for &kid in &kids {
-        max.listen(Duration::from_secs(120), |d| waiting(d, kid) == "max");
+        max.listen(Duration::from_secs(120), |d| waiting(d, kid) == "stopped");
         assert_eq!(
             waiting(&max, kid),
-            "max",
-            "{} waits on Max",
+            "stopped",
+            "{} is stopped",
             name(&max, kid)
         );
     }
     for line in brain.poll() {
-        if line.contains("interrupted") || line.contains("abandoned") {
+        if line.contains("stopped") || line.contains("abandoned") {
             println!("          brain: {}", trim(&line));
         }
     }
-    say("both wait on Max; his queue, oldest first:");
+    say("both are stopped; his queue, oldest first:");
     print_queue(&max);
 
-    title("reorder the queue: the second to the top");
-    let order: Vec<Ranked> = queue(&max)
-        .into_iter()
-        .rev()
-        .map(|(task, _)| Ranked {
-            task,
-            why: "placed by you".into(),
-        })
-        .collect();
-    let ranked = say_facts(&mut max, vec![Fact::Ranking(Ranking { order })]);
-    verdict(&mut max, "the ranking", ranked);
-    print_queue(&max);
     let (top, other) = match queue(&max)[..] {
-        [(top, _), (other, _), ..] => (top, other),
+        [top, other, ..] => (top, other),
         _ => panic!("two tasks in the queue"),
     };
 
@@ -250,7 +202,7 @@ fn main() {
     verdict(&mut max, "failing a task, which is not Max's to say", n);
 
     title("live text: a streaming response, and a new link carrying on");
-    // Press Done on the root once it waits on Max: its last turn streams.
+    // Say the root's work is done once it waits on Max: its last turn streams.
     let mut pressed = false;
     let (call, first) = loop {
         if !pressed && waiting(&max, root) == "max" {
@@ -317,9 +269,8 @@ fn main() {
 const CONTROLS: &[&str] = &[
     " paused",
     " resumed",
-    " interrupted",
+    " stopped",
     "response cut",
-    "queue ranked",
     "changed focus",
     "delivered to",
     "abandoned by Max",
@@ -398,8 +349,8 @@ fn children(d: &Device) -> Vec<TaskId> {
     kids
 }
 
-/// Max's queue, in order: each task, with the ranking's reason.
-fn queue(d: &Device) -> Vec<(TaskId, Option<String>)> {
+/// Max's queue, in order.
+fn queue(d: &Device) -> Vec<TaskId> {
     let Some(FaceRow::Queue(Value::Array(items))) = d.rows().get(&FaceKey::Queue) else {
         return Vec::new();
     };
@@ -407,18 +358,14 @@ fn queue(d: &Device) -> Vec<(TaskId, Option<String>)> {
         .iter()
         .filter_map(|q| {
             let task = TaskId::from_str(q["task"].as_str()?).ok()?;
-            Some((task, q["why"].as_str().map(String::from)))
+            Some(task)
         })
         .collect()
 }
 
 fn print_queue(d: &Device) {
-    for (task, why) in queue(d) {
-        println!(
-            "          {}: {}",
-            name(d, task),
-            why.as_deref().unwrap_or("unranked")
-        );
+    for task in queue(d) {
+        println!("          {}", name(d, task));
     }
 }
 

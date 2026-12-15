@@ -1,8 +1,9 @@
-import { $, el, fail, icon, ICONS, kTokens, panel, parse } from "./base.js";
+import { $, el, fail, icon, ICONS, kTokens, panel, parse, report } from "./base.js";
 import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
-import { hear, renderLog, unmovable } from "./log.js";
+import { contextOf, hear, renderLog, unmovable, working } from "./log.js";
+import { halt } from "./actions.js";
 import { newRole, startNew } from "./newchat.js";
 
 // ─── What Max writes ───────────────────────────────────────────────────────
@@ -230,7 +231,17 @@ export function renderOthers() {
 // Edit one of Max's messages: a draft at the entry before it, holding his
 // words, which becomes the box's. Its Send moves the chat back there and
 // says them, as one fact; what he was typing stays a draft beside it.
-const editing = new Set(); // edit drafts this tab opened, until their rows arrive
+const editing = new Map(); // edit drafts this tab opened, and the entry each is at, until their rows arrive
+// Take back his words no request has read: they leave the task, and go
+// back into his draft, staged ahead of what is staged there.
+export async function takeBack(session, delivery, content) {
+  const why = await act({ Task: [session, { Unsent: delivery }] });
+  if (why) return say(`Take back: ${why}`, true);
+  const words = parse(content);
+  const blocks = Array.isArray(words) ? words : [{ type: "text", text: content }];
+  change(session, { staged: [...blocks, ...draftContent(session).staged] });
+  if (box?.dataset.key === session) { renderParts(); autosize(); renderComposeState(byId[session]); box.focus(); }
+}
 export async function editMessage(session, at, text) {
   if (box?.dataset.key !== session || !at) return;
   const blocked = unmovable(byId[session]);
@@ -243,10 +254,11 @@ export async function editMessage(session, at, text) {
   const why = await act((now) => {
     id = `${now}.0`;
     local.set(id, { staged: [], text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
-    editing.add(id);
+    editing.set(id, at);
     bound.set(session, id);
     shown(text);
-    return [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
+    const open = [{ Draft: [id, { Opened: { session, at } }] }, { Draft: [id, { Text: digest(value) }] }];
+    return working(byId[session]) ? [...open, halt(byId[session])] : open;
   }, [value]);
   if (why) {
     local.delete(id); editing.delete(id);
@@ -521,10 +533,12 @@ function press() {
   if (lockedUntil <= Date.now()) submit();
 }
 // Only what went wrong is said; what went right shows as itself. What went
-// wrong clears itself on his next edit, or after a while.
+// wrong clears itself on his next edit, or after a while, and reaches the
+// brain's log, so what he saw can be read there whole.
 let unsay = 0;
 export const say = (text, bad) => {
   clearTimeout(unsay);
+  if (bad) report("showing Max", text);
   const s = $(".status", compose);
   if (!s) return;
   s.textContent = bad ? text : ""; s.title = text; s.className = `status${bad ? " bad" : ""}`;
@@ -559,6 +573,10 @@ async function submit() {
   say("");
   const continues = isDone(t);
   if (continues && !text.trim()) return say("Write something to go with what is attached", true);
+  // An edit of the first message gives the chat a new mandate, which is text.
+  const at = view.drafts.find((d) => d.id === draftOf(key))?.at ?? editing.get(draftOf(key));
+  const mandate = !!at && (await contextOf(t.head))?.[0]?.id === at;
+  if (mandate && files.length) return say("Not sent: the first message takes words, not attachments", true);
   let draft = takeWords(key);
   // Words to a task Max paused carry it on.
   const release = t.pause?.by === t.id && !isDone(t) ? [{ Task: [t.id, { Pause: "Off" }] }] : [];
@@ -570,7 +588,7 @@ async function submit() {
     local.delete(draft);
     return;
   }
-  const sent = JSON.stringify(message(blocks)), id = digest(sent);
+  const sent = mandate ? text : JSON.stringify(message(blocks)), id = digest(sent);
   let as = null;
   const sending = act((at) => {
     as = `${at}.0`;
@@ -713,8 +731,7 @@ export async function dictate(sample) {
     }
   } catch (e) {
     finishDictation(l);
-    fail("opening the microphone", e);
-    return say(`No microphone: ${e.message}`, true);
+    return say(`No microphone: ${e}`, true);
   }
   if (l.stopping) return finishDictation(l);
   const ws = l.ws = new WebSocket(`wss://${location.host}/dictation?rate=${rate}${sample ? "&sample" : ""}`);
@@ -737,7 +754,7 @@ export async function dictate(sample) {
     const d = JSON.parse(m.data);
     if (d.listening) say(sample ? "Dictating the sample" : "Listening");
     if (d.edits && dictation === l) applyEdits(d.edits);
-    if (d.error) { fail("dictating", d.error); say(d.error, true); }
+    if (d.error) say(`Dictation: ${d.error}`, true);
     if (d.final) finishDictation(l);
   };
   ws.onclose = () => finishDictation(l);

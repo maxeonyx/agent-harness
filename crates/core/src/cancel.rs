@@ -27,8 +27,10 @@
 //! Max's Abandon, or an abandoned owner's. The task ends, done but
 //! abandoned. A **pause** ([`Pause`]) is Max wanting it later: nothing new
 //! starts under the task and nothing running is cut, so it is not a stop
-//! of this protocol at all; parking adds one turn in which each agent
-//! brings its own work to a safe point. A **shutdown**
+//! of this protocol at all. A **stop** ([`Drain::Stop`]) or an
+//! **interrupt** is Max getting into one task's loop while the work is still
+//! wanted: its request is cut, its round is stopped or moved to the
+//! background, and it goes on when he says. A **shutdown**
 //! ([`Fact::Shutdown`]) is a replica going away while its work is still
 //! wanted: Ctrl-C on the brain. Tasks are not stopped at all; what was
 //! running in the process is cut, recorded as such, and the next launch
@@ -55,6 +57,7 @@
 //! in the fold, not in the values.
 //!
 //! [`Drain::Abandon`]: crate::task::Drain::Abandon
+//! [`Drain::Stop`]: crate::task::Drain::Stop
 //! [`Prompt::Tidy`]: crate::delivery::Prompt::Tidy
 //! [`Outcome::Abandoned`]: crate::task::Outcome::Abandoned
 //! [`TaskEvent::Expired`]: crate::task::TaskEvent::Expired

@@ -9,6 +9,7 @@ use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
 use harness_core::context::EntryId;
 use harness_core::context::{Began, Dep, Legs};
 use harness_core::delivery::Content;
+use harness_core::fact::Author;
 use harness_core::fact::Fact;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
@@ -83,7 +84,7 @@ pub fn rows(
         let newest = turns.entry(record.call.task).or_insert(id);
         *newest = (*newest).max(id);
         let head = record.call.head();
-        if !state.interrupted(head) {
+        if state.interrupted(head).is_none() {
             continue;
         }
         let at = cuts.entry(record.call.task).or_default();
@@ -112,7 +113,6 @@ pub fn rows(
             json!({
                 "task": q.task.to_string(),
                 "since": q.since.0,
-                "why": q.why,
             })
         })
         .collect();
@@ -382,15 +382,9 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
         "window": state.role(t.role).map(|r| harness_provider::context_window(t.tuning.model(r))),
         "tuning": state.role(t.role).map(|r| tuning(value, t, r, last)),
         "workdir": state.workdir(t).map(|w| w.dir),
-        // Whether Max has paused it, how, and on which task: itself or an
+        // Whether Max has paused it, and on which task: itself or an
         // ancestor.
-        "pause": state.pause(t.id).map(|(how, by)| json!({
-            "how": match how {
-                Pause::Park => "park",
-                Pause::Now | Pause::Off => "now",
-            },
-            "by": by.to_string(),
-        })),
+        "pause": state.pause(t.id).map(|(_, by)| json!({"by": by.to_string()})),
         // Whether its abandon is past its deadline, or had none: stopped hard.
         "stop": match t.drain() {
             Some(Draining::Abandoning(s)) => json!({"hard": s.hard}),
@@ -452,13 +446,14 @@ fn legs(task: TaskId, legs: &Legs) -> Value {
 }
 
 /// The task's background calls that are not spawns, on the legs that
-/// started them, but not an ask a record holds: no page draws one.
+/// started them, but not an `ask`: records hold some open that nothing
+/// settles.
 fn work(state: &State, legs: &Legs) -> Value {
     let work = legs.work.iter();
     let rows = work
         .filter(|w| state.members(Scope::Spawn(w.call)).next().is_none())
         .map(|w| (w, state.call(w.call)))
-        .filter(|(_, record)| record.is_none_or(|r| r.call.tool != harness_program::page::ASK))
+        .filter(|(_, record)| record.is_none_or(|r| r.call.tool != "ask"))
         .map(|(w, record)| {
             json!({
                 "call": w.call.to_string(),
@@ -488,7 +483,8 @@ fn work(state: &State, legs: &Legs) -> Value {
 
 /// What was delivered to the task that no request has rendered yet: Max's
 /// words and agents' messages the agent has not read, and a standard
-/// prompt (his Done, a stop).
+/// prompt (his Done, a stop). His own words carry their delivery's id, for
+/// him to take back.
 fn pending_words(state: &State, value: Text, t: &Task) -> Vec<Value> {
     t.pending
         .iter()
@@ -500,6 +496,7 @@ fn pending_words(state: &State, value: Text, t: &Task) -> Vec<Value> {
             Content::Words(words) => json!({
                 "at": d.at.at.0,
                 "content": text(value, *words),
+                "id": matches!(d.by, Author::Max).then_some(d.delivery.id),
             }),
             Content::Message(message) => json!({
                 "at": d.at.at.0,
@@ -538,7 +535,7 @@ fn waiting(state: &State, value: Text, w: &Waiting) -> Value {
         }),
         Waiting::Brain { since } => json!({"kind": "harness", "since": since.0}),
         Waiting::Paused { since } => json!({"kind": "held", "since": since.0}),
-        Waiting::Parked { since } => json!({"kind": "parked", "since": since.0}),
+        Waiting::Stopped { since } => json!({"kind": "stopped", "since": since.0}),
         Waiting::Held {
             hold: Hold::Limited { until },
             since,
@@ -674,7 +671,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             }
             TaskEvent::ModeSet(mode) => format!("{} is now {mode:?}", name(*id)),
             TaskEvent::Renamed(new) => format!("{} renamed to {new}", name(*id)),
-            TaskEvent::Described(_) => format!("{} described itself", name(*id)),
+            TaskEvent::Described {} => format!("{} described itself", name(*id)),
             TaskEvent::Looked(look) => format!("{} wears {}", name(*id), look.theme),
             TaskEvent::Tuned(tuning) => format!(
                 "{} tuned to {} at {} effort",
@@ -706,10 +703,12 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             TaskEvent::Moving(Some(w)) => format!("{} moves to {}", name(*id), w.dir.display()),
             TaskEvent::Moving(None) => format!("{} stays where it is", name(*id)),
             TaskEvent::Drain(Drain::ToMax { .. }) => format!("{} interrupted", name(*id)),
-            TaskEvent::Drain(Drain::Abandon { by, within: 0 }) => {
+            TaskEvent::Drain(Drain::Stop) => format!("{} stopped", name(*id)),
+            TaskEvent::Drain(Drain::Interrupt) => format!("{} hears Max now", name(*id)),
+            TaskEvent::Drain(Drain::Abandon { by, within: 0, .. }) => {
                 format!("{} abandoned by {by:?}, now", name(*id))
             }
-            TaskEvent::Drain(Drain::Abandon { by, within }) => format!(
+            TaskEvent::Drain(Drain::Abandon { by, within, .. }) => format!(
                 "{} abandoned by {by:?}, to exit within {}s",
                 name(*id),
                 within / 1000
@@ -719,6 +718,8 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             TaskEvent::Pause(Pause::Now) => format!("{} paused", name(*id)),
             TaskEvent::Pause(Pause::Park) => format!("{} paused for now", name(*id)),
             TaskEvent::Pause(Pause::Off) => format!("{} resumed", name(*id)),
+            TaskEvent::Close { .. } => format!("{} marked done, as Max said", name(*id)),
+            TaskEvent::Unsent(d) => format!("Max took back {d} from {}", name(*id)),
         },
         Fact::ModelCall(id, event) => {
             let task = state.model_call(*id).map(|m| name(m.call.task));
@@ -838,13 +839,13 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                 }
             }
         }
-        Fact::Ranking(r) => format!("queue ranked: {} placed", r.order.len()),
+        Fact::Ranking(_) => "an earlier build's ranking, ignored".into(),
         Fact::Focus(_) => "a face changed focus".into(),
         Fact::Page(id, PageEvent::Edited { .. }) => format!("{} edited its page", name(*id)),
         Fact::Page(id, PageEvent::Presented { .. }) => {
             format!("{} presented its page to Max", name(*id))
         }
-        Fact::Page(id, PageEvent::Asked { .. }) => format!("an ask on {}'s page", name(*id)),
+        Fact::Page(id, PageEvent::Asked {}) => format!("an ask on {}'s page", name(*id)),
         Fact::Feedback(_, _) => "feedback for the design keeper".into(),
         Fact::Face(replica) => format!("tab {replica} is Max's"),
         Fact::Reading(r) => format!("read {}", r.thing),

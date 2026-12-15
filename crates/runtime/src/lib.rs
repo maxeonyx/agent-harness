@@ -22,6 +22,12 @@
 //!   process group and by a mark in its environment, asked to stop by
 //!   signal or in band, killed at the deadline, and confirmed gone through
 //!   pidfds ([`end`]).
+//! - [`reaper`] puts a process below a parent that adopts and reaps every
+//!   orphan of what it starts, so the process waits only on its own
+//!   children and [`held`] still finds the orphans.
+//! - [`keep`] and [`take`] hand descriptors to the image an `execve`
+//!   starts, and [`below`] and [`Group::adopt`] take up the reaper and the
+//!   commands an earlier image started.
 //! - [`signals`] turns the process's own signals into messages in its
 //!   owner's inbox.
 //!
@@ -32,15 +38,19 @@
 //!
 //! **Not covered.** Name resolution (`getaddrinfo`) blocks a connect and
 //! cannot be cancelled. A process that leaves its group and clears its
-//! environment is found only once the subreaper adopts it, and a process in
+//! environment is found only once the [`reaper`] adopts it, and a process in
 //! uninterruptible sleep can outlive `SIGKILL`; [`Ended`] names it.
 //! A cgroup per limb would close the first escape.
 
 mod cancel;
+mod exec;
 mod group;
+mod reaper;
 pub mod signals;
 mod socket;
 
 pub use cancel::{Cancel, Cancelled, Waiter, Wake};
-pub use group::{Ended, Group, Member, Process, children, end, marked, reap_children, subreaper};
+pub use exec::{keep, take};
+pub use group::{Ended, Group, Member, Process, end, marked};
+pub use reaper::{below, held, reaper, reaper_pid};
 pub use socket::Socket;

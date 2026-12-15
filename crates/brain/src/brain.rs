@@ -44,7 +44,7 @@ use harness_store::Store;
 use crate::roles;
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
-use harness_program::{attention, history, max, page, policy, render, web};
+use harness_program::{history, max, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -418,18 +418,6 @@ impl Brain {
             Todo::Abandon(task) => self.stop_member(task),
             Todo::Tidy(task) => self.prompt(task, Prompt::Tidy),
             Todo::Expire(task) => self.fact(Fact::Task(task, TaskEvent::Expired)),
-            Todo::Pressed(call) => {
-                let state = self.state();
-                match page::pressed(state, &|v| self.value(v), call) {
-                    Ok(done) => {
-                        self.append(Batch {
-                            values: done.values,
-                            facts: done.facts,
-                        });
-                    }
-                    Err(why) => errln!("harness-brain: Max's press on {call}: {why}"),
-                }
-            }
             Todo::Settle(call) => {
                 match self.state().call(call).is_some_and(|c| c.waits.is_some()) {
                     true => self.settle_wait(call),
@@ -450,9 +438,6 @@ impl Brain {
                     self.fact(Fact::Task(task, TaskEvent::Looked(look)));
                 }
             }
-            Todo::Queue(version) => self.queue_moved(version, now),
-            Todo::Park(task) => self.prompt(task, Prompt::Park),
-            Todo::Resume(task) => self.prompt(task, Prompt::Resume),
             Todo::SignIn => {
                 if let Ok(true) = self.client.login().signed_in() {
                     self.fact(Fact::SignedIn);
@@ -484,6 +469,7 @@ impl Brain {
         let stop = Drain::Abandon {
             by: Abandoner::Owner,
             within,
+            said: None,
         };
         self.fact(Fact::Task(task, TaskEvent::Drain(stop)));
     }
@@ -620,11 +606,13 @@ impl Brain {
         if on_a_machine(self.state(), limb).is_none() {
             return errln!("a link said it is limb {limb}, which is no limb on a machine here");
         }
-        let known = self.state().connected(limb).map(|(p, _)| p) == Some(replica);
-        let unsaid = (!known).then_some(Reach::Connected {
+        // Recorded again when the same replica runs another build: a limb
+        // that moved onto a new build in its own process keeps its replica.
+        let now = Reach::Connected {
             instance: replica,
             build,
-        });
+        };
+        let unsaid = (self.state().reach(limb) != Some(&now)).then_some(now);
         self.links.insert(
             limb,
             Link {
@@ -696,7 +684,6 @@ impl Brain {
             max::SET => max::set(self.brain, &starts()?, dir),
             web::SET => web::set(),
             history::SET => history::set(self.brain),
-            attention::SET => attention::set(self.brain, state, &|v| self.value(v), now()),
             // A set with nothing for an agent, such as `roles`.
             name => ToolSet {
                 sight: Default::default(),
@@ -1176,7 +1163,6 @@ impl Brain {
             return match call.tool.as_str() {
                 web::USAGE => self.read_usage(id, &call),
                 history::FIND | history::CONTEXT => self.history(id, &call),
-                attention::RANK => self.rank(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 _ => self.spawn(id, &call),
             };
@@ -1226,69 +1212,14 @@ impl Brain {
         self.answer(id, batch)
     }
 
-    /// Run the scheduler's `rank`: the new ranking is stated in the batch
-    /// that dispatches and settles it, and the call observes the queue's
-    /// resource as the ranking leaves it.
-    fn rank(&mut self, id: CallId, call: &Call) {
-        if !matches!(call.caller, Caller::Agent { .. }) {
-            let said = format!("The harness offers Max no tool `{}`.", call.tool);
-            return self.fail_call(id, &said);
-        }
-        let input = self.arguments(call.input);
-        let mut batch = Batch {
-            values: Vec::new(),
-            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
-        };
-        match attention::rank(self.state(), &input, now()) {
-            Ok((ranking, said, observes)) => {
-                let output = Output {
-                    model: said.id(),
-                    full: None,
-                    observes: observes.into_iter().collect(),
-                };
-                batch.values.push(said);
-                batch.facts.push(Fact::Ranking(ranking));
-                batch.facts.push(Fact::Call(
-                    id,
-                    CallEvent::Settled(Outcome::Completed(output)),
-                ));
-            }
-            Err(why) => settle(id, Err(why), &mut batch),
-        }
-        self.answer(id, batch)
-    }
-
-    /// Commit the change to Max's queue's resource, showing the queue as it
-    /// is now: what wakes the attention scheduler.
-    fn queue_moved(&mut self, version: harness_core::resource::Version, now: Timestamp) {
-        let state = self.state();
-        let Some(resource) = state.queue_resource() else {
-            return;
-        };
-        let shown = attention::shown(state, &|v| self.value(v), &state.queue(), now, false);
-        let shown = Bytes::from(shown.as_str());
-        self.append(Batch {
-            facts: vec![Fact::Change(harness_core::resource::Change {
-                resource,
-                version,
-                by: None,
-                content: Some(shown.id()),
-                wakes: false,
-            })],
-            values: vec![shown],
-        });
-    }
-
-    /// Run an agent's page or ask tool, settling it in the batch of its
-    /// dispatch with what it did ([`page::run`]). An ask's own background
-    /// call is only dispatched: it is open until it settles.
+    /// Run an agent's page tool, settling it in the batch of its dispatch
+    /// with what it did ([`page::run`]).
     fn page(&mut self, id: CallId, call: &Call) {
         let mut batch = Batch {
             values: Vec::new(),
             facts: vec![Fact::Call(id, CallEvent::Dispatched)],
         };
         let task = match call.caller {
-            Caller::Background { .. } if call.tool == page::ASK => return self.answer(id, batch),
             Caller::Agent { task, .. } => task,
             _ => {
                 let said = format!("The harness offers Max no tool `{}`.", call.tool);
@@ -1525,6 +1456,17 @@ waited on nothing: answer, then {}",
         } else if call.tool == meta::STOP || call.tool == meta::PASS {
             self.hand(&call.tool, &parent, &input, &mut batch)
                 .map(|said| words(&said))
+        } else if call.tool == max::DONE || call.tool == max::ABANDON {
+            match max::end(self.state(), &parent, &call.tool, &input) {
+                // After its settlement, so an abandon stopping the round
+                // finds this call settled.
+                Ok((event, said)) => {
+                    settle(id, Ok(words(&said)), &mut batch);
+                    batch.facts.push(Fact::Task(parent.id, event));
+                    return self.answer(id, batch);
+                }
+                Err(why) => Err(why),
+            }
         } else if call.tool == max::OPEN_CHAT && matches!(call.caller, Caller::Agent { .. }) {
             self.open_chat(id, call, &parent, &input, &mut batch)
         } else if [meta::SPAWN, meta::ADD_SIBLING, max::OPEN_CHAT].contains(&call.tool.as_str()) {
@@ -2459,14 +2401,13 @@ fn define(state: &State, facts: &mut Vec<Fact>, limb: Limb) -> LimbId {
 }
 
 /// The brain's own limb, with the tool sets it offers: `meta`, `max`,
-/// `web`, `history`, `attention`, and `roles` over the role files in `roles`.
+/// `web`, `history`, and `roles` over the role files in `roles`.
 fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
     let mut offers = vec![
         offer(meta::SET, "{}"),
         offer(max::SET, "{}"),
         offer(web::SET, "{}"),
         offer(history::SET, "{}"),
-        offer(attention::SET, "{}"),
     ];
     offers.extend(roles.map(|dir| {
         roles::Settings {

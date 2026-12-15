@@ -59,7 +59,7 @@ pub const TOLD_AFTER: u64 = 30_000;
 /// began and the message came moves to the background, so a correction
 /// reaches a child in a long build or a foreground spawn in about half a
 /// minute ([`crate::call::CallEvent::Backgrounded`]). A starting recipient
-/// reads it after its mandate; a parked or paused one when Max resumes it,
+/// reads it after its mandate; a stopped or paused one when Max moves it on,
 /// since his controls win.
 ///
 /// It renders as user text, so it can redirect: "\[harness\] `Harness
@@ -73,7 +73,7 @@ pub const TOLD_AFTER: u64 = 30_000;
 /// decline. Those are summarised like the rest.
 ///
 /// The call settles at once, saying whether the recipient was working, was
-/// woken or is parked: it owns nothing, and no one waits on it. Read is
+/// woken or is paused: it owns nothing, and no one waits on it. Read is
 /// derived, from the request that rendered it. An autonomous task can't
 /// complete over an unread message; one that comes while it streams its
 /// last response goes up to its owner with its result, as Max's late words
@@ -121,9 +121,8 @@ pub struct Message {
 /// their owner, who coordinates them and so should hear. Max's chats are
 /// the exception, because their owner is Max, and he is not a relay. Max
 /// himself is no one's kin: a chat talks to him in its turn, an autonomous
-/// agent through its owner, and a question is an ask ([`crate::ask`]).
-/// A standing task is reached through its own tools, never told things,
-/// so no agent lobbies the scheduler.
+/// agent through its owner. A standing task is reached through its own tools, never told things,
+/// so no agent lobbies one.
 ///
 /// **Vision.** "If an agent has a tool, it should always be allowed to use
 /// the tool" (Max, 12 Nov): nothing checks a message against a policy;

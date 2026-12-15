@@ -9,7 +9,8 @@
 // takes SHOT-top.png and SHOT-end.png, then opens the chat afresh at an
 // entry one and two earlier contexts deep. It exits 1 if, after the trip,
 // an entry was never drawn or a line showed, if a fling stopped short of
-// its end, or if an opening did not land on its entry.
+// its end, if a reply Max's Stop cut or a spawn's agents were not drawn
+// at the top, or if an opening did not land on its entry.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -121,6 +122,14 @@ const count = async () => {
 const reached = [await fling(true)];
 await snap(`${shot}-top.png`);
 const up = await count();
+// What the history's entries draw beside themselves: the replies Max's
+// Stop cut, and the agents each spawn started.
+const extras = await ev(`(() => {
+  const log = document.querySelector("#panel .log"), members = [...log.querySelectorAll(".members")];
+  return { cuts: log.querySelectorAll(".cut > .stopped").length, spawns: members.length, filled: members.filter((m) => m.children.length).length };
+})()`);
+const cuts = (task.cuts || []).length;
+const extrasShort = extras.cuts < cuts || extras.filled < extras.spawns;
 reached.push(await fling(false));
 await snap(`${shot}-end.png`);
 const there = await count();
@@ -145,8 +154,8 @@ async function land(n) {
 const landed = [];
 for (const n of [11, 6]) landed.push(`turn ${n}: ${(await land(n)) ? "landed" : "did not land"}`);
 const short = ["the top", "the live end"].filter((_, i) => !reached[i]);
-console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.lines} "Earlier context" lines shown in the view; and back to the live end, ${there.missing} never drawn and ${there.lines} lines shown${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
+console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.lines} "Earlier context" lines shown in the view, ${extras.cuts} of ${cuts} cut replies and ${extras.filled} of ${extras.spawns} spawns' agents; and back to the live end, ${there.missing} never drawn and ${there.lines} lines shown${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
 chrome.kill();
 await new Promise((r) => chrome.on("exit", r));
 fs.rmSync(profile, { recursive: true, force: true });
-process.exit(there.missing || there.lines || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);
+process.exit(there.missing || there.lines || extrasShort || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);

@@ -50,7 +50,7 @@
 //!   attach->>attach: look for the limb's socket<br/>attach::run: State::enter, connect
 //!   alt nothing is listening
 //!     attach->>serve: start the limb in harness-limb-LIMB.scope, if there is a user manager<br/>attach::start: serve LIMB
-//!     serve->>serve: take the lock, detach, open its records, listen on the socket<br/>serve::run: setsid, subreaper, Instance::open
+//!     serve->>serve: detach below a reaper, take the lock, open its records, listen on the socket<br/>serve::run: setsid, reaper, Instance::open
 //!     attach->>serve: connect, tried every 50 ms for up to 30 s
 //!   else a limb already runs, as it does after a brain restart
 //!     attach->>serve: connect
@@ -71,9 +71,11 @@ mod serve;
 mod set;
 mod voice;
 
-pub use calls::{Calls, Limit};
-pub use set::{Open, Opening, Running, ToolSet, offer, settings};
-pub use voice::{CallRow, Instance, Outside, Report, Rows, Voice, instant, lock, now};
+pub use calls::{Calls, Limit, Moving, Run, Tool};
+pub use set::{
+    Check, Kind, Open, Opening, Ran, Running, ToolSet, carries_nothing, offer, settings,
+};
+pub use voice::{CallRow, Carrying, Instance, Outside, Report, Rows, Voice, instant, lock, now};
 
 use std::fs::File;
 use std::io;
@@ -97,15 +99,31 @@ pub const SHUTDOWN: Duration = Duration::from_secs(5);
 /// What a limb ships, in order: to the link while there is one.
 pub type Out = Box<dyn Fn(LimbUp) + Send + Sync>;
 
+/// How the limb's own commands are run.
+const USAGE: &str =
+    "usage: harness-limb attach [--existing] <limb> | serve <limb> [--carried FILE | --check FILE]";
+
 /// Run the limb's own commands, `attach [--existing] <limb>` or
-/// `serve <limb>`, from `args` (the arguments after the program's name),
-/// with the tool sets `sets` it can open, by name.
-pub fn main(args: &[&str], sets: &'static [(&'static str, Open)]) -> ExitCode {
+/// `serve <limb>` (with `--carried FILE` as the image a move executes, or
+/// `--check FILE` to check what a move would carry), from `args` (the
+/// arguments after the program's name), with the kinds of tool set `sets`
+/// it can open.
+pub fn main(args: &[&str], sets: &'static [Kind]) -> ExitCode {
     let ran = match args {
         ["attach", limb] => parse(limb).and_then(|l| attach::run(l, true)),
         ["attach", "--existing", limb] => parse(limb).and_then(|l| attach::run(l, false)),
-        ["serve", limb] => parse(limb).and_then(|l| serve::run(l, sets)),
-        _ => Err("usage: harness-limb attach [--existing] <limb> | serve <limb>".into()),
+        ["serve", "--help"] => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        ["serve", limb] => parse(limb).and_then(|l| serve::run(l, sets, None)),
+        ["serve", limb, "--carried", file] => {
+            parse(limb).and_then(|l| serve::run(l, sets, Some(Path::new(file))))
+        }
+        ["serve", limb, "--check", file] => {
+            parse(limb).and_then(|_| serve::check(sets, Path::new(file)))
+        }
+        _ => Err(USAGE.into()),
     };
     match ran {
         Ok(code) => code,
@@ -159,6 +177,12 @@ impl State {
     /// What the limb printed, every instance of it.
     pub fn log(&self) -> PathBuf {
         self.0.join("log")
+    }
+
+    /// What a limb moving onto another build carries into its new image
+    /// ([`harness_core::limb::Carried`]).
+    pub fn carried(&self) -> PathBuf {
+        self.0.join("carried.json")
     }
 
     /// Its records: the replica its state is.

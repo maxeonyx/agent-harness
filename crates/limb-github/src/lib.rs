@@ -66,7 +66,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use harness_core::build::BuildId;
-use harness_core::call::Outcome as CallOutcome;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{Timestamp, ValueId};
 use harness_core::limb::{self, LimbKey, LimbRow, Offer};
@@ -76,7 +75,7 @@ use harness_core::outside::{
 };
 use harness_core::resource::{ResourceKey, Version};
 use harness_core::value::Bytes;
-use harness_limb::{Opening, Report, Rows, Running, ToolSet, Voice, lock, now};
+use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, lock, now};
 use harness_runtime::Cancel;
 use rustls::ClientConfig;
 use serde::Deserialize;
@@ -265,8 +264,8 @@ impl ToolSet for Github {
         });
     }
 
-    fn run(&self, _call: &Running<'_>, report: &mut Report) -> CallOutcome {
-        report.failed("The github set has no tools.")
+    fn run(&self, _call: &Running<'_>, report: &mut Report) -> Ran {
+        report.failed("The github set has no tools.").into()
     }
 
     fn close(&self) {

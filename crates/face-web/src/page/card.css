@@ -103,10 +103,14 @@
     mask-image: var(--down), var(--across); mask-composite: intersect;
   }
   #panel.painted :is(.log > :not(:empty), .sheet > *)::after { background: var(--veil); mix-blend-mode: var(--veil-blend); }
-  #panel.painted :is(.log > :not(:empty), .sheet > *)::before {
-    background: var(--veil-soft, transparent); mix-blend-mode: var(--veil-soft-blend, normal);
-    animation: var(--soft-frames, none) linear both; animation-timeline: view(); animation-range: cover;
-  }
+  /* The soft veil's strength follows its block's place in the window (its
+     view timeline). Each timeline is restyled whenever the log moves, as a
+     batch of its history drawn above does, so one per block of a long log
+     would grow that cost with the log: a block far from the view (ground.js
+     `nearOnly`) stops its timeline and stands at full strength, unseen. */
+  #panel.painted :is(.log > :not(:empty), .sheet > *)::before { background: var(--veil-soft, transparent); mix-blend-mode: var(--veil-soft-blend, normal);
+    animation: var(--soft-frames, none) linear both; animation-timeline: view(); animation-range: cover; }
+  #panel.painted :is(.log > :not(:empty), .sheet > *).far::before { animation: none; }
   .log { max-width: 48rem; margin: 0 auto; padding: 1.4em 1.6em 2.5em; }
   .viewer { flex: 1; min-width: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--white); }
   .viewer header { display: flex; align-items: center; gap: .6em; padding: .5em .8em; border-bottom: 1px solid var(--line); font-size: 13px; }
@@ -201,7 +205,7 @@
   .mv svg { width: 1.1em; height: 1.1em; margin-right: .3em; vertical-align: -.2em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .mv:hover:not(:disabled) { background: color-mix(in oklab, var(--ink) 5%, transparent); color: inherit; }
   .mv:disabled { opacity: .3; cursor: default; }
-  .unmovable .moves .mv, .unmovable .versions .mv { opacity: .35; cursor: not-allowed; }
+  .unversionable .versions .mv { opacity: .35; cursor: not-allowed; }
   .versions { display: flex; align-items: center; gap: .1em; font: 12px var(--sans); color: var(--muted); margin: 0 0 .2em; }
   .versions.user { justify-content: flex-end; }
   .versions .tries { margin-left: .4em; }
@@ -291,45 +295,27 @@
      transform, over the scroll's last 72 px, which stay its last as the
      log grows, so a streaming reply leaves the animation running there.
      The canvas draws the blob once, at 128 px, with its centre 52 px above
-     the line; docked it is 72 px with its centre 22 px above it, and a
-     log that does not scroll leaves it big. What Max can do to the task
-     itself sits at the right of the log's column, level with the blob, and
-     each button drops straight down with it on the same scroll, 36 px
-     beside the big blob and 29 docked. One armed keeps its place, so a
-     second tap at the same spot confirms it, and shows its word above it.
-     A tap anywhere on the blob is the blob's. */
+     the line; docked it is 72 px with its centre 22 px above it (its
+     controls kept legible, so the dock has room round it), and a
+     log that does not scroll leaves it big. Nothing here takes a tap: a
+     tap is a ball's only on that ball (`log.js`), and the pointer shows it. */
   #panel { timeline-scope: --end; }
   .pane > .scroll { scroll-timeline: --end y; }
   .scroll > .end { height: 72px; }
   .pane:not(:has(> .dock[hidden])) .log { padding-bottom: 0; }
   .pane:has(> .dock[hidden]) > .scroll > .end { display: none; }
   .pane > .dock {
-    position: absolute; left: 50%; bottom: 0; z-index: 3; display: grid; place-items: center; width: 152px; height: 152px; margin-left: -76px; pointer-events: none;
+    position: absolute; left: 50%; bottom: 0; z-index: 3; display: grid; place-items: center; width: 192px; height: 192px; margin-left: -96px; pointer-events: none;
     transform: translateY(calc(50% - 52px));
   }
   /* While the log loads, the blob waits in the middle of the pane, loading
      (`log.js`). */
   .pane.loading > .dock { bottom: calc(50% - 52px); }
-  .pane.loading > .acts { visibility: hidden; }
-  .pane > .dock .blob { border-radius: 50%; pointer-events: auto; cursor: pointer; }
-  .pane > .acts {
-    position: absolute; right: max(1em, calc((100% - 48rem) / 2 + 1.6em)); bottom: 0; z-index: 3; display: flex; gap: 4px;
-    transform: translateY(calc(50% - 52px));
-  }
-  .pane > .acts:empty { display: none; }
-  .pane > .acts .act { position: relative; width: 36px; height: 36px; padding: 0; justify-content: center; border: 1px solid var(--line); box-shadow: 0 2px 10px rgba(40, 30, 20, .12); }
-  .pane > .acts .act:not(.armed) { background: var(--white); }
-  .pane > .acts .act .word { position: absolute; right: 0; bottom: calc(100% + 4px); padding: .35em .8em; border-radius: 999px; background: var(--maroon); white-space: nowrap; }
-  .pane > .acts .act:not(.armed):hover { background: var(--hover); color: var(--ink); }
-  .pane > .acts .act svg { width: 18px; height: 18px; }
+  #panel[data-ball], #panel[data-ball] * { cursor: pointer; }
   @supports (animation-timeline: scroll()) {
     .pane > .dock { animation: dock linear both; animation-timeline: --end; animation-range: calc(100% - 72px) 100%; }
-    .pane > .acts { animation: acts linear both; animation-timeline: --end; animation-range: calc(100% - 72px) 100%; }
-    .pane > .acts .act { animation: act linear both; animation-timeline: --end; animation-range: calc(100% - 72px) 100%; }
   }
   @keyframes dock { from { transform: translateY(calc(50% - 22px)) scale(calc(72 / 128)); } }
-  @keyframes acts { from { transform: translateY(calc(50% - 22px)); } }
-  @keyframes act { from { scale: calc(29 / 36); } }
   .exact-entry { margin: 0 0 1em; }
   .exact-entry .who { font: 600 12px var(--sans); color: var(--muted); }
   .exact-entry.assistant .who { color: var(--maroon); }

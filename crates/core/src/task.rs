@@ -14,13 +14,12 @@ use crate::fact::{Author, Fact, Rejected, Stated};
 use crate::id::{CallId, DeliveryId, LimbId, ModelCallId, RoleId, TaskId, Timestamp, ValueId};
 use crate::limb::Workdir;
 use crate::model_call::{Ending, ModelCallEvent, Stop};
-use crate::page::Description;
 use crate::resource::{Change, Observation, ResourceKey, Version};
 use crate::role::{Binding, Tuning};
 use crate::state::{Mark, State};
 
-/// The fold of the facts about one task: everything the brain, a face or
-/// the scheduler needs to know about it now.
+/// The fold of the facts about one task: everything the brain or a face
+/// needs to know about it now.
 ///
 /// **Concept.** A task is the unit of structured concurrency and the thing
 /// Max watches, talks to, and is asked to attend to. It has a [`Mandate`],
@@ -126,8 +125,6 @@ pub struct Task {
     /// Max's actions in its chat that have not settled. Each settlement
     /// rides into its next request without waking it.
     pub max_actions: Vec<CallId>,
-    /// What its agent says about itself: its title and its plan.
-    pub description: Description,
     /// What it wears, once the harness has given it ([`TaskEvent::Looked`]).
     /// `None` for a fork, a resume or an aside, which wear their source's
     /// ([`State::look`]).
@@ -173,13 +170,21 @@ pub struct Live {
     /// Requests that failed in a row; the brain's policy gives up at some
     /// count ([`Drain::Fail`]). The account's limit is not a failure.
     pub failures: u32,
-    /// It has been asked to park, by this delivery of
-    /// [`Prompt::Park`], and has not parked yet: it runs as if not paused
-    /// until the turn that reads it ends. Cleared when it is resumed or
-    /// interrupted.
+    /// In records from before only, when Max could park a task
+    /// ([`Pause::Park`]): it had been asked to park, by this delivery of
+    /// [`Prompt::Park`], and had not parked yet: the turn that read it ends
+    /// [`Phase::Stopped`]. Cleared when it was resumed or interrupted.
     pub parking: Option<DeliveryId>,
-    /// Max marked it done ([`crate::delivery::Prompt::Done`]): the end of a
-    /// turn completes it as if it were autonomous ([`Task::closes`]).
+    /// In records from before only: it parked ([`Pause::Park`]) and is
+    /// [`Phase::Stopped`] until an interrupt or an abandon (or, in records
+    /// from before, a resume: [`Prompt::Resume`]), as it was then: his words
+    /// wait, and a move back keeps it there. Cleared when it leaves.
+    #[serde(default)]
+    pub parked: bool,
+    /// Max said the work is done and its agent marked it so
+    /// ([`TaskEvent::Close`]; in records from before, his
+    /// [`crate::delivery::Prompt::Done`]): the end of a turn completes it as
+    /// if it were autonomous ([`Task::closes`]).
     pub closing: bool,
 }
 
@@ -192,6 +197,7 @@ impl Live {
             owed_since: None,
             failures: 0,
             parking: None,
+            parked: false,
             closing: false,
         }
     }
@@ -219,7 +225,8 @@ pub enum Phase {
     /// The calls of one round are outstanding: a response's tool uses, or a
     /// fresh context's attachments. A spawn is one of them.
     Acting(Step),
-    /// Max's move: a user-facing turn ended, or he interrupted. Background
+    /// Max's move: a user-facing turn ended, or, in records from before, he
+    /// interrupted ([`Drain::ToMax`]). Background
     /// work it owns runs on and wakes it as his words do, so a chat that
     /// answered him while its work runs is waiting on both
     /// ([`crate::state::Waiting::Max`]).
@@ -227,12 +234,25 @@ pub enum Phase {
     /// The turn ended and the task waits for something that wakes it: a
     /// change to what a standing task embodies, or background work.
     Listening,
-    /// Max parked it ([`Pause::Park`]) and its turn to reach a safe point
-    /// has ended: it waits for him to resume it, whatever its mode, so what
-    /// it said is never taken for its result. Inputs arriving meanwhile
-    /// wait with the resume ([`Prompt::Resume`]); only an abandon or an
-    /// interrupt moves it otherwise.
-    Parked,
+    /// Max stopped it ([`Drain::Stop`]), or, in records from before, parked
+    /// it ([`Pause::Park`]), and nothing is outstanding: it waits for his
+    /// next act on its loop, whatever its mode, so what it said is never
+    /// taken for its result. Nothing else moves it: words he sent before he
+    /// stopped it, background results, messages and the harness's prompts
+    /// arrive and wait unread. His new words move it, as does an interrupt
+    /// sending the words it has not read ([`Drain::Interrupt`]), a move back
+    /// ([`Move::Back`]: what follows is read off the entry), or an abandon.
+    /// One that parked waits as it did then ([`Live::parked`]), for an
+    /// interrupt or an abandon.
+    ///
+    /// **Concept.** The floor is Max's until he takes it. A turn that ended
+    /// ([`Phase::AwaitingMax`]) is his move too, but anything pending takes
+    /// it back; a stopped task is held for him alone.
+    ///
+    /// **Vision.** "Stop that stops": he stops an agent to edit or redact
+    /// his recent message, or to think, and nothing it was doing, nor
+    /// anything that lands while he types, acts on what he means to change.
+    Stopped,
 }
 
 /// The context a task is working in, and everything that belongs to it
@@ -461,7 +481,7 @@ struct Learned {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Scope {
     /// Max's own scope. It never closes: the tasks he starts live in it, and
-    /// so do resumes and standing tasks such as the attention scheduler.
+    /// so do resumes and standing tasks.
     Max,
     /// The scope the spawn call opened. Its members are the tasks the call
     /// created, the siblings they added, and any aside Max opened on the
@@ -585,9 +605,8 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// faces Max and holds the [`crate::limb::MAX`] tool set.
 ///
 /// **Concept.** The one difference between an autonomous subagent, a chat
-/// with Max, and a standing agent such as the attention scheduler. A
-/// standing task does not face Max: it reaches him only through what its
-/// role's sets do, as the scheduler does through the queue's order. Each
+/// with Max, and a standing agent. A standing task does not face Max: it
+/// reaches him only through what its role's sets do. Each
 /// time it wakes it starts again on a fresh root, which the harness makes
 /// ([`Compaction::by`] empty): the root shows what it watches as it is now,
 /// and what it did on earlier wakes is there in its effects, so a wake costs
@@ -623,10 +642,6 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// sets are the minimum, and facing Max adds `max`. "Only his own action
 /// makes a session user-facing" (28 Oct): `open_chat` is held only by a
 /// task he is talking to.
-///
-/// **Not built yet.** The `max` set holds [`OPEN_CHAT`] and the facing
-/// instructions only: no tool asks Max, and no agent has a page of its
-/// own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     /// The end of a turn completes the task, once nothing it started is
@@ -741,18 +756,81 @@ pub struct Step {
 
 /// What a task does once nothing is outstanding, instead of carrying on: the
 /// fact that asks.
+///
+/// **Concept.** Max gets into a running loop in two ways, and both cut the
+/// request in flight, which is never acted on: a [stop](Drain::Stop) takes
+/// the floor and holds it, cancelling what the round runs; an
+/// [interrupt](Drain::Interrupt) gets his waiting words heard now, keeping
+/// what the round runs in the background. Ending the work is a third thing
+/// ([`Drain::Abandon`]), and so is marking it done ([`TaskEvent::Close`]),
+/// which is not a drain at all: neither is a way into the loop, so he says
+/// them in words and his agent carries them out.
+///
+/// A cut request keeps what it had used and what it had shown
+/// ([`crate::model_call::Ending::Cut`]); whether the provider still charges
+/// for the rest of a cut response is unmeasured, and the brain's choice to
+/// cut rather than read the stream to its end turns on it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Drain {
-    /// Max interrupted: the move becomes his, whatever the mode. Its round's
-    /// calls are stopped, except a spawn, which moves to the background
-    /// ([`CallEvent::Backgrounded`]) so its scope runs on; its background
-    /// work runs on.
-    ///
-    /// It names the turn he interrupts by one of its requests, the one he
-    /// was watching: an interrupt arriving once that turn has ended is
-    /// refused ([`Rejected::Finished`]), so a late one never stops the
-    /// next turn.
+    /// Max interrupted, as his face's Stop writes it until [`Drain::Stop`]
+    /// and [`Drain::Interrupt`] are folded; then in records from before
+    /// only, read as it was, so they replay. Its round's calls are stopped, except
+    /// a spawn, which moves to the background; then the move is his
+    /// ([`Phase::AwaitingMax`]), and anything pending, his words or a
+    /// background result, wakes it at once. It names the turn he interrupts
+    /// by one of its requests: one arriving once that turn has ended is
+    /// refused ([`Rejected::Finished`]).
     ToMax { turn: ModelCallId },
+    /// Max stops it: what it is doing is cut off, and it waits for him
+    /// ([`Phase::Stopped`]). The request in flight is cut and never acted
+    /// on; what it had shown is quoted to the model when he next moves it.
+    /// Its round's calls are stopped, except a spawn, which moves to the
+    /// background ([`CallEvent::Backgrounded`]) so its scope runs on; its
+    /// background work runs on. Words he sent that it has not read stay
+    /// unread: his to take back ([`TaskEvent::Unsent`]), or to send now
+    /// ([`Drain::Interrupt`]).
+    ///
+    /// Never late: accepted whenever the task is live and neither being
+    /// abandoned nor failing (which outrank it), between turns too, where
+    /// it keeps a background result from waking the task; a second stop
+    /// changes nothing. It names no turn, so a turn that began just before
+    /// it landed is stopped as well, which is what he pressed it for.
+    ///
+    /// Its name in records is `Halt`: `Stop` is an abandon's in records
+    /// from before ([`Drain::Abandon`]).
+    ///
+    /// **Vision.** "Stop is obviously supposed to interrupt" (1 Dec) and "I
+    /// need to interrupt" (5 Dec): stop gets in the way of the loop at once,
+    /// and the response he stopped "should never be executed". His fastest
+    /// way to redact a message the agent is already answering: stop, then
+    /// edit ([`Move::Back`]).
+    ///
+    /// **Existing harnesses.** Claude Code's Esc cuts the response and the
+    /// running tools and hands the prompt back; here background work and a
+    /// spawn's members run on, since they are work he still wants.
+    #[serde(rename = "Halt")]
+    Stop,
+    /// Max wants the words he sent and it has not read heard now, rather
+    /// than riding along on the request its loop sends next. The request in
+    /// flight is cut and never acted on; its round's calls move to the
+    /// background at once ([`CallEvent::Backgrounded`]: the words' grace,
+    /// [`crate::state::HEARD_AFTER`], made nothing), still running and the
+    /// agent's to stop; and its next request goes at once, with everything
+    /// pending. A stopped task sends them.
+    ///
+    /// Refused unless his words wait unread for the task
+    /// ([`Rejected::Read`]): that is what it is for, so one landing after a
+    /// request read them never cuts the turn answering them. Between turns
+    /// his words have already woken it, and it changes nothing. A stop after
+    /// it holds the task; it after a stop sends.
+    ///
+    /// **Vision.** "put the current tool call into the background or
+    /// interrupt or abandon the currently streaming response and resend the
+    /// request with my newest messages piggybacked" (5 Dec), offered while
+    /// a message of his waits: "If there is a queued message, then we get
+    /// an additional button". Fast feedback: today his words wait out a
+    /// whole response, then its tool calls.
+    Interrupt,
     /// The work is no longer wanted: abandon the task and everything it
     /// owns ([`crate::cancel`]), which must have exited `within`
     /// milliseconds of this fact. Its request is cut, its calls, background
@@ -761,8 +839,22 @@ pub enum Drain {
     /// ends [`Outcome::Abandoned`]. A second abandon can only bring the
     /// deadline forward; `within: 0` is a hard stop, with no turn. It
     /// outranks a pause: the tidy-up turn runs paused or not.
+    ///
+    /// `said` is set when Max said so in words and the agent he said them
+    /// to abandons its own task with its `abandon` tool: the brain states
+    /// it, `by` [`Abandoner::Max`], and the fold takes it only if `said` is
+    /// words he said to this task that one of its requests has read
+    /// ([`Rejected::Unheard`]). So an agent can end its work only on his
+    /// word, and the record says which. `None` when he abandons it from
+    /// his face, a non-cooperative act kept for a task that is stuck,
+    /// runaway or not facing him, and when its owner is being abandoned.
     #[serde(alias = "Stop")]
-    Abandon { by: Abandoner, within: u64 },
+    Abandon {
+        by: Abandoner,
+        within: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<ValueId>,
+    },
     /// The brain cannot carry the task on: the provider rejects its context,
     /// the model refused, a limb it needs cannot be made, retries are
     /// exhausted.
@@ -773,7 +865,12 @@ pub enum Drain {
 /// what has happened since.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Draining {
+    /// In records from before ([`Drain::ToMax`]).
     ToMax,
+    /// Once nothing is outstanding it is [`Phase::Stopped`] ([`Drain::Stop`]).
+    Stopping,
+    /// Once nothing is outstanding it sends ([`Drain::Interrupt`]).
+    Interrupting,
     Abandoning(Abandoning),
     Failing(String),
 }
@@ -853,9 +950,9 @@ pub enum TaskEvent {
     Created(Box<Created>),
     ModeSet(Mode),
     Renamed(String),
-    /// Its agent's `describe`: what it says about itself, each field given
-    /// replacing only itself ([`Description::and`]).
-    Described(Description),
+    /// What its agent said about itself, in records only: it folds to
+    /// nothing.
+    Described {},
     /// The harness gives it what it wears ([`Look`]). Stated by the brain.
     Looked(Look),
     /// Max sets the model and effort its next requests run at
@@ -875,29 +972,63 @@ pub enum TaskEvent {
     Expired,
     /// Max pauses or resumes the task and everything under it ([`Pause`]).
     Pause(Pause),
+    /// Max said the work is done, and the agent he said it to marked it so
+    /// with its `done` tool: the end of the turn completes the task
+    /// ([`Live::closing`]), its last message the result. `said` is his words
+    /// saying so, which the fold takes only if he said them to this task and
+    /// one of its requests has read them ([`Rejected::Unheard`]). Refused
+    /// while anything it owns runs ([`Rejected::Busy`]): a member of one of
+    /// its scopes, a background call, a chat it opened for him. The tool
+    /// says which, so the agent waits for them, or stops them if he said
+    /// to. Stated by the brain only; the tool is in the `max` set, which
+    /// only a task facing him holds.
+    ///
+    /// **Concept.** Done is his word, and his agent is what hears his
+    /// words: he says "this work is done" in the chat, the agent marks it,
+    /// citing what he said. Holding the tool is not enough, since a tool
+    /// held may always be used; his words are the capability, and nothing
+    /// but him makes them.
+    ///
+    /// **Vision.** "Done is up to him"; "maybe done and abandon can just be
+    /// like tool calls", which the agent never calls "without my say-so",
+    /// so "I just dictate, let's abandon this work" (5 Dec). And "it
+    /// doesn't make sense to have done available until all subagents are
+    /// done" (5 Dec).
+    Close {
+        said: ValueId,
+    },
+    /// Max takes back words he sent the task that no request has read: they
+    /// leave its pending inputs, so the model never sees them, and his face
+    /// puts them back in his draft. Only his own words, and refused once a
+    /// request has rendered them ([`Rejected::Read`]): then he stops it and
+    /// edits ([`Move::Back`]). The delivery stays in the record, taken back.
+    ///
+    /// **Vision.** "I commonly want to redact a recent message" (1 Dec),
+    /// and "it should never be executed".
+    Unsent(DeliveryId),
 }
 
 /// Max's control over whether a subtree's agent loops run, as he last set
 /// it on one task. It applies to the task and everything under it, and
 /// along any chain the newest word wins ([`State::pause`]), so he can pause
 /// a whole tree and then resume one branch of it, or pause one branch
-/// inside a tree he is parking.
+/// inside a paused tree.
 ///
-/// **Concept.** Pausing is not ending. A paused task's work is still
-/// wanted; nothing it owns is stopped, and nothing is lost. Its first click
-/// is [`Pause::Now`], the second [`Pause::Park`].
+/// **Concept.** Pausing is not ending, and not stopping. A paused task's
+/// work is still wanted; nothing it owns is stopped, nothing running is
+/// cut, and nothing is lost. A stop ([`Drain::Stop`]) is one task's, and
+/// cuts what it is doing; a pause is a subtree's, and cuts nothing.
 ///
 /// **Vision.** Max stays in charge of his usage and his attention without
 /// cost to the work: near the usage limit he freezes a tree at once and
-/// spends nothing more on it; leaving for the day he parks it, so each
-/// agent leaves its work safe and says where it stands; either resumes from
-/// exactly where it was. Background work is the agent's to keep or stop,
-/// since its life is not over; only an abandon closes everything.
+/// spends nothing more on it, and resumes it from exactly where it was.
+/// Background work is the agent's to keep or stop, since its life is not
+/// over; only an abandon closes everything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pause {
-    /// Resume: the loops run. A task that parked is told it has been
-    /// resumed ([`crate::delivery::Prompt::Resume`]); any other carries on
-    /// as if nothing happened.
+    /// Resume: the loops run, each carrying on as if nothing happened (in
+    /// records from before, a task that parked was told it had been resumed,
+    /// [`crate::delivery::Prompt::Resume`]).
     Off,
     /// Nothing new starts under it: no request is sent and no call is
     /// dispatched. Nothing running is cut: a response in flight finishes and
@@ -905,12 +1036,12 @@ pub enum Pause {
     /// results wait, background work runs on. No turn is spent, and the
     /// model is never told.
     Now,
-    /// "Pause for now, please": as [`Pause::Now`], but each task under it
-    /// that is in the middle of its own loop is asked to bring its work to
-    /// a safe point ([`crate::delivery::Prompt::Park`]) and runs as if not
-    /// paused until that turn ends, when it is [`Phase::Parked`]. A task
-    /// waiting on Max, on its members or on background work is already at
-    /// rest and spends no turn.
+    /// In records from before only: nothing writes it now. "Pause for now,
+    /// please": as [`Pause::Now`], but each task under it that was in the
+    /// middle of its own loop was asked to bring its work to a safe point
+    /// ([`crate::delivery::Prompt::Park`]), and the turn that read it ended
+    /// [`Phase::Stopped`] ([`Live::parking`]). It pauses as [`Pause::Now`]
+    /// does.
     Park,
 }
 
@@ -960,6 +1091,10 @@ impl TaskEvent {
                 out.push(*carry);
                 out.extend(report);
             }
+            TaskEvent::Drain(Drain::Abandon {
+                said: Some(said), ..
+            })
+            | TaskEvent::Close { said } => out.push(*said),
             TaskEvent::Moved(Move::Back { to: _ })
             | TaskEvent::Moving(_)
             | TaskEvent::Tuned(_)
@@ -968,8 +1103,9 @@ impl TaskEvent {
             | TaskEvent::Drain(_)
             | TaskEvent::Expired
             | TaskEvent::Looked(_)
-            | TaskEvent::Pause(_) => {}
-            TaskEvent::Described(description) => description.values(out),
+            | TaskEvent::Unsent(_)
+            | TaskEvent::Pause(_)
+            | TaskEvent::Described {} => {}
         }
     }
 }
@@ -1041,11 +1177,12 @@ pub enum Move {
     /// pause.
     ///
     /// Refused while a request or round is outstanding
-    /// ([`Rejected::Busy`]): Max stops the task first. (The target is a
-    /// move that stops the round itself, as an interrupt does, and lands
-    /// once it has exited; it waits on the redesign of stopping.) Refused
-    /// too while the task is starting, abandoning or failing, and once it
-    /// is done.
+    /// ([`Rejected::Busy`]): his face stops the task ([`Drain::Stop`]) the
+    /// moment he starts an edit, so nothing the turn does acts on the
+    /// message he is changing while he types, and the move lands once it
+    /// is [`Phase::Stopped`], which it leaves as from any wait. Refused too
+    /// while the task is starting, stopping, abandoning or failing, and
+    /// once it is done.
     ///
     /// **Vision.** Max as a participant who "very, very frequently" changes
     /// his mind: edit and revert as in other chat apps, with nothing lost,
@@ -1252,7 +1389,6 @@ impl Task {
             pending,
             background: Vec::new(),
             max_actions,
-            description: Description::default(),
             look: None,
             life,
         })
@@ -1314,18 +1450,6 @@ impl Task {
     }
 
     /// Since when Max has owed it a word, if he does.
-    /// Whether it is in the middle of its own loop, so parking it costs a
-    /// turn: a request in flight, a round of calls running, or results to
-    /// answer. A round waiting only on running members is not its own work
-    /// (the state checks that).
-    pub(crate) fn mid_loop(&self) -> bool {
-        match self.phase() {
-            Some(Phase::Thinking(_) | Phase::Acting(_)) => true,
-            Some(Phase::Ready) => self.pending.iter().any(|p| matches!(p, Input::Result(_))),
-            _ => false,
-        }
-    }
-
     pub fn owed_since(&self) -> Option<Timestamp> {
         self.live().and_then(|l| l.owed_since)
     }
@@ -1454,7 +1578,7 @@ impl Task {
                 }
             }
             TaskEvent::Renamed(name) => self.name = name.clone(),
-            TaskEvent::Described(said) => self.description = self.description.and(said),
+            TaskEvent::Described {} => {}
             TaskEvent::Looked(look) => self.look = Some(look.clone()),
             TaskEvent::Tuned(tuning) => self.tuning = tuning.clone(),
             TaskEvent::Moved(Move::Root(start)) => {
@@ -1473,7 +1597,9 @@ impl Task {
             }
             TaskEvent::Drain(drain) => match &mut self.life {
                 Life::Starting => match drain {
-                    Drain::ToMax { .. } => return Err(Rejected::Starting),
+                    Drain::ToMax { .. } | Drain::Stop | Drain::Interrupt => {
+                        return Err(Rejected::Starting);
+                    }
                     Drain::Abandon { by, .. } => {
                         let outcome = Outcome::Abandoned {
                             by: *by,
@@ -1506,7 +1632,9 @@ impl Task {
                             ending
                         }
                         (_, Drain::ToMax { .. }) => Draining::ToMax,
-                        (_, Drain::Abandon { by, within }) => {
+                        (_, Drain::Stop) => Draining::Stopping,
+                        (_, Drain::Interrupt) => Draining::Interrupting,
+                        (_, Drain::Abandon { by, within, .. }) => {
                             Draining::Abandoning(Abandoning::new(*by, at, *within))
                         }
                         (_, Drain::Fail(reason)) => Draining::Failing(reason.clone()),
@@ -1517,6 +1645,31 @@ impl Task {
                 }
                 Life::Done { .. } => return Err(Rejected::Finished),
             },
+            // His done, which his agent marked mid-turn: that turn is its last.
+            TaskEvent::Close { .. } => {
+                let live = self.live_mut()?;
+                live.closing = true;
+                live.owed_since = None;
+            }
+            TaskEvent::Unsent(delivery) => {
+                let taken = Input::Delivery(*delivery);
+                if !self.pending.contains(&taken) {
+                    return Err(Rejected::Read);
+                }
+                self.pending.retain(|p| *p != taken);
+                // The words were what moved it on, and nothing else waiting
+                // would: it waits for him again, as it did.
+                let moved = world.delivery(*delivery).map(|d| d.at.at) == Some(self.since);
+                if moved && self.phase() == Some(&Phase::Ready) && !self.wakes() {
+                    let stopped = self.head().and_then(|h| world.interrupted(h));
+                    if matches!(stopped, Some(Draining::Stopping)) {
+                        self.live_mut()?.owed_since.get_or_insert(at);
+                        self.enter(Phase::Stopped, at);
+                    } else {
+                        self.await_max(at);
+                    }
+                }
+            }
             TaskEvent::Expired => {
                 let live = self.live_mut()?;
                 let Some(Draining::Abandoning(stopping)) = &mut live.drain else {
@@ -1875,19 +2028,19 @@ impl Task {
             },
             Content::Prompt(Prompt::Park) => {
                 let live = self.live_mut()?;
-                if live.drain.is_some() || live.parking.is_some() || live.phase == Phase::Parked {
+                if live.drain.is_some() || live.parking.is_some() || live.phase == Phase::Stopped {
                     return Err(Rejected::NotForTask);
                 }
                 live.parking = Some(delivery.id);
             }
             Content::Prompt(Prompt::Resume) => {
                 let live = self.live_mut()?;
-                if live.parking.is_none() && live.phase != Phase::Parked {
+                if live.parking.is_none() && !live.parked {
                     return Err(Rejected::NotForTask);
                 }
                 live.parking = None;
                 self.pending.push(Input::Delivery(delivery.id));
-                if self.phase() == Some(&Phase::Parked) {
+                if self.phase() == Some(&Phase::Stopped) {
                     self.enter(Phase::Ready, at);
                 }
                 return Ok(());
@@ -1908,6 +2061,10 @@ impl Task {
             && let Life::Live(live) = &mut self.life
         {
             live.owed_since = None;
+            // His new words move on a task he stopped; nothing else does.
+            if live.phase == Phase::Stopped && live.drain.is_none() && !live.parked {
+                self.enter(Phase::Ready, at);
+            }
         }
         if self.drain().is_none() {
             self.woken(at);
@@ -1976,7 +2133,8 @@ impl Task {
             && !self.pending.contains(&Input::Delivery(asked))
         {
             live.parking = None;
-            return self.enter(Phase::Parked, at);
+            live.parked = true;
+            return self.enter(Phase::Stopped, at);
         }
         let completes = self.closes() && self.background.is_empty();
         // A report is the agent's word that its work is done: once nothing
@@ -2073,6 +2231,17 @@ impl Task {
                 live.parking = None;
                 self.await_max(at);
             }
+            Some(Draining::Stopping) => {
+                live.drain = None;
+                live.parking = None;
+                live.parked = false;
+                live.owed_since.get_or_insert(at);
+                self.enter(Phase::Stopped, at);
+            }
+            Some(Draining::Interrupting) => {
+                live.drain = None;
+                self.enter(Phase::Ready, at);
+            }
             Some(Draining::Abandoning(_) | Draining::Failing(_)) if !self.background.is_empty() => {
                 self.enter(Phase::Listening, at);
             }
@@ -2102,6 +2271,7 @@ impl Task {
         if let Life::Live(live) = &mut self.life
             && live.phase != phase
         {
+            live.parked &= phase == Phase::Stopped;
             live.phase = phase;
             self.since = at;
         }
@@ -2123,8 +2293,7 @@ impl Task {
         if live.drain.is_some() {
             return Err(Rejected::Draining);
         }
-        // Stopping the round first is Draining::Moving, not built: Max
-        // stops a busy task himself before moving it.
+        // His face stops a busy task first, as he starts the edit.
         if !waiting(&live.phase) {
             return Err(Rejected::Busy);
         }
@@ -2176,7 +2345,7 @@ impl Task {
         live.failures = 0;
         // The move it asked for went with the round that asked for it.
         *moving = None;
-        if live.phase == Phase::Parked {
+        if live.parked {
             return Ok(());
         }
         if ended_turn {
@@ -2192,7 +2361,7 @@ impl Task {
 fn waiting(phase: &Phase) -> bool {
     matches!(
         phase,
-        Phase::Ready | Phase::AwaitingMax | Phase::Listening | Phase::Parked
+        Phase::Ready | Phase::AwaitingMax | Phase::Listening | Phase::Stopped
     )
 }
 

@@ -66,12 +66,12 @@
 //! **Limbs move with the brain.** A [`Launched`] names the executable it
 //! would start for each kind of limb, and a build writes it only once its
 //! gate has passed, so from then a limb running other bytes is superseded
-//! ([`crate::state::State::superseded`]): its view says so, and it exits
-//! once nothing it holds would die with it, so the brain's next attach
-//! starts it from the new build. On the way back the build before writes
-//! its own [`Launched`], and limbs move back the same way. A limb running a
-//! long command stays on its build until the command ends; facts are the
-//! contract between the two.
+//! ([`crate::state::State::superseded`]): its view says so, and it moves
+//! onto the new build in its own process ([`crate::limb::Carried`]),
+//! taking its running commands and held tabs with it. On the way back the
+//! build before writes its own [`Launched`], and limbs move back the same
+//! way. A limb running a call that cannot move (`relaunch`) stays on its
+//! build until the call ends; facts are the contract between the two.
 //!
 //! **Where it goes next.** A version as a place: the candidate folds the
 //! database while the old brain serves and takes over its socket with no
@@ -201,8 +201,9 @@ impl FromStr for Source {
 /// what the brain before it had in flight is what
 /// [`crate::state::State::todo`] says to redo. `limbs` is the executable it
 /// starts for each kind of plugin limb (`workspace`, `browser`, `builds`):
-/// a limb connected with other bytes is superseded, and moves to these
-/// once nothing it holds would die with it.
+/// a limb connected with other bytes is superseded, and moves onto these
+/// in its own process once every call it runs can move
+/// ([`crate::limb::Carried`]).
 ///
 /// **Vision.** "A version of a program is just subsumed by the versioning
 /// that's already implemented in the data model"; a limb still running an
@@ -344,7 +345,12 @@ pub enum Pathway {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Through {
     /// The running build's: what the new brain meets when it opens, since
-    /// limbs move to its build only after that.
+    /// limbs move to its build only after that. Then that move itself:
+    /// while a `bash` runs in the background on it, the scratch brain
+    /// restarts with its limbs on the new build, and the limb must move
+    /// onto it in place, keeping its pid, its Hello naming the new build,
+    /// and the call settle once it ends. Unchecked when the running
+    /// build's limb cannot move (its `serve --help` has no `--carried`).
     Running,
     /// The new build's own: what its limbs move to once it has opened.
     Own,

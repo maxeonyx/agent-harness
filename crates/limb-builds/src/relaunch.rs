@@ -31,7 +31,7 @@
 //!
 //! ```mermaid
 //! flowchart TD
-//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, loaded in headless Chrome:<br/>no uncaught exception;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A folds what they wrote (readback)"]
+//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, loaded in headless Chrome:<br/>no uncaught exception;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
 //!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
 //!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
 //!   T -->|"B's process ends, or 3 min pass (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
@@ -417,7 +417,16 @@ fn rehearse(
         }
         !older
     };
-    let done = rehearse_in(&dir, next, running, &checks);
+    // The running build's limb moving onto the new one's, which it can
+    // only from a build that has `--carried`.
+    let moves = carries(&running.build.join("bin/harness-limb"));
+    if !moves {
+        say(&format!(
+            "the move onto {commit}'s limb: not checked: {} predates it",
+            running.commit
+        ));
+    }
+    let done = rehearse_in(&dir, next, running, &checks, moves);
     if done.is_ok() {
         remove(&dir);
     }
@@ -441,6 +450,7 @@ fn rehearse_in(
     next: &[String],
     running: &Running,
     checks: &dyn Fn(Pathway) -> bool,
+    moves: bool,
 ) -> Result<Vec<String>, String> {
     let build = &build_of(next);
     let commit = name(build);
@@ -495,7 +505,9 @@ fn rehearse_in(
             Through::Own => "through-own",
         });
         let mark = format!("HARNESS_OWNER_rehearsal_{}", std::process::id());
-        let done = round_trip(&at, build, &limbs, &login, &mark);
+        let new = build.join("bin");
+        let onto = (through == Through::Running && moves).then_some(new.as_path());
+        let done = round_trip(&at, build, &limbs, onto, &login, &mark);
         end(&mark);
         done.map_err(|why| format!("{pathway}: {commit}'s scratch brain {why}"))?;
         skipped.extend(readback(&at.join("scratch.sqlite"))?);
@@ -612,59 +624,27 @@ fn readback(db: &Path) -> Result<Vec<String>, String> {
 /// Serve a scratch brain of `build` on a new database in `dir`, starting
 /// the `harness-limb` in `limbs`, every process of it carrying `mark`: its
 /// root spawns a child, whose `bash` writes a token to a file, and the
-/// root's next call copies it. Then this build checks the copy. Why not,
-/// as the brain's own words end.
+/// root's next call copies it. Then this build checks the copy. With
+/// `onto`, the limb then moves onto the `harness-limb` there ([`moves`]).
+/// Why not, as the brain's own words end.
 fn round_trip(
     dir: &Path,
     build: &Path,
     limbs: &Path,
+    onto: Option<&Path>,
     login: &[&str],
     mark: &str,
 ) -> Result<(), String> {
     let ws = dir.join("ws");
     std::fs::create_dir_all(&ws).map_err(|e| format!("{}: {e}", ws.display()))?;
-    let log_path = dir.join("scratch.log");
-    let log = File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map_err(|e| format!("found no free port: {e}"))?
-        .port()
-        .to_string();
-    let mut brain = Command::new(build.join("bin/harness-brain"))
-        .arg("--db")
-        .arg(dir.join("scratch.sqlite"))
-        .args(["--port", &port, "--model", "scripted", "--roles"])
-        .arg(build.join("roles"))
-        .arg("--limbs")
-        .arg(limbs)
-        .args(login)
-        .env(mark, "1")
-        .env("XDG_STATE_HOME", dir.join("state"))
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(|e| e.to_string())?)
-        .stderr(log)
-        .spawn()
-        .map_err(|e| format!("would not start: {e}"))?;
-    let said = || std::fs::read_to_string(&log_path).unwrap_or_default();
-    let mut ended = |what: &str| {
-        let lines: Vec<String> = said().lines().map(String::from).collect();
-        let tail = lines[lines.len().saturating_sub(5)..].join("\n");
-        match brain.try_wait() {
-            Ok(Some(status)) => Some(format!("exited ({status}) {what}, saying:\n{tail}")),
-            _ => None,
-        }
+    let scratch = Scratch {
+        dir,
+        build,
+        login,
+        mark,
     };
-    let until = Instant::now() + ROUND_TRIP;
-    while !said().contains("face: ") {
-        if let Some(why) = ended("before it served") {
-            return Err(why);
-        }
-        if Instant::now() > until {
-            return Err(format!("did not serve in {}s", ROUND_TRIP.as_secs()));
-        }
-        thread::sleep(EVERY);
-    }
+    let log_path = dir.join("scratch.log");
+    let (mut brain, port) = scratch.serve(limbs, &log_path)?;
     let token = format!("{mark}_{}", harness_limb::now().0);
     let child = json!({ "command": format!("printf %s {token} > token") });
     let spawn = json!({ "fork": [{
@@ -672,44 +652,210 @@ fn round_trip(
         "mandate": format!("tool bash {child}\nsay done"),
     }]});
     let copy = json!({ "command": "cp token copy" });
-    // The brain serves before it has read its role files, so a chat is
-    // refused until it has.
+    scratch.chat(
+        &port,
+        &ws,
+        &format!("tool spawn {spawn}\ntool bash {copy}\nsay done"),
+    )?;
+    awaits(&mut brain, &log_path, "during its round trip", || {
+        std::fs::read_to_string(ws.join("copy")).is_ok_and(|c| c == token)
+    })?;
+    match onto {
+        Some(onto) => moves(&scratch, brain, &port, &ws, onto),
+        None => Ok(()),
+    }
+}
+
+/// The move onto the `harness-limb` in `onto`, on the scratch brain of a
+/// [`round_trip`] that runs `brain` on `port`: a chat starts a `bash` in
+/// the background, the brain restarts with its limbs in `onto`, and the
+/// limb must move onto it in place, under the same pid, saying so in its
+/// Hello, with the call settling once it ends.
+fn moves(
+    scratch: &Scratch,
+    mut brain: std::process::Child,
+    port: &str,
+    ws: &Path,
+    onto: &Path,
+) -> Result<(), String> {
+    let new = std::fs::read(onto.join("harness-limb"))
+        .map(|bytes| BuildId::of(&bytes).to_string())
+        .map_err(|e| format!("{}: {e}", onto.display()))?;
+    let call = json!({ "name": "moving", "tool": "bash", "input": {
+        "command": "echo > begun; sleep 5 && echo done > ended" } });
+    let log_path = scratch.dir.join("scratch.log");
+    scratch.chat(port, ws, &format!("tool background {call}\nsay started"))?;
+    awaits(&mut brain, &log_path, "before its bash began", || {
+        ws.join("begun").exists()
+    })?;
+    let state = scratch.dir.join("state");
+    let before = limb_pid(&state).ok_or("has no limb holding its lock")?;
+    // SAFETY: kill takes plain integers.
+    unsafe { libc::kill(brain.id() as libc::pid_t, libc::SIGTERM) };
     let until = Instant::now() + ROUND_TRIP;
-    loop {
-        let chat = Command::new(build.join("bin/act"))
-            .args([&port, "chat", "engineer"])
-            .arg(&ws)
-            .arg(format!("tool spawn {spawn}\ntool bash {copy}\nsay done"))
-            .env(mark, "1")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("could not be acted on: {e}"))?;
-        if chat.status.success() {
-            break;
-        }
-        let refused = String::from_utf8_lossy(&chat.stdout);
-        if !refused.contains("no role engineer") || Instant::now() > until {
-            return Err(format!("refused a chat: {}", refused.trim()));
-        }
+    while brain.try_wait().is_ok_and(|s| s.is_none()) && Instant::now() < until {
         thread::sleep(EVERY);
     }
+    if brain.try_wait().is_ok_and(|s| s.is_none()) {
+        return Err(format!(
+            "did not shut down in {}s for its limb's move",
+            ROUND_TRIP.as_secs()
+        ));
+    }
+    let log_path = scratch.dir.join("scratch-moved.log");
+    let (mut brain, _) = scratch.serve(onto, &log_path)?;
+    let hello = format!("connected, build {new:.12}");
+    awaits(&mut brain, &log_path, "after its limb's move", || {
+        std::fs::read_to_string(&log_path)
+            .is_ok_and(|l| l.contains(&hello) && l.contains("bash `moving` completed"))
+            && std::fs::read_to_string(ws.join("ended")).is_ok_and(|e| e == "done\n")
+    })
+    .map_err(|why| {
+        let limb = std::fs::read_dir(state.join("harness/limbs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path().join("log")).ok())
+            .collect::<String>();
+        let said = limb
+            .lines()
+            .filter(|l| l.starts_with("harness-limb:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{why}\nits limb said:\n{said}")
+    })?;
+    match limb_pid(&state) {
+        Some(after) if after == before => Ok(()),
+        after => Err(format!(
+            "had its limb, pid {before}, replaced by {after:?} rather than moved"
+        )),
+    }
+}
+
+/// A rehearsal's scratch brain: of `build`, in `dir`, every process
+/// carrying `mark`.
+struct Scratch<'a> {
+    dir: &'a Path,
+    build: &'a Path,
+    login: &'a [&'a str],
+    mark: &'a str,
+}
+
+impl Scratch<'_> {
+    /// Start it on its database with the `harness-limb` in `limbs`,
+    /// logging to `log_path`: its process and port, once it serves.
+    fn serve(
+        &self,
+        limbs: &Path,
+        log_path: &Path,
+    ) -> Result<(std::process::Child, String), String> {
+        let log = File::create(log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map_err(|e| format!("found no free port: {e}"))?
+            .port()
+            .to_string();
+        let mut brain = Command::new(self.build.join("bin/harness-brain"))
+            .arg("--db")
+            .arg(self.dir.join("scratch.sqlite"))
+            .args(["--port", &port, "--model", "scripted", "--roles"])
+            .arg(self.build.join("roles"))
+            .arg("--limbs")
+            .arg(limbs)
+            .args(self.login)
+            .env(self.mark, "1")
+            .env("XDG_STATE_HOME", self.dir.join("state"))
+            .current_dir(self.dir)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(log)
+            .spawn()
+            .map_err(|e| format!("would not start: {e}"))?;
+        let serves = || std::fs::read_to_string(log_path).is_ok_and(|l| l.contains("face: "));
+        awaits(&mut brain, log_path, "before it served", serves)?;
+        Ok((brain, port))
+    }
+
+    /// Start a chat in the `engineer` role, working in `ws`, with `script`
+    /// as its mandate. The brain serves before it has read its role files,
+    /// so a chat is refused until it has.
+    fn chat(&self, port: &str, ws: &Path, script: &str) -> Result<(), String> {
+        let until = Instant::now() + ROUND_TRIP;
+        loop {
+            let chat = Command::new(self.build.join("bin/act"))
+                .args([port, "chat", "engineer"])
+                .arg(ws)
+                .arg(script)
+                .env(self.mark, "1")
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("could not be acted on: {e}"))?;
+            if chat.status.success() {
+                return Ok(());
+            }
+            let refused = String::from_utf8_lossy(&chat.stdout);
+            if !refused.contains("no role engineer") || Instant::now() > until {
+                return Err(format!("refused a chat: {}", refused.trim()));
+            }
+            thread::sleep(EVERY);
+        }
+    }
+}
+
+/// Wait up to [`ROUND_TRIP`] for `done`, while `brain`, logging to
+/// `log_path`, runs: why not, its last words if it exited `when`.
+fn awaits(
+    brain: &mut std::process::Child,
+    log_path: &Path,
+    when: &str,
+    done: impl Fn() -> bool,
+) -> Result<(), String> {
     let until = Instant::now() + ROUND_TRIP;
     loop {
-        if std::fs::read_to_string(ws.join("copy")).is_ok_and(|c| c == token) {
+        if done() {
             return Ok(());
         }
-        if let Some(why) = ended("during its round trip") {
-            return Err(why);
+        if let Ok(Some(status)) = brain.try_wait() {
+            let said = std::fs::read_to_string(log_path).unwrap_or_default();
+            let lines: Vec<&str> = said.lines().collect();
+            let tail = lines[lines.len().saturating_sub(5)..].join("\n");
+            return Err(format!("exited ({status}) {when}, saying:\n{tail}"));
         }
         if Instant::now() > until {
             return Err(format!(
-                "left no copy of its child's token in {}s; its log: {}",
+                "did not get there {when} in {}s; its log: {}",
                 ROUND_TRIP.as_secs(),
                 log_path.display()
             ));
         }
         thread::sleep(EVERY);
     }
+}
+
+/// The limb whose state is under `state`: the process holding its lock.
+fn limb_pid(state: &Path) -> Option<u32> {
+    let mut procs = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    procs.find_map(|e| {
+        let pid = e.file_name().to_str()?.parse().ok()?;
+        let fds = std::fs::read_dir(e.path().join("fd")).ok()?;
+        fds.flatten()
+            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+            .any(|to| to.starts_with(state) && to.ends_with("lock"))
+            .then_some(pid)
+    })
+}
+
+/// Whether the `harness-limb` at `exe` can move onto another build in
+/// place: its `serve --help` names `--carried`.
+fn carries(exe: &Path) -> bool {
+    Command::new(exe)
+        .args(["serve", "--help"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|out| {
+            String::from_utf8_lossy(&out.stdout).contains("--carried")
+                || String::from_utf8_lossy(&out.stderr).contains("--carried")
+        })
 }
 
 /// End every process carrying `mark`: SIGTERM, and SIGKILL to what is

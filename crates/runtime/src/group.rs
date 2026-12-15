@@ -90,22 +90,48 @@ impl Group {
         })
     }
 
+    /// The tree `leader` leads, marked with `mark`, as [`Group::spawn`]
+    /// started it in an earlier image of this process: after an `execve`,
+    /// which keeps the leader a child of this process and its exit status
+    /// this process's to collect. Fails unless `leader` is a child of this
+    /// process not yet reaped.
+    pub fn adopt(leader: libc::pid_t, mark: &str) -> io::Result<Group> {
+        let pidfd = pidfd(leader)?;
+        let me = std::process::id() as libc::pid_t;
+        match stat(leader) {
+            Some((p, _)) if p.parent == me => {}
+            Some((p, _)) => {
+                return Err(io::Error::other(format!(
+                    "process {leader} is a child of {}, not of this process",
+                    p.parent
+                )));
+            }
+            None => return Err(io::Error::other(format!("process {leader} is gone"))),
+        }
+        Ok(Group {
+            leader,
+            pidfd,
+            mark: format!("{MARK}{mark}"),
+            status: None,
+        })
+    }
+
+    /// The pid of its leader, which leads its process group.
+    pub fn leader(&self) -> libc::pid_t {
+        self.leader
+    }
+
     /// The leader's pidfd, readable once it has exited.
     pub fn exits(&self) -> RawFd {
         self.pidfd.as_raw_fd()
     }
 
-    /// The leader's status once it has exited. Reaps it, and any process of
-    /// the group this one adopted as subreaper.
+    /// The leader's status once it has exited. Reaps it.
     pub fn exited(&mut self) -> Option<ExitStatus> {
-        loop {
+        if self.status.is_none() {
             let mut status = 0;
             // SAFETY: waitpid writes only the status.
-            let pid = unsafe { libc::waitpid(-self.leader, &mut status, libc::WNOHANG) };
-            if pid <= 0 {
-                break;
-            }
-            if pid == self.leader {
+            if unsafe { libc::waitpid(self.leader, &mut status, libc::WNOHANG) } == self.leader {
                 self.status = Some(ExitStatus::from_raw(status));
             }
         }
@@ -231,37 +257,8 @@ pub fn marked(mark: &str) -> Vec<Process> {
     live(|p| carries(p.pid, &mark))
 }
 
-/// This process's live children: once it is a subreaper, every orphan of
-/// what it started that nothing else accounts for.
-pub fn children() -> Vec<Process> {
-    let me = std::process::id() as libc::pid_t;
-    live(|p| p.parent == me)
-}
-
-/// Reap every child that has exited. Only where no other thread waits on a
-/// child of its own.
-pub fn reap_children() {
-    loop {
-        let mut status = 0;
-        // SAFETY: waitpid writes only the status.
-        if unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) } <= 0 {
-            break;
-        }
-    }
-}
-
-/// Become the subreaper of everything this process starts: an orphan below
-/// it is adopted by it, not by init, so it stays this process's to end.
-pub fn subreaper() -> io::Result<()> {
-    // SAFETY: prctl with an integer argument.
-    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 /// The live (not zombie) processes `keep` keeps, other than this one.
-fn live(keep: impl Fn(&Process) -> bool) -> Vec<Process> {
+pub(crate) fn live(keep: impl Fn(&Process) -> bool) -> Vec<Process> {
     let me = std::process::id() as libc::pid_t;
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return Vec::new();

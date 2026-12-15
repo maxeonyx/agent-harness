@@ -18,20 +18,21 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, PipeReader};
-use std::os::fd::AsRawFd;
+use std::io::{self, PipeReader, PipeWriter};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use harness_core::call::{Caller, Outcome, Owner};
+use harness_core::call::{Call, Caller, Outcome, Owner};
 use harness_core::id::{CallId, TaskId};
-use harness_core::limb::LimbKey;
+use harness_core::limb::{LimbKey, Moved};
 use harness_core::value::Bytes;
 use harness_runtime::Cancel;
 
+use crate::set::Ran;
 use crate::{CallRow, Report, Rows, Voice, guard, instant, lock};
 
 /// A limb's running calls, and its marks of those it started.
@@ -45,12 +46,68 @@ pub struct Calls {
     latest: Mutex<HashMap<TaskId, PipeReader>>,
     /// Shutting down: no new call runs, and a stopped one says why.
     shutting_down: Arc<AtomicBool>,
+    /// Moving onto another build: no new call runs. Changed only under
+    /// `running`'s lock.
+    moving: AtomicBool,
 }
 
 struct Running {
+    tool: String,
+    /// Its set says a call of its tool can move.
+    moves: bool,
+    /// It has begun: the task's earlier calls had ended. Changed only
+    /// under `running`'s lock, so a move sees every call as begun or not.
+    begun: bool,
     cancel: Cancel,
     limit: Limit,
-    thread: Option<JoinHandle<()>>,
+    moving: Cancel,
+    thread: Option<JoinHandle<Option<Moving>>>,
+}
+
+/// How the set that has a call's tool runs it.
+pub struct Tool {
+    /// The set, by its offer's name.
+    pub set: String,
+    /// Running its tool again after an instance was cut off running it is
+    /// the same as running it once.
+    pub rerun: bool,
+    /// Its tool is held ([`harness_core::limb::Tool::held`]), so the task's
+    /// later calls do not wait for it.
+    pub held: bool,
+    /// A call of its tool can move onto another build.
+    pub moves: bool,
+}
+
+/// A call stopped to move onto another build, and the descriptors it
+/// holds, which [`Moved::fds`] numbers once they are kept across the exec.
+pub struct Moving {
+    pub moved: Moved,
+    pub fds: Vec<OwnedFd>,
+}
+
+/// What a call's set runs it with: its input, its stop, its time limit and
+/// its move.
+pub type Run = Box<dyn FnOnce(&Bytes, &Cancel, &Limit, &Cancel, &mut Report) -> Ran + Send>;
+
+/// One call as its thread runs it.
+struct Job {
+    id: CallId,
+    call: Call,
+    input: Bytes,
+    owner: Option<Owner>,
+    dir: Option<PathBuf>,
+    set: String,
+    cancel: Cancel,
+    limit: Limit,
+    moving: Cancel,
+    /// The end of the task's call before it, which it runs after.
+    before: Option<PipeReader>,
+    /// Its own end, held until it has settled.
+    ended: Option<PipeWriter>,
+    /// The mark to make once it begins; `None` for a call that moved, which
+    /// has one.
+    mark: Option<PathBuf>,
+    run: Run,
 }
 
 impl Calls {
@@ -64,24 +121,16 @@ impl Calls {
             running: Arc::default(),
             latest: Mutex::default(),
             shutting_down: Arc::default(),
+            moving: AtomicBool::new(false),
         })
     }
 
     /// One call row: run it at most once, however often it arrives, and
     /// stop it when the row says so, and lift its time limit once it is
-    /// passed to Max ([`Limit`]). `rerun`: running its tool again after an
-    /// instance was cut off running it is the same as running it once.
-    /// `run` runs it on its input, once the task's earlier calls have
-    /// ended, to the report and outcome it settles with; a panic in it
-    /// settles the call as failed, saying so. `held`: its tool is held, so
-    /// the task's later calls do not wait for it.
-    pub fn call(
-        &self,
-        row: CallRow,
-        rerun: bool,
-        held: bool,
-        run: impl FnOnce(&Bytes, &Cancel, &Limit, &mut Report) -> Outcome + Send + 'static,
-    ) {
+    /// passed to Max ([`Limit`]). `run` runs it on its input, once the
+    /// task's earlier calls have ended, to the report it settles with and
+    /// how it ran; a panic in it settles the call as failed, saying so.
+    pub fn call(&self, row: CallRow, tool: Tool, run: Run) {
         let CallRow {
             id,
             call,
@@ -89,6 +138,7 @@ impl Calls {
             stopping,
             owner,
             earlier,
+            dir,
             ..
         } = row;
         let kept = owner == Some(Owner::Max) && matches!(call.caller, Caller::Background { .. });
@@ -118,69 +168,116 @@ impl Calls {
             };
             return voice.settle(Report::new(Some(id)), outcome);
         }
-        // A limb shutting down starts nothing; the next instance runs it.
-        if self.shutting_down() {
+        // A limb shutting down or moving starts nothing; the next instance
+        // or image runs it.
+        if self.shutting_down() || self.moving.load(Ordering::SeqCst) {
             return;
         }
         // Cut off while an earlier instance ran it.
-        if started && !rerun {
+        if started && !tool.rerun {
             return voice.settle(Report::new(Some(id)), Outcome::Unknown);
         }
-        let mut report = Report::new(Some(id));
         let Some(input) = input.cloned() else {
+            let mut report = Report::new(Some(id));
             let outcome = report.failed("the brain sent the call without its input");
             return voice.settle(report, outcome);
         };
-        if let Err(e) = File::create(&mark).and_then(|f| f.sync_all()) {
-            let outcome = report.failed(&format!("cannot record the call: {e}"));
-            return voice.settle(report, outcome);
-        }
-        let cancel = Cancel::new();
         let limit = Limit::default();
         if kept {
             limit.lift();
         }
-        // This call's end: the writer, held until it has settled. The
-        // task's next call waits on the reader.
-        let (before, ended) = match (&call.caller, io::pipe()) {
-            (Caller::Agent { task, .. }, _) if held => {
-                let before = lock(&self.latest).get(task).map(PipeReader::try_clone);
-                (before.and_then(Result::ok), None)
-            }
-            (Caller::Agent { task, .. }, Ok((reader, writer))) => {
-                (lock(&self.latest).insert(*task, reader), Some(writer))
-            }
-            _ => (None, None),
-        };
-        let thread = {
-            let cancel = cancel.clone();
-            let limit = limit.clone();
-            let voice = voice.clone();
-            let running = self.running.clone();
-            thread::spawn(move || {
-                let outcome = match after(before, &cancel) {
-                    Ok(()) => match guard(|| run(&input, &cancel, &limit, &mut report)) {
-                        Ok(outcome) => outcome,
-                        Err(why) => {
-                            report = Report::new(Some(id));
-                            report.failed(&format!("The tool failed: {why}."))
-                        }
-                    },
-                    Err(_) => Outcome::Interrupted { partial: None },
-                };
-                voice.settle(report, outcome);
-                drop(ended);
-                lock(&running).remove(&id);
-            })
-        };
-        running.insert(
+        let (before, ended) = self.order(call, tool.held);
+        let job = Job {
             id,
-            Running {
-                cancel,
+            call: call.clone(),
+            input,
+            owner,
+            dir: dir.map(Path::to_path_buf),
+            set: tool.set,
+            cancel: Cancel::new(),
+            limit,
+            moving: Cancel::new(),
+            before,
+            ended,
+            mark: Some(mark),
+            run,
+        };
+        let entry = self.start(job, &call.tool, tool.moves, false);
+        running.insert(id, entry);
+    }
+
+    /// Run on calls that moved from an earlier image or build, before any
+    /// brain links: each its task's latest call, which the task's next
+    /// waits for. `held` says whether a call's tool is held; `run` runs it
+    /// on, from what it moved with. Then calls run again as they arrive.
+    pub fn resume(&self, moved: Vec<(Moving, bool, Run)>) {
+        let mut running = lock(&self.running);
+        for (Moving { moved, .. }, held, run) in moved {
+            let limit = Limit::default();
+            if moved.lifted {
+                limit.lift();
+            }
+            let (_, ended) = self.order(&moved.call, held);
+            let job = Job {
+                id: moved.id,
+                call: moved.call.clone(),
+                input: moved.input,
+                owner: moved.owner,
+                dir: moved.dir,
+                set: moved.set,
+                cancel: Cancel::new(),
                 limit,
-                thread: Some(thread),
-            },
-        );
+                moving: Cancel::new(),
+                before: None,
+                ended,
+                mark: None,
+                run,
+            };
+            let entry = self.start(job, &moved.call.tool, true, true);
+            running.insert(moved.id, entry);
+        }
+        self.moving.store(false, Ordering::SeqCst);
+    }
+
+    /// What a call of a task runs after, and its own end: the task's later
+    /// calls wait on it unless its tool is `held`.
+    fn order(&self, call: &Call, held: bool) -> (Option<PipeReader>, Option<PipeWriter>) {
+        let Caller::Agent { task, .. } = &call.caller else {
+            return (None, None);
+        };
+        let mut latest = lock(&self.latest);
+        if held {
+            let before = latest.get(task).map(PipeReader::try_clone);
+            return (before.and_then(Result::ok), None);
+        }
+        match io::pipe() {
+            Ok((reader, writer)) => (latest.insert(*task, reader), Some(writer)),
+            // Without a pipe it runs at once, unordered.
+            Err(e) => {
+                eprintln!("the order of task {task}'s calls: {e}");
+                (latest.remove(task), None)
+            }
+        }
+    }
+
+    /// Start a call's thread, under `running`'s lock.
+    fn start(&self, job: Job, tool: &str, moves: bool, begun: bool) -> Running {
+        let entry = Running {
+            tool: tool.to_string(),
+            moves,
+            begun,
+            cancel: job.cancel.clone(),
+            limit: job.limit.clone(),
+            moving: job.moving.clone(),
+            thread: None,
+        };
+        let voice = self.voice.clone();
+        let running = self.running.clone();
+        let thread = thread::spawn(move || run(job, &voice, &running));
+        Running {
+            thread: Some(thread),
+            ..entry
+        }
     }
 
     /// Forget the marks of calls the brain no longer asks for, which it
@@ -200,11 +297,6 @@ impl Calls {
         }
     }
 
-    /// Whether a call runs.
-    pub fn any(&self) -> bool {
-        !lock(&self.running).is_empty()
-    }
-
     pub fn shutting_down(&self) -> bool {
         self.shutting_down.load(Ordering::SeqCst)
     }
@@ -212,6 +304,44 @@ impl Calls {
     /// What says whether the limb is shutting down, for a running call.
     pub fn shutting_down_flag(&self) -> Arc<AtomicBool> {
         self.shutting_down.clone()
+    }
+
+    /// Stop every call to move onto another build, if every call that has
+    /// begun can move and none is being stopped: run no new call, ask each
+    /// to move, and wait until each has moved or settled. A call that was
+    /// waiting on its task's earlier ones leaves without beginning, for
+    /// the new image to run. Otherwise why the limb stays, and nothing
+    /// changes.
+    pub fn move_out(&self) -> Result<Vec<Moving>, String> {
+        let threads: Vec<JoinHandle<Option<Moving>>> = {
+            let mut running = lock(&self.running);
+            if self.shutting_down() {
+                return Err("it is shutting down".into());
+            }
+            for (id, r) in running.iter() {
+                if r.begun && !r.moves {
+                    return Err(format!("`{}` call {id} runs", r.tool));
+                }
+                if r.cancel.is_requested() {
+                    return Err(format!("`{}` call {id} is stopping", r.tool));
+                }
+            }
+            self.moving.store(true, Ordering::SeqCst);
+            running
+                .values_mut()
+                .filter_map(|r| {
+                    r.moving.now();
+                    r.thread.take()
+                })
+                .collect()
+        };
+        let mut moved = Vec::new();
+        for thread in threads {
+            if let Ok(Some(moving)) = thread.join() {
+                moved.push(moving);
+            }
+        }
+        Ok(moved)
     }
 
     /// Stop every running call, each to be gone `within` from now, and run
@@ -238,20 +368,120 @@ impl Calls {
     }
 }
 
+/// A call's thread: wait for the task's earlier calls, mark it begun, and
+/// run it to its settlement, or to its move.
+fn run(job: Job, voice: &Voice, running: &Mutex<HashMap<CallId, Running>>) -> Option<Moving> {
+    let Job {
+        id,
+        call,
+        input,
+        owner,
+        dir,
+        set,
+        cancel,
+        limit,
+        moving,
+        before,
+        ended,
+        mark,
+        run,
+    } = job;
+    let leave = || {
+        lock(running).remove(&id);
+    };
+    let mut report = Report::new(Some(id));
+    match after(before, &cancel, &moving) {
+        Ok(After::Ended) => {}
+        // It had not begun: the new image runs it from the brain's rows.
+        Ok(After::Moving) => {
+            leave();
+            return None;
+        }
+        Err(_) => {
+            voice.settle(report, Outcome::Interrupted { partial: None });
+            leave();
+            return None;
+        }
+    }
+    {
+        let mut running = lock(running);
+        if moving.is_requested() {
+            running.remove(&id);
+            return None;
+        }
+        if let Some(r) = running.get_mut(&id) {
+            r.begun = true;
+        }
+    }
+    if let Some(mark) = mark
+        && let Err(e) = File::create(&mark).and_then(|f| f.sync_all())
+    {
+        let outcome = report.failed(&format!("cannot record the call: {e}"));
+        voice.settle(report, outcome);
+        leave();
+        return None;
+    }
+    let ran = match guard(|| run(&input, &cancel, &limit, &moving, &mut report)) {
+        Ok(ran) => ran,
+        Err(why) => {
+            report = Report::new(Some(id));
+            Ran::Settled(report.failed(&format!("The tool failed: {why}.")))
+        }
+    };
+    let moved = match ran {
+        Ran::Settled(outcome) => {
+            voice.settle(report, outcome);
+            None
+        }
+        Ran::Moved { state, fds } => Some(Moving {
+            moved: Moved {
+                id,
+                call,
+                input,
+                owner,
+                dir,
+                set,
+                lifted: limit.is_lifted(),
+                fds: fds.iter().map(AsRawFd::as_raw_fd).collect(),
+                state,
+            },
+            fds,
+        }),
+    };
+    drop(ended);
+    leave();
+    moved
+}
+
+enum After {
+    /// The call before it ended, or there was none.
+    Ended,
+    /// The limb is moving before it began.
+    Moving,
+}
+
 /// Wait until the call `before` ends (its pipe hangs up), unless this call
-/// is asked to stop first.
-fn after(before: Option<PipeReader>, cancel: &Cancel) -> io::Result<()> {
+/// is asked to stop (an error) or to move first.
+fn after(before: Option<PipeReader>, cancel: &Cancel, moving: &Cancel) -> io::Result<After> {
     let Some(before) = before else {
-        return Ok(());
+        return Ok(After::Ended);
     };
     let mut waiter = cancel.waiter()?;
+    let moved = moving.waiter()?;
+    let fds = [
+        (before.as_raw_fd(), libc::POLLIN),
+        (moved.fd(), libc::POLLIN),
+    ];
     loop {
         if cancel.is_requested() {
             return Err(harness_runtime::Cancelled::error());
         }
-        if waiter.wait(&[(before.as_raw_fd(), libc::POLLIN)], None)? == harness_runtime::Wake::Ready
-        {
-            return Ok(());
+        if moving.is_requested() {
+            return Ok(After::Moving);
+        }
+        let ready = waiter.wait(&fds, None)? == harness_runtime::Wake::Ready;
+        if ready && !moving.is_requested() {
+            return Ok(After::Ended);
         }
     }
 }

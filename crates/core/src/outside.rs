@@ -83,8 +83,8 @@ impl Source {
 
 /// A thing an outside source holds, by the source's own name for it.
 ///
-/// **Concept.** The identity a reading is about, and what a page, an ask
-/// or an item names: `github.com/pr:octo-org/widgets#12` is pull request
+/// **Concept.** The identity a reading is about, and what a page or an
+/// item names: `github.com/pr:octo-org/widgets#12` is pull request
 /// 12 in `octo-org/widgets`. `kind` is the source's kind of thing (`pr`,
 /// `ticket`, `event`, `session`, `meter`), and `name` is whatever the
 /// source uses to find it again, so a reader can look it up from the name
@@ -512,7 +512,7 @@ pub struct Blind {
 /// What a source says about one thing, in the harness's terms.
 ///
 /// **Concept.** One envelope for every kind, so the face draws any thing
-/// and an ask or an item follows any thing without knowing the source's
+/// and an item follows any thing without knowing the source's
 /// words. The reader encodes the source's rules (an approval stands
 /// through new commits; a PR with checks running is CI's move), so
 /// `whose` is read, not guessed, and an action reaches Max when it is
@@ -614,9 +614,7 @@ pub struct Involved {
 /// Whose move something is: one mark per party.
 ///
 /// **Concept.** The field the harness acts on: it derives Max's queue (a
-/// thing or ask is his only when it says so), hands an ask on and brings
-/// it back, and draws a node's mark. The one performer concept for a
-/// step, an ask and a thing alike. Max is a party of his own, decided by
+/// thing is his only when it says so), and draws a node's mark. Max is a party of his own, decided by
 /// the reader (his login on that source), never a [`Handle`] to look up.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Party {
@@ -676,7 +674,7 @@ pub struct Person {
 /// What the harness knows about a thing now: derived, never stored.
 ///
 /// **View.** Folded from the thing's newest [`Reading`] and its source's
-/// two kept [`Sweep`]s. Every page, ask and item that shows a thing shows it
+/// two kept [`Sweep`]s. Every page and item that shows a thing shows it
 /// through this, so the age and the doubt travel with the state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {

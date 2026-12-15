@@ -11,18 +11,28 @@ export const el = (tag, cls, text) => {
   return e;
 };
 export const svgEl = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag);
-export const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+// One formatter for every time shown: making one is most of formatting a time.
+const hourMinute = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
+export const clock = (ms) => { const d = new Date(ms); return isNaN(d) ? String(d) : hourMinute.format(d); };
 // A moment hours or days away, always with its day: "Mon 11:00".
-export const when = (ms) => `${new Date(ms).toLocaleDateString([], { weekday: "short" })} ${clock(ms)}`;
+const weekday = new Intl.DateTimeFormat([], { weekday: "short" });
+export const when = (ms) => `${weekday.format(new Date(ms))} ${clock(ms)}`;
 export const ago = (ms) => {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m` : `${Math.floor(s / 86400)}d`;
 };
+// The window's size, read once each time it changes: read after a write to
+// the document, as every pass reads it, it forces a layout.
+export const windowSize = { w: innerWidth, h: innerHeight };
+addEventListener("resize", () => { windowSize.w = innerWidth; windowSize.h = innerHeight; });
 export const kTokens = (n) => n == null ? "?" : n < 1000 ? `${n}` : n < 1e6 ? `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k` : `${+(n / 1e6).toFixed(1)}M`;
 // A failure the page handles by showing something else, reported as well, to
 // the brain's log (the first script in head.html): `doing` is what the page
 // was trying to do.
 export const fail = (doing, e) => reportError(Object.assign(new Error(e?.message ?? String(e), { cause: e }), { doing }));
+// What went wrong that the page tells Max, to the brain's log as well: not an
+// error of the page's, so not thrown.
+export const report = (doing, error) => dispatchEvent(new CustomEvent("report", { detail: { doing, error } }));
 // The JSON at `url`; `fallback` after reporting why not.
 export const getJson = (url, doing, fallback) => fetch(url)
   .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
@@ -33,6 +43,9 @@ export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matc
 export const lerp = (a, b, e) => a + (b - a) * e;
 // The open card's fixed parts in the document, which every area writes into.
 export const panel = $("#panel"), logEl = $(".log", panel), scrollEl = $(".scroll", panel);
+// How many screens either side of the chat's view count as about to be seen:
+// what lies there gets ready to be (log.js images, ground.js soft veils).
+export const ahead = 1;
 // Icons, drawn in the colour of the text around them.
 export const ICONS = {
   mic: '<path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
@@ -48,6 +61,7 @@ export const ICONS = {
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   down: '<path d="M12 5v14M5.5 12.5 12 19l6.5-6.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   open: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/>',
 };

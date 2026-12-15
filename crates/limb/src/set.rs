@@ -1,13 +1,14 @@
 //! Tool sets: what a limb does, each opened from one of its definition's
 //! offers ([`harness_core::limb::Offer`]).
 
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use harness_core::call::{Call, Outcome, Owner};
 use harness_core::id::CallId;
-use harness_core::limb::{self, Offer};
+use harness_core::limb::{self, Moved, Offer};
 use harness_runtime::Cancel;
 
 use crate::{Limit, Report, Rows, Voice};
@@ -44,13 +45,44 @@ pub trait ToolSet: Send + Sync {
         false
     }
 
-    /// Run one call to its outcome.
-    fn run(&self, call: &Running<'_>, report: &mut Report) -> Outcome;
+    /// Run one call to its outcome, or, once [`Running::moving`] is
+    /// requested, to a point where all it waits on is outside the limb's
+    /// memory, if its tool [`ToolSet::moves`].
+    fn run(&self, call: &Running<'_>, report: &mut Report) -> Ran;
 
-    /// Whether anything it holds besides its calls would die with the
-    /// process: a browser it launched and the tabs in it.
-    fn holds(&self) -> bool {
+    /// Whether a running call of `tool` can move onto another build
+    /// ([`harness_core::limb::Moved`]): its [`ToolSet::run`] answers
+    /// [`Running::moving`] with [`Ran::Moved`] within moments, and
+    /// [`ToolSet::resume`] runs it on. A call of any other tool keeps the
+    /// limb on its build until it settles.
+    fn moves(&self, _tool: &str) -> bool {
         false
+    }
+
+    /// Why the limb must stay on its build for now, if it must: something
+    /// it does that cannot move, such as a clone being made.
+    fn stays(&self) -> Option<String> {
+        None
+    }
+
+    /// Once no call of it runs, as the limb moves onto another build: stop
+    /// its own threads and say everything it holds only in memory, which
+    /// the new build's set opens with ([`Opening::carried`]).
+    fn carry(&self) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    /// Run on a call that moved from an earlier image or build, from the
+    /// `state` and descriptors its [`Ran::Moved`] gave, as `run` would
+    /// have.
+    fn resume(
+        &self,
+        _call: &Running<'_>,
+        _state: &str,
+        _fds: Vec<OwnedFd>,
+        report: &mut Report,
+    ) -> Ran {
+        Ran::Settled(report.failed("This build of the limb cannot run on a call that moved."))
     }
 
     /// Once no call runs and the limb is ending: end what it started, and
@@ -58,15 +90,62 @@ pub trait ToolSet: Send + Sync {
     fn close(&self) {}
 }
 
+/// How a call ran: settled, or stopped to move onto another build.
+pub enum Ran {
+    Settled(Outcome),
+    /// Stopped where all it waits on is outside the limb's memory: what
+    /// its set needs to run it on ([`harness_core::limb::Moved::state`]),
+    /// and the descriptors it holds.
+    Moved {
+        state: String,
+        fds: Vec<OwnedFd>,
+    },
+}
+
+impl From<Outcome> for Ran {
+    fn from(outcome: Outcome) -> Ran {
+        Ran::Settled(outcome)
+    }
+}
+
 /// How a tool set is opened from its offer: what it returns on failure is
 /// why, which the limb says in the set's description.
 pub type Open = fn(&Offer, &Opening) -> Result<Arc<dyn ToolSet>, String>;
+
+/// Whether a set of this build can open on what another build's set
+/// carried, and run on its moved calls: `--check`, which reads and touches
+/// nothing else.
+pub type Check = fn(&Offer, &str, &[&Moved]) -> Result<(), String>;
+
+/// A kind of tool set a limb's build can open, by name.
+pub struct Kind {
+    pub name: &'static str,
+    pub open: Open,
+    pub check: Check,
+}
+
+/// The [`Check`] of a set that carries nothing and moves no call.
+pub fn carries_nothing(offer: &Offer, _state: &str, moved: &[&Moved]) -> Result<(), String> {
+    match moved.first() {
+        None => Ok(()),
+        Some(m) => Err(format!(
+            "the set `{}` cannot run on the call {} that moved",
+            offer.set, m.id
+        )),
+    }
+}
 
 /// What a tool set opens with.
 pub struct Opening {
     pub voice: Arc<Voice>,
     /// Its own directory in the limb's state, made.
     pub state: PathBuf,
+    /// What it carried from the image or build the limb moved from
+    /// ([`ToolSet::carry`]), if it moved.
+    pub carried: Option<String>,
+    /// The calls that moved with it, which [`ToolSet::resume`] runs on:
+    /// what they hold is theirs, not left over.
+    pub moved: Vec<CallId>,
 }
 
 /// One call as a tool set runs it.
@@ -81,6 +160,10 @@ pub struct Running<'a> {
     pub dir: Option<&'a Path>,
     /// Stop it, gracefully, by the cancel's deadline.
     pub cancel: &'a Cancel,
+    /// Requested when the limb moves onto another build: a call of a tool
+    /// that [`ToolSet::moves`] returns [`Ran::Moved`] within moments, and
+    /// one already ending just settles.
+    pub moving: &'a Cancel,
     pub limit: &'a Limit,
     pub(crate) shutting_down: &'a AtomicBool,
 }

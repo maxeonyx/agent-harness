@@ -29,9 +29,8 @@ use crate::outside::Thing;
 /// This is also how the world speaks between turns. A standing task
 /// listening is woken by a change to anything its
 /// context embodies, and any task by a change its limb calls news
-/// ([`Change::wakes`]); its next request is that notice: the attention
-/// scheduler embodies Max's queue, so a change to the queue is its next
-/// turn, and changes that arrive while it thinks fold into the one after.
+/// ([`Change::wakes`]); its next request is that notice, and changes that
+/// arrive while it thinks fold into the one after.
 ///
 /// Keyed by limb, not role, so a write through one role is seen by every
 /// context that read the same thing through another. Kinds
@@ -43,8 +42,7 @@ use crate::outside::Thing;
 /// is worse than a stale one, because every claim in it loses its date; the
 /// shared-workspace race (a sibling's write to a file this context read
 /// becomes a notice naming the sibling, and a write based on a stale read is
-/// refused); Max's edits during his turn; "your shell state is gone"; the
-/// attention scheduler's input.
+/// refused); Max's edits during his turn; "your shell state is gone".
 ///
 /// **Existing harnesses.** OpenCode re-reads instructions and skills each
 /// step and appends the diff when one changed

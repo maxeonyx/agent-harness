@@ -77,6 +77,9 @@ pub enum Content {
 pub enum Prompt {
     /// Max marked a task done: write the result for the owner. The turn it
     /// asks for is its last ([`crate::task::Live::closing`]); its mode stays.
+    /// His face's Done writes it until his agent can mark a task done on his
+    /// word ([`crate::task::TaskEvent::Close`]); then the button goes, and
+    /// it is read in records from before only.
     Done,
     /// An autonomous turn ended with background work still running: it will
     /// wake the task when it ends, and the task cannot finish before; stop
@@ -92,14 +95,14 @@ pub enum Prompt {
     /// abandoned task gets ([`crate::cancel`]); said once, by the brain
     /// ([`crate::state::Todo::Tidy`]).
     Tidy,
-    /// Max parked the task ([`crate::task::Pause::Park`]): bring the work to
+    /// In records from before only, as [`crate::task::Pause::Park`] is.
+    /// Max parked the task: bring the work to
     /// a safe point, start nothing new, keep or stop its background work as
     /// it sees fit, and end the turn saying where things stand. It is not
     /// the end of the task: the turn that reads this ends
-    /// [`crate::task::Phase::Parked`]. Said once per park, by the brain
-    /// ([`crate::state::Todo::Park`]).
+    /// [`crate::task::Phase::Stopped`]. Said once per park, by the brain.
     Park,
-    /// Max resumed a task that parked or was asked to: carry on from where
-    /// it left off. Said by the brain ([`crate::state::Todo::Resume`]).
+    /// In records from before only. Max resumed a task that parked or was
+    /// asked to: carry on from where it left off. Said by the brain.
     Resume,
 }
