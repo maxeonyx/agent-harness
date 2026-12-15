@@ -38,7 +38,8 @@ export async function renderLog(t) {
     const versions = versionsOf(t.id), chain = moved && head ? await contextOf(head) : [];
     if (logState !== s || s.seen !== seen) return;
     if (!chain) { s.seen = undefined; return; }
-    if (moved) { s.head = head; stick(() => appendChain(s, chain, t)); }
+    // What is in sight once it is drawn and stuck draws (`sight`).
+    if (moved) { s.head = head; stick(() => appendChain(s, chain, t)); sight(); }
     // Its versions mark it when they come: a context the page holds draws at once.
     versions.then((v) => { if (logState === s && s.seen === seen) { s.versions = v; stick(() => markVersions(s)); } });
   }
@@ -59,7 +60,7 @@ export async function renderLog(t) {
     if (!s.shown) { pinned = false; s.follow = false; scrollTo(sheetTop()); }
     sheetSeen(t);
   }
-  if (drawn) { s.shown = true; fill(); }
+  if (drawn) s.shown = true;
 }
 // Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
 // the entry that made the call.
@@ -105,34 +106,37 @@ async function landAt(s) {
 // drawn (contexts compacted afresh share their first entries, and A's start
 // is the first one's); none if no context of the log holds it. One that
 // shows nothing of its own (a request of only results) is drawn with the
-// context that holds the calls they answer. One in the history not drawn
-// yet draws the rest of it first.
+// context that holds the calls they answer. One the drawn log does not
+// reach draws the history not drawn yet a turn at a time, down to the one
+// holding it or holding the earlier context it lies in.
 async function drawn(s, id) {
   for (;;) {
     let opened = false;
     for (const p of [...logEl.querySelectorAll(".earlier")].reverse()) {
       // compaction() reads the same context first, and sets `holds`.
-      await contextOf(p.dataset.from);
+      if (p.dataset.from) await contextOf(p.dataset.from);
       if (logState !== s) return null;
-      // Brought to the view first, as scrolling up to it would, so sight()
-      // keeps it drawn rather than unloading it as far away.
-      if (p.isConnected && p.holds?.has(id)) {
-        scrollTo(scrollEl.scrollTop + p.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top);
-        p.draw(); opened = true; break;
-      }
+      if (p.isConnected && p.holds?.has(id)) { reach(p); opened = true; break; }
     }
     if (opened) continue;
     const all = [...logEl.querySelectorAll(`[data-entry="${id}"]`)];
     const found = all.filter((c) => c.offsetHeight).pop() || all.pop();
-    if (found || !s.from) return found || null;
-    keep(s.rendered[s.from].el, () => drawEntries(s, 0, s.from, byId[s.id]));
+    const history = $(":scope > .earlier", logEl);
+    if (found || !history) return found || null;
+    reach(history);
   }
+}
+// A placeholder drawn as scrolling up to it would, so sight() keeps it drawn
+// rather than unloading it as far away.
+function reach(p) {
+  scrollTo(scrollEl.scrollTop + p.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top);
+  p.draw();
 }
 
 // New entries append; entries no longer in the chain (Max moved it back, to
 // another version, or a compaction replaced them) go, and the chain is drawn
 // on from where the two share their prefix. A log drawn afresh draws its
-// live end, and the history before it as Max nears it (`fill`), so a long
+// live end, and the history before it as Max nears it (`history`), so a long
 // chat opens at the cost of what shows. `s.rendered` holds every entry of
 // the chain, its `el` once drawn; the first `s.from` are not drawn yet.
 function appendChain(s, chain, t) {
@@ -140,26 +144,31 @@ function appendChain(s, chain, t) {
   let keep = s.rendered.findIndex((r, i) => r.id !== ids[i]);
   if (keep === -1) keep = Math.min(s.rendered.length, ids.length);
   // A change in the history not drawn yet draws the log afresh.
-  if (keep < s.from) keep = 0;
+  if (keep < s.from) { keep = 0; $(":scope > .earlier", logEl)?.remove(); }
   if (keep < s.rendered.length) {
     for (const r of s.rendered.splice(keep)) r.el?.remove();
-    s.group = null; s.prevText = null;
+    s.group = null;
   }
   s.chain = chain;
   if (s.rendered.length || !chain.length) { drawEntries(s, s.rendered.length, chain.length, t); return; }
   s.rendered = chain.map((e) => ({ id: e.id, el: null }));
   s.from = chain.length;
   drawEntries(s, turnStart(chain, s.from), s.from, t);
+  if (s.from) s.rendered[s.from].el.before(history(s, s.from));
 }
-// The history not drawn yet, drawn a request at a time above what Max sees,
-// leaving it where it was, until a screen of it lies above the view.
-function fill() {
-  const s = logState;
-  if (!s?.from) return;
-  const v = scrollEl.getBoundingClientRect();
-  while (s.from && s.rendered[s.from].el.getBoundingClientRect().top > v.top - v.height) {
-    keep(s.rendered[s.from].el, () => drawEntries(s, turnStart(s.chain, s.from), s.from, byId[s.id]));
-  }
+// The first `to` entries of the chain, not drawn yet: an empty placeholder
+// that draws their last turn once it is in sight (`onSight`), after a
+// placeholder for the rest.
+function history(s, to) {
+  const p = el("div", "earlier");
+  p.holds = new Set(s.rendered.slice(0, to).map((r) => r.id));
+  onSight(p, () => {
+    const from = turnStart(s.chain, to), turn = new DocumentFragment();
+    if (from) turn.append(history(s, from));
+    drawEntries(s, from, to, byId[s.id], turn);
+    return turn;
+  });
+  return p;
 }
 // Where the turn ending before entry `to` starts: the agent's
 // last request before it, or the chain's start. From one of the agent's
@@ -171,21 +180,23 @@ function turnStart(chain, to) {
   while (i > 0 && chain[i].role !== "assistant") i--;
   return i;
 }
-// Entries `from` to `to` of `s.chain`, before the drawn entry after them,
-// or at the live end.
-function drawEntries(s, from, to, t) {
+// Entries `from` to `to` of `s.chain`, and the replies Max's Stop cut
+// after them: into `into`, or before the drawn entry after them, or at the
+// live end.
+function drawEntries(s, from, to, t, into) {
   const chain = s.chain, next = s.rendered[to]?.el ?? $(".tail", logEl), group = s.group;
   if (to < chain.length) s.group = null;
   for (let i = from; i < to; i++) {
     const e = chain[i];
-    const into = el("div", "chunk");
-    into.dataset.entry = e.id;
-    drawEntry(s, into, chain, i, t);
-    into.dataset.role = e.role;
-    s.rendered[i] = { id: e.id, el: into };
+    const chunk = el("div", "chunk");
+    chunk.dataset.entry = e.id;
+    drawEntry(s, chunk, chain, i, t);
+    chunk.dataset.role = e.role;
+    s.rendered[i] = { id: e.id, el: chunk };
     markVersions(s, s.rendered[i]);
-    if (next) next.before(into); else logEl.append(into);
+    if (into) into.append(chunk); else if (next) next.before(chunk); else logEl.append(chunk);
   }
+  drawCuts(s, t, from, to);
   if (to < chain.length) s.group = group;
   if (from < s.from) s.from = from;
 }
@@ -449,6 +460,9 @@ function compaction({ carry, onto }, t) {
       drawPast({ rows: new Map(), group: null, past: true }, body, old, start, to, t, only);
       return body;
     });
+    // Read while a fling carried Max past it, it is drawn if he has not
+    // gone so far that it would go back to its placeholder.
+    sight(FAR);
   });
   return box;
 }
@@ -461,7 +475,8 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
     into.append(chunk);
   }
 }
-// `placeholder` replaced by what `draw` makes, once it is in sight (`sight`)
+// `placeholder` replaced by what `draw` makes, once it is in sight (`sight`,
+// which runs on every scroll and is the caller's to run once it is placed)
 // or Max taps it, or something calls its `draw`; and put back once he is far
 // from it, so the log holds only the history near him.
 function onSight(placeholder, draw) {
@@ -473,7 +488,6 @@ function onSight(placeholder, draw) {
     body.unload = () => swap(body, placeholder);
     swap(placeholder, body);
   };
-  sight();
 }
 // What Max sees stays where it was: what follows `old`, when it starts
 // above the view, as it is when he scrolls up to it; what precedes it
@@ -483,16 +497,16 @@ function swap(old, now) {
   if (old.getBoundingClientRect().top < scrollEl.getBoundingClientRect().top) keep(old.nextElementSibling, replace);
   else replace();
 }
-// An earlier context is in sight from NEAR px above the view to PASSED
+// An earlier context is in sight from a screen above the view to `passed`
 // screens below it, so one a fling carried past is drawn as well as one he
 // reaches. Each is checked whenever he scrolls and once it can be drawn, so
-// one nested in another is drawn once the one holding it is. Drawing one
+// one nested in another is drawn once the one holding it is; one read only
+// after the fling carried him past it is in sight up to FAR screens below. Drawing one
 // moves the log, so the lowest is drawn first and the rest are measured
 // again. One FAR screens away goes back to its placeholder.
-const NEAR = 200, PASSED = 1, FAR = 3;
+const PASSED = 1, FAR = 3;
 export function scrollTo(top) { scrollEl.scrollTop = top; sheetMoved(); }
-function sight() {
-  fill();
+function sight(passed = PASSED) {
   const v = scrollEl.getBoundingClientRect(), far = FAR * v.height;
   for (const b of logEl.querySelectorAll(".replaced")) {
     const r = b.getBoundingClientRect();
@@ -500,11 +514,11 @@ function sight() {
   }
   const inSight = (p) => {
     const r = p.getBoundingClientRect();
-    return p.draw && r.bottom > v.top - NEAR && r.top < v.bottom + PASSED * v.height;
+    return p.draw && r.bottom > v.top - v.height && r.top < v.bottom + passed * v.height;
   };
   for (let p; (p = [...logEl.querySelectorAll(".earlier")].filter(inSight).pop()); ) p.draw();
 }
-scrollEl.addEventListener("scroll", sight, { passive: true });
+scrollEl.addEventListener("scroll", () => sight(), { passive: true });
 // A change above `anchor` that leaves what Max sees where it was.
 function keep(anchor, change) {
   const y = anchor.getBoundingClientRect().top;
@@ -934,7 +948,7 @@ function renderTail(s, t) {
     const r = s.rows.get(c.use);
     if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
   }
-  drawCuts(s, t);
+  drawCuts(s, t, 0, s.rendered.length);
   const parts = [];
   if (t.waiting?.kind === "model") parts.push(followModel(t.waiting.call));
   else stopModel();
@@ -962,11 +976,11 @@ function renderTail(s, t) {
 }
 
 // A reply Max's Stop cut, as far as it streamed, after the entry it was
-// sent from, marked quietly as stopped.
-function drawCuts(s, t) {
+// sent from, marked quietly as stopped: for drawn entries `from` to `to`.
+function drawCuts(s, t, from, to) {
   for (const c of t.cuts || []) {
-    const at = s.rendered.find((r) => r.id === c.after)?.el;
-    if (!at || $(".cut", at)) continue;
+    const i = s.rendered.findIndex((r) => r.id === c.after), at = s.rendered[i]?.el;
+    if (i < from || i >= to || !at || $(".cut > .stopped", at)) continue;
     const p = markdown(c.text);
     p.classList.add("entry", "cut");
     p.append(el("span", "stopped", "Stopped"));
