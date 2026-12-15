@@ -2,7 +2,7 @@
 // Where the app's time goes when Max opens it and taps around, measured on
 // the home brain, read-only.
 //
-//   node demos/app-perf/measure.mjs [--page DIR] [--only phone|desktop] [--runs N]
+//   node demos/app-perf/measure.mjs [--page DIR] [--only phone|desktop] [--runs N] [--no-steps] [--why] [--trace DIR]
 //
 // One headless Chromium. For a phone (390x844 at DPR 2, touch, CPU slowed
 // 4x) and a desktop (1920x1080), in a fresh browser context: open the app
@@ -130,7 +130,7 @@ async function tabIn(contextId, dev) {
 }
 
 // ─── A trace of the main thread ────────────────────────────────────────────
-const CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "toplevel"];
+const CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "toplevel", ...(args.includes("--why") ? ["disabled-by-default-devtools.timeline.stack"] : [])];
 async function traced(fn) {
   const events = [];
   const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
@@ -199,6 +199,23 @@ function tasks(events, min = 30) {
   return { tops: out, kinds, nav };
 }
 
+// Layout a script forced by reading it after a write, by where the script
+// read it: the call that read it, and the one in the page that made it.
+function forced(events) {
+  const by = new Map();
+  for (const e of events) {
+    if (e.ph !== "X" || !/^(Layout|UpdateLayoutTree)$/.test(e.name)) continue;
+    const st = e.args?.beginData?.stackTrace ?? e.args?.stackTrace;
+    if (!st?.length) continue;
+    const at = (f) => `${f.functionName || "(anon)"} ${f.url.split("/").pop()}:${f.lineNumber + 1}`;
+    const ours = st.find((f) => /\/page\//.test(f.url) && !/base\.js$/.test(f.url)) ?? st[0];
+    const k = `${e.name} ${at(st[0])}${ours === st[0] ? "" : ` from ${at(ours)}`}`;
+    const b = by.get(k) ?? by.set(k, { n: 0, ms: 0 }).get(k);
+    b.n++; b.ms += (e.tdur ?? e.dur) / 1000;
+  }
+  return [...by].sort((a, b) => b[1].ms - a[1].ms).slice(0, 10).map(([k, b]) => `${k} ×${b.n} ${b.ms.toFixed(0)}`);
+}
+
 // The longest tasks, and how many over 30 ms there were with what was in them.
 function printTasks(tops) {
   const by = new Map();
@@ -218,7 +235,7 @@ async function open(tab, label) {
     if (msg.method === "Network.webSocketFrameReceived") { bytes.ws = (bytes.ws ?? 0) + msg.params.response.payloadData.length; bytes.wsFrames = (bytes.wsFrames ?? 0) + 1; }
   };
   listeners.add(onNet);
-  const { r: { events }, top } = await profiled(S, () => traced(async () => {
+  const { r: { events }, top, incl } = await profiled(S, () => traced(async () => {
     await S("Page.navigate", { url: `${HOME}/` });
     // Until the map is drawn and the view handled, then a quiet second.
     for (let i = 0; i < 300; i++) {
@@ -263,7 +280,9 @@ async function tapAt(S, dev, x, y) {
 async function interaction(tab, dev, label, act, ms = 1500) {
   const { S } = tab;
   await evaluate(S, `__t.ev.length = 0; __t.long.length = 0; window.__t0 = performance.now(); 1`);
-  const { events } = await traced(async () => { await act(); await wait(ms); });
+  const why = args.includes("--why");
+  const { r: { events }, top, incl } = await (why ? (f) => profiled(S, f) : async (f) => ({ r: await f() }))(() => traced(async () => { await act(); await wait(ms); }));
+  if (opt("--trace", null)) fs.writeFileSync(path.join(opt("--trace"), `${dev.name} ${label.split(":")[0].replace(/[^\w ]/g, "")}.json`), JSON.stringify({ traceEvents: events }));
   const r = await evaluate(S, `({ ev: __t.ev, long: __t.long, frames: __t.frames.filter((t) => t >= __t0), t0: __t0, marks: __t.marks.filter((m) => m.t >= __t0), ws: __t.ws.filter((w) => w.t0 >= __t0) })`);
   const dt = r.frames.slice(1).map((t, i) => t - r.frames[i]);
   const sorted = [...dt].sort((a, b) => a - b), q = (p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0;
@@ -273,6 +292,13 @@ async function interaction(tab, dev, label, act, ms = 1500) {
   const steps = r.ws.filter((w) => w.kind === "Step");
   console.log(`    the brain's Steps heard: ${steps.length}, handled in ${steps.reduce((a, w) => a + w.t1 - w.t0, 0).toFixed(0)} ms (wall)`);
   printTasks(tops);
+  const cpu = (n) => events.filter((e) => e.ph === "X" && e.name === n).reduce((a, e) => a + (e.tdur ?? e.dur) / 1000, 0);
+  console.log(`    main thread: ${tasks(events, 0).tops.reduce((a, t) => a + t.cpu, 0).toFixed(0)} ms CPU in tasks; ${events.filter((e) => e.ph === "X" && e.name === "Commit").length} commits; layout ${cpu("Layout").toFixed(0)} ms, style ${cpu("UpdateLayoutTree").toFixed(0)} ms, paint ${cpu("Paint").toFixed(0)} ms`);
+  if (why) {
+    console.log(`    forced layout (ms CPU): ${forced(events).join("; ") || "none"}`);
+    console.log(`    JS self ms (sampled, wall): ${top.map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")}`);
+    console.log(`    JS inclusive ms (sampled, wall): ${[...incl].filter(([k]) => /\.js:\d+$/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, 24).map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")}`);
+  }
   return { ev, dt, tops };
 }
 
@@ -339,6 +365,8 @@ for (const dev of DEVICES.filter((d) => !only || d.name === only)) for (let run 
   const box = await evaluate(S, `(() => { const b = [...document.querySelectorAll("#panel textarea")].find((b) => b.getBoundingClientRect().width > 0); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   if (box) {
     await interaction(tab, dev, "tap the compose box", () => tapAt(S, dev, box.x, box.y), 800);
+    // What the open card costs with nothing done, to set typing against.
+    await interaction(tab, dev, "card open, idle 1.7 s", async () => {}, 1700);
     await interaction(tab, dev, "type 20 letters", async () => { for (const c of "hello there max abc ") { await S("Input.dispatchKeyEvent", { type: "keyDown", text: c, key: c }); await S("Input.dispatchKeyEvent", { type: "keyUp", key: c }); await wait(60); } }, 500);
   } else console.log("  no compose box in the card");
   await interaction(tab, dev, "Escape: card closes", () => S("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }), 1500);
