@@ -25,8 +25,9 @@ try {
   const areas = await page.evaluate(async (v) => {
     const base = performance.getEntriesByType("resource").map((e) => e.name).find((n) => n.endsWith("/map.js")).replace(/map\.js$/, "");
     const M = await import(base + "map.js");
-    M.takeView(JSON.parse(v));
-    M.derive();
+    const w = JSON.parse(v);
+    M.takeChange({ as_of: w.as_of, set: Object.entries(w.rows), gone: [] });
+    await (await import(base + "draw.js")).refresh();
     return M.graph.comps.filter((c) => !c.folded).map((c) => ({ name: M.shortName(c.root), ns: M.nodesOf(c) }));
   }, view);
   fs.writeFileSync(OUT, JSON.stringify(areas));

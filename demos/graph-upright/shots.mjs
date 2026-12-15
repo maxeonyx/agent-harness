@@ -42,7 +42,8 @@ try {
       await page.evaluate(async (v) => {
         const base = performance.getEntriesByType("resource").map((e) => e.name).find((n) => n.endsWith("/draw.js")).replace(/draw\.js$/, "");
         window.M = await import(base + "map.js"); window.C = await import(base + "camera.js");
-        M.takeView(JSON.parse(v));
+        const w = JSON.parse(v);
+        M.takeChange({ as_of: w.as_of, set: Object.entries(w.rows), gone: [] });
         await (await import(base + "draw.js")).refresh();
         await new Promise((r) => setTimeout(r, 8000));
       }, view);
