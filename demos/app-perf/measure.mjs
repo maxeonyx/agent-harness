@@ -2,7 +2,7 @@
 // Where the app's time goes when Max opens it and taps around, measured on
 // the home brain, read-only.
 //
-//   node demos/app-perf/measure.mjs [--page DIR] [--only phone|desktop] [--runs N] [--no-steps] [--why] [--trace DIR]
+//   node demos/app-perf/measure.mjs [--page DIR] [--only phone|desktop] [--runs N] [--no-steps] [--why] [--trace DIR] [--chat TASK]
 //
 // One headless Chromium. For a phone (390x844 at DPR 2, touch, CPU slowed
 // 4x) and a desktop (1920x1080), in a fresh browser context: open the app
@@ -17,7 +17,9 @@
 // handling, the map's nodes and the first frame after them landed; the long
 // tasks on the main thread (CPU time, which the box's load leaves alone) and
 // what ran in them; the bytes by kind. Per tap: the input to its next paint
-// (Event Timing), and the frames after it.
+// (Event Timing), and the frames after it. With --chat TASK the first tap
+// opens that chat: its node if it is on the screen, otherwise its hash (with
+// no input, so no input to paint).
 import fs from "node:fs";
 import path from "node:path";
 import { DESKTOP, evaluate, launch, load, mainThread, PHONE, tabIn as plainTab, traced as tracedIn, wait } from "./chromium.mjs";
@@ -293,9 +295,14 @@ for (const dev of DEVICES.filter((d) => !only || d.name === only)) for (let run 
     cs.sort((a, b) => Math.hypot(a.r.x - innerWidth / 2, a.r.y - innerHeight / 2) - Math.hypot(b.r.x - innerWidth / 2, b.r.y - innerHeight / 2));
     const c = cs[0]; return c && { x: c.r.x + c.r.width / 2, y: c.r.y + c.r.height / 2, id: c.n.getAttribute("href") ?? c.n.className };
   })()`);
-  const at = await node();
-  if (!at) { console.log("  no node to tap"); continue; }
-  await interaction(tab, dev, `tap a node (${at.id}): card opens`, () => tapAt(S, dev, at.x, at.y), 2000);
+  const chat = opt("--chat", null);
+  const at = chat ? await evaluate(S, `(() => {
+    const n = document.querySelector('#nodes > .node[href="#${chat}"]'), r = (n?.querySelector(".hit") ?? n?.querySelector(".name") ?? n)?.getBoundingClientRect();
+    return r && r.width > 1 && r.x > 0 && r.y > 0 && r.x + r.width < innerWidth && r.y + r.height < innerHeight - 100 ? { x: r.x + r.width / 2, y: r.y + r.height / 2, id: "#${chat}" } : null;
+  })()`) : await node();
+  if (chat && !at) await interaction(tab, dev, `open #${chat} by its hash: card opens`, () => evaluate(S, `location.hash = "#${chat}"`), 2000);
+  else if (!at) { console.log("  no node to tap"); continue; }
+  else await interaction(tab, dev, `tap a node (${at.id}): card opens`, () => tapAt(S, dev, at.x, at.y), 2000);
   const box = await evaluate(S, `(() => { const b = [...document.querySelectorAll("#panel textarea")].find((b) => b.getBoundingClientRect().width > 0); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   if (box) {
     await interaction(tab, dev, "tap the compose box", () => tapAt(S, dev, box.x, box.y), 800);
