@@ -642,7 +642,10 @@ export function render() {
   const q = view.queue || [];
   document.title = q.length ? `(${q.length}) Harness` : "Harness";
   notify(q);
-  if (openId && openId !== NEW && successor(openId) !== openId) goStaying(successor(openId));
+  // The card moves to the task its own goes on as once that has a place: a
+  // task the layout being laid will place stays where it is until then.
+  const next = openId && openId !== NEW ? successor(openId) : openId;
+  if (next !== openId && positions.has(next)) goStaying(next);
   else if (openId) renderPanel();
   syncCompose();
   renderOthers();

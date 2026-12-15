@@ -33,7 +33,9 @@
 //   dependency joining two families and then removed, the queue, harness and draft rows changed,
 //   set and gone, an as-of-only Step, and a relink (a whole View, rows
 //   changed and one gone, its keys shuffled) with a Step after it. Half
-//   way, a small family's card opens, and stays open to the end.
+//   way, a small family's card opens, and stays open until, last, one of
+//   Max's finished chats opens and he resumes it: its card moves to the
+//   resume and must not close on the way.
 //
 // Compare: a page is fed the stream; at each checkpoint (every synthetic
 // Step; every Nth recorded Step and the last) a second page is opened fresh
@@ -174,6 +176,8 @@ function synthetic() {
   const pick = (what, ok) => { const g = bySize.find(([, ts]) => ok(ts)); if (!g) throw new Error(`${viewFile} has no ${what}: give another --view`); return g; };
   const [g1, ts1] = pick("small family with a live task", (ts) => ts.length >= 2 && ts.length <= 40 && ts.some(live));
   const [g2, ts2] = pick("second small family with a live task", (ts) => ts !== ts1 && ts.length >= 1 && ts.length <= 40 && ts.some(live) && !ts.some((t) => (t.work ?? []).some((w) => w.running)));
+  const maxDone = (x, ts) => !x.owner && x.waiting?.kind === "done" && !ts.some((y) => y.from === x.id && y.origin === "resume");
+  const [, tsM] = pick("small family with a finished chat of Max's", (ts) => ts !== ts1 && ts.length <= 40 && ts.some((x) => maxDone(x, ts)));
   const [, tsF] = pick("small family with one live task and nothing running", (ts) => ts !== ts1 && ts !== ts2 && ts.length <= 40 && ts.filter((t) => t.waiting?.kind !== "done").length === 1 && ts.find((t) => t.waiting?.kind !== "done").leg && !ts.some((t) => (t.work ?? []).some((w) => w.running)));
   const biggest = bySize.at(-1)[1];
   const S1 = ts1.find(live).id, S2 = ts2.find(live).id, F = tsF.find((t) => t.waiting?.kind !== "done").id, B = biggest.find(live)?.id;
@@ -245,6 +249,13 @@ function synthetic() {
     msg: JSON.stringify({ View: { as_of: `${writer}.${++seq}`, standing: { upto: 0, refused: {} }, rows: Object.fromEntries(shuffled([...cur])) } }) });
   t = task(S1); t.waiting = { kind: "max", since: clock, calls: [] };
   step("a Step after the relink", "appearance", [put(t)]);
+  // Max sends into his finished chat: its resume is a task the map has no
+  // place for until its layout lands, and the card moves to it after that.
+  const M = tsM.find((x) => maxDone(x, tsM)).id, R = newId();
+  steps.push({ desc: `${M}'s card opened: one of Max's finished chats`, cls: "open", clock, check: true, msg: null, open: M });
+  t = { ...task(M), id: R, origin: "resume", from: M, owner: null, created: { seq: 1e9 + 3, at: clock }, legs: [{ key: `${R}/start`, began: "start", first: hex(), at: clock, on: [{ leg: task(M).leg, at: hex() }] }],
+    leg: `${R}/start`, work: [], head: hex(), waiting: { kind: "model", call: newId(), since: clock, streaming: false }, outcome: null };
+  step(`Max resumes it: the card moves to ${R}, staying open`, "structural-small", [put(t)], [], { opens: R, keepsCard: true, expect: hasNode(R) });
   return { name: "synthetic", open, steps };
 }
 // A fixed shuffle, so runs repeat.
@@ -479,8 +490,16 @@ async function openCard(tab, id) {
   if (got !== id) throw new Error(`the card for ${id} did not open: ${got} is open`);
   if (tab.errors.length) throw new Error(`the page failed opening ${id}'s card: ${tab.errors.join("; ")}`);
 }
+// Whether the card's panel hid while `act` ran, however briefly.
+async function hidPanel(tab, act) {
+  await evaluate(tab.S, `(() => { const p = document.querySelector("#panel"); window.__hid = false;
+    window.__watch = new MutationObserver((rs) => { if (rs.some((r) => r.oldValue === null)) __hid = true; });
+    __watch.observe(p, { attributes: true, attributeFilter: ["hidden"], attributeOldValue: true }); })()`);
+  await act();
+  return evaluate(tab.S, `(() => { __watch.takeRecords().some((r) => r.oldValue === null) && (__hid = true); __watch.disconnect(); return __hid; })()`);
+}
 // The card open after a stream's first `upto` Steps, or null.
-const openAfter = (stream, upto) => stream.steps.slice(0, upto).findLast((s) => s.open)?.open ?? null;
+const openAfter = (stream, upto) => { const s = stream.steps.slice(0, upto).findLast((s) => s.open || s.opens); return s ? s.open ?? s.opens : null; };
 async function close(tab) { await ITS.send("Target.closeTarget", { targetId: tab.targetId }); await ITS.send("Target.disposeBrowserContext", { browserContextId: tab.context }).catch(() => {}); }
 
 // ─── Compare ───────────────────────────────────────────────────────────────
@@ -493,7 +512,9 @@ async function compareStream(stream, { skip = -1, quiet = false } = {}) {
   const checks = [];
   try {
     for (const [i, s] of stream.steps.entries()) {
-      if (i !== skip) await (s.open ? openCard(patched, s.open) : feed(patched, s.msg, s.clock, s.desc));
+      const act = () => (s.open ? openCard(patched, s.open) : feed(patched, s.msg, s.clock, s.desc));
+      if (i !== skip && !s.keepsCard) await act();
+      else if (i !== skip && await hidPanel(patched, act)) failed(`${stream.name} step ${i + 1} (${s.desc}): the card closed on the way`);
       if (skip >= 0 ? i !== skip : !s.check) continue;
       const fresh = await pageOn(viewAfter(stream, i + 1), s.clock);
       if (openAfter(stream, i + 1)) await openCard(fresh, openAfter(stream, i + 1));
