@@ -33,13 +33,15 @@ function reloadIfIdle() {
 
 // The face's wiring. Read again each time the tab links, since a brain that
 // was checking a build (`checking`, its commit) holds what Max sends until one opens.
-export let can = { dictation: false, sample: false, checking: null, build: null };
+// A brain that resumes links (`hold`) is told first what the tab holds; a link
+// made before it was heard, or to a brain rolled back, gets a whole view.
+export let can = { dictation: false, sample: false, checking: null, build: null, hold: false };
 const wire = () => fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).then((c) => {
   can = c;
   if (c.build && c.build !== build) stale ??= setInterval(reloadIfIdle, 2000);
   render();
 });
-wire();
+const wired = wire().catch(() => {});
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 let wasm = null;
@@ -143,15 +145,28 @@ class Replica {
     });
     return this.flushing;
   }
+  // A link's messages count only while it is this replica's link. Its first
+  // rows are the brain's answer to a new link: a whole view, or the step that
+  // answers the rows the tab said it holds.
   connect() {
-    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}`);
-    ws.onopen = () => { this.link.received(); this.shipUnsent(); if (this === tab) wire(); };
+    const hold = can.hold === true;
+    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}${hold ? "&hold" : ""}`);
+    let answered = false;
+    ws.onopen = () => {
+      this.link.received();
+      if (hold) this.send(dec.decode(tabBytes("hold", this.h)));
+      this.shipUnsent();
+      if (this === tab) wire();
+    };
     ws.onmessage = (m) => {
+      if (this.ws !== ws) return;
       this.link.received();
       if (!m.data) return; // the brain's keepalive
       const { out } = tabCall("down", m.data, this.h);
       if (out.error) return fail("reading a message from the brain", out.error);
       if (out.live) return liveArrived(out.live.live);
+      const fresh = !answered;
+      answered = true;
       this.heard++;
       this.persist();
       this.waiting = this.waiting.filter((w) => {
@@ -160,7 +175,7 @@ class Replica {
         w.ok(s === "included" ? null : s.refused);
         return false;
       });
-      this.onView?.(out.fresh === true);
+      this.onView?.(fresh);
     };
     ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { setTimeout(() => this.reconnect(), 1000); } };
   }
@@ -227,6 +242,7 @@ export async function boot() {
   restoreLocal();
   // Reading the kept rows was a long task: the map is drawn in the next.
   if (tab.held) { await new Promise((ok) => setTimeout(ok)); viewArrived(false); }
+  await wired;
   tab.connect();
   adoptOrphans();
 }

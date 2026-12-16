@@ -23,9 +23,12 @@
 //! state, the brain time it is as of, and every replica's standing. The face
 //! derives the rows once ([`view::rows`]: each task, the queue, the
 //! harness, Max's drafts), and each link's [`Publisher`] ships its tab
-//! what changed: a whole [`View`] on connecting, then steps. Nothing about
-//! a tab is kept here while it is away: it reconnects to a whole view and
-//! ships what the view's standing does not include.
+//! what changed, then steps. Nothing about a tab is kept here while it is
+//! away: a tab whose link says `&hold` (`/wiring` says `hold`) first says
+//! which rows it holds, by digest ([`Hold`]), and gets a step of what
+//! differs, from this process or a restarted one; a tab that says nothing
+//! gets a whole [`View`]. Either way it then ships what the standing does
+//! not include.
 //!
 //! **Live progress.** A running request's streamed text and a running
 //! command's output are not facts; the brain puts them in a [`Feed`], and
@@ -173,7 +176,7 @@ use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
 use harness_face_tab::{Down, FaceKey, FaceRow, Up, View};
 use harness_provider::image;
-use harness_substrate::{Live, Publisher, Standing};
+use harness_substrate::{Hold, Live, Publisher, Standing};
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
@@ -453,6 +456,7 @@ impl<S: Source> Face<S> {
                 let checking = self.include.get().is_none().then_some(&self.wiring.source);
                 let can = json!({
                     "build": self.build().ok(),
+                    "hold": true,
                     "checking": checking,
                     "dictation": dictation.is_some(),
                     "sample": dictation.is_some_and(Dictation::has_sample),
@@ -599,8 +603,10 @@ impl<S: Source> Face<S> {
         }
     }
 
-    /// A tab's link: `?replica=<id>`. Its records go to the brain; its view,
-    /// and live progress, come back.
+    /// A tab's link: `?replica=<id>`, and `&hold` from a tab that resumes:
+    /// its first frame is then the [`Hold`] of the rows it holds, and the
+    /// view comes back as a step of what differs from them. Its records go
+    /// to the brain; its view, and live progress, come back.
     fn link(&self, mut stream: impl Socket, request: &http::Request) -> io::Result<()> {
         let replica = request
             .query("replica")
@@ -611,7 +617,13 @@ impl<S: Source> Face<S> {
         http::accept_websocket(&mut stream, key)?;
         stream.set_read_timeout(Some(TURN))?;
         let mut tab = WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Server, None);
-        let mut publisher = Publisher::default();
+        let mut publisher = match request.query("hold") {
+            None => Publisher::default(),
+            Some(_) => match self.held(&mut tab)? {
+                Some(hold) => Publisher::resume(hold),
+                None => return Ok(()),
+            },
+        };
         let mut published: Option<Arc<Shown>> = None;
         let mut live = HashMap::new();
         let mut shipped = Instant::now();
@@ -665,6 +677,42 @@ impl<S: Source> Face<S> {
                 shipped = Instant::now();
                 tab.send(Message::text("")).map_err(io::Error::other)?;
             }
+        }
+    }
+
+    /// A resuming link's first frame, the rows its tab holds; `None` if the
+    /// link ended first, or the frame was not a hold, which the log names.
+    fn held<T: Socket>(&self, tab: &mut WebSocket<T>) -> io::Result<Option<Hold<FaceKey>>> {
+        loop {
+            if self.closed.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            let text = match tab.read() {
+                Ok(Message::Text(text)) => text,
+                Ok(Message::Close(_)) => return Ok(None),
+                Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+                Ok(other) => {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "a resuming link's first frame is {} bytes of binary, not the rows its tab holds: the link ends",
+                        other.len()
+                    );
+                    return Ok(None);
+                }
+                Err(e) if dictation::would_block(&e) => continue,
+                Err(_) => return Ok(None),
+            };
+            return Ok(match serde_json::from_str(&text) {
+                Ok(hold) => Some(hold),
+                Err(e) => {
+                    let start: String = text.chars().take(80).collect();
+                    let _ = writeln!(
+                        io::stderr(),
+                        "a resuming link's first frame is not the rows its tab holds ({e}): {start:?}: the link ends"
+                    );
+                    None
+                }
+            });
         }
     }
 

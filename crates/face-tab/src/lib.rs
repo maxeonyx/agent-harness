@@ -39,7 +39,7 @@ use harness_core::id::{DeliveryId, ParseError, TaskId, Timestamp};
 use harness_core::live::Live;
 use harness_core::schema::{Harness, Record};
 use harness_substrate::{
-    Digested, Log, Mirror, ReplicaId, Restored, RowDigest, Standing, Status, Storage, Time,
+    Digested, Hold, Log, Mirror, ReplicaId, Restored, RowDigest, Standing, Status, Storage, Time,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -333,6 +333,13 @@ impl Tab {
             let Ok(()) = self.log.cover(&standing);
         }
         None
+    }
+
+    /// What to say first on (re)linking, to a brain that resumes links:
+    /// every row held, by digest, so the brain ships only what differs.
+    /// Nothing, before any rows are held.
+    pub fn hold(&self) -> Hold<FaceKey> {
+        self.mirror.hold()
     }
 
     /// What to ship on (re)connecting: every record the brain's standing,
