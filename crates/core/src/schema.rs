@@ -38,12 +38,16 @@ pub type Record = harness_substrate::Record<Harness>;
 /// What a record kept only as the newest of its kind is the newest of.
 ///
 /// Only facts no rule reads the history of are here, since after
-/// collection the brain folds only the newest: a
-/// draft's text (a Send carries the words it sends), a clock moving on, a
+/// collection the brain folds only the newest: what an earlier build's face
+/// said it showed, a draft's text (a Send carries the words it sends), a clock moving on, a
 /// reader's pass over a source (the newest of each outcome kind), an import's
 /// watermark that passed no words, what Max knows of a gap or a person.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Key {
+    /// What an earlier build's face said it showed ([`Fact::Focus`], read as
+    /// nothing): only each face's newest is kept, so what such a face sends,
+    /// and what is already stored, stays one record per face.
+    Focus(ReplicaId),
     /// One draft's text, whichever face typed it.
     Draft(DeliveryId),
     /// A record that says nothing but its place's clock.
@@ -91,6 +95,7 @@ impl Schema for Harness {
         for fact in &said.facts {
             let this = match fact {
                 Fact::Seen(_) => continue,
+                Fact::Focus(_) => Key::Focus(at.replica),
                 Fact::Draft(id, DraftEvent::Text(_)) => Key::Draft(*id),
                 Fact::Sweep(sweep) => {
                     Key::Sweep(sweep.source.clone(), SweepKind::of(&sweep.outcome))

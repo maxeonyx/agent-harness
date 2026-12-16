@@ -162,8 +162,9 @@ pub enum Fact {
     /// A word earlier builds said, which this one reads and ignores.
     Ranking(Ignored),
     /// A word earlier builds said, which this one reads and ignores: which
-    /// task a face showed. What a face shows is stated on its link
-    /// ([`crate::attention::Focus`]), never stored.
+    /// task a face showed. Only each face's newest is kept
+    /// ([`crate::schema::Key::Focus`]). What a face shows is stated on its
+    /// link ([`crate::attention::Focus`]), never stored.
     Focus(Ignored),
     /// A task's page changed or was shown to Max ([`crate::page`]). Stated
     /// by the brain.

@@ -21,14 +21,16 @@ use crate::id::{TaskId, Timestamp};
 /// as long as the link. A face that crashed, slept or closed shows Max
 /// nothing, with no record left behind to say otherwise; a relink states it
 /// afresh, so no lost write can leave a face cut to what it no longer
-/// shows. Max is looking at a face while it is linked and its `Focus` is
+/// shows. The face answers each statement with a Step, empty if nothing
+/// differs, so a face that hears nothing back links again. Max is looking at a face while it is linked and its `Focus` is
 /// visible, and at nothing else. A link that states no `Focus` (a tab on a
 /// build from before it) is sent everything, as every tab is today, and is
 /// not counted as Max looking.
 ///
 /// Time is not in here. Which finished work shows folded is the brain's
-/// rule, applied where the link is served, on the brain's clock: no
-/// device's clock decides what the brain sends.
+/// rule, applied where the link is served: it reads what Max has seen (the
+/// [`crate::fact::Fact::Seen`] his acts carry) and the brain's clock, and
+/// no device's clock decides what the brain sends.
 ///
 /// **Vision.** "The harness schedules the user": Max is the scarce
 /// resource. "Memory that scales with active work." The page is "a graph
@@ -50,7 +52,9 @@ pub struct Focus {
     /// The task whose card is open over the map. Its detail and its live
     /// progress are sent to the faces that have it open, and no others.
     pub task: Option<TaskId>,
-    /// The folded roots Max opened anyway.
+    /// The folded roots Max opened anyway. The page owns this set: what he
+    /// opened, restated on each link. The brain folds by it and never keeps
+    /// it.
     pub unfolded: BTreeSet<TaskId>,
 }
 
