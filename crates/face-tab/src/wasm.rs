@@ -142,7 +142,14 @@ pub extern "C" fn down(handle: u32) {
 /// rows' digests by key, `{"task:…": "<16 hex>", …}`.
 #[unsafe(no_mangle)]
 pub extern "C" fn hold(handle: u32) {
-    with_tab(handle, |tab| json!(tab.hold()));
+    let out = TABS.with_borrow(|tabs| {
+        let tab = tabs.get(handle as usize).and_then(Option::as_ref)?;
+        Some(serde_json::to_vec(&tab.hold()).expect("keys and digests serialise"))
+    });
+    match out {
+        Some(bytes) => IO.set(bytes),
+        None => error("no such tab"),
+    }
 }
 
 /// What to ship on connecting: `{"ups"}`, or `{"restored"}` if the brain
