@@ -422,8 +422,8 @@ const init = (clock) => `(() => {
   const stages = window.__stages = { open: [], down: [], changed: [] };
   const P = JSON.parse;
   let parsing = null;
-  JSON.parse = (...a) => { const v = P(...a); if (parsing) { parsing.at(-1).ms += performance.now() - parsing.at(-1).t; parsing = null; } return v; };
-  const timed = (name, f) => (...a) => { const t = performance.now(); const r = f(...a); const ms = performance.now() - t; stages[name].push({ ms, wasm: ms, t: performance.now() }); if (name === "changed") parsing = stages.changed; return r; };
+  JSON.parse = (...a) => { const v = P(...a); if (parsing) { parsing.at(-1).ms += performance.now() - parsing.at(-1).t; parsing = null; console.timeStamp("tojs-end"); } return v; };
+  const timed = (name, f) => (...a) => { if (name === "changed") console.timeStamp("tojs"); const t = performance.now(); const r = f(...a); const ms = performance.now() - t; stages[name].push({ ms, wasm: ms, t: performance.now() }); if (name === "changed") parsing = stages.changed; return r; };
   const I = WebAssembly.instantiateStreaming;
   WebAssembly.instantiateStreaming = async (...a) => {
     const r = await I(...a), x = r.instance.exports;
@@ -692,7 +692,13 @@ async function openIn(context, msg, clock) {
   const within = tops.filter((t) => t.end <= end);
   const longest = within.reduce((a, t) => (t.cpu > a.cpu ? t : a));
   const what = [...new Set(events.filter((e) => e.ts >= longest.ts && e.ts < longest.end && e.tid === longest.e.tid && e.ph === "X" && e.dur > 8000 && e !== longest.e).map((e) => e.args?.data?.functionName || e.name))].slice(0, 4).join(", ");
+  // The collector's time while rows reach JS each time: an incremental
+  // mark finished there (it starts once the page and the wasm's memory
+  // pass V8's first global limit) makes the stage tens of ms slower.
+  const stamps = all.filter((e) => e.name === "TimeStamp" && e.args?.data?.message?.startsWith("tojs")).map((e) => [e.args.data.message, e.ts]);
+  const gc = stamps.flatMap(([m, a], i) => m === "tojs" && stamps[i + 1]?.[0] === "tojs-end" ? [all.filter((e) => e.ph === "X" && /^(MajorGC|MinorGC|V8.GC_MC_INCREMENTAL)$/.test(e.name) && e.ts >= a && e.ts < stamps[i + 1][1]).reduce((t, e) => t + e.dur / 1000, 0)] : []);
   const stages = await evaluate(tab.S, "JSON.stringify({ ...Object.fromEntries(Object.entries(__stages).map(([k, v]) => [k, v.map((x) => x.ms)])), wasm: __stages.changed.map((x) => x.wasm) })").then(JSON.parse);
+  stages.gc = gc;
   return { tab, map: await evaluate(tab.S, "window.__mapDrawn ?? null"), longest: longest.cpu, what, stages };
 }
 // What the page in `tab` kept on the device: each name and its size.
@@ -716,7 +722,7 @@ async function opens(stream) {
   const warm = await openIn(context, msg, last);
   console.log(`  warm: map drawn ${f(warm.map)} after the navigation began; longest task ${f(warm.longest)} (${warm.what})`);
   const ms = (xs) => xs.map((x) => x.toFixed(0)).join(", ") || "none";
-  for (const [name, o] of [["cold", cold], ["warm", warm]]) console.log(`  ${name} stages, ms: wasm open ${ms(o.stages.open)}; wasm reads a message ${ms(o.stages.down)}; rows to JS ${ms(o.stages.changed)} (of which the wasm ${ms(o.stages.wasm)})`);
+  for (const [name, o] of [["cold", cold], ["warm", warm]]) console.log(`  ${name} stages, ms: wasm open ${ms(o.stages.open)}; wasm reads a message ${ms(o.stages.down)}; rows to JS ${ms(o.stages.changed)} (of which the wasm ${ms(o.stages.wasm)}, the collector ${ms(o.stages.gc)})`);
   // The warm open's first rows: the kept ones, read as the tab opens and
   // handed to the page before its link brings anything.
   const [wasm, toJs] = [warm.stages.open[0] ?? Infinity, warm.stages.changed[0] ?? Infinity];
