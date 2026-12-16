@@ -17,7 +17,7 @@ mkdir -p "$dir"
 chat=$(drive chat engineer "$dir" "Spawn one scope of two forks at once. Fork \`alpha\`: run \`date +%N\` and end with a report that says 'The codeword is ' followed by that number. Fork \`beta\`: its sibling \`alpha\` reports a codeword; beta must not be told it. Beta reads alpha's report the way its instructions say to read another agent's work (retrying every 15 seconds until alpha has reported), and reports the codeword and the exact commands it ran. Then end with both results.")
 drive settle "$chat" --timeout 300 >/dev/null
 drive log "$chat"
-face=https://localhost:$port
+face=http://127.0.0.1:$port
 echo "== the line in the agent's system prompt"
 curl -s "$face/context/$chat" | jq -r '.[0].system' | grep -o "To read another agent's work[^\"]*"
 echo "== curl -s '$face/find?q=codeword+is'"

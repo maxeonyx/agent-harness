@@ -39,7 +39,7 @@ drive settle "$a" >/dev/null
 # A leg's key is <task>/<began>[:<entry>]: tasks by name (the chat is A),
 # entries cut to 8 characters.
 legs() {
-  curl -sk "https://localhost:$port/view" | jq -r --arg a "$a" '
+  curl -s "http://127.0.0.1:$port/view" | jq -r --arg a "$a" '
     [.rows[] | .Task? | select(.)] as $tasks |
     ($tasks | map({key: .id, value: (if .id == $a then "A" else .name end)}) | from_entries) as $names |
     def cut: gsub("(?<x>[0-9a-f]{8})[0-9a-f]{56}"; .x) |
@@ -59,4 +59,4 @@ port=$(cat "$at/port")
 legs >"$at/legs-after.txt"
 if cmp -s "$at/legs-before.txt" "$at/legs-after.txt"; then echo "the legs are identical"; else diff "$at/legs-before.txt" "$at/legs-after.txt"; exit 1; fi
 echo
-echo "Open https://mx-hv-mj.local:$port/#$a; end it with: node dev/drive.mjs down --brain legs"
+echo "Open http://localhost:$port/#$a; end it with: node dev/drive.mjs down --brain legs"

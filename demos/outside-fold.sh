@@ -43,13 +43,13 @@ mkdir -p "$at/limbs"
 ln -sf "$PWD/target/release/examples/reader-limb" "$at/limbs/harness-limb"
 inbox=$PWD/$at/inbox.jsonl
 : >"$inbox"
-reader=$(jq -cn --arg inbox "$inbox" '{reads: [{source: "github.com", every: 600000}, {source: "claude-code.mc-wsl-fd", every: 600000}, {source: "tracker.example", every: 4000}], inbox: $inbox}')
+reader=$(jq -cn --arg inbox "$inbox" '{reads: [{source: "github.com", every: 600000}, {source: "claude-code.demo-box", every: 600000}, {source: "tracker.example", every: 4000}], inbox: $inbox}')
 up() { drive up scripted --limbs "$PWD/$at/limbs" --offer "reader=$reader" >/dev/null; }
 
 view() {
   local port
   port=$(cat "$at/port")
-  curl -sk "https://127.0.0.1:$port/view" | jq '.rows.harness.Harness.outside'
+  curl -s "http://127.0.0.1:$port/view" | jq '.rows.harness.Harness.outside'
 }
 # The outside row, once the jq test `$1` holds of it.
 until_view() {
@@ -173,7 +173,7 @@ echo "github.com partly seen; every thing it holds still fresh"
 
 echo
 echo "== A transcript's watermark with two of Max's sayings, and a person Max states"
-say '{tail: {log: "claude-code.mc-wsl-fd/session:0f1e2d3c", said: [
+say '{tail: {log: "claude-code.demo-box/session:0f1e2d3c", said: [
   {words: "Can you check 12?", at: 1796700000000, entry: "u1"},
   {words: "Sam is sam-example on GitHub.", at: 1796700060000, entry: "u2"}]}}'
 until_view '.tails | length == 1' >/dev/null

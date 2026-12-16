@@ -36,8 +36,7 @@
 #   later: no fact added;
 # - a message appended to the OpenCode session while it runs: one added;
 # - B deleted from the mirror: its saying stays.
-# Free: no model. On a machine whose face certificate names `localhost`,
-# run it with DRIVE_HOST=localhost.
+# Free: no model.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
@@ -159,7 +158,7 @@ up
 view() {
   local port
   port=$(cat "$at/port")
-  curl -sk "https://127.0.0.1:$port/view" | jq -c '.rows.harness.Harness.outside | {sayings,
+  curl -s "http://127.0.0.1:$port/view" | jq -c '.rows.harness.Harness.outside | {sayings,
     logs: [.tails[] | {log, upto}], refused: (.refused | length),
     health: [.health[] | select(.source | endswith(".demo-box")) | {source, unread}]}'
 }

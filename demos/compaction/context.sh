@@ -3,7 +3,7 @@
 # role, who wrote its blocks, and its text, cut. Usage: context.sh PORT
 set -euo pipefail
 port=$1
-c() { curl -sS --resolve "mx-hv-mj.local:$port:127.0.0.1" "https://mx-hv-mj.local:$port$1"; }
+c() { curl -sS "http://127.0.0.1:$port$1"; }
 head=$(c /view | jq -r '.rows[] | .Task // empty | select(.owner == null) | .head')
 c "/context/$head" | jq -r '.[] |
   if .role == "root" then "root      \(.model)"

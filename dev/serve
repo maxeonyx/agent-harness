@@ -73,9 +73,9 @@ ln -sfn "$build" "$data/build"
 "$build/bin/harness-limb" start "$unit" "$build/bin/harness-brain" \
     --db "$data/brain.sqlite" --port "$port" --roles "$build/roles" "$@"
 
-url=https://mx-hv-mj.local:$port/
+url=http://localhost:$port/
 for _ in $(seq 120); do
-    source=$(curl -sk --max-time 2 "https://localhost:$port/view" | jq -r .rows.harness.Harness.source 2>/dev/null) || true
+    source=$(curl -s --max-time 2 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source 2>/dev/null) || true
     if [[ $source == "$commit" ]]; then
         echo "$name runs $commit at $url"
         exit 0

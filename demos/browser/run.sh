@@ -17,7 +17,7 @@ trap 'drive down' EXIT
 drive down --wipe
 drive up "${MODEL:-sonnet/low}"
 port=$(cat "$at/port")
-c() { curl -sS --resolve "mx-hv-mj.local:$port:127.0.0.1" "https://mx-hv-mj.local:$port$1"; }
+c() { curl -sS "http://127.0.0.1:$port$1"; }
 root='.rows[] | .Task // empty | select(.owner == null)'
 waits_on_max() { [ "$(c /view 2>/dev/null | jq -r "$root | .waiting.kind")" = max ]; }
 

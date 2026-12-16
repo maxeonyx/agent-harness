@@ -109,7 +109,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
   - The old path, rebasing the running process's own command line (`args: None`), stands beside the explicit one with no removal condition.
   - "Opened" is judged by the inode of the `build` link changing, which couples `limb-builds` to how the brain stages its link.
 - **No go-back button after a relaunch** (`face-web/src/page/builds.js:19`).
-- **TLS certificate path and bind address are hard-wired** (`brain/src/main.rs:213-219,245`).
+- **The rehearsal drops why `act` refused a chat.** `Rehearsal::chat` (`limb-builds/src/relaunch.rs`) keeps only `act`'s stdout, so a refusal reads "refused a chat:" with nothing after it, as when the main build's `act` failed its certificate check on a rollback on 16 Dec.
 - **A missing limb at relaunch fails a task permanently,** where it should wait, as a signed-out login does (`Hold::SignedOut`).
 
 ## Max and his attention (S6)
@@ -134,6 +134,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **The armed Send pill overlaps the last staged part's ×.** While anything is staged, Send is a pill about 80px wide, but the field's right gutter (`.compose .field`, 52px) is sized for the 40px round Send. Once the staged parts make the field taller than the button column, the pill covers the bottom 2px of the last single-line part's ×; seen in an existing chat with three parts, and on a phone. A tap at the ×'s bottom edge could send instead of taking the words back. Keep the pill clear of the parts while it is armed.
 - **A text CRDT for drafts** edited on two devices; today a conflict opens a second draft.
 - **The attach button** needs a real design.
+- **Spawn pills still show the role's letter.** A blob's centre shows its role's icon (`ROLE` in `face-web/src/page/blobs.js`), but the pills a spawn shows in the chat log draw `glyph(m)`, the first letter, in a coloured dot (`face-web/src/page/log.js:741`). The role's mark should live in one place, and a pill show the same icon as the role's blob.
 - **The usage pill is lowercase:** "no reading yet · click to refresh" and "as of …" (`face-web/src/page/chrome.js:77`).
 - **Notifications on a closed app** (Web Push): "Nah, dw about push notifications on android - but a good feature for later!!"
 - **`/view` has no running-tasks field.**
@@ -151,7 +152,8 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **What a new layout still costs the page's thread.** Layouts are laid in workers (`layout-worker.js`), lines' paths included, but on the phone profile (CPU 4x) a new leg in the biggest project still costs a 50 ms task when its layout lands (reading the answer about 18, `place` and `drawMap` the rest) and a 75 ms frame after it: `drawEdges` sharing out and drawing that project's lines again (`shareOut`, `drawShare`, `gear`, about 36), then the browser parsing the new paths and committing (about 35). The open costs a 500 ms task (the wasm's View and the whole derive), then, once every layout has landed, a 150 ms task and a 240 ms frame drawing the whole map (`demos/app-perf/deltas.mjs`, class `load`).
 - **A warm open waits for its layouts.** Each open lays every project out again in the workers, so the map appears about 0.7 s after the View on the phone profile. Storing laid layouts by their input string (`sig`, in `face-web/src/page/map.js`) in IndexedDB would let a warm open draw the map at once, laying out only what changed since.
 - **`compose.js` reads `innerWidth`/`innerHeight` directly** (`face-web/src/page/compose.js`, placing the suggestion list) where the rest of the page reads `windowSize` from `base.js`.
-- **Rough edges.** The TLS listener polls every 20 ms (`face-web/src/lib.rs:134`); the token sum is written out in four places; `Wiring` is full of `Option`s.
+- **Home's Edge reaches only the `home` brain.** Brains listen on 127.0.0.1, and home's Caddy fronts only `home` and the dashboard, so Edge on the Windows host opens no other brain, and the dashboard's links to them open only inside the VM. One path rule would reach any: the face and the dashboard work under any path prefix (every absolute URL in the page made relative: `head.html`, `tail.html`, `chrome.js`, `tab.js`, `compose.js`, `log.js`), the dashboard links `/PORT/`, and Caddy routes `https://HOST/PORT/` to `127.0.0.1:PORT` for ports 4320-4499.
+- **Rough edges.** A link polls every 20 ms (`TURN`, `face-web/src/lib.rs`); the token sum is written out in four places; `Wiring` is full of `Option`s.
 
 ## Provider and cache
 

@@ -24,7 +24,7 @@ mkdir -p "$at/dir"
 cp -r roles "$at/roles"
 drive up --roles "$at/roles"
 port=$(cat "$at/port")
-view() { curl -sk "https://127.0.0.1:$port/view"; }
+view() { curl -s "http://127.0.0.1:$port/view"; }
 
 f="$(tool bash '{command: "sleep 6", summary: "work for six seconds"}')
 $(tool compact_and_continue '{carry: "say f carried on.", summary: "carry on afresh"}')"
@@ -46,4 +46,4 @@ drive log "$(task f)"
 echo "== the brain on f's compaction"
 grep -E "refused its own batch|failing" "$at/brain.log" || echo "(nothing refused)"
 echo
-echo "Open https://mx-hv-mj.local:$port/#$lead; end it with: node dev/drive.mjs down --brain fresh"
+echo "Open http://localhost:$port/#$lead; end it with: node dev/drive.mjs down --brain fresh"

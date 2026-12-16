@@ -16,7 +16,7 @@ drive down --wipe
 drive up
 mkdir -p "$at/dir"
 port=$(cat "$at/port")
-kinds() { curl -sk "https://localhost:$port/view" | jq -c '[.rows[] | objects | .Task? // empty | {(.name[0:12]): .waiting.kind}] | add'; }
+kinds() { curl -s "http://127.0.0.1:$port/view" | jq -c '[.rows[] | objects | .Task? // empty | {(.name[0:12]): .waiting.kind}] | add'; }
 
 id=$(drive chat chat "$PWD/$at/dir" 'tool spawn {"fork":[{"name":"streamer","mandate":"slow 2500 tool bash {\"command\":\"echo hi\",\"summary\":\"Say hi\"}\nsay streamer done"},{"name":"sleeper","mandate":"tool bash {\"command\":\"sleep 15\",\"summary\":\"Sleep a while\"}\nsay sleeper done"}]}
 say parent done')

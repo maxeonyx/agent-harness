@@ -83,9 +83,10 @@
 //! relayed to Anthropic's speech-to-text endpoint, the transcript arriving in
 //! the box as editable text.
 //!
-//! Transport is std's TCP, rustls, one static page and the tab's wasm,
-//! built from `harness-face-tab` by this crate's build script; the
-//! sockets are WebSockets (tungstenite, without its TLS).
+//! Transport is std's TCP, plain HTTP on loopback behind a proxy that
+//! terminates TLS ([`serve`]), one static page and the tab's wasm, built
+//! from `harness-face-tab` by this crate's build script; the sockets are
+//! WebSockets (tungstenite, without its TLS).
 //!
 //! **One build per page.** The document (`/`) is never stored by a browser
 //! or a proxy. Everything it runs, the modules `page/*.js` and the tab's
@@ -123,7 +124,7 @@
 //!   participant api as Anthropic voice_stream
 //!   participant brain as The brain
 //!   page->>page: Max presses the microphone: the page makes 16-bit PCM<br/>compose.js dictate: getUserMedia, an AudioWorklet
-//!   page->>face: open the dictation socket<br/>wss /dictation?rate=Hz: Face::dictate
+//!   page->>face: open the dictation socket<br/>/dictation?rate=Hz: Face::dictate
 //!   Note over page: what the microphone hears while the socket opens is held, and sent first once it is open
 //!   face->>api: open the speech stream with the login's token, and keep it alive<br/>Dictation::relay, session, connect: wss, KeepAlive
 //!   face-->>page: listening
@@ -154,8 +155,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io::{self, ErrorKind, Write};
-use std::net::{IpAddr, Ipv4Addr, TcpListener};
-use std::path::{Path, PathBuf};
+use std::net::TcpListener;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
@@ -272,8 +273,8 @@ struct Shown {
 }
 
 /// How long a link waits for its tab before looking for something to
-/// ship it. A synchronous TLS socket cannot be read on one thread and
-/// written on another, so a link takes turns.
+/// ship it. A WebSocket is read and written through one `&mut`, so a link
+/// takes turns.
 const TURN: Duration = Duration::from_millis(20);
 /// How long a link stays quiet before it ships a keepalive: an empty text
 /// message, which the page reads as proof the link is alive.
@@ -1137,76 +1138,30 @@ const TAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tab.wasm"));
 /// The face's icon, for its web app manifest (`page/manifest.webmanifest`).
 const ICON: &[u8] = include_bytes!("icon.png");
 
-/// The TLS configuration for a PEM certificate chain and key.
-pub fn tls(cert: &Path, key: &Path) -> io::Result<Arc<rustls::ServerConfig>> {
-    use rustls::pki_types::pem::PemObject;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let invalid = |e: rustls::pki_types::pem::Error| io::Error::new(io::ErrorKind::InvalidData, e);
-    let chain = CertificateDer::pem_file_iter(cert)
-        .map_err(invalid)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)?;
-    let key = PrivateKeyDer::from_pem_file(key).map_err(invalid)?;
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(io::Error::other)?
-    .with_no_client_auth()
-    .with_single_cert(chain, key)
-    .map_err(io::Error::other)?;
-    Ok(Arc::new(config))
-}
-
-/// Serve the face over HTTPS, a thread per connection, until the listener
-/// fails or the face is closed ([`Face::close`]); then return once every
-/// open connection has ended. Only this host and the peers `allow` admits
-/// may connect.
-pub fn serve<S: Source>(
-    face: &Face<S>,
-    listener: TcpListener,
-    tls: Arc<rustls::ServerConfig>,
-    allow: impl Fn(IpAddr) -> bool,
-) -> io::Result<()> {
+/// Serve the face over plain HTTP, a thread per connection, until the
+/// listener fails or the face is closed ([`Face::close`]); then return once
+/// every open connection has ended.
+///
+/// Only this machine may connect: anyone else reaches the face through a
+/// proxy on it. The listener a handover passes on may be bound to every
+/// interface, so this is checked for each connection.
+pub fn serve<S: Source>(face: &Face<S>, listener: TcpListener) -> io::Result<()> {
     thread::scope(|s| {
         loop {
             let (tcp, peer) = listener.accept()?;
-            let local = tcp.local_addr()?.ip();
-            if !(peer.ip().is_loopback() || peer.ip() == local || allow(peer.ip())) {
+            if !peer.ip().is_loopback() {
                 continue;
             }
-            let tls = Arc::clone(&tls);
             s.spawn(move || {
                 tcp.set_read_timeout(Some(Duration::from_secs(10))).ok();
                 tcp.set_write_timeout(Some(Duration::from_secs(30))).ok();
-                let Ok(connection) = rustls::ServerConnection::new(tls) else {
-                    return;
-                };
-                // A closed tab or a failed handshake ends only this connection.
-                let mut stream = rustls::StreamOwned::new(connection, tcp);
-                if face.handle(&mut stream).is_ok() {
-                    stream.conn.send_close_notify();
-                    let _ = stream.flush();
-                }
+                // A closed tab ends only this connection.
+                let _ = face.handle(tcp);
             });
             // The listener may be another brain's too: it takes the rest.
             if face.closed.load(Ordering::SeqCst) {
                 return Ok(());
             }
         }
-    })
-}
-
-/// The IPv4 gateway of this machine's default route: on a Hyper-V guest,
-/// the Windows host. Read from `/proc/net/route`, so Linux only.
-pub fn default_gateway() -> Option<Ipv4Addr> {
-    let routes = std::fs::read_to_string("/proc/net/route").ok()?;
-    routes.lines().skip(1).find_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.get(1) != Some(&"00000000") {
-            return None;
-        }
-        let gateway = u32::from_str_radix(fields.get(2)?, 16).ok()?;
-        Some(Ipv4Addr::from(gateway.to_le_bytes()))
     })
 }

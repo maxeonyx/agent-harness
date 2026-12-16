@@ -2,7 +2,7 @@
 
 The `home` brain (`dev/serve home 4320`) is the deployed one. Cloudflare's tunnel on this machine carries `harness.maxeonyx.com` to it, with Cloudflare Access in front, and Chrome on Android installs the face as an app.
 
-`demos/deploy/run.sh` shows the face as the phone reaches it, on the scripted model, free, in about 30 s: a test brain behind `access.mjs`, a stand-in for the tunnel and Access that terminates TLS on another port and checks the brain's certificate as cloudflared does. On a phone-sized Chromium it prints Chrome's installability errors (none: `{"installabilityErrors":[]}`), then expires the session and shows the page leaving for the login (`302 GET /wiring`, `302 GET /`).
+`demos/deploy/run.sh` shows the face as the phone reaches it, on the scripted model, free, in about 30 s: a test brain behind `access.mjs`, a stand-in for the tunnel and Access that terminates TLS on another port and forwards to the brain over plain HTTP, as cloudflared does. On a phone-sized Chromium it prints Chrome's installability errors (none: `{"installabilityErrors":[]}`), then expires the session and shows the page leaving for the login (`302 GET /wiring`, `302 GET /`).
 
 ## The tunnel
 
@@ -10,10 +10,10 @@ The `home` brain (`dev/serve home 4320`) is the deployed one. Cloudflare's tunne
 
 ```yaml
   - hostname: harness.maxeonyx.com
-    service: https://localhost:4320
+    service: http://127.0.0.1:4320
 ```
 
-It needs no `noTLSVerify`: the brain serves `~/.config/dev-certs/shared-local/wildcard-local.crt`, which names `localhost`, and its CA is in the system's trust store, which cloudflared uses. `curl https://localhost:4320/wiring`, with no `-k`, answers 200. WebSockets (`/link`, `/dictation`) pass through the tunnel with no setting.
+Cloudflare terminates TLS; the brain serves plain HTTP on loopback, and `curl http://127.0.0.1:4320/wiring` answers 200. WebSockets (`/link`, `/dictation`) pass through the tunnel with no setting.
 
 ## Access
 
@@ -24,7 +24,7 @@ A self-hosted application for `harness.maxeonyx.com`, the whole domain with no p
 
 ## Who else can reach the brain
 
-The brain listens on every interface, but answers only this machine (so the tunnel) and the Windows host (the default route's gateway, so `https://mx-hv-mj.local:4320` from Edge). Every other peer on the network is dropped before TLS, so nothing on the LAN gets around Access.
+The brain listens on 127.0.0.1 and answers only this machine, so nothing on the network gets around Access. Anything else reaches it through a proxy on this machine that terminates TLS: the tunnel, or a Caddy whose config lives on the machine.
 
 ## On the phone
 

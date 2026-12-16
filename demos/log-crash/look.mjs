@@ -17,8 +17,7 @@ const args = process.argv.slice(2);
 const at = args.indexOf("--break");
 const sabotage = at === -1 ? null : args.splice(at, 2)[1];
 const [port, chat, width, shot, ...words] = args;
-const base = `https://localhost:${port}`;
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+const base = `http://127.0.0.1:${port}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const cache = path.join(process.env.HOME, ".cache/ms-playwright");
@@ -26,7 +25,7 @@ const build = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort
 const profile = fs.mkdtempSync(path.join(path.dirname(shot), "chrome-"));
 const phone = +width < 600, height = phone ? 844 : 1000;
 const proc = spawn(process.env.CHROME ?? path.join(cache, build, "chrome-linux64/chrome"), [
-  "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--ignore-certificate-errors",
+  "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
   "--no-first-run", "--password-store=basic", "--hide-scrollbars", `--window-size=${width},${height}`, "about:blank",
 ], { stdio: "ignore" });
 const portFile = path.join(profile, "DevToolsActivePort");

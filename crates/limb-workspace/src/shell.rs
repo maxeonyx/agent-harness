@@ -54,7 +54,8 @@ pub fn unit(call: CallId) -> String {
 
 /// Every agent's slice, `harness-<task>.slice`, sits in `harness.slice`.
 /// Make what runs there yield to the brains and the tunnel the page comes
-/// through: a fifth of their CPU share, and its memory reclaimed before
+/// through: a fifth of their CPU share, a tenth of their disk share where
+/// the host enforces it (`dev/host-io`), and its memory reclaimed before
 /// theirs once it passes 60% of the machine's. Agents' builds and copies
 /// had swapped the live brain out and stalled the disk for tens of
 /// seconds, dropping Max's page and dictation. For the user manager's
@@ -65,7 +66,7 @@ pub fn yield_to_the_harness() {
     }
     let set = std::process::Command::new("systemctl")
         .args(["--user", "set-property", "--runtime", "harness.slice"])
-        .args(["CPUWeight=20", "MemoryHigh=60%"])
+        .args(["CPUWeight=20", "IOWeight=10", "MemoryHigh=60%"])
         .output();
     match set {
         Ok(out) if out.status.success() => {}

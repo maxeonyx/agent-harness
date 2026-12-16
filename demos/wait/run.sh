@@ -52,6 +52,6 @@ echo "== $(at) b started a turn, it reviewed b; c started another, it reviewed c
 drive log "$chat"
 echo "== its joins on the map: where each fork's result came back into its context"
 port=$(cat .drive.ignore/wait/port)
-curl -sk "https://localhost:$port/view" | jq -r --arg c "task:$chat" '
+curl -s "http://127.0.0.1:$port/view" | jq -r --arg c "task:$chat" '
   .rows as $r | $r[$c].Task.legs[] | select(.began == "join")
   | "join at \(.at / 1000 | localtime | strftime("%T")) takes in " + ([.on[1:][] | .leg | split("/")[0] | $r["task:" + .].Task.name] | join(", "))'

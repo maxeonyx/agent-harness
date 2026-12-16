@@ -25,7 +25,7 @@ drive up >/dev/null
 cargo build -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@"; }
-kind() { curl -sk "https://localhost:$port/view" | jq -r --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id) | .waiting.kind'; }
+kind() { curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id) | .waiting.kind'; }
 mkdir -p "$at/work"
 
 echo "== Stop: a reply streams; Max writes, then stops it"
@@ -62,4 +62,4 @@ echo "an interrupt with nothing unread:"
 act interrupt "$c" || true
 
 echo
-echo "Open https://mx-hv-mj.local:$port/ (Stop #$s, Interrupt #$i, Mid-call #$c); end it with: node dev/drive.mjs down --brain stop-interrupt"
+echo "Open http://localhost:$port/ (Stop #$s, Interrupt #$i, Mid-call #$c); end it with: node dev/drive.mjs down --brain stop-interrupt"

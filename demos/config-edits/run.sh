@@ -15,9 +15,9 @@ node dev/drive.mjs up --brain config-edits --roles "$roles"
 port=$(cat .drive.ignore/config-edits/port)
 index() { # whether a chat's root offers `check`
   local view head
-  view=$(curl -sk "https://127.0.0.1:$port/view")
+  view=$(curl -s "http://127.0.0.1:$port/view")
   head=$(jq -r ".rows[\"task:$1\"].Task.head" <<<"$view")
-  if curl -sk "https://127.0.0.1:$port/context/$head" | jq -r '.[0].system | tostring' | grep -q 'check: When work'; then
+  if curl -s "http://127.0.0.1:$port/context/$head" | jq -r '.[0].system | tostring' | grep -q 'check: When work'; then
     echo "$2: its root offers check"
   else
     echo "$2: its root does not offer check"

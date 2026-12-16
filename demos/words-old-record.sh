@@ -19,8 +19,6 @@
 # - rolled back to the old importer, which states its older reading of
 #   every send again, his words stay as they were.
 # Free: no model, but the first run builds the old limb (a few minutes).
-# On a machine whose face certificate names `localhost`, run it with
-# DRIVE_HOST=localhost.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
@@ -64,7 +62,7 @@ done
 
 offer=$(jq -cn --arg p "$root/projects" '{projects: $p, machine: "demo-box"}')
 view() {
-  curl -sk "https://127.0.0.1:$(cat "$at/port")/view" |
+  curl -s "http://127.0.0.1:$(cat "$at/port")/view" |
     jq -c '.rows.harness.Harness.outside | {sayings, whose: .whose["claude-code.demo-box"]}'
 }
 until_view() {

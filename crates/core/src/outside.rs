@@ -63,7 +63,7 @@ use crate::id::{EventId, TaskId, Timestamp, ValueId};
 /// **Concept.** The unit a reader reads and that can be signed out, rate
 /// limited or blind as a whole: `github.com`, `tickets.example` (the ticket
 /// system through Max's MCP server), `calendar.example`, `claude.ai` (the
-/// usage meter), `claude-code.mc-wsl-fd` (one machine's Claude Code
+/// usage meter), `claude-code.HOST` (one machine's Claude Code
 /// transcripts), `harness.local` (a brain's own chats, [`Source::here`]). The name is the
 /// system's, never the limb's or the reader's, so a thing keeps its
 /// identity when its reader moves to another limb (software concern 31).
@@ -253,7 +253,7 @@ pub struct Reading {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tail {
     /// The log, the same thing a [`crate::words::Place`] names:
-    /// `claude-code.mc-wsl-fd/session:<session id>`. A session id, not a
+    /// `claude-code.HOST/session:<session id>`. A session id, not a
     /// path, since Claude Code moves files.
     pub thing: Thing,
     pub upto: Prefix,

@@ -27,8 +27,7 @@
 #   the one before it arrives, the log is held at it, with the brain's
 #   reason in /view, and the one after waits; rewriting the file without
 #   it lets the log go on.
-# Free: the chat runs on the scripted model. On a machine whose face
-# certificate names `localhost`, run it with DRIVE_HOST=localhost.
+# Free: the chat runs on the scripted model.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 drive() { node dev/drive.mjs "$1" --brain words "${@:2}"; }
@@ -80,7 +79,7 @@ up
 view() {
   local port
   port=$(cat "$at/port")
-  curl -sk "https://127.0.0.1:$port/view" | jq -c '.rows.harness.Harness.outside | {sayings, tails: [.tails[] | {log, upto}], refused,
+  curl -s "http://127.0.0.1:$port/view" | jq -c '.rows.harness.Harness.outside | {sayings, tails: [.tails[] | {log, upto}], refused,
     unread: [.sweeps[].sweep.outcome.Read.unread // [] | .[] | {log: "\(.[0].source)/\(.[0].kind):\(.[0].name)", why: .[1]}],
     health: [.health[] | select(.source | startswith("claude-code.")) | {source, unread}]}'
 }

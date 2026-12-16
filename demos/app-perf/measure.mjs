@@ -29,8 +29,7 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
 const pageDir = opt("--page", null) && path.resolve(opt("--page"));
 const only = opt("--only", null), runs = +opt("--runs", 1);
-const HOME = process.env.BRAIN ?? "https://localhost:4320";
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 
 const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.css", "card.css", "sheet.css", "compose.css", "phone.css", "body.html", "tail.html"];
 // DIR's page goes under the brain's own build, which the tab checks against

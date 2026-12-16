@@ -49,7 +49,7 @@ drive settle "$chat" >/dev/null
 drive log "$chat" | grep "Delivered"
 told=$(date +%s)
 port=$(cat .drive.ignore/messages/port)
-view() { curl -sk "https://127.0.0.1:$port/view"; }
+view() { curl -s "http://127.0.0.1:$port/view"; }
 kid_id=$(view | jq -r '.rows | to_entries[] | select(.value.Task.name? == "kid") | .value.Task.id')
 until drive log "$kid_id" | grep -q "^agent: Heard you, owner"; do sleep 1; done
 echo "== $(at) kid read it $(($(date +%s) - told)) s after it was told:"

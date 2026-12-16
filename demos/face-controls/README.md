@@ -4,7 +4,7 @@
 demos/face-controls/run.sh
 ```
 
-It starts a real brain run (every role on Sonnet at low effort, `--model sonnet/low`; `MODEL=haiku` for another) on the brain demo's scratch repo and mandate (`demos/brain/scratch.sh`, `demos/brain/mandate.md`), then drives it as Max, only from one tab: a replica on the face's link, `wss://…/link?replica=<id>`, played by the same `Tab` the page runs as wasm. Watch it at https://mx-hv-mj.local:4400 while it runs (another port: `PORT=…`). It takes about two minutes and ends when the root has its result. The script is `crates/brain/examples/face_controls.rs`; its files are in `target/face-controls-demo`.
+It starts a real brain run (every role on Sonnet at low effort, `--model sonnet/low`; `MODEL=haiku` for another) on the brain demo's scratch repo and mandate (`demos/brain/scratch.sh`, `demos/brain/mandate.md`), then drives it as Max, only from one tab: a replica on the face's link, `ws://127.0.0.1:PORT/link?replica=<id>`, played by the same `Tab` the page runs as wasm. Watch it at http://localhost:4400 while it runs (another port: `PORT=…`). It takes about two minutes and ends when the root has its result. The script is `crates/brain/examples/face_controls.rs`; its files are in `target/face-controls-demo`.
 
 What it does, in order:
 
@@ -40,7 +40,7 @@ A run on Sonnet at low effort at 04:05 NZDT on 2026-10-18, on port 4377:
 
 ```
   brain launched (pid 2328588), log target/face-controls-demo/brain.log
-  watch it at https://mx-hv-mj.local:4377
+  watch it at http://localhost:4377
   tab: tab 91f6d8960a1afee1 linked
   tab: Max starts a chat in /home/maxeonyx/agent-harness-workspace/agent-harness-r2-retry-same/target/face-controls-demo/repo: "Build textstats with two agents in parallel.\n\nThis repository is a tiny Python package with no code yet; `README.md` says what it should become.\n\nBuild it with two agents working in parallel, in one `spawn` call:\n- a fork of yourself writes `textstats/wordcount.py` and `tests/test_wordcount.py`;\n- a fresh engineer, on the branch `palindromes` in its own clone, writes `textstats/palindromes.py` and `tests/test_palindromes.py`, commits them and pushes the branch.\n\nRead the repository first, so the fork knows what you know; give the fresh engineer everything it needs in its mandate. Each agent runs `./check.sh` before it ends its turn.\n\nWhen both have returned, merge the engineer's branch (`git merge palindromes`), run `./check.sh` yourself, fix anything small, commit everything with git, and end your turn with a short report of what each agent did.\n"
    0.9s  the root task is Build textstats with two agents in

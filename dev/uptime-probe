@@ -38,7 +38,7 @@ units=~/.config/systemd/user
 
 # Status and milliseconds of a GET of $1, and its body in the file $2.
 get() {
-  curl -sk --max-time 5 -o "$2" -w '%{http_code} %{time_total}' "$1" | {
+  curl -s --max-time 5 -o "$2" -w '%{http_code} %{time_total}' "$1" | {
     read -r code seconds
     echo "$code/$(awk -v s="$seconds" 'BEGIN { printf "%d", s * 1000 }')ms"
   }
@@ -54,12 +54,12 @@ probe() {
   local body
   body=$(mktemp "$state/wiring.XXXXXX")
   local face tunnel dictation errors
-  face=$(get https://localhost:4320/wiring "$body" || true)
+  face=$(get http://127.0.0.1:4320/wiring "$body" || true)
   dictation=$(jq -r '.dictation | if . == null then "unknown" else tostring end' "$body" 2>/dev/null || echo unknown)
   rm -f "$body"
   tunnel=$(get https://harness.maxeonyx.com/ /dev/null || true)
   local since=()
-  [ -e "$state/cloudflared.cursor" ] || since=(--since now)
+  [ -e "$state/cloudflared.cursor" ] || since=(-n 0)
   errors=$(journalctl -u cloudflared.service --cursor-file="$state/cloudflared.cursor" "${since[@]}" \
     --no-pager -q -o cat | grep -cE ' (ERR|WRN) ' || true)
   local press=
@@ -88,11 +88,11 @@ Run dev/uptime-probe outages, find the root cause, report it, and stop." \
 # One press of the microphone on the home brain's face, as the page makes
 # it: ok/<ms> once the final text arrives, else fail/<why>, one word.
 press() {
-  NODE_NO_WARNINGS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 node --input-type=module - <<'EOF' 2>/dev/null || echo fail/node
+  NODE_NO_WARNINGS=1 node --input-type=module - <<'EOF' 2>/dev/null || echo fail/node
 const t0 = Date.now();
 const done = (s) => { console.log(s.replace(/\s+/g, "_").slice(0, 200)); process.exit(0); };
 setTimeout(() => done("fail/timeout"), 15000);
-const ws = new WebSocket("wss://localhost:4320/dictation?rate=16000");
+const ws = new WebSocket("ws://127.0.0.1:4320/dictation?rate=16000");
 ws.onopen = () => { for (let i = 0; i < 10; i++) ws.send(new Int16Array(1600).buffer); ws.send("stop"); };
 ws.onmessage = (m) => {
   const d = JSON.parse(m.data);

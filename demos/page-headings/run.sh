@@ -51,7 +51,7 @@ failed=0
 for theme in first second; do
   chat=$(drive chat chat "$dir" "$write")
   drive settle "$chat" --timeout 120
-  look=$(curl -sk "https://localhost:$(cat .drive.ignore/page-headings/port)/view" | jq -r --arg id "$chat" '.rows[] | select(.Task.id == $id) | .Task.look.theme')
+  look=$(curl -s "http://127.0.0.1:$(cat .drive.ignore/page-headings/port)/view" | jq -r --arg id "$chat" '.rows[] | select(.Task.id == $id) | .Task.look.theme')
   echo "== chat $chat wears $look; page_write said:"
   said=$(drive log "$chat" --full | sed -n '/→ page_write/,/→ present/{/→/!p}')
   echo "$said"

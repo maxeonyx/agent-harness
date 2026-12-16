@@ -28,7 +28,7 @@ What it does:
 A run on the scripted model at 10:15 NZDT on 2026-10-18, lines cut at 150 characters. A scripted agent has no thoughts of its own, so each compaction's summary carries the script lines for what follows it: after a compaction the summary is the latest words the model reads. That is why `say …` shows inside the summaries.
 
 ```
-brain compaction on https://mx-hv-mj.local:4420/ (pid 2776219; every role on scripted)
+brain compaction on http://localhost:4420/ (pid 2776219; every role on scripted)
 log …/.drive.ignore/compaction/brain.log
 end it with: node dev/drive.mjs down --brain compaction
 == the agent starts on demos/compaction/script.md, every role on scripted
@@ -79,7 +79,7 @@ To serve the finished run again: node dev/drive.mjs up --brain compaction script
 A run on Sonnet (`MODEL=sonnet/low`) at 10:17 NZDT on 2026-10-18. After Max's answer it reported without compacting, since the answer did not ask it to; the third compaction is its result, in the Done turn.
 
 ```
-brain compaction on https://mx-hv-mj.local:4420/ (pid 2780308; every role on sonnet/low)
+brain compaction on http://localhost:4420/ (pid 2780308; every role on sonnet/low)
 log …/.drive.ignore/compaction/brain.log
 end it with: node dev/drive.mjs down --brain compaction
 == the agent starts on demos/compaction/mandate.md, every role on sonnet/low

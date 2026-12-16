@@ -21,7 +21,7 @@
 // - recorded: the home brain's messages to a tab, `--steps FILE` (default
 //   steps.ignore.jsonl here; `--record SECS`, or no such file, records it
 //   first, for SECS or 60 s, from the home brain at $HOME_BRAIN or
-//   https://localhost:4320, sending nothing, so the brain stores nothing
+//   http://127.0.0.1:4320, sending nothing, so the brain stores nothing
 //   of the link). The clock is each message's
 //   recorded time.
 // - synthetic: episodes made from a saved view (`--view FILE`, default
@@ -97,14 +97,13 @@ const motion = args.includes("--motion");
 const stepsFile = path.resolve(opt("--steps", path.join(here, "steps.ignore.jsonl")));
 const viewFile = path.resolve(opt("--view", path.join(here, "view.ignore.json")));
 const budgets = Object.fromEntries((opt("--budget", "") || "").split(",").filter(Boolean).map((b) => { const [k, v] = b.split("="); if (!(+v > 0)) throw new Error(`--budget ${b}: want CLASS=MS`); return [k, +v]; }));
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 const failures = [];
 const failed = (what) => { failures.push(what); console.log(`  FAIL ${what}`); };
 
 // ─── Inputs ────────────────────────────────────────────────────────────────
 if (opt("--record", null) || !fs.existsSync(stepsFile)) await record(+opt("--record", 60));
 async function record(secs) {
-  const home = process.env.HOME_BRAIN ?? "https://localhost:4320";
+  const home = process.env.HOME_BRAIN ?? "http://127.0.0.1:4320";
   const id = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const lines = [];
   const ws = new WebSocket(`${home.replace(/^http/, "ws")}/link?replica=${id}`);
@@ -443,7 +442,7 @@ for (const s of all) console.log(`stream ${s.name}: ${s.steps.length} Steps (${[
 const ITS = await launch(here);
 const run = (cmd) => execFileSync("node", ["dev/drive.mjs", ...cmd, "--brain", brainName], { cwd: repo, encoding: "utf8" });
 console.log(`brain: ${run(["up"]).split("\n")[0]}`);
-const HOME = `https://localhost:${fs.readFileSync(path.join(repo, ".drive.ignore", brainName, "port"), "utf8").trim()}`;
+const HOME = `http://127.0.0.1:${fs.readFileSync(path.join(repo, ".drive.ignore", brainName, "port"), "utf8").trim()}`;
 const source = await (await fetch(`${HOME}/wiring`)).json();
 console.log(`page from ${repo} (${execFileSync("git", ["-C", repo, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim()}${execFileSync("git", ["-C", repo, "status", "--porcelain", "crates/face-web/src/page"], { encoding: "utf8" }).trim() ? "+dirty" : ""}, build ${source.build}); phone profile, ${motion ? "motion for the cost" : "reduced motion"}; load ${load()}`);
 

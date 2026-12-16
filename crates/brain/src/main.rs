@@ -215,7 +215,7 @@ mod link;
 mod process;
 mod roles;
 
-use std::net::{IpAddr, TcpListener};
+use std::net::TcpListener;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -259,7 +259,7 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
        harness-brain --version
 
   --db DB          the database; a new one is made if none is there
-  --port PORT      where the face is served, over HTTPS
+  --port PORT      where the face is served, over plain HTTP on 127.0.0.1
   --login DB       the database whose claude.ai login to use: the home
                    brain's (~/.local/share/agent-harness/home/brain.sqlite)
                    unless named, so one sign-in serves every brain
@@ -365,6 +365,29 @@ fn passed(pathway: Pathway, took: Duration) {
     outln!("gate: {pathway}: passed in {:.1}s", took.as_secs_f64());
 }
 
+/// Read and write at the lowest best-effort priority on every thread of
+/// this process while `low` (threads started later inherit it), and at the
+/// default again after. A disk scheduler that has no priorities, such as
+/// `none`, ignores it.
+fn yield_the_disk(low: bool) {
+    const ONE_THREAD: libc::c_int = 1; // IOPRIO_WHO_PROCESS
+    const BEST_EFFORT_LOWEST: libc::c_int = (2 << 13) | 7;
+    let priority = if low { BEST_EFFORT_LOWEST } else { 0 };
+    let Ok(threads) = std::fs::read_dir("/proc/self/task") else {
+        return;
+    };
+    for thread in threads.flatten() {
+        if let Some(tid) = thread
+            .file_name()
+            .to_str()
+            .and_then(|t| t.parse::<libc::c_int>().ok())
+        {
+            // SAFETY: ioprio_set takes three integers and touches no memory.
+            unsafe { libc::syscall(libc::SYS_ioprio_set, ONE_THREAD, tid, priority) };
+        }
+    }
+}
+
 fn run() -> Result<(), Failed> {
     let taking = handover::take()?;
     let mut args = std::env::args().skip(1);
@@ -457,6 +480,12 @@ fn run() -> Result<(), Failed> {
     // the scripted model, which sends nothing on the login, so a test
     // brain or a rehearsal's scratch brain on no login runs as before.
     let signed_out = every.as_deref() != Some(SCRIPTED) && !login.signed_in().unwrap_or(true);
+    // A rehearsal and a candidate fold the whole database beside the live
+    // brain, which needs the disk to keep serving Max.
+    let gating = check.is_some() || start == Start::Candidate;
+    if gating {
+        yield_the_disk(true);
+    }
     // An installed start makes a new database if none is there.
     let installed = match (&check, start) {
         (None, Start::Installed) => {
@@ -493,7 +522,7 @@ fn run() -> Result<(), Failed> {
     });
     // A copy of the listener, for the brain this one hands over to.
     let listening = OnceLock::new();
-    let serve = |decider: &schema::Brain<Store>, listener: TcpListener, tls| {
+    let serve = |decider: &schema::Brain<Store>, listener: TcpListener| {
         if let Ok(copy) = listener.try_clone() {
             let _ = listening.set(copy);
         }
@@ -503,13 +532,10 @@ fn run() -> Result<(), Failed> {
             standing: decider.standings().clone(),
         });
         let port = listener.local_addr().map_or(port, |a| a.port());
-        outln!("face: https://mx-hv-mj.local:{port}");
+        outln!("face: http://127.0.0.1:{port}");
         let face = Arc::clone(&face);
-        // The Windows host, read again for each connection: DHCP can move it.
-        let allow =
-            |peer: IpAddr| Some(peer) == harness_face_web::default_gateway().map(IpAddr::V4);
         thread::spawn(move || {
-            if let Err(e) = harness_face_web::serve(&face, listener, tls, allow) {
+            if let Err(e) = harness_face_web::serve(&face, listener) {
                 errln!("harness-brain: the face stopped serving: {e}");
             }
         });
@@ -556,8 +582,7 @@ fn run() -> Result<(), Failed> {
                 signed_out,
                 cap,
             )?;
-            let (listener, tls) = gate::serve(gate::Listen::Port(port))?;
-            serve(&decider, listener, tls);
+            serve(&decider, gate::serve(gate::Listen::Port(port))?);
             (decider, opening)
         }
         None => {
@@ -581,6 +606,9 @@ fn run() -> Result<(), Failed> {
             (decider, opening)
         }
     };
+    if gating {
+        yield_the_disk(false);
+    }
     let inbox = Inbox::new();
     inbox.signals()?;
     face.open(inbox.include());

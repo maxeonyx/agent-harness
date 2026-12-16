@@ -18,7 +18,7 @@ What it printed (04:35 NZDT, 2026-10-18):
   | harness-brain e2619f6d4c85+dirty
   | harness-brain: skipping the record at 9b7455a31a67b526.5: this build cannot read it: unknown variant `Note`, expected one of `Launched`, `Shutdown`, `Task`, ...
   |     0.0s 9b7455a31a67b526.6  brain launched, build 1d0f8bd80eb6
-  | face: https://mx-hv-mj.local:4485
+  | face: http://127.0.0.1:4485
   | harness-brain: SIGTERM: shutting down; requests in flight have 300s to finish (again to stop now)
   |     0.5s 9b7455a31a67b526.7  brain shutting down, within 300s
   | harness-brain: shut down

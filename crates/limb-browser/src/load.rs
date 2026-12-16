@@ -17,10 +17,9 @@ use crate::{cdp, chrome};
 const WITHIN: Duration = Duration::from_secs(30);
 
 /// Load `url` in Playwright's chrome-headless-shell, launched for this
-/// alone with a fresh profile at `profile` and trusting any certificate,
-/// and return each uncaught exception the page throws by `settle` after
-/// its load event, as `{description} at {url}:{line}`. Ends the browser
-/// before it returns.
+/// alone with a fresh profile at `profile`, and return each uncaught
+/// exception the page throws by `settle` after its load event, as
+/// `{description} at {url}:{line}`. Ends the browser before it returns.
 pub fn uncaught(url: &str, profile: &Path, settle: Duration) -> Result<Vec<String>, String> {
     let program = chrome::playwright()
         .ok_or("Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright")?;
@@ -30,7 +29,7 @@ pub fn uncaught(url: &str, profile: &Path, settle: Duration) -> Result<Vec<Strin
         Command::new(&program)
             .arg("--remote-debugging-port=0")
             .arg(format!("--user-data-dir={}", profile.display()))
-            .args(["--ignore-certificate-errors", "--no-first-run"])
+            .arg("--no-first-run")
             // Without it the browser waits on the system keyring, and the
             // page never loads.
             .arg("--password-store=basic")

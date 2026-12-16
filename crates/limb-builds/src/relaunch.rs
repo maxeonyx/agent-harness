@@ -437,7 +437,7 @@ fn rehearse(
 /// `pathway`: than the flag or the line the rehearsal needs of it for that.
 fn predates(help: &str, pathway: Pathway) -> bool {
     let needs = match pathway {
-        Pathway::Page => "--serve",
+        Pathway::Page => "plain HTTP",
         Pathway::RoundTrip(_) => "--limbs",
         Pathway::SignIn => "signed in",
         _ => return false,
@@ -578,18 +578,12 @@ fn check(dir: &Path, next: &[String], copy: &Path, page: bool) -> Result<String,
         }
         return Ok(said);
     }
-    // The port is the face's line's last word.
-    let port = said
+    let url = said
         .lines()
         .find_map(|l| l.strip_prefix("face: "))
-        .and_then(|url| url.rsplit(':').next())
-        .unwrap_or_default()
-        .to_owned();
-    let page = harness_limb_browser::uncaught(
-        &format!("https://localhost:{port}/"),
-        &dir.join("chrome"),
-        PAGE_SETTLES,
-    );
+        .unwrap_or_default();
+    let page =
+        harness_limb_browser::uncaught(&format!("{url}/"), &dir.join("chrome"), PAGE_SETTLES);
     stop(&mut child);
     let pathway = Pathway::Page;
     match page {

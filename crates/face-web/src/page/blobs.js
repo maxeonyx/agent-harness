@@ -1,6 +1,6 @@
 // ─── Blobs: a session's spinner, as metaballs ──────────────────────────────
 // A session drawn as one blob of four balls. The centre ball is the session
-// itself (its role letter); around it sit the model (the Claude mark), tool
+// itself (its role's icon); around it sit the model (the Claude mark), tool
 // calls (a gear) and Max (a microphone). A chat's own spinner can offer Max
 // two more, grown out of the microphone: Stop (a square) and Interrupt (a
 // megaphone); `at` says which ball a point is on. The one it waits on grows out of
@@ -16,8 +16,8 @@
 // Every blob of a layer is drawn in one pass: one WebGL canvas, and one
 // instanced square per blob whose fragment shader computes the field per
 // pixel. Everything in a blob is sized in its own units, so a blob of any
-// size is a scaled copy of every other; below DETAIL css px its icons,
-// letter and dots go, and it is just a blob in its state's colour. Its
+// size is a scaled copy of every other; below DETAIL css px its icons
+// and dots go, and it is just a blob in its state's colour. Its
 // outline is never thinner than a css px, so a small stuck blob still shows
 // red. While Max dictates, the microphone ball swells with his voice, its
 // icon is a recording dot, and a ring pulses out from it. The blobs' state
@@ -39,7 +39,7 @@
 //   const box = blobs.add(56, s);      an empty box the canvas draws a blob in
 //   s.set("streaming"); s.packet();    and the blob follows
 //   s.offer(["stop"]);                 Max's controls it shows
-//   s.dress("O", false, 2);            its letter, whether hollow, its dots
+//   s.dress("engineer", false, 2);     its mark, whether hollow, its dots
 //   s.scaled(72 / 128);                what its host's transform scales it by
 //   blobs.at(box, x, y);               the ball under a client point
 //
@@ -127,7 +127,7 @@ const satOf = (s) => (STATES[s].active in SATS ? STATES[s].active : null);
 // Satellite k's radius and gap as state st sets them.
 const satR = (st, k) => (st.active === SAT_KEYS[k] ? st.size || ACTIVE.r : st.merged ? .12 : IDLE.r);
 const satG = (st, k) => (st.active === SAT_KEYS[k] ? ACTIVE.g : st.merged ? -.45 : st.gap ?? IDLE.g);
-// Each state's hollow colours: no fill, and its icons and letter its edge's.
+// Each state's hollow colours: no fill, and its icons and mark its edge's.
 // And where its balls' box is centred, in blob units: a starting blob's
 // satellites bud and fade, so only its centre counts.
 for (const [name, st] of Object.entries(STATES)) {
@@ -141,7 +141,9 @@ for (const [name, st] of Object.entries(STATES)) {
 }
 
 // A session: its state, when its last packet came, its compactions, its
-// role letter and whether it is hollow, shared by every blob of it. Going
+// mark and whether it is hollow, shared by every blob of it. The mark is
+// what its centre shows: a role's name shows that role's icon (ROLE), and
+// any other text shows as it is, a letter or a number. Going
 // from one satellite straight to another, it shows the brain for a moment,
 // so the growth passes through the centre; `jump` goes straight there, for
 // a blob now showing another session. In a still state its blob settles and stops moving; while Max
@@ -149,15 +151,15 @@ for (const [name, st] of Object.entries(STATES)) {
 // dictating), since `heard`. `offers` holds the controls it shows, and
 // `scale` what its host's transform shrinks it by, so they stay legible.
 export function session(state = "starting") {
-  return { state, since: performance.now(), via: 0, pips: 0, letter: "?", hollow: false, lastPacket: 0, voice: null, heard: 0, offers: new Set(), scale: 1,
+  return { state, since: performance.now(), via: 0, pips: 0, mark: "?", hollow: false, lastPacket: 0, voice: null, heard: 0, offers: new Set(), scale: 1,
     scaled(k) { if (k !== this.scale) { this.scale = k; wake(); } },
     offer(controls) {
       if (controls.length === this.offers.size && controls.every((c) => this.offers.has(c))) return;
       this.offers = new Set(controls); wake();
     },
-    dress(letter, hollow, pips) {
-      if (letter === this.letter && hollow === this.hollow && pips === this.pips) return;
-      this.letter = letter; this.hollow = hollow; this.pips = pips; wake();
+    dress(mark, hollow, pips) {
+      if (mark === this.mark && hollow === this.hollow && pips === this.pips) return;
+      this.mark = mark; this.hollow = hollow; this.pips = pips; wake();
     },
     shown(now) { return now < this.via ? "brain" : this.state; },
     set(next, jump = false) {
@@ -186,13 +188,26 @@ export const ICON = {
   stopLoop: { fill: true, path: "M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" },
   interrupt: { fill: false, path: "m3 11 18-5v12L3 14v-3zM11.6 16.8a3 3 0 1 1-5.8-1.6" },
 };
+// The roles' icons, for the centre ball, in the same 24x24 frame and stroke:
+// Lucide 1.92's (ISC) message-circle, code-xml, drafting-compass, network,
+// globe and scale. Every browser role is the globe: which profile it is in
+// is in its name, and no mark that small could say it.
+const GLOBE = { fill: false, path: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20" };
+export const ROLE = {
+  chat: { fill: false, path: "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" },
+  engineer: { fill: false, path: "M18 16l4-4-4-4M6 8l-4 4 4 4M14.5 4l-5 16" },
+  designer: { fill: false, path: "M12.99 6.74l1.93 3.44M19.136 12a10 10 0 0 1-14.271 0M21 21l-2.16-3.84M3 21l8.02-14.26M14 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0" },
+  orchestrator: { fill: false, path: "M17 16h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zM3 16h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zM10 2h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8" },
+  browser: GLOBE, "browser-max": GLOBE, "browser-kibra": GLOBE,
+  "max-advocate": { fill: false, path: "M12 3v18M19 8l3 8a5 5 0 0 1-6 0zV7M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1M5 8l3 8a5 5 0 0 1-6 0zV7M7 21h10" },
+};
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const K = .22; // the smooth minimum's reach: balls closer than this melt together
 const DISKS = 8, DISK_MS = 1400, DISK_GAP = 200; // at most one disk per 0.2 s
 const INST = 56; // floats per blob instance: 14 vec4
 // What change in an instance's float is drawn: in device px, any above
-// STEP (the box's place and size, and in blob units the balls, the letter
+// STEP (the box's place and size, and in blob units the balls, the mark
 // and the quad's reach); a colour, above half a level; a turn, its arc on
 // its ball above STEP; anything else, any change.
 const STEP = .25, EXACT = 0, PX = 1, UNITS = 2, COLOUR = 3, TURN = 4;
@@ -201,11 +216,17 @@ for (const k of [0, 1, 2]) KIND[k] = PX;
 for (const k of [4, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 47, 48, 49, 50, 52, 53, 54]) KIND[k] = UNITS;
 for (const k of [20, 21, 22, 24, 25, 26, 28, 29, 30, 32, 33, 34]) KIND[k] = COLOUR;
 KIND[23] = KIND[27] = TURN; // the model's turn, on its ball's radius (10); the gear's (14)
-// In blob units: the outline's width (1.3 px on a 64 px blob), the letter's
-// size per unit of the centre's radius, and a compaction dot's radius. A
-// hollow blob's outline is DASHES dashes, each drawn on DUTY of its share.
-const EDGE = 1.3 * 2 * SPAN / 64, LETTER = 1.4, DOT = .05, DASHES = 16, DUTY = .55;
-// Below DETAIL css px a blob has no icons, letter or dots: they pop out
+// In blob units: the outline's width (1.3 px on a 64 px blob), and a
+// compaction dot's radius. A hollow blob's outline is DASHES dashes, each
+// drawn on DUTY of its share.
+const EDGE = 1.3 * 2 * SPAN / 64, DOT = .05, DASHES = 16, DUTY = .55;
+// A role's icon is drawn on ROLE_R times the centre's radius, in a ROLE_W
+// stroke (a satellite's is 2), so it reads as plainly as a letter there:
+// at a satellite's size and stroke it was fainter. A text is drawn TEXT px
+// high in its cell and on a radius TEXT_R times the centre's, so its em is
+// 1.4 times that radius and its middle .05 of it below the centre.
+const TEXT = 80, TEXT_R = 1.4 / 1.15 * 96 / TEXT, ROLE_R = 1.3, ROLE_W = 2.75;
+// Below DETAIL css px a blob has no icons, mark or dots: they pop out
 // rather than fade, so none lingers faint.
 const DETAIL = 32;
 // While Max dictates: how much his loudest voice adds to the microphone
@@ -219,11 +240,11 @@ const HIT = { margin: 6, min: 44 };
 export const MARK = 16;
 
 // ─── The atlas, shared by every layer ──────────────────────────────────────
-// Signed distance fields of the icons and the role letters, in 128 px cells,
+// Signed distance fields of the icons and the marks' texts, in 128 px cells,
 // 8 to a row. A cell is drawn on a 2D canvas and turned into distances by the
 // Felzenszwalb transform, with the edge pixels' coverage kept as sub-pixel
 // distance (as Mapbox's tiny-sdf does). Each layer uploads it when it grows.
-const CELL = 128, COLS = 8, glyphs = new Map();
+const CELL = 128, COLS = 8, glyphs = new Map(); // an icon or a text: its cell
 let atlas = new Float32Array(0), atlasRows = 0, atlasVersion = 0;
 function addCell(draw, n = glyphs.size) {
   const row = Math.floor(n / COLS);
@@ -268,29 +289,34 @@ function edt(grid) {
     for (let b = 0; b < CELL; b++) grid[at(b)] = eD[b];
   }
 }
-// The icons take the first cells; a letter gets its cell when first shown.
-function glyph(ch) {
-  if (!glyphs.size) for (const k of Object.keys(ICON)) glyphs.set("icon " + k, addCell((g) => {
-    const ic = ICON[k], path = new Path2D(ic.path);
-    g.setTransform(4, 0, 0, 4, 16, 16);
-    if (ic.fill) g.fill(path);
-    else { g.lineWidth = 2; g.lineCap = g.lineJoin = "round"; g.stroke(path); }
-  }));
-  if (!glyphs.has("letter " + ch)) glyphs.set("letter " + ch, addCell(letter(ch, serif())));
-  return glyphs.get("letter " + ch);
+// The satellites' icons take the first cells, in ICON's order; a mark gets
+// its cell when first shown.
+// Roles that share an icon share its cell.
+function glyph(mark) {
+  if (!glyphs.size) for (const ic of Object.values(ICON)) glyphs.set(ic, addCell(drawIcon(ic)));
+  const key = isRole(mark) ? ROLE[mark] : mark;
+  if (!glyphs.has(key)) glyphs.set(key, addCell(isRole(mark) ? drawIcon(key, ROLE_W) : text(mark, serif())));
+  return glyphs.get(key);
 }
-const serif = () => getComputedStyle(document.body).getPropertyValue("--serif");
-const letter = (ch, face) => (g) => {
-  g.font = `600 80px ${face}`;
-  g.textAlign = "center"; g.textBaseline = "middle";
-  g.fillText(ch, CELL / 2, CELL / 2);
+const isRole = (mark) => Object.hasOwn(ROLE, mark);
+const drawIcon = (ic, stroke = 2) => (g) => {
+  const path = new Path2D(ic.path);
+  g.setTransform(4, 0, 0, 4, 16, 16);
+  if (ic.fill) g.fill(path);
+  else { g.lineWidth = stroke; g.lineCap = g.lineJoin = "round"; g.stroke(path); }
 };
-// A face of the letters' that arrives after they were drawn draws them
+const serif = () => getComputedStyle(document.body).getPropertyValue("--serif");
+const text = (t, face) => (g) => {
+  g.font = `600 ${TEXT}px ${face}`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(t, CELL / 2, CELL / 2 + TEXT * .05 / 1.4);
+};
+// A face of the texts' that arrives after they were drawn draws them
 // again, in their cells. Any other face changes nothing here.
 document.fonts.addEventListener("loadingdone", (e) => {
   const face = serif(), families = face.split(",").map((f) => f.trim().replace(/^["']|["']$/g, ""));
   if (!e.fontfaces.some((f) => families.includes(f.family.replace(/^["']|["']$/g, "")))) return;
-  for (const [k, n] of glyphs) if (k.startsWith("letter ")) addCell(letter(k.slice(7), face), n);
+  for (const [k, n] of glyphs) if (typeof k === "string") addCell(text(k, face), n);
   wake();
 });
 
@@ -308,10 +334,11 @@ void main() {
   ${[...Array(INST / 4)].map((_, k) => `v${k} = a${k};`).join(" ")}
 }`;
 // v0: device x, y, size, device px per css px. v1: centre radius, active
-// ball (0 centre, 1-3 a satellite), letter cell, letter size. v2-v4: the
+// ball (0 centre, 1-3 a satellite), the mark's cell, and the radius it is
+// drawn on, as a satellite's icon is on its ball's. v2-v4: the
 // satellites' x, y, r and icon alpha. v5-v7: fill, edge and icon colours,
 // with the model's and gear's turns and the ring's age, 0-1 (0: no ring,
-// and the microphone, not the recording dot). v8: letter colour and alpha.
+// and the microphone, not the recording dot). v8: the mark's colour and alpha.
 // v9-v10: the disks' ages, 0-1, or -1. v11: the fill's and the outline's
 // alpha (a hollow blob's dashes are drawn apart), and 1 if the microphone
 // is offered (its icon then in the icon colour), and how far past its box
@@ -376,10 +403,7 @@ void main() {
   c = icon(c, v4, 0., v7.w > 0. ? 3. : 2., act == 3 || v11.z > 0. ? v7.rgb : v6.rgb, unit);
   c = icon(c, v12, 0., 4., v7.rgb, unit);
   c = icon(c, v13, 0., 5., v7.rgb, unit);
-
-  float k = v1.w / 80.; // the letter is drawn 80 px high in its cell
-  float d = sdf(v1.z, (p - vec2(0., v1.x * .05)) / k + CELL / 2.) * k * unit;
-  o = over(c, v8.rgb, v8.w * clamp(.5 - d, 0., 1.));
+  o = icon(c, vec4(0., 0., v1.w, v8.w), 0., v1.z, v8.rgb, unit);
 }`;
 const DOT_VS = `#version 300 es
 layout(location = 0) in vec2 corner;
@@ -1006,7 +1030,7 @@ export function layer(host) {
       const b0 = INST * o, active = SAT_KEYS.indexOf(st.active) + 1, show = +(px >= DETAIL);
       const unit = a.WORLD[i] ? 0 : size / (2 * SPAN);
       inst[b0] = x - MID[2 * i] * unit; inst[b0 + 1] = y - MID[2 * i + 1] * unit; inst[b0 + 2] = size; inst[b0 + 3] = size / px;
-      inst[b0 + 4] = c0; inst[b0 + 5] = active; inst[b0 + 6] = glyph(s.letter); inst[b0 + 7] = c0 * LETTER;
+      inst[b0 + 4] = c0; inst[b0 + 5] = active; inst[b0 + 6] = glyph(s.mark); inst[b0 + 7] = c0 * (isRole(s.mark) ? ROLE_R : TEXT_R);
       for (let k = 0; k < NS; k++) {
         const r = R[(1 + NS) * i + 1 + k], b = b0 + (k < SAT_KEYS.length ? 8 + 4 * k : 48 + 4 * (k - SAT_KEYS.length));
         inst[b] = X[NS * i + k]; inst[b + 1] = Y[NS * i + k]; inst[b + 2] = r;
@@ -1015,7 +1039,7 @@ export function layer(host) {
       for (let k = 0; k < 9; k++) inst[b0 + 20 + 4 * (k / 3 | 0) + k % 3] = COL[9 * i + k] / 255;
       inst[b0 + 23] = SPIN[i]; inst[b0 + 27] = GEAR[i];
       inst[b0 + 31] = s.voice === null ? 0 : Math.max(1e-3, ((now - s.heard) / RING_MS) % 1);
-      // The role letter: ink on a light blob, paper on a dark one, and in a
+      // The mark: ink on a light blob, paper on a dark one, and in a
       // hollow one its icons' colour.
       const light = (COL[9 * i] * .3 + COL[9 * i + 1] * .59 + COL[9 * i + 2] * .11) / 255;
       const lc = light > .6 ? C.ink : C.paper;

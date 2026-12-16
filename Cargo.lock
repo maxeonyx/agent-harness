@@ -413,7 +413,6 @@ dependencies = [
  "harness-store",
  "harness-substrate",
  "libc",
- "rustls",
  "serde",
  "serde_json",
  "tungstenite",
