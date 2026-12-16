@@ -436,13 +436,15 @@ function sleepCheck() {
 // marks at the screen's edges follow each frame, and the nodes a motion
 // moves (`ids`) are drawn again where they are, with their projects' lines.
 // It runs at the start of the canvas's frame (blobs.js), so the canvas draws
-// the camera the layers have.
+// the camera the layers have. A motion that takes no time, or that no one
+// sees, is done at once, in the task that asked for it: the frame after
+// it has only its own work.
 const anims = new Map();
 let looping = false;
 const easeOut = (u) => 1 - Math.pow(1 - u, 3);
 function animate(name, T, step, ids = null, ease = easeOut) {
   anims.get(name)?.done();
-  if (document.hidden) { anims.delete(name); step(1); if (ids) { drawNodes(ids); drawEdges(ids); } applyCamera(); return Promise.resolve(); }
+  if (document.hidden || T === 0) { anims.delete(name); step(1); if (ids) { drawNodes(ids); drawEdges(ids); } applyCamera(); return Promise.resolve(); }
   return new Promise((done) => {
     anims.set(name, { t0: performance.now(), T, step, done, ids, ease });
     if (!looping) { looping = true; onFrame(frame); }
