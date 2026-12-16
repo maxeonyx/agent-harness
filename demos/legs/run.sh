@@ -40,13 +40,13 @@ drive settle "$a" >/dev/null
 # entries cut to 8 characters.
 legs() {
   curl -s "http://127.0.0.1:$port/view" | jq -r --arg a "$a" '
-    [.rows[] | .Task? | select(.)] as $tasks |
+    .rows as $rows | [.rows[] | .Task? | select(.) | . + ($rows["legs:" + .id].Legs // {legs: [], leg: null})] as $tasks |
     ($tasks | map({key: .id, value: (if .id == $a then "A" else .name end)}) | from_entries) as $names |
     def cut: gsub("(?<x>[0-9a-f]{8})[0-9a-f]{56}"; .x) |
       reduce ($names | to_entries[]) as $n (.; gsub($n.key | gsub("\\."; "\\."); $n.value));
     $tasks | sort_by(.legs[0].at)[] |
     "\($names[.id])  head leg: \(.leg | cut)",
-    (.legs[] | "  \(.key | cut)" + (if .on == [] then "" else "  <- " + ([.on[] | if .leg then "\(.leg | cut) @\(.at[0:8])" else "work \(.work)" end] | join(", ")) end)),
+    (.legs[] | "  \(.key | cut)" + (if .on == [] then "" else "  <- " + ([.on[] | if .leg then (.leg | cut) else "work \(.work)" end] | join(", ")) end)),
     (.work[] | "  work \(.name): on \(.leg | cut) @\(.at[0:8]), running \(.running)")'
 }
 echo "== the legs, after the run"
