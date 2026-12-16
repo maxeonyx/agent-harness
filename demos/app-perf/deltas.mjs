@@ -83,7 +83,9 @@
 // fed the rows after every Step. For each open: when the map was first drawn
 // (the end of the first frame holding its nodes) after the navigation began,
 // and the longest main-thread task until it settled. The warm open fails
-// past `--budget open-map=300,open-longest=100` (those are the defaults),
+// past `--budget open-map=300,open-longest=100,open-wasm=70,open-tojs=64`
+// (those are the defaults; the last two time the tab opening on the kept
+// rows, and those rows reaching the page's JavaScript, parsed),
 // and once settled must equal a page opened fresh on the same rows.
 //
 // What it does not cover: that derive's picture is right (both pages run
@@ -322,6 +324,21 @@ const init = (clock) => `(() => {
     if (at.startsWith("/context/")) return Promise.resolve(new Response("[]", { headers: { "content-type": "application/json" } }));
     if (at.startsWith("/versions/")) return Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } }));
     return F(u, o);
+  };
+  // How long the tab's wasm takes to open (reading the rows kept, on a warm
+  // open) and to read a message, and how long the rows that changed take to
+  // reach the page's JavaScript: the export, its output decoded and parsed.
+  const stages = window.__stages = { open: [], down: [], changed: [] };
+  const P = JSON.parse;
+  let parsing = null;
+  JSON.parse = (...a) => { const v = P(...a); if (parsing) { parsing.at(-1).ms += performance.now() - parsing.at(-1).t; parsing = null; } return v; };
+  const timed = (name, f) => (...a) => { const t = performance.now(); const r = f(...a); const ms = performance.now() - t; stages[name].push({ ms, wasm: ms, t: performance.now() }); if (name === "changed") parsing = stages.changed; return r; };
+  const I = WebAssembly.instantiateStreaming;
+  WebAssembly.instantiateStreaming = async (...a) => {
+    const r = await I(...a), x = r.instance.exports;
+    if (!x.changed) return r;
+    const exports = { ...x, open: timed("open", x.open), down: timed("down", x.down), changed: timed("changed", x.changed) };
+    return { module: r.module, instance: { exports } };
   };
   window.WebSocket = new Proxy(WebSocket, { construct(W, a) { return String(a[0]).includes("/link?") ? new Replay(a[0]) : new W(...a); } });
   // A message, delivered in a task of its own as a socket's is.
@@ -584,7 +601,8 @@ async function openIn(context, msg, clock) {
   const within = tops.filter((t) => t.end <= end);
   const longest = within.reduce((a, t) => (t.cpu > a.cpu ? t : a));
   const what = [...new Set(events.filter((e) => e.ts >= longest.ts && e.ts < longest.end && e.tid === longest.e.tid && e.ph === "X" && e.dur > 8000 && e !== longest.e).map((e) => e.args?.data?.functionName || e.name))].slice(0, 4).join(", ");
-  return { tab, map: await evaluate(tab.S, "window.__mapDrawn ?? null"), longest: longest.cpu, what };
+  const stages = await evaluate(tab.S, "JSON.stringify({ ...Object.fromEntries(Object.entries(__stages).map(([k, v]) => [k, v.map((x) => x.ms)])), wasm: __stages.changed.map((x) => x.wasm) })").then(JSON.parse);
+  return { tab, map: await evaluate(tab.S, "window.__mapDrawn ?? null"), longest: longest.cpu, what, stages };
 }
 // What the page in `tab` kept on the device: each name and its size.
 const keptIn = (tab) => evaluate(tab.S, `new Promise((ok) => { const r = indexedDB.open("harness-kept"); r.onerror = () => ok([]);
@@ -606,7 +624,13 @@ async function opens(stream) {
   const last = stream.steps.at(-1).clock, msg = viewAfter(stream, stream.steps.length);
   const warm = await openIn(context, msg, last);
   console.log(`  warm: map drawn ${f(warm.map)} after the navigation began; longest task ${f(warm.longest)} (${warm.what})`);
-  for (const [key, got, ms] of [["open-map", warm.map ?? Infinity, budgets["open-map"] ?? 300], ["open-longest", warm.longest, budgets["open-longest"] ?? 100]]) {
+  const ms = (xs) => xs.map((x) => x.toFixed(0)).join(", ") || "none";
+  for (const [name, o] of [["cold", cold], ["warm", warm]]) console.log(`  ${name} stages, ms: wasm open ${ms(o.stages.open)}; wasm reads a message ${ms(o.stages.down)}; rows to JS ${ms(o.stages.changed)} (of which the wasm ${ms(o.stages.wasm)})`);
+  // The warm open's first rows: the kept ones, read as the tab opens and
+  // handed to the page before its link brings anything.
+  const [wasm, toJs] = [warm.stages.open[0] ?? Infinity, warm.stages.changed[0] ?? Infinity];
+  for (const [key, got, ms] of [["open-map", warm.map ?? Infinity, budgets["open-map"] ?? 300], ["open-longest", warm.longest, budgets["open-longest"] ?? 100],
+    ["open-wasm", wasm, budgets["open-wasm"] ?? 70], ["open-tojs", toJs, budgets["open-tojs"] ?? 64]]) {
     if (got > ms) failed(`budget ${key}=${ms}: the warm open's ${f(got)}`);
     else console.log(`  budget ${key}=${ms}: the warm open's ${f(got)}, within`);
   }
