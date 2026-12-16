@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // What the blobs cost while nothing happens, and that they look the same.
 //
-//   node demos/app-perf/blobs.mjs [--base REF] [--bar REDRAWS] [--out DIR]
+//   node demos/app-perf/blobs.mjs [--base REF] [--bar REDRAWS] [--commit MS] [--out DIR]
 //
 // One headless Chromium draws a still page of blobs from the working
 // tree's crates/face-web/src/page/blobs.js, and from REF's (default the
@@ -12,9 +12,11 @@
 // Max, done, some hollow, some with compactions, some too small for detail.
 //
 // Idle, on the real clock for 8 s: how often a blob canvas is drawn again
-// (each draw costs the page a commit), and the main thread's CPU. It fails
-// if the working tree's phone redraws more than REDRAWS a second (default
-// 20; each frame is 60). Then, on a page of still blobs at rest, one gains
+// (each draw costs the page a commit), and the main thread's CPU, a second
+// and a frame. It fails if the working tree's phone redraws more than
+// REDRAWS a second (default 20; each frame is 60), or its commit takes more
+// than MS of the main thread a frame (default 2: composited on the GPU it
+// takes 0.4; in software, reading the canvas back, 9 to 40). Then, on a page of still blobs at rest, one gains
 // compaction dots and nothing else changes: it fails if the working tree
 // does not draw that.
 //
@@ -34,7 +36,7 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
 const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" });
 const base = opt("--base", null) ?? git("merge-base", "HEAD", "origin/main").trim();
-const bar = +opt("--bar", 20), out = path.resolve(opt("--out", path.join(here, "blobs.ignore")));
+const bar = +opt("--bar", 20), commitBar = +opt("--commit", 2), out = path.resolve(opt("--out", path.join(here, "blobs.ignore")));
 const FILE = "crates/face-web/src/page/blobs.js";
 const versions = { tree: fs.readFileSync(path.join(repo, FILE), "utf8"), [base.slice(0, 10)]: git("show", `${base}:${FILE}`) };
 fs.mkdirSync(out, { recursive: true });
@@ -107,7 +109,8 @@ async function idle(dev, code) {
   const self = (n) => xs.filter((e) => e.name === n).reduce((a, e) => a + (e.tdur ?? e.dur) / 1000, 0) / secs;
   for (const e of t.errors) console.log(`    page error: ${e}`);
   await send("Target.closeTarget", { targetId: t.targetId });
-  return { redraws: clears / secs, main: tops.reduce((a, x) => a + x.cpu, 0) / secs, frames: self("FireAnimationFrame"), commits: self("Commit") };
+  const n = xs.filter((e) => e.name === "Commit").length, main = tops.reduce((a, x) => a + x.cpu, 0) / secs;
+  return { redraws: clears / secs, main, frames: self("FireAnimationFrame"), commits: self("Commit"), commit: n ? self("Commit") * secs / n : 0, frame: n ? main * secs / n : 0 };
 }
 
 // Still blobs only, at rest: redraws in a second with nothing changing,
@@ -169,10 +172,12 @@ for (const dev of [PHONE, DESKTOP]) {
   const shots = {};
   for (const [name, code] of Object.entries(versions)) {
     const r = await idle(dev, code);
-    console.log(`  ${name}: idle, blob canvas redrawn ${r.redraws.toFixed(1)} a second; main thread ${r.main.toFixed(0)} ms CPU a second (animation frames ${r.frames.toFixed(0)}, commits ${r.commits.toFixed(0)})`);
+    console.log(`  ${name}: idle, blob canvas redrawn ${r.redraws.toFixed(1)} a second; main thread ${r.main.toFixed(0)} ms CPU a second (animation frames ${r.frames.toFixed(0)}, commits ${r.commits.toFixed(0)}); a frame, ${r.frame.toFixed(1)} ms of main thread, ${r.commit.toFixed(1)} of it the commit`);
     if (name === "tree" && dev === PHONE) {
-      if (r.redraws > bar) failed = true;
-      console.log(`  ${failed ? "FAIL" : "PASS"}: the working tree's phone redraws ${r.redraws.toFixed(1)} a second, bar ${bar}`);
+      const over = r.redraws > bar, heavy = r.commit > commitBar;
+      if (over || heavy) failed = true;
+      console.log(`  ${over ? "FAIL" : "PASS"}: the working tree's phone redraws ${r.redraws.toFixed(1)} a second, bar ${bar}`);
+      console.log(`  ${heavy ? "FAIL" : "PASS"}: its commit takes ${r.commit.toFixed(1)} ms of the main thread a frame, bar ${commitBar}`);
     }
     const d = await dots(dev, code), drawn = d.after > 0;
     console.log(`  ${name}: still blobs redrawn ${d.quiet} times in a second at rest; ${d.after} in half a second after one gains dots${drawn ? "" : ": its dots are never drawn"}`);

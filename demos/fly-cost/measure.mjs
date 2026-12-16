@@ -61,8 +61,9 @@ function chrome() {
 }
 const profile = fs.mkdtempSync(path.join(here, "chrome-profile.ignore-"));
 const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-  "--no-first-run", "--hide-scrollbars", "--password-store=basic", "--disable-gpu", "--enable-unsafe-swiftshader",
-  "--disable-features=LocalNetworkAccessChecks", "about:blank"], { stdio: "ignore" });
+  "--no-first-run", "--hide-scrollbars", "--password-store=basic", "--disable-features=LocalNetworkAccessChecks",
+  // Composited on SwiftShader: demos/app-perf/chromium.mjs, `launch`, says why.
+  ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
 const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
 process.on("exit", cleanup);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -105,9 +106,6 @@ listeners.add(async (msg) => {
 listeners.add((msg) => { if (msg.sessionId === s && msg.method === "Runtime.exceptionThrown") console.log("page error:", msg.params.exceptionDetails.exception?.description?.split("\n")[0]); });
 await S("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
 await S("Page.addScriptToEvaluateOnNewDocument", { source: "window.WebSocket = class extends EventTarget { static OPEN = 1; readyState = 0; send() {} close() {} };" });
-// No WebGL, so no session blobs: headless draws their canvas in software
-// and reads it back each frame, which a phone's GPU never does.
-await S("Page.addScriptToEvaluateOnNewDocument", { source: "{ const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return t === 'webgl2' ? null : get.call(this, t, ...a); }; }" });
 await S("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 await S("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
 await S("Page.enable");

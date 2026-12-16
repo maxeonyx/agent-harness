@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // How smoothly the map pans and zooms, measured on the home brain's map.
 //
-//   node demos/map-smooth/frames.mjs [--page DIR] [--view FILE] [--out FILE] [--only NAME] [--check] [--blobs] [--shots DIR]
+//   node demos/map-smooth/frames.mjs [--page DIR] [--view FILE] [--out FILE] [--only NAME] [--check] [--shots DIR]
 //
 // It needs a brain answering at $BRAIN (default http://127.0.0.1:4320,
 // the home brain), read-only: its /view once (saved beside this file as
@@ -35,7 +35,7 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
 const pageDir = path.resolve(opt("--page", path.join(repo, "crates/face-web/src/page")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
-const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check"), blobs = args.includes("--blobs");
+const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check");
 const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 
 if (!fs.existsSync(viewFile)) {
@@ -59,7 +59,8 @@ function chrome() {
 }
 const profile = fs.mkdtempSync(path.join(here, "chrome-profile.ignore-"));
 const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-  "--no-first-run", "--hide-scrollbars", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--disable-gpu --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
+  // Composited on SwiftShader: demos/app-perf/chromium.mjs, `launch`, says why.
+  "--no-first-run", "--hide-scrollbars", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
 const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
 process.on("exit", cleanup);
 let port;
@@ -104,10 +105,6 @@ async function open(dev) {
   await S("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   // No link to the brain: a websocket that never opens.
   await S("Page.addScriptToEvaluateOnNewDocument", { source: "window.WebSocket = class extends EventTarget { static OPEN = 1; readyState = 0; send() {} close() {} };" });
-  // Without --blobs, no WebGL, so the page draws no session blobs: here their
-  // canvas is drawn in software and read back every frame, which a real GPU
-  // never does, and it would hide the page's own frame time.
-  if (!blobs) await S("Page.addScriptToEvaluateOnNewDocument", { source: "{ const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return t === 'webgl2' ? null : get.call(this, t, ...a); }; }" });
   await S("Emulation.setDeviceMetricsOverride", { width: dev.w, height: dev.h, deviceScaleFactor: dev.dpr, mobile: dev.touch });
   if (dev.touch) await S("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await S("Page.enable");
@@ -282,7 +279,7 @@ async function tiles() {
 
 // ─── The bars ──────────────────────────────────────────────────────────────
 // Each fails on a map that does work the camera need not, with the numbers
-// it was set from (the PR that set them; no blobs, see --blobs). Each is in
+// it was set from (the PR that set them, with no blobs drawn). Each is in
 // CPU time, which the box's load leaves alone, as it does not the frames'
 // intervals, so none is on dropped frames.
 // - A pan, a fling or a pinch starts and ends as a frame like any other: no
