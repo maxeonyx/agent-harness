@@ -87,4 +87,4 @@ pub use log::{Log, Restored};
 pub use record::{Durability, Folding, Included, Live, Record, Schema, Unread, What};
 pub use storage::{Memory, Seed, Seeds, Storage};
 pub use time::{EventId, ParseError, ReplicaId, Time, Timestamp};
-pub use view::{Down, Mirror, Publisher, Step, Up, View};
+pub use view::{Digested, Down, Mirror, Publisher, RowDigest, Step, Up, View};

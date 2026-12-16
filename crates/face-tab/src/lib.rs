@@ -10,7 +10,8 @@
 //!
 //! - **Rows.** [`FaceKey`] and [`FaceRow`] are what the brain's face derives
 //!   per tab and what the tab holds: one row per object, so a step ships
-//!   only what changed. The face's server derives them; nothing else does.
+//!   only what changed, each row the bytes the brain wrote. The face's
+//!   server derives them, as [`RowValue`]s; nothing else does.
 //! - **Acts.** A tab's record is parsed into core's [`Batch`] here, at the
 //!   boundary, and refused before it is stored if it does not parse: the
 //!   page cannot ship a malformed fact. Whether the brain accepts it is the
@@ -31,14 +32,18 @@ use std::convert::Infallible;
 use std::fmt;
 use std::rc::Rc;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use harness_core::fact::{Batch, Refusal};
 use harness_core::id::{DeliveryId, ParseError, TaskId, Timestamp};
 use harness_core::live::Live;
 use harness_core::schema::{Harness, Record};
-use harness_substrate::{Log, Mirror, ReplicaId, Restored, Standing, Status, Storage, Time};
+use harness_substrate::{
+    Digested, Log, Mirror, ReplicaId, Restored, RowDigest, Standing, Status, Storage, Time,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
@@ -68,13 +73,85 @@ pub enum FaceKey {
     Draft(DeliveryId),
 }
 
-/// One row of a tab's view.
+/// One row of a tab's view as the brain wrote it: its JSON bytes, verbatim,
+/// and their digest.
 ///
-/// The rows the page only draws are JSON, as the page reads them: the face
-/// derives them from the fold and nothing in the tab looks inside. A
-/// [`DraftRow`] is typed, since the tab reasons about drafts.
+/// **Concept.** A row of the face's derived relation (its [`FaceKey`] says
+/// which), kept as bytes, so that the brain, each link's publisher, the
+/// wire, the tab's mirror and the page's storage all hold the same thing,
+/// and nothing parses a row it does not read. A clone is an [`Arc`]'s, and
+/// two rows are equal when their digests are, so the brain's folds and
+/// links compare and copy rows without looking inside. The digest is taken
+/// of the bytes held, whoever wrote them: bytes damaged in storage name
+/// another row than the brain's. A reader that looks inside parses on read
+/// ([`FaceRow::read`]); the page parses what it draws.
+#[derive(Clone, Debug)]
+pub struct FaceRow {
+    json: Arc<RawValue>,
+    digest: RowDigest,
+}
+
+impl FaceRow {
+    /// A row the face derived, serialised once, with its digest.
+    pub fn new(row: &RowValue) -> FaceRow {
+        let json = serde_json::value::to_raw_value(row)
+            .expect("a row is JSON values and strings, which always serialise");
+        FaceRow::of(json)
+    }
+
+    fn of(json: Box<RawValue>) -> FaceRow {
+        let digest = RowDigest::of(json.get().as_bytes());
+        FaceRow {
+            json: json.into(),
+            digest,
+        }
+    }
+
+    /// What the row says, for a reader that looks inside.
+    pub fn read(&self) -> Result<RowValue, serde_json::Error> {
+        serde_json::from_str(self.json.get())
+    }
+
+    /// The row's bytes, as the brain wrote them.
+    pub fn json(&self) -> &str {
+        self.json.get()
+    }
+}
+
+impl Digested for FaceRow {
+    fn digest(&self) -> RowDigest {
+        self.digest
+    }
+}
+
+impl PartialEq for FaceRow {
+    fn eq(&self, other: &FaceRow) -> bool {
+        self.digest == other.digest
+    }
+}
+
+impl Eq for FaceRow {}
+
+impl Serialize for FaceRow {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.json.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FaceRow {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Box::<RawValue>::deserialize(deserializer).map(FaceRow::of)
+    }
+}
+
+/// What a row says, before it is bytes: the face derives one per key, and a
+/// reader that looks inside gets one back from [`FaceRow::read`].
+///
+/// The rows the page only draws are JSON, as the page reads them: nothing
+/// in the tab looks inside. A [`DraftRow`] is typed, since the tab reasons
+/// about drafts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum FaceRow {
+pub enum RowValue {
     Harness(Value),
     Queue(Value),
     Task(Value),

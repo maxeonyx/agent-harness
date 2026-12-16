@@ -22,7 +22,7 @@ use harness_core::task::{
     Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Scope, Task, TaskEvent,
 };
 use harness_core::words::Who;
-use harness_face_tab::{DraftRow, FaceKey, FaceRow};
+use harness_face_tab::{DraftRow, FaceKey, RowValue};
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
 use serde_json::{Value, json};
@@ -78,7 +78,7 @@ pub fn rows(
     models: &[Model],
     source: &str,
     now: Timestamp,
-) -> BTreeMap<FaceKey, FaceRow> {
+) -> BTreeMap<FaceKey, RowValue> {
     let mut rows = BTreeMap::new();
     // Each task's newest request: what an interrupt names. And the replies
     // Max's interrupt cut, as far as they streamed, each by the entry it
@@ -110,10 +110,10 @@ pub fn rows(
             .map(|(after, text)| json!({"after": after.to_string(), "text": text}))
             .collect();
         row["page"] = json!(crate::sheet::row(state, value, t));
-        rows.insert(FaceKey::Task(t.id), FaceRow::Task(row));
+        rows.insert(FaceKey::Task(t.id), RowValue::Task(row));
         if let Some(l) = state.legs(t.id) {
             let row = json!({"legs": legs(t.id, l), "leg": l.head.to_string()});
-            rows.insert(FaceKey::Legs(t.id), FaceRow::Legs(row));
+            rows.insert(FaceKey::Legs(t.id), RowValue::Legs(row));
         }
     }
     let queue: Vec<Value> = state
@@ -126,7 +126,7 @@ pub fn rows(
             })
         })
         .collect();
-    rows.insert(FaceKey::Queue, FaceRow::Queue(Value::Array(queue)));
+    rows.insert(FaceKey::Queue, RowValue::Queue(Value::Array(queue)));
     let roles: Vec<Value> = state
         .roles()
         .map(|r| {
@@ -168,7 +168,7 @@ pub fn rows(
         "usage": usage(state, value, brain),
         "outside": outside(state, now),
     });
-    rows.insert(FaceKey::Harness, FaceRow::Harness(harness));
+    rows.insert(FaceKey::Harness, RowValue::Harness(harness));
     // A sent draft is a delivery in its session; a discarded one is gone.
     // What is left can still be sent, or was held with its words kept: a
     // finished session's draft is the words that continue it.
@@ -183,7 +183,7 @@ pub fn rows(
             from: d.from,
             at: d.at,
         };
-        rows.insert(FaceKey::Draft(d.id), FaceRow::Draft(row));
+        rows.insert(FaceKey::Draft(d.id), RowValue::Draft(row));
     }
     rows
 }

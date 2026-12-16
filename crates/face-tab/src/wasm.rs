@@ -124,7 +124,8 @@ pub extern "C" fn say(handle: u32, clock: f64) {
 
 /// Take in a message from the brain: `{"live"}` if it was live progress
 /// to show, `{"fresh": true}` if it was a whole view (the link is new),
-/// else `{}`, and the view has moved on: [`changed`] says how.
+/// else `{}`, and the view has moved on: [`changed`] says how. Its rows
+/// are scanned and kept as the bytes they are, not parsed.
 #[unsafe(no_mangle)]
 pub extern "C" fn down(handle: u32) {
     let text = input();
@@ -168,7 +169,8 @@ pub extern "C" fn writes(handle: u32) {
 }
 
 /// The rows that changed since the last call: `{"as_of", "set": [[key,
-/// row]...], "gone": [key...]}`, written from the rows held without a copy.
+/// row]...], "gone": [key...]}`, each row's bytes copied as the brain wrote
+/// them.
 #[unsafe(no_mangle)]
 pub extern "C" fn changed(handle: u32) {
     let out = TABS.with_borrow_mut(|tabs| {

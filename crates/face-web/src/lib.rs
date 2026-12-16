@@ -267,7 +267,8 @@ pub struct Face<S> {
 /// [`Folded`].
 pub type Include = Box<dyn Fn(Record) + Send + Sync>;
 
-/// What every link publishes from: the rows, derived once per fold.
+/// What every link publishes from: the rows, derived and serialised once
+/// per fold, so a link's copy of them is a copy of `Arc`s.
 struct Shown {
     as_of: Time,
     rows: BTreeMap<FaceKey, FaceRow>,
@@ -323,13 +324,24 @@ impl<S: Source> Face<S> {
                 folded = last;
             }
             let value = |id| self.source.value(id);
-            let rows = view::rows(
+            let derived = view::rows(
                 &folded.state,
                 &value,
                 &self.wiring.models,
                 &self.wiring.source,
                 now(),
             );
+            // A row the last fold showed, unchanged, is shared rather than
+            // held twice.
+            let last = self.show().clone();
+            let rows = derived
+                .into_iter()
+                .map(|(key, row)| {
+                    let row = FaceRow::new(&row);
+                    let held = last.as_ref().and_then(|s| s.rows.get(&key));
+                    (key, held.filter(|h| **h == row).cloned().unwrap_or(row))
+                })
+                .collect();
             *self.state.write().unwrap_or_else(|e| e.into_inner()) = folded.state;
             *self.show() = Some(Arc::new(Shown {
                 as_of: folded.as_of,
@@ -658,9 +670,17 @@ impl<S: Source> Face<S> {
 
     /// The rows as of the last fold, by key, for a script that only looks.
     fn view(&self, stream: &mut impl Write) -> io::Result<()> {
+        #[derive(serde::Serialize)]
+        struct Rows<'a> {
+            as_of: Time,
+            rows: &'a BTreeMap<FaceKey, FaceRow>,
+        }
         let shown = self.show().clone();
-        let view = shown.map(|s| json!({ "as_of": s.as_of, "rows": s.rows }));
-        let body = serde_json::to_vec(&view).expect("a JSON value serialises");
+        let view = shown.as_deref().map(|s| Rows {
+            as_of: s.as_of,
+            rows: &s.rows,
+        });
+        let body = serde_json::to_vec(&view).expect("rows and times serialise");
         http::respond(stream, "application/json", &body, false)
     }
 

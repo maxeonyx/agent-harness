@@ -44,6 +44,28 @@ pub struct Step<K, R, F> {
     pub gone: Vec<K>,
 }
 
+/// One row's value as a decider and its followers both name it: a 64-bit
+/// xxh3 of the row's bytes exactly as the decider serialised them, taken
+/// by the same function natively and in wasm.
+///
+/// **Concept.** A row's content identity. Two rows with the same digest are
+/// the same row, so it holds only over bytes, never over a value written
+/// again by another serialiser. It lets a link resume from what a follower
+/// says it holds, with nothing kept for the follower on the decider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RowDigest(pub u64);
+
+impl RowDigest {
+    pub fn of(bytes: &[u8]) -> RowDigest {
+        RowDigest(xxhash_rust::xxh3::xxh3_64(bytes))
+    }
+}
+
+/// A row that knows its digest without being serialised again.
+pub trait Digested {
+    fn digest(&self) -> RowDigest;
+}
+
 /// What a decider ships a follower: a whole view on connecting, then steps,
 /// with [`Live`] data between them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
