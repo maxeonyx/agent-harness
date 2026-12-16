@@ -13,7 +13,9 @@
 //   task, its legs, a draft) beside a row it has with the wrong digest: a
 //   Step setting every row, with those three keys gone;
 // - `&hold` and a first frame that is not a Hold (words, a record, a
-//   binary frame): the link ends, and the brain's log names why.
+//   binary frame): the link ends, and the brain's log names why;
+// - `&hold` and no first frame, as from a phone that dropped after the
+//   handshake: the brain ends the link after 8 s, and its log says so.
 //
 // The brain is left running; `node dev/drive.mjs down --brain NAME` ends it.
 // A page resuming from the rows it holds is `demos/app-perf/measure.mjs
@@ -68,7 +70,10 @@ for (const [what, first] of [["words", "not a hold"], ["a record", JSON.stringif
   const got = await link("&hold", first);
   check(`${what} as the first frame ends the link`, got === "ended", got === "ended" ? "ended" : JSON.stringify(got).slice(0, 80));
 }
+const waited = Date.now();
+const silent = await link("&hold");
+check("no first frame ends the link", silent === "ended", silent === "ended" ? `ended after ${((Date.now() - waited) / 1000).toFixed(1)} s` : JSON.stringify(silent).slice(0, 80));
 const said = fs.readFileSync(logFile, "utf8").slice(before).split("\n").filter((l) => l.includes("resuming link"));
-check("the brain's log names each", said.length === 3, `\n  ${said.join("\n  ")}`);
+check("the brain's log names each", said.length === 4, `\n  ${said.join("\n  ")}`);
 
 process.exit(failures.length ? 1 : 0);

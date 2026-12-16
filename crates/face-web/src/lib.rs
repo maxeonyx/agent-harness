@@ -286,6 +286,11 @@ const TURN: Duration = Duration::from_millis(20);
 /// How long a link stays quiet before it ships a keepalive: an empty text
 /// message, which the page reads as proof the link is alive.
 pub const KEEPALIVE: Duration = Duration::from_secs(4);
+/// How long a resuming link waits for its [`Hold`] before it ends: a tab
+/// that dropped after the handshake sends nothing more, and nothing else
+/// would end the link. Twice [`KEEPALIVE`], room for a big Hold on a weak
+/// network (132 kB took about 2 s measured).
+const HOLD_WAIT: Duration = Duration::from_secs(8);
 
 impl<S: Source> Face<S> {
     /// A face that dictates and shows live progress as `wiring` allows,
@@ -683,10 +688,19 @@ impl<S: Source> Face<S> {
     }
 
     /// A resuming link's first frame, the rows its tab holds; `None` if the
-    /// link ended first, or the frame was not a hold, which the log names.
+    /// link ended first, the frame was not a hold or did not come in
+    /// [`HOLD_WAIT`], which the log names.
     fn held<T: Socket>(&self, tab: &mut WebSocket<T>) -> io::Result<Option<Hold<FaceKey>>> {
+        let linked = Instant::now();
         loop {
             if self.closed.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            if linked.elapsed() > HOLD_WAIT {
+                let _ = writeln!(
+                    io::stderr(),
+                    "a resuming link sent no rows its tab holds in {HOLD_WAIT:?}: the link ends"
+                );
                 return Ok(None);
             }
             let text = match tab.read() {
