@@ -32,7 +32,8 @@
 //! - **Durability is declared per record by the schema**
 //!   ([`Durability`]): kept, or only the latest per key. Collection follows
 //!   it alone, so no follower, however long away, holds anything back: a
-//!   follower that returns gets a whole view.
+//!   follower that returns says what it holds and gets what differs; one
+//!   that says nothing gets a whole view.
 //! - **A decider reopens from a seed.** Every [`SEED_EVERY`] of its own
 //!   records, and where its schema says, it stores a [`Seed`]: its whole
 //!   working state as of that record, in the same commit. Its build reopens
@@ -87,4 +88,4 @@ pub use log::{Log, Restored};
 pub use record::{Durability, Folding, Included, Live, Record, Schema, Unread, What};
 pub use storage::{Memory, Seed, Seeds, Storage};
 pub use time::{EventId, ParseError, ReplicaId, Time, Timestamp};
-pub use view::{Digested, Down, Mirror, Publisher, RowDigest, Step, Up, View};
+pub use view::{Digested, Down, Hold, Mirror, Publisher, RowDigest, Step, Up, View};

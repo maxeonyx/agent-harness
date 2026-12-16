@@ -52,6 +52,8 @@ pub struct Step<K, R, F> {
 /// the same row, so it holds only over bytes, never over a value written
 /// again by another serialiser. It lets a link resume from what a follower
 /// says it holds, with nothing kept for the follower on the decider.
+///
+/// Written as 16 lowercase hex digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RowDigest(pub u64);
 
@@ -61,10 +63,46 @@ impl RowDigest {
     }
 }
 
+impl Serialize for RowDigest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("{:016x}", self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for RowDigest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <&str>::deserialize(deserializer)?;
+        if text.len() != 16 {
+            return Err(serde::de::Error::custom(format!(
+                "a row digest is 16 hex digits, not {text:?}"
+            )));
+        }
+        u64::from_str_radix(text, 16).map(RowDigest).map_err(|_| {
+            serde::de::Error::custom(format!("a row digest is 16 hex digits, not {text:?}"))
+        })
+    }
+}
+
 /// A row that knows its digest without being serialised again.
 pub trait Digested {
     fn digest(&self) -> RowDigest;
 }
+
+/// What a follower holds as a link opens: each row it holds, by key and
+/// digest.
+///
+/// **Concept.** The follower's own claim, the first frame of a resuming
+/// link, so the decider keeps nothing for a follower while it is away. A
+/// relink, a decider's restart and a relaunch each cost a [`Step`] of what
+/// differs, not a whole view. Keys the decider never derived, from another
+/// decider or a view long gone, are simply rows its view lacks: the answer
+/// removes them. Its invariant is [`Mirror::hold`]'s: it names exactly the
+/// rows the mirror holds, so the step that answers it leaves the mirror
+/// equal to the decider's view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+#[serde(bound(serialize = "K: Serialize", deserialize = "K: Ord + Deserialize<'de>"))]
+pub struct Hold<K: Ord>(pub BTreeMap<K, RowDigest>);
 
 /// What a decider ships a follower: a whole view on connecting, then steps,
 /// with [`Live`] data between them.
@@ -88,35 +126,88 @@ pub enum Up<S: Schema, L> {
     Live(Live<L>),
 }
 
-/// A decider's side of one follower's view: what it last shipped, so it
-/// ships only what changed.
+/// A decider's side of one follower's view: what the follower holds, so
+/// it ships only what changed.
 ///
 /// **Concept.** The link's whole state at the decider, and it is not
 /// stored: a follower that reconnects, to this process or a restarted one,
-/// gets a whole view, so nothing about a follower ever has to be kept for
-/// it while it is away.
+/// says what it holds and gets what differs ([`Publisher::resume`]); one
+/// that says nothing gets a whole view. So nothing about a follower ever
+/// has to be kept for it while it is away.
 pub struct Publisher<K: Ord, R, F> {
-    shipped: Option<View<K, R, F>>,
+    holds: Holds<K, R, F>,
+}
+
+/// What a publisher knows the follower holds.
+enum Holds<K: Ord, R, F> {
+    /// Nothing it said: it gets a whole view.
+    Unsaid,
+    /// What it said it holds, and how to name a row as it does.
+    Claimed(Hold<K>, fn(&R) -> RowDigest),
+    /// The view last published.
+    Shipped(View<K, R, F>),
 }
 
 impl<K: Ord, R, F> Default for Publisher<K, R, F> {
     fn default() -> Self {
-        Publisher { shipped: None }
+        Publisher {
+            holds: Holds::Unsaid,
+        }
+    }
+}
+
+impl<K: Ord, R: Digested, F> Publisher<K, R, F> {
+    /// A publisher for a follower that holds `hold`. Its first publish is a
+    /// step that carries standing and its `as_of`, sets each row whose
+    /// digest differs from the hold's or that the hold lacks, and removes
+    /// each held key that the view lacks. It is shipped even when it sets
+    /// and removes nothing. Later publishes are as for any publisher.
+    pub fn resume(hold: Hold<K>) -> Self {
+        Publisher {
+            holds: Holds::Claimed(hold, R::digest),
+        }
     }
 }
 
 impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R, F> {
     /// The view the follower holds: the last one published.
     pub fn shipped(&self) -> Option<&View<K, R, F>> {
-        self.shipped.as_ref()
+        match &self.holds {
+            Holds::Shipped(view) => Some(view),
+            Holds::Unsaid | Holds::Claimed(..) => None,
+        }
     }
 
-    /// What to ship for `view`, now true: the whole view the first time,
-    /// then only what changed, or nothing.
+    /// What to ship for `view`, now true: what the follower lacks of it the
+    /// first time (a whole view, or the step that answers its hold), then
+    /// only what changed, or nothing.
     pub fn publish<L>(&mut self, view: View<K, R, F>) -> Option<Down<K, R, F, L>> {
-        let Some(shipped) = &self.shipped else {
-            self.shipped = Some(view.clone());
-            return Some(Down::View(view));
+        let shipped = match std::mem::replace(&mut self.holds, Holds::Unsaid) {
+            Holds::Unsaid => {
+                self.holds = Holds::Shipped(view.clone());
+                return Some(Down::View(view));
+            }
+            Holds::Claimed(Hold(held), digest) => {
+                let set = view
+                    .rows
+                    .iter()
+                    .filter(|(k, r)| held.get(*k) != Some(&digest(r)))
+                    .map(|(k, r)| (k.clone(), r.clone()))
+                    .collect();
+                let gone = held
+                    .into_keys()
+                    .filter(|k| !view.rows.contains_key(k))
+                    .collect();
+                let step = Step {
+                    as_of: view.as_of,
+                    standing: Some(view.standing.clone()),
+                    set,
+                    gone,
+                };
+                self.holds = Holds::Shipped(view);
+                return Some(Down::Step(step));
+            }
+            Holds::Shipped(shipped) => shipped,
         };
         let (set, gone) = diff(&shipped.rows, &view.rows);
         let set: Vec<(K, R)> = set
@@ -131,7 +222,7 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
             set,
             gone,
         };
-        self.shipped = Some(view);
+        self.holds = Holds::Shipped(view);
         let empty = step.standing.is_none() && step.set.is_empty() && step.gone.is_empty();
         (!empty).then_some(Down::Step(step))
     }
@@ -156,6 +247,20 @@ impl<K: Ord, R, F> Mirror<K, R, F> {
     }
 }
 
+impl<K: Ord + Clone, R: Digested, F> Mirror<K, R, F> {
+    /// What this mirror holds, to resume a link from: every row it holds,
+    /// by key and digest, and nothing before a view has arrived.
+    pub fn hold(&self) -> Hold<K> {
+        Hold(
+            self.view
+                .iter()
+                .flat_map(|v| &v.rows)
+                .map(|(k, r)| (k.clone(), r.digest()))
+                .collect(),
+        )
+    }
+}
+
 impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
     /// Take in what the decider shipped, and say which rows changed: each
     /// key whose row differs from the one held before, set or gone, once,
@@ -163,9 +268,10 @@ impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
     /// another value than the view held, and each key the view held that
     /// it lacks; with no view held, every key it holds. For a step, each
     /// key it sets to another value than the one held, and each key it
-    /// removes that was held. A step for a view this mirror does not hold
-    /// is ignored and changes nothing: the decider ships a whole view on
-    /// connect.
+    /// removes that was held. With no view held, a step applies to an empty
+    /// one: it answers a [`Hold`] of nothing, which is what
+    /// [`Mirror::hold`] says then, and its standing, which such an answer
+    /// always carries, is the view's.
     pub fn apply<L>(&mut self, down: Down<K, R, F, L>) -> Vec<K> {
         match down {
             Down::View(view) => {
@@ -187,9 +293,11 @@ impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
                 changed
             }
             Down::Step(step) => {
-                let Some(view) = &mut self.view else {
-                    return Vec::new();
-                };
+                let view = self.view.get_or_insert_with(|| View {
+                    as_of: step.as_of,
+                    standing: Standing::default(),
+                    rows: BTreeMap::new(),
+                });
                 view.as_of = step.as_of;
                 if let Some(standing) = step.standing {
                     view.standing = standing;

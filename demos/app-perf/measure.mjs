@@ -72,14 +72,14 @@ const PROBE = `(() => {
   const W = window.WebSocket;
   T.socks = 0; T.sent = [];
   window.WebSocket = class extends W {
-    constructor(u, p) { super(u, p); this.n = ++T.socks; this.hold = /[?&]hold\b/.test(String(u)); mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
+    constructor(u, p) { super(u, p); this.n = ++T.socks; this.hold = /[?&]hold(&|$)/.test(String(u)); mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
     send(d) {
       const passed = this.hold && !T.sent.some((s) => s.n === this.n);
       T.sent.push({ n: this.n, bytes: d?.length ?? d?.byteLength ?? 0, passed });
       if (passed) super.send(d); else T.dropped++;
     }
     get onmessage() { return super.onmessage; }
-    set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.viewed && String(m.data).startsWith('{"Step')) return; if (String(m.data).startsWith('{"View')) T.viewed = true; const t0 = performance.now(); f.call(this, m); T.ws.push({ n: this.n, t0, t1: performance.now(), bytes: m.data?.length ?? 0, kind: String(m.data).slice(2, 6) }); }; }
+    set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.viewed && String(m.data).startsWith('{"Step')) return; if (/^\{"(View|Step)/.test(String(m.data))) T.viewed = true; const t0 = performance.now(); f.call(this, m); T.ws.push({ n: this.n, t0, t1: performance.now(), bytes: m.data?.length ?? 0, kind: String(m.data).slice(2, 6) }); }; }
   };
   // Hidden as a locked phone's page is, while it goes on running.
   let hidden = false;

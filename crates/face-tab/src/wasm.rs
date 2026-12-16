@@ -124,23 +124,32 @@ pub extern "C" fn say(handle: u32, clock: f64) {
 }
 
 /// Take in a message from the brain: `{"live"}` if it was live progress
-/// to show, `{"fresh": true}` if it was a whole view (the link is new),
-/// else `{}`, and the view has moved on: [`changed`] says how. Its rows
-/// are scanned and kept as the bytes they are, not parsed.
+/// to show, else `{}`, and the view has moved on: [`changed`] says how. Its
+/// rows are scanned and kept as the bytes they are, not parsed.
 #[unsafe(no_mangle)]
 pub extern "C" fn down(handle: u32) {
     let text = input();
     with_tab(handle, |tab| match serde_json::from_slice::<Down>(&text) {
-        Ok(down) => {
-            let fresh = matches!(down, harness_substrate::Down::View(_));
-            match tab.down(down) {
-                Some(live) => json!({ "live": live }),
-                None if fresh => json!({ "fresh": true }),
-                None => json!({}),
-            }
-        }
+        Ok(down) => match tab.down(down) {
+            Some(live) => json!({ "live": live }),
+            None => json!({}),
+        },
         Err(e) => json!({ "error": format!("not a view: {e}") }),
     });
+}
+
+/// What the tab says first on a link to a brain that resumes links: its
+/// rows' digests by key, `{"task:…": "<16 hex>", …}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn hold(handle: u32) {
+    let out = TABS.with_borrow(|tabs| {
+        let tab = tabs.get(handle as usize).and_then(Option::as_ref)?;
+        Some(serde_json::to_vec(&tab.hold()).expect("keys and digests serialise"))
+    });
+    match out {
+        Some(bytes) => IO.set(bytes),
+        None => error("no such tab"),
+    }
 }
 
 /// What to ship on connecting: `{"ups"}`, or `{"restored"}` if the brain
