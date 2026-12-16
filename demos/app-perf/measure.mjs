@@ -2,7 +2,7 @@
 // Where the app's time goes when Max opens it and taps around, measured on
 // the home brain, read-only.
 //
-//   node demos/app-perf/measure.mjs [--page DIR] [--only phone|desktop] [--runs N] [--no-steps] [--why] [--trace DIR] [--chat TASK]
+//   node demos/app-perf/measure.mjs [--page DIR] [--only phone|desktop|relink] [--net none|phone|weak] [--runs N] [--no-steps] [--why] [--trace DIR] [--chat TASK]
 //
 // One headless Chromium. For a phone (390x844 at DPR 2, touch, CPU slowed
 // 4x) and a desktop (1920x1080), in a fresh browser context: open the app
@@ -11,7 +11,10 @@
 // every websocket send is dropped, and every request but a GET refused, so
 // the brain holds nothing new (a link with no records sent is stored
 // nowhere: crates/substrate/src/view.rs, `Publisher`). With --page DIR the
-// document and scripts come from DIR instead of the brain's build.
+// document and scripts come from DIR instead of the brain's build. The tab
+// reaches the brain through a proxy that carries it over --net's link
+// (chromium.mjs `NETS`; default none, the box's loopback) and counts its
+// bytes.
 //
 // It prints, per open: when the first paint, the view's arrival, its
 // handling, the map's nodes and the first frame after them landed; the long
@@ -19,10 +22,24 @@
 // what ran in them; the bytes by kind. Per tap: the input to its next paint
 // (Event Timing), and the frames after it. With --chat TASK the first tap
 // opens that chat: its node if it is on the screen, otherwise its hash (with
-// no input, so no input to paint).
+// no input, so no input to paint). Each open splits the page's scripts into
+// their network (the last one's arrival), compile and evaluation.
+//
+// --only relink: Max's phone unlocked after more than 30 s. A phone tab
+// opened over loopback (not measured) is hidden for 31 s while the brain
+// goes on, then shown over --net's link, so it links afresh (tab.js,
+// `visibilitychange`). From the show until 3 s after the new link's first
+// rows are handled: the bytes up and down on the new link as they crossed
+// it, down split by message kind (the live feed it forwards again is
+// `Live`); the time until those rows were handled; the longest main-thread
+// task. It fails over the budgets: down 200 kB, longest task 50 ms. What
+// the page sends up is dropped, so it is counted as the page sent it, not
+// as the brain would answer it. The brain's work while hidden is whatever
+// the home brain is doing: the run says how many Steps and Live pieces the
+// hidden page heard.
 import fs from "node:fs";
 import path from "node:path";
-import { DESKTOP, evaluate, launch, load, mainThread, PHONE, tabIn as plainTab, traced as tracedIn, wait } from "./chromium.mjs";
+import { DESKTOP, evaluate, launch, load, mainThread, netNamed, PHONE, tabIn as plainTab, throttled, traced as tracedIn, wait } from "./chromium.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const args = process.argv.slice(2);
@@ -30,6 +47,10 @@ const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt 
 const pageDir = opt("--page", null) && path.resolve(opt("--page"));
 const only = opt("--only", null), runs = +opt("--runs", 1);
 const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
+const NET = netNamed(opt("--net", "none"));
+const link = await throttled(HOME, only === "relink" ? null : NET);
+const BUDGET = { down: 200e3, longest: 50 };
+const failures = [];
 
 const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.css", "card.css", "sheet.css", "compose.css", "phone.css", "body.html", "tail.html"];
 // DIR's page goes under the brain's own build, which the tab checks against
@@ -45,13 +66,20 @@ const PROBE = `(() => {
   const NOSTEPS = ${args.includes("--no-steps")};
   const T = window.__t = { marks: [], ws: [], long: [], paint: [], ev: [], dropped: 0 };
   const mark = window.__mark = (n, x) => T.marks.push({ n, t: performance.now(), ...x });
+  // Each socket numbered; what it hears, and what the page said, by socket.
   const W = window.WebSocket;
+  T.socks = 0; T.sent = [];
   window.WebSocket = class extends W {
-    constructor(u, p) { super(u, p); mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
-    send() { T.dropped++; }
+    constructor(u, p) { super(u, p); this.n = ++T.socks; mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
+    send(d) { T.dropped++; T.sent.push({ n: this.n, bytes: d?.length ?? d?.byteLength ?? 0 }); }
     get onmessage() { return super.onmessage; }
-    set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.viewed && String(m.data).startsWith('{"Step')) return; if (String(m.data).startsWith('{"View')) T.viewed = true; const t0 = performance.now(); f.call(this, m); T.ws.push({ t0, t1: performance.now(), bytes: m.data?.length ?? 0, kind: String(m.data).slice(2, 6) }); }; }
+    set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.viewed && String(m.data).startsWith('{"Step')) return; if (String(m.data).startsWith('{"View')) T.viewed = true; const t0 = performance.now(); f.call(this, m); T.ws.push({ n: this.n, t0, t1: performance.now(), bytes: m.data?.length ?? 0, kind: String(m.data).slice(2, 6) }); }; }
   };
+  // Hidden as a locked phone's page is, while it goes on running.
+  let hidden = false;
+  Object.defineProperty(Document.prototype, "hidden", { get: () => hidden, configurable: true });
+  Object.defineProperty(Document.prototype, "visibilityState", { get: () => (hidden ? "hidden" : "visible"), configurable: true });
+  window.__hide = (h) => { hidden = h; document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); };
   new PerformanceObserver((l) => { for (const e of l.getEntries()) T.long.push({ t: e.startTime, d: e.duration }); }).observe({ type: "longtask", buffered: true });
   new PerformanceObserver((l) => { for (const e of l.getEntries()) T.paint.push({ n: e.name, t: e.startTime }); }).observe({ type: "paint", buffered: true });
   new PerformanceObserver((l) => { for (const e of l.getEntries()) T.ev.push({ n: e.name, t: e.startTime, d: e.duration, proc: e.processingEnd - e.processingStart, delay: e.processingStart - e.startTime }); }).observe({ type: "event", durationThreshold: 16, buffered: true });
@@ -81,7 +109,7 @@ async function tabIn(contextId, dev) {
     if (msg.sessionId !== s || msg.method !== "Fetch.requestPaused") return;
     const { requestId, request } = msg.params, url = new URL(request.url);
     if (request.method !== "GET") return S("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
-    if (pageDir && url.origin === new URL(HOME).origin) {
+    if (pageDir && url.origin === link.url) {
       const body = (b, type) => S("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: type }, { name: "Cache-Control", value: "public, max-age=31536000, immutable" }], body: Buffer.from(b).toString("base64") });
       const rel = url.pathname.startsWith(`/page/${BUILD}/`) && url.pathname.slice(`/page/${BUILD}/`.length);
       if (url.pathname === "/") return body(documentHtml, "text/html");
@@ -187,6 +215,25 @@ function printTasks(tops) {
   for (const [k, b] of [...by].sort((a, c) => c[1].cpu - a[1].cpu).slice(0, 6)) console.log(`    ${b.n} tasks, ${b.cpu.toFixed(0)} ms CPU, longest ${b.max.toFixed(0)}: ${k}`);
 }
 
+// The page's scripts: their network (how many, their bytes over the wire,
+// when the last arrived), their parse streamed off the main thread, then
+// their compile and evaluation on it (CPU; a compile inside an evaluation
+// counted as compile; a module's evaluation is its top-level code, which
+// runs no later task). The trace names no script for a module's
+// evaluation, so every script on the main thread counts, the demo's own
+// probe included (under 1 ms).
+function scripts(events, res) {
+  const js = res.filter((r) => r.n.endsWith(".js"));
+  const { xs } = mainThread(events);
+  const cpu = (e) => (e.tdur ?? e.dur) / 1000;
+  const sum = (es) => es.reduce((a, e) => a + cpu(e), 0);
+  const streamed = events.filter((e) => e.ph === "X" && e.name === "BackgroundJSStreamManager::RunScriptStreamingTask");
+  const compiles = xs.filter((e) => /^v8\.compile(Module)?$/.test(e.name));
+  const evals = xs.filter((e) => /^(v8\.evaluateModule|EvaluateScript)$/.test(e.name));
+  const within = (c) => evals.some((e) => c.ts >= e.ts && c.ts < e.ts + e.dur);
+  return `scripts: ${js.length} files, ${(js.reduce((a, r) => a + r.size, 0) / 1e3).toFixed(0)} kB over the wire (${(js.reduce((a, r) => a + r.body, 0) / 1e3).toFixed(0)} kB of script), the last in at ${Math.max(0, ...js.map((r) => r.end)).toFixed(0)} ms; parsed off the main thread ${sum(streamed).toFixed(0)} ms; on it, compile ${sum(compiles).toFixed(0)} ms CPU, evaluate ${(sum(evals) - sum(compiles.filter(within))).toFixed(0)} ms CPU`;
+}
+
 // ─── Opening the app ───────────────────────────────────────────────────────
 async function open(tab, label) {
   const { S, s } = tab;
@@ -200,7 +247,7 @@ async function open(tab, label) {
   };
   listeners.add(onNet);
   const { r: { events }, top, incl } = await profiled(S, () => traced(async () => {
-    await S("Page.navigate", { url: `${HOME}/` });
+    await S("Page.navigate", { url: `${link.url}/` });
     // Until the map is drawn and the view handled, then a quiet second.
     for (let i = 0; i < 300; i++) {
       await wait(100);
@@ -220,6 +267,7 @@ async function open(tab, label) {
   const f = (x) => x === undefined ? "—" : x.toFixed(0);
   console.log(`  ${label}: first paint ${f(fcp)} ms; scripts done ${f(T.res.filter((r) => r.type === "script" || r.n.endsWith(".js")).reduce((m, r) => Math.max(m, r.end), 0))}; wasm ${f(T.res.find((r) => r.n === "tab.wasm")?.end)}; ws opened ${f(at("ws opened"))}; view arrived ${f(view[0]?.t0)} (${view.map((w) => (w.bytes / 1e6).toFixed(2) + " MB " + w.kind).join(", ")}), handled in ${f(view[0] && view[0].t1 - view[0].t0)}; nodes in DOM ${f(at("nodes in DOM"))}, painted ${f(at("nodes painted"))}; last long task ends ${f(lastLong && lastLong.t + lastLong.d)}; long tasks ${T.long.length} (${f(T.long.reduce((s, l) => s + l.d, 0))} ms)`);
   console.log(`    bytes: ${Object.entries(bytes).map(([k, v]) => `${k} ${k === "wsFrames" ? v : (v / 1e3).toFixed(0) + " kB"}`).join(", ")}; sends dropped ${T.dropped}`);
+  console.log(`    ${scripts(events, T.res)}`);
   console.log(`    main thread self ms: ${Object.entries(kinds).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")}`);
   printTasks(tops);
   console.log(`    JS self ms (sampled, wall): ${top.map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")}`);
@@ -266,13 +314,49 @@ async function interaction(tab, dev, label, act, ms = 1500) {
   return { ev, dt, tops };
 }
 
+// ─── A relink ──────────────────────────────────────────────────────────────
+async function relink(tab) {
+  const { S } = tab;
+  await evaluate(S, `__hide(true)`);
+  const hid = await evaluate(S, `({ n: __t.socks, at: __t.ws.length })`);
+  await wait(31_000);
+  const heard = await evaluate(S, `__t.ws.slice(${hid.at}).filter((w) => w.n === ${hid.n})`);
+  console.log(`  hidden 31 s: heard ${heard.filter((w) => w.kind === "Step").length} Steps (${(heard.filter((w) => w.kind === "Step").reduce((a, w) => a + w.bytes, 0) / 1e3).toFixed(0)} kB) and ${heard.filter((w) => w.kind === "Live").length} Live pieces; shown over ${NET?.name ?? "no"} network (load ${load()})`);
+  link.net = NET;
+  const conns = link.conns.length;
+  const { r: rows, events } = await traced(async () => {
+    const shown = await evaluate(S, `__hide(false); performance.now()`);
+    for (let i = 0; ; i++) {
+      const r = await evaluate(S, `__t.ws.find((w) => w.n === __t.socks && __t.socks > ${hid.n} && (w.kind === "View" || w.kind === "Step")) ?? null`);
+      if (r) { await wait(3000); return { ...r, shown }; }
+      if (i > 3000) throw new Error("the shown page had no rows from its new link in 5 minutes");
+      await wait(100);
+    }
+  });
+  const fresh = link.conns.slice(conns), links = fresh.filter((c) => c.first?.startsWith("GET /link"));
+  if (links.length !== 1) throw new Error(`the relink opened ${links.length} links: ${fresh.map((c) => c.first).join("; ")}`);
+  const [l] = links, others = fresh.filter((c) => c !== l);
+  const got = await evaluate(S, `({ ws: __t.ws.filter((w) => w.n === __t.socks), sent: __t.sent.filter((s) => s.n === __t.socks) })`);
+  const kinds = Map.groupBy(got.ws, (w) => w.kind || "keepalive");
+  const kb = (b) => `${(b / 1e3).toFixed(b < 1e4 ? 1 : 0)} kB`;
+  const { tops } = mainThread(events);
+  const longest = tops.reduce((a, t) => (t.cpu > a.cpu ? t : a), { cpu: 0 });
+  console.log(`  relink: rows (${rows.kind}, ${kb(rows.bytes)}) handled ${(rows.t1 - rows.shown).toFixed(0)} ms after the show; longest main-thread task ${longest.cpu.toFixed(0)} ms CPU (${longest.wall?.toFixed(0)} wall)`);
+  console.log(`    down on the new link ${kb(l.down)} (${[...kinds].map(([k, ws]) => `${k} ${ws.length}: ${kb(ws.reduce((a, w) => a + w.bytes, 0))}`).join(", ")}); up ${kb(l.up)} on the wire, ${got.sent.length} messages (${kb(got.sent.reduce((a, s) => a + s.bytes, 0))}) the page sent and the demo dropped; other requests ${others.length} (${kb(others.reduce((a, c) => a + c.down, 0))} down)`);
+  printTasks(tasks(events, 20).tops);
+  for (const [what, v, bar, f] of [["down", l.down, BUDGET.down, kb], ["longest task", longest.cpu, BUDGET.longest, (x) => `${x.toFixed(0)} ms`]]) {
+    if (v > bar) { failures.push(what); console.log(`  FAIL relink ${what} ${f(v)}: budget ${f(bar)}`); } else console.log(`  relink ${what} ${f(v)}: within ${f(bar)}`);
+  }
+}
+
 const DEVICES = [PHONE, DESKTOP];
 
-for (const dev of DEVICES.filter((d) => !only || d.name === only)) for (let run = 0; run < runs; run++) {
-  console.log(`${dev.name} (load ${load()})`);
+for (const dev of DEVICES.filter((d) => !only || d.name === only || (only === "relink" && d === PHONE))) for (let run = 0; run < runs; run++) {
+  console.log(`${dev.name} (load ${load()}; network ${only === "relink" ? "none, then " : ""}${NET ? `${NET.name}: ${NET.rtt} ms, ${NET.down / 1e6}/${NET.up / 1e6} Mbit/s` : "none"})`);
   const { browserContextId } = await send("Target.createBrowserContext", { disposeOnDetach: true });
   const tab = await tabIn(browserContextId, dev);
   await open(tab, "cold open");
+  if (only === "relink") { await relink(tab); await send("Target.closeTarget", { targetId: tab.targetId }); continue; }
   if (!args.includes("--bench")) await open(tab, "warm open");
   if (args.includes("--bench")) {
     const r = await evaluate(tab.S, `(async () => {
@@ -348,4 +432,5 @@ for (const dev of DEVICES.filter((d) => !only || d.name === only)) for (let run 
   await send("Target.closeTarget", { targetId: tab.targetId });
 }
 browser.close();
-process.exit(0);
+link.close();
+process.exit(failures.length ? 1 : 0);

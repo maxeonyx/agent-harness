@@ -4,7 +4,7 @@
 //
 //   node demos/app-perf/deltas.mjs [--repo DIR] [--brain NAME] [--streams recorded,synthetic]
 //       [--record SECS] [--steps FILE] [--view FILE] [--every N] [--budget CLASS=MS,...]
-//       [--only cost|compare] [--motion] [--keep]
+//       [--only cost|compare|steps] [--motion] [--keep]
 //
 // The page's document, scripts and wasm come from a throwaway brain of the
 // clone at --repo (default: this one), started with `dev/drive.mjs up
@@ -76,6 +76,15 @@
 // `frame:structural-small=8` fails the run when a class's p95 script per
 // frame passes it.
 //
+// Steps (`--only steps`, no page or brain): what the recorded stream's
+// messages weigh as they leave the brain. The View's bytes, and the task
+// rows' fields that weigh most; every Step's bytes; the Steps that set the
+// hot task's row (the task set most often), p50/p95/max; and the live feed.
+// Which task is hot is the recording's luck, so a hot Step is also weighed
+// for every task the View has live (not done): a Step that sets a task's
+// row carries the whole row, so it weighs at least that. It fails over the
+// budgets: the View 3.6 MB, the p95 of those live tasks' rows 10 kB.
+//
 // What it does not cover: that derive's picture is right (both pages run
 // the same derive), only that patching equals deriving from scratch; the
 // blobs' pixels (what each blob is given to show is compared, not what
@@ -114,6 +123,37 @@ async function record(secs) {
   if (!lines.length || !JSON.parse(lines[0]).m.startsWith('{"View"')) throw new Error(`recording from ${home}: no View in ${secs} s`);
   fs.writeFileSync(stepsFile, lines.join("\n") + "\n");
   console.log(`recorded ${lines.length} messages from ${home} in ${secs} s to ${stepsFile}`);
+}
+
+if (only === "steps") { weigh(); process.exit(failures.length ? 1 : 0); }
+function weigh() {
+  const recs = fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)), lines = recs.map((l) => l.m);
+  const kb = (b) => `${(b / 1e3).toFixed(b < 1e4 ? 1 : 0)} kB`;
+  const spread = (xs) => { const s = [...xs].sort((a, b) => a - b); return `${kb(s[Math.floor(s.length / 2)])}/${kb(s[Math.min(s.length - 1, Math.floor(s.length * 0.95))])}/${kb(s.at(-1))}`; };
+  const span = (recs.at(-1).t - recs[0].t) / 1000;
+  const views = lines.filter((m) => m.startsWith('{"View"'));
+  const view = views[0], rows = Object.values(JSON.parse(view).View.rows);
+  const fields = new Map();
+  for (const r of rows) if (r.Task) for (const [k, v] of Object.entries(r.Task)) fields.set(k, (fields.get(k) ?? 0) + JSON.stringify(v).length);
+  console.log(`recorded ${lines.length} messages over ${span.toFixed(0)} s in ${path.basename(stepsFile)}`);
+  console.log(`  View: ${kb(view.length)}, ${rows.length} rows (${rows.filter((r) => r.Task).length} tasks); task rows' heaviest fields: ${[...fields].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, b]) => `${k} ${kb(b)}`).join(", ")}`);
+  const steps = lines.filter((m) => m.startsWith('{"Step"')).map((m) => ({ bytes: m.length, keys: JSON.parse(m).Step.set.map(([k]) => k) }));
+  if (!steps.length) throw new Error(`${stepsFile} holds no Steps: record a longer stream with --record SECS`);
+  console.log(`  Steps: ${steps.length}, p50/p95/max ${spread(steps.map((s) => s.bytes))}`);
+  const sets = new Map();
+  for (const s of steps) for (const k of s.keys) if (k.startsWith("task:")) sets.set(k, (sets.get(k) ?? 0) + 1);
+  const [hot, n] = [...sets].sort((a, b) => b[1] - a[1])[0] ?? [];
+  if (!(n >= 3)) throw new Error(`${stepsFile}: no task's row is set in 3 Steps, so none is hot: record while one works, with --record SECS`);
+  const hots = steps.filter((s) => s.keys.includes(hot)).map((s) => s.bytes);
+  console.log(`  the hot task ${hot.slice(5)}: ${n} Steps set its row, p50/p95/max ${spread(hots)}`);
+  const pieces = lines.filter((m) => m.startsWith('{"Live"'));
+  console.log(`  Live: ${pieces.length} pieces, ${kb(pieces.reduce((a, m) => a + m.length, 0))}${views.length > 1 ? `; ${views.length - 1} more Views` : ""}`);
+  const p95 = (xs) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * 0.95))];
+  const live = Object.entries(JSON.parse(view).View.rows).filter(([, r]) => r.Task && r.Task.waiting?.kind !== "done").map(([k, r]) => ({ k, name: r.Task.name, bytes: JSON.stringify(r).length })).sort((a, b) => b.bytes - a.bytes);
+  console.log(`  a Step on each of the View's ${live.length} live tasks carries its row: p50/p95/max ${spread(live.map((r) => r.bytes))}; heaviest ${live.slice(0, 3).map((r) => `${r.name} ${kb(r.bytes)}`).join(", ")}`);
+  for (const [what, v, bar] of [["the View", view.length, 3.6e6], ["a live task's row, p95", p95(live.map((r) => r.bytes)), 10e3]]) {
+    if (v > bar) failed(`${what} ${kb(v)}: budget ${kb(bar)}`); else console.log(`  ${what} ${kb(v)}: within ${kb(bar)}`);
+  }
 }
 
 // A stream: its opening View and its Steps, each `{ desc, cls, clock, msg }`,

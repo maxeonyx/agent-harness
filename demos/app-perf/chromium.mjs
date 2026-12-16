@@ -2,6 +2,7 @@
 // demos read off its main thread. Shared by measure.mjs and deltas.mjs.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,6 +10,56 @@ export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const load = () => fs.readFileSync("/proc/loadavg", "utf8").split(" ").slice(0, 3).join(" ");
 export const PHONE = { name: "phone", w: 390, h: 844, dpr: 2, touch: true, cpu: 4 };
 export const DESKTOP = { name: "desktop", w: 1920, h: 1080, dpr: 1, touch: false, cpu: 1 };
+// The networks between Max's phone and his home brain: a round trip in ms,
+// and bits a second each way. `none` is the box's own loopback.
+export const NETS = {
+  none: null,
+  phone: { name: "phone", rtt: 150, down: 10e6, up: 3e6 },
+  weak: { name: "weak", rtt: 400, down: 1e6, up: 0.5e6 },
+};
+export function netNamed(name) {
+  if (!(name in NETS)) throw new Error(`no network ${name}: want one of ${Object.keys(NETS).join(", ")}`);
+  return NETS[name];
+}
+
+// A TCP proxy on 127.0.0.1 to `target` (http://HOST:PORT) that carries
+// every connection over one link of `net`: each direction's bytes queue for
+// its rate, shared by all connections as a phone's are, then take half the
+// round trip. Set `.net` to change the link, null for none. `.conns` holds
+// each connection's first request line and its bytes up and down, as they
+// crossed the link, handshakes included. Below TCP it models nothing: no
+// loss, no slow start, no buffer the sender sees fill.
+export async function throttled(target, net0 = null) {
+  const { hostname, port } = new URL(target);
+  const link = { net: net0, conns: [], url: null };
+  const lanes = { up: { free: 0, last: 0 }, down: { free: 0, last: 0 } };
+  // `bytes` sent into lane `dir` now: when they reach the other end.
+  const arrival = (dir, bytes) => {
+    const n = link.net, lane = lanes[dir], now = performance.now();
+    if (!n) return (lane.last = Math.max(now, lane.last));
+    lane.free = Math.max(now, lane.free) + (bytes * 8 * 1000) / n[dir];
+    return (lane.last = Math.max(lane.free + n.rtt / 2, lane.last));
+  };
+  const at = (t, f) => setTimeout(f, Math.max(0, t - performance.now()));
+  // A close goes behind the bytes before it, each side half-open meanwhile.
+  const carry = (from, to, dir, conn) => from.on("data", (chunk) => {
+    if (dir === "up" && conn.first === null) conn.first = chunk.toString("latin1").split("\r\n")[0];
+    at(arrival(dir, chunk.length), () => { conn[dir] += chunk.length; if (!to.destroyed) to.write(chunk); });
+  }).on("end", () => at(lanes[dir].last, () => to.end()))
+    .on("error", () => to.destroy());
+  const server = net.createServer({ allowHalfOpen: true }, (client) => {
+    const conn = { first: null, up: 0, down: 0, opened: performance.now() };
+    link.conns.push(conn);
+    const brain = net.connect({ port: +port, host: hostname, allowHalfOpen: true });
+    carry(client, brain, "up", conn);
+    carry(brain, client, "down", conn);
+  });
+  await new Promise((ok, no) => server.once("error", no).listen(0, "127.0.0.1", ok));
+  server.unref();
+  link.url = `http://127.0.0.1:${server.address().port}`;
+  link.close = () => server.close();
+  return link;
+}
 
 function executable() {
   if (process.env.CHROME) return process.env.CHROME;
