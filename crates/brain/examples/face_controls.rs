@@ -137,7 +137,13 @@ fn main() {
         "focus the top item, {}, and tell it to carry on",
         name(&max, top)
     ));
-    let focus = say_facts(&mut max, vec![Fact::Focus(Focus { task: Some(top) })]);
+    let focus = say_facts(
+        &mut max,
+        vec![Fact::Focus(Focus {
+            task: Some(top),
+            ..Focus::default()
+        })],
+    );
     verdict(&mut max, "focus", focus);
     let words = blocks("Sorry for the interruption: carry on where you left off.");
     let id = DeliveryId(max.tab.next().event(0));

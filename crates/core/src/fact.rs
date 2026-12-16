@@ -279,7 +279,12 @@ impl Fact {
                 DraftEvent::Opened { session: _, at: _ } | DraftEvent::Discarded => {}
             },
             Fact::Ranking(Ignored {}) => {}
-            Fact::Focus(Focus { task: _ }) => {}
+            Fact::Focus(Focus {
+                visible: _,
+                task: _,
+                folded_before: _,
+                unfolded: _,
+            }) => {}
             Fact::Page(_, event) => event.values(&mut values),
             Fact::Feedback(_, _) => {}
             Fact::Reading(Reading {

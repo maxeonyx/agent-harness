@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 mod legs;
 
-use crate::attention::Queued;
+use crate::attention::{Focus, Queued};
 use crate::call::{Call, CallEvent, Caller, Outcome as CallOutcome, Owner, Wait};
 use crate::context::{Entry, EntryId, Legs, Note, Rendered, Span};
 use crate::delivery::{Content, Delivery, Prompt};
@@ -138,7 +138,9 @@ pub struct State {
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
-    focus: OrdMap<ReplicaId, TaskId>,
+    /// What each face shows Max, for the faces showing anything but the
+    /// default.
+    focus: OrdMap<ReplicaId, Focus>,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
     drafts: OrdMap<DeliveryId, Draft>,
@@ -1091,13 +1093,10 @@ impl State {
                     return Err(Rejected::Author);
                 };
                 let face = record.event.at.replica;
-                match focus.task {
-                    Some(task) => {
-                        self.focus.insert(face, task);
-                    }
-                    None => {
-                        self.focus.remove(&face);
-                    }
+                if *focus == Focus::default() {
+                    self.focus.remove(&face);
+                } else {
+                    self.focus.insert(face, focus.clone());
                 }
             }
         }
@@ -3078,9 +3077,9 @@ impl State {
         self.resources.get(key)
     }
 
-    /// The task a face shows Max.
-    pub fn focus(&self, face: ReplicaId) -> Option<TaskId> {
-        self.focus.get(&face).copied()
+    /// What a face shows Max.
+    pub fn focus(&self, face: ReplicaId) -> Focus {
+        self.focus.get(&face).cloned().unwrap_or_default()
     }
 
     /// Whether the brain accepted `replica` as one of Max's faces.

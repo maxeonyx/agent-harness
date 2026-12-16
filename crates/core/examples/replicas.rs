@@ -521,6 +521,7 @@ fn main() {
             values: vec![],
             facts: vec![Fact::Focus(harness_core::attention::Focus {
                 task: Some(task),
+                ..Default::default()
             })],
         });
         hub.sync(&mut pc);
