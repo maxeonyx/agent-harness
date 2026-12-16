@@ -4,6 +4,7 @@ import { liveArrived } from "./log.js";
 import { holding, restoreLocal } from "./compose.js";
 import { viewArrived } from "./main.js";
 import * as liveness from "./liveness.js";
+import { keep, kept } from "./kept.js";
 
 // ─── This tab: a replica on the substrate ────────────────────────────────────
 // The tab is the wasm build of harness-face-tab: its own records, kept in
@@ -54,6 +55,11 @@ function tabCall(name, input, ...args) {
   const out = new Uint8Array(wasm.memory.buffer, wasm.io_ptr(), wasm.io_len());
   return { ret, out: out.length ? JSON.parse(dec.decode(out)) : null };
 }
+// The bytes the call wrote, as they are.
+function tabBytes(name, ...args) {
+  wasm[name](...args);
+  return new Uint8Array(wasm.memory.buffer, wasm.io_ptr(), wasm.io_len()).slice();
+}
 // What names a value in the facts: its digest, as the core computes it.
 export const digest = (text) => tabCall("digest", text).out;
 
@@ -90,11 +96,37 @@ async function forget(replica) {
 // hears the link's traffic: the main tab's is the page's liveness.
 const unheard = { received() {}, sent() {}, dropped() {} };
 class Replica {
-  constructor(id, handle, onView, link) { this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); }
-  static async open(id, onView, link = unheard) {
-    const { ret, out } = tabCall("open", JSON.stringify({ replica: id, records: await loadReplica(id) }));
+  constructor(id, handle, onView, link) { this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); this.heard = 0; }
+  // `rows`: the bytes of the rows a tab kept (`keepRows`), to hold until
+  // the brain's view arrives. Rows the wasm cannot read are not held.
+  static async open(id, onView, link = unheard, rows = null) {
+    const records = await loadReplica(id);
+    const opening = (r) => {
+      const head = enc.encode(JSON.stringify({ replica: id, records }).slice(0, -1) + ',"kept":');
+      const bytes = new Uint8Array(head.length + (r?.length ?? 4) + 1);
+      bytes.set(head);
+      bytes.set(r ?? enc.encode("null"), head.length);
+      bytes[bytes.length - 1] = 0x7d; // }
+      return tabCall("open", bytes);
+    };
+    let { ret, out } = opening(rows);
+    if (ret === 0xffffffff && rows) {
+      console.warn(`the rows kept from the last open do not read, so this open waits for the brain's: ${out.error}`);
+      rows = null;
+      ({ ret, out } = opening(null));
+    }
     if (ret === 0xffffffff) throw new Error(out.error);
-    return new Replica(id, ret, onView, link);
+    const replica = new Replica(id, ret, onView, link);
+    replica.held = rows !== null; // it holds a view before the brain's arrives
+    return replica;
+  }
+  // The rows held, kept for the next open, if anything arrived since they
+  // last were.
+  keepRows() {
+    if (!this.heard) return;
+    this.heard = 0;
+    const bytes = tabBytes("kept", this.h);
+    if (bytes.length > 4) keep("rows", bytes); // not "null"
   }
   // Make the tab's writes durable, in order.
   persist() {
@@ -120,6 +152,7 @@ class Replica {
       const { out } = tabCall("down", m.data, this.h);
       if (out.error) return fail("reading a message from the brain", out.error);
       if (out.live) return liveArrived(out.live.live);
+      this.heard++;
       this.persist();
       this.waiting = this.waiting.filter((w) => {
         const s = this.status(w.n);
@@ -180,13 +213,20 @@ function hold(id) {
   }));
 }
 export let tab = null;
+// The rows kept from the last open on this device are drawn at once, and
+// the brain's view, when it arrives, changes only the rows that differ.
 export async function boot() {
-  wasm = (await WebAssembly.instantiateStreaming(fetch(new URL("tab.wasm", import.meta.url)))).instance.exports;
+  const [instance, keeps] = await Promise.all([WebAssembly.instantiateStreaming(fetch(new URL("tab.wasm", import.meta.url))), kept]);
+  wasm = instance.instance.exports;
+  const rows = keeps.get("rows") ?? null;
+  keeps.delete("rows");
   let id = sessionStorage.getItem("replica");
   if (!id || !(await hold(id))) { do id = mintReplica(); while (!(await hold(id))); }
   sessionStorage.setItem("replica", id);
-  tab = await Replica.open(id, viewArrived, liveness);
+  tab = await Replica.open(id, viewArrived, liveness, rows);
   restoreLocal();
+  // Reading the kept rows was a long task: the map is drawn in the next.
+  if (tab.held) { await new Promise((ok) => setTimeout(ok)); viewArrived(false); }
   tab.connect();
   adoptOrphans();
 }
@@ -197,6 +237,7 @@ let hiddenAt = 0;
 addEventListener("visibilitychange", () => {
   if (document.hidden) {
     hiddenAt = Date.now();
+    tab?.keepRows();
     if (stale) reloadIfIdle();
   } else if (tab?.ws && Date.now() - hiddenAt > 30_000) tab.relink();
 });

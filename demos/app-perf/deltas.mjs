@@ -4,7 +4,7 @@
 //
 //   node demos/app-perf/deltas.mjs [--repo DIR] [--brain NAME] [--streams recorded,synthetic]
 //       [--record SECS] [--steps FILE] [--view FILE] [--every N] [--budget CLASS=MS,...]
-//       [--only cost|compare|steps] [--motion] [--keep]
+//       [--only cost|compare|open|steps] [--motion] [--keep]
 //
 // The page's document, scripts and wasm come from a throwaway brain of the
 // clone at --repo (default: this one), started with `dev/drive.mjs up
@@ -75,6 +75,16 @@
 // frame callbacks) and the whole frame, p50/p95/max. A budget
 // `frame:structural-small=8` fails the run when a class's p95 script per
 // frame passes it.
+//
+// Open: on the first stream, a page opened cold on its View, which Max then
+// leaves (the page is hidden: a headless page never is, so `document.hidden`
+// is made true and `visibilitychange` sent), and opened again in the same
+// browser context, so with whatever the page kept on the device, its link
+// fed the rows after every Step. For each open: when the map was first drawn
+// (the end of the first frame holding its nodes) after the navigation began,
+// and the longest main-thread task until it settled. The warm open fails
+// past `--budget open-map=300,open-longest=100` (those are the defaults),
+// and once settled must equal a page opened fresh on the same rows.
 //
 // Steps (`--only steps`, no page or brain): what the recorded stream's
 // messages weigh as they leave the brain. The View's bytes, and the task
@@ -365,6 +375,13 @@ const init = (clock) => `(() => {
   // Until what the message started has drawn: fonts, then (with \`drain\`)
   // the map drawn from a layout begun after the message, then frames. From
   // a frame on, so its reads are not counted in the message's task.
+  // When the map was first drawn: the end of the first frame with a node.
+  const seen = new MutationObserver(() => {
+    if (!document.getElementById("nodes")?.firstChild) return;
+    seen.disconnect();
+    requestAnimationFrame(() => setTimeout(() => { window.__mapDrawn = performance.now(); }));
+  });
+  seen.observe(document, { childList: true, subtree: true });
   window.__settle = async (drain) => {
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
     await document.fonts.ready;
@@ -499,16 +516,20 @@ async function pageOn(msg, clock, moving = false) {
     if (i > 600) throw new Error("the page did not open its link in a minute");
     await wait(100);
   }
-  if (!moving) await evaluate(tab.S, `(async () => {
-    const B = document.documentElement.innerHTML.match(/\\/page\\/([0-9a-f]+)\\//)[1];
-    const { blobs } = await import("/page/" + B + "/draw.js"), { MARK } = await import("/page/" + B + "/blobs.js");
-    if (!blobs) throw new Error("the page has no canvas to read the marks from");
-    const give = blobs.marks.bind(blobs);
-    blobs.marks = (m, n) => { window.__marks = { m: m.slice(0, n * MARK), n, MARK }; give(m, n); };
-  })()`);
+  if (!moving) await hookMarks(tab);
   await feed(tab, msg, clock, "open");
   return tab;
 }
+// A copy of the marks the page gives the canvas from now on, for `read`, and
+// of those it gave before (a map drawn from what the page kept).
+const hookMarks = (tab) => evaluate(tab.S, `(async () => {
+  const B = document.documentElement.innerHTML.match(/\\/page\\/([0-9a-f]+)\\//)[1];
+  const D = await import("/page/" + B + "/draw.js"), { MARK } = await import("/page/" + B + "/blobs.js");
+  if (!D.blobs) throw new Error("the page has no canvas to read the marks from");
+  const give = D.blobs.marks.bind(D.blobs);
+  D.blobs.marks = (m, n) => { window.__marks = { m: m.slice(0, n * MARK), n, MARK }; give(m, n); };
+  if (D.nodeEls.size) D.drawNodes();
+})()`);
 // `drain`: until the map is drawn from it, however long its layout takes;
 // a traced Step leaves that to the second after it, which is measured.
 async function feed(tab, msg, clock, label, drain = true) {
@@ -577,6 +598,66 @@ async function compareStream(stream, { skip = -1, quiet = false } = {}) {
   return first;
 }
 
+// ─── Open ──────────────────────────────────────────────────────────────────
+// A page opened in `context` at `clock` (a new tab there), traced until it
+// has drawn `msg` (a View, fed once its link opens) and settled: when the map
+// was first drawn after the navigation began, and the longest main-thread
+// task in that time.
+async function openIn(context, msg, clock) {
+  let tab;
+  const { events } = await traced(ITS, async () => {
+    tab = await tabIn(ITS, context, PHONE, init(clock));
+    tab.context = context;
+    await tab.S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await tab.S("Page.navigate", { url: `${HOME}/` });
+    for (let i = 0; !(await evaluate(tab.S, `!!window.__links && __links.at(-1)?.readyState === 1`).catch(() => false)); i++) {
+      if (i > 600) throw new Error("the page did not open its link in a minute");
+      await wait(20);
+    }
+    await hookMarks(tab);
+    await feed(tab, msg, clock, "open");
+    await evaluate(tab.S, `console.timeStamp("opened")`);
+  });
+  const { all, tops } = mainThread(events);
+  const end = all.find((e) => e.name === "TimeStamp" && e.args?.data?.message === "opened")?.ts;
+  if (end === undefined) throw new Error("no opened stamp in the open's trace");
+  const within = tops.filter((t) => t.end <= end);
+  const longest = within.reduce((a, t) => (t.cpu > a.cpu ? t : a));
+  const what = [...new Set(events.filter((e) => e.ts >= longest.ts && e.ts < longest.end && e.tid === longest.e.tid && e.ph === "X" && e.dur > 8000 && e !== longest.e).map((e) => e.args?.data?.functionName || e.name))].slice(0, 4).join(", ");
+  return { tab, map: await evaluate(tab.S, "window.__mapDrawn ?? null"), longest: longest.cpu, what };
+}
+// What the page in `tab` kept on the device: each name and its size.
+const keptIn = (tab) => evaluate(tab.S, `new Promise((ok) => { const r = indexedDB.open("harness-kept"); r.onerror = () => ok([]);
+  r.onsuccess = () => { const d = r.result; if (!d.objectStoreNames.contains("kept")) return ok([]);
+    const g = d.transaction("kept").objectStore("kept").getAll(); g.onsuccess = () => ok(g.result.map((k) => [k.name, k.value.length ?? k.value.byteLength])); }; })`);
+async function opens(stream) {
+  console.log(`open: cold, then warm, on ${stream.name} (load ${load()})`);
+  const f = (x) => (x === null ? "never" : `${x.toFixed(0)} ms`);
+  const { browserContextId: context } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
+  const cold = await openIn(context, stream.open.msg, stream.open.clock);
+  console.log(`  cold: map drawn ${f(cold.map)} after the navigation began; longest task ${f(cold.longest)} (${cold.what})`);
+  await evaluate(cold.tab.S, `(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); })()`);
+  let kept = [];
+  for (let i = 0; i < 50 && kept.length < 2; i++) { await wait(100); kept = await keptIn(cold.tab); }
+  console.log(`  hidden: kept ${kept.length ? kept.map(([k, n]) => `${k} (${n >= 1e3 ? `${(n / 1e6).toFixed(2)} MB` : `${n} entries`})`).join(", ") : "nothing"}`);
+  await ITS.send("Target.closeTarget", { targetId: cold.tab.targetId });
+  const last = stream.steps.at(-1).clock, msg = viewAfter(stream, stream.steps.length);
+  const warm = await openIn(context, msg, last);
+  console.log(`  warm: map drawn ${f(warm.map)} after the navigation began; longest task ${f(warm.longest)} (${warm.what})`);
+  for (const [key, got, ms] of [["open-map", warm.map ?? Infinity, budgets["open-map"] ?? 300], ["open-longest", warm.longest, budgets["open-longest"] ?? 100]]) {
+    if (got > ms) failed(`budget ${key}=${ms}: the warm open's ${f(got)}`);
+    else console.log(`  budget ${key}=${ms}: the warm open's ${f(got)}, within`);
+  }
+  const fresh = await pageOn(msg, last);
+  const ds = await compare(warm.tab, fresh);
+  if (ds.length) failed(`the warm open, settled, differs from a page opened fresh on its rows:\n      ${ds.slice(0, 6).join("\n      ")}`);
+  else console.log("  the warm open, settled, equals a page opened fresh on its rows");
+  await close(fresh);
+  await close(warm.tab);
+}
+
 // ─── Cost ──────────────────────────────────────────────────────────────────
 async function costStream(stream) {
   let tab;
@@ -637,6 +718,7 @@ function printCost(rows) {
     }
   }
   for (const [key, ms] of Object.entries(budgets)) {
+    if (key.startsWith("open-")) continue;
     const [kind, cls] = key.includes(":") ? key.split(":") : ["total", key], rs = by.get(cls);
     if (!["total", "frame", "longest"].includes(kind)) { failed(`budget ${key}: no measure ${kind}`); continue; }
     if (!rs) { failed(`budget ${key}: no Step of that class ran`); continue; }
@@ -651,7 +733,8 @@ function printCost(rows) {
 
 // ─── The run ───────────────────────────────────────────────────────────────
 try {
-  if (only !== "cost") {
+  if (only === null || only === "open") await opens(all[0]);
+  if (only === null || only === "compare") {
     console.log("compare: patched against fresh");
     for (const s of all) await compareStream(s);
     const syn = all.find((s) => s.name === "synthetic");
@@ -663,7 +746,7 @@ try {
       else failed(`self-test: step ${i + 1} (${syn.steps[i].desc}) dropped, and the compare did not report ${kind === "row" ? "its row" : "the node elements"}${r ? `: it reported ${r.ds[0]}` : ""}`);
     }
   }
-  if (only !== "compare") {
+  if (only === null || only === "cost") {
     const rows = [];
     for (const s of all) rows.push(...await costStream(s));
     printCost(rows);
