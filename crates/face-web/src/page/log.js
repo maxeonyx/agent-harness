@@ -1,6 +1,6 @@
 import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
-import { byId, glyph, isDone, look, order, shortName, view } from "./map.js";
+import { byId, glyph, isDone, look, mandateOf, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending, takeBack } from "./compose.js";
@@ -30,6 +30,10 @@ export async function renderLog(t) {
   if (s.back && !working(t)) { const to = s.back; s.back = null; moveBack(to); }
   // A chat just opened: its own blob at once, not the last chat's while its log loads.
   if (!dock.hidden && blobTask !== t.id) showBlob(t);
+  // Not read yet, it opens with its mandate, which is not on its row: the
+  // log is drawn once that has come, so it never grows under Max.
+  const mandate = !t.head && mandateOf(t.id);
+  if (mandate && mandate.text === undefined) return mandate.ready.then(() => byId[t.id] && renderLog(byId[t.id]));
   const seen = `${t.head} ${t.ended}`;
   if (s.seen !== seen) {
     s.seen = seen;
@@ -971,7 +975,7 @@ function renderTail(s, t) {
   // Sent from this tab, and not yet taken by a brain.
   const unsent = sending(t.id);
   for (const p of unsent) parts.push(said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words"));
-  if (!t.head && !isDone(t)) parts.push(t.owner ? unread(t) : said(t.mandate || "", "Not read yet", "queued-words"));
+  if (!t.head && !isDone(t)) parts.push(t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words"));
   const bad = trouble(t);
   if (bad) parts.push(el("div", "entry card ended", bad));
   const o = t.outcome;
@@ -1071,7 +1075,7 @@ const toBottom = () => {
 };
 function unread(t) {
   const c = mandateCard(`From ${byId[t.owner]?.name || "its owner"}`);
-  $(".body", c).append(markdown(t.mandate || ""));
+  $(".body", c).append(markdown(mandateOf(t.id).text));
   return c;
 }
 // A card of an agent's brief or mandate, cut short when long.

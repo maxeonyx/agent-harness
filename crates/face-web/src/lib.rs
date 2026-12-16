@@ -42,10 +42,12 @@
 //! sent and ended and the context it was sent with, which never change; so
 //! the browser caches it forever and refetches only when the task's head
 //! moves. A task's context as it is now is `/context/<task>`, never stored.
+//! Its mandate, which never changes either, is `/mandate/<task>`, as text.
 //!
-//! **The map** is each task's legs, drawn from the rows the tab already has
-//! (`page/map.js`): every live task is a big node in the present row, its
-//! past rises above it as small dots, and what it waits on hangs below.
+//! **The map** is each task's legs (its `legs:<task>` row), drawn from the
+//! rows the tab already has (`page/map.js`): every live task is a big node
+//! in the present row, its past rises above it as small dots, and what it
+//! waits on hangs below.
 //! Rows and order across are a layered graph's, as Graphviz `dot` lays one
 //! out: each life's own line runs as straight as the room allows, and a
 //! line spanning rows keeps its own x through them, so lines side by side
@@ -61,7 +63,7 @@
 //! title: "The map, from the view to the screen"
 //! ---
 //! flowchart LR
-//!   view["/view rows<br/>legs, leg, work"] --> derive["map.js derive<br/>nodes, edges, projects"]
+//!   view["/view rows<br/>task, legs"] --> derive["map.js derive<br/>nodes, edges, projects"]
 //!   derive --> layout["layout.js layOut<br/>rows, order, ports, lines"]
 //!   layout --> draw["draw.js<br/>labels, tapered lines"]
 //!   layout --> blobs["blobs.js<br/>blobs and dots, one canvas"]
@@ -513,6 +515,21 @@ impl<S: Source> Face<S> {
                         .and_then(|t| self.read().task(t).and_then(|t| t.head()));
                     return match task {
                         Some(head) => self.context(&mut stream, head, false),
+                        None => http::not_found(&mut stream),
+                    };
+                }
+                // A task's mandate never changes, so it is cached for good.
+                if let Some(at) = path.strip_prefix("/mandate/") {
+                    let read = |id| self.source.value(id);
+                    let text =
+                        (at.parse().ok()).and_then(|t| view::mandate(&self.read(), &read, t));
+                    return match text {
+                        Some(m) => http::respond(
+                            &mut stream,
+                            "text/plain; charset=utf-8",
+                            m.as_bytes(),
+                            true,
+                        ),
                         None => http::not_found(&mut stream),
                     };
                 }

@@ -1,9 +1,9 @@
-import { ago, when, windowSize } from "./base.js";
+import { ago, fail, when, windowSize } from "./base.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
 // The map is a graph of how contexts began, compacted, forked, spawned,
-// joined and were edited: the view's legs (`legs`, `leg` and `work` on each
-// task). A node is a leg, a stretch of one task's context; an edge points
+// joined and were edited: the view's legs (each task's `legs:<id>` row, and
+// `work` on its task row). A node is a leg, a stretch of one task's context; an edge points
 // from the newer node back to what it depends on. Background work that is
 // not a spawn is a chip, hung from the leg that started it through a ring
 // for each time it was passed on, and a task with work out has a planned
@@ -25,9 +25,9 @@ import { ago, when, windowSize } from "./base.js";
 //
 //   rows ─▶ shapes ─▶ families ─▶ projects ─▶ folds, layout inputs ─▶ layout
 //
-// - A task's shape is what the graph and its layout read of its row; the
-//   rest of the row (its state, its words) only drawing reads, through
-//   `byId`. A row whose shape is unchanged changes nothing here.
+// - A task's shape is what the graph and its layout read of its task and
+//   legs rows; the rest of the task row (its state, its words) only
+//   drawing reads, through `byId`. A row whose shape is unchanged changes nothing here.
 // - A family is a connected piece of tasks under every read the graph
 //   makes across tasks (owner, from, held work, the nodes a task's legs
 //   depend on), so a family's projects are a function of its shapes alone,
@@ -41,12 +41,18 @@ export let byId = {};
 const rows = new Map();
 const drafts = new Map();
 const shapes = new Map();   // task id -> its shape
+const legRows = new Map();  // task id -> its legs row: `legs`, and `leg`, its head's
+// A task's legs, `{ legs, leg }`, or null before its first leg.
+export const legsOf = (id) => legRows.get(id) ?? null;
 export function takeChange(change) {
   const moved = new Set();  // the tasks whose shape changed, or that went
+  const dirty = new Set();  // the tasks whose task or legs row was set
   let joined = false;       // whether a task came or went
+  const idOf = (key) => key.slice(key.indexOf(":") + 1);
   for (const key of change.gone) {
     const row = rows.get(key);
     if (row?.Task) { delete byId[row.Task.id]; reshape(row.Task.id, null); moved.add(row.Task.id); joined = true; }
+    else if (row?.Legs) { legRows.delete(idOf(key)); dirty.add(idOf(key)); }
     else if (row?.Draft) drafts.delete(key);
     rows.delete(key);
   }
@@ -55,9 +61,13 @@ export function takeChange(change) {
     if (row.Task) {
       joined ||= !byId[row.Task.id];
       byId[row.Task.id] = row.Task;
-      const s = shaped(row.Task);
-      if (s) { reshape(s.id, s); moved.add(s.id); }
-    } else if (row.Draft) drafts.set(key, { id: key.slice(key.indexOf(":") + 1), ...row.Draft });
+      dirty.add(row.Task.id);
+    } else if (row.Legs) { legRows.set(idOf(key), row.Legs); dirty.add(idOf(key)); }
+    else if (row.Draft) drafts.set(key, { id: idOf(key), ...row.Draft });
+  }
+  for (const id of dirty) {
+    const s = byId[id] && shaped(byId[id]);
+    if (s) { reshape(s.id, s); moved.add(s.id); }
   }
   const kinds = new Set([...change.gone, ...change.set.map(([key]) => key)].map((key) => key.split(":")[0]));
   const touched = (kind) => view === null || kinds.has(kind);
@@ -72,8 +82,22 @@ export function takeChange(change) {
   };
   if (moved.size) regraph(moved);
 }
+// A task's mandate, which is not on its row: `text` once `ready`, "" if it
+// could not be read. Read once, since a task's mandate never changes.
+const mandates = new Map();
+export function mandateOf(id) {
+  let m = mandates.get(id);
+  if (m) return m;
+  m = { text: undefined };
+  m.ready = fetch(`/mandate/${id}`)
+    .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+    .catch((e) => { fail(`reading the mandate of task ${id}`, e); return ""; })
+    .then((text) => { m.text = text; });
+  mandates.set(id, m);
+  return m;
+}
 // The tab's rows came from another replica, which knew none of these.
-export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
+export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); legRows.clear(); mandates.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
 
 // nodes: id -> node; comps: the projects, in the order their roots began.
 // A node's `t` and a project's `root` and `tasks` are the current rows.
@@ -208,7 +232,7 @@ const waitsOnWork = (t) => t.waiting?.kind === "listening" || waitsOnKids(t);
 function shaped(t) {
   const done = isDone(t);
   const s = { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: !!t.due,
-    legs: t.legs ?? [], leg: t.leg ?? null, work: t.work ?? [], done, outcome: done ? t.outcome?.kind ?? null : null,
+    legs: legsOf(t.id)?.legs ?? [], leg: legsOf(t.id)?.leg ?? null, work: t.work ?? [], done, outcome: done ? t.outcome?.kind ?? null : null,
     ended: done ? t.waiting.since ?? null : null, waits: !done && waitsOnWork(t) };
   const key = JSON.stringify(s);
   if (shapes.get(t.id)?.key === key) return null;

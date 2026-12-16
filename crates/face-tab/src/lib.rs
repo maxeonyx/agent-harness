@@ -46,6 +46,14 @@ pub mod wasm;
 /// Which row of a tab's view: one per object the page draws.
 ///
 /// Written as a string (`task:{id}`), since a JSON object's keys are.
+///
+/// **Where a field goes.** Every tab holds every row, and a step resends a
+/// row whole when any of it changes. So a field is on a row when the map,
+/// the hover or the chrome reads it for many tasks at once. Text read for
+/// one task at a time (a mandate) is behind an endpoint the page fetches
+/// when it shows it. A large list that changes on its own schedule (a
+/// task's legs) is a row of its own, so the rows it would ride on stay
+/// small.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FaceKey {
     /// The harness as a whole: its build, its roles and working directories,
@@ -54,6 +62,9 @@ pub enum FaceKey {
     /// Max's queue, in order.
     Queue,
     Task(TaskId),
+    /// How the task's context began, compacted, joined and was edited: the
+    /// map's graph of it, which changes when a leg begins.
+    Legs(TaskId),
     Draft(DeliveryId),
 }
 
@@ -67,6 +78,7 @@ pub enum FaceRow {
     Harness(Value),
     Queue(Value),
     Task(Value),
+    Legs(Value),
     Draft(DraftRow),
 }
 
@@ -281,6 +293,7 @@ impl fmt::Display for FaceKey {
             FaceKey::Harness => f.write_str("harness"),
             FaceKey::Queue => f.write_str("queue"),
             FaceKey::Task(id) => write!(f, "task:{id}"),
+            FaceKey::Legs(id) => write!(f, "legs:{id}"),
             FaceKey::Draft(id) => write!(f, "draft:{id}"),
         }
     }
@@ -291,12 +304,13 @@ impl FromStr for FaceKey {
 
     fn from_str(text: &str) -> Result<FaceKey, ParseError> {
         let invalid = ParseError {
-            expected: "a row: harness, queue, task:{id} or draft:{id}",
+            expected: "a row: harness, queue, task:{id}, legs:{id} or draft:{id}",
         };
         Ok(match text.split_once(':') {
             None if text == "harness" => FaceKey::Harness,
             None if text == "queue" => FaceKey::Queue,
             Some(("task", id)) => FaceKey::Task(id.parse()?),
+            Some(("legs", id)) => FaceKey::Legs(id.parse()?),
             Some(("draft", id)) => FaceKey::Draft(id.parse()?),
             _ => return Err(invalid),
         })
