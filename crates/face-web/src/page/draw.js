@@ -659,17 +659,25 @@ export function render() {
 const marksEl = $("#marks"), markEls = new Map();
 // The boxes of the chrome over the map, each with its element: the bottom
 // bar's buttons and corner. Read once each time one changes, never as the
-// camera moves: a size by the observer below, and what hides or moves one
-// by its writer (`coverCheck`) calling `chromeChanged`.
-let boxes = null;
-export function chromeChanged() { boxes = null; }
-export function chrome() {
-  return boxes ??= [...document.querySelectorAll("#bottom > :not(.spacer)")]
+// camera moves, and only where the page is already laid out: in the
+// observer below, which runs after a frame's layout, so reading them never
+// lays out the map, as a read while its nodes are new would. A size change
+// reaches the observer by itself (the bar hidden is its size gone); what
+// moves one, or hides one in the bar, is said by its writer (`coverCheck`)
+// calling `chromeChanged`, and read after the next layout. Until then the
+// marks keep clear of where the chrome was.
+let boxes = [];
+const resized = new ResizeObserver(() => {
+  boxes = [...document.querySelectorAll("#bottom > :not(.spacer)")]
     .map((el) => Object.assign(el.getBoundingClientRect().toJSON(), { el })).filter((r) => r.width > 0);
-}
-addEventListener("resize", chromeChanged);
-const resized = new ResizeObserver(chromeChanged);
+  placeMarks();
+});
 for (const e of [$("#bottom"), $("#corner")]) resized.observe(e);
+// Observing an element again reports its size after the next layout, if it
+// has one: the body always does.
+export function chromeChanged() { resized.unobserve(document.body); resized.observe(document.body); }
+export const chrome = () => boxes;
+addEventListener("resize", chromeChanged);
 export function placeMarks() {
   if (!view) return;
   // The marks run round a rectangle inset from the screen, clear of the

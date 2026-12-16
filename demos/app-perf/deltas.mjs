@@ -4,7 +4,7 @@
 //
 //   node demos/app-perf/deltas.mjs [--repo DIR] [--brain NAME] [--streams recorded,synthetic]
 //       [--record SECS] [--steps FILE] [--view FILE] [--every N] [--budget CLASS=MS,...]
-//       [--only cost|compare|open|rebuild|steps] [--motion] [--keep]
+//       [--only cost|compare|open|rebuild|steps] [--motion] [--keep] [--trace DIR]
 //
 // The page's document, scripts and wasm come from a throwaway brain of the
 // clone at --repo (default: this one), started with `dev/drive.mjs up
@@ -90,7 +90,9 @@
 // where the page keeps its rows), on the settled warm page; `hide-write`
 // the main thread's CPU in the task that hides the cold page, where all it
 // keeps is copied),
-// and once settled must equal a page opened fresh on the same rows.
+// and once settled must equal a page opened fresh on the same rows. With
+// --trace DIR, each open's trace, with JS stacks and CPU samples, is
+// written to `DIR/open cold.json` and `DIR/open warm.json`, for DevTools.
 //
 // Rebuild (`--only rebuild`): the page links to the demo's brain itself,
 // opened cold, hidden, then opened again after a page file is added (so
@@ -128,6 +130,7 @@ const streams = opt("--streams", "recorded,synthetic").split(",");
 const every = +opt("--every", 8);
 const only = opt("--only", null);
 const motion = args.includes("--motion");
+const TRACE = opt("--trace", null) && path.resolve(opt("--trace"));
 const stepsFile = path.resolve(opt("--steps", path.join(here, "steps.ignore.jsonl")));
 const viewFile = path.resolve(opt("--view", path.join(here, "view.ignore.json")));
 const budgets = Object.fromEntries((opt("--budget", "") || "").split(",").filter(Boolean).map((b) => { const [k, v] = b.split("="); if (!(+v > 0)) throw new Error(`--budget ${b}: want CLASS=MS`); return [k, +v]; }));
@@ -701,7 +704,7 @@ async function compareStream(stream, { skip = -1, quiet = false } = {}) {
 // has drawn `msg` (a View, fed once its link opens) and settled: when the map
 // was first drawn after the navigation began, and the longest main-thread
 // task in that time.
-async function openIn(context, msg, clock) {
+async function openIn(context, msg, clock, label) {
   let tab;
   const { events } = await traced(ITS, async () => {
     tab = await tabIn(ITS, context, PHONE, init(clock));
@@ -715,7 +718,8 @@ async function openIn(context, msg, clock) {
     await hookMarks(tab);
     await feed(tab, msg, clock, "open");
     await evaluate(tab.S, `console.timeStamp("opened")`);
-  });
+  }, TRACE ? ["disabled-by-default-devtools.timeline.stack", "disabled-by-default-v8.cpu_profiler"] : []);
+  if (TRACE) fs.writeFileSync(path.join(TRACE, `open ${label}.json`), JSON.stringify({ traceEvents: events }));
   const { all, tops } = mainThread(events);
   const end = all.find((e) => e.name === "TimeStamp" && e.args?.data?.message === "opened")?.ts;
   if (end === undefined) throw new Error("no opened stamp in the open's trace");
@@ -752,7 +756,7 @@ async function opens(stream) {
   console.log(`open: cold, then warm, on ${stream.name} (load ${load()})`);
   const f = (x) => (x === null ? "never" : `${x.toFixed(0)} ms`);
   const { browserContextId: context } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
-  const cold = await openIn(context, stream.open.msg, stream.open.clock);
+  const cold = await openIn(context, stream.open.msg, stream.open.clock, "cold");
   console.log(`  cold: map drawn ${f(cold.map)} after the navigation began; longest task ${f(cold.longest)} (${cold.what})`);
   // The hide, traced until every write it began has landed: the main
   // thread's CPU in that time is what keeping costs the page.
@@ -773,7 +777,7 @@ async function opens(stream) {
   console.log(`  hidden: kept ${kept.length ? kept.map(([k, n, b]) => `${k} (${n} ${n === 1 ? "entry" : "entries"}${b ? `, ${(b / 1e6).toFixed(2)} MB of bytes` : ""})`).join(", ") : "nothing"}`);
   await ITS.send("Target.closeTarget", { targetId: cold.tab.targetId });
   const last = stream.steps.at(-1).clock, msg = viewAfter(stream, stream.steps.length);
-  const warm = await openIn(context, msg, last);
+  const warm = await openIn(context, msg, last, "warm");
   console.log(`  warm: map drawn ${f(warm.map)} after the navigation began; longest task ${f(warm.longest)} (${warm.what})`);
   const ms = (xs) => xs.map((x) => x.toFixed(0)).join(", ") || "none";
   for (const [name, o] of [["cold", cold], ["warm", warm]]) console.log(`  ${name} stages, ms: wasm open ${ms(o.stages.open)}; wasm reads a message ${ms(o.stages.down)}; rows to JS ${ms(o.stages.changed)} (of which the wasm ${ms(o.stages.wasm)}, the collector ${ms(o.stages.gc)})`);
