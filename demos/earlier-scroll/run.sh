@@ -17,9 +17,9 @@
 # reply Max's Stop cut and a spawn, so its history draws a turn at a time;
 # it is flung and opened at entries the same way. Fails if an entry was
 # never drawn, a line showed, a cut reply or a spawn's agents were missing
-# at the top, a fling stopped short, the view jumped more than a
-# screen in a frame or turned back against the fling, or an opening did not land on its
-# entry. Leaves the brain
+# at the top, a fling stopped short, the view moved more in a sixtieth of
+# a second than a wheel event (400 px) or, for a finger, a screen, or
+# turned back against the fling, or an opening did not land on its entry. Leaves the brain
 # `earlier-scroll` up:
 # `node dev/drive.mjs down --brain earlier-scroll` ends it.
 set -euo pipefail

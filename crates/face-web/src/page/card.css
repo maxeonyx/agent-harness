@@ -61,12 +61,13 @@
   .scroll > * { flex: none; }
   /* As the chat changes, the browser keeps Max's view on what he sees in it
      (scroll anchoring): the first thing in it that it meets in the
-     document, in the view less its scroll padding. The tip is the first,
-     and shows as the line just above that padding at the scroll's end, so
-     at the end it is what he sees, and the end is kept as the chat grows
-     (log.js). A placeholder is never what he sees: it goes when it draws. */
-  .scroll > .tip { order: 1; height: 1px; margin: calc(-2em - 1px) 0 2em; pointer-events: none; }
-  .earlier { overflow-anchor: none; }
+     document, in the view less its scroll padding. The anchor is the
+     first, and shows as the line just above that padding at the scroll's
+     end, so at the end it is what he sees, and the end is kept as the chat
+     grows (log.js). A placeholder is never what he sees: it goes when it
+     draws. */
+  .scroll > .anchor { order: 1; height: 1px; margin: calc(-2em - 1px) 0 2em; pointer-events: none; }
+  .earlier { overflow-anchor: none; box-sizing: border-box; }
   /* One that can draw draws once the browser says it is near (log.js
      `onSight`), which it says a frame late: until then it is blank. */
   .earlier.ready { visibility: hidden; }
@@ -198,7 +199,7 @@
   .card.mandate { background: transparent; }
   .card.mandate .prose { font-size: 15px; }
   .compaction > .earlier { font: 12px var(--sans); color: var(--faint); text-align: center; padding: .5em 0 1em; }
-  .compaction > .replaced { opacity: .75; }
+  .compaction > .replaced { opacity: .75; display: flow-root; }
   .compaction > .divider { display: flex; align-items: center; gap: .75em; margin: 1.2em 0; font: 600 12px var(--sans); color: var(--muted); }
   .compaction > .divider::before, .compaction > .divider::after { content: ""; flex: 1; border-top: 1.5px solid var(--line); }
   /* A long brief or mandate: cut short, faded at its cut, opened by a tap. */

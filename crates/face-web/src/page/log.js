@@ -489,14 +489,15 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
 // drawn before he reaches it though the browser says so a frame late and a
 // fling covers a screen in a few. One that could only be drawn after he
 // reached it (`late`: its context came after) is drawn if it lies within
-// FAR screens, and one FAR screens away goes back to its placeholder. What
-// he sees stays put (`keep`).
+// FAR screens, and one FAR screens away goes back to its placeholder, as
+// tall as it was, so nothing moves: the browser's scroll anchoring does not
+// keep the view when one far above goes. What he sees stays put (`keep`).
 const NEAR = 2, FAR = 3;
-const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting); },
+const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting, e.boundingClientRect.height); },
   { root: scrollEl, rootMargin: `${screens * 100}% 0px` });
 const inSight = watching(NEAR, (p, near) => { if (near) p.draw(); });
-const nearby = watching(FAR, (b, near) => {
-  if (!b.draw) { if (!near) b.unload(); return; }
+const nearby = watching(FAR, (b, near, tall) => {
+  if (!b.draw) { if (!near) b.unload(tall); return; }
   nearby.unobserve(b);
   if (near) b.draw(); else inSight.observe(b);
 });
@@ -509,23 +510,27 @@ function onSight(placeholder, draw, late = false) {
     const body = draw();
     // A turn of the live context, drawn into the log itself, stays.
     if (body.nodeType === Node.ELEMENT_NODE) {
-      body.unload = () => { nearby.unobserve(body); keep(body, () => body.replaceWith(placeholder)); inSight.observe(placeholder); };
+      body.unload = (tall) => { nearby.unobserve(body); placeholder.style.height = `${tall}px`; body.replaceWith(placeholder); inSight.observe(placeholder); };
       nearby.observe(body);
     }
     keep(placeholder, () => placeholder.replaceWith(body));
+    placeholder.style.height = "";
   };
   (late ? nearby : inSight).observe(placeholder);
 }
 // A change at `at` that leaves what Max sees where it was. The browser keeps
-// his view on what he sees (scroll anchoring) everywhere but with the log at
-// its very top; there, a change that starts above the middle of the view
-// keeps what follows it where it was, as it is when he scrolls up to it.
+// his view on the first thing he sees (scroll anchoring) everywhere but
+// with the log at its very top; there, a change at the log's start keeps
+// what follows it where it was, as it would if he had scrolled up to it,
+// and one further down keeps what is above it, as anchoring does.
 function keep(at, change) {
   const after = at.nextElementSibling;
-  if (scrollEl.scrollTop > 0 || !after) return change();
-  const v = scrollEl.getBoundingClientRect(), high = at.getBoundingClientRect().top < v.top + v.height / 2, y = after.getBoundingClientRect().top;
+  let first = true;
+  for (let n = at; first && n !== logEl; n = n.parentElement) first = !n.previousElementSibling;
+  if (scrollEl.scrollTop > 0 || !after || !first) return change();
+  const y = after.getBoundingClientRect().top;
   change();
-  if (high) scrollEl.scrollTop += after.getBoundingClientRect().top - y;
+  scrollEl.scrollTop += after.getBoundingClientRect().top - y;
 }
 
 // Words in a bubble on the right: Max's, or what his user is to an agent.
@@ -1082,13 +1087,20 @@ function mandateCard(title) {
 // finger dragging the log up is never pulled back down, and reaching the
 // end again keeps to it. The browser does it: it keeps his view on what he
 // sees as the log changes (scroll anchoring), and at the end the first
-// thing it sees is the tip, the scroll's last pixel (`card.css`). The page,
-// below the history, ends the chat, so reading it keeps the history's end,
-// and he stays where he is on the page while the history grows above
+// thing it sees is the anchor, the scroll's last pixel (`card.css`). The
+// page, below the history, ends the chat, so reading it keeps the history's
+// end, and he stays where he is on the page while the history grows above
 // (sheet.js). The browser anchors nothing in a scroll at its top, so a log
-// outgrowing the view is taken to its end here.
-let atEnd = true;
-new IntersectionObserver(([e]) => { atEnd = e.isIntersecting; }, { root: scrollEl }).observe($(".tip", panel));
+// outgrowing the view is taken to its end here; nor does it keep the end
+// when the view shrinks from below (a phone's keyboard opening, the entry
+// box growing), so that is done here too, as the browser says it resized,
+// before it says whether the end is still in view.
+let atEnd = true, tall = 0;
+new IntersectionObserver(([e]) => { atEnd = e.isIntersecting; }, { root: scrollEl }).observe($(".anchor", panel));
+new ResizeObserver(([e]) => {
+  if (atEnd && e.contentRect.height < tall) scrollEl.scrollTop = scrollEl.scrollHeight;
+  tall = e.contentRect.height;
+}).observe(scrollEl);
 function stick(change) {
   const outgrows = atEnd && scrollEl.scrollTop === 0;
   change();
