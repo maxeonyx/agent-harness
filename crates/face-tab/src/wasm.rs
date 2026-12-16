@@ -78,7 +78,7 @@ pub extern "C" fn open() -> u32 {
     struct Opening {
         replica: ReplicaId,
         records: Vec<harness_core::schema::Record>,
-        kept: Option<crate::View>,
+        kept: Option<crate::Kept>,
     }
     match serde_json::from_slice::<Opening>(&input()) {
         Ok(o) => TABS.with_borrow_mut(|tabs| {
@@ -199,13 +199,19 @@ pub extern "C" fn changed(handle: u32) {
     }
 }
 
-/// The rows held, to open with again (`kept` above): a view with an empty
-/// standing, or null before a view has arrived.
+/// The rows held, to open with again (`kept` above): `{"as_of", "rows"}`,
+/// or null before a view has arrived.
 #[unsafe(no_mangle)]
 pub extern "C" fn kept(handle: u32) {
     let out = TABS.with_borrow(|tabs| {
         let tab = tabs.get(handle as usize).and_then(Option::as_ref)?;
-        Some(serde_json::to_vec(&tab.kept()))
+        let kept = tab.kept();
+        // Room for every row's bytes and its key, so the bytes are copied once.
+        let room = kept.as_ref().map_or(4, |k| {
+            k.rows.values().map(|r| r.json().len() + 48).sum::<usize>() + 64
+        });
+        let mut bytes = Vec::with_capacity(room);
+        Some(serde_json::to_writer(&mut bytes, &kept).map(|()| bytes))
     });
     match out {
         Some(Ok(bytes)) => IO.set(bytes),
