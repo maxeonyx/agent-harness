@@ -102,12 +102,19 @@ function executable() {
 }
 
 // Chromium started with its profile in `dir`, killed and its profile
-// removed when this process exits. `send(method, params, sessionId)`;
+// removed when this process exits. Its GPU is SwiftShader, and it
+// composites on it as a phone composites on its GPU: with --disable-gpu
+// it would composite in software, reading every WebGL canvas back onto
+// the main thread at each commit (40 ms a frame for a full-screen one on
+// the phone slowed 4x, against 0.4 composited on the GPU). It rasters on
+// the CPU: with SwiftShader's GPU raster, the raster time the demos read
+// stays ~0.1 ms whatever the map draws. CHROME_FLAGS replaces the
+// flags. `send(method, params, sessionId)`;
 // `listeners` hear every event.
 export async function launch(dir) {
   const profile = fs.mkdtempSync(path.join(dir, "chrome-profile.ignore-"));
   const proc = spawn(executable(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-    "--no-first-run", "--hide-scrollbars", "--disable-features=LocalNetworkAccessChecks", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--disable-gpu --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
+    "--no-first-run", "--hide-scrollbars", "--disable-features=LocalNetworkAccessChecks", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu-rasterization").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
   const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
   process.on("exit", cleanup);
   let port;

@@ -1029,6 +1029,9 @@ function showBlob(t) {
   blobSession.offer([...(can.dictation && !readOnly(t) ? ["max"] : []), ...controls.map((c) => c.ball)]);
   blobTask = t.id;
 }
+// Its layer (a GL context) costs ~20 ms on a phone slowed 4x: made while the page idles
+// (Safari has no requestIdleCallback: soon after it starts), not on the first tap.
+(self.requestIdleCallback ?? setTimeout)(() => { if (blobs === undefined) blobs = layer(dock); });
 // The ball of the blob a pointer is on, or null.
 const ballAt = (e) => (blobBox && !dock.hidden && !pane.classList.contains("loading") ? blobs.at(blobBox, e.clientX, e.clientY) : null);
 // Before anything under it sees the tap: a press on a ball focuses nothing
