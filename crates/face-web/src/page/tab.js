@@ -4,7 +4,7 @@ import { liveArrived } from "./log.js";
 import { holding, restoreLocal } from "./compose.js";
 import { viewArrived } from "./main.js";
 import * as liveness from "./liveness.js";
-import { keep, kept } from "./kept.js";
+import { build, keptRows } from "./kept.js";
 
 // ─── This tab: a replica on the substrate ────────────────────────────────────
 // The tab is the wasm build of harness-face-tab: its own records, kept in
@@ -22,7 +22,6 @@ import { keep, kept } from "./kept.js";
 // and Max not typing (a key in the last 10 s), or not looking. A focused box
 // alone is no reason to wait: an open card focuses it, and the card and the
 // words in it come back after the reload.
-const build = new URL(".", import.meta.url).pathname.split("/").at(-2);
 let stale = null;
 let typedAt = 0;
 addEventListener("input", () => { typedAt = Date.now(); }, true);
@@ -99,8 +98,9 @@ async function forget(replica) {
 const unheard = { received() {}, sent() {}, dropped() {} };
 class Replica {
   constructor(id, handle, onView, link) { this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); this.heard = 0; }
-  // `rows`: the bytes of the rows a tab kept (`keepRows`), to hold until
-  // the brain's view arrives. Rows the wasm cannot read are not held.
+  // `rows`: the bytes of the rows a tab kept (`keepRows`), which the tab
+  // holds and says it holds as it links. Rows the wasm cannot read are not
+  // held.
   static async open(id, onView, link = unheard, rows = null) {
     const records = await loadReplica(id);
     const opening = (r) => {
@@ -117,13 +117,13 @@ class Replica {
     };
     let { ret, out } = opening(rows);
     if (ret === 0xffffffff && rows) {
-      console.warn(`the rows kept from the last open do not read, so this open waits for the brain's: ${out.error}`);
+      fail("opening on the rows kept from the last open, so this open waits for all the brain's", out.error);
       rows = null;
       ({ ret, out } = opening(null));
     }
     if (ret === 0xffffffff) throw new Error(out.error);
     const replica = new Replica(id, ret, onView, link);
-    replica.held = rows !== null; // it holds a view before the brain's arrives
+    replica.held = rows !== null; // it holds rows before the brain's arrive
     return replica;
   }
   // The rows held, kept for the next open, if anything arrived since they
@@ -132,7 +132,7 @@ class Replica {
     if (!this.heard) return;
     this.heard = 0;
     const bytes = tabBytes("kept", this.h);
-    if (bytes.length > 4) keep("rows", bytes); // not "null"
+    if (bytes.length > 4) keeper().postMessage(bytes, [bytes.buffer]); // not "null"
   }
   // Make the tab's writes durable, in order.
   persist() {
@@ -232,20 +232,34 @@ function hold(id) {
   }));
 }
 export let tab = null;
-// The rows kept from the last open on this device are drawn at once, and
-// the brain's view, when it arrives, changes only the rows that differ.
+// The worker that keeps the rows, so the page's thread hands it their bytes
+// rather than copying them into the store; it says why it could not. It
+// starts with the tab, so a page hidden and then closed at once has only
+// a message to hand over.
+let keeping = null;
+function keeper() {
+  if (keeping) return keeping;
+  keeping = new Worker(new URL("./kept-worker.js", import.meta.url), { type: "module" });
+  keeping.onmessage = (e) => fail("keeping the rows for the next open", e.data);
+  keeping.onerror = (e) => { e.preventDefault(); fail("keeping the rows for the next open", e.message || "its worker failed to load"); };
+  return keeping;
+}
+// The rows kept from the last open on this device are what the tab says it
+// holds as it links, so the brain sends only the rows that differ. This
+// build draws them at once if it kept them; rows an older build kept are
+// drawn only once the brain's answer arrives.
 export async function boot() {
-  const [instance, keeps] = await Promise.all([WebAssembly.instantiateStreaming(fetch(new URL("tab.wasm", import.meta.url))), kept]);
+  const read = keptRows().catch((e) => { fail("reading the rows this device kept, so this open waits for all the brain's", e); return null; });
+  const [instance, rows] = await Promise.all([WebAssembly.instantiateStreaming(fetch(new URL("tab.wasm", import.meta.url))), read]);
   wasm = instance.instance.exports;
-  const rows = keeps.get("rows") ?? null;
-  keeps.delete("rows");
   let id = sessionStorage.getItem("replica");
   if (!id || !(await hold(id))) { do id = mintReplica(); while (!(await hold(id))); }
   sessionStorage.setItem("replica", id);
-  tab = await Replica.open(id, viewArrived, liveness, rows);
+  tab = await Replica.open(id, viewArrived, liveness, rows?.bytes ?? null);
+  keeper();
   restoreLocal();
   // Reading the kept rows was a long task: the map is drawn in the next.
-  if (tab.held) { await new Promise((ok) => setTimeout(ok)); viewArrived(false); }
+  if (tab.held && rows.ours) { await new Promise((ok) => setTimeout(ok)); viewArrived(false); }
   await wired;
   tab.connect();
   adoptOrphans();

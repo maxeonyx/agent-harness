@@ -241,13 +241,18 @@ pub struct Changed<'a> {
     pub gone: Vec<FaceKey>,
 }
 
-/// The rows a tab held as of `as_of`, written as a [`View`] with an empty
-/// standing, from the rows held without a copy.
-#[derive(Serialize)]
-pub struct Kept<'a> {
+/// The rows a tab held as of `as_of`, for the page to keep on the device
+/// and open with again.
+///
+/// **Concept.** The rows alone, without the standing, which is the brain's
+/// to say: the Step that answers the tab's [`Hold`] always brings it. The
+/// rows are the brain's bytes, so a page of any build can hold them, and
+/// a row whose bytes differ from the brain's is sent again.
+/// The tab writes it from the rows it holds, borrowed (`Kept<&_>`).
+#[derive(Serialize, Deserialize)]
+pub struct Kept<Rows = BTreeMap<FaceKey, FaceRow>> {
     pub as_of: Time,
-    pub standing: Standing<Refusal>,
-    pub rows: &'a BTreeMap<FaceKey, FaceRow>,
+    pub rows: Rows,
 }
 
 /// One tab: its log, its replica of the brain's rows, and which of those
@@ -261,17 +266,18 @@ pub struct Tab {
 
 impl Tab {
     /// The tab at `here`, from what its storage held, holding the rows it
-    /// `kept` (see [`Tab::kept`]) until the brain's view arrives. Those
-    /// carry no standing: the view's comes from the brain alone.
-    pub fn open(here: ReplicaId, records: Vec<Record>, kept: Option<View>) -> Tab {
+    /// `kept` (see [`Tab::kept`]), with an empty standing until the brain's
+    /// first Step brings its own.
+    pub fn open(here: ReplicaId, records: Vec<Record>, kept: Option<Kept>) -> Tab {
         let storage = TabStore::of(records);
         let writes = Rc::clone(&storage.writes);
         let Ok(log) = Log::open(here, storage);
         let mut mirror = Mirror::default();
-        let unseen = kept.map_or_else(BTreeSet::new, |view| {
+        let unseen = kept.map_or_else(BTreeSet::new, |Kept { as_of, rows }| {
             let view = View {
+                as_of,
                 standing: Standing::default(),
-                ..view
+                rows,
             };
             mirror.apply::<Live>(Down::View(view)).into_iter().collect()
         });
@@ -283,14 +289,12 @@ impl Tab {
         }
     }
 
-    /// The rows held, for the embedding to keep and open with again: the
-    /// view without its standing, which is this replica's alone. `None`
+    /// The rows held, for the embedding to keep and open with again. `None`
     /// until a view has arrived.
-    pub fn kept(&self) -> Option<Kept<'_>> {
+    pub fn kept(&self) -> Option<Kept<&BTreeMap<FaceKey, FaceRow>>> {
         let view = self.mirror.view()?;
         Some(Kept {
             as_of: view.as_of,
-            standing: Standing::default(),
             rows: &view.rows,
         })
     }

@@ -1,5 +1,5 @@
 import { ago, fail, when, windowSize } from "./base.js";
-import { keep, kept } from "./kept.js";
+import { keepOnlyLayouts, keptLayouts } from "./kept.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
 // The map is a graph of how contexts began, compacted, forked, spawned,
@@ -553,7 +553,12 @@ const inflight = new Map();   // a project's layout input, as JSON -> its layout
 function worker(i) {
   const w = new Worker(new URL("./layout-worker.js", import.meta.url), { type: "module" });
   const s = { w, jobs: [], size: 0 };
-  w.onmessage = (e) => { const j = s.jobs.shift(); s.size -= j.size; j.ok(e.data); };
+  w.onmessage = (e) => {
+    if (e.data.unkept) return fail("keeping a layout for the next open", e.data.unkept);
+    const j = s.jobs.shift();
+    s.size -= j.size;
+    j.ok(e.data);
+  };
   const failed = (e, what) => {
     e.preventDefault();
     w.terminate();
@@ -567,13 +572,13 @@ function worker(i) {
   w.onmessageerror = (e) => failed(e, "its answer could not be read");
   return s;
 }
-function lay(sig, size) {
+function lay(id, sig, size) {
   if (inflight.has(sig)) return inflight.get(sig);
   for (let i = 0; i < POOL; i++) workers[i] ??= worker(i);
   const s = workers.reduce((a, b) => (b.size < a.size ? b : a));
   const l = new Promise((ok, no) => s.jobs.push({ ok, no, size }));
   s.size += size;
-  s.w.postMessage(sig);
+  s.w.postMessage({ id, sig });
   inflight.set(sig, l);
   const landed = () => inflight.delete(sig);
   l.then(landed, landed);
@@ -605,7 +610,7 @@ export function layout(openId, now) {
   const was = new Map(laid), landed = new Map();
   for (const p of parts) if (!was.has(p.sig) && laidBefore.has(p.sig)) was.set(p.sig, laidBefore.get(p.sig));
   const missing = parts.filter((p) => !p.c.folded && !was.has(p.sig)).sort((a, b) => b.ns.length - a.ns.length);
-  const ready = Promise.all(missing.map(async (p) => landed.set(p.sig, await lay(p.sig, p.ns.length))));
+  const ready = Promise.all(missing.map(async (p) => landed.set(p.sig, await lay(p.c.rootId, p.sig, p.ns.length))));
   return { waits: missing.length > 0, ready, place: () => gen === asked && place(parts, sigs, was, landed) };
 }
 function place(parts, sigs, was, landed) {
@@ -644,16 +649,18 @@ function place(parts, sigs, was, landed) {
   }
   return true;
 }
-// The layouts placed at the last open on this device (kept.js), for the
-// first placing to take rather than lay again; kept again when the page is
-// hidden, if they moved since.
+// The layouts this build laid on this device (kept.js, kept by the worker
+// that laid each), for the first placing to take rather than lay again.
+// Once the page is hidden, those of projects it no longer shows are
+// dropped, if it moved since.
 const laidBefore = new Map();
 let keptShape = null;
-kept.then((k) => { if (!shape.length) for (const [sig, l] of k.get("layouts") ?? []) laidBefore.set(sig, l); });
+keptLayouts().then((ls) => { if (!shape.length) for (const [sig, l] of ls) laidBefore.set(sig, l); },
+  (e) => fail("reading the layouts this device kept, so this open lays them again", e));
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden || keptShape === shape) return;
   keptShape = shape;
-  keep("layouts", [...laid]);
+  keepOnlyLayouts(new Set(graph.comps.filter((c) => !c.folded).map((c) => c.rootId))).catch((e) => fail("dropping the layouts the map no longer shows", e));
 });
 // The fonts the labels are measured in, found while the view is on its way:
 // the first measure of each can take a while.
