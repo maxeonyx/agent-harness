@@ -21,6 +21,9 @@ export async function viewArrived(fresh) {
   if (tab !== source) { forgetRows(); source = tab; }
   takeChange(tab.changed());
   settleLocal();
+  // Taking the rows and drawing the map from them are a task each: on an
+  // open each is over 100 ms, which as one task holds back input and frames.
+  await new Promise((ok) => setTimeout(ok));
   await refresh();
   const { task } = hashed();
   if (!openPending() && !openId && task && (byId[task] || task === NEW) && !moving.started) { moving.started = true; route(); }
