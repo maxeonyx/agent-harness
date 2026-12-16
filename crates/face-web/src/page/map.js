@@ -1,4 +1,5 @@
 import { ago, fail, when, windowSize } from "./base.js";
+import { keep, kept } from "./kept.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
 // The map is a graph of how contexts began, compacted, forked, spawned,
@@ -601,12 +602,14 @@ export function layout(openId, now) {
   const sigs = [...parts.map((p) => p.sig), windowSize.w > 760];
   if (sigs.length === shape.length && sigs.every((s, i) => s === shape[i])) return null;
   const was = new Map(laid), landed = new Map();
+  for (const p of parts) if (!was.has(p.sig) && laidBefore.has(p.sig)) was.set(p.sig, laidBefore.get(p.sig));
   const missing = parts.filter((p) => !p.c.folded && !was.has(p.sig)).sort((a, b) => b.ns.length - a.ns.length);
   const ready = Promise.all(missing.map(async (p) => landed.set(p.sig, await lay(p.sig, p.ns.length))));
   return { waits: missing.length > 0, ready, place: () => gen === asked && place(parts, sigs, was, landed) };
 }
 function place(parts, sigs, was, landed) {
   shape = sigs;
+  laidBefore.clear();
   laid.clear();
   positions = new Map();
   routes = new Map();
@@ -640,6 +643,17 @@ function place(parts, sigs, was, landed) {
   }
   return true;
 }
+// The layouts placed at the last open on this device (kept.js), for the
+// first placing to take rather than lay again; kept again when the page is
+// hidden, if they moved since.
+const laidBefore = new Map();
+let keptShape = null;
+kept.then((k) => { if (!shape.length) for (const [sig, l] of k.get("layouts") ?? []) laidBefore.set(sig, l); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden || keptShape === shape) return;
+  keptShape = shape;
+  keep("layouts", [...laid]);
+});
 // The fonts the labels are measured in, found while the view is on its way:
 // the first measure of each can take a while.
 setTimeout(() => { for (const f of [LABEL_FONT, CHIP_FONT, `500 13px ${SERIF}`]) measure("Harness", f); });

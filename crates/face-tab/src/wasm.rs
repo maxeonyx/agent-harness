@@ -68,18 +68,20 @@ fn with_tab(handle: u32, f: impl FnOnce(&mut Tab) -> Value) {
     }
 }
 
-/// Open a tab from `{"replica", "records"}`: its replica id and what its
-/// storage holds. Returns its handle, or `u32::MAX` with the error.
+/// Open a tab from `{"replica", "records", "kept"}`: its replica id, what its
+/// storage holds, and the rows it [`kept`] or null. Returns its handle, or
+/// `u32::MAX` with the error.
 #[unsafe(no_mangle)]
 pub extern "C" fn open() -> u32 {
     #[derive(serde::Deserialize)]
     struct Opening {
         replica: ReplicaId,
         records: Vec<harness_core::schema::Record>,
+        kept: Option<crate::View>,
     }
     match serde_json::from_slice::<Opening>(&input()) {
         Ok(o) => TABS.with_borrow_mut(|tabs| {
-            tabs.push(Some(Tab::open(o.replica, o.records)));
+            tabs.push(Some(Tab::open(o.replica, o.records, o.kept)));
             output(Value::Null);
             (tabs.len() - 1) as u32
         }),
@@ -177,6 +179,21 @@ pub extern "C" fn changed(handle: u32) {
                 .to_string()
                 .into_bytes()),
         })
+    });
+    match out {
+        Some(Ok(bytes)) => IO.set(bytes),
+        Some(Err(e)) => error(e),
+        None => error("no such tab"),
+    }
+}
+
+/// The rows held, to open with again (`kept` above): a view with an empty
+/// standing, or null before a view has arrived.
+#[unsafe(no_mangle)]
+pub extern "C" fn kept(handle: u32) {
+    let out = TABS.with_borrow(|tabs| {
+        let tab = tabs.get(handle as usize).and_then(Option::as_ref)?;
+        Some(serde_json::to_vec(&tab.kept()))
     });
     match out {
         Some(Ok(bytes)) => IO.set(bytes),

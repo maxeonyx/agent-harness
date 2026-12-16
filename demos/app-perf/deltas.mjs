@@ -4,7 +4,7 @@
 //
 //   node demos/app-perf/deltas.mjs [--repo DIR] [--brain NAME] [--streams recorded,synthetic]
 //       [--record SECS] [--steps FILE] [--view FILE] [--every N] [--budget CLASS=MS,...]
-//       [--only cost|compare|steps] [--motion] [--keep]
+//       [--only cost|compare|open|steps] [--motion] [--keep]
 //
 // The page's document, scripts and wasm come from a throwaway brain of the
 // clone at --repo (default: this one), started with `dev/drive.mjs up
@@ -76,14 +76,27 @@
 // `frame:structural-small=8` fails the run when a class's p95 script per
 // frame passes it.
 //
+// Open: on the first stream, a page opened cold on its View, which Max then
+// leaves (the page is hidden: a headless page never is, so `document.hidden`
+// is made true and `visibilitychange` sent), and opened again in the same
+// browser context, so with whatever the page kept on the device, its link
+// fed the rows after every Step. For each open: when the map was first drawn
+// (the end of the first frame holding its nodes) after the navigation began,
+// and the longest main-thread task until it settled. The warm open fails
+// past `--budget open-map=300,open-longest=100` (those are the defaults),
+// and once settled must equal a page opened fresh on the same rows.
+//
 // Steps (`--only steps`, no page or brain): what the recorded stream's
 // messages weigh as they leave the brain. The View's bytes, and the task
 // rows' fields that weigh most; every Step's bytes; the Steps that set the
-// hot task's row (the task set most often), p50/p95/max; and the live feed.
-// Which task is hot is the recording's luck, so a hot Step is also weighed
-// for every task the View has live (not done): a Step that sets a task's
-// row carries the whole row, so it weighs at least that. It fails over the
-// budgets: the View 3.6 MB, the p95 of those live tasks' rows 10 kB.
+// hot task's row (the task set most often in at least 3 Steps, if one
+// is), p50/p95/max; and the live feed. Which task is hot is the
+// recording's luck, so a hot Step is also weighed for every task the View
+// has live (not done): a Step on it sets its task row and its `legs:` row
+// if it has one, each whole, so it weighs at least those. It fails over the
+// budgets: the View 3.6 MB, and a hot Step 10 kB, as the larger of the p95
+// of those live tasks' rows and the p95 of the hot task's Steps. Bytes are
+// UTF-8, as they cross the wire.
 //
 // What it does not cover: that derive's picture is right (both pages run
 // the same derive), only that patching equals deriving from scratch; the
@@ -92,7 +105,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { evaluate, launch, load, PHONE, tabIn, traced, mainThread, wait } from "./chromium.mjs";
+import { evaluate, kb, launch, load, mainThread, PHONE, quantile, spread, tabIn, traced, wait } from "./chromium.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const args = process.argv.slice(2);
@@ -128,30 +141,33 @@ async function record(secs) {
 if (only === "steps") { weigh(); process.exit(failures.length ? 1 : 0); }
 function weigh() {
   const recs = recording(), lines = recs.map((l) => l.m);
-  const kb = (b) => `${(b / 1e3).toFixed(b < 1e4 ? 1 : 0)} kB`;
-  const spread = (xs) => { const s = [...xs].sort((a, b) => a - b); return `${kb(s[Math.floor(s.length / 2)])}/${kb(s[Math.min(s.length - 1, Math.floor(s.length * 0.95))])}/${kb(s.at(-1))}`; };
+  const bytes = (x) => Buffer.byteLength(typeof x === "string" ? x : JSON.stringify(x));
   const span = (recs.at(-1).t - recs[0].t) / 1000;
   const views = lines.filter((m) => m.startsWith('{"View"'));
-  const view = views[0], rows = Object.values(JSON.parse(view).View.rows);
+  const view = views[0], rows = JSON.parse(view).View.rows;
   const fields = new Map();
-  for (const r of rows) if (r.Task) for (const [k, v] of Object.entries(r.Task)) fields.set(k, (fields.get(k) ?? 0) + JSON.stringify(v).length);
+  for (const r of Object.values(rows)) if (r.Task) for (const [k, v] of Object.entries(r.Task)) fields.set(k, (fields.get(k) ?? 0) + bytes(v));
   console.log(`recorded ${lines.length} messages over ${span.toFixed(0)} s in ${path.basename(stepsFile)}`);
-  console.log(`  View: ${kb(view.length)}, ${rows.length} rows (${rows.filter((r) => r.Task).length} tasks); task rows' heaviest fields: ${[...fields].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, b]) => `${k} ${kb(b)}`).join(", ")}`);
-  const steps = lines.filter((m) => m.startsWith('{"Step"')).map((m) => ({ bytes: m.length, keys: JSON.parse(m).Step.set.map(([k]) => k) }));
-  if (!steps.length) throw new Error(`${stepsFile} holds no Steps: record a longer stream with --record SECS`);
-  console.log(`  Steps: ${steps.length}, p50/p95/max ${spread(steps.map((s) => s.bytes))}`);
+  console.log(`  View: ${kb(bytes(view))}, ${Object.keys(rows).length} rows (${Object.values(rows).filter((r) => r.Task).length} tasks); task rows' heaviest fields: ${[...fields].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, b]) => `${k} ${kb(b)}`).join(", ")}`);
+  const steps = lines.filter((m) => m.startsWith('{"Step"')).map((m) => ({ bytes: bytes(m), keys: JSON.parse(m).Step.set.map(([k]) => k) }));
+  console.log(`  Steps: ${steps.length}, p50/p95/max ${spread(steps.map((s) => s.bytes), kb)}`);
   const sets = new Map();
   for (const s of steps) for (const k of s.keys) if (k.startsWith("task:")) sets.set(k, (sets.get(k) ?? 0) + 1);
   const [hot, n] = [...sets].sort((a, b) => b[1] - a[1])[0] ?? [];
-  if (!(n >= 3)) throw new Error(`${stepsFile}: no task's row is set in 3 Steps, so none is hot: record while one works, with --record SECS`);
-  const hots = steps.filter((s) => s.keys.includes(hot)).map((s) => s.bytes);
-  console.log(`  the hot task ${hot.slice(5)}: ${n} Steps set its row, p50/p95/max ${spread(hots)}`);
+  const hots = n >= 3 ? steps.filter((s) => s.keys.includes(hot)).map((s) => s.bytes) : [];
+  console.log(hots.length ? `  the hot task ${hot.slice(5)}: ${n} Steps set its row, p50/p95/max ${spread(hots, kb)}` : "  no hot task: no task's row is set in 3 Steps");
   const pieces = lines.filter((m) => m.startsWith('{"Live"'));
-  console.log(`  Live: ${pieces.length} pieces, ${kb(pieces.reduce((a, m) => a + m.length, 0))}${views.length > 1 ? `; ${views.length - 1} more Views` : ""}`);
-  const p95 = (xs) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * 0.95))];
-  const live = Object.entries(JSON.parse(view).View.rows).filter(([, r]) => r.Task && r.Task.waiting?.kind !== "done").map(([k, r]) => ({ k, name: r.Task.name, bytes: JSON.stringify(r).length })).sort((a, b) => b.bytes - a.bytes);
-  console.log(`  a Step on each of the View's ${live.length} live tasks carries its row: p50/p95/max ${spread(live.map((r) => r.bytes))}; heaviest ${live.slice(0, 3).map((r) => `${r.name} ${kb(r.bytes)}`).join(", ")}`);
-  for (const [what, v, bar] of [["the View", view.length, 3.6e6], ["a live task's row, p95", p95(live.map((r) => r.bytes)), 10e3]]) {
+  console.log(`  Live: ${pieces.length} pieces, ${kb(pieces.reduce((a, m) => a + bytes(m), 0))}${views.length > 1 ? `; ${views.length - 1} more Views` : ""}`);
+  // Which task is hot is the recording's luck, so a hot Step is also
+  // weighed for every live task: the rows a Step on it sets, its task row
+  // and its legs row, each whole.
+  const live = Object.entries(rows).filter(([, r]) => r.Task && r.Task.waiting?.kind !== "done").map(([k, r]) => {
+    const legs = `legs:${k.slice(5)}`;
+    return { name: r.Task.name, bytes: bytes([k, r]) + (rows[legs] ? bytes([legs, rows[legs]]) : 0) };
+  }).sort((a, b) => b.bytes - a.bytes);
+  console.log(`  a Step on each of the View's ${live.length} live tasks sets its task and legs rows: p50/p95/max ${spread(live.map((r) => r.bytes), kb)}; heaviest ${live.slice(0, 3).map((r) => `${r.name} ${kb(r.bytes)}`).join(", ")}`);
+  const hotStep = Math.max(live.length ? quantile(live.map((r) => r.bytes), 0.95) : 0, hots.length ? quantile(hots, 0.95) : 0);
+  for (const [what, v, bar] of [["the View", bytes(view), 3.6e6], ["a hot Step (p95, the larger of the live tasks' rows and the hot task's Steps)", hotStep, 10e3]]) {
     if (v > bar) failed(`${what} ${kb(v)}: budget ${kb(bar)}`); else console.log(`  ${what} ${kb(v)}: within ${kb(bar)}`);
   }
 }
@@ -410,6 +426,13 @@ const init = (clock) => `(() => {
   // Until what the message started has drawn: fonts, then (with \`drain\`)
   // the map drawn from a layout begun after the message, then frames. From
   // a frame on, so its reads are not counted in the message's task.
+  // When the map was first drawn: the end of the first frame with a node.
+  const seen = new MutationObserver(() => {
+    if (!document.getElementById("nodes")?.firstChild) return;
+    seen.disconnect();
+    requestAnimationFrame(() => setTimeout(() => { window.__mapDrawn = performance.now(); }));
+  });
+  seen.observe(document, { childList: true, subtree: true });
   window.__settle = async (drain) => {
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
     await document.fonts.ready;
@@ -544,16 +567,20 @@ async function pageOn(msg, clock, moving = false) {
     if (i > 600) throw new Error("the page did not open its link in a minute");
     await wait(100);
   }
-  if (!moving) await evaluate(tab.S, `(async () => {
-    const B = document.documentElement.innerHTML.match(/\\/page\\/([0-9a-f]+)\\//)[1];
-    const { blobs } = await import("/page/" + B + "/draw.js"), { MARK } = await import("/page/" + B + "/blobs.js");
-    if (!blobs) throw new Error("the page has no canvas to read the marks from");
-    const give = blobs.marks.bind(blobs);
-    blobs.marks = (m, n) => { window.__marks = { m: m.slice(0, n * MARK), n, MARK }; give(m, n); };
-  })()`);
+  if (!moving) await hookMarks(tab);
   await feed(tab, msg, clock, "open");
   return tab;
 }
+// A copy of the marks the page gives the canvas from now on, for `read`, and
+// of those it gave before (a map drawn from what the page kept).
+const hookMarks = (tab) => evaluate(tab.S, `(async () => {
+  const B = document.documentElement.innerHTML.match(/\\/page\\/([0-9a-f]+)\\//)[1];
+  const D = await import("/page/" + B + "/draw.js"), { MARK } = await import("/page/" + B + "/blobs.js");
+  if (!D.blobs) throw new Error("the page has no canvas to read the marks from");
+  const give = D.blobs.marks.bind(D.blobs);
+  D.blobs.marks = (m, n) => { window.__marks = { m: m.slice(0, n * MARK), n, MARK }; give(m, n); };
+  if (D.nodeEls.size) D.drawNodes();
+})()`);
 // `drain`: until the map is drawn from it, however long its layout takes;
 // a traced Step leaves that to the second after it, which is measured.
 async function feed(tab, msg, clock, label, drain = true) {
@@ -622,6 +649,66 @@ async function compareStream(stream, { skip = -1, quiet = false } = {}) {
   return first;
 }
 
+// ─── Open ──────────────────────────────────────────────────────────────────
+// A page opened in `context` at `clock` (a new tab there), traced until it
+// has drawn `msg` (a View, fed once its link opens) and settled: when the map
+// was first drawn after the navigation began, and the longest main-thread
+// task in that time.
+async function openIn(context, msg, clock) {
+  let tab;
+  const { events } = await traced(ITS, async () => {
+    tab = await tabIn(ITS, context, PHONE, init(clock));
+    tab.context = context;
+    await tab.S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await tab.S("Page.navigate", { url: `${HOME}/` });
+    for (let i = 0; !(await evaluate(tab.S, `!!window.__links && __links.at(-1)?.readyState === 1`).catch(() => false)); i++) {
+      if (i > 600) throw new Error("the page did not open its link in a minute");
+      await wait(20);
+    }
+    await hookMarks(tab);
+    await feed(tab, msg, clock, "open");
+    await evaluate(tab.S, `console.timeStamp("opened")`);
+  });
+  const { all, tops } = mainThread(events);
+  const end = all.find((e) => e.name === "TimeStamp" && e.args?.data?.message === "opened")?.ts;
+  if (end === undefined) throw new Error("no opened stamp in the open's trace");
+  const within = tops.filter((t) => t.end <= end);
+  const longest = within.reduce((a, t) => (t.cpu > a.cpu ? t : a));
+  const what = [...new Set(events.filter((e) => e.ts >= longest.ts && e.ts < longest.end && e.tid === longest.e.tid && e.ph === "X" && e.dur > 8000 && e !== longest.e).map((e) => e.args?.data?.functionName || e.name))].slice(0, 4).join(", ");
+  return { tab, map: await evaluate(tab.S, "window.__mapDrawn ?? null"), longest: longest.cpu, what };
+}
+// What the page in `tab` kept on the device: each name and its size.
+const keptIn = (tab) => evaluate(tab.S, `new Promise((ok) => { const r = indexedDB.open("harness-kept"); r.onerror = () => ok([]);
+  r.onsuccess = () => { const d = r.result; if (!d.objectStoreNames.contains("kept")) return ok([]);
+    const g = d.transaction("kept").objectStore("kept").getAll(); g.onsuccess = () => ok(g.result.map((k) => [k.name, k.value.length ?? k.value.byteLength])); }; })`);
+async function opens(stream) {
+  console.log(`open: cold, then warm, on ${stream.name} (load ${load()})`);
+  const f = (x) => (x === null ? "never" : `${x.toFixed(0)} ms`);
+  const { browserContextId: context } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
+  const cold = await openIn(context, stream.open.msg, stream.open.clock);
+  console.log(`  cold: map drawn ${f(cold.map)} after the navigation began; longest task ${f(cold.longest)} (${cold.what})`);
+  await evaluate(cold.tab.S, `(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); })()`);
+  let kept = [];
+  for (let i = 0; i < 50 && kept.length < 2; i++) { await wait(100); kept = await keptIn(cold.tab); }
+  console.log(`  hidden: kept ${kept.length ? kept.map(([k, n]) => `${k} (${n >= 1e3 ? `${(n / 1e6).toFixed(2)} MB` : `${n} entries`})`).join(", ") : "nothing"}`);
+  await ITS.send("Target.closeTarget", { targetId: cold.tab.targetId });
+  const last = stream.steps.at(-1).clock, msg = viewAfter(stream, stream.steps.length);
+  const warm = await openIn(context, msg, last);
+  console.log(`  warm: map drawn ${f(warm.map)} after the navigation began; longest task ${f(warm.longest)} (${warm.what})`);
+  for (const [key, got, ms] of [["open-map", warm.map ?? Infinity, budgets["open-map"] ?? 300], ["open-longest", warm.longest, budgets["open-longest"] ?? 100]]) {
+    if (got > ms) failed(`budget ${key}=${ms}: the warm open's ${f(got)}`);
+    else console.log(`  budget ${key}=${ms}: the warm open's ${f(got)}, within`);
+  }
+  const fresh = await pageOn(msg, last);
+  const ds = await compare(warm.tab, fresh);
+  if (ds.length) failed(`the warm open, settled, differs from a page opened fresh on its rows:\n      ${ds.slice(0, 6).join("\n      ")}`);
+  else console.log("  the warm open, settled, equals a page opened fresh on its rows");
+  await close(fresh);
+  await close(warm.tab);
+}
+
 // ─── Cost ──────────────────────────────────────────────────────────────────
 async function costStream(stream) {
   let tab;
@@ -665,30 +752,29 @@ async function costStream(stream) {
   })];
 }
 function printCost(rows) {
-  const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
   const f = (x) => x.toFixed(x < 10 ? 1 : 0);
-  const spread = (xs) => xs.length ? `${f(q(xs, .5))}/${f(q(xs, .95))}/${f(Math.max(...xs))}` : "none";
   const by = Map.groupBy(rows, (r) => r.cls);
   console.log(`cost per Step class, main-thread CPU ms (load ${load()}): the message's task p50/p95/max; with the second after it, less the page's idle cost, p50/p95/max; longest task; forced layouts in the message's task`);
   for (const [cls, rs] of by) {
     const t = rs.map((r) => r.task), w = rs.map((r) => r.total);
-    console.log(`  ${cls.padEnd(19)} ${String(rs.length).padStart(3)} Steps (${f(rs.reduce((a, r) => a + r.bytes, 0) / rs.length / 1e3)} kB each): task ${spread(t)}; with after ${spread(w)}; longest ${f(Math.max(...rs.map((r) => r.longest)))}; layouts ${rs.reduce((a, r) => a + r.layouts, 0)}`);
+    console.log(`  ${cls.padEnd(19)} ${String(rs.length).padStart(3)} Steps (${f(rs.reduce((a, r) => a + r.bytes, 0) / rs.length / 1e3)} kB each): task ${spread(t, f)}; with after ${spread(w, f)}; longest ${f(Math.max(...rs.map((r) => r.longest)))}; layouts ${rs.reduce((a, r) => a + r.layouts, 0)}`);
   }
   if (motion) {
     console.log("frames in the 600 ms after each Step, with motion, main-thread CPU ms per frame: script p50/p95/max; whole frame p50/p95/max");
     for (const [cls, rs] of by) {
       const fr = rs.flatMap((r) => r.frames);
-      console.log(`  ${cls.padEnd(19)} ${String(fr.length).padStart(4)} frames: script ${spread(fr.map((x) => x.script))}; whole ${spread(fr.map((x) => x.cpu))}`);
+      console.log(`  ${cls.padEnd(19)} ${String(fr.length).padStart(4)} frames: script ${spread(fr.map((x) => x.script), f)}; whole ${spread(fr.map((x) => x.cpu), f)}`);
     }
   }
   for (const [key, ms] of Object.entries(budgets)) {
+    if (key.startsWith("open-")) continue;
     const [kind, cls] = key.includes(":") ? key.split(":") : ["total", key], rs = by.get(cls);
     if (!["total", "frame", "longest"].includes(kind)) { failed(`budget ${key}: no measure ${kind}`); continue; }
     if (!rs) { failed(`budget ${key}: no Step of that class ran`); continue; }
     if (kind === "frame" && !motion) { failed(`budget ${key}: frames are measured only with --motion`); continue; }
     const xs = kind === "frame" ? rs.flatMap((r) => r.frames.map((x) => x.script)) : rs.map((r) => r[kind]);
     if (!xs.length) { failed(`budget ${key}: no frame ran after a Step of that class`); continue; }
-    const p95 = q(xs, .95);
+    const p95 = quantile(xs, 0.95);
     if (p95 > ms) failed(`budget ${key}=${ms}: p95 ${f(p95)} ms`);
     else console.log(`  budget ${key}=${ms}: p95 ${f(p95)} ms, within`);
   }
@@ -696,7 +782,8 @@ function printCost(rows) {
 
 // ─── The run ───────────────────────────────────────────────────────────────
 try {
-  if (only !== "cost") {
+  if (only === null || only === "open") await opens(all[0]);
+  if (only === null || only === "compare") {
     console.log("compare: patched against fresh");
     for (const s of all) await compareStream(s);
     const syn = all.find((s) => s.name === "synthetic");
@@ -708,7 +795,7 @@ try {
       else failed(`self-test: step ${i + 1} (${syn.steps[i].desc}) dropped, and the compare did not report ${kind === "row" ? "its row" : "the node elements"}${r ? `: it reported ${r.ds[0]}` : ""}`);
     }
   }
-  if (only !== "compare") {
+  if (only === null || only === "cost") {
     const rows = [];
     for (const s of all) rows.push(...await costStream(s));
     printCost(rows);

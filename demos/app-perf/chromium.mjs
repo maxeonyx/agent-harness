@@ -8,6 +8,11 @@ import path from "node:path";
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const load = () => fs.readFileSync("/proc/loadavg", "utf8").split(" ").slice(0, 3).join(" ");
+// Bytes as kB; the `p` quantile of numbers; their p50/p95/max, each as
+// `fmt` writes it.
+export const kb = (b) => `${(b / 1e3).toFixed(b < 1e4 ? 1 : 0)} kB`;
+export const quantile = (xs, p) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(p * xs.length))];
+export const spread = (xs, fmt) => (xs.length ? `${fmt(quantile(xs, 0.5))}/${fmt(quantile(xs, 0.95))}/${fmt(Math.max(...xs))}` : "none");
 export const PHONE = { name: "phone", w: 390, h: 844, dpr: 2, touch: true, cpu: 4 };
 export const DESKTOP = { name: "desktop", w: 1920, h: 1080, dpr: 1, touch: false, cpu: 1 };
 // The networks between Max's phone and his home brain: a round trip in ms,
@@ -25,14 +30,19 @@ export function netNamed(name) {
 // A TCP proxy on 127.0.0.1 to `target` (http://HOST:PORT) that carries
 // every connection over one link of `net`: each direction's bytes queue for
 // its rate, shared by all connections as a phone's are, then take half the
-// round trip. Set `.net` to change the link, null for none. `.conns` holds
-// each connection's first request line and its bytes up and down, as they
-// crossed the link, handshakes included. Below TCP it models nothing: no
-// loss, no slow start, no buffer the sender sees fill.
+// round trip. A new connection's first bytes wait 2 round trips more, its
+// TCP and TLS handshakes. While more than a lane's bandwidth-delay product
+// is queued in it, the proxy stops reading from the senders, so a sender
+// sees a slow reader as it would behind a real link. Set `.net` to change
+// the link, null for none. `.conns` holds each connection's first request
+// line and its bytes up and down, as they crossed the link, handshakes
+// included. It models no loss and no slow start.
 export async function throttled(target, net0 = null) {
   const { hostname, port } = new URL(target);
   const link = { net: net0, conns: [], url: null };
-  const lanes = { up: { free: 0, last: 0 }, down: { free: 0, last: 0 } };
+  const lane = () => ({ free: 0, last: 0, queued: 0, paused: new Set() });
+  const lanes = { up: lane(), down: lane() };
+  const full = (dir) => link.net && lanes[dir].queued > (link.net[dir] / 8) * (link.net.rtt / 1000);
   // `bytes` sent into lane `dir` now: when they reach the other end.
   const arrival = (dir, bytes) => {
     const n = link.net, lane = lanes[dir], now = performance.now();
@@ -40,15 +50,37 @@ export async function throttled(target, net0 = null) {
     lane.free = Math.max(now, lane.free) + (bytes * 8 * 1000) / n[dir];
     return (lane.last = Math.max(lane.free + n.rtt / 2, lane.last));
   };
-  const at = (t, f) => setTimeout(f, Math.max(0, t - performance.now()));
-  // A close goes behind the bytes before it, each side half-open meanwhile.
-  const carry = (from, to, dir, conn) => from.on("data", (chunk) => {
-    if (dir === "up" && conn.first === null) conn.first = chunk.toString("latin1").split("\r\n")[0];
-    at(arrival(dir, chunk.length), () => { conn[dir] += chunk.length; if (!to.destroyed) to.write(chunk); });
-  }).on("end", () => at(lanes[dir].last, () => to.end()))
-    .on("error", () => to.destroy());
+  // Each direction of a connection a queue, delivered in order: timers
+  // alone would reorder chunks due within a millisecond of each other. Its
+  // close goes behind the bytes before it, each side half-open meanwhile.
+  const carry = (from, to, dir, conn) => {
+    const queue = [];
+    let timer = null;
+    const pump = () => {
+      timer = null;
+      while (queue.length && queue[0].at <= performance.now()) {
+        const { chunk } = queue.shift();
+        if (chunk === null) { to.end(); continue; }
+        conn[dir] += chunk.length;
+        lanes[dir].queued -= chunk.length;
+        if (!to.destroyed) to.write(chunk);
+      }
+      if (!full(dir)) { for (const s of lanes[dir].paused) s.resume(); lanes[dir].paused.clear(); }
+      if (queue.length) timer = setTimeout(pump, Math.max(1, queue[0].at - performance.now()));
+    };
+    const push = (at, chunk) => { queue.push({ at, chunk }); if (!timer) pump(); };
+    from.on("data", (chunk) => {
+      if (dir === "up" && conn.first === null) conn.first = chunk.toString("latin1").split("\r\n")[0];
+      const at = arrival(dir, chunk.length);
+      lanes[dir].queued += chunk.length;
+      push(Math.max(at, conn.ready), chunk);
+      if (full(dir)) { from.pause(); lanes[dir].paused.add(from); }
+    }).on("end", () => push(lanes[dir].last, null))
+      .on("error", () => to.destroy());
+  };
   const server = net.createServer({ allowHalfOpen: true }, (client) => {
-    const conn = { first: null, up: 0, down: 0, opened: performance.now() };
+    const opened = performance.now();
+    const conn = { first: null, up: 0, down: 0, opened, ready: link.net ? opened + 2.5 * link.net.rtt : 0 };
     link.conns.push(conn);
     const brain = net.connect({ port: +port, host: hostname, allowHalfOpen: true });
     carry(client, brain, "up", conn);
@@ -70,12 +102,19 @@ function executable() {
 }
 
 // Chromium started with its profile in `dir`, killed and its profile
-// removed when this process exits. `send(method, params, sessionId)`;
+// removed when this process exits. Its GPU is SwiftShader, and it
+// composites on it as a phone composites on its GPU: with --disable-gpu
+// it would composite in software, reading every WebGL canvas back onto
+// the main thread at each commit (40 ms a frame for a full-screen one on
+// the phone slowed 4x, against 0.4 composited on the GPU). It rasters on
+// the CPU: with SwiftShader's GPU raster, the raster time the demos read
+// stays ~0.1 ms whatever the map draws. CHROME_FLAGS replaces the
+// flags. `send(method, params, sessionId)`;
 // `listeners` hear every event.
 export async function launch(dir) {
   const profile = fs.mkdtempSync(path.join(dir, "chrome-profile.ignore-"));
   const proc = spawn(executable(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-    "--no-first-run", "--hide-scrollbars", "--disable-features=LocalNetworkAccessChecks", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--disable-gpu --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
+    "--no-first-run", "--hide-scrollbars", "--disable-features=LocalNetworkAccessChecks", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu-rasterization").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
   const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
   process.on("exit", cleanup);
   let port;
