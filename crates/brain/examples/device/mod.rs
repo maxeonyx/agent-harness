@@ -159,7 +159,7 @@ impl Device {
     /// just launched has 30 s to.
     pub fn connect(name: &'static str, port: u16) -> Device {
         let replica = ReplicaId(u64::from_le_bytes(random()));
-        let tab = Tab::open(replica, Vec::new());
+        let tab = Tab::open(replica, Vec::new(), None);
         let socket = link_within(name, replica, port);
         println!("  {name}: tab {replica} linked");
         Device { name, tab, socket }
