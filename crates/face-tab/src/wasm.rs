@@ -44,8 +44,9 @@ pub extern "C" fn io_len() -> usize {
     IO.with_borrow(|io| io.len())
 }
 
+/// The input, taken: every export writes its output after reading it.
 fn input() -> Vec<u8> {
-    IO.with_borrow(|io| io.clone())
+    IO.take()
 }
 
 fn output(value: Value) {
