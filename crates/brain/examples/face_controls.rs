@@ -14,7 +14,6 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use harness_core::attention::Focus;
 use harness_core::delivery::{Content, Delivery};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{DeliveryId, ModelCallId, TaskId};
@@ -134,17 +133,9 @@ fn main() {
     };
 
     title(&format!(
-        "focus the top item, {}, and tell it to carry on",
+        "tell the top item, {}, to carry on",
         name(&max, top)
     ));
-    let focus = say_facts(
-        &mut max,
-        vec![Fact::Focus(Focus {
-            task: Some(top),
-            ..Focus::default()
-        })],
-    );
-    verdict(&mut max, "focus", focus);
     let words = blocks("Sorry for the interruption: carry on where you left off.");
     let id = DeliveryId(max.tab.next().event(0));
     let told = max.say(Batch {

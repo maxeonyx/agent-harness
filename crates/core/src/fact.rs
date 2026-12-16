@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::attention::Focus;
 use crate::build::Launched;
 use crate::call::CallEvent;
 use crate::delivery::{Content, Delivery};
@@ -162,8 +161,10 @@ pub enum Fact {
     Draft(DeliveryId, DraftEvent),
     /// A word earlier builds said, which this one reads and ignores.
     Ranking(Ignored),
-    /// Which task the face stating it shows Max.
-    Focus(Focus),
+    /// A word earlier builds said, which this one reads and ignores: which
+    /// task a face showed. What a face shows is stated on its link
+    /// ([`crate::attention::Focus`]), never stored.
+    Focus(Ignored),
     /// A task's page changed or was shown to Max ([`crate::page`]). Stated
     /// by the brain.
     Page(TaskId, PageEvent),
@@ -279,12 +280,7 @@ impl Fact {
                 DraftEvent::Opened { session: _, at: _ } | DraftEvent::Discarded => {}
             },
             Fact::Ranking(Ignored {}) => {}
-            Fact::Focus(Focus {
-                visible: _,
-                task: _,
-                folded_before: _,
-                unfolded: _,
-            }) => {}
+            Fact::Focus(Ignored {}) => {}
             Fact::Page(_, event) => event.values(&mut values),
             Fact::Feedback(_, _) => {}
             Fact::Reading(Reading {

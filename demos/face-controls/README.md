@@ -10,7 +10,7 @@ What it does, in order:
 
 1. **Pause.** It pauses the root (`Pause::Now`). Nothing under it sends a request, and the root shows "held". Then it resumes the root (`Pause::Off`).
 2. **Stop.** Once both children are under way, it stops each (`Drain::Stop`). What each is doing is cut off, and each waits "stopped" for Max's next act: they are in his queue.
-3. **The queue.** It focuses the top item of the queue, oldest first, and sends it words, which move it on. It then ships the same record again, as a tab would after its link dropped: the brain skips it, so the record stays included and the database holds the delivery once.
+3. **The queue.** It sends the top item of the queue, oldest first, words, which move it on. It then ships the same record again, as a tab would after its link dropped: the brain skips it, so the record stays included and the database holds the delivery once.
 4. **Abandon.** It abandons the other child, which takes its tidy-up turn and ends abandoned by Max.
 5. **Refusals.** Pausing the abandoned task, or sending it words, is refused as `Finished`. Failing a task isn't Max's to say, and is refused as `Author`. Each refusal is in band, in the tab's own standing.
 6. **Live text.** It says the root's work is done once it waits on Max, and reads a streaming response's visible text, which arrives as `Down::Live` on the same link, for 2 seconds. Then it links again: the new link gets the response's text again from the start and carries on to its end. The root marks itself done with its `done` tool, naming his words.
@@ -20,7 +20,6 @@ Every control is one record said at the tab: a `harness_core::fact::Batch` of Ma
 Fact::Task(task, TaskEvent::Pause(Pause::Now))                  // Pause::Off resumes
 Fact::Task(task, TaskEvent::Drain(Drain::Stop))
 Fact::Task(task, TaskEvent::Drain(Drain::Abandon { by: Abandoner::Max, within: 120_000 }))
-Fact::Focus(Focus { task: Some(task) })
 Fact::Delivery(Delivery { id, to: task, content: Content::Words(words.id()), read: Read::Next })
 ```
 
@@ -28,7 +27,6 @@ A pause covers the task and everything under it, and the newest word on the way 
 
 ## On the page
 
-- **Open a task's node** and you focus on it: that's a `Focus` fact from this tab.
 - **The controls**: ■ **Stop** (`Drain::Stop`) and **Interrupt** (`Drain::Interrupt`, while his words wait unread) are balls beside the chat's dictation blob; **Pause** (`Pause::Now`), **Resume** (`Pause::Off`), **Abandon** (`Drain::Abandon`, within 120 s) and then **End now** (within 0) are in the task's menu on the map. Done is his words: the agent marks the work done with its `done` tool.
 - **Sending** takes two presses: Enter stages the words above a divider, and Enter in the empty box sends what is staged. Words sent to a task Max paused write `Pause::Off` in the same record.
 - **While the task's request runs**, its visible text streams in at the foot of its log.
@@ -66,8 +64,7 @@ A run on Sonnet at low effort at 04:05 NZDT on 2026-10-18, on port 4377:
   34.8s  both wait on Max; his queue, oldest first:
           Build textstats with two agents in-palindromes
           Build textstats with two agents in-wordcount
-  34.9s  == focus the top item, Build textstats with two agents in-palindromes, and tell it to carry on
-          focus: is included
+  34.9s  == tell the top item, Build textstats with two agents in-palindromes, to carry on
           words: is included
   34.9s  the same record again, as a tab whose link dropped would resend it:
           the record is included; the database holds the delivery 91f6d8960a1afee1.10.0 1 time(s): the resend was skipped
@@ -108,7 +105,6 @@ A run on Sonnet at low effort at 04:05 NZDT on 2026-10-18, on port 4377:
    34.1s 91f6d8960a1afee1.7  Build textstats with two agents in-wordcount interrupted
    34.1s 894c25c4f506913a.51  Build textstats with two agents in-wordcount: response cut
    34.1s 894c25c4f506913a.52  Build textstats with two agents in-palindromes: response cut
-   34.2s 91f6d8960a1afee1.9  a face changed focus
    34.2s 91f6d8960a1afee1.10  words delivered to Build textstats with two agents in-palindromes
    35.2s 91f6d8960a1afee1.11  Build textstats with two agents in-wordcount abandoned by Max, to exit within 120s
    35.2s 894c25c4f506913a.59  Tidy prompt delivered to Build textstats with two agents in-wordcount
