@@ -23,7 +23,7 @@ use harness_core::task::{
     Abandoner, Created, Drain, Mandate, Mode, Move, Origin, Scope, TaskEvent,
 };
 use harness_core::value::Bytes;
-use harness_face_tab::{Down, FaceKey, FaceRow, Tab, Up};
+use harness_face_tab::{Down, FaceKey, FaceRow, RowValue, Tab, Up};
 use harness_substrate::Status;
 use serde_json::json;
 use tungstenite::{Message, WebSocket};
@@ -224,7 +224,7 @@ impl Device {
     /// the `id` of the one whose `key` is `value`.
     fn harness_id<T: std::str::FromStr>(&self, list: &str, key: &str, value: &str) -> Option<T> {
         self.tab.view()?;
-        let Some(FaceRow::Harness(row)) = self.rows().get(&FaceKey::Harness) else {
+        let Some(RowValue::Harness(row)) = self.row(FaceKey::Harness) else {
             return None;
         };
         row[list]
@@ -244,7 +244,7 @@ impl Device {
     /// The limb on the brain's machine, once the brain has defined it.
     fn local(&self) -> Option<LimbId> {
         self.tab.view()?;
-        let Some(FaceRow::Harness(row)) = self.rows().get(&FaceKey::Harness) else {
+        let Some(RowValue::Harness(row)) = self.row(FaceKey::Harness) else {
             return None;
         };
         row["local"].as_str()?.parse().ok()
@@ -412,14 +412,20 @@ impl Device {
         live
     }
 
-    pub fn rows(&self) -> &BTreeMap<FaceKey, FaceRow> {
-        &self.tab.view().expect("a view").rows
+    /// The rows held, each read.
+    pub fn rows(&self) -> BTreeMap<FaceKey, RowValue> {
+        let rows = &self.tab.view().expect("a view").rows;
+        rows.iter().map(|(k, r)| (*k, read(r))).collect()
+    }
+
+    /// The row at `key`, read, if one is held.
+    pub fn row(&self, key: FaceKey) -> Option<RowValue> {
+        self.tab.view()?.rows.get(&key).map(read)
     }
 
     /// The chat: the only task in Max's scope.
     pub fn session(&self) -> Option<TaskId> {
-        self.tab.view()?;
-        self.rows().keys().find_map(|k| match k {
+        self.tab.view()?.rows.keys().find_map(|k| match k {
             FaceKey::Task(id) => Some(*id),
             _ => None,
         })
@@ -428,22 +434,22 @@ impl Device {
     /// The task Max started: the one no task owns.
     pub fn root(&self) -> Option<TaskId> {
         self.tab.view()?;
-        self.rows().iter().find_map(|(k, r)| match (k, r) {
-            (FaceKey::Task(id), FaceRow::Task(row)) if row["owner"].is_null() => Some(*id),
+        self.rows().into_iter().find_map(|(k, r)| match (k, r) {
+            (FaceKey::Task(id), RowValue::Task(row)) if row["owner"].is_null() => Some(id),
             _ => None,
         })
     }
 
     pub fn turn(&self, task: TaskId) -> Option<ModelCallId> {
-        match self.rows().get(&FaceKey::Task(task))? {
-            FaceRow::Task(row) => row["turn"].as_str()?.parse().ok(),
+        match self.row(FaceKey::Task(task))? {
+            RowValue::Task(row) => row["turn"].as_str()?.parse().ok(),
             _ => None,
         }
     }
 
     pub fn draft(&self, id: DeliveryId) -> Option<String> {
-        match self.rows().get(&FaceKey::Draft(id))? {
-            FaceRow::Draft(row) => Some(row.text.clone().unwrap_or_default()),
+        match self.row(FaceKey::Draft(id))? {
+            RowValue::Draft(row) => Some(row.text.unwrap_or_default()),
             _ => None,
         }
     }
@@ -473,4 +479,10 @@ fn link(replica: ReplicaId, port: u16) -> Result<WebSocket<TcpStream>, String> {
             Err(e) => return Err(format!("the link's handshake: {e}")),
         }
     }
+}
+
+/// A row the brain wrote, read: the brain writes only rows that read.
+fn read(row: &FaceRow) -> RowValue {
+    row.read()
+        .unwrap_or_else(|e| panic!("the brain's row {} does not read: {e}", row.json()))
 }

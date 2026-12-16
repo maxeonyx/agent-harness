@@ -102,12 +102,16 @@ class Replica {
   static async open(id, onView, link = unheard, rows = null) {
     const records = await loadReplica(id);
     const opening = (r) => {
+      // Written straight into the tab's buffer: a copy of the kept rows
+      // here would be megabytes more for the collector.
       const head = enc.encode(JSON.stringify({ replica: id, records }).slice(0, -1) + ',"kept":');
-      const bytes = new Uint8Array(head.length + (r?.length ?? 4) + 1);
-      bytes.set(head);
-      bytes.set(r ?? enc.encode("null"), head.length);
-      bytes[bytes.length - 1] = 0x7d; // }
-      return tabCall("open", bytes);
+      const kept = r ?? enc.encode("null");
+      const at = wasm.io(head.length + kept.length + 1);
+      const io = new Uint8Array(wasm.memory.buffer, at, head.length + kept.length + 1);
+      io.set(head);
+      io.set(kept, head.length);
+      io[io.length - 1] = 0x7d; // }
+      return tabCall("open");
     };
     let { ret, out } = opening(rows);
     if (ret === 0xffffffff && rows) {

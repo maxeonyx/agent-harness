@@ -21,7 +21,7 @@ use harness_core::id::{DeliveryId, ModelCallId, TaskId};
 use harness_core::live::Live;
 use harness_core::schema::Harness;
 use harness_core::task::{Drain, Pause, TaskEvent};
-use harness_face_tab::{FaceKey, FaceRow, Up};
+use harness_face_tab::{FaceKey, RowValue, Up};
 use harness_store::Store;
 use harness_substrate::{Status, Storage, What};
 use serde_json::Value;
@@ -304,10 +304,10 @@ fn verdict(max: &mut Device, what: &str, n: u64) {
     println!("          {what}: {}", status(max, n));
 }
 
-fn row(d: &Device, task: TaskId) -> &Value {
-    match d.rows().get(&FaceKey::Task(task)) {
-        Some(FaceRow::Task(row)) => row,
-        _ => &Value::Null,
+fn row(d: &Device, task: TaskId) -> Value {
+    match d.row(FaceKey::Task(task)) {
+        Some(RowValue::Task(row)) => row,
+        _ => Value::Null,
     }
 }
 
@@ -351,7 +351,7 @@ fn children(d: &Device) -> Vec<TaskId> {
 
 /// Max's queue, in order.
 fn queue(d: &Device) -> Vec<TaskId> {
-    let Some(FaceRow::Queue(Value::Array(items))) = d.rows().get(&FaceKey::Queue) else {
+    let Some(RowValue::Queue(Value::Array(items))) = d.row(FaceKey::Queue) else {
         return Vec::new();
     };
     items

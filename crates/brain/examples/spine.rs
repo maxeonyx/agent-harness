@@ -25,7 +25,7 @@ use harness_core::id::{DeliveryId, ModelCallId};
 use harness_core::model_call::ModelCallEvent;
 use harness_core::schema::Harness;
 use harness_core::task::{Drain, TaskEvent};
-use harness_face_tab::FaceRow;
+use harness_face_tab::RowValue;
 use harness_store::Store;
 use harness_substrate::{Status, Storage, What};
 use serde_json::{Value, json};
@@ -205,8 +205,8 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
 /// Why a draft's Send did not deliver, for the first held draft the
 /// device sees.
 fn held(device: &Device) -> Option<String> {
-    device.rows().values().find_map(|row| match row {
-        FaceRow::Draft(draft) => draft.held.clone(),
+    device.rows().into_values().find_map(|row| match row {
+        RowValue::Draft(draft) => draft.held,
         _ => None,
     })
 }
