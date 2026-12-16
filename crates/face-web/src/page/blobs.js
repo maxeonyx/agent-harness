@@ -892,6 +892,14 @@ export function layer(host) {
       if (gl.isContextLost()) return false;
       if (dirty) measure();
       const dpr = Math.min(3, devicePixelRatio || 1), W = Math.round(hostW * dpr), H = Math.round(hostH * dpr);
+      // A host with no size, a closed card's dock, shows nothing: the canvas
+      // keeps its buffer, cleared, for when it is shown again. Sizing it to
+      // nothing and back takes the buffer down and up, and with it the GPU's
+      // queue (seconds on SwiftShader).
+      if (W === 0 || H === 0) {
+        if (shown !== null) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); shown = null; }
+        return false;
+      }
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       let drawn = 0, moving = false, changed = false;
       const kc = 1 - Math.exp(-dt / .18);
