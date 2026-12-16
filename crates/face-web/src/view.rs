@@ -34,10 +34,16 @@ fn text(value: Text, id: ValueId) -> Option<String> {
     value(id).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// A task's mandate as text, which `/mandate/<task>` serves: the page
-/// reads it for one task at a time, so it is not on the task's row.
-pub fn mandate(state: &State, value: Text, task: TaskId) -> Option<String> {
-    Some(plain(&text(value, state.task(task)?.mandate.text)?))
+/// A task's mandate as text, which `/mandate/<task>/<value>` serves while
+/// `value` is its mandate: the page reads it for one task at a time, so
+/// only the value it is, which an edit of the first message changes, is on
+/// the task's row.
+pub fn mandate(state: &State, value: Text, task: TaskId, is: ValueId) -> Option<String> {
+    let now = state.task(task)?.mandate.text;
+    (now == is)
+        .then(|| text(value, now))
+        .flatten()
+        .map(|m| plain(&m))
 }
 
 /// The text of a mandate, which may be one of Max's messages as he sent
@@ -381,6 +387,7 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
             Scope::Max => None,
             Scope::Spawn(call) => Some(call.to_string()),
         },
+        "mandate": t.mandate.text.to_string(),
         "head": t.head().map(|h| h.to_string()),
         "work": state.legs(t.id).map_or(Value::Null, |l| work(state, l)),
         // When its last request ended: a retry can end where it began.

@@ -33,7 +33,7 @@ export async function renderLog(t) {
   // Not read yet, it opens with its mandate, which is not on its row: the
   // log is drawn once that has come, so it never grows under Max.
   const mandate = !t.head && mandateOf(t.id);
-  if (mandate && mandate.text === undefined) return mandate.ready.then(() => byId[t.id] && renderLog(byId[t.id]));
+  if (mandate && mandate.text === undefined) return mandate.ready.then(() => mandate.text !== undefined && byId[t.id] && renderLog(byId[t.id]));
   const seen = `${t.head} ${t.ended}`;
   if (s.seen !== seen) {
     s.seen = seen;
