@@ -16,8 +16,9 @@
 // and a frame. It fails if the working tree's phone redraws more than
 // REDRAWS a second (default 20; each frame is 60), or its commit takes more
 // than MS of the main thread a frame (default 2: composited on the GPU it
-// takes 0.4; in software, reading the canvas back, 9 to 40). Then, on a page of still blobs at rest, one gains
-// compaction dots and nothing else changes: it fails if the working tree
+// takes 0.2; in software, reading the canvas back, 2.5 on this page and
+// 40 for a full-screen canvas). Then, on a page of still blobs at rest,
+// one gains compaction dots and nothing else changes: it fails if the working tree
 // does not draw that.
 //
 // The look, on a clock that steps 1/60 s a frame: after 30, 90 and 240

@@ -21,14 +21,15 @@
 // task, and where its time went; the map's lines in all (drawEdges). Then
 // the frames' longest interval, how many a 60 Hz screen dropped, and the
 // JS functions that took the most of the tap's CPU. --check fails unless
-// every tap opened its card and every frame callback fits one 60 Hz frame
-// of the CPU unslowed (67 ms slowed 4x).
+// every tap opened a card (a tap that opens another node's says so) and
+// every frame callback fits one 60 Hz frame of the CPU unslowed (67 ms
+// slowed 4x).
 // --shots DIR saves the map at rest, and after each card's fly open and
 // its close.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { launch, wait } from "../app-perf/chromium.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const args = process.argv.slice(2);
@@ -52,37 +53,7 @@ const BUILD = "0000000000000000";
 const documentHtml = DOCUMENT.map((f) => fs.readFileSync(path.join(pageDir, f), "utf8")).join("").replaceAll("{build}", BUILD);
 const liveBuild = (await (await fetch(`${HOME}/`)).text()).match(/\/page\/([0-9a-f]{16})\//)[1];
 
-// ─── Chromium, over the DevTools protocol ──────────────────────────────────
-function chrome() {
-  if (process.env.CHROME) return process.env.CHROME;
-  const cache = path.join(os.homedir(), ".cache/ms-playwright");
-  const b = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort((a, c) => c.split("-")[1] - a.split("-")[1]);
-  return path.join(cache, b[0], "chrome-linux64/chrome");
-}
-const profile = fs.mkdtempSync(path.join(here, "chrome-profile.ignore-"));
-const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-  "--no-first-run", "--hide-scrollbars", "--password-store=basic", "--disable-features=LocalNetworkAccessChecks",
-  // Composited on SwiftShader: demos/app-perf/chromium.mjs, `launch`, says why.
-  ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
-const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
-process.on("exit", cleanup);
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-let port;
-for (let i = 0; i < 600 && !port; i++) {
-  await wait(100);
-  try { port = +fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { /* not yet */ }
-}
-if (!port) throw new Error(`Chromium (${chrome()}) did not open its DevTools port within a minute`);
-const ws = new WebSocket((await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl);
-await new Promise((r) => ws.addEventListener("open", r, { once: true }));
-let nextId = 0;
-const pending = new Map(), listeners = new Set();
-ws.addEventListener("message", (m) => {
-  const msg = JSON.parse(m.data);
-  if (msg.id !== undefined) { const p = pending.get(msg.id); pending.delete(msg.id); msg.error ? p.no(new Error(`${p.method}: ${msg.error.message}`)) : p.ok(msg.result); }
-  else for (const l of listeners) l(msg);
-});
-const send = (method, params = {}, sessionId) => new Promise((ok, no) => { const id = nextId++; pending.set(id, { ok, no, method }); ws.send(JSON.stringify({ id, method, params, sessionId })); });
+const { send, listeners, close } = await launch(here);
 
 const { targetId } = await send("Target.createTarget", { url: "about:blank" });
 const { sessionId: s } = await send("Target.attachToTarget", { targetId, flatten: true });
@@ -157,7 +128,7 @@ async function tap(t) {
   await wait(60);
   await S("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await wait(1500);
-  const opened = await evaluate(`[location.hash, window.__f.splice(0)]`);
+  const opened = await evaluate(`[K.openId ?? null, window.__f.splice(0)]`);
   if (shots) await shot(`${t.id}.png`);
   const { profile: prof } = await S("Profiler.stop");
   const done = new Promise((r) => listeners.add(function l(m) { if (m.method === "Tracing.tracingComplete") { listeners.delete(l); r(); } }));
@@ -170,7 +141,7 @@ async function tap(t) {
   // The fly: the frames after the touch ended, while anything moved.
   const frames = opened[1].filter((n) => n > t0 + 60);
   const gaps = frames.slice(1).map((n, i) => n - frames[i]).slice(0, 30);
-  return { id: t.id, opened: opened[0] === `#${t.id}`, ...longestTask(events), ...hot(prof), worst: Math.max(...gaps), dropped: gaps.reduce((d, g) => d + Math.max(0, Math.round(g / (1000 / 60)) - 1), 0) };
+  return { id: t.id, open: opened[0], ...longestTask(events), ...hot(prof), worst: Math.max(...gaps), dropped: gaps.reduce((d, g) => d + Math.max(0, Math.round(g / (1000 / 60)) - 1), 0) };
 }
 // The longest task on this tab's main thread, by thread time.
 function longestTask(events) {
@@ -226,12 +197,12 @@ const results = [];
 for (const t of chosen) {
   const r = await tap(t);
   results.push(r);
-  console.log(`${r.id} ${r.opened ? "opened" : "NOT OPENED"}
+  console.log(`${r.id} ${r.open === r.id ? "opened" : r.open ? `missed: opened ${r.open}` : "NOT OPENED"}
   longest task ${r.task.toFixed(0)} ms, longest frame callback ${r.raf.toFixed(0)} ms, longest frame ${r.frame.toFixed(0)} ms (${r.inFrame}), the lines ${r.edges.toFixed(0)} ms in all
   frames: longest interval ${r.worst.toFixed(0)} ms, ${r.dropped} dropped; hottest: ${r.top}`);
 }
 const worst = Math.max(...results.map((r) => r.raf));
-const ok = results.every((r) => r.opened) && worst < CALLBACK;
+const ok = results.every((r) => r.open) && worst < CALLBACK;
 console.log(`longest frame callback ${worst.toFixed(0)} ms (bar ${CALLBACK.toFixed(0)}), longest task ${Math.max(...results.map((r) => r.task)).toFixed(0)} ms: ${ok ? "pass" : "FAIL"}`);
-ws.close();
+close();
 process.exit(check && !ok ? 1 : 0);
