@@ -103,6 +103,7 @@
 // blobs' pixels (what each blob is given to show is compared, not what
 // the canvas draws of it); the card's log, which the demo serves empty.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { evaluate, kb, launch, load, mainThread, PHONE, quantile, spread, tabIn, traced, wait } from "./chromium.mjs";
@@ -140,7 +141,7 @@ async function record(secs) {
 
 if (only === "steps") { weigh(); process.exit(failures.length ? 1 : 0); }
 function weigh() {
-  const recs = fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)), lines = recs.map((l) => l.m);
+  const recs = recording(), lines = recs.map((l) => l.m);
   const bytes = (x) => Buffer.byteLength(typeof x === "string" ? x : JSON.stringify(x));
   const span = (recs.at(-1).t - recs[0].t) / 1000;
   const views = lines.filter((m) => m.startsWith('{"View"'));
@@ -175,8 +176,53 @@ function weigh() {
 // A stream: its opening View and its Steps, each `{ desc, cls, clock, msg }`,
 // some with `check` (compare there) and `expect` (what the fresh page must show).
 const SHAPE = ["legs", "leg", "work", "owner", "from", "origin", "due", "pause", "stop", "outcome", "created", "name", "role"];
+// The recorded stream, `{ t, m }` for each message, its rows as the clone
+// under test serves them.
+function recording() {
+  const serve = rowsAsServed();
+  return fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).map((l) => ({ ...l, m: serve(l.m) }));
+}
+// A stream's messages as the clone under test would send them. A brain
+// built before task rows were made lean puts a task's mandate, legs and
+// head leg on its row; a lean one names the mandate's value instead (a
+// digest stands in for it here), serves it at /mandate/<id>/<value>, and
+// the legs as the row `legs:<id>`, without each dependency's `at`, sent in
+// a Step only when they changed, as the brain's diff does. A recording of
+// lean rows passes through as it is.
+function rowsAsServed() {
+  const lean = fs.readFileSync(path.join(repo, "crates/face-tab/src/lib.rs"), "utf8").includes("Legs(TaskId)");
+  const held = new Map(); // a legs row's key -> its JSON, as the page holds it
+  const split = (key, row) => {
+    if (!row.Task || !("legs" in row.Task)) return [[key, row]];
+    const { mandate, legs, leg, ...rest } = row.Task;
+    const task = { ...rest, mandate: createHash("sha256").update(JSON.stringify(mandate ?? null)).digest("hex") };
+    if (!legs) return [[key, { Task: task }]];
+    return [[key, { Task: task }], [`legs:${task.id}`, { Legs: { leg, legs: legs.map((l) => ({ ...l, on: l.on.map(({ at, ...d }) => d) })) } }]];
+  };
+  return (msg) => {
+    if (!lean || !msg || !(msg.startsWith('{"View"') || msg.startsWith('{"Step"'))) return msg;
+    const d = JSON.parse(msg);
+    if (d.View) {
+      held.clear();
+      const rows = Object.entries(d.View.rows).flatMap(([k, r]) => split(k, r));
+      for (const [k, r] of rows) if (k.startsWith("legs:")) held.set(k, JSON.stringify(r));
+      d.View.rows = Object.fromEntries(rows);
+    } else {
+      const set = d.Step.set.flatMap(([k, r]) => split(k, r)).filter(([k, r]) => {
+        if (!k.startsWith("legs:")) return true;
+        const json = JSON.stringify(r);
+        if (held.get(k) === json) return false;
+        held.set(k, json);
+        return true;
+      });
+      const gone = d.Step.gone.flatMap((k) => (k.startsWith("task:") && held.delete(`legs:${k.slice(5)}`) ? [k, `legs:${k.slice(5)}`] : [k]));
+      d.Step = { ...d.Step, set, gone };
+    }
+    return JSON.stringify(d);
+  };
+}
 function recorded() {
-  const lines = fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => !l.m.startsWith('{"Live"'));
+  const lines = recording().filter((l) => !l.m.startsWith('{"Live"'));
   const [open, ...rest] = lines;
   if (!open.m.startsWith('{"View"')) throw new Error(`${stepsFile} does not open with a View`);
   const rows = new Map(Object.entries(JSON.parse(open.m).View.rows));
@@ -192,8 +238,9 @@ function recorded() {
 // What a recorded Step changed, as the design's Step classes name it.
 function classify(step, rows) {
   const done = (t) => t?.waiting?.kind === "done";
-  for (const k of step.gone) if (k.startsWith("task:")) return "structural";
+  for (const k of step.gone) if (k.startsWith("task:") || k.startsWith("legs:")) return "structural";
   for (const [k, r] of step.set) {
+    if (r.Legs) return "structural";
     if (!r.Task) continue;
     const old = rows.get(k)?.Task;
     if (!old || done(old) !== done(r.Task) || SHAPE.some((f) => JSON.stringify(old[f]) !== JSON.stringify(r.Task[f]))) return "structural";
@@ -311,7 +358,8 @@ function synthetic() {
   t = { ...task(M), id: R, origin: "resume", from: M, owner: null, created: { seq: 1e9 + 3, at: clock }, legs: [{ key: `${R}/start`, began: "start", first: hex(), at: clock, on: [{ leg: task(M).leg, at: hex() }] }],
     leg: `${R}/start`, work: [], head: hex(), waiting: { kind: "model", call: newId(), since: clock, streaming: false }, outcome: null };
   step(`Max resumes it: the card moves to ${R}, staying open`, "structural-small", [put(t)], [], { opens: R, keepsCard: true, expect: hasNode(R) });
-  return { name: "synthetic", open, steps };
+  const serve = rowsAsServed();
+  return { name: "synthetic", open: { ...open, msg: serve(open.msg) }, steps: steps.map((s) => ({ ...s, msg: serve(s.msg) })) };
 }
 // A fixed shuffle, so runs repeat.
 function shuffled(xs) {

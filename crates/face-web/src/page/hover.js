@@ -1,5 +1,5 @@
 import { $, ago, el, gist, homePath, kTokens, windowSize } from "./base.js";
-import { byId, cardStatus, graph, isDone, look, parentOf } from "./map.js";
+import { byId, cardStatus, graph, isDone, legsOf, look, mandateOf, parentOf } from "./map.js";
 import { drag } from "./camera.js";
 import { trouble } from "./draw.js";
 import { actionButton, actionsKey, actionsOf, callActionsOf } from "./actions.js";
@@ -101,14 +101,18 @@ export function fillTip() {
     const place = t.workdir;
     const mode = t.mode === "user-facing" ? "chat" : t.mode === "standing" ? "standing" : null;
     const what = [t.role, mode !== t.role && mode].filter(Boolean).join(" ");
-    const n = (t.legs || []).filter((l) => l.began === "carry").length;
+    const legs = legsOf(t.id)?.legs ?? [];
+    const n = legs.filter((l) => l.began === "carry").length;
     const facts = [what && what[0].toUpperCase() + what.slice(1), t.origin === "fork" && "Forked", n && `Compacted ${n === 1 ? "once" : `${n} times`}`,
       fc && fc.tasks.length > 1 && `${fc.tasks.length} tasks`, t.tokens && !isDone(t) && `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context`].filter(Boolean);
     if (facts.length) { const f = el("div", "facts"); f.append(...facts.map((x) => el("span", null, x))); lines.push(f); }
     if (place) { const d = el("div", "place"); d.append(el("code", null, homePath(place))); lines.push(d); }
-    if (t.mandate && !fc) lines.push(el("div", "m", t.mandate.slice(0, 240)));
+    // Its mandate, read when it is first shown.
+    const mandate = !fc && mandateOf(t.id);
+    if (mandate && mandate.text === undefined) mandate.ready.then(() => { if (mandate.text !== undefined && tipFor && !tip.hidden) fillTip(); });
+    if (mandate?.text) lines.push(el("div", "m", mandate.text.slice(0, 240)));
     // How its present context began, and when.
-    const leg = t.legs?.length > 1 && !fc && t.legs.at(-1);
+    const leg = legs.length > 1 && !fc && legs.at(-1);
     if (leg) lines.push(el("div", "leg", `${BEGAN[leg.began] || leg.began} ${ago(leg.at)} ago`));
   }
   const words = tip.querySelector(".words") || tip.appendChild(el("div", "words"));

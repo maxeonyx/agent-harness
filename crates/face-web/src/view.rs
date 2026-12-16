@@ -34,6 +34,18 @@ fn text(value: Text, id: ValueId) -> Option<String> {
     value(id).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// A task's mandate as text, which `/mandate/<task>/<value>` serves while
+/// `value` is its mandate: the page reads it for one task at a time, so
+/// only the value it is, which an edit of the first message changes, is on
+/// the task's row.
+pub fn mandate(state: &State, value: Text, task: TaskId, is: ValueId) -> Option<String> {
+    let now = state.task(task)?.mandate.text;
+    (now == is)
+        .then(|| text(value, now))
+        .flatten()
+        .map(|m| plain(&m))
+}
+
 /// The text of a mandate, which may be one of Max's messages as he sent
 /// it: its text blocks, a blank line apart.
 fn plain(mandate: &str) -> String {
@@ -105,6 +117,10 @@ pub fn rows(
             .collect();
         row["page"] = json!(crate::sheet::row(state, value, t));
         rows.insert(FaceKey::Task(t.id), FaceRow::Task(row));
+        if let Some(l) = state.legs(t.id) {
+            let row = json!({"legs": legs(t.id, l), "leg": l.head.to_string()});
+            rows.insert(FaceKey::Legs(t.id), FaceRow::Legs(row));
+        }
     }
     let queue: Vec<Value> = state
         .queue()
@@ -371,10 +387,8 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
             Scope::Max => None,
             Scope::Spawn(call) => Some(call.to_string()),
         },
-        "mandate": text(value, t.mandate.text).map(|m| plain(&m)),
+        "mandate": t.mandate.text.to_string(),
         "head": t.head().map(|h| h.to_string()),
-        "legs": state.legs(t.id).map_or(Value::Null, |l| legs(t.id, l)),
-        "leg": state.legs(t.id).map(|l| l.head.to_string()),
         "work": state.legs(t.id).map_or(Value::Null, |l| work(state, l)),
         // When its last request ended: a retry can end where it began.
         "ended": last.map(|e| e.at.seq.n),
@@ -426,7 +440,7 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
 fn legs(task: TaskId, legs: &Legs) -> Value {
     let rows = legs.legs.iter().map(|l| {
         let on = l.on.iter().map(|d| match d {
-            Dep::Leg { leg, at } => json!({"leg": leg.to_string(), "at": at.to_string()}),
+            Dep::Leg { leg, .. } => json!({"leg": leg.to_string()}),
             Dep::Work(call) => json!({"work": call.to_string()}),
         });
         json!({

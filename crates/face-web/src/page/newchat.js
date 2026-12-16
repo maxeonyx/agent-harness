@@ -91,8 +91,9 @@ function endFind() {
 findEl.addEventListener("input", () => {
   finding = findEl.value.trim().toLowerCase();
   const q = finding, ask = ++asking;
-  // Names and mandates are in the view: they list at once, words follow.
-  hits = q ? [...view.tasks].filter((t) => `${t.name}\n${t.mandate || ""}`.toLowerCase().includes(q))
+  // Names are in the view: they list at once; what was said, mandates
+  // included, follows.
+  hits = q ? [...view.tasks].filter((t) => t.name.toLowerCase().includes(q))
     .map((t) => ({ task: t.id })) : [];
   showFound();
   if (!q) return;
