@@ -493,11 +493,11 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
 // tall as it was, so nothing moves: the browser's scroll anchoring does not
 // keep the view when one far above goes. What he sees stays put (`keep`).
 const NEAR = 2, FAR = 3;
-const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting, e.boundingClientRect.height); },
+const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting); },
   { root: scrollEl, rootMargin: `${screens * 100}% 0px` });
 const inSight = watching(NEAR, (p, near) => { if (near) p.draw(); });
-const nearby = watching(FAR, (b, near, tall) => {
-  if (!b.draw) { if (!near) b.unload(tall); return; }
+const nearby = watching(FAR, (b, near) => {
+  if (!b.draw) { if (!near) b.unload(); return; }
   nearby.unobserve(b);
   if (near) b.draw(); else inSight.observe(b);
 });
@@ -510,7 +510,8 @@ function onSight(placeholder, draw, late = false) {
     const body = draw();
     // A turn of the live context, drawn into the log itself, stays.
     if (body.nodeType === Node.ELEMENT_NODE) {
-      body.unload = (tall) => { nearby.unobserve(body); placeholder.style.height = `${tall}px`; body.replaceWith(placeholder); inSight.observe(placeholder); };
+      // Its layout height: the camera's scale skews the rect while a card flies.
+      body.unload = () => { nearby.unobserve(body); placeholder.style.height = `${body.offsetHeight}px`; body.replaceWith(placeholder); inSight.observe(placeholder); };
       nearby.observe(body);
     }
     keep(placeholder, () => placeholder.replaceWith(body));
