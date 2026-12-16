@@ -103,6 +103,7 @@
 // blobs' pixels (what each blob is given to show is compared, not what
 // the canvas draws of it); the card's log, which the demo serves empty.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { evaluate, kb, launch, load, mainThread, PHONE, quantile, spread, tabIn, traced, wait } from "./chromium.mjs";
@@ -183,7 +184,8 @@ function recording() {
 }
 // A stream's messages as the clone under test would send them. A brain
 // built before task rows were made lean puts a task's mandate, legs and
-// head leg on its row; a lean one serves the mandate at /mandate/<id> and
+// head leg on its row; a lean one names the mandate's value instead (a
+// digest stands in for it here), serves it at /mandate/<id>/<value>, and
 // the legs as the row `legs:<id>`, without each dependency's `at`, sent in
 // a Step only when they changed, as the brain's diff does. A recording of
 // lean rows passes through as it is.
@@ -192,7 +194,8 @@ function rowsAsServed() {
   const held = new Map(); // a legs row's key -> its JSON, as the page holds it
   const split = (key, row) => {
     if (!row.Task || !("legs" in row.Task)) return [[key, row]];
-    const { mandate, legs, leg, ...task } = row.Task;
+    const { mandate, legs, leg, ...rest } = row.Task;
+    const task = { ...rest, mandate: createHash("sha256").update(JSON.stringify(mandate ?? null)).digest("hex") };
     if (!legs) return [[key, { Task: task }]];
     return [[key, { Task: task }], [`legs:${task.id}`, { Legs: { leg, legs: legs.map((l) => ({ ...l, on: l.on.map(({ at, ...d }) => d) })) } }]];
   };

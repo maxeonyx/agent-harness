@@ -109,7 +109,7 @@ export function fillTip() {
     if (place) { const d = el("div", "place"); d.append(el("code", null, homePath(place))); lines.push(d); }
     // Its mandate, read when it is first shown.
     const mandate = !fc && mandateOf(t.id);
-    if (mandate && mandate.text === undefined) mandate.ready.then(() => { if (tipFor && !tip.hidden) fillTip(); });
+    if (mandate && mandate.text === undefined) mandate.ready.then(() => { if (mandate.text !== undefined && tipFor && !tip.hidden) fillTip(); });
     if (mandate?.text) lines.push(el("div", "m", mandate.text.slice(0, 240)));
     // How its present context began, and when.
     const leg = legs.length > 1 && !fc && legs.at(-1);
