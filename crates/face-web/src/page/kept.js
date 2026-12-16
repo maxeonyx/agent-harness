@@ -10,11 +10,11 @@
 // bytes are handed to, so the page's thread does not copy them again.
 //
 // The projects' layouts (map.js): each project's newest, under its build
-// and the project's root, with the input it was laid from. Kept by the
-// worker that laid it, so the page's thread never copies a layout to keep
-// it, and read back by that build alone, since a layout from other layout
-// code is never shown. As the page is hidden, the layouts of projects it no
-// longer shows are dropped, and every other build's.
+// and the project's root, with the input it was laid from. Kept as it is
+// laid, by the worker that laid it, so the page's thread never copies a
+// layout to keep it, and read back by that build alone, since a layout from
+// other layout code is never shown. As the page is hidden, the layouts of
+// projects it no longer shows are dropped, and every other build's.
 //
 // Each call settles, failed or not: an open never waits on a store that does
 // not answer, and the caller reports what failed. No page imports here, so
@@ -22,21 +22,28 @@
 export const build = new URL(".", import.meta.url).pathname.split("/").at(-2);
 const asked = (req) => new Promise((ok, no) => { req.onsuccess = () => ok(req.result); req.onerror = () => no(req.error); });
 const done = (tx) => new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => no(tx.error); });
-const opened = (name, store, key) => new Promise((ok, no) => {
-  const open = indexedDB.open(name, 1);
-  open.onupgradeneeded = () => open.result.createObjectStore(store, { keyPath: key });
-  // Another tab holds an older version open: this one keeps nothing.
-  open.onblocked = () => no(new Error(`another tab holds an older ${name} open`));
-  open.onsuccess = () => {
-    // A newer build's tab is upgrading the store: let it.
-    open.result.onversionchange = () => open.result.close();
-    ok(open.result);
-  };
-  open.onerror = () => no(open.error);
-});
-let rowsDb, layoutsDb;
-const rows = () => (rowsDb ??= opened("harness-kept", "kept", "name"));
-const layouts = () => (layoutsDb ??= opened("harness-layouts", "laid", ["build", "id"]));
+// The store `name`'s connection, opened on first use, and again on the use
+// after it closed or failed to open.
+const connection = (name, store, key) => {
+  let db = null;
+  const opened = () => new Promise((ok, no) => {
+    const open = indexedDB.open(name, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(store, { keyPath: key });
+    // Another tab holds an older version open: this one keeps nothing.
+    open.onblocked = () => no(new Error(`another tab holds an older ${name} open`));
+    open.onsuccess = () => {
+      // A newer build's tab is upgrading the store: let it.
+      open.result.onversionchange = () => { open.result.close(); db = null; };
+      ok(open.result);
+    };
+    open.onerror = () => no(open.error);
+  });
+  return () => (db ??= opened().catch((why) => { db = null; throw why; }));
+};
+// Opened by the rows' worker as it starts, so a tab hidden and closed at
+// once has only the rows' write left to land.
+export const rows = connection("harness-kept", "kept", "name");
+const layouts = connection("harness-layouts", "laid", ["build", "id"]);
 
 // The rows kept: `{ bytes, ours }`, `ours` when this build kept them, or null.
 export const keptRows = () => rows().then((d) => asked(d.transaction("kept").objectStore("kept").get("rows")))

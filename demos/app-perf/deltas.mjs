@@ -4,7 +4,7 @@
 //
 //   node demos/app-perf/deltas.mjs [--repo DIR] [--brain NAME] [--streams recorded,synthetic]
 //       [--record SECS] [--steps FILE] [--view FILE] [--every N] [--budget CLASS=MS,...]
-//       [--only cost|compare|open|rebuild|steps] [--motion] [--keep] [--trace DIR]
+//       [--only cost|compare|open|close|rebuild|steps] [--motion] [--keep] [--trace DIR]
 //
 // The page's document, scripts and wasm come from a throwaway brain of the
 // clone at --repo (default: this one), started with `dev/drive.mjs up
@@ -93,6 +93,10 @@
 // and once settled must equal a page opened fresh on the same rows. With
 // --trace DIR, each open's trace, with JS stacks and CPU samples, is
 // written to `DIR/open cold.json` and `DIR/open warm.json`, for DevTools.
+//
+// Close (`--only close`): the page opened on the stream's View, hidden and
+// at once closed, the way Max hides a tab and closes it. A new page in the
+// same browser context must find the rows the hide kept.
 //
 // Rebuild (`--only rebuild`): the page links to the demo's brain itself,
 // opened cold, hidden, then opened again after a page file is added (so
@@ -805,6 +809,26 @@ async function opens(stream) {
   await close(warm.tab);
 }
 
+// ─── Hidden and closed at once ─────────────────────────────────────────────
+async function closed(stream) {
+  console.log(`close: opened on ${stream.name}, hidden and closed at once (load ${load()})`);
+  const { browserContextId: context } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
+  const cold = await openIn(context, stream.open.msg, stream.open.clock, "close");
+  await evaluate(cold.tab.S, `(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); })()`);
+  await ITS.send("Target.closeTarget", { targetId: cold.tab.targetId });
+  const tab = await tabIn(ITS, context, PHONE, init(stream.open.clock));
+  tab.context = context;
+  await tab.S("Page.navigate", { url: `${HOME}/` });
+  let kept = [];
+  for (let i = 0; i < 40 && !(kept = await keptIn(tab).catch(() => [])).some(([k]) => k.endsWith("/rows")); i++) await wait(50);
+  const rows = kept.find(([k]) => k.endsWith("/rows"));
+  if (rows) console.log(`  the next page found the rows kept: ${(rows[2] / 1e6).toFixed(2)} MB`);
+  else failed(`the page hidden and closed at once kept no rows (the next page found ${kept.map(([k]) => k).join(", ") || "nothing"})`);
+  await close(tab);
+}
+
 // ─── Cost ──────────────────────────────────────────────────────────────────
 async function costStream(stream) {
   let tab;
@@ -941,6 +965,7 @@ async function rebuilt() {
 try {
   if (only === null || only === "rebuild") await rebuilt();
   if (only === null || only === "open") await opens(all[0]);
+  if (only === null || only === "close") await closed(all[0]);
   if (only === null || only === "compare") {
     console.log("compare: patched against fresh");
     for (const s of all) await compareStream(s);
