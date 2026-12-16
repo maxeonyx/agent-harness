@@ -1,4 +1,4 @@
-import { $, el, kTokens, logEl, panel } from "./base.js";
+import { $, el, fail, kTokens, logEl, panel } from "./base.js";
 import { act, digest } from "./tab.js";
 import { byId, graph, parentOf, unfolded, view } from "./map.js";
 import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, refocus, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
@@ -51,7 +51,8 @@ addEventListener("popstate", route);
 export function route() {
   const { task: id, at } = hashed();
   const known = id && (byId[id] || (id === NEW && view));
-  moving = moving.then(() => transition(known ? id : id && !view ? id : null, at));
+  // One that fails is reported, and the next still runs.
+  moving = moving.then(() => transition(known ? id : id && !view ? id : null, at)).catch((e) => fail("opening a card", e));
 }
 
 async function transition(to, entry) {

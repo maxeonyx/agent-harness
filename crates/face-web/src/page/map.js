@@ -1,5 +1,4 @@
 import { ago, when, windowSize } from "./base.js";
-import { layOut } from "./layout.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
 // The map is a graph of how contexts began, compacted, forked, spawned,
@@ -498,10 +497,7 @@ export let shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tween
 export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits), with its sheet and the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
 let shape = [];
-export const laid = new Map();      // a project's layout input, as JSON -> its layout, with its `boxes` and `lines` where it sits
-// The colours of lines: an agent's, an old version's, a call's, Max's, and
-// a result done or not. Solid, so nothing shows through anything.
-export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };
+export const laid = new Map();      // a project's layout input, as JSON -> it laid out (layout.js's `project`), with its `boxes` where it sits
 // A project's nodes, as layout.js takes them, and that as JSON (`sig`),
 // kept for the project and the widths it was measured in. A leg still
 // going ends at the latest time the project knows, so its layout is a
@@ -519,13 +515,57 @@ function input(c) {
 }
 export const nodesOf = (c) => input(c).ns;
 
+// Projects are laid out off the page's thread, by a few workers
+// (layout-worker.js), so a big project's layout never holds up a frame.
+// Each worker answers in the order it was asked; a project goes to the one
+// with the fewest nodes still to lay, and a project already being laid is
+// asked for once. A worker that fails fails everything it holds, and the
+// next project asked of it gets a new one.
+const POOL = Math.max(1, Math.min(4, (navigator.hardwareConcurrency ?? 2) - 1));
+const workers = [];
+const inflight = new Map();   // a project's layout input, as JSON -> its layout, landing
+function worker(i) {
+  const w = new Worker(new URL("./layout-worker.js", import.meta.url), { type: "module" });
+  const s = { w, jobs: [], size: 0 };
+  w.onmessage = (e) => { const j = s.jobs.shift(); s.size -= j.size; j.ok(e.data); };
+  const failed = (e, what) => {
+    e.preventDefault();
+    w.terminate();
+    workers[i] = null;
+    const where = e.filename ? ` (${e.filename}:${e.lineno})` : "";
+    const why = new Error(`laying out the map in a worker: ${what}${where}`);
+    for (const j of s.jobs) j.no(why);
+  };
+  // An error event without a message is the worker's module failing to load.
+  w.onerror = (e) => failed(e, e.message || "the worker failed to load");
+  w.onmessageerror = (e) => failed(e, "its answer could not be read");
+  return s;
+}
+function lay(sig, size) {
+  if (inflight.has(sig)) return inflight.get(sig);
+  for (let i = 0; i < POOL; i++) workers[i] ??= worker(i);
+  const s = workers.reduce((a, b) => (b.size < a.size ? b : a));
+  const l = new Promise((ok, no) => s.jobs.push({ ok, no, size }));
+  s.size += size;
+  s.w.postMessage(sig);
+  inflight.set(sig, l);
+  const landed = () => inflight.delete(sig);
+  l.then(landed, landed);
+  return l;
+}
+
 // The folds at `now`, with the card `openId` open; then each project laid
-// out on its own (layout.js), and again only when its input changes.
-// Projects sit side by side in the order they began, PROJECT px apart,
-// their present rows on one line, y = 0. Finished projects' cards shelve
-// below. Whether anything moved.
+// out on its own, and again only when its input changes. Projects sit side
+// by side in the order they began, PROJECT px apart, their present rows on
+// one line, y = 0. Finished projects' cards shelve below.
+// Null when nothing would move; otherwise the layouts it `waits` for,
+// biggest first, `ready` once they have landed, and then `place()` puts
+// everything where it goes, unless a later call has been made since: the
+// map never shows a layout older than one it showed.
 const PROJECT = 56, CARD_H = 34;
+let asked = 0;
 export function layout(openId, now) {
+  const gen = ++asked;
   fold(openId, now);
   const parts = graph.comps.map((c) => {
     if (c.folded) {
@@ -535,40 +575,29 @@ export function layout(openId, now) {
     return { c, ...input(c) };
   });
   const sigs = [...parts.map((p) => p.sig), windowSize.w > 760];
-  if (sigs.length === shape.length && sigs.every((s, i) => s === shape[i])) return false;
+  if (sigs.length === shape.length && sigs.every((s, i) => s === shape[i])) return null;
+  const was = new Map(laid), landed = new Map();
+  const missing = parts.filter((p) => !p.c.folded && !was.has(p.sig)).sort((a, b) => b.ns.length - a.ns.length);
+  const ready = Promise.all(missing.map(async (p) => landed.set(p.sig, await lay(p.sig, p.ns.length))));
+  return { waits: missing.length > 0, ready, place: () => gen === asked && place(parts, sigs, was, landed) };
+}
+function place(parts, sigs, was, landed) {
   shape = sigs;
-  const was = new Map(laid);
   laid.clear();
   positions = new Map();
   routes = new Map();
   let x = 0, y1 = 0;
   for (const p of parts) {
     if (p.c.folded) continue;
-    let l = was.get(p.sig);
-    if (!l) {
-      l = layOut(p.ns);
-      l.x0 = Infinity; l.x1 = -Infinity; l.y1 = 0;
-      for (const n of p.ns) { const q = l.at.get(n.id); l.x0 = Math.min(l.x0, q.x - n.lo); l.x1 = Math.max(l.x1, q.x + n.hi); l.y1 = Math.max(l.y1, q.y + n.along / 2); }
-    }
+    const l = was.get(p.sig) ?? landed.get(p.sig);
     laid.set(p.sig, l);
     // Its boxes where it sits, dx to the right of its own frame, kept while
-    // it sits there; its lines in its own frame, kept with it, so they are
-    // drawn once wherever it sits.
+    // it sits there; its lines are in its own frame, so they are drawn once
+    // wherever it sits.
     const dx = x - l.x0;
     if (l.dx !== dx) {
       l.dx = dx;
       l.boxes = p.ns.map((n) => { const q = l.at.get(n.id), r = n.lo - 3; return [n.id, { x: q.x + dx - r, y: q.y - n.top, w: 2 * r, h: n.top + n.foot, top: n.top }]; });
-    }
-    if (!l.lines) {
-      const by = new Map(p.ns.map((n) => [n.id, n]));
-      // Dashed into what is planned, but for a solid one's line from its
-      // own leg. A line takes its life's colour and keeps it: a life's own
-      // line and its start the colour into the dot it reaches, an old
-      // version's faint, a result how its life ended.
-      const planned = (id) => by.get(id).kind === "planned";
-      const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
-      const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
-      l.lines = l.edges.map((e) => [`${e.from}>${e.to}`, { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) }]);
     }
     for (const [id, b] of l.boxes) positions.set(id, b);
     for (const [k, r] of l.lines) routes.set(k, r);

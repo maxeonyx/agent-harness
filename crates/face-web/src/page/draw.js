@@ -1,8 +1,8 @@
 import { $, el, svgEl, when, windowSize } from "./base.js";
-import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, LINE, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
+import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, ROLE, session, STATES } from "./blobs.js";
-import { GAP, LIFE, outline, polyline } from "./layout.js";
+import { GAP, LIFE, LINE, paths } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
 import { notify, renderUsage } from "./chrome.js";
 import { renderBuilds } from "./builds.js";
@@ -298,16 +298,8 @@ function bend(key) {
 }
 // A line where it is shown, or as laid out (`bent` false): its paths.
 function line(key, r, bent) {
-  const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over)), still = !at && ats.every((a) => !a);
-  if (still && r.d) return r;
-  const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
-  r.gaps.forEach((g, i) => {
-    const Q = ats[i] ? g.P.map(ats[i]) : g.P;
-    if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP));
-    else out.s += polyline(Q);
-  });
-  if (still) Object.assign(r, out);
-  return out;
+  const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over));
+  return !at && ats.every((a) => !a) ? r : paths(r, at, ats);
 }
 const ink = (r) => (r.W ? { fill: r.colour } : { fill: "none", stroke: r.colour, "stroke-width": LIFE, "stroke-linejoin": "round" });
 const everywhere = { x: -1e5, y: -1e5, width: 2e5, height: 2e5 };
@@ -574,11 +566,16 @@ export function trouble(t) {
 // ─── The whole page, from the view ─────────────────────────────────────────
 let shownBefore = false;
 // The view folded into the map: what it is, where everything goes, drawn
-// again where that moved. Whether it moved.
+// again where that moved once its layouts have landed. Whether it moved.
 export async function rebuild() {
-  const changed = layout(openId, Date.now());
+  const plan = layout(openId, Date.now());
   foldWhenDue();
-  if (!changed) return false;
+  if (plan === null) return false;
+  await plan.ready;
+  return placed(plan);
+}
+function placed(plan) {
+  if (!plan.place()) return false;
   if (openId) setSeam(seamFor(openId) || seam);
   drawMap();
   return true;
@@ -598,16 +595,21 @@ function foldWhenDue(early = false) {
 // Each pass costs what changed: the layout is the same objects while its
 // input is, so the map is drawn again, and glides to where it now goes,
 // only when the layout or the open card's place (`seam`, which `target`
-// reads) is new; what the nodes show is read again every pass.
+// reads) is new; what the nodes show is read again every pass. While new
+// layouts are laid, the map shows what it showed, as it is now.
 let running = null, queued = null, glided = { positions: null, seam: null };
 export function refresh() {
   if (!view) return Promise.resolve();
   if (running) return queued ??= running.catch(() => {}).then(() => { queued = null; return refresh(); });
   running = (async () => {
     try {
-      // A card opening or closing finishes before the map moves under it.
-      await moving;
-      const changed = await rebuild();
+      await landed();
+      const plan = layout(openId, Date.now());
+      foldWhenDue();
+      if (plan?.waits) { dressNodes(); render(); }
+      if (plan !== null) await plan.ready;
+      await landed();
+      const changed = plan !== null && placed(plan);
       if (!changed) dressNodes();
       if (glided.positions !== positions || glided.seam !== seam) {
         glided = { positions, seam };
@@ -621,6 +623,10 @@ export function refresh() {
     }
   })();
   return running;
+}
+// A card opening, closing or moving lands before the map moves under it.
+async function landed() {
+  for (let m; m !== moving;) await (m = moving);
 }
 // A face that arrives after the labels were measured changes their widths;
 // a face only the card uses changes nothing on the map.
@@ -636,7 +642,10 @@ export function render() {
   const q = view.queue || [];
   document.title = q.length ? `(${q.length}) Harness` : "Harness";
   notify(q);
-  if (openId && openId !== NEW && successor(openId) !== openId) goStaying(successor(openId));
+  // The card moves to the task its own goes on as once that has a place: a
+  // task the layout being laid will place stays where it is until then.
+  const next = openId && openId !== NEW ? successor(openId) : openId;
+  if (next !== openId && positions.has(next)) goStaying(next);
   else if (openId) renderPanel();
   syncCompose();
   renderOthers();
