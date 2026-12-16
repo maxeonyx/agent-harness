@@ -233,7 +233,9 @@ function hold(id) {
 }
 export let tab = null;
 // The worker that keeps the rows, so the page's thread hands it their bytes
-// rather than copying them into the store; it says why it could not.
+// rather than copying them into the store; it says why it could not. It
+// starts with the tab, so a page hidden and then closed at once has only
+// a message to hand over.
 let keeping = null;
 function keeper() {
   if (keeping) return keeping;
@@ -254,6 +256,7 @@ export async function boot() {
   if (!id || !(await hold(id))) { do id = mintReplica(); while (!(await hold(id))); }
   sessionStorage.setItem("replica", id);
   tab = await Replica.open(id, viewArrived, liveness, rows?.bytes ?? null);
+  keeper();
   restoreLocal();
   // Reading the kept rows was a long task: the map is drawn in the next.
   if (tab.held && rows.ours) { await new Promise((ok) => setTimeout(ok)); viewArrived(false); }

@@ -767,7 +767,9 @@ async function opens(stream) {
   const ht = mainThread(hiding), at = (m) => ht.all.find((e) => e.name === "TimeStamp" && e.args?.data?.message === m)?.ts;
   const hid = ht.tops.filter((t) => t.end >= at("hide") && t.ts <= at("hidden")).map((t) => t.cpu);
   const hideTask = ht.tops.find((t) => t.ts <= at("hide") && at("hide") <= t.end).cpu;
-  const kept = await keptIn(cold.tab);
+  // The rows are kept by a worker, whose writes the page's count misses.
+  let kept = [];
+  for (let i = 0; i < 100 && !(kept = await keptIn(cold.tab)).some(([k]) => k.endsWith("/rows")); i++) await wait(50);
   console.log(`  hidden: kept ${kept.length ? kept.map(([k, n, b]) => `${k} (${n} ${n === 1 ? "entry" : "entries"}${b ? `, ${(b / 1e6).toFixed(2)} MB of bytes` : ""})`).join(", ") : "nothing"}`);
   await ITS.send("Target.closeTarget", { targetId: cold.tab.targetId });
   const last = stream.steps.at(-1).clock, msg = viewAfter(stream, stream.steps.length);
@@ -914,7 +916,7 @@ async function rebuilt() {
   console.log(`  cold (build ${cold.build}): its link brought a ${cold.kind} of ${cold.rows} rows, ${kb(cold.bytes)}; ${cold.nodes} nodes`);
   await evaluate(cold.tab.S, `(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); })()`);
-  for (let i = 0; i < 100 && (await evaluate(cold.tab.S, "__writing")) > 0; i++) await wait(50);
+  for (let i = 0; i < 100 && ((await evaluate(cold.tab.S, "__writing")) > 0 || !(await keptIn(cold.tab)).some(([k]) => k.endsWith("/rows"))); i++) await wait(50);
   await ITS.send("Target.closeTarget", { targetId: cold.tab.targetId });
   const added = path.join(repo, "crates/face-web/src/page/rebuilt.ignore.js");
   fs.writeFileSync(added, `// Added by demos/app-perf/deltas.mjs --only rebuild, to change the page's build.\n`);

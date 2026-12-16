@@ -48,6 +48,7 @@ export async function keepRows(bytes) {
   const store = tx.objectStore("kept");
   store.clear();
   store.put({ name: "rows", build, value: bytes });
+  tx.commit();
   await done(tx);
 }
 
