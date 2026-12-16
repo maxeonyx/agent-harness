@@ -154,7 +154,7 @@ class Replica {
     let answered = false;
     ws.onopen = () => {
       this.link.received();
-      if (hold) this.send(dec.decode(tabBytes("hold", this.h)));
+      if (hold) { ws.send(dec.decode(tabBytes("hold", this.h))); this.link.sent(); }
       this.shipUnsent();
       if (this === tab) wire();
     };
