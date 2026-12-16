@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // How smoothly the map pans and zooms, measured on the home brain's map.
 //
-//   node demos/map-smooth/frames.mjs [--page DIR] [--view FILE] [--out FILE] [--only NAME] [--check] [--blobs] [--shots DIR]
+//   node demos/map-smooth/frames.mjs [--page DIR] [--view FILE] [--out FILE] [--only NAME] [--check] [--shots DIR]
 //
 // It needs a brain answering at $BRAIN (default http://127.0.0.1:4320,
 // the home brain), read-only: its /view once (saved beside this file as
@@ -24,10 +24,9 @@
 // unless every gesture holds the bars in "The bars" below. --out writes
 // every frame's interval as JSON, for a chart. --shots DIR measures nothing
 // and saves each gesture's screen at rest before it and after it.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { launch, wait } from "../app-perf/chromium.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const repo = path.resolve(here, "../..");
@@ -35,7 +34,7 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
 const pageDir = path.resolve(opt("--page", path.join(repo, "crates/face-web/src/page")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
-const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check"), blobs = args.includes("--blobs");
+const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check");
 const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 
 if (!fs.existsSync(viewFile)) {
@@ -50,39 +49,7 @@ const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.cs
 const BUILD = "0000000000000000";
 const documentHtml = DOCUMENT.map((f) => fs.readFileSync(path.join(pageDir, f), "utf8")).join("").replaceAll("{build}", BUILD).replace("</body>", `<style>${opt("--css", "")}</style></body>`);
 
-// ─── Chromium, over the DevTools protocol ──────────────────────────────────
-function chrome() {
-  if (process.env.CHROME) return process.env.CHROME;
-  const cache = path.join(os.homedir(), ".cache/ms-playwright");
-  const b = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort((a, c) => c.split("-")[1] - a.split("-")[1]);
-  return path.join(cache, b[0], "chrome-linux64/chrome");
-}
-const profile = fs.mkdtempSync(path.join(here, "chrome-profile.ignore-"));
-const proc = spawn(chrome(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-  "--no-first-run", "--hide-scrollbars", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--disable-gpu --enable-unsafe-swiftshader").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
-const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
-process.on("exit", cleanup);
-let port;
-for (let i = 0; i < 600 && !port; i++) {
-  await new Promise((r) => setTimeout(r, 100));
-  try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { /* not yet */ }
-}
-if (!port) throw new Error(`Chromium (${chrome()}) did not open its DevTools port within a minute`);
-const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-const ws = new WebSocket(webSocketDebuggerUrl);
-await new Promise((r) => ws.addEventListener("open", r, { once: true }));
-let nextId = 0;
-const pending = new Map(), listeners = new Set();
-ws.addEventListener("message", (m) => {
-  const msg = JSON.parse(m.data);
-  if (msg.id !== undefined) { const p = pending.get(msg.id); pending.delete(msg.id); msg.error ? p.no(new Error(`${p.method}: ${msg.error.message}`)) : p.ok(msg.result); }
-  else for (const l of listeners) l(msg);
-});
-const send = (method, params = {}, sessionId) => new Promise((ok, no) => {
-  const id = ++nextId;
-  pending.set(id, { ok, no, method });
-  ws.send(JSON.stringify({ id, method, params, sessionId }));
-});
+const { send, listeners, close } = await launch(here);
 
 // A tab at a size, on the page in DIR, with the view drawn.
 async function open(dev) {
@@ -104,10 +71,6 @@ async function open(dev) {
   await S("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   // No link to the brain: a websocket that never opens.
   await S("Page.addScriptToEvaluateOnNewDocument", { source: "window.WebSocket = class extends EventTarget { static OPEN = 1; readyState = 0; send() {} close() {} };" });
-  // Without --blobs, no WebGL, so the page draws no session blobs: here their
-  // canvas is drawn in software and read back every frame, which a real GPU
-  // never does, and it would hide the page's own frame time.
-  if (!blobs) await S("Page.addScriptToEvaluateOnNewDocument", { source: "{ const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return t === 'webgl2' ? null : get.call(this, t, ...a); }; }" });
   await S("Emulation.setDeviceMetricsOverride", { width: dev.w, height: dev.h, deviceScaleFactor: dev.dpr, mobile: dev.touch });
   if (dev.touch) await S("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await S("Page.enable");
@@ -137,7 +100,6 @@ async function evaluate(S, expression) {
 
 // ─── The gestures ──────────────────────────────────────────────────────────
 const tick = () => new Promise((r) => setTimeout(r, 16));
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // A finger's or a mouse's path: `at(u)` for u from 0 to 1 over `n` steps.
 async function touch(S, n, at, { hold = 150, after = 300 } = {}) {
   const pts = (u) => at(u).map(([x, y], id) => ({ x, y, id, radiusX: 4, radiusY: 4, force: 1 }));
@@ -281,20 +243,23 @@ async function tiles() {
 }
 
 // ─── The bars ──────────────────────────────────────────────────────────────
-// Each fails on a map that does work the camera need not, with the numbers
-// it was set from (the PR that set them; no blobs, see --blobs). Each is in
-// CPU time, which the box's load leaves alone, as it does not the frames'
-// intervals, so none is on dropped frames.
+// Each fails on a map that does work the camera need not. Beside each,
+// what the map does with its blobs drawn, and "main's", what it did before
+// the PR that set the bar. Each is in CPU time, which the box's load
+// leaves alone, as it does not the frames' intervals, so none is on
+// dropped frames.
 // - A pan, a fling or a pinch starts and ends as a frame like any other: no
 //   long task on a phone slowed 4x (main had one at its start or its rest).
 // - A pinch on that phone keeps its frame's work small: at most 12 ms of
-//   the main thread's a frame (it does 6 to 9, the pans 3 to 6).
+//   the main thread's a frame (it does 3.5 to 6.5, the pans 3.5 to 6.5;
+//   a loaded box adds a try at 10).
 // - The wheel moves the camera and nothing else: at most 1 ms of script a
 //   frame (main's was 2.5, redrawing every line each step).
 // - A pan or a fling draws nothing again: at most 2 ms of raster a frame
-//   (main's was 2.5 to 6, as the map was drawn again once it rested).
+//   (it does 0.7 to 1.2; main's was 2.5 to 6, as the map was drawn again
+//   once it rested).
 // - Once a zoom out from close in has rested, the pictures drawn for the
-//   close zoom are freed: at most 60 MB of tiles (main's 6).
+//   close zoom are freed: at most 60 MB of tiles (it holds 12).
 const mainThread = (r) => Object.entries(r.work).reduce((s, [k, v]) => s + (["raster", "wait", "gc"].includes(k) ? 0 : v), 0);
 const BARS = [
   { what: "long tasks", on: (r) => r.device === "phone 4x" && ["pan", "fling", "zoom"].includes(r.gesture), value: (r) => r.long, max: 0 },
@@ -383,6 +348,5 @@ if (check) for (const bar of BARS) for (const r of results.filter(bar.on)) {
   console.log(`${ok ? "pass" : "FAIL"}  ${r.name}: ${bar.what} ${+v.toFixed(1)}, at most ${bar.max}`);
 }
 if (check) console.log(failed ? `${failed} over their bars` : "every gesture holds its bars");
-ws.close();
-cleanup();
+close();
 process.exit(failed ? 1 : 0);
