@@ -59,8 +59,7 @@ export async function renderLog(t) {
     if (!s.shown) { s.follow = false; toSheet(false); }
     sheetSeen(t);
   }
-  // What is in sight of where it lands draws (`sight`).
-  if (drawn) { s.shown = true; sight(); }
+  if (drawn) s.shown = true;
 }
 // Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
 // the entry that made the call.
@@ -95,7 +94,10 @@ async function landAt(s) {
     const after = chunks.find((c) => !found.contains(c) && found.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
     const at = want === id ? before.pop() : after || before.pop();
     if (!at) return;
-    pinned = false;
+    // The earlier contexts near it draw first, as they would once he is
+    // there, so they do not push it from under him.
+    const near = (p) => p.draw && Math.abs(p.getBoundingClientRect().top - at.getBoundingClientRect().top) < FAR * scrollEl.clientHeight;
+    for (let p; (p = [...logEl.querySelectorAll(".earlier")].filter(near).pop()); ) p.draw();
     scrollEl.scrollTop = scrollEl.scrollTop + at.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - (scrollEl.clientHeight - at.offsetHeight) / 2;
     at.classList.remove("revealed"); void at.offsetWidth; at.classList.add("revealed");
     at.addEventListener("animationend", () => at.classList.remove("revealed"), { once: true });
@@ -126,8 +128,8 @@ async function drawn(s, id) {
     reach(history);
   }
 }
-// A placeholder drawn as scrolling up to it would, so sight() keeps it drawn
-// rather than unloading it as far away.
+// A placeholder drawn as scrolling up to it would, so it stays drawn rather
+// than going back to its placeholder as far away (`onSight`).
 function reach(p) {
   scrollEl.scrollTop = scrollEl.scrollTop + p.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
   p.draw();
@@ -160,8 +162,8 @@ function appendChain(s, chain, t) {
 // that draws their last turns once it is in sight (`onSight`), after a
 // placeholder for the rest. Each draw takes whole turns, at least BATCH
 // entries, so a screen of short turns costs a draw and a layout, not one
-// for each turn, and no draw grows with the history; `sight` draws another
-// while the new placeholder is still in sight.
+// for each turn, and no draw grows with the history; the new placeholder
+// draws another while it is still in sight.
 const BATCH = 16;
 function history(s, to) {
   const p = el("div", "earlier");
@@ -452,7 +454,7 @@ function compaction({ carry, onto }, t) {
     const only = (i) => i === said ? "results" : undefined;
     if (call) {
       line.lastChild.textContent += ` at ${clock(old[end].response?.ended)}`;
-      keep(line, () => {
+      keep(last, () => {
         const s = { rows: new Map(), group: null, past: true };
         if (said >= 0) drawPast(s, last, old, said, said + 1, t, () => "words");
         drawPast(s, last, old, end, end + 1, t);
@@ -465,10 +467,7 @@ function compaction({ carry, onto }, t) {
       const body = el("div", "replaced");
       drawPast({ rows: new Map(), group: null, past: true }, body, old, start, to, t, only);
       return body;
-    });
-    // Read while a fling carried Max past it, it is drawn if he has not
-    // gone so far that it would go back to its placeholder.
-    sight(FAR);
+    }, true);
   });
   return box;
 }
@@ -481,54 +480,52 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
     into.append(chunk);
   }
 }
-// `placeholder` replaced by what `draw` makes, once it is in sight (`sight`,
-// which runs on every scroll and is the caller's to run once it is placed)
-// or Max taps it, or something calls its `draw`; and put back once he is far
-// from it, so the log holds only the history near him.
-function onSight(placeholder, draw) {
-  placeholder.title = "Show the earlier context";
-  placeholder.onclick = () => placeholder.draw();
+// `placeholder` replaced by what `draw` makes, once it is in sight or
+// something calls its `draw`; and put back once he is far from
+// it, so the log holds only the history near him. The browser says which:
+// an earlier context is in sight within NEAR screens of the view, above or
+// below, so one a fling carried past is drawn as well as one he reaches,
+// one nested in another is drawn once the one holding it is, and one is
+// drawn before he reaches it though the browser says so a frame late and a
+// fling covers a screen in a few. One that could only be drawn after he
+// reached it (`late`: its context came after) is drawn if it lies within
+// FAR screens, and one FAR screens away goes back to its placeholder. What
+// he sees stays put (`keep`).
+const NEAR = 2, FAR = 3;
+const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting); },
+  { root: scrollEl, rootMargin: `${screens * 100}% 0px` });
+const inSight = watching(NEAR, (p, near) => { if (near) p.draw(); });
+const nearby = watching(FAR, (b, near) => {
+  if (!b.draw) { if (!near) b.unload(); return; }
+  nearby.unobserve(b);
+  if (near) b.draw(); else inSight.observe(b);
+});
+function onSight(placeholder, draw, late = false) {
+  placeholder.classList.add("ready");
   placeholder.draw = () => {
     if (!placeholder.isConnected) return;
+    inSight.unobserve(placeholder);
+    nearby.unobserve(placeholder);
     const body = draw();
-    body.unload = () => swap(body, placeholder);
-    swap(placeholder, body);
+    // A turn of the live context, drawn into the log itself, stays.
+    if (body.nodeType === Node.ELEMENT_NODE) {
+      body.unload = () => { nearby.unobserve(body); keep(body, () => body.replaceWith(placeholder)); inSight.observe(placeholder); };
+      nearby.observe(body);
+    }
+    keep(placeholder, () => placeholder.replaceWith(body));
   };
+  (late ? nearby : inSight).observe(placeholder);
 }
-// What Max sees stays where it was: what follows `old`, when it starts
-// above the middle of the view, as it is when he scrolls up to it or is at
-// the log's top, or when he is at the live end; what precedes it otherwise.
-function swap(old, now) {
-  const replace = () => old.replaceWith(now), v = scrollEl.getBoundingClientRect();
-  if (old.getBoundingClientRect().top < v.top + v.height / 2 || below() < 4) keep(old.nextElementSibling, replace);
-  else replace();
-}
-// An earlier context is in sight from a screen above the view to `passed`
-// screens below it, so one a fling carried past is drawn as well as one he
-// reaches. Each is checked whenever he scrolls and once it can be drawn, so
-// one nested in another is drawn once the one holding it is; one read only
-// after the fling carried him past it is in sight up to FAR screens below. Drawing one
-// moves the log, so the lowest is drawn first and the rest are measured
-// again. One FAR screens away goes back to its placeholder.
-const PASSED = 1, FAR = 3;
-function sight(passed = PASSED) {
-  const v = scrollEl.getBoundingClientRect(), far = FAR * v.height;
-  for (const b of logEl.querySelectorAll(".replaced")) {
-    const r = b.getBoundingClientRect();
-    if (b.isConnected && (r.bottom < v.top - far || r.top > v.bottom + far)) b.unload();
-  }
-  const inSight = (p) => {
-    const r = p.getBoundingClientRect();
-    return p.draw && r.bottom > v.top - v.height && r.top < v.bottom + passed * v.height;
-  };
-  for (let p; (p = [...logEl.querySelectorAll(".earlier")].filter(inSight).pop()); ) p.draw();
-}
-scrollEl.addEventListener("scroll", () => sight(), { passive: true });
-// A change above `anchor` that leaves what Max sees where it was.
-function keep(anchor, change) {
-  const y = anchor.getBoundingClientRect().top;
+// A change at `at` that leaves what Max sees where it was. The browser keeps
+// his view on what he sees (scroll anchoring) everywhere but with the log at
+// its very top; there, a change that starts above the middle of the view
+// keeps what follows it where it was, as it is when he scrolls up to it.
+function keep(at, change) {
+  const after = at.nextElementSibling;
+  if (scrollEl.scrollTop > 0 || !after) return change();
+  const v = scrollEl.getBoundingClientRect(), high = at.getBoundingClientRect().top < v.top + v.height / 2, y = after.getBoundingClientRect().top;
   change();
-  scrollEl.scrollTop = scrollEl.scrollTop + anchor.getBoundingClientRect().top - y;
+  if (high) scrollEl.scrollTop += after.getBoundingClientRect().top - y;
 }
 
 // Words in a bubble on the right: Max's, or what his user is to an agent.
@@ -1063,9 +1060,7 @@ const docking = CSS.supports("animation-timeline: scroll()") && new Intersection
 if (docking) docking.observe($(".end", panel));
 // How loud Max is while he dictates, 0 to 1; null when he is not.
 export const hear = (level) => blobSession.hear(level);
-const below = () => scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
 const toBottom = () => {
-  pinned = true;
   for (const box of [scrollEl, leafEl]) box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
 };
 function unread(t) {
@@ -1082,30 +1077,26 @@ function mandateCard(title) {
   return c;
 }
 
-// The log keeps to its bottom while Max is there, so live text scrolls into
+// The log keeps to its end while Max is there, so live text scrolls into
 // view; once he scrolls up, by however little, it stays where he is, so a
-// finger dragging the log up is never pulled back down. Reaching the bottom
-// again keeps to it. The page, below the history, is at its bottom, so
-// reading it keeps the history's bottom, and he stays where he is on the page
-// while the history grows above (sheet.js).
-let pinned = true, lastTop = 0;
-function following() {
-  const top = scrollEl.scrollTop;
-  if (below() < 4) pinned = true;
-  else if (top < lastTop) pinned = false;
-  lastTop = top;
-  return pinned;
-}
+// finger dragging the log up is never pulled back down, and reaching the
+// end again keeps to it. The browser does it: it keeps his view on what he
+// sees as the log changes (scroll anchoring), and at the end the first
+// thing it sees is the tip, the scroll's last pixel (`card.css`). The page,
+// below the history, ends the chat, so reading it keeps the history's end,
+// and he stays where he is on the page while the history grows above
+// (sheet.js). The browser anchors nothing in a scroll at its top, so a log
+// outgrowing the view is taken to its end here.
+let atEnd = true;
+new IntersectionObserver(([e]) => { atEnd = e.isIntersecting; }, { root: scrollEl }).observe($(".tip", panel));
 function stick(change) {
-  const atBottom = following() || logState?.follow;
+  const outgrows = atEnd && scrollEl.scrollTop === 0;
   change();
-  if (!atBottom) return;
-  scrollEl.scrollTop = scrollEl.scrollHeight;
+  if (outgrows || logState?.follow) scrollEl.scrollTop = scrollEl.scrollHeight;
   // Followed to where its reading starts: a page not yet landed on, at its
   // top; otherwise the live end.
   if (logState?.follow) { toSheet(!sheetUnseen(byId[logState.id])); logState.follow = false; }
 }
-scrollEl.addEventListener("scroll", following, { passive: true });
 
 // A request streaming, or a command printing: neither is a fact. Each
 // arrives on the link as live pieces, all of them again after a reconnect.

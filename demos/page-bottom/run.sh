@@ -17,7 +17,8 @@
 #       down onto the page and stops there;
 #   (f) the same flings, from 1200 px down and at a quarter of the CPU's
 #       speed, as the screen shows them (demos/page-bottom/frames.mjs):
-#       no frame shows the history until the fresh pull.
+#       no frame shows the history until the fresh pull; and the card has
+#       no scroll, wheel or touch listener (frames.mjs lists them).
 # Prints each measure (the page's top less the last entry's bottom; the
 # view's top less the page's; the frames that showed the history),
 # screenshots and the flings' frames into $SHOTS (default

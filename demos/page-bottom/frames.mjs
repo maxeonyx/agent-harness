@@ -10,8 +10,10 @@
 // fling's frames, how many show the red line (the view gone past the
 // page's top) and how often its row turned back, and for the pull's, how
 // many show it. Writes the frames, a strip of them (OUT-strip.png) and a
-// screencast (OUT.mp4). Exits 1 if a fling frame showed the history, the
-// fling stopped short of the page's top, or the pull never showed it.
+// screencast (OUT.mp4). First it lists every scroll, wheel and touch
+// listener the page's scripts registered, in the card and around it. Exits
+// 1 if the card has one, a fling frame showed the history, the fling
+// stopped short of the page's top, or the pull never showed it.
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -57,11 +59,30 @@ const until = async (what, x) => {
 await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: phone ? 2 : 1, mobile: phone });
 if (phone) await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
 await send("Page.enable");
-await send("Page.navigate", { url: `https://localhost:${port}/` });
+// Every scroll, wheel and touch listener the page's scripts add, by where.
+await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+  const add = EventTarget.prototype.addEventListener, kept = window.scrollListeners = [];
+  EventTarget.prototype.addEventListener = function (type, f, o) {
+    if (/^(scroll|wheel|mousewheel|touch)/.test(type)) kept.push({ type, target: this, passive: typeof o === "object" && !!o?.passive });
+    return add.call(this, type, f, o);
+  };
+})()` });
+await send("Page.navigate", { url: `http://127.0.0.1:${port}/` });
 await until("the page to link to the brain", `document.querySelector("#link")?.className === ""`);
 await js(`location.hash = ${JSON.stringify(chat)}`);
 await until("the page", `!!document.querySelector(".sheet h2")`);
 await sleep(2500);
+// The listeners on the chat's card and everything in it, and those on what
+// holds it; the card must have none.
+const listeners = await js(`(() => {
+  const panel = document.querySelector("#panel");
+  const name = (t) => t === window ? "window" : t === document ? "document" : t.tagName.toLowerCase() + (t.id ? "#" + t.id : "") + (t.classList?.length ? "." + [...t.classList].join(".") : "");
+  const all = window.scrollListeners.map((l) => ({ ...l, inCard: l.target instanceof Node && panel.contains(l.target) }));
+  for (const e of [panel, ...panel.querySelectorAll("*")]) for (const type of ["scroll", "wheel", "touchstart", "touchmove", "touchend"]) if (e["on" + type]) all.push({ type, target: e, passive: false, inCard: true });
+  return all.map((l) => ({ inCard: l.inCard, text: l.type + " on " + name(l.target) + (l.passive ? " (passive)" : "") }));
+})()`);
+const inCard = listeners.filter((l) => l.inCard).map((l) => l.text), around = listeners.filter((l) => !l.inCard).map((l) => l.text);
+console.log(`${how}: scroll, wheel and touch listeners in the card: ${inCard.join(", ") || "none"}; around it: ${around.join(", ") || "none"}`);
 await js(`document.head.append(Object.assign(document.createElement("style"), { textContent: ".log { border-bottom: 8px solid #f00 !important; }" }))`);
 // The page's top 1200 px above the view's, the way demos/page-bottom/run.sh puts it.
 await js(`(() => { const v = document.querySelector(".scroll"), h = document.querySelector(".sheet"), inner = [...v.querySelectorAll(".leaf")];
@@ -130,4 +151,4 @@ const ff = (...a) => execFileSync("ffmpeg", ["-loglevel", "error", "-y", ...a]);
 const cols = 12, rows = Math.ceil(frames.length / cols);
 ff("-framerate", "1", "-i", path.join(out, "%03d.png"), "-vf", `scale=${phone ? 130 : 320}:-1,tile=${cols}x${rows}:padding=4:color=white`, "-frames:v", "1", `${out}-strip.png`);
 ff("-framerate", "30", "-i", path.join(out, "%03d.png"), "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", `${out}.mp4`);
-process.exit(shown.length === 0 && Math.abs(stopped) <= 2 && pull.some((y) => y >= 0) ? 0 : 1);
+process.exit(!inCard.length && shown.length === 0 && Math.abs(stopped) <= 2 && pull.some((y) => y >= 0) ? 0 : 1);

@@ -66,9 +66,6 @@ function rested() {
     applyCamera();
   }));
 }
-// The map is moved only by the camera, never by the browser scrolling it to
-// show what has focus.
-map.addEventListener("scroll", () => { map.scrollTop = 0; map.scrollLeft = 0; });
 function bounds(ids) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const [id, p] of positions) {

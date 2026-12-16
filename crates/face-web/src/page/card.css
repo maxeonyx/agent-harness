@@ -57,7 +57,19 @@
      blob sits under the last entry; one still loading leaves it the card's
      height, its blob waiting in the middle. */
   .pane:not(.loading, :has(> .dock[hidden])) { align-self: flex-start; max-height: 100%; }
-  .scroll { flex: 1; overflow: auto; overscroll-behavior: contain; scroll-padding-bottom: 2em; touch-action: pan-y; }
+  .scroll { flex: 1; overflow: auto; overscroll-behavior: contain; scroll-padding-bottom: 2em; touch-action: pan-y; display: flex; flex-direction: column; }
+  .scroll > * { flex: none; }
+  /* As the chat changes, the browser keeps Max's view on what he sees in it
+     (scroll anchoring): the first thing in it that it meets in the
+     document, in the view less its scroll padding. The tip is the first,
+     and shows as the line just above that padding at the scroll's end, so
+     at the end it is what he sees, and the end is kept as the chat grows
+     (log.js). A placeholder is never what he sees: it goes when it draws. */
+  .scroll > .tip { order: 1; height: 1px; margin: calc(-2em - 1px) 0 2em; pointer-events: none; }
+  .earlier { overflow-anchor: none; }
+  /* One that can draw draws once the browser says it is near (log.js
+     `onSight`), which it says a frame late: until then it is blank. */
+  .earlier.ready { visibility: hidden; }
   /* The chat window's ground (ground.js): its task's painting, set as the
      body's background, which holds still while everything in it scrolls.
      The body is its own group, so the veils blend with the painting alone,
@@ -116,8 +128,9 @@
   /* The soft veil's strength follows its block's place in the window (its
      view timeline). Each timeline is restyled whenever the log moves, as a
      batch of its history drawn above does, so one per block of a long log
-     would grow that cost with the log: a block far from the view (ground.js
-     `nearOnly`) stops its timeline and stands at full strength, unseen. */
+     would grow that cost with the log: a block far from the view (`.far`,
+     from ground.js's intersection observers) stops its timeline and stands
+     at full strength, unseen. */
   #panel.painted :is(.log > :not(:empty), .sheet > *)::before { background: var(--veil-soft, transparent); mix-blend-mode: var(--veil-soft-blend, normal);
     animation: var(--soft-frames, none) linear both; animation-timeline: view(); animation-range: cover; }
   #panel.painted :is(.log > :not(:empty), .sheet > *).far::before { animation: none; }
@@ -184,7 +197,7 @@
   .card .label { font: 600 12px var(--sans); color: var(--muted); margin-bottom: .35em; display: flex; gap: .6em; align-items: baseline; }
   .card.mandate { background: transparent; }
   .card.mandate .prose { font-size: 15px; }
-  .compaction > .earlier { font: 12px var(--sans); color: var(--faint); text-align: center; padding: .5em 0 1em; cursor: pointer; }
+  .compaction > .earlier { font: 12px var(--sans); color: var(--faint); text-align: center; padding: .5em 0 1em; }
   .compaction > .replaced { opacity: .75; }
   .compaction > .divider { display: flex; align-items: center; gap: .75em; margin: 1.2em 0; font: 600 12px var(--sans); color: var(--muted); }
   .compaction > .divider::before, .compaction > .divider::after { content: ""; flex: 1; border-top: 1.5px solid var(--line); }
@@ -308,8 +321,9 @@
      the line; docked it is 72 px with its centre 22 px above it (its
      controls kept legible, so the dock has room round it), and a
      log that does not scroll leaves it big. A page that scrolls ends the
-     chat in its own scroll (sheet.js), and the end with it: its timeline,
-     the later, is the one that docks the blob. Nothing here takes a tap: a
+     chat in its own scroll (sheet.js), and the end with it: the blob is big
+     only with both scrolls at their ends, the smaller of the two. Nothing
+     here takes a tap: a
      tap is a ball's only on that ball (`log.js`), and the pointer shows it. */
   #panel { timeline-scope: --chat, --page; }
   .pane > .scroll { scroll-timeline: --chat y; }
@@ -325,9 +339,16 @@
   .pane.loading > .dock { bottom: calc(50% - 52px); }
   #panel[data-ball], #panel[data-ball] * { cursor: pointer; }
   @supports (animation-timeline: scroll()) {
-    .pane > .dock { animation: dock linear both, dock linear both; animation-timeline: --chat, --page; animation-range: calc(100% - 72px) 100%; }
+    .pane > .dock {
+      animation: chat-end linear both, page-end linear both; animation-timeline: --chat, --page; animation-range: calc(100% - 72px) 100%;
+      --big: min(var(--chat-end), var(--page-end));
+      transform: translateY(calc(50% - 22px - 30px * var(--big))) scale(calc((72 + 56 * var(--big)) / 128));
+    }
   }
-  @keyframes dock { from { transform: translateY(calc(50% - 22px)) scale(calc(72 / 128)); } }
+  @property --chat-end { syntax: "<number>"; inherits: false; initial-value: 1; }
+  @property --page-end { syntax: "<number>"; inherits: false; initial-value: 1; }
+  @keyframes chat-end { from { --chat-end: 0; } to { --chat-end: 1; } }
+  @keyframes page-end { from { --page-end: 0; } to { --page-end: 1; } }
   .exact-entry { margin: 0 0 1em; }
   .exact-entry .who { font: 600 12px var(--sans); color: var(--muted); }
   .exact-entry.assistant .who { color: var(--maroon); }
