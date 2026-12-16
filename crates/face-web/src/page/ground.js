@@ -1,4 +1,4 @@
-import { $, ahead, el, fail, logEl, panel, scrollEl } from "./base.js";
+import { $, ahead, el, fail, leafEl, logEl, panel, scrollEl } from "./base.js";
 import { paint, paints } from "./painter.js";
 import { hash, load, paintedInks, veilStyle, wear } from "./theme.js";
 
@@ -136,39 +136,18 @@ settles.observe(scrollEl);
 settles.observe(winEl);
 // Only the blocks of the window within `ahead` screens of the view run their
 // soft veil's view timeline; the rest are `far` (card.css), so what moving
-// the log costs stays that of a few screens, however long the log grows. A
-// block is born running it, and a scroll and a change of the log's size are
-// each heard before the frame that shows them is painted, so no frame shows
-// a block in view without it. A scroll moves the near ones alone: it starts
-// the timelines of the blocks it brings near in its frame's animation
-// callbacks, and stops those it leaves once that frame is painted. Either
-// done in the scroll event, or a stop before the paint, ends a finger's
-// fling in Chromium (demos/page-bottom). A change of size, which may bring
-// blocks, marks every block.
-const holders = [logEl, $(".sheet", panel)];
-let near = new Set();
-function nearOnly(everyBlock) {
-  const m = scrollEl.clientHeight * ahead, v = scrollEl.getBoundingClientRect(), now = new Set();
-  for (const holder of holders) {
-    const c = holder.children;
-    const first = (past) => {
-      let lo = 0, hi = c.length;
-      while (lo < hi) { const i = (lo + hi) >> 1; if (past(c[i].getBoundingClientRect())) lo = i + 1; else hi = i; }
-      return lo;
-    };
-    const from = first((r) => r.bottom < v.top - m), to = first((r) => r.top <= v.bottom + m);
-    for (let i = from; i < to; i++) now.add(c[i]);
-    if (everyBlock) for (let i = 0; i < c.length; i++) if (i < from || i >= to) c[i].classList.add("far");
-  }
-  const left = [...near].filter((b) => !now.has(b));
-  setTimeout(() => { for (const b of left) if (!near.has(b)) b.classList.add("far"); });
-  for (const b of now) b.classList.remove("far");
-  near = now;
+// the log costs stays that of a few screens, however long the log grows. The
+// browser says which are near, out to `ahead` screens either side of each
+// scroll: the chat's for its log's blocks, the page's for the page's. A
+// block is born near, and is marked once the browser has first seen it.
+for (const [holder, root] of [[logEl, scrollEl], [$(".sheet", panel), leafEl]]) {
+  const near = new IntersectionObserver((seen) => { for (const e of seen) e.target.classList.toggle("far", !e.isIntersecting); },
+    { root, rootMargin: `${ahead * 100}% 0px` });
+  for (const b of holder.children) near.observe(b);
+  new MutationObserver((changes) => {
+    for (const c of changes) {
+      for (const b of c.addedNodes) if (b.nodeType === Node.ELEMENT_NODE) near.observe(b);
+      for (const b of c.removedNodes) if (b.nodeType === Node.ELEMENT_NODE) near.unobserve(b);
+    }
+  }).observe(holder, { childList: true });
 }
-let moved = false;
-scrollEl.addEventListener("scroll", () => {
-  if (!moved) requestAnimationFrame(() => { moved = false; nearOnly(false); });
-  moved = true;
-}, { passive: true });
-const grows = new ResizeObserver(() => nearOnly(true));
-for (const el of [scrollEl, ...holders]) grows.observe(el);

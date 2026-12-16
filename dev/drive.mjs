@@ -427,7 +427,13 @@ class Browser {
     for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
     if (!fs.existsSync(portFile)) { b.close(); fail("Chromium did not start"); }
     const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
-    const tab = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
+    // Its port is written before its first tab is listed, under load.
+    let tab;
+    for (let i = 0; i < 100 && !tab; i++) {
+      tab = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
+      if (!tab) await sleep(100);
+    }
+    if (!tab) { b.close(); fail("Chromium opened no tab"); }
     b.ws = new WebSocket(tab.webSocketDebuggerUrl);
     await new Promise((r, j) => { b.ws.onopen = r; b.ws.onerror = () => j(new Failed("no DevTools connection")); });
     b.ws.onmessage = (e) => b.receive(JSON.parse(e.data));

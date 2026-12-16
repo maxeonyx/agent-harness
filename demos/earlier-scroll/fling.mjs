@@ -3,13 +3,20 @@
 // phone below 600), each request 300 ms slower, at its live end, flings to
 // the top of its log and back: raw touch swipes, each a fast drag that the
 // page carries on as a fling, or a fast wheel stream. Every frame it notes
-// the entries the log has drawn and the "Earlier context" lines that show
-// in the view though they could be drawn. It prints both, at the top and
-// back at the live end, against the entries the chat's contexts hold,
-// takes SHOT-top.png and SHOT-end.png, then opens the chat afresh at an
-// entry one and two earlier contexts deep. It exits 1 if, after the trip,
-// an entry was never drawn or a line showed, if a fling stopped short of
-// its end, if a reply Max's Stop cut or a spawn's agents were not drawn
+// the entries the log has drawn; the "Earlier context" lines that show in
+// the view though they could be drawn, and the frames that hold one blank
+// (it draws once the browser says it is near, a frame late); and how far
+// the block at the view's top moved since the frame before: the browser's
+// scroll anchoring keeps the place as history is drawn above or put back
+// to its placeholder, so in each sixtieth of a second a frame took, the
+// view moves no more than a wheel event's 400 px or, for a finger, a
+// screen, and never against the fling. It prints them,
+// at the top and back at the live end, against the entries the chat's
+// contexts hold, takes SHOT-top.png and SHOT-end.png, then opens the chat
+// afresh at an entry one and two earlier contexts deep. It exits 1 if,
+// after the trip, an entry was never drawn or a line showed, if a fling
+// stopped short of its end, if the view jumped or turned back, if a reply
+// Max's Stop cut or a spawn's agents were not drawn
 // at the top, or if an opening did not land on its entry.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -70,23 +77,37 @@ await send("Network.emulateNetworkConditions", { offline: false, latency: 300, d
 await send("Page.navigate", { url: `${base}/#${chat}` });
 for (let i = 0; i < 60 && !(await ev(`!!document.querySelector("#panel .log .chunk") && !document.querySelector("#panel .pane.loading")`)); i++) await sleep(500);
 await sleep(1500);
-// Each frame, the entries drawn so far, and the "Earlier context" lines
-// that show in the view undrawn.
+// Each frame, the entries drawn so far, the placeholders in the view that
+// could be drawn (shown, or blank), and how far the first block in the
+// view moved.
 await ev(`(() => {
   const ids = window.drawnEntries = new Set(), shown = window.shownLines = new Set();
+  window.blank = 0;
+  const steps = window.steps = [];
+  let at = null, was = 0, then = 0;
   const note = () => {
-    for (const c of document.querySelectorAll("#panel .log .chunk[data-entry]")) ids.add(c.dataset.entry);
     const v = document.querySelector("#panel .scroll").getBoundingClientRect();
+    const now = performance.now();
+    if (at?.isConnected && at.offsetHeight) steps.push([at.getBoundingClientRect().top - was, now - then]);
+    then = now;
+    at = null;
+    for (const c of document.querySelectorAll("#panel .log .chunk[data-entry]")) {
+      ids.add(c.dataset.entry);
+      const r = c.getBoundingClientRect();
+      if (!at && r.height && r.bottom > v.top) { at = c; was = r.top; }
+    }
     for (const p of document.querySelectorAll("#panel .log .earlier")) {
       const r = p.getBoundingClientRect();
-      if (p.draw && r.height && r.bottom > v.top && r.top < v.bottom) shown.add(p.dataset.from);
+      if (!(p.draw && r.height && r.bottom > v.top && r.top < v.bottom)) continue;
+      if (getComputedStyle(p).visibility !== "hidden") shown.add(p);
+      else window.blank++;
     }
     requestAnimationFrame(note);
   };
   note();
 })()`);
 const scroll = () => ev(`(() => { const s = document.querySelector("#panel .scroll"); return [s.scrollTop, s.scrollHeight - s.clientHeight]; })()`);
-const x = +width / 2;
+const x = +width / 2, WHEEL = 400, FRAME = 1000 / 60;
 // Flings towards the top (`up`) or the live end, until the log stops there;
 // false if it stops short.
 async function fling(up) {
@@ -104,7 +125,7 @@ async function fling(up) {
       await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await sleep(150);
     } else {
-      await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y: height / 2, deltaX: 0, deltaY: up ? -400 : 400 });
+      await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y: height / 2, deltaX: 0, deltaY: up ? -WHEEL : WHEEL });
       await sleep(16);
     }
     const [t, bottom] = await scroll();
@@ -114,13 +135,22 @@ async function fling(up) {
   await sleep(1000);
   return still === 8;
 }
-const count = async () => {
+// The biggest step the view took, and the steps against the fling, since
+// the last count; a fling up moves the blocks down the screen.
+const count = async (up) => {
   const drawn = new Set(await ev(`[...window.drawnEntries]`));
-  return { missing: [...recorded].filter((id) => !drawn.has(id)).length, lines: await ev(`window.shownLines.size`) };
+  const steps = (await ev(`window.steps.splice(0)`)).map(([d, dt]) => [up ? d : -d, dt]);
+  const [d, dt] = steps.reduce((a, b) => (Math.abs(b[0]) > Math.abs(a[0]) ? b : a), [0, 0]);
+  return {
+    missing: [...recorded].filter((id) => !drawn.has(id)).length, lines: await ev(`window.shownLines.size`), blank: await ev(`window.blank + (window.blank = 0) * 0`),
+    jump: Math.round(Math.abs(d)), took: Math.round(dt), back: steps.filter(([d]) => d < -1).length,
+    over: steps.filter(([d, dt]) => Math.abs(d) > (how === "wheel" ? WHEEL + 1 : height) * Math.max(1, dt / FRAME)).length,
+  };
 };
+const jumped = (c) => c.over || c.back;
 const reached = [await fling(true)];
 await snap(`${shot}-top.png`);
-const up = await count();
+const up = await count(true);
 // What the history's entries draw beside themselves: the replies Max's
 // Stop cut, and the agents each spawn started.
 const extras = await ev(`(() => {
@@ -131,7 +161,7 @@ const cuts = (task.cuts || []).length;
 const extrasShort = extras.cuts < cuts || extras.filled < extras.spawns;
 reached.push(await fling(false));
 await snap(`${shot}-end.png`);
-const there = await count();
+const there = await count(false);
 // Opens the chat afresh at turn N's first note, in an earlier context held
 // by the live one (11) or by one of those (6); true if the log drew it and
 // scrolled it into the view.
@@ -153,8 +183,8 @@ async function land(n) {
 const landed = [];
 for (const n of [11, 6]) landed.push(`turn ${n}: ${(await land(n)) ? "landed" : "did not land"}`);
 const short = ["the top", "the live end"].filter((_, i) => !reached[i]);
-console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.lines} "Earlier context" lines shown in the view, ${extras.cuts} of ${cuts} cut replies and ${extras.filled} of ${extras.spawns} spawns' agents; and back to the live end, ${there.missing} never drawn and ${there.lines} lines shown${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
+console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.lines} "Earlier context" lines shown in the view (${up.blank} frames held one blank), ${extras.cuts} of ${cuts} cut replies and ${extras.filled} of ${extras.spawns} spawns' agents, the view's biggest step ${up.jump} px (in a ${up.took} ms frame), ${up.over} over the bar and ${up.back} steps back; and back to the live end, ${there.missing} never drawn and ${there.lines} lines shown (${there.blank} blank), biggest step ${there.jump} px (${there.took} ms), ${there.over} over and ${there.back} back${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
 chrome.kill();
 await new Promise((r) => chrome.on("exit", r));
 fs.rmSync(profile, { recursive: true, force: true });
-process.exit(there.missing || there.lines || extrasShort || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);
+process.exit(there.missing || there.lines || extrasShort || jumped(up) || jumped(there) || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);

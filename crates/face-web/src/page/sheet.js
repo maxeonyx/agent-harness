@@ -1,4 +1,4 @@
-import { $, diagram, el, fail, logEl, panel, scrollEl, unlinked } from "./base.js";
+import { $, diagram, el, fail, leafEl, panel, scrollEl, unlinked } from "./base.js";
 import DOMPurify from "./purify.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───
@@ -8,12 +8,17 @@ import DOMPurify from "./purify.js";
 // tokens, which the chat window wears (ground.js; sheet.css has the plain
 // default).
 //
-// A chat with a page shows it whole, the agent working or not, at the very
-// bottom of its chat: the history, down to what streams now, grows above
-// it. The card opens at its top until this tab has landed on that version,
-// then at the live end, the page's end. A change to the page leaves Max
-// where he is on it, and tints for a moment what it changed (`flash`).
-const sheetEl = $(".sheet", panel);
+// A chat with a page shows it at the very bottom of its chat, below the
+// history, which grows above it. The page scrolls on its own, in a leaf a
+// view tall (card.css), and the chat's scroll is on the page exactly when
+// it is at its bottom. So the browser's own scrolling keeps the edge: a
+// gesture moves the one scroll it began on, so a fling up the page, by
+// wheel, trackpad or finger, ends at the page's top, and only a new one,
+// begun there, carries on into the history. The card opens at the page's
+// top until this tab has landed on that version, then at the live end, the
+// page's end. A change to the page leaves Max where he is on it, and tints
+// for a moment what it changed (`flash`).
+const sheetEl = $(".sheet", panel), endEl = $(".end", panel);
 // The versions this tab has landed on, one key each (`shown`).
 const landed = new Set();
 
@@ -21,25 +26,26 @@ const landed = new Set();
 // (then `sheetSeen`): the first time this tab shows this version in full.
 export function renderSheet(t) {
   const p = t.page;
-  sheetEl.hidden = !p;
-  hold(!!p);
+  leafEl.hidden = !p;
+  // The scroll that ends the chat holds its end, where the blob docks.
+  const last = p ? leafEl : scrollEl;
+  if (endEl.parentNode !== last) last.append(endEl);
   if (!p) { sheetEl.drawn = null; sheetEl.task = null; return false; }
   const key = JSON.stringify([t.id, p, t.look]);
   if (sheetEl.drawn !== key) {
     sheetEl.drawn = key;
     const list = p.body?.blocks ?? [], was = sheetEl.task === t.id ? sheetEl.blocks : null;
-    if (sheetEl.task !== t.id) { sheetEl.task = t.id; open = false; prev = null; }
+    sheetEl.task = t.id;
     sheetEl.blocks = list.map((b) => JSON.stringify(b));
-    // Nothing above the page changes, so where he is on it is where the
-    // scroll is: it stays there, whatever the browser anchors to.
-    const top = scrollEl.scrollTop;
+    // Where he is on the page is where its scroll is: it stays there,
+    // whatever the browser anchors to.
+    const top = leafEl.scrollTop;
     try { sheetEl.replaceChildren(...blocks(list)); }
     catch (e) {
       sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
       fail(`drawing ${t.name}'s page`, e);
     }
-    scrollEl.scrollTop = top;
-    prev = rel();
+    if (leafEl.scrollTop !== top) leafEl.scrollTop = top;
     if (was) flash(was);
   }
   return !landed.has(shown(t));
@@ -59,94 +65,13 @@ function flash(was) {
 const shown = (t) => `${t.id} ${t.page.version} ${t.page.held}`;
 export const sheetSeen = (t) => { landed.add(shown(t)); };
 export const sheetUnseen = (t) => !!t?.page && !landed.has(shown(t));
-// Where the card lands on the page while it shows: its top.
-export function sheetTop() {
-  if (sheetEl.hidden) return null;
-  return scrollEl.scrollTop + sheetEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
+// Takes the chat to its page, at its top or its end; false when it has none.
+export function toSheet(end) {
+  if (leafEl.hidden) return false;
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+  leafEl.scrollTop = end ? leafEl.scrollHeight : 0;
+  return true;
 }
-
-// ─── The page's top edge: leaving the page for the history takes effort ───
-// The page is no scroll of its own: the chat's one scroll stops at its top
-// on the way up. A fling, by wheel, trackpad or finger, that reaches the
-// top halts there; only a fresh gesture, begun with the page's top at the
-// top of the view, that pushes up PUSH px more carries on into the history,
-// which then scrolls as usual until he comes back down onto the page. A
-// gesture is fresh with a new touch, or, for the wheel, after QUIET ms
-// without wheel events, or once the wheel speeds up again: a wheel left to
-// coast (a free-spinning wheel, a trackpad's momentum) only slows, so a
-// flow of scroll, |deltaY| decaying over FLOW ms, that rises to RISE times
-// its lowest since the gesture began is a new flick.
-// The keys and the scrollbar pass, as do the page's own moves (`sheetMoved`),
-// and a sideways swipe or a pinch. Only a chat with a page waits on the
-// two listeners that can stop a scroll (`hold`).
-const PUSH = 120, QUIET = 250, FLOW = 100, RISE = 2;
-// open: the edge lets him up; prev: the view's top less the page's, at the
-// last scroll; by: what moves the scroll ("wheel", "touch", or null for the
-// keys and the scrollbar); push: how far this wheel gesture has pushed at
-// the edge, null for one not begun there; flow, low: the wheel's flow and
-// its lowest since the gesture began; touch: a touch begun at the edge.
-let open = false, prev = null, by = null, push = null, lastWheel = -Infinity, flow = 0, low = Infinity, touch = null;
-const rel = () => { const top = sheetTop(); return top == null ? null : scrollEl.scrollTop - top; };
-// The page scrolled the log itself: no gesture of his to stop.
-export const sheetMoved = () => { prev = rel(); };
-scrollEl.addEventListener("scroll", () => {
-  const now = rel();
-  if (now != null && prev != null) {
-    if (prev >= -1 && now < -1 && !open && by) { halt(); return; }
-    if (prev < -1 && now >= -1) open = false;
-  }
-  prev = now;
-}, { passive: true });
-// Back to the page's top. A finger's fling goes on past a move of the
-// scroll, so the scroll stops for a frame, which ends it.
-function halt() {
-  if (by === "touch") {
-    scrollEl.style.overflowY = "hidden";
-    requestAnimationFrame(() => { scrollEl.style.overflowY = ""; });
-  }
-  scrollEl.scrollTop = sheetTop();
-  prev = 0;
-}
-function hold(on) {
-  const how = on ? "addEventListener" : "removeEventListener";
-  scrollEl[how]("wheel", wheel, { passive: false });
-  scrollEl[how]("touchmove", touchmove, { passive: false });
-}
-function wheel(e) {
-  by = "wheel";
-  const gap = e.timeStamp - lastWheel, was = flow, r = rel();
-  const dy = e.deltaY * [1, 16, scrollEl.clientHeight][e.deltaMode];
-  flow = flow * Math.exp(-gap / FLOW) + Math.abs(dy);
-  const fresh = gap > QUIET || flow > RISE * low;
-  low = fresh ? Infinity : flow < was ? Math.min(low, flow) : low;
-  lastWheel = e.timeStamp;
-  if (r < -1 || open) return;
-  if (fresh) push = r <= 1 ? 0 : null;
-  if (dy >= 0 || r + dy >= 0) return;
-  e.preventDefault();
-  if (r > 1) { scrollEl.scrollTop = sheetTop(); prev = 0; }
-  else if (push != null && (push -= dy) > PUSH) open = true;
-}
-scrollEl.addEventListener("touchstart", (e) => {
-  by = "touch";
-  const r = rel();
-  const [f] = e.touches;
-  touch = !open && r != null && Math.abs(r) <= 1 ? { x: f.clientX, y: f.clientY, top: scrollEl.scrollTop } : null;
-}, { passive: true });
-// Begun at the edge, a pull up holds against it, then, past PUSH, drags
-// the history down for the rest of the touch.
-function touchmove(e) {
-  if (!touch) return;
-  const [f] = e.touches, dx = f.clientX - touch.x, dy = f.clientY - touch.y;
-  if (e.touches.length > 1 || (!open && (dy <= 0 || Math.abs(dx) > dy))) { touch = null; return; }
-  e.preventDefault();
-  open = dy > PUSH;
-  scrollEl.scrollTop = touch.top - Math.max(0, dy - PUSH);
-  prev = rel();
-}
-scrollEl.addEventListener("touchend", () => { touch = null; }, { passive: true });
-addEventListener("keydown", (e) => { if (!e.target.closest?.("input, textarea, [contenteditable]")) by = null; });
-scrollEl.addEventListener("mousedown", (e) => { if (e.target === scrollEl) by = null; });
 
 // ─── The body language, as harness-body parses it ──────────────────────────
 function blocks(list) { return list.map(block); }

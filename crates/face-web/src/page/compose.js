@@ -358,9 +358,11 @@ export function buildCompose(id) {
   side.append(file, clip, mic, send);
   // What is staged and what is typed scroll as one, under the buttons.
   const field = el("div", "field");
-  field.append(el("div", "parts"), box);
+  // Its end, which the browser says is in view or not (`following`).
+  const end = el("div", "edge");
+  field.append(el("div", "parts"), box, end);
   following = true;
-  field.addEventListener("scroll", () => { following = field.scrollTop + field.clientHeight >= field.scrollHeight - 2; fade(field); }, { passive: true });
+  new IntersectionObserver(([e]) => { following = e.isIntersecting; }, { root: field, rootMargin: "2px" }).observe(end);
   const line = el("div", "line");
   line.append(field, side);
   // Its height follows its words at the width it is shown at, and its end
@@ -546,7 +548,7 @@ export const say = (text, bad) => {
   s.textContent = bad ? text : ""; s.title = text; s.className = `status${bad ? " bad" : ""}`;
   if (bad) unsay = setTimeout(() => say(""), 10000);
 };
-// Whether the field was scrolled to its end when it last scrolled.
+// Whether the field's end was in view when the browser last looked.
 let following = true;
 function autosize() {
   if (!box) return;
@@ -557,10 +559,7 @@ function autosize() {
   // to its top: what Max was reading stays where it was, and words arriving
   // at the end he is watching keep it in view.
   field.scrollTop = following && box.selectionEnd === box.value.length ? field.scrollHeight : top;
-  fade(field);
 }
-// Words scrolled up out of a full box fade at its top edge.
-const fade = (field) => field.classList.toggle("scrolled", field.scrollTop > 0);
 
 // Sending what is staged: to a task working or between turns, the draft's
 // Send, which reaches a task waiting on its calls by moving them to the
