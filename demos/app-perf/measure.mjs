@@ -8,8 +8,9 @@
 // 4x) and a desktop (1920x1080), in a fresh browser context: open the app
 // cold, then again warm (same context, caches full), then tap around. The
 // tab links to the brain as a tab does and hears its view, but says nothing:
-// every websocket send is dropped, and every request but a GET refused, so
-// the brain holds nothing new (a link with no records sent is stored
+// every websocket send is dropped but a `&hold` link's first frame (the
+// rows the page holds, which carries no records), and every request but a
+// GET refused, so the brain holds nothing new (a link with no records sent is stored
 // nowhere: crates/substrate/src/view.rs, `Publisher`). With --page DIR the
 // document and scripts come from DIR instead of the brain's build. The tab
 // reaches the brain through a proxy that carries it over --net's link
@@ -32,14 +33,15 @@
 // rows are handled: the bytes up and down on the new link as they crossed
 // it, down split by message kind (the live feed it forwards again is
 // `Live`); the time until those rows were handled; the longest main-thread
-// task. It fails over the budgets: down 200 kB, longest task 50 ms. What
-// the page sends up is dropped, so it is counted as the page sent it, not
-// as the brain would answer it. The brain's work while hidden is whatever
+// task. It fails over the budgets: down 200 kB, longest task 50 ms. The
+// bytes up are the page's as it sent them: the Hold reaches the brain, so
+// down is what the brain answers to it; anything after it is dropped, so
+// what the brain would answer to that is not counted. The brain's work while hidden is whatever
 // the home brain is doing: the run says how many Steps and Live pieces the
 // hidden page heard.
 import fs from "node:fs";
 import path from "node:path";
-import { DESKTOP, evaluate, launch, load, mainThread, netNamed, PHONE, tabIn as plainTab, throttled, traced as tracedIn, wait } from "./chromium.mjs";
+import { DESKTOP, evaluate, kb, launch, load, mainThread, netNamed, PHONE, quantile, tabIn as plainTab, throttled, traced as tracedIn, wait } from "./chromium.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const args = process.argv.slice(2);
@@ -70,8 +72,12 @@ const PROBE = `(() => {
   const W = window.WebSocket;
   T.socks = 0; T.sent = [];
   window.WebSocket = class extends W {
-    constructor(u, p) { super(u, p); this.n = ++T.socks; mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
-    send(d) { T.dropped++; T.sent.push({ n: this.n, bytes: d?.length ?? d?.byteLength ?? 0 }); }
+    constructor(u, p) { super(u, p); this.n = ++T.socks; this.hold = /[?&]hold\b/.test(String(u)); mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
+    send(d) {
+      const passed = this.hold && !T.sent.some((s) => s.n === this.n);
+      T.sent.push({ n: this.n, bytes: d?.length ?? d?.byteLength ?? 0, passed });
+      if (passed) super.send(d); else T.dropped++;
+    }
     get onmessage() { return super.onmessage; }
     set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.viewed && String(m.data).startsWith('{"Step')) return; if (String(m.data).startsWith('{"View')) T.viewed = true; const t0 = performance.now(); f.call(this, m); T.ws.push({ n: this.n, t0, t1: performance.now(), bytes: m.data?.length ?? 0, kind: String(m.data).slice(2, 6) }); }; }
   };
@@ -231,7 +237,7 @@ function scripts(events, res) {
   const compiles = xs.filter((e) => /^v8\.compile(Module)?$/.test(e.name));
   const evals = xs.filter((e) => /^(v8\.evaluateModule|EvaluateScript)$/.test(e.name));
   const within = (c) => evals.some((e) => c.ts >= e.ts && c.ts < e.ts + e.dur);
-  return `scripts: ${js.length} files, ${(js.reduce((a, r) => a + r.size, 0) / 1e3).toFixed(0)} kB over the wire (${(js.reduce((a, r) => a + r.body, 0) / 1e3).toFixed(0)} kB of script), the last in at ${Math.max(0, ...js.map((r) => r.end)).toFixed(0)} ms; parsed off the main thread ${sum(streamed).toFixed(0)} ms; on it, compile ${sum(compiles).toFixed(0)} ms CPU, evaluate ${(sum(evals) - sum(compiles.filter(within))).toFixed(0)} ms CPU`;
+  return `scripts: ${js.length} files, ${kb(js.reduce((a, r) => a + r.size, 0))} over the wire (${kb(js.reduce((a, r) => a + r.body, 0))} of script), the last in at ${Math.max(0, ...js.map((r) => r.end)).toFixed(0)} ms; parsed off the main thread ${sum(streamed).toFixed(0)} ms; on it, compile ${sum(compiles).toFixed(0)} ms CPU, evaluate ${(sum(evals) - sum(compiles.filter(within))).toFixed(0)} ms CPU`;
 }
 
 // ─── Opening the app ───────────────────────────────────────────────────────
@@ -267,7 +273,7 @@ async function open(tab, label) {
   const lastLong = T.long.at(-1);
   const f = (x) => x === undefined ? "—" : x.toFixed(0);
   console.log(`  ${label}: first paint ${f(fcp)} ms; scripts done ${f(T.res.filter((r) => r.type === "script" || r.n.endsWith(".js")).reduce((m, r) => Math.max(m, r.end), 0))}; wasm ${f(T.res.find((r) => r.n === "tab.wasm")?.end)}; ws opened ${f(at("ws opened"))}; view arrived ${f(view[0]?.t0)} (${view.map((w) => (w.bytes / 1e6).toFixed(2) + " MB " + w.kind).join(", ")}), handled in ${f(view[0] && view[0].t1 - view[0].t0)}; nodes in DOM ${f(at("nodes in DOM"))}, painted ${f(at("nodes painted"))}; last long task ends ${f(lastLong && lastLong.t + lastLong.d)}; long tasks ${T.long.length} (${f(T.long.reduce((s, l) => s + l.d, 0))} ms)`);
-  console.log(`    bytes: ${Object.entries(bytes).map(([k, v]) => `${k} ${k === "wsFrames" ? v : (v / 1e3).toFixed(0) + " kB"}`).join(", ")}; sends dropped ${T.dropped}`);
+  console.log(`    bytes: ${Object.entries(bytes).map(([k, v]) => `${k} ${k === "wsFrames" ? v : kb(v)}`).join(", ")}; sends dropped ${T.dropped}`);
   console.log(`    ${scripts(events, T.res)}`);
   console.log(`    main thread self ms: ${Object.entries(kinds).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")}`);
   printTasks(tops);
@@ -298,10 +304,10 @@ async function interaction(tab, dev, label, act, ms = 1500) {
   if (opt("--trace", null)) fs.writeFileSync(path.join(opt("--trace"), `${dev.name} ${label.split(":")[0].replace(/[^\w ]/g, "")}.json`), JSON.stringify({ traceEvents: events }));
   const r = await evaluate(S, `({ ev: __t.ev, long: __t.long, frames: __t.frames.filter((t) => t >= __t0), t0: __t0, marks: __t.marks.filter((m) => m.t >= __t0), ws: __t.ws.filter((w) => w.t0 >= __t0) })`);
   const dt = r.frames.slice(1).map((t, i) => t - r.frames[i]);
-  const sorted = [...dt].sort((a, b) => a - b), q = (p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0;
+  const q = (p) => quantile(dt, p) ?? 0;
   const { tops } = tasks(events, 20);
   const ev = r.ev.filter((e) => /pointer|click|touch|key|mouse/.test(e.n)).sort((a, b) => b.d - a.d)[0];
-  console.log(`  ${label}: input→next paint ${ev ? `${ev.d.toFixed(0)} ms (${ev.n}: delay ${ev.delay.toFixed(0)}, handlers ${ev.proc.toFixed(0)})` : "under 16 ms"}; frames ${dt.length}: median ${q(.5).toFixed(1)}, p95 ${q(.95).toFixed(1)}, max ${(sorted.at(-1) ?? 0).toFixed(0)} ms, over 25 ms ${dt.filter((d) => d > 25).length}; long tasks ${r.long.length}`);
+  console.log(`  ${label}: input→next paint ${ev ? `${ev.d.toFixed(0)} ms (${ev.n}: delay ${ev.delay.toFixed(0)}, handlers ${ev.proc.toFixed(0)})` : "under 16 ms"}; frames ${dt.length}: median ${q(.5).toFixed(1)}, p95 ${q(.95).toFixed(1)}, max ${Math.max(0, ...dt).toFixed(0)} ms, over 25 ms ${dt.filter((d) => d > 25).length}; long tasks ${r.long.length}`);
   const steps = r.ws.filter((w) => w.kind === "Step");
   console.log(`    the brain's Steps heard: ${steps.length}, handled in ${steps.reduce((a, w) => a + w.t1 - w.t0, 0).toFixed(0)} ms (wall)`);
   printTasks(tops);
@@ -322,7 +328,7 @@ async function relink(tab) {
   const hid = await evaluate(S, `({ n: __t.socks, at: __t.ws.length })`);
   await wait(31_000);
   const heard = await evaluate(S, `__t.ws.slice(${hid.at}).filter((w) => w.n === ${hid.n})`);
-  console.log(`  hidden 31 s: heard ${heard.filter((w) => w.kind === "Step").length} Steps (${(heard.filter((w) => w.kind === "Step").reduce((a, w) => a + w.bytes, 0) / 1e3).toFixed(0)} kB) and ${heard.filter((w) => w.kind === "Live").length} Live pieces; shown over ${NET?.name ?? "no"} network (load ${load()})`);
+  console.log(`  hidden 31 s: heard ${heard.filter((w) => w.kind === "Step").length} Steps (${kb(heard.filter((w) => w.kind === "Step").reduce((a, w) => a + w.bytes, 0))}) and ${heard.filter((w) => w.kind === "Live").length} Live pieces; shown over ${NET?.name ?? "no"} network (load ${load()})`);
   link.net = NET;
   const conns = link.conns.length;
   const { r: rows, events } = await traced(async () => {
@@ -339,11 +345,10 @@ async function relink(tab) {
   const [l] = links, others = fresh.filter((c) => c !== l);
   const got = await evaluate(S, `({ ws: __t.ws.filter((w) => w.n === __t.socks), sent: __t.sent.filter((s) => s.n === __t.socks) })`);
   const kinds = Map.groupBy(got.ws, (w) => w.kind || "keepalive");
-  const kb = (b) => `${(b / 1e3).toFixed(b < 1e4 ? 1 : 0)} kB`;
   const { tops } = mainThread(events);
   const longest = tops.reduce((a, t) => (t.cpu > a.cpu ? t : a), { cpu: 0 });
   console.log(`  relink: rows (${rows.kind}, ${kb(rows.bytes)}) handled ${(rows.t1 - rows.shown).toFixed(0)} ms after the show; longest main-thread task ${longest.cpu.toFixed(0)} ms CPU (${longest.wall?.toFixed(0)} wall)`);
-  console.log(`    down on the new link ${kb(l.down)} (${[...kinds].map(([k, ws]) => `${k} ${ws.length}: ${kb(ws.reduce((a, w) => a + w.bytes, 0))}`).join(", ")}); up ${kb(l.up)} on the wire, ${got.sent.length} messages (${kb(got.sent.reduce((a, s) => a + s.bytes, 0))}) the page sent and the demo dropped; other requests ${others.length} (${kb(others.reduce((a, c) => a + c.down, 0))} down)`);
+  console.log(`    down on the new link ${kb(l.down)} (${[...kinds].map(([k, ws]) => `${k} ${ws.length}: ${kb(ws.reduce((a, w) => a + w.bytes, 0))}`).join(", ")}); up ${kb(l.up)} on the wire, ${got.sent.length} messages the page sent (${kb(got.sent.reduce((a, s) => a + s.bytes, 0))}), ${got.sent.filter((s) => !s.passed).length} of them dropped; other requests ${others.length} (${kb(others.reduce((a, c) => a + c.down, 0))} down)`);
   printTasks(tasks(events, 20).tops);
   for (const [what, v, bar, f] of [["down", l.down, BUDGET.down, kb], ["longest task", longest.cpu, BUDGET.longest, (x) => `${x.toFixed(0)} ms`]]) {
     if (v > bar) { failures.push(what); console.log(`  FAIL relink ${what} ${f(v)}: budget ${f(bar)}`); } else console.log(`  relink ${what} ${f(v)}: within ${f(bar)}`);
