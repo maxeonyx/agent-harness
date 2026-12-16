@@ -2,9 +2,8 @@
 //! fold like a context, through the [`Index`] the brain's `history` set
 //! searches too.
 
-use harness_core::context::EntryId;
-use harness_core::id::{TaskId, ValueId};
-use harness_program::history::Index;
+use harness_core::id::ValueId;
+use harness_program::history::{Index, OwnWords};
 use serde_json::{Value, json};
 
 /// The chats of `tasks` (each with its own entries) whose words hold
@@ -12,7 +11,7 @@ use serde_json::{Value, json};
 /// snippet of the newest.
 pub fn find(
     index: &Index,
-    tasks: Vec<(TaskId, Vec<(EntryId, ValueId)>)>,
+    tasks: OwnWords,
     query: &str,
     read: &dyn Fn(ValueId) -> Option<Vec<u8>>,
 ) -> Value {
@@ -22,7 +21,7 @@ pub fn find(
             .map(|hit| {
                 json!({
                     "task": hit.task.to_string(),
-                    "entry": hit.entry.to_string(),
+                    "entry": hit.entry.map(|e| e.to_string()),
                     "snippet": {
                         "before": hit.snippet.before,
                         "match": hit.snippet.matched,

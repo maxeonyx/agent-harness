@@ -123,8 +123,9 @@ struct Words {
 /// A chat whose own words hold a search.
 pub struct Hit {
     pub task: TaskId,
-    /// The newest entry that holds them.
-    pub entry: EntryId,
+    /// The newest entry that holds them; none for a task not read yet,
+    /// whose mandate holds them.
+    pub entry: Option<EntryId>,
     /// How many of its entries do.
     pub hits: usize,
     pub snippet: Snippet,
@@ -137,36 +138,37 @@ pub struct Snippet {
     pub after: String,
 }
 
-/// Each task's own message entries, oldest task first.
-pub fn own_entries(state: &State) -> Vec<(TaskId, Vec<(EntryId, ValueId)>)> {
+/// Each task's own words: each message's entry, none for a mandate not
+/// read yet, and what it holds.
+pub type OwnWords = Vec<(TaskId, Vec<(Option<EntryId>, ValueId)>)>;
+
+/// Each task's own message entries, oldest task first. A task that has
+/// added none has not read its mandate yet, so the mandate stands for them.
+pub fn own_entries(state: &State) -> OwnWords {
     let mut tasks: Vec<_> = state.tasks().collect();
     tasks.sort_by_key(|t| t.created.seq.n);
     let mut claimed = BTreeSet::new();
     tasks
         .into_iter()
-        .filter_map(|t| {
-            let own: Vec<_> = state
-                .context(t.head()?)
-                .into_iter()
+        .map(|t| {
+            let mut own: Vec<_> = (t.head().map(|h| state.context(h)).into_iter().flatten())
                 .filter(|(id, _)| claimed.insert(*id))
                 .filter_map(|(id, entry)| match entry {
-                    Entry::Message { message, .. } => Some((id, message.content)),
+                    Entry::Message { message, .. } => Some((Some(id), message.content)),
                     Entry::Root(_) => None,
                 })
                 .collect();
-            Some((t.id, own))
+            if own.is_empty() {
+                own.push((None, t.mandate.text));
+            }
+            (t.id, own)
         })
         .collect()
 }
 
 impl Index {
     /// The chats whose own words hold `query`, newest first.
-    pub fn chats(
-        &self,
-        tasks: Vec<(TaskId, Vec<(EntryId, ValueId)>)>,
-        query: &str,
-        read: Read,
-    ) -> Vec<Hit> {
+    pub fn chats(&self, tasks: OwnWords, query: &str, read: Read) -> Vec<Hit> {
         let query = lower(query.trim());
         if query.is_empty() {
             return Vec::new();
@@ -261,13 +263,19 @@ pub fn find(
                 1 => String::new(),
                 n => format!(", {n} places"),
             };
-            Found {
-                at: dated(state, hit.task, hit.entry),
-                said: format!(
-                    "{}{places}, the newest at entry {}",
-                    chat(state, hit.task),
-                    hit.entry
+            let (at, place) = match hit.entry {
+                Some(e) => (
+                    dated(state, hit.task, e),
+                    format!("the newest at entry {e}"),
                 ),
+                None => (
+                    state.task(hit.task).map(|t| t.created.at),
+                    "in its mandate, not read yet".to_owned(),
+                ),
+            };
+            Found {
+                at,
+                said: format!("{}{places}, {place}", chat(state, hit.task)),
                 snippet: hit.snippet,
             }
         }));

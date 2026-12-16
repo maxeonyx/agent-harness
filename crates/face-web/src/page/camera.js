@@ -1,5 +1,5 @@
 import { $, el, lerp, panel, phone, reduced, windowSize } from "./base.js";
-import { byId, centre, graph, look, positions, shown, view } from "./map.js";
+import { byId, centre, graph, legsOf, look, positions, shown, view } from "./map.js";
 import { blobs, chrome, chromeChanged, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
@@ -66,9 +66,6 @@ function rested() {
     applyCamera();
   }));
 }
-// The map is moved only by the camera, never by the browser scrolling it to
-// show what has focus.
-map.addEventListener("scroll", () => { map.scrollTop = 0; map.scrollLeft = 0; });
 function bounds(ids) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const [id, p] of positions) {
@@ -95,7 +92,7 @@ function latest(big) {
   const when = new Map();
   const chat = (t) => { for (let i = 0; t.owner && byId[t.owner] && i < 50; i++) t = byId[t.owner]; return t; };
   for (const t of view.tasks) {
-    const at = Math.max(t.waiting?.since || 0, ...(t.legs || []).map((l) => l.at));
+    const at = Math.max(t.waiting?.since || 0, ...(legsOf(t.id)?.legs ?? []).map((l) => l.at));
     for (const k of [t.id, chat(t).id]) when.set(k, Math.max(when.get(k) ?? 0, at));
   }
   const chats = big.filter((n) => !n.t.owner);
