@@ -40,13 +40,28 @@ export async function throttled(target, net0 = null) {
     lane.free = Math.max(now, lane.free) + (bytes * 8 * 1000) / n[dir];
     return (lane.last = Math.max(lane.free + n.rtt / 2, lane.last));
   };
-  const at = (t, f) => setTimeout(f, Math.max(0, t - performance.now()));
-  // A close goes behind the bytes before it, each side half-open meanwhile.
-  const carry = (from, to, dir, conn) => from.on("data", (chunk) => {
-    if (dir === "up" && conn.first === null) conn.first = chunk.toString("latin1").split("\r\n")[0];
-    at(arrival(dir, chunk.length), () => { conn[dir] += chunk.length; if (!to.destroyed) to.write(chunk); });
-  }).on("end", () => at(lanes[dir].last, () => to.end()))
-    .on("error", () => to.destroy());
+  // Each direction of a connection a queue, delivered in order: timers
+  // alone would reorder chunks due within a millisecond of each other. Its
+  // close goes behind the bytes before it, each side half-open meanwhile.
+  const carry = (from, to, dir, conn) => {
+    const queue = [];
+    let timer = null;
+    const pump = () => {
+      timer = null;
+      while (queue.length && queue[0].at <= performance.now()) {
+        const { chunk } = queue.shift();
+        if (chunk === null) to.end();
+        else { conn[dir] += chunk.length; if (!to.destroyed) to.write(chunk); }
+      }
+      if (queue.length) timer = setTimeout(pump, Math.max(1, queue[0].at - performance.now()));
+    };
+    const push = (at, chunk) => { queue.push({ at, chunk }); if (!timer) pump(); };
+    from.on("data", (chunk) => {
+      if (dir === "up" && conn.first === null) conn.first = chunk.toString("latin1").split("\r\n")[0];
+      push(arrival(dir, chunk.length), chunk);
+    }).on("end", () => push(lanes[dir].last, null))
+      .on("error", () => to.destroy());
+  };
   const server = net.createServer({ allowHalfOpen: true }, (client) => {
     const conn = { first: null, up: 0, down: 0, opened: performance.now() };
     link.conns.push(conn);

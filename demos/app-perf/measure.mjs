@@ -248,8 +248,9 @@ async function open(tab, label) {
   listeners.add(onNet);
   const { r: { events }, top, incl } = await profiled(S, () => traced(async () => {
     await S("Page.navigate", { url: `${link.url}/` });
-    // Until the map is drawn and the view handled, then a quiet second.
-    for (let i = 0; i < 300; i++) {
+    // Until the map is drawn and the view handled (up to 5 minutes, as a
+    // weak network takes), then a quiet second.
+    for (let i = 0; i < 3000; i++) {
       await wait(100);
       const ok = await evaluate(S, `!!(window.__t && __t.marks.some((m) => m.n === "nodes painted") && __t.ws.some((w) => w.bytes > 1000))`).catch(() => false);
       if (ok) break;
