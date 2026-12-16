@@ -105,6 +105,7 @@
 // blobs' pixels (what each blob is given to show is compared, not what
 // the canvas draws of it); the card's log, which the demo serves empty.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { evaluate, kb, launch, load, mainThread, PHONE, quantile, spread, tabIn, traced, wait } from "./chromium.mjs";
@@ -142,7 +143,7 @@ async function record(secs) {
 
 if (only === "steps") { weigh(); process.exit(failures.length ? 1 : 0); }
 function weigh() {
-  const recs = fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)), lines = recs.map((l) => l.m);
+  const recs = recording(), lines = recs.map((l) => l.m);
   const bytes = (x) => Buffer.byteLength(typeof x === "string" ? x : JSON.stringify(x));
   const span = (recs.at(-1).t - recs[0].t) / 1000;
   const views = lines.filter((m) => m.startsWith('{"View"'));
@@ -177,8 +178,53 @@ function weigh() {
 // A stream: its opening View and its Steps, each `{ desc, cls, clock, msg }`,
 // some with `check` (compare there) and `expect` (what the fresh page must show).
 const SHAPE = ["legs", "leg", "work", "owner", "from", "origin", "due", "pause", "stop", "outcome", "created", "name", "role"];
+// The recorded stream, `{ t, m }` for each message, its rows as the clone
+// under test serves them.
+function recording() {
+  const serve = rowsAsServed();
+  return fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).map((l) => ({ ...l, m: serve(l.m) }));
+}
+// A stream's messages as the clone under test would send them. A brain
+// built before task rows were made lean puts a task's mandate, legs and
+// head leg on its row; a lean one names the mandate's value instead (a
+// digest stands in for it here), serves it at /mandate/<id>/<value>, and
+// the legs as the row `legs:<id>`, without each dependency's `at`, sent in
+// a Step only when they changed, as the brain's diff does. A recording of
+// lean rows passes through as it is.
+function rowsAsServed() {
+  const lean = fs.readFileSync(path.join(repo, "crates/face-tab/src/lib.rs"), "utf8").includes("Legs(TaskId)");
+  const held = new Map(); // a legs row's key -> its JSON, as the page holds it
+  const split = (key, row) => {
+    if (!row.Task || !("legs" in row.Task)) return [[key, row]];
+    const { mandate, legs, leg, ...rest } = row.Task;
+    const task = { ...rest, mandate: createHash("sha256").update(JSON.stringify(mandate ?? null)).digest("hex") };
+    if (!legs) return [[key, { Task: task }]];
+    return [[key, { Task: task }], [`legs:${task.id}`, { Legs: { leg, legs: legs.map((l) => ({ ...l, on: l.on.map(({ at, ...d }) => d) })) } }]];
+  };
+  return (msg) => {
+    if (!lean || !msg || !(msg.startsWith('{"View"') || msg.startsWith('{"Step"'))) return msg;
+    const d = JSON.parse(msg);
+    if (d.View) {
+      held.clear();
+      const rows = Object.entries(d.View.rows).flatMap(([k, r]) => split(k, r));
+      for (const [k, r] of rows) if (k.startsWith("legs:")) held.set(k, JSON.stringify(r));
+      d.View.rows = Object.fromEntries(rows);
+    } else {
+      const set = d.Step.set.flatMap(([k, r]) => split(k, r)).filter(([k, r]) => {
+        if (!k.startsWith("legs:")) return true;
+        const json = JSON.stringify(r);
+        if (held.get(k) === json) return false;
+        held.set(k, json);
+        return true;
+      });
+      const gone = d.Step.gone.flatMap((k) => (k.startsWith("task:") && held.delete(`legs:${k.slice(5)}`) ? [k, `legs:${k.slice(5)}`] : [k]));
+      d.Step = { ...d.Step, set, gone };
+    }
+    return JSON.stringify(d);
+  };
+}
 function recorded() {
-  const lines = fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => !l.m.startsWith('{"Live"'));
+  const lines = recording().filter((l) => !l.m.startsWith('{"Live"'));
   const [open, ...rest] = lines;
   if (!open.m.startsWith('{"View"')) throw new Error(`${stepsFile} does not open with a View`);
   const rows = new Map(Object.entries(JSON.parse(open.m).View.rows));
@@ -194,8 +240,9 @@ function recorded() {
 // What a recorded Step changed, as the design's Step classes name it.
 function classify(step, rows) {
   const done = (t) => t?.waiting?.kind === "done";
-  for (const k of step.gone) if (k.startsWith("task:")) return "structural";
+  for (const k of step.gone) if (k.startsWith("task:") || k.startsWith("legs:")) return "structural";
   for (const [k, r] of step.set) {
+    if (r.Legs) return "structural";
     if (!r.Task) continue;
     const old = rows.get(k)?.Task;
     if (!old || done(old) !== done(r.Task) || SHAPE.some((f) => JSON.stringify(old[f]) !== JSON.stringify(r.Task[f]))) return "structural";
@@ -313,7 +360,8 @@ function synthetic() {
   t = { ...task(M), id: R, origin: "resume", from: M, owner: null, created: { seq: 1e9 + 3, at: clock }, legs: [{ key: `${R}/start`, began: "start", first: hex(), at: clock, on: [{ leg: task(M).leg, at: hex() }] }],
     leg: `${R}/start`, work: [], head: hex(), waiting: { kind: "model", call: newId(), since: clock, streaming: false }, outcome: null };
   step(`Max resumes it: the card moves to ${R}, staying open`, "structural-small", [put(t)], [], { opens: R, keepsCard: true, expect: hasNode(R) });
-  return { name: "synthetic", open, steps };
+  const serve = rowsAsServed();
+  return { name: "synthetic", open: { ...open, msg: serve(open.msg) }, steps: steps.map((s) => ({ ...s, msg: serve(s.msg) })) };
 }
 // A fixed shuffle, so runs repeat.
 function shuffled(xs) {
@@ -377,8 +425,8 @@ const init = (clock) => `(() => {
   const stages = window.__stages = { open: [], down: [], changed: [] };
   const P = JSON.parse;
   let parsing = null;
-  JSON.parse = (...a) => { const v = P(...a); if (parsing) { parsing.at(-1).ms += performance.now() - parsing.at(-1).t; parsing = null; } return v; };
-  const timed = (name, f) => (...a) => { const t = performance.now(); const r = f(...a); const ms = performance.now() - t; stages[name].push({ ms, wasm: ms, t: performance.now() }); if (name === "changed") parsing = stages.changed; return r; };
+  JSON.parse = (...a) => { const v = P(...a); if (parsing) { parsing.at(-1).ms += performance.now() - parsing.at(-1).t; parsing = null; console.timeStamp("tojs-end"); } return v; };
+  const timed = (name, f) => (...a) => { if (name === "changed") console.timeStamp("tojs"); const t = performance.now(); const r = f(...a); const ms = performance.now() - t; stages[name].push({ ms, wasm: ms, t: performance.now() }); if (name === "changed") parsing = stages.changed; return r; };
   const I = WebAssembly.instantiateStreaming;
   WebAssembly.instantiateStreaming = async (...a) => {
     const r = await I(...a), x = r.instance.exports;
@@ -647,7 +695,13 @@ async function openIn(context, msg, clock) {
   const within = tops.filter((t) => t.end <= end);
   const longest = within.reduce((a, t) => (t.cpu > a.cpu ? t : a));
   const what = [...new Set(events.filter((e) => e.ts >= longest.ts && e.ts < longest.end && e.tid === longest.e.tid && e.ph === "X" && e.dur > 8000 && e !== longest.e).map((e) => e.args?.data?.functionName || e.name))].slice(0, 4).join(", ");
+  // The collector's time while rows reach JS each time: an incremental
+  // mark finished there (it starts once the page and the wasm's memory
+  // pass V8's first global limit) makes the stage tens of ms slower.
+  const stamps = all.filter((e) => e.name === "TimeStamp" && e.args?.data?.message?.startsWith("tojs")).map((e) => [e.args.data.message, e.ts]);
+  const gc = stamps.flatMap(([m, a], i) => m === "tojs" && stamps[i + 1]?.[0] === "tojs-end" ? [all.filter((e) => e.ph === "X" && /^(MajorGC|MinorGC|V8.GC_MC_INCREMENTAL)$/.test(e.name) && e.ts >= a && e.ts < stamps[i + 1][1]).reduce((t, e) => t + e.dur / 1000, 0)] : []);
   const stages = await evaluate(tab.S, "JSON.stringify({ ...Object.fromEntries(Object.entries(__stages).map(([k, v]) => [k, v.map((x) => x.ms)])), wasm: __stages.changed.map((x) => x.wasm) })").then(JSON.parse);
+  stages.gc = gc;
   return { tab, map: await evaluate(tab.S, "window.__mapDrawn ?? null"), longest: longest.cpu, what, stages };
 }
 // What the page in `tab` kept on the device: each name and its size.
@@ -671,7 +725,7 @@ async function opens(stream) {
   const warm = await openIn(context, msg, last);
   console.log(`  warm: map drawn ${f(warm.map)} after the navigation began; longest task ${f(warm.longest)} (${warm.what})`);
   const ms = (xs) => xs.map((x) => x.toFixed(0)).join(", ") || "none";
-  for (const [name, o] of [["cold", cold], ["warm", warm]]) console.log(`  ${name} stages, ms: wasm open ${ms(o.stages.open)}; wasm reads a message ${ms(o.stages.down)}; rows to JS ${ms(o.stages.changed)} (of which the wasm ${ms(o.stages.wasm)})`);
+  for (const [name, o] of [["cold", cold], ["warm", warm]]) console.log(`  ${name} stages, ms: wasm open ${ms(o.stages.open)}; wasm reads a message ${ms(o.stages.down)}; rows to JS ${ms(o.stages.changed)} (of which the wasm ${ms(o.stages.wasm)}, the collector ${ms(o.stages.gc)})`);
   // The warm open's first rows: the kept ones, read as the tab opens and
   // handed to the page before its link brings anything.
   const [wasm, toJs] = [warm.stages.open[0] ?? Infinity, warm.stages.changed[0] ?? Infinity];

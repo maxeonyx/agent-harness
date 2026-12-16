@@ -45,7 +45,8 @@
 //! sent and ended and the context it was sent with, which never change; so
 //! the browser caches it forever and refetches only when the task's head
 //! moves. A task's context as it is now is `/context/<task>`, never stored.
-//! Its mandate, which never changes either, is `/mandate/<task>`, as text.
+//! Its mandate is `/mandate/<task>/<value>`, as text, kept forever too: its
+//! row names the value, which an edit of the first message changes.
 //!
 //! **The map** is each task's legs (its `legs:<task>` row), drawn from the
 //! rows the tab already has (`page/map.js`): every live task is a big node
@@ -534,11 +535,12 @@ impl<S: Source> Face<S> {
                         None => http::not_found(&mut stream),
                     };
                 }
-                // A task's mandate never changes, so it is cached for good.
+                // A mandate is named by its value, so it is cached for good.
                 if let Some(at) = path.strip_prefix("/mandate/") {
                     let read = |id| self.source.value(id);
-                    let text =
-                        (at.parse().ok()).and_then(|t| view::mandate(&self.read(), &read, t));
+                    let at = at.split_once('/');
+                    let at = at.and_then(|(t, v)| Some((t.parse().ok()?, v.parse().ok()?)));
+                    let text = at.and_then(|(t, v)| view::mandate(&self.read(), &read, t, v));
                     return match text {
                         Some(m) => http::respond(
                             &mut stream,

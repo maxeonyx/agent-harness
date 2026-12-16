@@ -83,18 +83,19 @@ export function takeChange(change) {
   };
   if (moved.size) regraph(moved);
 }
-// A task's mandate, which is not on its row: `text` once `ready`, "" if it
-// could not be read. Read once, since a task's mandate never changes.
-const mandates = new Map();
+// A task's mandate, which its row names by value: `text` once `ready`. Read
+// once per value, as an edit of the first message is a new one; a read that
+// failed leaves `text` unset, and the next ask reads it again.
+const mandates = new Map(); // value -> { text, ready }
 export function mandateOf(id) {
-  let m = mandates.get(id);
+  const v = byId[id].mandate;
+  let m = mandates.get(v);
   if (m) return m;
   m = { text: undefined };
-  m.ready = fetch(`/mandate/${id}`)
+  m.ready = fetch(`/mandate/${id}/${v}`)
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
-    .catch((e) => { fail(`reading the mandate of task ${id}`, e); return ""; })
-    .then((text) => { m.text = text; });
-  mandates.set(id, m);
+    .then((text) => { m.text = text; }, (e) => { mandates.delete(v); fail(`reading the mandate of task ${id}`, e); });
+  mandates.set(v, m);
   return m;
 }
 // The tab's rows came from another replica, which knew none of these.

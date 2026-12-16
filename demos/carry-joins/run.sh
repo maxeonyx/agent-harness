@@ -26,7 +26,7 @@ drive settle "$k" >/dev/null
 
 echo "== Kids's legs"
 curl -s "http://127.0.0.1:$port/view" | jq -r --arg k "$k" '
-  [.rows[] | .Task? | select(.)] as $tasks |
+  .rows as $rows | [.rows[] | .Task? | select(.) | . + ($rows["legs:" + .id].Legs // {legs: [], leg: null})] as $tasks |
   ($tasks | map({key: .id, value: (if .id == $k then "Kids" else .name end)}) | from_entries) as $names |
   def cut: gsub("(?<x>[0-9a-f]{8})[0-9a-f]{56}"; .x) |
     reduce ($names | to_entries[]) as $n (.; gsub($n.key | gsub("\\."; "\\."); $n.value));
