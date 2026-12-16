@@ -21,7 +21,11 @@
      box collapses it for a moment, and a scrollbar coming and going would
      measure the words at a width they aren't shown at. */
   .compose .field { max-height: 45vh; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: .5em 52px .35em .9em; }
-  .compose .field.scrolled { mask-image: linear-gradient(transparent, #000 2.2em); }
+  /* Words scrolled up out of a full box fade at its top edge. */
+  @supports (animation-timeline: scroll()) {
+    .compose .field { animation: scrolled linear forwards; animation-timeline: scroll(self); animation-range: 1px 100%; }
+  }
+  @keyframes scrolled { from, to { mask-image: linear-gradient(transparent, #000 2.2em); } }
   .compose .parts:empty { display: none; }
   .compose .part { display: flex; align-items: flex-start; gap: .4em; padding: .15em 0 .4em; margin-bottom: .4em; border-bottom: 1px solid var(--line); font: 15px/1.5 var(--sans); color: var(--ink); }
   .compose .part .words { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,10 +1,10 @@
-import { $, el, fail, kTokens, logEl, panel } from "./base.js";
+import { $, el, fail, kTokens, leafEl, logEl, panel, scrollEl } from "./base.js";
 import { act, digest } from "./tab.js";
 import { byId, graph, parentOf, unfolded, view } from "./map.js";
 import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, refocus, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { dot, nodeEls, rebuild, render } from "./draw.js";
 import { hideTip, hoverable } from "./hover.js";
-import { blocksOf, contextOf, renderLog, scrollTo, stopFollowing } from "./log.js";
+import { blocksOf, contextOf, renderLog, stopFollowing } from "./log.js";
 import { dressWindow } from "./ground.js";
 import { buildCompose, dictation, renderComposeState, say, stopDictation } from "./compose.js";
 import { buildNew } from "./newchat.js";
@@ -130,11 +130,11 @@ up.onclick = () => { const p = parentOf(byId[openId] || {}); if (p) go(p); };
 function buildPanel(id, at) {
   logState = { id, at, head: undefined, rendered: [], rows: new Map(), group: null, exact: false, follow: true };
   logEl.replaceChildren();
-  $(".sheet", panel).hidden = true;
+  leafEl.hidden = true;
   logEl.classList.remove("exact");
   $(".viewer", panel).hidden = true;
   $(".mix", panel).hidden = true;
-  scrollTo(0);
+  scrollEl.scrollTop = 0;
   panel.classList.toggle("fresh", id === NEW);
   up.hidden = true;
   buildCompose(id);
