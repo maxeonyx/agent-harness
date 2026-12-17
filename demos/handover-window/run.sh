@@ -73,13 +73,14 @@ echo "$port" > ".drive.ignore/$name/port"
 drive() { node dev/drive.mjs "$1" --brain "$name" "${@:2}"; }
 journal() { journalctl --user -u "$unit" --since "$1" --no-pager -o short-iso; }
 relaunch() { limb relaunch "$unit" "$commit" 2>&1 | stamp; }
+# `act` prints what it did, then `chat TASK`.
+chat() { local said; said=$("$act" "$port" chat engineer "$work/ws" "$1"); said=${said##*$'\n'}; echo "${said#chat }"; }
 
 step "1. a relaunch while a foreground bash waits for it to finish"
 since=$(date '+%F %T')
 main="systemctl --user show -p MainPID --value $unit"
 cmd="before=\$($main); while [ \"\$($main)\" = \"\$before\" ]; do sleep 1; done; sleep 120; echo slept past the handover"
-chat=$("$act" "$port" chat engineer "$work/ws" \
-    "tool bash $(jq -nc --arg c "$cmd" '{command: $c, summary: "outlast the handover"}')")
+chat=$(chat "tool bash $(jq -nc --arg c "$cmd" '{command: $c, summary: "outlast the handover"}')")
 echo "chat $chat"
 until journal "$since" | grep -q "bash dispatched"; do sleep 1; done
 relaunch
@@ -91,7 +92,7 @@ echo "the result in the chat: $(drive log "$chat" --full | grep -c 'slept past t
 
 step "2. a long drain, then a slow open"
 since=$(date '+%F %T')
-chat=$("$act" "$port" chat engineer "$work/ws" "slow 2000 long 140")
+chat=$(chat "slow 2000 long 140")
 echo "chat $chat"
 until journal "$since" | grep -q "request sent"; do sleep 1; done
 relaunch &
