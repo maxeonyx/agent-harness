@@ -4,7 +4,9 @@
 #
 # A throwaway long-lived brain (`dev/serve`, unit harness-handover-demo,
 # port 4393, the scripted model) runs this clone's HEAD, from a scratch
-# clone of it, and is relaunched onto an empty commit on top. The old
+# clone of it, and is relaunched onto an empty commit on top
+# (demos/scratch-upstream.sh). Builds come from the store (dev/build), so
+# a second run builds nothing. The old
 # brain drains, starts the new one as its child on its own listener, and
 # serves read-only until the new one has opened; the new one then becomes
 # the unit's main process. Meanwhile curl asks for the page every 200 ms;
@@ -19,23 +21,16 @@ unit=harness-$name.service
 home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
 work=$repo/.demo-handover.ignore
 step() { printf '\n== %s\n' "$*"; }
+source "$repo/demos/scratch-upstream.sh"
 
 systemctl --user -q is-active "$unit" && systemctl --user stop "$unit"
 rm -rf "$work" "$home/$name"
 mkdir -p "$work"
-# An upstream of its own, which the relaunch fetches from: it builds only
-# a commit on a branch that contains main.
-git init -q --bare "$work/upstream.git"
-git -C "$repo" push -q "$work/upstream.git" HEAD:refs/heads/main
-git clone -q "$work/upstream.git" "$work/clone"
-git clone -q "$work/upstream.git" "$home/$name/source"
-# A target directory of its own, kept between runs so dependencies stay built.
-export CARGO_TARGET_DIR=$repo/.demo-handover-target.ignore
-git -C "$work/clone" config user.name demo
-git -C "$work/clone" config user.email demo@localhost
+# An upstream of its own, the brain's main: relaunch takes only a commit
+# on a branch that contains main.
+scratch_upstream
 
 base=$(git -C "$work/clone" rev-parse --short=12 HEAD)
-[[ -d $home/builds/$base ]] && installed="" || installed=$base
 step "serve $base"
 "$work/clone/dev/serve" "$name" "$port" --model scripted
 git -C "$work/clone" commit -q --allow-empty -m "demo: the next build"
@@ -63,10 +58,8 @@ journalctl --user -u "$unit" --since "$since" --no-pager -o short-precise |
     grep -E 'SIGUSR2|shut down|handed over|gate: [a-z]+: passed|face:|brain launched|Supervising' || true
 systemctl --user show "$unit" -p MainPID -p NRestarts
 
-step "end: retire the brain's unit and delete the demo's builds"
+step "end: retire the brain's unit; dev/build prunes its builds after a day"
 systemctl --user disable --now --quiet "$unit"
 rm "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
 systemctl --user daemon-reload
-for build in $installed "$next"; do
-    [[ -d $home/builds/$build ]] && chmod -R u+w "$home/builds/$build" && rm -rf "$home/builds/$build"
-done
+scratch_end

@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# The build store: every release build of the harness on this machine, once
+# per commit, in ~/.local/share/agent-harness/builds/COMMIT/ (COMMIT is 12
+# hex digits): bin/ (harness-brain, harness-limb, act and the other
+# executables) and roles/, read-only and never overwritten.
+#
+#   dev/build COMMIT       puts COMMIT's build in the store; prints its directory
+#   dev/build --pr N       the same, for PR N's head commit
+#   dev/build --here       builds the clone it runs in, uncommitted work and all,
+#                          in its own target directory; prints that directory
+#                          (harness-brain, examples/act)
+#   dev/build fetch [NAME] fetches the builder clone; prints its path
+#
+# COMMIT is anything `git rev-parse` reads, in the clone it runs in, or in
+# the builder clone. A build comes from, in order:
+#
+# 1. The store, when it has it.
+# 2. CI's artifact `harness-COMMIT` (.github/workflows/check.yml's `build`
+#    job), through gh: taken only when its zip's sha256 is the digest
+#    GitHub recorded on upload, it unpacks whole, and its harness-brain
+#    says it is COMMIT. Anything else, gh missing or GitHub down included,
+#    is said and falls through to 3, so a build never depends on GitHub.
+# 3. A local build in the builder clone, ~/.local/share/agent-harness/source,
+#    one for the machine (a blob:none clone of GitHub's repository; a
+#    commit it doesn't have is fetched from origin, then from the clone it
+#    runs in).
+#
+# Every release build on the machine, `--here` too, holds one machine-wide
+# lock, ~/.local/share/agent-harness/build.lock, so two take turns rather
+# than split the CPUs and memory; one that waits says whose build it waits
+# for. Inner-loop clippy and dev builds don't take it.
+#
+# A relaunch (crates/limb-builds) runs the copy of this script built into
+# the running build: `fetch NAME` fetches origin, and the remote NAME too
+# when the builder has one (a demo adds one for its brain, pointing at its
+# scratch upstream, so that brain's `main` is the scratch one's); then
+# `dev/build COMMIT` for the commit it takes.
+#
+# After adding a build it prunes the store, keeping what a brain runs
+# (/proc/*/exe) or links to (NAME/build, NAME/previous), the three newest
+# builds of origin's main, and anything used in the last day (each use
+# touches its directory).
+set -euo pipefail
+
+home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
+builds=$home/builds
+builder=$home/source
+upstream=https://github.com/maxeonyx/agent-harness
+repo=maxeonyx/agent-harness
+
+say() { echo "dev/build: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+# The machine-wide build lock, held until the script exits. Close its
+# descriptor in what runs under it ({lock}>&-), so nothing that outlives
+# the build holds it.
+build_lock() { # what
+    mkdir -p "$home"
+    exec {lock}>>"$home/build.lock"
+    if ! flock -n "$lock"; then
+        say "waiting for the machine's build lock: $(cat "$home/build.holder" 2>/dev/null || echo "its holder is not recorded")"
+        flock "$lock"
+    fi
+    echo "$1 (pid $$, since $(date '+%H:%M:%S'))" >"$home/build.holder"
+}
+
+# The release build, as CI's `build` job runs it, in the clone $1; prints
+# the executables it made, one per line. The builder clone builds into its
+# own target directory, never one a caller's CARGO_TARGET_DIR names, where
+# cargo could take another clone's build as fresh.
+cargo_build() { # clone
+    (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && nice cargo build -q --locked --release --workspace --bins --example act \
+        --message-format=json-render-diagnostics {lock}>&-) |
+        grep -o '"executable":"[^"]*"' | cut -d'"' -f4
+}
+
+# Fetch the builder clone, cloning it first if there is none, under its own
+# short lock. A fetch that fails is said; the builder keeps what it has.
+fetch() { # [remote]
+    mkdir -p "$home"
+    exec {git}>>"$home/source.lock"
+    flock "$git"
+    if [[ ! -d $builder/.git ]]; then
+        say "cloning $upstream into $builder"
+        git clone -q --filter=blob:none --no-checkout "$upstream" "$builder" {git}>&-
+    fi
+    local remote
+    for remote in origin ${1:+"$1"}; do
+        git -C "$builder" remote get-url "$remote" >/dev/null 2>&1 || continue
+        git -C "$builder" fetch -q --prune "$remote" {git}>&- ||
+            say "could not fetch $remote into $builder; it builds from what it has"
+    done
+    exec {git}>&-
+}
+
+# The full hash of commit $1, read in the clone this runs in, else in the
+# builder after fetching it.
+resolve() { # commit
+    local sha
+    if sha=$(git rev-parse --verify -q "$1^{commit}" 2>/dev/null); then
+        echo "$sha"
+        return
+    fi
+    fetch >/dev/null
+    git -C "$builder" rev-parse --verify -q "$1^{commit}" ||
+        die "neither $(pwd) nor $builder has the commit $1"
+}
+
+# Whether the staged build at $1 is COMMIT $2's whole: the executables a
+# brain runs, roles/, and a harness-brain that says it is $2.
+whole() { # dir short
+    local exe
+    for exe in harness-brain harness-limb act; do
+        [[ -x $1/bin/$exe ]] || { say "$1 has no bin/$exe"; return 1; }
+    done
+    [[ -f $1/roles/chat.md ]] || { say "$1 has no roles/"; return 1; }
+    local built
+    built=$("$1/bin/harness-brain" --version 2>&1) || { say "$1/bin/harness-brain does not run: $built"; return 1; }
+    [[ $built == "harness-brain $2" ]] || { say "the build says it is $built, not harness-brain $2"; return 1; }
+}
+
+# CI's artifact of commit $1 into the staging directory $2.
+artifact() { # sha staging
+    local short=${1:0:12} found id digest zip=$2/artifact.zip
+    command -v gh >/dev/null || { say "no gh, so no CI artifact"; return 1; }
+    found=$(timeout 60 gh api "repos/$repo/actions/artifacts?name=harness-$short&per_page=100" \
+        --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_sha == \"$1\")][0] | \"\(.id) \(.digest)\"" 2>&1) ||
+        { say "could not ask GitHub for CI's artifact of $short: $found"; return 1; }
+    read -r id digest <<<"$found"
+    [[ $id =~ ^[0-9]+$ ]] || { say "CI has no artifact of $short"; return 1; }
+    say "downloading CI's artifact of $short ($id)"
+    mkdir -p "$2"
+    timeout 600 gh api "repos/$repo/actions/artifacts/$id/zip" >"$zip" ||
+        { say "could not download artifact $id"; return 1; }
+    [[ "sha256:$(sha256sum "$zip" | cut -d' ' -f1)" == "$digest" ]] ||
+        { say "artifact $id's zip is not the one GitHub recorded ($digest)"; return 1; }
+    unzip -p "$zip" "harness-$short.tar.gz" | tar -xz -C "$2" ||
+        { say "artifact $id would not unpack"; return 1; }
+    rm -f "$zip"
+}
+
+# Commit $1 built in the builder clone, into the staging directory $2.
+local_build() { # sha staging
+    local short=${1:0:12}
+    if ! git -C "$builder" cat-file -e "$1^{commit}" 2>/dev/null; then
+        fetch >/dev/null
+        git -C "$builder" cat-file -e "$1^{commit}" 2>/dev/null ||
+            git -C "$builder" fetch -q "$(git rev-parse --show-toplevel 2>/dev/null || echo .)" "$1" ||
+            die "the builder cannot get $short: push it, or run this in a clone that has it"
+    fi
+    say "building $short in $builder"
+    git -C "$builder" checkout -q --detach --force "$1" {lock}>&-
+    local exes
+    exes=$(cargo_build "$builder") || die "$short does not build"
+    mkdir -p "$2/bin"
+    # shellcheck disable=SC2086 # one executable path per line
+    cp $exes "$2/bin/"
+    git -C "$builder" archive "$1" roles | tar -x -C "$2"
+}
+
+# Delete the builds nothing needs, and stagings whose process has ended.
+prune() {
+    local keep=() link pid dir sha n=0
+    for link in "$home"/*/build "$home"/*/previous; do
+        [[ -L $link ]] && keep+=("$(readlink -f "$link")")
+    done
+    for pid in /proc/[0-9]*; do
+        link=$(readlink "$pid/exe" 2>/dev/null) || continue
+        [[ $link == "$builds"/* ]] && keep+=("$(dirname "$(dirname "$link")")")
+    done
+    while read -r sha && ((n < 3)); do
+        [[ -d $builds/${sha:0:12} ]] && keep+=("$builds/${sha:0:12}") && n=$((n + 1))
+    done < <(git -C "$builder" rev-list --first-parent origin/main 2>/dev/null)
+    for dir in "$builds"/[0-9a-f]*/ "$builds"/.[0-9a-f]*.[0-9]*/; do
+        dir=${dir%/}
+        [[ -d $dir ]] || continue
+        case ${dir##*/} in
+        .*) pid=${dir##*.}; [[ -d /proc/$pid ]] && continue ;;
+        *) [[ " ${keep[*]} " == *" $dir "* || -n $(find "$dir" -maxdepth 0 -mmin -1440) ]] && continue ;;
+        esac
+        chmod -R u+w "$dir" && rm -rf "$dir"
+        say "pruned ${dir##*/}"
+    done
+}
+
+# Commit $1's build in the store, made if it isn't there.
+store() { # sha
+    local short=${1:0:12}
+    local build=$builds/$short
+    if [[ ! -d $build ]]; then
+        local staging=$builds/.$short.$$
+        mkdir -p "$builds"
+        if ! { artifact "$1" "$staging" && whole "$staging" "$short"; }; then
+            chmod -R u+w "$staging" 2>/dev/null || true
+            rm -rf "$staging"
+            build_lock "a build of $short in $builder"
+            if [[ ! -d $build ]]; then # another dev/build may have made it meanwhile
+                local_build "$1" "$staging"
+                whole "$staging" "$short" || die "the build of $short is not whole; nothing was stored"
+            fi
+        fi
+        if [[ -d $staging ]]; then
+            chmod -R a-w "$staging"
+            # The first one made stands.
+            mv -T "$staging" "$build" 2>/dev/null || { chmod -R u+w "$staging"; rm -rf "$staging"; }
+        fi
+        prune
+    fi
+    touch "$build"
+    echo "$build"
+}
+
+case ${1:-} in
+--here)
+    [[ $# -eq 1 ]] || die "usage: dev/build --here"
+    clone=$(git rev-parse --show-toplevel)
+    build_lock "a build of $clone"
+    exes=$(cargo_build "$clone") || die "$clone does not build"
+    dirname "$(grep -m1 '/harness-brain$' <<<"$exes")"
+    ;;
+--pr)
+    [[ $# -eq 2 ]] || die "usage: dev/build --pr N"
+    sha=$(gh pr view "$2" --repo "$repo" --json headRefOid --jq .headRefOid)
+    git -C "$builder" cat-file -e "$sha^{commit}" 2>/dev/null || {
+        fetch >/dev/null
+        git -C "$builder" fetch -q origin "pull/$2/head"
+    }
+    store "$sha"
+    ;;
+fetch)
+    [[ $# -le 2 ]] || die "usage: dev/build fetch [NAME]"
+    fetch "${2:-}"
+    echo "$builder"
+    ;;
+"" | -*) die "usage: dev/build COMMIT | --pr N | --here | fetch [NAME]" ;;
+*)
+    [[ $# -eq 1 ]] || die "usage: dev/build COMMIT"
+    store "$(resolve "$1")"
+    ;;
+esac

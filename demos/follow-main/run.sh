@@ -13,10 +13,10 @@
 #   follower's journal, then the deploy line in deploys.jsonl, each stage
 #   with its start, end and seconds;
 # - the next tick say it already runs main, and wait.
-# FROM's build is taken from ~/.local/share/agent-harness/builds/ when
-# installed there; otherwise it is built in a scratch clone (minutes), and
-# the relaunch builds main the same way unless main is installed. Ctrl-C,
-# or the end, retires the brain, its follower and their state.
+# FROM's build, and main's for the relaunch, come from the store
+# (dev/build): CI's artifact, or a release build (minutes) when CI has
+# none. Ctrl-C, or the end, retires the brain, its follower and their
+# state.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -26,7 +26,6 @@ home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
 data=$home/$name
 state=${XDG_STATE_HOME:-$HOME/.local/state}/agent-harness/$name
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-scratch=$repo/demos/follow-main/.scratch.ignore
 
 git fetch -q origin main
 from=$(git rev-parse --short=12 "${1:-origin/main^1}")
@@ -39,7 +38,7 @@ retire() {
     systemctl --user disable --now "harness-$name.service" 2>/dev/null || true
     rm -f "$units/harness-$name-follow.timer" "$units/harness-$name-follow.service" "$units/harness-$name.service"
     systemctl --user daemon-reload
-    rm -rf "$data" "$state" "$scratch"
+    rm -rf "$data" "$state"
     echo "retired $name"
 }
 trap retire EXIT
@@ -47,19 +46,12 @@ trap "exit 1" INT TERM
 since=$(date "+%F %T")
 
 echo "== starting $name on $from"
-if [[ -d $home/builds/$from ]]; then
-    build=$home/builds/$from
-    mkdir -p "$data"
-    ln -sfn "$build" "$data/build"
-    "$build/bin/harness-limb" start "harness-$name.service" "$build/bin/harness-brain" \
-        --db "$data/brain.sqlite" --port "$port" --roles "$build/roles" \
-        --model scripted --login "$data/brain.sqlite"
-else
-    git clone -q "$repo" "$scratch"
-    git -C "$scratch" checkout -q --detach "$from"
-    mkdir -p "$data"
-    "$scratch/dev/serve" "$name" "$port" --model scripted --login "$data/brain.sqlite"
-fi
+build=$(dev/build "$from")
+mkdir -p "$data"
+ln -sfn "$build" "$data/build"
+"$build/bin/harness-limb" start "harness-$name.service" "$build/bin/harness-brain" \
+    --db "$data/brain.sqlite" --port "$port" --roles "$build/roles" \
+    --model scripted --login "$data/brain.sqlite"
 for _ in $(seq 60); do
     running=$(curl -s --max-time 2 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source 2>/dev/null) || true
     [[ $running == "$from" ]] && break

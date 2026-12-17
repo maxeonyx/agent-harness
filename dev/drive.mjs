@@ -2,7 +2,7 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]
+//   node dev/drive.mjs up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
@@ -15,8 +15,11 @@
 // (page.log). Everything it starts, and every Chromium `page` starts for
 // it, carries one mark (demos/end.sh), named for the brain and this clone.
 //
-// `up` builds the harness, ends the brain if it still runs (SIGTERM, then
-// SIGKILL after 10 s), and starts it again on its database and this clone's roles/, every role on MODEL: the
+// `up` builds this clone, uncommitted work and all (dev/build --here, which
+// waits its turn for the machine's build lock), or with --build DIR runs a
+// stored build (dev/build COMMIT prints one) and its roles/. It ends the
+// brain if it still runs (SIGTERM, then SIGKILL after 10 s), and starts it
+// again on its database and roles/, every role on MODEL: the
 // scripted model, which costs nothing, unless told (`sonnet/low`, or
 // `sonnet` to keep each role's effort: the brain's `--model`). It keeps
 // the brain's port if that is free, or takes a free one in 4340-4499
@@ -176,10 +179,15 @@ async function up(brain, args) {
   const slice = at < 0 ? undefined : args.splice(at, 2)[1] ?? fail("--slice needs a slice");
   for (const repeated of ["--browser", "--offer", "--limbs"])
     for (let at; (at = args.indexOf(repeated)) >= 0;) flags.push(...args.splice(at, 2));
-  const roles = flag("--roles", "a directory")[1] ?? path.join(repo, "roles");
-  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
+  const stored = flag("--build", "a build's directory")[1];
+  const roles = flag("--roles", "a directory")[1] ?? path.join(stored ?? repo, "roles");
+  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
   const model = args[0] ?? "scripted";
-  execFileSync("cargo", ["build", "--locked", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
+  // The page is served from disk only for this clone's own build.
+  const build = stored
+    ? { brain: path.join(stored, "bin/harness-brain"), act: path.join(stored, "bin/act"), page: [] }
+    : here();
+  if (!fs.existsSync(build.brain)) fail(`${build.brain} does not exist`);
   await stop(brain);
   fs.mkdirSync(brain.file("state"), { recursive: true });
   const log = brain.file("brain.log");
@@ -187,9 +195,10 @@ async function up(brain, args) {
   for (const port of candidates(brain)) {
     if (tried.has(port) || !(await free(port))) continue;
     tried.add(port);
-    const launched = await launch(brain, model, port, log, roles, flags, slice);
+    const launched = await launch(brain, build, model, port, log, roles, flags, slice);
     if (launched === "taken") continue;
     fs.writeFileSync(brain.file("port"), `${port}\n`);
+    fs.writeFileSync(brain.file("act"), `${build.act}\n`);
     fs.writeFileSync(brain.file("pid"), `${launched}\n`);
     console.log(`brain ${brain.name} on http://localhost:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\nend it with: node dev/drive.mjs down --brain ${brain.name}`);
     return;
@@ -197,14 +206,22 @@ async function up(brain, args) {
   fail(`no free port in ${process.env.DRIVE_PORTS ?? "4340-4499"}`);
 }
 
+// This clone built by dev/build --here: its harness-brain and act, and
+// its page from disk, so an edit shows on reload.
+function here() {
+  const dir = execFileSync(path.join(repo, "dev/build"), ["--here"], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+  return { brain: path.join(dir, "harness-brain"), act: path.join(dir, "examples/act"),
+    page: ["--page", path.join(repo, "crates/face-web/src/page")] };
+}
+
 // Start the brain on `port`: its pid once this launch's log says it
 // serves, or "taken" if another process bound the port first.
-async function launch(brain, model, port, log, roles, flags, slice) {
+async function launch(brain, build, model, port, log, roles, flags, slice) {
   fs.closeSync(fs.openSync(log, "a"));
   const from = fs.statSync(log).size;
-  const command = [path.join(repo, "target/release/harness-brain"),
+  const command = [build.brain,
     "--roles", roles, "--db", brain.file("brain.sqlite"), "--port", String(port), "--model", model,
-    "--page", path.join(repo, "crates/face-web/src/page"), ...flags];
+    ...build.page, ...flags];
   const env = { ...process.env, [brain.mark]: "1", XDG_STATE_HOME: brain.file("state") };
   const { pid, exited } = service(brain, command, env, log, slice) ?? detached(command, env, log);
   const said = () => {
@@ -273,7 +290,8 @@ function down(brain, wipe) {
 // What Max does at a tab, with no browser: one act of `act`, a tab
 // replica. Its last line says how the brain took it.
 function act(brain, ...args) {
-  const r = spawnSync(path.join(repo, "target/release/examples/act"), [String(brain.port), ...args], { encoding: "utf8" });
+  const exe = fs.existsSync(brain.file("act")) ? fs.readFileSync(brain.file("act"), "utf8").trim() : fail(`brain ${brain.name} has not been brought up`);
+  const r = spawnSync(exe, [String(brain.port), ...args], { encoding: "utf8" });
   const last = (r.stdout ?? "").trim().split("\n").pop();
   const why = last.startsWith("refused:") ? last : (r.stderr ?? "").trim().split("\n").pop() || last;
   if (r.status !== 0) fail(why || `act ${args[0]}: ${r.error?.message ?? `exit ${r.status}`}`);
