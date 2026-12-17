@@ -18,7 +18,7 @@ echo "CI on $short ($(git log -1 --format=%s "$commit"))"
 echo
 echo "Checks:"
 gh api "repos/$repo/commits/$commit/check-runs" --jq '.check_runs[]
-  | "  \(.name): \(.conclusion // .status)\(if .completed_at then ", \(((.completed_at | fromdate) - (.started_at | fromdate)) / 60 | floor) min" else "" end)  \(.html_url)"'
+  | "  \(.name): \(.conclusion // .status)\(if .completed_at then ((.completed_at | fromdate) - (.started_at | fromdate)) as $s | ", \($s / 60 | floor) min \($s % 60) s" else "" end)  \(.html_url)"'
 gh api "repos/$repo/commits/$commit/statuses" --jq 'group_by(.context)[] | max_by(.created_at)
   | "  \(.context): \(.state), \(.description)"'
 
