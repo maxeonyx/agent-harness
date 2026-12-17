@@ -2,6 +2,7 @@
 # A long-lived brain on an installed build of a commit.
 #
 #   dev/serve NAME PORT [HARNESS-BRAIN FLAG...]
+#   dev/serve NAME PORT --follow CHAT [HARNESS-BRAIN FLAG...]
 #
 # Runs this clone's HEAD (a tree with uncommitted changes is refused) as
 # the durable user unit harness-NAME.service on
@@ -40,13 +41,31 @@
 #   rm ~/.config/systemd/user/harness-NAME.service
 # Reaching a brain through Cloudflare's
 # tunnel and Access, from a phone: demos/deploy/README.md.
+#
+# --follow CHAT makes the brain follow green main: it starts the brain as
+# above if its unit doesn't run (if it does, it relaunches nothing), then
+# installs the user timer harness-NAME-follow.timer, which runs
+# dev/follow NAME PORT every 2 minutes, in harness.slice at the lowest
+# CPU and IO priority, waking CHAT, the loop's holder in this brain. It
+# copies dev/follow to ~/.local/share/agent-harness/NAME/follow, so the
+# timer runs no clone's copy: run it again after changing dev/follow.
+# What it deployed and why it held: dev/follow's top comment. To remove it:
+#   systemctl --user disable --now harness-NAME-follow.timer
+#   rm ~/.config/systemd/user/harness-NAME-follow.{timer,service} \
+#      ~/.local/share/agent-harness/NAME/follow
 set -euo pipefail
 
 die() { echo "dev/serve: $*" >&2; exit 1; }
 
-[[ $# -ge 2 ]] || die "usage: dev/serve NAME PORT [HARNESS-BRAIN FLAG...]"
+[[ $# -ge 2 ]] || die "usage: dev/serve NAME PORT [--follow CHAT] [HARNESS-BRAIN FLAG...]"
 name=$1 port=$2
 shift 2
+follow=
+if [[ ${1:-} == --follow ]]; then
+    [[ -n ${2:-} ]] || die "--follow takes the chat to wake, the loop's holder"
+    follow=$2
+    shift 2
+fi
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "NAME is lowercase letters, digits and -: $name"
 [[ $port =~ ^[0-9]+$ ]] || die "PORT is a number: $port"
 
@@ -54,6 +73,44 @@ repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$repo"
 unit=harness-$name.service
 home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
+
+# The follower's units, running a copy of dev/follow.
+follow() {
+    local units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+    mkdir -p "$units"
+    cp dev/follow "$home/$name/follow"
+    cat >"$units/harness-$name-follow.service" <<EOF
+[Unit]
+Description=Relaunch the brain $name onto green main (dev/follow)
+
+[Service]
+Type=oneshot
+Slice=harness.slice
+Nice=19
+IOSchedulingClass=idle
+ExecStart=$home/$name/follow $name $port
+Environment=FOLLOW_WAKE=$follow
+EOF
+    cat >"$units/harness-$name-follow.timer" <<EOF
+[Unit]
+Description=Follow green main with the brain $name every 2 minutes
+
+[Timer]
+OnActiveSec=0
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl --user daemon-reload
+    systemctl --user enable --now "harness-$name-follow.timer"
+    echo "$name follows green main: journalctl --user -u harness-$name-follow"
+}
+
+if systemctl --user -q is-active "$unit" && [[ -n $follow ]]; then
+    follow
+    exit 0
+fi
 
 if systemctl --user -q is-active "$unit"; then
     pid=$(systemctl --user show -p MainPID --value "$unit")
@@ -78,6 +135,7 @@ for _ in $(seq 120); do
     source=$(curl -s --max-time 2 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source 2>/dev/null) || true
     if [[ $source == "$commit" ]]; then
         echo "$name runs $commit at $url"
+        [[ -z $follow ]] || follow
         exit 0
     fi
     systemctl --user -q is-active "$unit" || break
