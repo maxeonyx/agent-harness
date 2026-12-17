@@ -4,13 +4,14 @@
 use std::time::Duration;
 
 use ::windows::Win32::Foundation::{HWND, LPARAM};
-use ::windows::Win32::System::Threading::GetCurrentThreadId;
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetForegroundWindow,
+    EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
     SetForegroundWindow, ShowWindow,
 };
-use ::windows::Win32::System::Threading::AttachThreadInput;
 use ::windows::core::BOOL;
 
 use super::{allow, build};
@@ -39,25 +40,30 @@ pub fn raise(title: &str) -> String {
         );
     }
     // SAFETY: plain calls on a window handle; a stale one only fails them.
-    // Windows lets only the foreground's thread move the foreground, so the
-    // keeper joins its input for the call and leaves at once.
-    unsafe {
+    // Windows moves the foreground only for the process that had the last
+    // input, so the keeper first sends a mouse move of no distance.
+    let raised = unsafe {
         if IsIconic(window).as_bool() {
             let _ = ShowWindow(window, SW_RESTORE);
         }
-        let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
-        let ours = GetCurrentThreadId();
-        let joined = theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
-        let raised = SetForegroundWindow(window).as_bool();
-        if joined {
-            let _ = AttachThreadInput(ours, theirs, false);
-        }
-        if !raised {
-            flash(window);
-        }
+        let still = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    ..Default::default()
+                },
+            },
+        };
+        SendInput(&[still], size_of::<INPUT>() as i32);
+        SetForegroundWindow(window).as_bool()
+    };
+    if !raised {
+        flash(window);
     }
     format!(
-        "raised the Edge window of {title:?}; foreground was {before}, now {}",
+        "{} the Edge window of {title:?}; foreground was {before}, now {}",
+        if raised { "raised" } else { "Windows refused to raise, so flashed," },
         allow::foreground()
     )
 }
