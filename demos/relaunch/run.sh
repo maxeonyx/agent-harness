@@ -12,8 +12,8 @@
 #   1. `main`, after a good build is merged: rehearsed, opened as a
 #      candidate, watched for 3 min;
 #   then `previous`, back to the build before it, though that lacks some
-#   of main; then, refused at once with nothing built: a commit that lacks
-#   some of main, and one no branch has;
+#   of main; then, refused at once with nothing built: a commit off main
+#   that lacks some of it, and one no branch has;
 #   2. one whose --check fails: refused at rehearsal with its gate: line;
 #   3. one whose page throws as it loads: refused at rehearsal, naming the
 #      exception headless Chrome saw;
@@ -107,8 +107,9 @@ step "back to previous"
 relaunch previous "" "took over from $good"
 runs
 
-step "refused with nothing built: a commit that lacks some of main, and one no branch has"
-relaunch "$base" "" "$base does not contain"
+step "refused with nothing built: a commit off main that lacks some of it, and one no branch has"
+off=$(variant "$base" "" "" "demo: off main")
+relaunch "$off" "" "$off is not on main"
 unpushed=$(git -C "$work/clone" commit-tree -m "demo: never pushed" "$good^{tree}" | cut -c1-12)
 relaunch "$unpushed" ""
 
