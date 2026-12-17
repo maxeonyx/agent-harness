@@ -23,6 +23,17 @@
 # an old clone's pinned toolchain just to clean: such a clone is reported
 # and left.
 #
+# "Nobody is using it" reads /proc, so it can't see a build inside a
+# container or a box with its own PID namespace, or another user's
+# processes: the hour's grace is all that protects those.
+#
+# A brain relaunches from its own source clone,
+# ~/.local/share/agent-harness/NAME/source, which this never scans; the
+# clone dev/serve was run from is on main, so only the week's rule frees it.
+#
+# If gh can't list a repo's PRs, the run still frees what the other rules
+# allow, then exits 1, so the timer's unit shows as failed.
+#
 # install copies this script to ~/.local/share/agent-harness/reclaim, so
 # the timer runs no clone's copy; run install again after changing it.
 # Its runs: journalctl --user -u harness-reclaim.service
@@ -96,25 +107,30 @@ github_repo() {
   git -C "$1" remote get-url origin 2>/dev/null | sed -nE 's#^(git@github\.com:|https://github\.com/)([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//'
 }
 
-# "BRANCH STATE" for every PR of a repo, newest first; once per repo.
+# Lists the "BRANCH STATE" of every PR of a clone's repo, newest first,
+# once per repo. Runs in reclaim's own shell, not a $(…), so the list and
+# a failure outlive the call.
 declare -A prs=()
-pr_states() {
-  local repo=$1
-  if [[ -z ${prs[$repo]+set} ]]; then
+load_prs() {
+  local repo
+  repo=$(github_repo "$1")
+  if [[ -n $repo && -z ${prs[$repo]+set} ]]; then
     if ! prs[$repo]=$(gh pr list -R "$repo" --state all --limit 2000 --json headRefName,state \
       --jq '.[] | "\(.headRefName) \(.state)"' 2>&1); then
       echo "warning: can't list $repo's PRs, so only merges into origin/main and age count: ${prs[$repo]}" >&2
       prs[$repo]=
+      failed=1
     fi
   fi
-  printf '%s\n' "${prs[$repo]}"
 }
 
 # Why the clone's target is stale, or nothing if it isn't.
 stale_because() {
   local clone=$1 idle=$2 branch repo states
   branch=$(git -C "$clone" symbolic-ref --short -q HEAD || true)
-  if git -C "$clone" rev-parse -q --verify origin/main >/dev/null &&
+  # A clone on main sitting on an older commit is a reviewer's or a
+  # brain's source, not finished work: only age frees it.
+  if [[ $branch != main ]] && git -C "$clone" rev-parse -q --verify origin/main >/dev/null &&
     [[ $(git -C "$clone" rev-parse HEAD) != $(git -C "$clone" rev-parse origin/main) ]] &&
     git -C "$clone" merge-base --is-ancestor HEAD origin/main; then
     echo "its HEAD is merged into origin/main"
@@ -122,7 +138,7 @@ stale_because() {
   fi
   repo=$(github_repo "$clone")
   if [[ -n $branch && $branch != main && -n $repo ]]; then
-    states=$(pr_states "$repo" | awk -v b="$branch" '$1 == b { print $2 }')
+    states=$(printf '%s\n' "${prs[$repo]}" | awk -v b="$branch" '$1 == b { print $2 }')
     # An open PR on the branch outranks an older closed one.
     grep -qx OPEN <<<"$states" && states=
     case ${states%%$'\n'*} in
@@ -144,6 +160,9 @@ reclaim() {
       [[ -d $d ]] && dirs+=("$d")
     done
   fi
+  if [[ -f $installed && $(realpath "$0") != "$installed" ]] && ! cmp -s "$0" "$installed"; then
+    echo "warning: the timer runs an older or different copy, $installed: run dev/reclaim install" >&2
+  fi
   held=$(held_paths)
   local clones=()
   for d in "${dirs[@]}"; do clones+=("${d%/}"/*); done
@@ -152,6 +171,7 @@ reclaim() {
     bytes=$(du -sB1 "$clone/target" | cut -f1)
     size=$(numfmt --to=iec "$bytes")
     idle=$(idle_for "$clone")
+    load_prs "$clone"
     why=$(stale_because "$clone" "$idle")
     if [[ -z $why ]]; then
       echo "keep  $size $clone: not stale (branch not merged, changed $((idle / 3600)) hours ago)"
