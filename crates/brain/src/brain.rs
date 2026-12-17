@@ -156,6 +156,8 @@ pub struct Brain {
     /// When the loop last looked for a wake: a time after which what the
     /// brain shows changes with no new fact.
     woke: Timestamp,
+    /// When each pending `wake` falls due, read from its input once.
+    due: HashMap<CallId, Timestamp>,
     /// When the brain last asked for the plan's usage itself, while the
     /// account's limit held every task.
     checked: Option<Instant>,
@@ -291,6 +293,7 @@ impl Brain {
             links: HashMap::new(),
             attached: 1,
             woke: now(),
+            due: HashMap::new(),
             checked: None,
             cold: HashMap::new(),
             requests: HashMap::new(),
@@ -346,6 +349,7 @@ impl Brain {
             }
             self.reap();
             self.work();
+            self.ring();
             self.wake();
             self.check_limit();
             self.report();
@@ -879,7 +883,7 @@ impl Brain {
             words: &words,
             ..carry
         };
-        let turn = render::carry(self.state(), &|v| self.value(v), task, &carry);
+        let turn = render::carry(self.state(), &|v| self.value(v), &local, task, &carry);
         let content = render::blocks(&turn.blocks);
         let compaction = Compaction {
             by,
@@ -1164,11 +1168,99 @@ impl Brain {
                 web::USAGE => self.read_usage(id, &call),
                 history::FIND | history::CONTEXT => self.history(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
+                meta::WAKE => self.set_wake(id, &call),
                 _ => self.spawn(id, &call),
             };
         }
         // The limb runs it from its row.
         self.fact(Fact::Call(id, CallEvent::Dispatched));
+    }
+
+    /// An agent's `wake`: dispatched and, as a call of its round, moved to
+    /// the background in one batch, or failed saying why. It settles when
+    /// it is due ([`Brain::ring`]).
+    fn set_wake(&mut self, id: CallId, call: &Call) {
+        let task = match call.caller {
+            Caller::Agent { task, .. } | Caller::Background { task, .. } => task,
+            _ => {
+                return self.fail_call(id, "Only an agent can set a wake.");
+            }
+        };
+        if self.state().task(task).is_some_and(Task::ends) {
+            return self.fail_call(id, "No wake set: you are being stopped.");
+        }
+        let set = self.state().call(id).expect("a call to dispatch").made.at;
+        match meta::wake(&self.value(call.input), set) {
+            Ok(wake) => {
+                self.due.insert(id, wake.due);
+                let mut facts = vec![Fact::Call(id, CallEvent::Dispatched)];
+                if matches!(call.caller, Caller::Agent { .. }) {
+                    facts.push(Fact::Call(id, CallEvent::Backgrounded));
+                }
+                let batch = Batch {
+                    values: Vec::new(),
+                    facts,
+                };
+                self.answer(id, batch);
+            }
+            Err(why) => self.fail_call(id, &format!("No wake set: {why}.")),
+        }
+    }
+
+    /// Settle every `wake` that has fallen due, saying why it was set, and
+    /// every one its owner stopped or that is stopping with its owner. One
+    /// that fell due while no brain ran settles at the first look after.
+    fn ring(&mut self) {
+        let now = now();
+        let state = self.state();
+        let wakes: Vec<(CallId, ValueId, Timestamp, bool)> = (state.open_calls())
+            .filter(|(_, r)| r.call.tool == meta::WAKE && r.dispatched.is_some())
+            .filter(|(_, r)| r.limb.and_then(|l| state.resolve(l)) == Some(self.brain))
+            .map(|(id, r)| {
+                let owner = state.call_owner(id).and_then(|t| state.task(t));
+                let stopped = r.abandoned || owner.is_some_and(Task::ends);
+                (id, r.call.input, r.made.at, stopped)
+            })
+            .collect();
+        for (id, input, set, stopped) in wakes {
+            if stopped {
+                self.due.remove(&id);
+                let outcome = Outcome::Interrupted { partial: None };
+                self.fact(Fact::Call(id, CallEvent::Settled(outcome)));
+                continue;
+            }
+            if self.due.get(&id).is_some_and(|due| *due > now) {
+                continue;
+            }
+            // Its input was checked when it was set, by this build or one
+            // before, so a wake that cannot be read is reported, not panicked.
+            let said = meta::wake(&self.value(input), set).map(|wake| {
+                let late = match now.0 - wake.due.0 > 10_000 {
+                    true => format!(" It fell due at {}.", local(wake.due)),
+                    false => String::new(),
+                };
+                let said = format!(
+                    "[harness] Your wake set at {} is due: {}{late}",
+                    local(set),
+                    wake.why
+                );
+                (wake.due, said)
+            });
+            match said {
+                Ok((due, _)) if due > now => {
+                    self.due.insert(id, due);
+                }
+                said => {
+                    self.due.remove(&id);
+                    let said = said
+                        .map(|(_, said)| words(&said))
+                        .map_err(|why| format!("This wake cannot be read: {why}."));
+                    let mut batch = Batch::default();
+                    settle(id, said, &mut batch);
+                    self.append(batch);
+                }
+            }
+        }
     }
 
     /// Run Max's call to the provider off the loop's thread, the way a
@@ -2252,6 +2344,7 @@ pub fn next(
         &render::Now {
             time: &time,
             window,
+            local: &local,
         },
     );
     if !turn.blocks.is_empty() {
