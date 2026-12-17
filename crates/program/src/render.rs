@@ -54,7 +54,8 @@ fn when(state: &State, task: &Task, delivered: &Delivered, mid_turn: bool) -> St
 }
 
 /// A new root of a role: the identity, the role prompt, each tool set's
-/// instructions, then the working directory's, in `system`; the tools its
+/// instructions (each one [`with`](Instruction::with) a set only if the
+/// root holds that set too), then the working directory's, in `system`; the tools its
 /// binding routes, each taking a [`summary`](summarised) last.
 pub struct NewRoot {
     pub root: Root,
@@ -74,7 +75,9 @@ pub fn root(
 ) -> Result<NewRoot, String> {
     let mut system = vec![text(identity), text(role), text(SUMMARY)];
     let mut observes = Vec::new();
-    let instructions = sets.iter().flat_map(|(_, set)| &set.instructions);
+    let held = |set: &String| sets.iter().any(|(_, s)| s.name == *set);
+    let instructions = (sets.iter().flat_map(|(_, set)| &set.instructions))
+        .filter(|i| i.with.as_ref().is_none_or(held));
     for instruction in instructions.chain(workdir) {
         system.push(text(&instruction.text));
         observes.push(instruction.observes.clone());

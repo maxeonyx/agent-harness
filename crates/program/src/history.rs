@@ -72,6 +72,7 @@ pub fn set(limb: LimbId) -> ToolSet {
         sight: Default::default(),
         name: SET.into(),
         instructions: vec![Instruction {
+            with: None,
             observes: Observation {
                 resource: ResourceKey::Limb {
                     limb,

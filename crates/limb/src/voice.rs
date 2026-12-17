@@ -580,6 +580,7 @@ impl Instance {
             sight: Default::default(),
             name: name.into(),
             instructions: vec![Instruction {
+                with: None,
                 observes: Observation {
                     resource: ResourceKey::Limb {
                         limb: self.voice.limb(),

@@ -294,6 +294,7 @@ and returns at once: the agent that started you gets their results with yours.",
         sight: Default::default(),
         name: SET.into(),
         instructions: vec![Instruction {
+            with: None,
             observes: Observation {
                 resource: ResourceKey::Limb {
                     limb,

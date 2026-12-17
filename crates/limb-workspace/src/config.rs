@@ -2,7 +2,9 @@
 //! holds.
 //!
 //! Its instructions are his `CLAUDE.md` and the index of his skills, from
-//! his config directory (`~/.claude`); `skill` loads one skill and observes
+//! his config directory (`~/.claude`). The parts of `CLAUDE.md` for an
+//! agent that talks with him ([`FACING`] to [`EVERY`]) go only to a task
+//! that holds the [`limb::MAX`] set. `skill` loads one skill and observes
 //! the version it returned. It looks again every [`LOOK`] and after each
 //! call, so when Max edits a skill, his `CLAUDE.md` or the skills it
 //! offers, the set describes itself again and every context that read the
@@ -36,6 +38,14 @@ const LOOK: Duration = Duration::from_secs(2);
 /// The file of Max's own instructions, relative to the directory, and the
 /// name of the resource it is among the set's instructions.
 const INSTRUCTIONS: &str = "CLAUDE.md";
+
+/// The line in `CLAUDE.md` after which its text is for an agent that talks
+/// with Max, until [`EVERY`]. The same file is every other harness's, whole,
+/// so the split is marked in it rather than made with a second file.
+const FACING: &str = "<!-- For agents that talk with me -->";
+
+/// The line after which its text is for every agent again.
+const EVERY: &str = "<!-- For every agent -->";
 
 /// The resource name of the skills index among the set's instructions.
 const INDEX: &str = "skills";
@@ -119,16 +129,29 @@ impl ToolSet for Config {
         let skills = self.skills();
         let mut instructions = Vec::new();
         if let Ok(own) = fs::read_to_string(root.join(INSTRUCTIONS)) {
+            let observes = Observation {
+                resource: self.key(INSTRUCTIONS),
+                version: Version::Is(Digest::of(own.as_bytes())),
+            };
+            let (every, facing) = split(&own);
             instructions.push(Instruction {
-                observes: Observation {
-                    resource: self.key(INSTRUCTIONS),
-                    version: Version::Is(Digest::of(own.as_bytes())),
-                },
-                text: format!("Max's own instructions, for every agent:\n\n{own}"),
+                observes: observes.clone(),
+                text: format!("Max's own instructions, for every agent:\n\n{every}"),
+                with: None,
             });
+            if !facing.is_empty() {
+                instructions.push(Instruction {
+                    observes,
+                    text: format!(
+                        "Max's own instructions, for an agent that talks with him:\n\n{facing}"
+                    ),
+                    with: Some(limb::MAX.into()),
+                });
+            }
         }
         if let Some(index) = index(&skills) {
             instructions.push(Instruction {
+                with: None,
                 observes: Observation {
                     resource: self.key(INDEX),
                     version: Version::Is(Digest::of(index.as_bytes())),
@@ -336,6 +359,27 @@ fn change(resource: ResourceKey, version: Version) -> Fact {
         content: None,
         wakes: false,
     })
+}
+
+/// Max's instructions split into those for every agent and those for an
+/// agent that talks with him, each without the marker lines and with no
+/// run of blank lines where a part was taken out.
+fn split(own: &str) -> (String, String) {
+    let (mut every, mut facing) = (Vec::new(), Vec::new());
+    let mut to_facing = false;
+    for line in own.lines() {
+        match line.trim() {
+            FACING => to_facing = true,
+            EVERY => to_facing = false,
+            _ if to_facing => facing.push(line),
+            _ => every.push(line),
+        }
+    }
+    let join = |mut lines: Vec<&str>| {
+        lines.dedup_by(|a, b| a.trim().is_empty() && b.trim().is_empty());
+        lines.join("\n").trim().to_owned()
+    };
+    (join(every), join(facing))
 }
 
 /// The skills index: each skill offered and when to load it; none when
