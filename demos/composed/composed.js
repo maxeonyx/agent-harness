@@ -5,12 +5,12 @@
 // Across, each life is a block: its dots on one upright line, and the
 // blocks of the lives that grow from its dots beside that line, packed
 // against what is already there by per-row contours (Reingold-Tilford over
-// rows). The children of one dot take sides in turn, starting on the side
-// its life's bag deals it (today's `bag`), so a life's spawns stay
-// balanced; on each side the newest child goes innermost, so an older one
-// still running passes outside it and their starts don't cross. A child's
-// line runs up to the row below the dot it grew from; a result read by the
-// life it grew from is kept clear down to the row that reads it.
+// rows). The newest child goes innermost, so an older one still running
+// passes outside it and their starts don't cross, and each takes the side
+// where it sits nearer the line, or, when neither is, the side its life's
+// bag deals it (today's `bag`). A child's line runs up to the row below
+// the dot it grew from; a result read by the life it grew from is kept
+// clear down to the row that reads it.
 //
 // A block's arrangement is a function of its own dots' rows (relative to
 // its top in the past, to the band's top in the band), their widths, the
@@ -176,8 +176,12 @@ export class Composer {
     return key;
   }
 
-  // A block's own dots and line, then its children packed either side:
-  // its contour, and each child's offset across.
+  // A block's own dots and line, then its children packed either side,
+  // newest first, so the newest sits innermost and an older one still
+  // running passes outside it. Each takes the side where it sits nearer
+  // the line by more than MIN_DX, or else the side its dot's bag deals it
+  // (a dot's children in turn). Its contour, and each child's offset
+  // across.
   arrange(k) {
     const A = new Contour();
     for (const v of k.own) {
@@ -186,21 +190,19 @@ export class Composer {
     }
     const start = k.parent ? (k.top === BAND ? { band: true, r: 0 } : { band: false, r: 0 }) : slotOf(k.first, k.top);
     A.span(start, this.end(k), -LINE_HALF, LINE_HALF);
-    const pos = new Map(k.own.map((v, i) => [v, i])), sides = [[], []];
-    const byFrom = new Map();
-    for (const c of k.kids) (byFrom.get(c.from) ?? byFrom.set(c.from, []).get(c.from)).push(c);
-    for (const [v, cs] of byFrom) {
-      const p = pos.get(v), s0 = bag(k.id, Math.floor(p / BAG))[p % BAG];
-      cs.forEach((c, j) => sides[(j % 2 ? -s0 : s0) > 0 ? 1 : 0].push(c));
+    const pos = new Map(k.own.map((v, i) => [v, i])), turn = new Map(), deal = new Map();
+    for (const c of k.kids) {
+      const p = pos.get(c.from), j = turn.get(c.from) ?? 0, s0 = bag(k.id, Math.floor(p / BAG))[p % BAG];
+      turn.set(c.from, j + 1);
+      deal.set(c, j % 2 ? -s0 : s0);
     }
     const dx = new Map();
-    for (const [i, side] of [[1, 1], [0, -1]]) {
-      for (const c of sides[i].reverse()) {
-        const C = c.memo.contour, s = c.top === BAND ? 0 : c.top - k.top;
-        const d = A.clear(C, s, side);
-        A.merge(C, s, d);
-        dx.set(c, d);
-      }
+    for (let i = k.kids.length - 1; i >= 0; i--) {
+      const c = k.kids[i], C = c.memo.contour, s = c.top === BAND ? 0 : c.top - k.top;
+      const r = A.clear(C, s, 1), l = A.clear(C, s, -1);
+      const d = r < -l - MIN_DX ? r : -l < r - MIN_DX ? l : deal.get(c) > 0 ? r : l;
+      A.merge(C, s, d);
+      dx.set(c, d);
     }
     return { contour: A, dx };
   }
@@ -227,11 +229,9 @@ export class Composer {
 
   // The layout as layout.js gives it: each node's centre, y = 0 on the
   // present row, and each edge's line. A line runs through a point on each
-  // row it crosses: a life's own line and a start straight down its
-  // life's, so a start bends just below the dot it grew from; a result
-  // read by the life it grew from straight down its own life's, bending
-  // just above the dot that reads it; any other line straight from end to
-  // end. Rows are today's heights: each as tall as its tallest node plus
+  // row it crosses: a life's own line straight down, any other line
+  // straight from end to end, so a change of column is spread over every
+  // gap the line crosses. Rows are today's heights: each as tall as its tallest node plus
   // 17, and apart enough that no line between two rows runs flatter than
   // FLAT.
   laid() {
@@ -256,9 +256,7 @@ export class Composer {
     for (const v of this.order) tall[v.row] = Math.max(tall[v.row] ?? 0, v.n.along);
     for (const e of edges) {
       const { v, d } = e, n = v.row - d.row;
-      const x = e.kind === "life" || e.kind === "grow" || e.kind === "branch" ? () => v.x
-        : e.kind === "fade" && v.life === d.life.parent ? () => d.x
-        : (r) => d.x + ((v.x - d.x) * (r - d.row)) / n;
+      const x = e.kind === "life" ? () => v.x : (r) => d.x + ((v.x - d.x) * (r - d.row)) / n;
       e.mid = [];
       for (let r = d.row + 1; r < v.row; r++) e.mid.push({ x: x(r), row: r });
       let px = d.x;

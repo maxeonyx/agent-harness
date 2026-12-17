@@ -11,7 +11,7 @@
 #                  finish and deepening of the past, what each cost and
 #                  what moved
 #   measures.txt   graph-upright's measure.mjs on the snapshot: A today's,
-#                  B composed
+#                  B composed; the run stops there if B misses its bars
 #   map-*.png      every area, today's (left) beside composed (right), on a
 #                  desktop and a phone, whole, at its top and at its bottom
 #                  (graph-upright's shots.mjs, drawn by this clone's page)
@@ -32,9 +32,7 @@ build=$dir/5a0430e
 out=$dir/composed
 mkdir -p "$out"
 node "$here/replay.mjs" "$build/areas.json" "$repo/crates/face-web/src/page/layout.js" "$out" | tee "$out/replay.txt"
-# measure.mjs exits 1 when B misses graph-upright's bars, which here are
-# numbers to read, not a failure of the run.
-node "$repo/demos/graph-upright/measure.mjs" "$build/areas.json" "$repo/crates/face-web/src/page/layout.js" "$here/composed.js" | tee "$out/measures.txt" || true
+node "$repo/demos/graph-upright/measure.mjs" "$build/areas.json" "$repo/crates/face-web/src/page/layout.js" "$here/composed.js" | tee "$out/measures.txt"
 cd "$repo/demos/graph-upright"
 for size in desktop phone; do
   for at in whole top bottom; do
