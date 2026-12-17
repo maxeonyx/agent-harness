@@ -76,6 +76,13 @@
 //!   camera --> blobs
 //! ```
 //!
+//! **Nothing runs while nothing shown changes.** The page reads the clock
+//! in one place (`page/clock.js`), which wakes once, at the earliest instant
+//! something shown flips: a label's next step, a fold falling due, the
+//! link's deadline. Nothing polls. The map's layout is a function of its
+//! graph, never of the clock, and the blobs' frame loop runs only while a
+//! blob in view moves: a change out of view asks for no frame.
+//!
 //! A chat is found by what was said in it (`/find?q=<words>`), read off
 //! the fold the same way.
 //!
