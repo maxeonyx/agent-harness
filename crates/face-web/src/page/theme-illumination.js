@@ -434,7 +434,7 @@ function vineRun(ctx, run, L, pg, gold, r, birds) {
 
 // ---- Penwork: red and blue hairlines with beads and feathered spirals --------------------------
 
-function penRun(ctx, run, L, pg, gold, r, birds) {
+function penRun(ctx, run, L, pg, _gold, r, birds) {
   const { P, U } = L, [ca, cb] = pg.pen, o = 1.1 * U, [s0, s1] = span(run, P);
   const spiral = (x, y, a, len, curl, col) => {
     const pts = tendril(x, y, a, len, curl, 30), sd = Math.sign(curl);
@@ -506,7 +506,7 @@ function initial(ctx, scene, L, pg, letter, r) {
   }
 
   // The letter, fitted to the field.
-  const [mc, mg] = sheet();
+  const [, mg] = sheet();
   mg.font = `800 100px "Grenze Gotisch", serif`;
   const m = mg.measureText(letter);
   const sc = (fs * (pen ? 0.62 : 0.78)) / Math.max(1, m.actualBoundingBoxLeft + m.actualBoundingBoxRight, m.actualBoundingBoxAscent + m.actualBoundingBoxDescent);
@@ -597,7 +597,7 @@ function punch(ctx, x, y, s, U, P) {
 }
 
 // A coloured field diapered: a lozenge lattice in a lighter tone with a white trefoil in each.
-function diaper(ctx, x, y, s, col, U, P) {
+function diaper(ctx, x, y, s, _col, U, P) {
   const sp = Math.max(6 * U, 0.17 * P);
   ctx.save();
   ctx.beginPath(); ctx.rect(x, y, s, s); ctx.clip();

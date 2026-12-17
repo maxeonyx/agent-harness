@@ -261,7 +261,7 @@ export function blocksOf(e) {
 
 // `only` draws part of a message: its tool results ("results"), or all
 // but them ("words").
-function entry(s, into, e, index, t, parent, only) {
+function entry(s, into, e, _index, t, parent, only) {
   if (e.role === "root") { into.append(rootEntry(e)); return; }
   const blocks = blocksOf(e);
   // What the harness sent: each block as whoever wrote it, by the face's
@@ -667,8 +667,8 @@ function toolRow(s, b, t) {
   return row;
 }
 function unsummarised(input, wrapped) {
-  const { summary, ...rest } = input;
-  if (wrapped && rest.input && typeof rest.input === "object") { const { summary, ...inner } = rest.input; rest.input = inner; }
+  const { summary: _summary, ...rest } = input;
+  if (wrapped && rest.input && typeof rest.input === "object") { const { summary: _summary, ...inner } = rest.input; rest.input = inner; }
   return rest;
 }
 // What the provider's web search or fetch found, in the row of its use.
@@ -869,7 +869,7 @@ function result(s, b, stopped) {
 // The names of the members a spawn's input starts: its forks, resumes and
 // fresh agents by role, or, in a record from before, its one list of tasks.
 function memberNames(input) {
-  const { brief, quotes, ...roles } = input.start || {};
+  const { brief: _brief, quotes: _quotes, ...roles } = input.start || {};
   return [...(input.tasks || []), ...(input.fork || []), ...Object.values(roles).flat()].map((x) => x.name)
     .concat((input.resume || []).map((x) => x.agent));
 }

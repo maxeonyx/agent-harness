@@ -456,7 +456,7 @@ function teeth(S, rng) {
 
 // A bolt and nut with its washer, the thread drawn as the convention draws it.
 function bolt(S, rng) {
-  const R = S.R, k = S.k, d0 = 0.16 * R, hh = 0.3 * R, hw = 0.4 * R, end = 2.2 * R, nut = rng.range(1.45, 1.6) * R;
+  const R = S.R, d0 = 0.16 * R, hh = 0.3 * R, hw = 0.4 * R, end = 2.2 * R, nut = rng.range(1.45, 1.6) * R;
   const hex = (d, x0) => {
     erase(d, rectPath([x0, -hw, hh, 2 * hw]));
     pen(d, S, "heavy"); box(d, x0, -hw, hh, 2 * hw);

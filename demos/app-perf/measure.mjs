@@ -252,7 +252,7 @@ async function open(tab, label) {
     if (msg.method === "Network.webSocketFrameReceived") { bytes.ws = (bytes.ws ?? 0) + msg.params.response.payloadData.length; bytes.wsFrames = (bytes.wsFrames ?? 0) + 1; }
   };
   listeners.add(onNet);
-  const { r: { events }, top, incl } = await profiled(S, () => traced(async () => {
+  const { r: { events }, top } = await profiled(S, () => traced(async () => {
     await S("Page.navigate", { url: `${link.url}/` });
     // Until the map is drawn and the view handled (up to 5 minutes, as a
     // weak network takes), then a quiet second.

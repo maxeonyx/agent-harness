@@ -1,0 +1,631 @@
+#!/usr/bin/env node
+// The gate: the cheap checks, run before a hand-off and, with --all, by CI.
+//
+//   dev/check                     what the branch changes against its merge
+//                                 base with origin/main, plus uncommitted work
+//   dev/check --all               everything (what CI runs)
+//   dev/check --update-baselines  rewrite dev/check.baseline to today's counts;
+//                                 a count that grows shows under `weakened`
+//
+// Each step is named, timed and shown against its budget, and the steps run
+// side by side. A step with nothing to check in the change says so. Two
+// reports never fail: `weakened` lists what the change adds that loosens a
+// check, for the PR to justify, and `size` counts its changed lines. Each run
+// appends a line to ~/.local/state/agent-harness/checks.jsonl: the commit,
+// whether the tree was dirty, the arguments, and each step's result and time.
+//
+// Types: `deno check` runs non-strict over the whole page, since a change to
+// one module can break its importers, and for the same reason over all the
+// Node scripts (`.mjs`) under dev/ and demos/ when one changed. Unknown names, missing exports and
+// unresolved modules fail at once; the other errors, mostly properties of
+// untyped values, are counted by file and code against dev/check.baseline,
+// and a count may only go down. deno.json leaves out
+// three of deno lint's recommended rules: `no-window` and `no-import-prefix`
+// are conventions of Deno's runtime, and this code runs in browsers and Node;
+// `require-await` would have dropped `async` from functions whose callers
+// rely on a rejected promise rather than a throw.
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, normalize, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const PAGE = "crates/face-web/src/page/";
+const BASELINE = "dev/check.baseline";
+const INSTALL = "nix profile install nixpkgs#deno nixpkgs#shellcheck nixpkgs#gitleaks";
+
+// Seconds each step should take warm; a step over it is shown, not failed.
+const BUDGETS = {
+  "rust-fmt": 5,
+  "rust-lint": 45,
+  "js-lint": 5,
+  "js-types": 20,
+  shell: 30,
+  literals: 2,
+  secrets: 15,
+  names: 2,
+};
+
+// Codes that are always wrong in the page: a name, export or module that
+// doesn't exist (#360 was one).
+const TYPES_NEVER = new Set(["TS2304", "TS2552", "TS2305", "TS2614", "TS2307"]);
+
+// What `literals` refuses in crates/, dev/ and roles/: the environment is read
+// at the edges, never written into the source.
+const LITERALS = [
+  { pattern: /\b(mx-hv-mj|mc-wsl-fd)\b/, what: "the name of one of Max's machines" },
+  { pattern: /\b(mclarke|maxwell\.clarke)\b/, what: "a user name on one of Max's machines" },
+  { pattern: /(?<![\w.~$-])\/home\/[\w.-]/, what: "a path under /home" },
+  { pattern: /(?<![\w.~$-])\/tmp\b/, what: "/tmp" },
+];
+
+// Where a literal belongs. Each entry is one line, so `weakened` sees one added.
+const LITERAL_EXCEPTIONS = [
+  { file: "dev/check", what: "*", why: "the patterns themselves" },
+  { file: "crates/limb-transcripts/fixtures/", what: "*", why: "transcripts as another machine recorded them" },
+  { file: "crates/limb-transcripts/src/opencode.rs", what: "/tmp", why: "a session run in /tmp is told apart by that path" },
+];
+
+// Rust's lints and format depend on these beyond the crates' own sources.
+const RUST_GLOBAL = new Set(["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", "rustfmt.toml", ".cargo/config.toml"]);
+
+const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
+
+// Paths the plans name before they are built. The task that builds one
+// removes it here; `names` says when one exists.
+const PLANNED = ["dev/build", "dev/follow", "dev/long", "dev/reclaim", "dev/signals", "demos/relaunch-midwork", "demos/scenarios", "roles/reviewer.md"];
+
+// --- the edges: the command line, git, and the tools ---
+
+class MissingTool extends Error {}
+
+function run(cmd, args, { env } = {}) {
+  return new Promise((done, fail) => {
+    const child = spawn(cmd, args, {
+      cwd: ROOT,
+      env: { ...process.env, NO_COLOR: "1", ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "", err = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("error", (e) =>
+      fail(e.code === "ENOENT" ? new MissingTool(`${cmd} is not installed. Install it: ${installLine(cmd)}`) : e)
+    );
+    child.on("close", (code) => done({ code, out, err }));
+  });
+}
+
+function installLine(cmd) {
+  return ["cargo", "rustfmt"].includes(cmd)
+    ? "rustup (https://rustup.rs), which installs the toolchain rust-toolchain.toml pins"
+    : INSTALL;
+}
+
+async function git(...args) {
+  const { code, out, err } = await run("git", args);
+  if (code !== 0) throw new Error(`git ${args.join(" ")} failed (exit ${code}):\n${err}`);
+  return out;
+}
+
+function parseArgs(argv) {
+  const known = new Set(["--all", "--update-baselines"]);
+  const unknown = argv.filter((a) => !known.has(a));
+  if (unknown.length > 0) {
+    throw new Error(`dev/check doesn't take ${unknown.join(" ")}. It takes --all and --update-baselines; its top comment says what each does.`);
+  }
+  return { all: argv.includes("--all"), updateBaselines: argv.includes("--update-baselines") };
+}
+
+async function readChange() {
+  const base = (await run("git", ["merge-base", "origin/main", "HEAD"])).out.trim();
+  if (base === "") {
+    throw new Error("dev/check compares the branch with origin/main, which this clone doesn't have or shares no history with. Run `git fetch origin main` and try again.");
+  }
+  const [status, untracked, diff, numstat, head, dirty, tracked] = await Promise.all([
+    git("diff", "--name-status", "--no-renames", "-z", base),
+    git("ls-files", "--others", "--exclude-standard", "-z"),
+    git("diff", "-U0", "--no-renames", base),
+    git("diff", "--numstat", "--no-renames", base),
+    git("rev-parse", "HEAD"),
+    git("status", "--porcelain"),
+    git("ls-files", "-z"),
+  ]);
+  const fields = status.split("\0").filter((f) => f !== "");
+  const changed = [], deleted = [];
+  for (let i = 0; i < fields.length; i += 2) (fields[i] === "D" ? deleted : changed).push(fields[i + 1]);
+  const fresh = untracked.split("\0").filter((f) => f !== "");
+  const committed = (await git("log", "--format=%H", `${base}..HEAD`)).split("\n").filter((l) => l !== "");
+  return {
+    base,
+    head: head.trim(),
+    dirty: dirty.trim() !== "",
+    committed: committed.length,
+    changed: [...changed, ...fresh],
+    deleted,
+    untracked: fresh,
+    diff: diff + fresh.map(asAddedDiff).join(""),
+    numstat,
+    files: [...tracked.split("\0").filter((f) => f !== "" && existsSync(join(ROOT, f))), ...fresh],
+  };
+}
+
+function asAddedDiff(file) {
+  const text = readText(file);
+  if (text === undefined) return "";
+  return `+++ b/${file}\n@@ -0,0 +1 @@\n` + text.split("\n").map((l) => `+${l}`).join("\n") + "\n";
+}
+
+// A file's text, or undefined when it is binary or gone.
+function readText(file) {
+  const path = join(ROOT, file);
+  if (!existsSync(path) || !statSync(path).isFile()) return undefined;
+  const bytes = readFileSync(path);
+  return bytes.includes(0) ? undefined : bytes.toString("utf8");
+}
+
+// --- pure decisions over the change ---
+
+const vendored = JSON.parse(readFileSync(join(ROOT, "deno.json"), "utf8")).lint.exclude;
+
+function isVendored(file) {
+  return vendored.includes(file);
+}
+
+function underAny(file, dirs) {
+  return dirs.some((d) => file.startsWith(d));
+}
+
+function crateOf(file, crates) {
+  return crates.find((c) => file.startsWith(c.dir + "/"));
+}
+
+// The workspace's crates, and for each the crates that depend on it.
+function crateGraph(metadata) {
+  const crates = metadata.packages.map((p) => ({
+    name: p.name,
+    dir: relative(ROOT, dirname(p.manifest_path)),
+    deps: p.dependencies.filter((d) => d.path !== undefined).map((d) => d.name),
+  }));
+  const dependents = new Map(crates.map((c) => [c.name, []]));
+  for (const c of crates) for (const d of c.deps) dependents.get(d)?.push(c.name);
+  return { crates, dependents };
+}
+
+function affectedCrates(paths, { crates, dependents }) {
+  const touched = paths
+    .filter((f) => f.endsWith(".rs") || f.endsWith("/Cargo.toml"))
+    .map((f) => crateOf(f, crates)?.name)
+    .filter((n) => n !== undefined);
+  const affected = new Set();
+  const visit = (name) => {
+    if (affected.has(name)) return;
+    affected.add(name);
+    for (const d of dependents.get(name)) visit(d);
+  };
+  touched.forEach(visit);
+  return [...affected].sort();
+}
+
+function isNodeScript(file) {
+  return file.endsWith(".mjs") && underAny(file, ["dev/", "demos/"]);
+}
+
+function isShellScript(file) {
+  if (!underAny(file, ["dev/", "demos/"])) return false;
+  if (file.endsWith(".sh")) return true;
+  const text = readText(file);
+  return text !== undefined && /^#!.*\b(ba|da)?sh\b/.test(text.split("\n", 1)[0]);
+}
+
+// `deno check`'s text output, as one entry a diagnostic.
+function parseTypeErrors(output) {
+  const found = [], graph = [];
+  let current;
+  for (const line of output.split("\n")) {
+    const head = line.match(/^(TS\d+) \[ERROR\]: (.*)$/);
+    // Related information ("The last overload is declared here") comes as its own
+    // line, its message indented: it belongs to the diagnostic before it.
+    if (head !== null && /^\s/.test(head[2])) {
+      current = { related: true };
+      continue;
+    }
+    if (head !== null) {
+      current = { code: head[1], message: head[2] };
+      found.push(current);
+      continue;
+    }
+    const at = line.match(/^\s+at (file:\/\/\S+):(\d+):(\d+)$/);
+    if (at !== null && current !== undefined && current.file === undefined) {
+      current.file = relative(ROOT, fileURLToPath(at[1]));
+      current.line = Number(at[2]);
+      current.col = Number(at[3]);
+      continue;
+    }
+    if (/^error: /.test(line) && !/^error: Type checking failed/.test(line)) graph.push(line);
+  }
+  return { found, graph };
+}
+
+function countByFileAndCode(errors) {
+  const counts = new Map();
+  for (const e of errors) {
+    const key = `${e.file} ${e.code}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function parseBaseline(text) {
+  const counts = new Map();
+  for (const line of (text ?? "").split("\n")) {
+    if (line.startsWith("#") || line.trim() === "") continue;
+    const [file, code, n] = line.trim().split(/\s+/);
+    counts.set(`${file} ${code}`, Number(n));
+  }
+  return counts;
+}
+
+function formatBaseline(counts, denoVersion) {
+  const lines = [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([key, n]) => `${key} ${n}`);
+  return [
+    "# Type errors that may only go down, by file and code: `deno check` in dev/check's js-types.",
+    `# Written by dev/check --update-baselines with ${denoVersion}.`,
+    ...lines,
+    "",
+  ].join("\n");
+}
+
+// The diff as added and removed lines, each with its file and new line number.
+function parseDiff(diff) {
+  const lines = [];
+  let file, line = 0;
+  for (const text of diff.split("\n")) {
+    if (text.startsWith("+++ ")) {
+      file = text === "+++ /dev/null" ? undefined : text.slice(6);
+      continue;
+    }
+    if (text.startsWith("--- ")) {
+      if (text !== "--- /dev/null") file ??= text.slice(6);
+      continue;
+    }
+    if (text.startsWith("diff --git ")) {
+      file = text.split(" b/").slice(-1)[0];
+      continue;
+    }
+    const hunk = text.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
+    if (hunk !== null) {
+      line = Number(hunk[1]);
+      continue;
+    }
+    if (text.startsWith("+")) lines.push({ file, line: line++, added: true, text: text.slice(1) });
+    else if (text.startsWith("-")) lines.push({ file, line, added: false, text: text.slice(1) });
+  }
+  return lines;
+}
+
+const WEAKENING = [
+  { test: (l) => l.file.endsWith(".rs") && /#!?\[\s*(allow|expect)\s*\(/.test(l.text), what: "a lint allowed" },
+  { test: (l) => l.file.endsWith(".rs") && /#\[\s*ignore\b/.test(l.text), what: "a test ignored" },
+  { test: (l) => /(^|\/)Cargo\.toml$/.test(l.file) && /=\s*(\{[^}]*level\s*=\s*)?"(allow|warn)"/.test(l.text), what: "a lint level lowered" },
+  { test: (l) => ["clippy.toml", "rustfmt.toml", "deno.json", ".gitleaks.toml", ".gitleaksignore"].includes(l.file), what: "a checker's configuration changed" },
+  { test: (l) => /deno-lint-ignore|eslint-disable/.test(l.text), what: "a JS lint ignored" },
+  { test: (l) => /@ts-(ignore|expect-error|nocheck)/.test(l.text), what: "a type error ignored" },
+  { test: (l) => /shellcheck\s+disable/.test(l.text), what: "a shellcheck rule disabled" },
+  { test: (l) => /gitleaks:allow/.test(l.text), what: "a secret allowed" },
+  { test: (l) => l.file === "dev/check" && /\bwhy:/.test(l.text), what: "a literal exception", own: true },
+  { test: (l) => l.file === "dev/check" && /^\s*("?[\w-]+"?): \d+,$/.test(l.text), what: "a step's budget", own: true },
+  { test: (l) => l.file.startsWith("demos/") && /\|\|\s*true\b/.test(l.text), what: "a demo ignoring a failure" },
+  { test: (l) => l.file === "dev/check" && /^const PLANNED\b/.test(l.text), what: "the paths names lets be missing", own: true },
+];
+
+function weakened(change, baseBaseline, baseline) {
+  const lines = parseDiff(change.diff);
+  const found = [];
+  for (const l of lines.filter((l) => l.added)) {
+    // dev/check's own source spells out every pattern here: only its own rules apply to it.
+    const rule = WEAKENING.find((w) => (l.file !== "dev/check" || w.own) && w.test(l));
+    if (rule !== undefined) found.push(`${l.file}:${l.line}: ${rule.what}: ${l.text.trim()}`);
+  }
+  const before = parseBaseline(baseBaseline);
+  for (const [key, n] of parseBaseline(baseline)) {
+    const was = before.get(key) ?? 0;
+    if (n > was) found.push(`${BASELINE}: the baseline grew: ${key} ${was} -> ${n}`);
+  }
+  const rowsNow = new Set(lines.filter((l) => l.added && l.file === "demos/README.md").map((l) => demoRowName(l.text)));
+  for (const l of lines.filter((l) => !l.added && l.file === "demos/README.md")) {
+    const name = demoRowName(l.text);
+    if (name !== undefined && !rowsNow.has(name)) found.push(`demos/README.md: a demo's row removed: ${name}`);
+  }
+  for (const l of lines.filter((l) => !l.added && l.file === "demos/scenarios")) {
+    found.push(`demos/scenarios:${l.line}: a scenario removed: ${l.text.trim()}`);
+  }
+  const gone = new Set(change.deleted.filter((f) => f.startsWith("demos/")).map((f) => f.split("/").slice(0, 2).join("/")));
+  for (const demo of gone) if (!existsSync(join(ROOT, demo))) found.push(`${demo}: a demo deleted`);
+  return found;
+}
+
+function size(change) {
+  let lines = 0;
+  for (const row of change.numstat.split("\n").filter((r) => r !== "")) {
+    const [added, removed, file] = row.split("\t");
+    if (file === "Cargo.lock" || isVendored(file) || added === "-") continue;
+    lines += Number(added) + Number(removed);
+  }
+  for (const file of change.untracked) if (!isVendored(file)) lines += readText(file)?.split("\n").length ?? 0;
+  return lines;
+}
+
+function demoRowName(line) {
+  const m = line.match(/^\|\s*(\w[\w.-]*)/);
+  return m === null || m[1] === "Demo" ? undefined : m[1];
+}
+
+// Relative links, and repo paths in backticks, that don't resolve; `dev/`
+// commands that aren't executable.
+function brokenNames(doc, text, topLevel) {
+  const found = [];
+  text.split("\n").forEach((line, i) => {
+    const at = `${doc}:${i + 1}`;
+    for (const m of line.matchAll(/\]\(([^)\s]+)\)/g)) {
+      const target = m[1].split("#")[0];
+      if (target === "" || /^[a-z][a-z+.-]*:/i.test(target)) continue;
+      if (!existsSync(join(ROOT, dirname(doc), decodeURI(target)))) found.push(`${at}: the link to ${m[1]} doesn't resolve`);
+    }
+    for (const m of line.matchAll(/`([^`\n]+)`/g)) {
+      const path = m[1].split(/\s/)[0].replace(/[,:;.]$/, "");
+      const segments = path.split("/").filter((s) => s !== "");
+      if (!topLevel.has(segments[0]) || segments.length < 2 && !path.includes(".")) continue;
+      if (/[*?{}<>…$~]|\.\.\./.test(path) || segments.some((s) => /^[A-Z][A-Z0-9_]*$/.test(s))) continue;
+      const full = join(ROOT, path);
+      if (!existsSync(full)) {
+        if (PLANNED.includes(path)) continue;
+        found.push(`${at}: \`${path}\` doesn't exist`);
+      } else if (segments[0] === "dev" && segments.length === 2 && readText(path)?.startsWith("#!") && (statSync(full).mode & 0o111) === 0) {
+        if (m[1].startsWith(path + " ") || m[1] === path) found.push(`${at}: \`${path}\` is named as a command but isn't executable`);
+      }
+    }
+  });
+  return found;
+}
+
+function demosAgainstRows(readme, files) {
+  const rows = new Set(readme.split("\n").map(demoRowName).filter((n) => n !== undefined));
+  // A demo is a directory; a script at the top of demos/ may have a row too,
+  // or be a helper the demos share.
+  const inDemos = files.filter((f) => f.startsWith("demos/")).map((f) => f.split("/").slice(1));
+  const dirs = new Set(inDemos.filter((p) => p.length > 1).map((p) => p[0]));
+  const scripts = new Set(inDemos.filter((p) => p.length === 1).map((p) => p[0].replace(/\.(sh|mjs)$/, "")));
+  return [
+    ...[...rows].filter((r) => !dirs.has(r) && !scripts.has(r)).map((r) => `demos/README.md: the row ${r} names no demo under demos/`),
+    ...[...dirs].filter((d) => !rows.has(d)).map((d) => `demos/${d}/: has no row in demos/README.md`),
+  ];
+}
+
+// --- the steps ---
+
+function none(note) {
+  return { status: "none", problems: [], note };
+}
+
+function result(problems, note) {
+  return { status: problems.length === 0 ? "ok" : "fail", problems, note };
+}
+
+const STEPS = {
+  async "rust-fmt"({ all, paths }) {
+    if (!all && !paths.some((f) => f.endsWith(".rs") || RUST_GLOBAL.has(f))) return none("no Rust changed");
+    const { code, out, err } = await run("cargo", ["fmt", "--all", "--check"]);
+    if (code === 0) return result([]);
+    const diffs = [...out.matchAll(/^Diff in (\S+?):(\d+):/gm)].map((m) => `${relative(ROOT, m[1])}:${m[2]}: not formatted (cargo fmt --all fixes it)`);
+    return result(diffs.length > 0 ? diffs : [(err + out).trim()]);
+  },
+
+  async "rust-lint"({ all, paths }) {
+    const global = all || paths.some((f) => RUST_GLOBAL.has(f));
+    const metadata = await run("cargo", ["metadata", "--format-version", "1", "--no-deps", "--locked"]);
+    if (metadata.code !== 0) return result([`cargo metadata failed:\n${metadata.err}`]);
+    const graph = crateGraph(JSON.parse(metadata.out));
+    const crates = global ? graph.crates.map((c) => c.name) : affectedCrates(paths, graph);
+    if (crates.length === 0) return none("no Rust changed");
+    const scope = global ? ["--workspace"] : crates.flatMap((c) => ["-p", c]);
+    const clippy = (args) => run("cargo", ["clippy", "--locked", "--message-format=short", ...args, "--", "-D", "warnings"]);
+    // One at a time: two cargo commands on one target directory wait on its lock anyway.
+    const runs = [await clippy(["--all-targets", ...scope])];
+    if (crates.includes("harness-face-tab")) runs.push(await clippy(["-p", "harness-face-tab", "--target", "wasm32-unknown-unknown"]));
+    const problems = runs.filter((r) => r.code !== 0).flatMap((r) => {
+      const lines = r.err.split("\n").filter((l) => /^[^\s:]+:\d+:\d+: (error|warning)/.test(l));
+      return lines.length > 0 ? lines : [r.err.trim().split("\n").slice(-20).join("\n")];
+    });
+    return result(problems, global ? "the whole workspace" : crates.join(" "));
+  },
+
+  async "js-lint"({ all, paths }) {
+    const lintable = (f) => /\.(m?js)$/.test(f) && underAny(f, [PAGE, "dev/", "demos/"]) && !isVendored(f);
+    const files = paths.filter(lintable);
+    const whole = all || paths.includes("deno.json");
+    if (!whole && files.length === 0 && !paths.includes("dev/check")) return none("no JavaScript changed");
+    const runs = [];
+    if (whole || files.length > 0) runs.push(run("deno", ["lint", "--json", ...(whole ? [] : files)]));
+    // dev/check has no extension, so deno lint is told what it is.
+    if (whole || paths.includes("dev/check")) runs.push(run("deno", ["lint", "--json", "--ext=js", "dev/check"]));
+    const problems = [];
+    for (const { code, out, err } of await Promise.all(runs)) {
+      const report = JSON.parse(out);
+      for (const d of report.diagnostics) {
+        problems.push(`${relative(ROOT, d.filename.replace(/^file:\/\//, ""))}:${d.range.start.line}:${d.range.start.col + 1}: ${d.code}: ${d.message}`);
+      }
+      for (const e of report.errors) problems.push(`${relative(ROOT, e.file_path)}: ${e.message}`);
+      if (code !== 0 && report.diagnostics.length === 0 && report.errors.length === 0) problems.push(err.trim() || `deno lint failed (exit ${code}) and reported nothing`);
+    }
+    return result(problems);
+  },
+
+  async "js-types"({ all, paths, files, updateBaselines }) {
+    const whole = all || updateBaselines || paths.includes("deno.json") || paths.includes(BASELINE);
+    const page = whole || paths.some((f) => f.startsWith(PAGE) && f.endsWith(".js"));
+    // A script's change can break the scripts that import it, so one changed
+    // script checks them all.
+    const scripts = whole || paths.some(isNodeScript) ? files.filter(isNodeScript) : [];
+    if (!page && scripts.length === 0) return none("no page module or Node script changed");
+    const programs = [];
+    if (page) programs.push(readdirSync(join(ROOT, PAGE)).filter((f) => f.endsWith(".js")).map((f) => PAGE + f).filter((f) => !isVendored(f)));
+    if (scripts.length > 0) programs.push(scripts);
+    const checkedFiles = new Set(programs.flat());
+    const [version, ...checks] = await Promise.all([run("deno", ["--version"]), ...programs.map((p) => run("deno", ["check", ...p]))]);
+    const parsed = checks.map((c) => ({ ...c, ...parseTypeErrors(c.out + c.err) }));
+    const found = parsed.flatMap((c) => c.found), graph = parsed.flatMap((c) => c.graph);
+    // Vendored modules are copies, never edited, so their errors aren't ours.
+    const ours = found.filter((e) => !isVendored(e.file));
+    const where = (e) => `${e.file}:${e.line}:${e.col}: ${e.code}: ${e.message}`;
+    const problems = [...graph, ...ours.filter((e) => TYPES_NEVER.has(e.code)).map(where)];
+    const counts = countByFileAndCode(ours.filter((e) => !TYPES_NEVER.has(e.code)));
+    const baseline = parseBaseline(readText(BASELINE));
+    for (const [key, n] of counts) {
+      const allowed = baseline.get(key) ?? 0;
+      if (n <= allowed) continue;
+      const [file, code] = key.split(" ");
+      problems.push(`${file}: ${n} of ${code}, where ${BASELINE} allows ${allowed}:`);
+      problems.push(...ours.filter((e) => e.file === file && e.code === code).map((e) => `  ${where(e)}`));
+    }
+    for (const c of parsed) if (c.code !== 0 && c.found.length === 0 && c.graph.length === 0) problems.push((c.err || c.out).trim());
+    const lower = [...baseline].filter(([key, n]) => checkedFiles.has(key.split(" ")[0]) && (counts.get(key) ?? 0) < n);
+    if (updateBaselines) {
+      // A count that grows shows under `weakened`, for the PR to justify.
+      const blocking = [...graph, ...ours.filter((e) => TYPES_NEVER.has(e.code)).map(where)];
+      if (blocking.length > 0) return result(blocking, `${BASELINE} left as it was: fix these first`);
+      writeFileSync(join(ROOT, BASELINE), formatBaseline(counts, version.out.split("\n")[0]));
+      return result([], `${BASELINE} rewritten`);
+    }
+    if (lower.length > 0) {
+      problems.push(`${BASELINE} can go down (${lower.map(([k, n]) => `${k} ${n} -> ${counts.get(k) ?? 0}`).join(", ")}): run dev/check --update-baselines and commit it, so the count can't climb back`);
+    }
+    return result(problems, `${ours.length} counted`);
+  },
+
+  async shell({ all, paths }) {
+    const scripts = paths.filter(isShellScript);
+    if (scripts.length === 0) return none(all ? "no shell scripts" : "no shell script changed");
+    const { code, out, err } = await run("shellcheck", ["-S", "error", "-f", "gcc", ...scripts]);
+    if (code === 0) return result([], `${scripts.length} scripts`);
+    const lines = out.split("\n").filter((l) => l.trim() !== "");
+    return result(lines.length > 0 ? lines : [err.trim()]);
+  },
+
+  async literals({ paths }) {
+    const problems = [];
+    for (const file of paths.filter((f) => underAny(f, ["crates/", "dev/", "roles/"]) && !isVendored(f))) {
+      const text = readText(file);
+      if (text === undefined) continue;
+      text.split("\n").forEach((line, i) => {
+        for (const { pattern, what } of LITERALS) {
+          const hit = line.match(pattern);
+          if (hit === null) continue;
+          if (LITERAL_EXCEPTIONS.some((e) => file.startsWith(e.file) && (e.what === "*" || e.what === hit[0]))) continue;
+          problems.push(`${file}:${i + 1}: ${what} (${hit[0]}); read it from the environment at the edge instead: ${line.trim().slice(0, 120)}`);
+        }
+      });
+    }
+    return result(problems);
+  },
+
+  async secrets({ all, change }) {
+    const flags = ["--no-banner", "--redact", "--exit-code", "0", "--report-format", "json", "--report-path", "-", "-l", "error"];
+    const scans = [];
+    if (all) {
+      // A clone made with --filter=blob:none fetches each old blob as gitleaks
+      // reads it, which takes half an hour; one backfill fetches them in seconds.
+      if ((await run("git", ["config", "remote.origin.promisor"])).out.trim() === "true") await git("backfill");
+      scans.push(run("gitleaks", ["git", ...flags, "--log-opts=HEAD", "."]));
+    }
+    else if (change.committed > 0) scans.push(run("gitleaks", ["git", ...flags, `--log-opts=${change.base}..HEAD`, "."]));
+    scans.push(run("gitleaks", ["git", ...flags, "--staged", "."]));
+    scans.push(run("gitleaks", ["git", ...flags, "--pre-commit", "."]));
+    for (const file of change.untracked) scans.push(run("gitleaks", ["dir", ...flags, file]));
+    const problems = [];
+    for (const { code, out, err } of await Promise.all(scans)) {
+      if (code !== 0) {
+        problems.push(`gitleaks failed (exit ${code}): ${err.trim()}`);
+        continue;
+      }
+      for (const f of JSON.parse(out === "" ? "[]" : out)) {
+        const commit = f.Commit === "" ? "uncommitted" : `commit ${f.Commit.slice(0, 8)}`;
+        problems.push(`${f.File}:${f.StartLine}: ${f.Description} (${f.RuleID}, ${commit}). If it is a real secret, revoke it; it stays in git history.`);
+      }
+    }
+    return result([...new Set(problems)]);
+  },
+
+  async names({ files }) {
+    const topLevel = new Set(files.map((f) => f.split("/")[0]));
+    const problems = files.filter((f) => DOCS.test(f)).flatMap((doc) => brokenNames(doc, readText(doc) ?? "", topLevel));
+    problems.push(...PLANNED.filter((p) => existsSync(join(ROOT, p))).map((p) => `dev/check: ${p} exists now, so remove it from PLANNED`));
+    problems.push(...demosAgainstRows(readText("demos/README.md") ?? "", files));
+    return result(problems);
+  },
+};
+
+// --- the run ---
+
+async function timed(name, step, input) {
+  const start = performance.now();
+  let outcome;
+  try {
+    outcome = await step(input);
+  } catch (e) {
+    outcome = result([e instanceof MissingTool ? e.message : `${name} itself failed: ${e.stack}`]);
+  }
+  return { name, ...outcome, seconds: (performance.now() - start) / 1000 };
+}
+
+function report(change, args, results, weak, lines) {
+  const out = [];
+  const scope = args.all ? "everything" : `${change.changed.length + change.deleted.length} files changed since ${change.base.slice(0, 8)}, the merge base with origin/main`;
+  out.push(`dev/check on ${change.head.slice(0, 8)}${change.dirty ? " with uncommitted changes" : ""}: ${scope}`);
+  for (const r of results) {
+    const mark = { ok: "ok  ", fail: "FAIL", none: "–   " }[r.status];
+    const budget = BUDGETS[r.name];
+    const time = r.status === "none" ? "" : `${r.seconds.toFixed(1)} s of ${budget} s${r.seconds > budget ? " (over budget)" : ""}`;
+    out.push(`  ${mark} ${r.name.padEnd(10)} ${time}${r.note === undefined ? "" : `${time === "" ? "" : "  "}${r.note}`}`);
+    for (const p of r.problems) out.push(`         ${p.replaceAll("\n", "\n         ")}`);
+  }
+  out.push(weak.length === 0 ? "weakened: nothing" : "weakened (the PR says why for each):");
+  for (const w of weak) out.push(`  ${w}`);
+  out.push(`size: ${lines} changed lines${lines > 800 ? ", over 800: split the PR, or say in it why not" : ""}`);
+  const failed = results.filter((r) => r.status === "fail").map((r) => r.name);
+  out.push(failed.length === 0 ? "dev/check passed" : `dev/check failed: ${failed.join(", ")}`);
+  return out.join("\n");
+}
+
+function record(change, argv, results) {
+  const dir = join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local/state"), "agent-harness");
+  mkdirSync(dir, { recursive: true });
+  const line = {
+    at: new Date().toISOString(),
+    clone: ROOT,
+    commit: change.head,
+    dirty: change.dirty,
+    args: argv,
+    steps: results.map((r) => ({ name: r.name, result: r.status, seconds: Number(r.seconds.toFixed(2)) })),
+  };
+  appendFileSync(join(dir, "checks.jsonl"), JSON.stringify(line) + "\n");
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const args = parseArgs(argv);
+  const change = await readChange();
+  const paths = args.all ? change.files : change.changed;
+  const input = { ...args, paths: [...new Set(paths)].map(normalize), change, files: change.files };
+  const [results, baseBaseline] = await Promise.all([
+    Promise.all(Object.entries(STEPS).map(([name, step]) => timed(name, step, input))),
+    run("git", ["show", `${change.base}:${BASELINE}`]).then((r) => (r.code === 0 ? r.out : undefined)),
+  ]);
+  const weak = weakened(change, baseBaseline, readText(BASELINE));
+  console.log(report(change, args, results, weak, size(change)));
+  record(change, argv, results);
+  process.exitCode = results.some((r) => r.status === "fail") ? 1 : 0;
+}
+
+await main();

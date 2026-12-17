@@ -11,7 +11,7 @@ const { chromium } = await playwright();
 const b = await chromium.launch();
 try {
   const { page } = await open(b, { port: PORT, view: fs.readFileSync(VIEW, "utf8"), clock: +CLOCK });
-  const areas = await page.evaluate(() => M.graph.comps.map((c) => ({ name: M.shortName(c.root), ns: M.nodesOf(c) })));
+  const areas = await page.evaluate(() => window.M.graph.comps.map((c) => ({ name: window.M.shortName(c.root), ns: window.M.nodesOf(c) })));
   fs.writeFileSync(OUT, JSON.stringify(areas));
   console.log(`${areas.length} areas, ${areas.reduce((s, a) => s + a.ns.length, 0)} nodes -> ${OUT}`);
 } finally {

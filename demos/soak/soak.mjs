@@ -260,7 +260,7 @@ async function metrics(S) {
 }
 
 // Traces the tab for `s` seconds as it is, and reports what it did.
-async function idle(browser, S, l, prefix, s, limits) {
+async function idle(browser, l, prefix, s, limits) {
   const from = Date.now();
   const { events } = await traced(browser, () => wait(s * 1000));
   const c = counted(events, prefix), frames = l.since(from);
@@ -350,7 +350,7 @@ async function quick(browser, t, probe) {
   console.log("idle, panned off every node, ten agents streaming:");
   await panAway(t.S);
   await wait(3000);
-  await idle(browser, t.S, t.l, prefix, 30, true);
+  await idle(browser, t.l, prefix, 30, true);
 
   console.log("three spawns, one at a time:");
   const from = Date.now();
@@ -430,7 +430,7 @@ async function readTab() {
     const l = link(browser, sessionId);
     console.log(`${target.url}, ${await evaluate(S, "document.visibilityState")}:`);
     const prefix = new URL(target.url).origin;
-    const c = await idle(browser, S, l, prefix, secs, false);
+    const c = await idle(browser, l, prefix, secs, false);
     budget("tab-longest-task", c.longest, "ms");
     const m = await metrics(S);
     budget("tab-heap", m.heap, "MB");

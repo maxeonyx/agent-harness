@@ -215,7 +215,7 @@ function rowsAsServed() {
     const { mandate, legs, leg, ...rest } = row.Task;
     const task = { ...rest, mandate: createHash("sha256").update(JSON.stringify(mandate ?? null)).digest("hex") };
     if (!legs) return [[key, { Task: task }]];
-    return [[key, { Task: task }], [`legs:${task.id}`, { Legs: { leg, legs: legs.map((l) => ({ ...l, on: l.on.map(({ at, ...d }) => d) })) } }]];
+    return [[key, { Task: task }], [`legs:${task.id}`, { Legs: { leg, legs: legs.map((l) => ({ ...l, on: l.on.map(({ at: _at, ...d }) => d) })) } }]];
   };
   return (msg) => {
     if (!lean || !msg || !(msg.startsWith('{"View"') || msg.startsWith('{"Step"'))) return msg;
