@@ -504,6 +504,11 @@ pub type LimbUp = harness_substrate::Up<crate::schema::Harness, crate::live::Liv
 pub struct Instruction {
     pub text: String,
     pub observes: Observation,
+    /// A tool set the root must also hold for this piece to be in it:
+    /// Max's instructions for talking with him go only to a task that
+    /// holds [`MAX`]. In every root of its set's when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
 }
 
 /// One tool of a tool set.

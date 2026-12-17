@@ -652,6 +652,7 @@ impl Inner {
             sight: Default::default(),
             name: self.set.clone(),
             instructions: vec![Instruction {
+                with: None,
                 observes: Observation {
                     resource: ResourceKey::Limb {
                         limb: self.voice.limb(),
