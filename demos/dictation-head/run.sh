@@ -5,7 +5,7 @@
 # after the microphone does, as it can on Max's phone through the tunnel.
 # The box must start with the recording's first words, "This is the
 # harness's own compose box"; it fails, printing what the box holds, if
-# they are lost. Uses the dictation endpoint on the home brain's login.
+# they are lost. Uses the dictation endpoint on the machine's login.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 B=(--brain dictation-head)

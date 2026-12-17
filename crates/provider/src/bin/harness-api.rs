@@ -7,7 +7,7 @@
 //! harness-api POST /v1/messages body.json
 //! harness-api login            # prints the URL to sign in at
 //! harness-api login CODE         # the code claude.ai shows after it
-//! harness-api --login DB ...    # a brain's login other than the home brain's
+//! harness-api --login DB ...    # the login in DB, not the machine's
 //! ```
 //!
 //! The status and the response's headers go to stderr, the body to
@@ -42,7 +42,8 @@ fn run() -> Result<bool, String> {
             args.drain(..2);
             login
         }
-        _ => Login::home().map_err(|e| e.to_string())?,
+        _ => Login::shared(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+            .map_err(|e| e.to_string())?,
     };
     let (method, path, file) = match args.as_slice() {
         [l] if l == "login" => {

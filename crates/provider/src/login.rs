@@ -11,10 +11,12 @@
 //! never touched.
 //!
 //! **Internal state.** The tokens are a row of the `login` table in a
-//! brain's database, beside its records. Every brain on the machine uses
-//! the home brain's ([`Login::home`]) unless told another (`--login DB`),
-//! so Max signs in once. The table is not one of the store's: a build that
-//! does not know it leaves it alone.
+//! database. Every brain on the machine uses the machine's
+//! ([`Login::shared`]), a database of its own beside the brains, unless told
+//! another (`--login DB`), so Max signs in once whatever the brains are
+//! called. A database that is not there is signed out; only a sign-in makes
+//! it. In a brain's database, the table is not one of the store's: a build
+//! that does not know it leaves it alone.
 //!
 //! **Kept fresh.** An access token lasts about 8 hours; it is refreshed
 //! from a random point 1 to 2 hours before it expires, so the brains that
@@ -39,6 +41,7 @@
 //! What `begin` made (the PKCE verifier and state) waits in the row, so the
 //! two halves can run in different processes.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -118,12 +121,27 @@ struct Tokens {
 }
 
 impl Login {
-    /// The home brain's login, in `~/.local/share/agent-harness/home/brain.sqlite`.
-    pub fn home() -> Result<Login, LoginError> {
-        let home = std::env::var_os("HOME").ok_or(LoginError::Failed("HOME is not set".into()))?;
-        Ok(Login::at(
-            PathBuf::from(home).join(".local/share/agent-harness/home/brain.sqlite"),
-        ))
+    /// The machine's login, shared by every brain on it that names no
+    /// other: `login.sqlite` beside the machine's brains and builds, in
+    /// `$XDG_DATA_HOME/agent-harness`, else `$HOME/.local/share/agent-harness`.
+    /// The caller reads the two from its environment.
+    pub fn shared(
+        xdg_data_home: Option<OsString>,
+        home: Option<OsString>,
+    ) -> Result<Login, LoginError> {
+        let data = match (xdg_data_home, home) {
+            (Some(dir), _) if !dir.is_empty() => PathBuf::from(dir),
+            (_, Some(home)) if !home.is_empty() => PathBuf::from(home).join(".local/share"),
+            _ => {
+                return Err(LoginError::Failed(
+                    "neither XDG_DATA_HOME nor HOME is set, so the machine's login \
+                     (agent-harness/login.sqlite in the user's data directory) cannot be \
+                     found: name one with --login DB"
+                        .into(),
+                ));
+            }
+        };
+        Ok(Login::at(data.join("agent-harness/login.sqlite")))
     }
 
     /// The login kept in the database at `db`.
@@ -134,7 +152,11 @@ impl Login {
     /// Whether there are tokens: the harness is signed in, though the
     /// access token may be due for a refresh.
     pub fn signed_in(&self) -> Result<bool, LoginError> {
-        Ok(self.read(&self.open()?)?.is_some())
+        match self.open() {
+            Ok(db) => Ok(self.read(&db)?.is_some()),
+            Err(LoginError::SignedOut) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// The current access token, refreshed first if it is due, or why there
@@ -201,7 +223,7 @@ impl Login {
         let state = base64url(&random::<32>()?);
         let challenge =
             base64url(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
-        let db = self.open()?;
+        let db = self.create()?;
         db.execute_batch(TABLE).map_err(failed)?;
         db.execute(
             "UPDATE login SET verifier = ?, state = ?",
@@ -224,7 +246,13 @@ impl Login {
     /// Finish a sign-in with the code claude.ai showed Max (`CODE#STATE`,
     /// or the code alone).
     pub fn finish(&self, pasted: &str) -> Result<(), LoginError> {
-        let db = self.open()?;
+        let db = match self.open() {
+            Err(LoginError::SignedOut) => Err(LoginError::Failed(format!(
+                "no sign-in was started on {}: start one, then paste its code",
+                self.db.display()
+            ))),
+            db => db,
+        }?;
         let pending: Option<(String, String)> = db
             .query_row(
                 "SELECT verifier, state FROM login WHERE verifier IS NOT NULL",
@@ -364,8 +392,41 @@ impl Login {
         Ok(())
     }
 
+    /// The login's database, or [`LoginError::SignedOut`] if there is
+    /// none: nothing was ever signed in there. Only [`Login::create`] makes
+    /// one.
     fn open(&self) -> Result<Connection, LoginError> {
-        let db = Connection::open(&self.db).map_err(failed)?;
+        match self.db.try_exists() {
+            Ok(true) => self.connect(),
+            Ok(false) => Err(LoginError::SignedOut),
+            Err(e) => Err(LoginError::Failed(format!(
+                "cannot tell whether the login's database {} is there: {e}",
+                self.db.display()
+            ))),
+        }
+    }
+
+    /// The login's database, made with its directory if there is none, for
+    /// a sign-in.
+    fn create(&self) -> Result<Connection, LoginError> {
+        if let Some(dir) = self.db.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| {
+                LoginError::Failed(format!(
+                    "cannot make {} for the login's database: {e}",
+                    dir.display()
+                ))
+            })?;
+        }
+        self.connect()
+    }
+
+    fn connect(&self) -> Result<Connection, LoginError> {
+        let db = Connection::open(&self.db).map_err(|e| {
+            LoginError::Failed(format!(
+                "the login's database {} does not open: {e}",
+                self.db.display()
+            ))
+        })?;
         db.busy_timeout(Duration::from_secs(5)).map_err(failed)?;
         Ok(db)
     }
@@ -562,7 +623,9 @@ impl fmt::Display for LoginError {
         match self {
             LoginError::SignedOut => write!(
                 f,
-                "login: the harness is not signed in to claude.ai: sign in once"
+                "login: the harness is not signed in to claude.ai: sign in on its page \
+                 (Sign in), or from a clone of the harness with `cargo run -p harness-provider \
+                 --bin harness-api -- [--login DB] login`"
             ),
             LoginError::Failed(why) => write!(f, "login: {why}"),
         }
