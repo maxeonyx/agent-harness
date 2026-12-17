@@ -1,40 +1,72 @@
 #!/usr/bin/env bash
 # The standing uptime probe: every 10 s it appends one line to
 # ~/.local/state/agent-harness/uptime.log saying whether Max's harness is
-# up, as he would reach it, and what the machine was doing.
+# up, as he would reach it, and what the machine was doing; every 5
+# minutes it reads the brain's signals, and every 10 its repo's
+# protection, waking the loop's holder on what needs it.
 #
-#   dev/uptime-probe install [CHAT]   install it as the user timer
-#                              harness-uptime.timer, waking CHAT on failure
+#   dev/uptime-probe install BRAIN [CHAT]   install it as the user timer
+#                              harness-uptime.timer, for the brain BRAIN,
+#                              waking CHAT, the loop's holder
 #   dev/uptime-probe           probe once, appending a line (what the timer runs)
 #   dev/uptime-probe outages   print each run of failed probes in the log
 #   dev/uptime-probe press     dictate one press now, printing how it went
+#   dev/uptime-probe signals   read the brain's signals now, waking CHAT
+#                              (or printing what it would say) on new ones
 #
-# install copies this script to ~/.local/share/agent-harness/uptime-probe,
-# so the timer runs no clone's copy; run install again after changing it.
-# Stop it with: systemctl --user disable --now harness-uptime.timer
+# The brain is UPTIME_BRAIN (default home): a long-lived brain's name or a
+# test brain's unit, as dev/signals takes it; its port is the one its unit
+# serves on, and `act` is the one beside its harness-brain. The holder is
+# UPTIME_WAKE. install copies this script and dev/signals to
+# ~/.local/share/agent-harness/, so the timer runs no clone's copy; run
+# install again after changing either. Stop it with:
+#   systemctl --user disable --now harness-uptime.timer
 #
 # A line, in NZ time:
-#   2026-11-13 20:45:01 NZDT face=200/3ms dictation=true tunnel=302/116ms cloudflared=0 io=2.57/2.57 memory=0.00/0.00
-# face: the home brain's /wiring on :4320, status and latency (000 is no
-# answer within 5 s); dictation: whether that face can dictate; tunnel:
+#   2026-12-17 20:45:01 NZDT face=200/3ms dictation=true tunnel=302/116ms cloudflared=0 io=2.57/2.57 memory=0.00/0.00 cpu=23.09/0.00 compilers=3
+# face: the brain's /wiring, status and latency (000 is no answer within
+# 5 s); dictation: whether that face can dictate; tunnel:
 # https://harness.maxeonyx.com through cloudflared (Cloudflare Access's 302
-# is up); cloudflared: its ERR and WRN lines since the last probe;
-# io, memory: /proc/pressure avg10, some/full. Every 5 min the line ends
-# with press=: a real press of the microphone, 1 s of silence through the
-# face's /dictation to the transcription endpoint and back: ok/<ms>, or
-# fail/<what the relay said> (the brain's log has the whole error).
+# is up); cloudflared: its ERR and WRN lines since the last probe; io,
+# memory, cpu: /proc/pressure avg10, some/full; compilers: rustc processes
+# running. Every 5 min the line ends with press=: a real press of the
+# microphone, 1 s of silence through the face's /dictation to the
+# transcription endpoint and back: ok/<ms>, or fail/<what the relay said>
+# (the brain's log has the whole error).
 #
-# Installed with a CHAT (the uptime owner's task id), three failed
-# probes in a row (a single one is usually a tunnel blip) wake that
-# chat with `act 4320 say`, at most once a day, so it is woken only
-# when something is wrong. A say that fails (the brain is down) is
-# retried on the next failed probe.
+# It wakes the holder with `act PORT say`:
+# - after three failed probes in a row (a single one is usually a tunnel
+#   blip), at most once a day;
+# - at each press, once per cause: a page error, panic or provider refusal
+#   signature new to the brain's build (dev/signals), more than 5 defunct
+#   children, the disk over 85%, or a command of this script's own writing
+#   to stderr (kept in uptime-probe.err until then);
+# - every 10 min, once per state, when main's branch protection differs
+#   from what docs/dev-loop.md 2.1 sets, and, once it has matched, for each
+#   PR merged into main whose head lacked a green required check.
+# A say that fails (the brain is down) is retried at the next chance.
 set -euo pipefail
 
 state=~/.local/state/agent-harness
 log=$state/uptime.log
-installed=~/.local/share/agent-harness/uptime-probe
+installed=~/.local/share/agent-harness
 units=~/.config/systemd/user
+here=$(dirname "$(readlink -f "$0")")
+brain=${UPTIME_BRAIN:-home}
+repo=maxeonyx/agent-harness
+# Main's protection as docs/dev-loop.md 2.1 sets it, in protection()'s words.
+protected='checks=check,main-green admins=true'
+
+# The brain's unit, the port it serves on and the path of its harness-brain.
+unit() { [[ $brain == *.service ]] && echo "$brain" || echo "harness-$brain.service"; }
+exec_start() { systemctl --user show -p ExecStart --value "$(unit)"; }
+port() { exec_start | grep -oP -- '--port \K[0-9]+' | head -n 1 || true; }
+act() {
+  local exe
+  exe=$(exec_start | grep -oP 'path=\K\S+' | head -n 1)
+  local dir=${exe%/*}
+  if [ -x "$dir/act" ]; then echo "$dir/act"; else echo "$dir/examples/act"; fi
+}
 
 # Status and milliseconds of a GET of $1, and its body in the file $2.
 get() {
@@ -51,10 +83,12 @@ pressure() {
 
 probe() {
   mkdir -p "$state"
-  local body
+  exec 2>>"$state/uptime-probe.err"
+  local body port
+  port=$(port)
   body=$(mktemp "$state/wiring.XXXXXX")
-  local face tunnel dictation errors
-  face=$(get http://127.0.0.1:4320/wiring "$body" || true)
+  local face tunnel dictation errors compilers
+  face=$(get "http://127.0.0.1:${port:-0}/wiring" "$body" || true)
   dictation=$(jq -r '.dictation | if . == null then "unknown" else tostring end' "$body" 2>/dev/null || echo unknown)
   rm -f "$body"
   tunnel=$(get https://harness.maxeonyx.com/ /dev/null || true)
@@ -62,6 +96,7 @@ probe() {
   [ -e "$state/cloudflared.cursor" ] || since=(-n 0)
   errors=$(journalctl -u cloudflared.service --cursor-file="$state/cloudflared.cursor" "${since[@]}" \
     --no-pager -q -o cat | grep -cE ' (ERR|WRN) ' || true)
+  compilers=$(grep -lx rustc /proc/[0-9]*/comm 2>/dev/null | wc -l || true)
   local press=
   # Its file's mtime is the last press: the timer's ticks drift, so a
   # clock window could skip one.
@@ -70,29 +105,113 @@ probe() {
     press=" press=$(press)"
   fi
   echo "$(TZ=Pacific/Auckland date '+%F %T %Z') face=$face dictation=$dictation tunnel=$tunnel" \
-    "cloudflared=$errors io=$(pressure io) memory=$(pressure memory)$press" >>"$log"
-  if [ -n "${UPTIME_WAKE:-}" ] && tail -n 3 "$log" | awk "$up { exit 1 }"; then wake; fi
+    "cloudflared=$errors io=$(pressure io) memory=$(pressure memory) cpu=$(pressure cpu) compilers=$compilers$press" >>"$log"
+  if [ -n "${UPTIME_WAKE:-}" ] && tail -n 3 "$log" | awk "$up { exit 1 }"; then wake_outage; fi
+  if [ -n "$press" ]; then signals; fi
+  if [ -z "$(find "$state/protection.last" -mmin -10 2>/dev/null)" ]; then
+    touch "$state/protection.last"
+    protection
+  fi
 }
 
-# Wake $UPTIME_WAKE with the failing run, unless it was woken in the
-# last 24 h. The timeout keeps a stalled brain from holding up the
-# next probes.
-wake() {
+# Say $1 to the holder; fails if there is none or the brain doesn't take
+# it. The timeout keeps a stalled brain from holding up the next probes.
+say() {
+  [ -n "${UPTIME_WAKE:-}" ] || return 1
+  timeout 10 "$(act)" "$(port)" say "$UPTIME_WAKE" "From dev/uptime-probe, not Max: $1" >/dev/null 2>&1
+}
+
+# Wake the holder with the failing run, unless it was woken in the last 24 h.
+wake_outage() {
   [ -z "$(find "$state/wake.last" -mmin -1440 2>/dev/null)" ] || return 0
-  local act=~/.local/share/agent-harness/home/build/bin/act
-  timeout 10 "$act" 4320 say "$UPTIME_WAKE" "From dev/uptime-probe, not Max: the harness is failing probes: $(outages | tail -n 1)
-Run dev/uptime-probe outages, find the root cause, report it, and stop." \
-    >/dev/null 2>&1 && touch "$state/wake.last" || true
+  say "the harness is failing probes: $(outages | tail -n 1)
+Run dev/uptime-probe outages, find the root cause, report it, and stop." && touch "$state/wake.last" || true
 }
 
-# One press of the microphone on the home brain's face, as the page makes
-# it: ok/<ms> once the final text arrives, else fail/<why>, one word.
+# Wake the holder once for each of the causes on stdin, a line each:
+# KEY<tab>what to say, with $1, what to do, after them. Keys already
+# woken for are in $state/woken.
+wake_once() {
+  local woken=$state/woken keys=() lines=() key line
+  touch "$woken"
+  while IFS=$'\t' read -r key line; do
+    grep -Fxq "$key" "$woken" && continue
+    keys+=("$key")
+    lines+=("- $line")
+  done
+  [ ${#keys[@]} -gt 0 ] || return 0
+  local text
+  text="$(printf '%s\n' "${lines[@]}")
+$1"
+  if [ -z "${UPTIME_WAKE:-}" ]; then
+    echo "would wake the holder (UPTIME_WAKE is not set) with: $text"
+  elif say "$text"; then
+    printf '%s\n' "${keys[@]}" >>"$woken"
+  fi
+}
+
+# The brain's signals now, and this script's own errors since the last time.
+signals() {
+  local report errs=$state/uptime-probe.err
+  report=$("$here/signals" "$brain" --json) || { echo "dev/uptime-probe: dev/signals $brain failed" >&2; return 0; }
+  {
+    jq -r --arg brain "$brain" --arg day "$(date +%F)" '
+      .build as $build
+      | (.signals[] | select(.new and (.kind == "page error" or .kind == "panic" or .kind == "refusal"))
+        | "\($brain) \(.kind) \(.signature)\ta \(.kind) new to build \($build) of \($brain): \(.example)"),
+      (select((.now.defunct // 0) > 5)
+        | "\($brain) defunct \(.build)\t\(.now.defunct) defunct children of \($brain) on build \(.build)"),
+      (select(.disk.used > 85)
+        | "disk \($day)\tthe disk is \(.disk.used)% used (\(.disk.path))")
+    ' <<<"$report"
+    if [ -s "$errs" ]; then
+      printf 'stderr %s\tdev/uptime-probe'"'"'s own commands wrote to stderr: %s\n' \
+        "$(head -n 1 "$errs" | sed -E 's/[0-9]+/N/g')" "$(tail -n 3 "$errs" | tr '\n' ' ')"
+      : >"$errs"
+    fi
+  } | wake_once "Run dev/signals $brain, find the root cause, fix it or report it, and stop."
+}
+
+# Main's protection, compared with what 2.1 sets; once it has matched,
+# each PR merged since the last look whose head lacked a required check.
+protection() {
+  local now seen=$state/protection.seen
+  now=$(gh api "repos/$repo/branches/main/protection" --jq \
+    '"checks=\(.required_status_checks.contexts // [] | sort | join(",")) admins=\(.enforce_admins.enabled)"' \
+    2>/dev/null) || now=none
+  if [ "$now" != "$protected" ]; then
+    printf 'protection %s\tmain'"'"'s branch protection is now "%s", where docs/dev-loop.md 2.1 sets "%s". Unless a PR of yours announced it, set it back, and put it on Max'"'"'s review list.\n' \
+      "$now" "$now" "$protected" | wake_once "Find who changed it and why, and stop."
+    return 0
+  fi
+  sed -i '/^protection /d' "$state/woken" 2>/dev/null || true
+  local since
+  since=$(cat "$seen" 2>/dev/null || true)
+  date -u +%FT%TZ >"$seen"
+  [ -n "$since" ] || return 0
+  local number head required=${protected#checks=}
+  required=${required%% *}
+  gh pr list -R "$repo" --state merged --base main --limit 30 --json number,headRefOid,mergedAt \
+    --jq ".[] | select(.mergedAt > \"$since\") | \"\(.number) \(.headRefOid)\"" |
+    while read -r number head; do
+      local green
+      green=$( { gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | select(.state == "success") | .context'
+        gh api "repos/$repo/commits/$head/check-runs" --jq '.check_runs[] | select(.conclusion == "success") | .name'; } | sort -u)
+      local missing=()
+      for check in ${required//,/ }; do grep -Fxq "$check" <<<"$green" || missing+=("$check"); done
+      [ ${#missing[@]} -eq 0 ] || printf 'merge %s\thttps://github.com/%s/pull/%s merged without a green %s on its head. Put it on Max'"'"'s review list.\n' \
+        "$number" "$repo" "$number" "${missing[*]}"
+    done | wake_once "Find how it got past protection, and stop."
+}
+
+# One press of the microphone on the brain's face, as the page makes it:
+# ok/<ms> once the final text arrives, else fail/<why>, one word.
 press() {
-  NODE_NO_WARNINGS=1 node --input-type=module - <<'EOF' 2>/dev/null || echo fail/node
+  PORT=$(port) NODE_NO_WARNINGS=1 node --input-type=module - <<'EOF' 2>/dev/null || echo fail/node
 const t0 = Date.now();
 const done = (s) => { console.log(s.replace(/\s+/g, "_").slice(0, 200)); process.exit(0); };
 setTimeout(() => done("fail/timeout"), 15000);
-const ws = new WebSocket("ws://127.0.0.1:4320/dictation?rate=16000");
+const ws = new WebSocket(`ws://127.0.0.1:${process.env.PORT}/dictation?rate=16000`);
 ws.onopen = () => { for (let i = 0; i < 10; i++) ws.send(new Int16Array(1600).buffer); ws.send("stop"); };
 ws.onmessage = (m) => {
   const d = JSON.parse(m.data);
@@ -119,16 +238,18 @@ outages() {
 }
 
 install() {
-  mkdir -p "$(dirname "$installed")" "$units"
-  cp "$0" "$installed"
+  mkdir -p "$installed" "$units"
+  cp "$0" "$installed/uptime-probe"
+  cp "$here/signals" "$installed/signals"
   cat >"$units/harness-uptime.service" <<EOF
 [Unit]
 Description=Probe whether the harness is up, into $log
 
 [Service]
 Type=oneshot
-ExecStart=$installed
-Environment=UPTIME_WAKE=${1:-}
+ExecStart=$installed/uptime-probe
+Environment=UPTIME_BRAIN=$1
+Environment=UPTIME_WAKE=${2:-}
 EOF
   cat >"$units/harness-uptime.timer" <<EOF
 [Unit]
@@ -150,6 +271,7 @@ case ${1:-probe} in
   probe) probe ;;
   outages) outages ;;
   press) press ;;
-  install) install "${2:-}" ;;
-  *) echo "usage: $0 [install [CHAT]|outages|press]" >&2; exit 2 ;;
+  signals) signals ;;
+  install) [ -n "${2:-}" ] || { echo "usage: $0 install BRAIN [CHAT]" >&2; exit 2; }; install "$2" "${3:-}" ;;
+  *) echo "usage: $0 [install BRAIN [CHAT]|outages|press|signals]" >&2; exit 2 ;;
 esac

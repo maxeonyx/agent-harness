@@ -1,0 +1,247 @@
+#!/usr/bin/env node
+// A brain's health, by build: what its log says since its build opened,
+// against the build before, and what its processes and disk hold now.
+//
+//   dev/signals NAME|UNIT [--json]
+//
+// NAME is a long-lived brain (the unit harness-NAME.service); a UNIT is
+// named in full, as a test brain's harness-drive-NAME-CLONE.service is.
+// The log is the unit's output file when it writes to one (a test brain's
+// brain.log), else its journal, which outlives the brain, so this works
+// in a crash loop or with the brain down.
+//
+// A build opens with the line `harness-brain BUILD`, and runs until a line
+// names another. From the log it reads, by signature (the line with ids
+// and numbers made `H` and `N`): page errors, panics (by where), task
+// failures by cause, the provider's failed requests by status and message,
+// and other error lines by unit (the brain, each limb, systemd); and each
+// time the build opened. A signature no earlier build in the log had is
+// new. A refusal is a failed request with a 4xx status other than 401
+// (sign-in) and 429 (rate); usage limits and sign-outs end requests in
+// other ways. From /proc and the unit's cgroup, now: processes,
+// defunct children, memory and open files; and the disk's use.
+//
+// With --json it prints one object, which dev/uptime-probe reads.
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
+import { homedir } from "node:os";
+
+const usage = "usage: dev/signals NAME|UNIT [--json]";
+const args = process.argv.slice(2);
+const json = args.includes("--json");
+const names = args.filter((a) => a !== "--json");
+if (names.length !== 1 || names[0].startsWith("-")) fail(usage);
+const unit = names[0].endsWith(".service") ? names[0] : `harness-${names[0]}.service`;
+
+// Only the lines that can carry a signal; journalctl filters the rest out
+// before they are decoded, which makes reading weeks of journal take seconds.
+const wanted = String.raw`^(harness-brain|thread '|limb \S+: |\S+\.service: (Failed|Main process exited|Killing)|\s*[0-9.]+s \S+  .*( request failed| failing: | is past its deadline))`;
+
+const props = show(unit, ["ControlGroup", "MainPID", "WorkingDirectory", "StandardOutput"]);
+const file = /^(append|file|truncate):(.+)$/.exec(props.StandardOutput)?.[2];
+const lines = file === undefined ? journal(unit) : logFile(file);
+const report = { unit, ...byBuild(lines), now: processes(props), disk: disk(props.WorkingDirectory) };
+console.log(json ? JSON.stringify(report) : render(report));
+
+function fail(message) {
+  console.error(message);
+  process.exit(2);
+}
+
+function show(unit, properties) {
+  const out = execFileSync("systemctl", ["--user", "show", unit, ...properties.map((p) => `-p${p}`)], { encoding: "utf8" });
+  return Object.fromEntries(out.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+}
+
+// Each wanted line as { at, text, next }: its time in ms (null in a file,
+// whose lines carry none), and, for a panic, the line after it (its message).
+function journal(unit) {
+  const read = (extra) =>
+    execFileSync("journalctl", ["--user", "-u", unit, "--no-pager", "-q", "-o", "short-unix", ...extra], {
+      encoding: "utf8",
+      maxBuffer: 1 << 30,
+    });
+  const parse = (out) =>
+    out.split("\n").flatMap((l) => {
+      const m = /^(\d+\.\d+) \S+ \S+: (.*)$/.exec(l);
+      return m === null ? [] : [{ at: Math.round(Number(m[1]) * 1000), text: m[2] }];
+    });
+  const found = parse(read(["--case-sensitive=true", "-g", wanted]));
+  for (const line of found.filter((l) => panic(l.text) !== undefined)) {
+    // The message follows the panic in the same write, so within a second.
+    const around = parse(read(["--since", `@${line.at / 1000}`, "--until", `@${line.at / 1000 + 1}`]));
+    line.next = around[around.findIndex((l) => l.text === line.text) + 1]?.text;
+  }
+  return found;
+}
+
+function logFile(path) {
+  if (!existsSync(path)) return [];
+  const all = readFileSync(path, "utf8").split("\n");
+  const re = new RegExp(wanted);
+  return all.flatMap((text, i) => (re.test(text) ? [{ at: null, text, next: all[i + 1] }] : []));
+}
+
+function panic(text) {
+  return /^(?:limb \S+: )?thread '.*' panicked at (.+?):?$/.exec(text)?.[1];
+}
+
+// What one line says: { kind, signature, unit?, status? }, a build opening
+// ({ opened }), or nothing.
+function classify(text, next) {
+  const opened = /^harness-brain (\S+)$/.exec(text);
+  if (opened !== null) return { opened: opened[1] };
+  const where = panic(text);
+  if (where !== undefined) return { kind: "panic", signature: where, example: `panicked at ${where}: ${next ?? ""}` };
+  const page = /^harness-brain: page error in tab \S+ while (.*?): (.*)$/.exec(text);
+  if (page !== null) return { kind: "page error", signature: shape(page[2]), example: `while ${page[1]}: ${page[2]}` };
+  const fact = /^\s*[0-9.]+s \S+  (.*)$/.exec(text)?.[1];
+  if (fact !== undefined) {
+    // A call's line quotes its input, which may say anything.
+    if (/^.*?'s \S+( `[^`]*`)? made /.test(fact)) return undefined;
+    const request = /^.*?: request failed(?:, (\d+))?: (.*)$/.exec(fact);
+    if (request !== null) {
+      const status = request[1] === undefined ? null : Number(request[1]);
+      const refusal = status !== null && status >= 400 && status < 500 && status !== 401 && status !== 429;
+      return { kind: refusal ? "refusal" : "provider error", signature: `${status ?? "-"}: ${shape(request[2])}`, example: fact };
+    }
+    const failing = /^.*? (?:failing: (.*)|is past its (deadline))/.exec(fact);
+    if (failing !== null) return { kind: "task failure", signature: shape(failing[1] ?? "past its deadline"), example: fact };
+    return undefined;
+  }
+  if (/^harness-brain: (shut down|SIG\w+: shutting down|handed over)/.test(text)) return undefined;
+  const limb = /^limb (\S+): (.*)$/.exec(text);
+  if (limb !== null) return { kind: "error line", unit: `limb ${limb[1]}`, signature: shape(limb[2]), example: text };
+  const own = /^harness-brain: (.*)$/.exec(text);
+  if (own !== null) return { kind: "error line", unit: "brain", signature: shape(own[1]), example: text };
+  const systemd = /^\S+\.service: (.*)$/.exec(text);
+  if (systemd !== null) return { kind: "error line", unit: "systemd", signature: shape(systemd[1]), example: text };
+  return undefined;
+}
+
+function shape(text) {
+  return text.replace(/[0-9a-f]{8,}/g, "H").replace(/\d+/g, "N").slice(0, 200);
+}
+
+// The log cut into runs of one build; the last is this build's.
+function byBuild(lines) {
+  const runs = [];
+  for (const { at, text, next } of lines) {
+    const c = classify(text, next);
+    if (c === undefined) continue;
+    if (c.opened !== undefined && runs.at(-1)?.build !== c.opened) runs.push({ build: c.opened, since: at, opened: [], seen: new Map() });
+    if (runs.length === 0) runs.push({ build: null, since: at, opened: [], seen: new Map() });
+    const run = runs.at(-1);
+    if (c.opened !== undefined) {
+      run.opened.push(at);
+      continue;
+    }
+    const key = `${c.kind}\t${c.unit ?? ""}\t${c.signature}`;
+    const s = run.seen.get(key) ?? { ...c, count: 0, first: at };
+    s.count += 1;
+    run.seen.set(key, s);
+  }
+  const [now, before] = [runs.at(-1), runs.at(-2)];
+  if (now === undefined) return { build: null, since: null, opened: [], before: null, signals: [] };
+  const earlier = new Set(runs.slice(0, -1).flatMap((r) => [...r.seen.keys()]));
+  const keys = new Set([...now.seen.keys(), ...(before?.seen.keys() ?? [])]);
+  const signals = [...keys].map((key) => {
+    const s = now.seen.get(key) ?? before.seen.get(key);
+    return {
+      kind: s.kind,
+      ...(s.unit === undefined ? {} : { unit: s.unit }),
+      signature: s.signature,
+      example: s.example,
+      count: now.seen.get(key)?.count ?? 0,
+      before: before?.seen.get(key)?.count ?? 0,
+      new: now.seen.has(key) && !earlier.has(key),
+    };
+  });
+  return {
+    build: now.build,
+    since: now.since,
+    opened: now.opened,
+    before: before === undefined ? null : { build: before.build, since: before.since },
+    signals,
+  };
+}
+
+// The unit's processes now, and the defunct children of any of them.
+function processes({ ControlGroup: group }) {
+  if (group === "") return null;
+  const pids = cgroupPids(`/sys/fs/cgroup${group}`);
+  if (pids.length === 0) return null;
+  const inUnit = new Set(pids);
+  let defunct = 0;
+  for (const pid of readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
+    const stat = read(`/proc/${pid}/stat`);
+    // The command name, in parentheses, may hold spaces and parentheses.
+    const [state, ppid] = stat?.slice(stat.lastIndexOf(")") + 2).split(" ") ?? [];
+    if (state === "Z" && inUnit.has(ppid)) defunct += 1;
+  }
+  const files = pids.reduce((n, pid) => n + (readdirOr(`/proc/${pid}/fd`)?.length ?? 0), 0);
+  return { processes: pids.length, defunct, memory: Number(read(`/sys/fs/cgroup${group}/memory.current`) ?? NaN), files };
+}
+
+function cgroupPids(dir) {
+  const own = (read(`${dir}/cgroup.procs`) ?? "").split("\n").filter((p) => p !== "");
+  const nested = (readdirOr(dir, { withFileTypes: true }) ?? []).filter((d) => d.isDirectory()).flatMap((d) => cgroupPids(`${dir}/${d.name}`));
+  return [...own, ...nested];
+}
+
+// A file or directory under /proc may vanish as it is read: its process ended.
+function read(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT" || e.code === "ESRCH") return undefined;
+    throw e;
+  }
+}
+
+function readdirOr(path, options) {
+  try {
+    return readdirSync(path, options);
+  } catch (e) {
+    if (e.code === "ENOENT" || e.code === "ESRCH") return undefined;
+    throw e;
+  }
+}
+
+function disk(dir) {
+  // systemd writes a WorkingDirectory as `~` or with a `-` or `!` prefix.
+  const path = dir.replace(/^[-!+]+/, "").replace(/^~/, homedir()) || homedir();
+  const s = statfsSync(path);
+  const used = s.blocks - s.bfree;
+  return { path, used: Math.round((100 * used) / (used + s.bavail)) };
+}
+
+function render(r) {
+  const when = (ms) => (ms === null ? "" : ` since ${new Date(ms).toLocaleString("sv-SE", { timeZone: "Pacific/Auckland" })} NZ`);
+  const out = [];
+  if (r.build === null) out.push(`${r.unit}: no build has opened in its log`);
+  else {
+    out.push(`${r.unit}: build ${r.build}${when(r.since)}, opened ${r.opened.length} time${r.opened.length === 1 ? "" : "s"}`);
+    out.push(r.before === null ? "  no build before it in the log" : `  the build before: ${r.before.build}${when(r.before.since)}`);
+  }
+  const kinds = ["page error", "panic", "refusal", "provider error", "task failure", "error line"];
+  for (const kind of kinds) {
+    const of = r.signals.filter((s) => s.kind === kind).sort((a, b) => b.count - a.count || b.before - a.before);
+    if (of.length === 0) continue;
+    out.push("", `${kind}s: ${sum(of, "count")} in this build, ${sum(of, "before")} in the one before`);
+    for (const s of of.slice(0, 12)) {
+      const unit = s.unit === undefined ? "" : `${s.unit}: `;
+      out.push(`  ${String(s.count).padStart(5)} ${String(s.before).padStart(5)}${s.new ? "  NEW" : "     "}  ${unit}${s.signature}`);
+    }
+    if (of.length > 12) out.push(`  and ${of.length - 12} more`);
+  }
+  out.push("");
+  const p = r.now;
+  out.push(p === null ? "now: not running" : `now: ${p.processes} processes, ${p.defunct} defunct children, ${(p.memory / 2 ** 20).toFixed(0)} MiB memory, ${p.files} open files`);
+  out.push(`disk: ${r.disk.used}% used (${r.disk.path})`);
+  return out.join("\n");
+}
+
+function sum(list, field) {
+  return list.reduce((n, s) => n + s[field], 0);
+}
