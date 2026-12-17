@@ -14,9 +14,7 @@ use harness_core::call::CallEvent;
 use harness_core::context::EntryId;
 use harness_core::draft::DraftEvent;
 use harness_core::fact::{Batch, Fact};
-use harness_core::id::{
-    CallId, DeliveryId, LimbId, ModelCallId, ReplicaId, RoleId, TaskId, Timestamp,
-};
+use harness_core::id::{CallId, DeliveryId, LimbId, ReplicaId, RoleId, TaskId, Timestamp};
 use harness_core::limb::{Workdir, normal};
 use harness_core::live::Live;
 use harness_core::task::{
@@ -446,10 +444,14 @@ impl Device {
         })
     }
 
-    pub fn turn(&self, task: TaskId) -> Option<ModelCallId> {
-        match self.row(FaceKey::Task(task))? {
-            RowValue::Task(row) => row["turn"].as_str()?.parse().ok(),
-            _ => None,
+    /// Whether the task's first request has gone: it waits on the model,
+    /// or a request of its has ended.
+    pub fn under_way(&self, task: TaskId) -> bool {
+        match self.row(FaceKey::Task(task)) {
+            Some(RowValue::Task(row)) => {
+                row["waiting"]["kind"] == "model" || !row["ended"].is_null()
+            }
+            _ => false,
         }
     }
 

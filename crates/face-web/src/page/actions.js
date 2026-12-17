@@ -26,7 +26,7 @@ export function controlsOf(t) {
   if (!t || isDone(t) || t.stop) return [];
   const out = [];
   if (runsOnItsOwn(t) && t.waiting?.kind !== "starting") out.push({ ball: "stop", label: "Stop", facts: () => halt(t) });
-  if ((t.pending ?? []).some((p) => p.id != null)) out.push({ ball: "interrupt", label: "Interrupt", facts: () => ({ Task: [t.id, { Drain: "Interrupt" }] }) });
+  if (t.unread) out.push({ ball: "interrupt", label: "Interrupt", facts: () => ({ Task: [t.id, { Drain: "Interrupt" }] }) });
   return out;
 }
 export const halt = (t) => ({ Task: [t.id, { Drain: "Halt" }] });

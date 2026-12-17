@@ -1,5 +1,6 @@
 import { $, diagram, el, fail, leafEl, panel, scrollEl, unlinked } from "./base.js";
 import DOMPurify from "./purify.js";
+import { detailOf } from "./map.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───
 // The brain parses every body (harness-body) and the row carries what it
@@ -25,7 +26,7 @@ const landed = new Set();
 // Draws `t`'s page, and says whether the card should open at its top
 // (then `sheetSeen`): the first time this tab shows this version in full.
 export function renderSheet(t) {
-  const p = t.page;
+  const p = detailOf(t.id).page;
   leafEl.hidden = !p;
   // The scroll that ends the chat holds its end, where the blob docks.
   const last = p ? leafEl : scrollEl;
@@ -62,9 +63,9 @@ function flash(was) {
   }
 }
 // Each present is landed on once: a new version, or one presented again.
-const shown = (t) => `${t.id} ${t.page.version} ${t.page.held}`;
+const shown = (t) => { const p = detailOf(t.id).page; return `${t.id} ${p.version} ${p.held}`; };
 export const sheetSeen = (t) => { landed.add(shown(t)); };
-export const sheetUnseen = (t) => !!t?.page && !landed.has(shown(t));
+export const sheetUnseen = (t) => !!t && detailOf(t.id).page !== null && !landed.has(shown(t));
 // Takes the chat to its page, at its top or its end; false when it has none.
 export function toSheet(end) {
   if (leafEl.hidden) return false;

@@ -1,6 +1,6 @@
 import { $, clock, el, fail, icon, when } from "./base.js";
 import { act, digest } from "./tab.js";
-import { byId, view } from "./map.js";
+import { byId, holdOf, view } from "./map.js";
 import { fit, setNewPoint } from "./camera.js";
 import { go, NEW } from "./card.js";
 import { startFind } from "./newchat.js";
@@ -63,8 +63,9 @@ export function renderUsage() {
   const u = view.usage, span = $("#usage"), w = u?.windows || {};
   const busy = refreshAsked || u?.refreshing, failed = refreshRefused || u?.failed;
   gauges.replaceChildren();
-  if (u?.limited) gauges.append(el("span", "limited", `100% until ${when(u.limited)}`));
-  else if (u?.capped) gauges.append(el("span", "limited", `At your cap until ${when(u.capped)}`));
+  const hold = holdOf(u);
+  if (hold?.kind === "limited") gauges.append(el("span", "limited", `100% until ${when(hold.until)}`));
+  else if (hold?.kind === "capped") gauges.append(el("span", "limited", `At your cap until ${when(hold.until)}`));
   else for (const [label, name] of [["5h", "five_hour"], ["7d", "seven_day"]]) {
     const f = w[name]?.used;
     const g = el("span", `gauge${f > .8 ? " high" : ""}`);
@@ -84,7 +85,7 @@ export function renderUsage() {
   usageCard.replaceChildren(table, foot);
   if (failed && !busy) usageCard.append(el("div", "failed", failed));
   span.classList.toggle("busy", !!busy);
-  span.classList.toggle("signed-out", !!u?.signedOut);
+  span.classList.toggle("signed-out", hold?.kind === "signedOut");
 }
 // Signing the harness in to claude.ai, when it is not: every task waits
 // until it is. One click on Sign in posts `/login` from a new tab, which

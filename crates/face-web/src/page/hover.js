@@ -1,5 +1,5 @@
 import { $, ago, el, gist, homePath, kTokens, windowSize } from "./base.js";
-import { byId, cardStatus, graph, isDone, legsOf, look, mandateOf, parentOf } from "./map.js";
+import { byId, cardStatus, graph, inputOf, isDone, legsOf, look, mandateOf, parentOf } from "./map.js";
 import { drag } from "./camera.js";
 import { trouble } from "./draw.js";
 import { actionButton, actionsKey, actionsOf, callActionsOf } from "./actions.js";
@@ -94,8 +94,11 @@ function drawTip() {
     const c = call = callOf(n);
     lines.push(el("b", null, c.name ? `${c.name}: ${c.tool}` : c.tool), el("div", "now", c.made ? `Started ${ago(c.made)} ago` : c.status === "running" ? "Running" : "Finished"));
     if (c.owner === "max" && c.passed) lines.push(el("div", null, `Passed to you by ${byId[c.passed.by]?.name || "an agent"}: ${c.passed.why}`));
-    const input = gist(c.input);
-    if (input) lines.push(el("div", "m", input));
+    // Its input, read when it is first shown.
+    const input = inputOf(c.id);
+    if (input.text === undefined) input.ready.then(() => { if (input.text !== undefined && tipFor && !tip.hidden) fillTip(); });
+    const said = input.text === undefined ? "" : gist(input.text);
+    if (said) lines.push(el("div", "m", said));
   } else {
     t = byId[id];
     if (!t) return hideTip();

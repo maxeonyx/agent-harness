@@ -8,7 +8,7 @@ import { notify, renderUsage } from "./chrome.js";
 import { renderBuilds } from "./builds.js";
 import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
-import { now, past, waker } from "./clock.js";
+import { drawing, now, past, waker } from "./clock.js";
 import { staged } from "./health.js";
 import { finding, found } from "./newchat.js";
 
@@ -582,6 +582,9 @@ function placed(plan) {
   drawMap();
   return true;
 }
+// The page again when the account's hold lifts: the gauges, and each held
+// task's node.
+const holdLifts = waker(() => refresh());
 // The map again when the next finished project's fold falls due.
 const foldWhenDue = waker(() => refresh());
 // The map redrawn from the view. It resolves once a layout that began after
@@ -630,7 +633,7 @@ document.fonts.addEventListener("loadingdone", (e) => { if (remeasure(e.fontface
 export function render() {
   if (!view) return;
   $("#empty").hidden = view.tasks.length > 0 || !!openId;
-  renderUsage();
+  drawing(holdLifts, renderUsage);
   renderBuilds();
   const q = view.queue || [];
   document.title = q.length ? `(${q.length}) Harness` : "Harness";

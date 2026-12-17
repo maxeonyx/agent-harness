@@ -4,30 +4,40 @@
 #
 #   dev/follow NAME PORT
 #
-# The brain is harness-NAME.service, serving on PORT. A tick relaunches it
-# onto main's newest commit when that commit's `check` run on main passed,
-# the running build (/view's source) doesn't contain it, and no relaunch
-# of NAME is under way. It relaunches as dev/serve does, with the running
-# build's harness-limb and the brain's own flags, so the judge of the new
-# build never runs its code; merges that land meanwhile go in the next.
-# Until docs/dev-loop.md 3.5 lands, each relaunch folds the whole database
+# The brain is harness-NAME.service, serving on PORT. Once the `check` run
+# on main of main's newest commit has finished, a tick relaunches the
+# brain onto the newest commit of main whose `check` passed, when the
+# running build (/view's source) doesn't contain it and no relaunch of NAME
+# is under way. It relaunches as dev/serve does, with the running build's
+# harness-limb and the brain's own flags, so the judge of the new build
+# never runs its code; merges that land meanwhile go in the next. Until
+# docs/dev-loop.md 3.5 lands, each relaunch folds the whole database
 # twice, so it relaunches at most once an hour.
 #
-# It holds instead, and says why, when:
-# - main's newest commit failed `check`: it stays where it is, since
-#   relaunch takes only a commit that contains all of main;
-# - main's newest commit is marked bad (builds/COMMIT/bad);
+# A PR labelled `state-format` declares a one-way change, which deploys
+# alone, with relaunch's --one-way: the tick moves first to the newest
+# passed commit before that PR's merge, and once it runs that, onto the
+# merge itself. Relaunch takes any commit of main that descends from the
+# running build, so stopping short of main's newest commit undoes nothing.
+#
+# It holds, and says why, when:
+# - main's newest commit failed `check`: it still moves to the newest
+#   commit that passed, when it doesn't run that already;
+# - a one-way PR can't deploy alone, since its own commit failed `check`,
+#   or no commit between the running build and it passed;
+# - the commit it would move to is marked bad (builds/COMMIT/bad);
 # - its last relaunch onto that commit failed its gate or went back;
 # - the relaunch would be one-way and no PR it brings is labelled
-#   `state-format`, or one is but the relaunch brings other PRs too (a
-#   one-way PR deploys alone, with relaunch's --one-way);
+#   `state-format`;
 # - GitHub doesn't have the running build's commit;
 # - a tick of its own fails.
 #
 # Each deploy and each new hold appends a JSON line to
-# ~/.local/state/agent-harness/NAME/deploys.jsonl, times in NZ time:
-#   {"kind":"deploy","commit":..,"from":..,"prs":[..],"merged":..,
-#    "start":..,"end":..,"outcome":"opened"|"went back"|...,"words":..,
+# ~/.local/state/agent-harness/NAME/deploys.jsonl, times in NZ time, with
+# `main` main's newest commit when the tick looked and `args` relaunch's
+# arguments after the commit (`--one-way` for a declared one-way PR):
+#   {"kind":"deploy","commit":..,"main":..,"from":..,"prs":[..],"merged":..
+#    "args":[..],"start":..,"end":..,"outcome":"opened"|"went back"|...,"words":..,
 #    "stages":[{"said":..,"start":..,"end":..,"seconds":..}]}
 #   {"kind":"hold","at":..,"key":..,"reason":..}
 # A stage is each step relaunch says; one over STAGE_BUDGET, a relaunch
@@ -107,104 +117,138 @@ tick() {
     # A relaunch under way, by this follower or anyone, holds its lock.
     flock -n "$data/relaunch.lock" true || { echo "a relaunch of $name is under way"; return 0; }
 
-    local running main tip merged
+    local running main tip
     # A face that doesn't answer is starting, stopping or stalled: whether
     # it is up is dev/uptime-probe's to say, so the tick just waits.
     if ! running=$(curl -sf --max-time 10 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source); then
         echo "$name's face on port $port didn't answer /view; trying again next tick"
         return 0
     fi
-    main=$(gh api "repos/$repo/commits/main" --jq '.sha + " " + .commit.committer.date' 2>&1) ||
+    main=$(gh api "repos/$repo/commits/main" --jq .sha 2>&1) ||
         die "can't read $repo's main from GitHub: $main"
-    local sha
-    read -r sha merged <<<"$main"
-    merged=$(TZ=Pacific/Auckland date -Iseconds -d "$merged")
-    tip=${sha:0:12}
+    tip=${main:0:12}
 
-    local run
-    run=$(gh run list -R "$repo" --workflow check.yml --event push --commit "$sha" --limit 1 \
-        --json status,conclusion,url --jq '.[0] // empty')
+    # The newest check run on main of each commit, by its full hash.
+    local runs run
+    runs=$(gh run list -R "$repo" --workflow check.yml --event push --branch main --limit 100 \
+        --json headSha,status,conclusion,url --jq 'reduce .[] as $r ({}; .[$r.headSha] //= $r)')
+    run=$(jq -c --arg sha "$main" '.[$sha] // empty' <<<"$runs")
     if [[ -z $run || $(jq -r .status <<<"$run") != completed ]]; then
         echo "main is at $tip, whose check on main hasn't finished"
         return 0
     fi
     if [[ $(jq -r .conclusion <<<"$run") != success ]]; then
-        hold "red $tip" "main's newest commit $tip failed check ($(jq -r .url <<<"$run")), so $name stays on $running. Revert the PR that turned main red first, labelled fixes-main, and fix it after."
-        return 0
+        hold "red $tip" "main's newest commit $tip failed check ($(jq -r .url <<<"$run")), so $name goes no further than main's newest commit that passed. Revert the PR that turned main red first, labelled fixes-main, and fix it after."
     fi
 
-    # Whether the running build contains main's tip, and the PRs it lacks.
-    local compared status prs
-    if ! compared=$(gh api "repos/$repo/compare/${running%+dirty}...$tip" \
-        --jq '.status, (.commits[].commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n)' 2>&1); then
+    # Main's commits after the running build, oldest first: its first
+    # parents back from main's newest commit (a PR's own commits are not
+    # main's), each with the PR it merges and whether its check passed.
+    local compared status chain
+    if ! compared=$(gh api --paginate "repos/$repo/compare/${running%+dirty}...$main?per_page=100" \
+        --jq '{status, commits: [.commits[] | {sha, parent: .parents[0].sha, message: .commit.message, merged: .commit.committer.date}]}' 2>&1); then
         hold "unknown $running" "$name runs $running, which GitHub can't compare with main ($compared), so whether main is in it is unknown. Relaunch it onto main by hand: dev/serve $name $port from a clone at main."
         return 0
     fi
-    status=$(head -n 1 <<<"$compared")
-    prs=$(tail -n +2 <<<"$compared" | jq -sc 'map(tonumber)')
+    status=$(jq -rs '.[0].status' <<<"$compared")
     if [[ $running != *+dirty && ($status == identical || $status == behind) ]]; then
         echo "$name runs $running, which has main's $tip"
         return 0
     fi
+    chain=$(jq -sc --arg tip "$main" --argjson runs "$runs" '
+        (map(.commits[]) | INDEX(.sha)) as $by
+        | [$tip | recurse($by[.].parent; $by[.] != null)] | reverse
+        | map($by[.] | {sha: .sha[0:12], merged,
+            pr: ((.message | capture("^Merge pull request #(?<n>[0-9]+)").n | tonumber)? // null),
+            run: $runs[.sha]})' <<<"$compared")
 
-    if [[ -e $home/builds/$tip/bad ]]; then
-        hold "bad $tip" "main's newest commit $tip is marked bad ($home/builds/$tip/bad), so $name stays on $running until main moves past it."
+    # A PR declares a one-way change by its state-format label.
+    local pr labels declared=()
+    for pr in $(jq -r '.[].pr // empty' <<<"$chain"); do
+        labels=$(gh pr view -R "$repo" "$pr" --json labels --jq '.labels[].name')
+        if grep -Fxq state-format <<<"$labels"; then declared+=("$pr"); fi
+    done
+
+    # Where to move: the newest passed commit, short of the first one-way
+    # PR's merge unless that is the first PR it would bring.
+    local picked
+    picked=$(jq -c --argjson declared "$(printf '%s\n' "${declared[@]}" | jq -sc .)" '
+        map(.passed = (.run.conclusion == "success")
+            | .one_way = (.pr != null and (.pr | IN($declared[])))) as $c
+        | ([range($c | length) | select($c[.].one_way)] | first) as $k
+        | (if $k == null then $c
+           elif any($c[:$k][]; .pr != null) then $c[:$k]
+           else $c[:$k + 1] end) as $upto
+        | ([range($upto | length) | select($upto[.].passed)] | last) as $t
+        | if $t != null then
+            {commit: $upto[$t].sha, merged: $upto[$t].merged, one_way: ($t == $k),
+             prs: [$upto[:$t + 1][] | .pr // empty]}
+          elif $k == null then {wait: "no commit of main after it has passed check"}
+          elif ($upto | length) > $k and $c[$k].run.status != "completed" then
+            {wait: "the check of the one-way PR #\($c[$k].pr), \($c[$k].sha), which deploys alone, has not finished"}
+          elif ($upto | length) > $k then
+            {hold: "alone \($c[$k].sha)", reason: "the one-way PR #\($c[$k].pr) merged as \($c[$k].sha), which failed check (\($c[$k].run.url // "no run"))"}
+          else
+            {hold: "alone \($c[$k].sha)", reason: "no commit of main between it and the one-way PR #\($c[$k].pr), merged as \($c[$k].sha), passed check"}
+          end' <<<"$chain")
+    if jq -e 'has("wait")' <<<"$picked" >/dev/null; then
+        echo "main is at $tip; $name stays on $running: $(jq -r .wait <<<"$picked")"
+        return 0
+    fi
+    if jq -e 'has("hold")' <<<"$picked" >/dev/null; then
+        hold "$(jq -r .hold <<<"$picked")" "$name stays on $running, since a one-way PR deploys alone and $(jq -r .reason <<<"$picked"). Fix main, or relaunch by hand with --one-way onto a commit that passed, bringing the PRs before it too."
+        return 0
+    fi
+    local commit merged prs one_way=()
+    commit=$(jq -r .commit <<<"$picked")
+    merged=$(TZ=Pacific/Auckland date -Iseconds -d "$(jq -r .merged <<<"$picked")")
+    prs=$(jq -c .prs <<<"$picked")
+    if jq -e .one_way <<<"$picked" >/dev/null; then one_way=(--one-way); fi
+
+    if [[ -e $home/builds/$commit/bad ]]; then
+        hold "bad $commit" "main's commit $commit is marked bad ($home/builds/$commit/bad), so $name stays on $running until main moves past it."
         return 0
     fi
     local before
-    before=$(last_deploy "$tip")
+    before=$(last_deploy "$commit")
     case $(jq -r '.outcome // empty' <<<"$before") in
         "failed its gate" | "went back")
-            hold "failed $tip" "its last relaunch onto $tip $(jq -r '.outcome + ": " + .words' <<<"$before") $name stays on $running until main moves past it."
+            hold "failed $commit" "its last relaunch onto $commit $(jq -r '.outcome + ": " + .words' <<<"$before") $name stays on $running until main moves past it."
             return 0
             ;;
     esac
     local last
     last=$(last_deploy | jq -r .epoch)
     if (($(date +%s) - ${last:-0} < SPACING)); then
-        echo "main is at $tip; $name relaunched less than an hour ago, so it waits"
+        echo "main is at $tip; $name relaunched less than an hour ago, so it waits to move to $commit"
         return 0
     fi
 
-    # A PR it brings declares a one-way change by its state-format label.
-    local declared=() pr labels
-    for pr in $(jq -r '.[]' <<<"$prs"); do
-        labels=$(gh pr view -R "$repo" "$pr" --json labels --jq '.labels[].name')
-        if grep -Fxq state-format <<<"$labels"; then declared+=("$pr"); fi
-    done
-    local one_way=()
-    if [[ ${#declared[@]} -gt 0 ]]; then
-        if [[ $(jq length <<<"$prs") -gt 1 ]]; then
-            hold "alone $tip" "main at $tip brings the one-way PR #${declared[0]} with others ($(jq -r 'map("#\(.)") | join(" ")' <<<"$prs")), and a one-way PR deploys alone, but relaunch takes only a commit that contains all of main. Decide whether to relaunch $name onto $tip with --one-way by hand."
-            return 0
-        fi
-        one_way=(--one-way)
-    fi
-
-    relaunch "$running" "$tip" "$merged" "$prs" "${one_way[@]}"
+    relaunch "$running" "$commit" "$merged" "$prs" "$tip" "${one_way[@]}"
 }
 
-# Relaunch from $1 onto $2 (merged at $3, bringing the PRs $4), with any
-# further arguments, logging it.
+# Relaunch from $1 onto $2 (merged at $3, bringing the PRs $4, with main
+# at $5), with any further arguments, logging it.
 relaunch() {
-    local from=$1 tip=$2 merged=$3 prs=$4
-    shift 4
+    local from=$1 commit=$2 merged=$3 prs=$4 main=$5
+    shift 5
     local pid limb out=$state/relaunch.out
     pid=$(systemctl --user show -p MainPID --value "$unit")
     limb=$(dirname "$(readlink -f "/proc/$pid/exe")")/harness-limb
-    echo "relaunching $name from $from onto $tip"
+    echo "relaunching $name from $from onto $commit, with main at $main"
     local epoch start
     epoch=$(date +%s) start=$(now)
     set +e
     # 9>&-: the tick's lock is the tick's, not the brain's it starts.
-    "$limb" relaunch "$unit" "$tip" "$@" 9>&- 2>&1 | while IFS= read -r line; do
+    "$limb" relaunch "$unit" "$commit" "$@" 9>&- 2>&1 | while IFS= read -r line; do
         printf '%s\t%s\t%s\n' "$(date +%s)" "$(now)" "$line"
     done >"$out"
     set -e
     local end_epoch end
     end_epoch=$(date +%s) end=$(now)
     local entry
-    entry=$(jq -Rsc --arg commit "$tip" --arg from "$from" --argjson prs "$prs" --arg merged "$merged" \
+    entry=$(jq -Rsc --arg commit "$commit" --arg main "$main" --arg from "$from" --argjson prs "$prs" --arg merged "$merged" \
+        --argjson args "$(jq -nc '$ARGS.positional' --args -- "$@")" \
         --arg start "$start" --arg end "$end" --argjson epoch "$epoch" \
         --argjson end_epoch "$end_epoch" --arg endiso "$end" '
         [split("\n")[] | select(length > 0) | split("\t") | {at: (.[0] | tonumber), iso: .[1], said: .[2:] | join("\t")}] as $lines
@@ -214,7 +258,7 @@ relaunch() {
         | (if $at == null then {o: "ended without a stage", w: ($lines | last | .said // "")}
            else ($lines[$at].said | capture($stage)) as $c
              | {o: $c.o, w: ([$c.w] + [$lines[$at + 1:][] | .said] | join("\n"))} end) as $ended
-        | {kind: "deploy", commit: $commit, from: $from, prs: $prs, merged: $merged,
+        | {kind: "deploy", commit: $commit, main: $main, from: $from, prs: $prs, merged: $merged, args: $args,
            start: $start, end: $end, epoch: $epoch, outcome: $ended.o, words: $ended.w,
            stages: [range(0; $lines | length) as $i | $lines[$i] as $l
              | ($lines[$i + 1] // {at: $end_epoch, iso: $endiso}) as $next
@@ -229,18 +273,18 @@ relaunch() {
     echo "$entry" >>"$log"
     jq -r --argjson budget "$STAGE_BUDGET" '.stages[] | select(.seconds > $budget) | "\(.seconds)\t\(.said)"' <<<"$entry" |
         while IFS=$'\t' read -r seconds said; do
-            wake "slow $tip ${said:0:60}" "relaunching $name onto $tip, a stage took ${seconds} s, over its budget of $STAGE_BUDGET s: $said. Find out why and fix it or track it in docs/todo.md."
+            wake "slow $commit ${said:0:60}" "relaunching $name onto $commit, a stage took ${seconds} s, over its budget of $STAGE_BUDGET s: $said. Find out why and fix it or track it in docs/todo.md."
         done
     case $outcome in
-        opened) echo "$name runs $tip" ;;
+        opened) echo "$name runs $commit" ;;
         "refused at rehearsal")
             if [[ $words == *"would be one-way"* ]]; then
-                hold "one-way $tip" "relaunching $name onto $tip would be one-way, and no PR it brings ($(jq -r 'map("#\(.)") | join(" ")' <<<"$prs")) is labelled state-format: an escape, since CI should have seen it. $words"
+                hold "one-way $commit" "relaunching $name onto $commit would be one-way, and no PR it brings ($(jq -r 'map("#\(.)") | join(" ")' <<<"$prs")) is labelled state-format: an escape, since CI should have seen it. $words"
             else
-                wake "refused $tip" "the relaunch of $name onto $tip was refused at rehearsal, so it runs $from; dev/follow tries again in an hour. $words"
+                wake "refused $commit" "the relaunch of $name onto $commit was refused at rehearsal, so it runs $from; dev/follow tries again in an hour. $words"
             fi
             ;;
-        *) wake "$outcome $tip" "the relaunch of $name onto $tip $outcome, so it runs $from until main moves past $tip: $words" ;;
+        *) wake "$outcome $commit" "the relaunch of $name onto $commit $outcome, so it runs $from until main moves past $commit: $words" ;;
     esac
 }
 

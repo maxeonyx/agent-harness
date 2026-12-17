@@ -12,8 +12,8 @@
 #   1. `main`, after a good build is merged: rehearsed, opened as a
 #      candidate, watched for 3 min;
 #   then `previous`, back to the build before it, though that lacks some
-#   of main; then, refused at once with nothing built: a commit that lacks
-#   some of main, and one no branch has;
+#   of main; then, refused at once with nothing built: a commit off main
+#   that lacks some of it, and one no branch has;
 #   2. one whose --check fails: refused at rehearsal with its gate: line;
 #   3. one whose page throws as it loads: refused at rehearsal, naming the
 #      exception headless Chrome saw;
@@ -50,10 +50,12 @@ git clone -q "$work/upstream.git" "$home/$name/source"
 # A target directory of its own for each, kept between runs so
 # dependencies stay built. Never shared: cargo would take one clone's build
 # as fresh for the other, and this clone's binaries would be the demo's
-# commits.
+# commits. Set in each clone's parent, since cargo merges it with the
+# repository's own .cargo/config.toml, which a change in the clone would
+# make dirty.
 for dir in clone source; do
-    to=$work/$dir
-    [[ $dir == clone ]] || to=$home/$name/source
+    to=$work
+    [[ $dir == clone ]] || to=$home/$name
     mkdir "$to/.cargo"
     printf '[build]\ntarget-dir = "%s/.demo-relaunch-%s-target.ignore"\n' "$repo" "$dir" > "$to/.cargo/config.toml"
 done
@@ -107,8 +109,9 @@ step "back to previous"
 relaunch previous "" "took over from $good"
 runs
 
-step "refused with nothing built: a commit that lacks some of main, and one no branch has"
-relaunch "$base" "" "$base does not contain"
+step "refused with nothing built: a commit off main that lacks some of it, and one no branch has"
+off=$(variant "$base" "" "" "demo: off main")
+relaunch "$off" "" "$off is not on main"
 unpushed=$(git -C "$work/clone" commit-tree -m "demo: never pushed" "$good^{tree}" | cut -c1-12)
 relaunch "$unpushed" ""
 

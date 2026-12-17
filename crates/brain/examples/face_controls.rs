@@ -98,7 +98,7 @@ fn main() {
     for &kid in &kids {
         // A task whose limbs are still connecting has nothing to stop.
         max.listen(Duration::from_secs(120), |d| {
-            d.turn(kid).is_some() && waiting(d, kid) != "starting"
+            d.under_way(kid) && waiting(d, kid) != "starting"
         });
     }
     for &kid in &kids {

@@ -22,7 +22,9 @@ port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@"; }
 task() { curl -s "http://127.0.0.1:$port/view" | jq --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
 kind() { task "$1" | jq -r .waiting.kind; }
-unread() { task "$1" | jq -r '[.pending[]? | select(.id) | .id][0] // empty'; }
+# What its card shows unread, on its detail row.
+detail() { curl -s "http://127.0.0.1:$port/view" | jq --arg id "$1" '.rows["detail:" + $id].Detail // {}'; }
+unread() { detail "$1" | jq -r '[.pending[]? | select(.id) | .id][0] // empty'; }
 mkdir -p "$at/work"
 
 echo "== Mid-stream: Max writes, then takes it back"
