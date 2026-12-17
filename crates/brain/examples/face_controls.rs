@@ -268,7 +268,6 @@ const CONTROLS: &[&str] = &[
     " resumed",
     " stopped",
     "response cut",
-    "changed focus",
     "delivered to",
     "abandoned by Max",
     "the task is done",
