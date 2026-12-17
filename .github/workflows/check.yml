@@ -109,10 +109,10 @@ jobs:
         if: steps.scope.outputs.docs_only == 'false'
         run: |
           start=$(date +%s)
-          # The command crates/limb-builds' install runs, so features never differ.
+          # The command dev/build runs, so features never differ.
           cargo build --locked --release --workspace --bins --example act \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.json"
-          # The layout install makes: bin/ and roles/, outside the tree.
+          # The layout of dev/build's store: bin/ and roles/, outside the tree.
           build=$RUNNER_TEMP/build
           mkdir -p "$build/bin"
           jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' "$RUNNER_TEMP/cargo.json" \

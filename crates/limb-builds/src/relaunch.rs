@@ -2,7 +2,7 @@
 //! `relaunch` tool and the command line share.
 //!
 //! A brain runs as the durable systemd user unit `harness-NAME.service`
-//! (see [`start`]), from an installed build:
+//! (see [`start`]), from a build in the store `dev/build` keeps:
 //! `$XDG_DATA_HOME/agent-harness/builds/COMMIT/`, its executables and
 //! `roles/`, read-only and never overwritten. What the unit runs is read
 //! off its process: its command line names the build's directory, the
@@ -17,10 +17,11 @@
 //! to the one it took over from: the target `previous`, which runs with
 //! the running brain's flags unless asked for others, as any target does.
 //!
-//! A target is `main`, `previous` or a commit ([`target`]). A commit is
-//! built in `NAME/source`, the brain's own clone of the harness's
-//! repository ([`UPSTREAM`], cloned there on its first relaunch), with a
-//! target directory of its own, after fetching every branch. A commit is
+//! A target is `main`, `previous` or a commit ([`target`]), resolved in
+//! the machine's builder clone after fetching every branch ([`source`]),
+//! and its build is taken from the store, which takes CI's artifact or
+//! builds it in the builder clone ([`build`], the `dev/build` this build
+//! was made with). A commit is
 //! taken when it contains all of `main` (so an unmerged commit can be
 //! relaunched once it is pushed), when it is on `main` and descends from
 //! the running build (so a follower can stop short of `main`'s newest
@@ -190,11 +191,6 @@ impl Running {
         self.db.parent().unwrap_or(Path::new("/")).to_path_buf()
     }
 }
-
-/// The repository a brain's source clone is made from, on its first
-/// relaunch. A clone already at `NAME/source` is used as it is, whatever
-/// its `origin`.
-pub const UPSTREAM: &str = "https://github.com/maxeonyx/agent-harness.git";
 
 /// What a relaunch call asks.
 #[derive(Clone, Debug)]
@@ -1030,34 +1026,21 @@ fn flag<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-/// The commit `clone` has checked out, refusing a tree with changes: it
-/// could not be built again.
-fn clean_commit(clone: &Path) -> Result<String, String> {
-    let status = git(clone, &["status", "--porcelain", "--untracked-files=no"])?;
-    if !status.is_empty() {
-        return Err(format!(
-            "{} has uncommitted changes; commit them, or stash them",
-            clone.display()
-        ));
-    }
-    git(clone, &["rev-parse", "--short=12", "HEAD"])
-}
-
-/// The installed build `target` names for the brain `old` runs: `main`,
-/// the latest commit of its source's `main`; `previous`, the build it ran
-/// before this one; or a commit of any branch of its source that
+/// The stored build `target` names for the brain `old` runs: `main`, the
+/// latest commit of its `main` ([`source`]); `previous`, the build it ran
+/// before this one; or a commit of any branch of the builder clone that
 /// [`allowed`] takes, as a hash or anything else `git rev-parse` reads.
 fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
     if target == "previous" {
         return std::fs::canonicalize(old.data().join("previous"))
             .map_err(|_| format!("{} has run no build before {}", old.unit, old.commit));
     }
-    let source = source(old, say)?;
-    let main = git(&source, &["rev-parse", "--short=12", "origin/main"])?;
+    let (builder, main) = source(old, say)?;
+    let main = git(&builder, &["rev-parse", "--short=12", &main])?;
     let commit = match target {
         "main" => main.clone(),
         _ => git(
-            &source,
+            &builder,
             &[
                 "rev-parse",
                 "--verify",
@@ -1069,13 +1052,13 @@ fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, St
         .map_err(|_| {
             format!(
                 "no branch of {} has the commit {target}: push it first",
-                git(&source, &["remote", "get-url", "origin"]).unwrap_or_default()
+                git(&builder, &["remote", "get-url", "origin"]).unwrap_or_default()
             )
         })?,
     };
-    allowed(&source, &main, old, &commit)?;
-    git(&source, &["checkout", "-q", "--detach", "--force", &commit])?;
-    install(&source, say)
+    allowed(&builder, &main, old, &commit)?;
+    let full = git(&builder, &["rev-parse", &commit])?;
+    build(&[&full], say)
 }
 
 /// Whether a relaunch of `old` may take `commit`, with `main` at `main`:
@@ -1112,18 +1095,54 @@ fn allowed(source: &Path, main: &str, old: &Running, commit: &str) -> Result<(),
     })
 }
 
-/// The brain's source clone, `NAME/source` beside its database, cloned from
-/// [`UPSTREAM`] if it has none, with every branch of its `origin` fetched.
-fn source(old: &Running, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
-    let dir = old.data().join("source");
-    if !dir.join(".git").exists() {
-        say(&format!("cloning {UPSTREAM} into {}", dir.display()));
-        run(Command::new("git")
-            .args(["clone", "-q", "--filter=blob:none", UPSTREAM])
-            .arg(&dir))?;
+/// The machine's builder clone, fetched, and the ref of the brain's `main`
+/// in it: the remote named for the brain's directory, when the builder has
+/// one (a demo's scratch upstream), else `origin`, GitHub's repository.
+fn source(old: &Running, say: &dyn Fn(&str)) -> Result<(PathBuf, String), String> {
+    let remote = name(&old.data());
+    let builder = build(&["fetch", &remote], say)?;
+    let own = format!("refs/remotes/{remote}/main");
+    let main = match git(&builder, &["rev-parse", "--verify", "--quiet", &own]) {
+        Ok(_) => own,
+        Err(_) => "origin/main".to_string(),
+    };
+    Ok((builder, main))
+}
+
+/// The build store, `dev/build`, as this build was made with it, so the
+/// running build decides how the next is made.
+const BUILD: &str = include_str!("../../../dev/build");
+
+/// Run `dev/build ARGS`, saying each line it says: the path it prints.
+fn build(args: &[&str], say: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    let mut child = Command::new("bash")
+        .arg("-c")
+        .arg(BUILD)
+        .arg("dev/build")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("dev/build: {e}"))?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err("dev/build's output was not piped".into());
+    };
+    let printed = thread::spawn(move || std::io::read_to_string(stdout));
+    let mut last = String::new();
+    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        say(&line);
+        last = line;
     }
-    git(&dir, &["fetch", "-q", "--prune", "origin"])?;
-    Ok(dir)
+    let status = child.wait().map_err(|e| format!("dev/build: {e}"))?;
+    let printed = printed
+        .join()
+        .map_err(|_| "reading what dev/build printed panicked".to_string())?
+        .map_err(|e| format!("dev/build's output: {e}"))?;
+    if !status.success() {
+        return Err(format!("dev/build {} failed: {last}", args.join(" ")));
+    }
+    Ok(PathBuf::from(printed.trim()))
 }
 
 fn descends(clone: &Path, ancestor: &str, commit: &str) -> Result<bool, String> {
@@ -1141,138 +1160,6 @@ fn descends(clone: &Path, ancestor: &str, commit: &str) -> Result<bool, String> 
             clone.display(),
             String::from_utf8_lossy(&out.stderr).trim()
         )),
-    }
-}
-
-/// Build `clone`'s commit and install it, once: its executables and
-/// `roles/`, read-only. Then delete the builds nothing uses. Its directory.
-pub fn install(clone: &Path, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
-    let commit = clean_commit(clone)?;
-    let builds = home().join("builds");
-    let build = builds.join(&commit);
-    if build.is_dir() {
-        return Ok(build);
-    }
-    say(&format!("building {commit}"));
-    let staging = builds.join(format!(".{commit}.{}", std::process::id()));
-    let made = stage(clone, &commit, &staging);
-    match made {
-        // Another install may have made it meanwhile: the first one stands.
-        Ok(()) if std::fs::rename(&staging, &build).is_ok() => {}
-        _ => remove(&staging),
-    }
-    made?;
-    prune(&builds, say);
-    Ok(build)
-}
-
-fn stage(clone: &Path, commit: &str, staging: &Path) -> Result<(), String> {
-    let bin = staging.join("bin");
-    std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let mut cargo = Command::new("cargo")
-        .current_dir(clone)
-        .args([
-            "build",
-            "--locked",
-            "--release",
-            "--workspace",
-            "--bins",
-            "--example",
-            "act",
-        ])
-        .arg("--message-format=json-render-diagnostics")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cargo: {e}"))?;
-    let (Some(stderr), Some(stdout)) = (cargo.stderr.take(), cargo.stdout.take()) else {
-        return Err("cargo's output was not piped".into());
-    };
-    let errors = thread::spawn(move || {
-        let lines: Vec<String> = BufReader::new(stderr)
-            .lines()
-            .map_while(Result::ok)
-            .collect();
-        lines[lines.len().saturating_sub(20)..].join("\n")
-    });
-    let mut executables = Vec::new();
-    for line in BufReader::new(stdout).lines() {
-        let Ok(line) = line else { break };
-        let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if message["reason"] == "compiler-artifact"
-            && let Some(exe) = message["executable"].as_str()
-        {
-            executables.push(PathBuf::from(exe));
-        }
-    }
-    let status = cargo.wait().map_err(|e| format!("cargo: {e}"))?;
-    let errors = errors.join().unwrap_or_default();
-    if !status.success() {
-        return Err(format!("{commit} does not build:\n{errors}"));
-    }
-    for exe in executables {
-        let to = bin.join(exe.file_name().unwrap_or_default());
-        std::fs::copy(&exe, &to).map_err(|e| format!("{}: {e}", exe.display()))?;
-    }
-    let tar = Command::new("git")
-        .arg("-C")
-        .arg(clone)
-        .args(["archive", "HEAD", "roles"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("git archive: {e}"))?;
-    let untar = Command::new("tar")
-        .arg("-x")
-        .arg("-C")
-        .arg(staging)
-        .stdin(tar.stdout.ok_or("git archive's output was not piped")?)
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
-    if !untar.success() {
-        return Err(format!("{commit}'s roles/ would not unpack"));
-    }
-    let built = run(Command::new(bin.join("harness-brain")).arg("--version"))?;
-    if built != format!("harness-brain {commit}") {
-        // Cargo judges freshness by paths relative to the package and by
-        // mtimes, so a target directory another clone built into last can
-        // look fresh here and hold that clone's binary.
-        return Err(format!(
-            "the build says it is {built}, not {commit}: does another clone share {}'s target directory?",
-            clone.display()
-        ));
-    }
-    run(Command::new("chmod").arg("-R").arg("a-w").arg(staging)).map(|_| ())
-}
-
-/// Delete the builds nothing uses: none a `NAME/build` or `NAME/previous`
-/// links to, none a running process (a brain, or a limb that outlived its
-/// brain) runs from, and not the three newest of the rest.
-fn prune(builds: &Path, say: &dyn Fn(&str)) {
-    let mut used: Vec<PathBuf> = Vec::new();
-    let domains = std::fs::read_dir(home()).into_iter().flatten().flatten();
-    used.extend(
-        domains
-            .flat_map(|e| {
-                ["build", "previous"].map(|l| std::fs::canonicalize(e.path().join(l)).ok())
-            })
-            .flatten(),
-    );
-    let procs = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-    used.extend(procs.filter_map(|e| std::fs::read_link(e.path().join("exe")).ok()));
-    let mut unused: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(builds)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| !name(p).starts_with('.') && !used.iter().any(|u| u.starts_with(p)))
-        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
-        .collect();
-    unused.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    for (_, old) in unused.into_iter().skip(3) {
-        remove(&old);
-        say(&format!("pruned {}", name(&old)));
     }
 }
 

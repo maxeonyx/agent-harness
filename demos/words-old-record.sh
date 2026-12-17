@@ -18,7 +18,8 @@
 # - a restart reads nothing again;
 # - rolled back to the old importer, which states its older reading of
 #   every send again, his words stay as they were.
-# Free: no model, but the first run builds the old limb (a few minutes).
+# Free: no model; the old build comes from the store (dev/build): CI's, or
+# built once (minutes).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
@@ -29,13 +30,8 @@ stop() { drive down >/dev/null; for pid in $(fuser "$at"/state/harness/limbs/*/l
 trap stop EXIT
 drive down --wipe >/dev/null
 
-old=$PWD/.drive.ignore/importer-2fd7c29
-if [ ! -x "$old/target/release/harness-limb" ]; then
-  echo "== Building the old importer's limb"
-  mkdir -p "$old/src"
-  git archive 2fd7c29 | tar -x -C "$old/src"
-  CARGO_TARGET_DIR=$old/target cargo build --locked -q --release --manifest-path "$old/src/Cargo.toml" -p harness-limb-machine
-fi
+echo "== The old importer's build, from the store"
+old=$(dev/build 2fd7c29)/bin
 
 root=$PWD/$at/stores
 rm -rf "$root"
@@ -94,7 +90,7 @@ EOF
 }
 
 echo "== The old importer's record"
-drive up scripted --limbs "$old/target/release" --offer "transcripts=$offer" >/dev/null
+drive up scripted --limbs "$old" --offer "transcripts=$offer" >/dev/null
 until_view '.whose | add == 4'
 said
 until_view '.sayings == 3 and .whose == {"Max": 3, "Unknown": 1}' >/dev/null
@@ -135,7 +131,7 @@ echo "== Rolled back to the old importer: his words as they were"
 # transcript again from its start and states its older reading of each
 # send. A reading older than one the record holds is not taken.
 stop
-drive up scripted --limbs "$old/target/release" --offer "transcripts=$offer" >/dev/null
+drive up scripted --limbs "$old" --offer "transcripts=$offer" >/dev/null
 for _ in $(seq 150); do [ "$(facts)" -gt "$after" ] && break; sleep 0.2; done
 [ "$(facts)" -gt "$after" ] || { echo "NOT AS EXPECTED: the old importer stated nothing again" >&2; exit 1; }
 sleep 2
