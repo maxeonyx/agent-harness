@@ -17,6 +17,9 @@ use harness_core::task::{Abandoner, Draining, Input, Origin, Scope, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
+use crate::history::Local;
+use crate::meta;
+
 /// The bytes of a stored value.
 pub type Values<'a> = &'a dyn Fn(ValueId) -> Vec<u8>;
 
@@ -274,6 +277,8 @@ impl Turn {
 pub struct Now<'a> {
     pub time: &'a str,
     pub window: u64,
+    /// How any other time is told it.
+    pub local: Local<'a>,
 }
 
 /// Everything the task's next request includes, in the order the provider
@@ -350,7 +355,7 @@ pub fn turn(
             Input::Result(call) if state.call(call).is_some_and(|c| c.backgrounded.is_some()) => {
                 turn.push(
                     Rendered::Note(Note::Backgrounded { call }),
-                    vec![backgrounded(state, call)],
+                    vec![backgrounded(state, values, now.local, call)],
                 );
             }
             Input::Result(call) => {
@@ -629,7 +634,7 @@ pub enum Why {
 /// with the background work the task still owns; then Max's words and the
 /// owner's messages verbatim; then the outputs of the calls whose tool uses
 /// it replaced.
-pub fn carry(state: &State, values: Values, task: &Task, carry: &Carry) -> Turn {
+pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &Carry) -> Turn {
     let mut turn = Turn::default();
     if carry.why != Why::Checkpoint {
         let said = mandated(state, values, task, true);
@@ -717,7 +722,7 @@ mandate. Your instructions show what you watch as it is now, with what you did b
         if state.call(call).is_some_and(|c| c.backgrounded.is_some()) {
             turn.push(
                 Rendered::Note(Note::Backgrounded { call }),
-                vec![backgrounded(state, call)],
+                vec![backgrounded(state, values, local, call)],
             );
         } else {
             turn.push(
@@ -1007,13 +1012,31 @@ pub(crate) fn writers(state: &State, task: &Task) -> Option<String> {
 
 /// The answer to a tool use whose call words moved to the background: it
 /// runs on, and its result comes later as a message.
-fn backgrounded(state: &State, call: CallId) -> String {
+fn backgrounded(state: &State, values: Values, local: Local, call: CallId) -> String {
     let record = state
         .call(call)
         .expect("a backgrounded call is a known call");
     let Caller::Agent { tool_use, .. } = &record.call.caller else {
         unreachable!("only a round's call is backgrounded")
     };
+    let answer = |said: &str| {
+        json!({
+            "type": "tool_result",
+            "tool_use_id": tool_use.0,
+            "content": [{ "type": "text", "text": said }],
+        })
+        .to_string()
+    };
+    if record.call.tool == meta::WAKE
+        && let Ok(wake) = meta::wake(&values(record.call.input), record.made.at)
+    {
+        return answer(&format!(
+            "[harness] Your wake `{}` is set for {}. Until then it is your background work: `stop` it to \
+cancel it.",
+            call.label(),
+            local(wake.due)
+        ));
+    }
     let listening: Vec<String> = (state.listening(call).iter())
         .map(|t| format!("`{}`", t.name))
         .collect();
@@ -1040,12 +1063,7 @@ fn backgrounded(state: &State, call: CallId) -> String {
 Its result comes to you as a message when it settles.",
         call.label()
     );
-    json!({
-        "type": "tool_result",
-        "tool_use_id": tool_use.0,
-        "content": [{ "type": "text", "text": said }],
-    })
-    .to_string()
+    answer(&said)
 }
 
 /// A tool result's content, and whether it is an error.
@@ -1106,6 +1124,21 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
         .flatten()
         .filter_map(|b| b["text"].as_str())
         .collect();
+    // A wake that fell due says so in its own words.
+    if record.call.tool == meta::WAKE {
+        return text(&match outcome {
+            Outcome::Completed(_) => said.join("\n"),
+            Outcome::Interrupted { .. } => format!(
+                "[harness] Your wake `{}` was stopped before it was due.",
+                call.label()
+            ),
+            _ => format!(
+                "[harness] Your wake `{}` failed:\n{}",
+                call.label(),
+                said.join("\n")
+            ),
+        });
+    }
     let what = match record.call.caller {
         Caller::Max { .. } => format!("Max ran `{}` here", record.call.tool),
         Caller::Background { ref name, .. } => format!(
