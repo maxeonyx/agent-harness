@@ -79,8 +79,8 @@ chat() { local said; said=$("$act" "$port" chat engineer "$work/ws" "$1"); said=
 step "1. a relaunch while a foreground bash waits for it to finish"
 since=$(date '+%F %T')
 main="systemctl --user show -p MainPID --value $unit"
-cmd="before=\$($main); while [ \"\$($main)\" = \"\$before\" ]; do sleep 1; done; sleep 120; echo slept past the handover"
-chat=$(chat "tool bash $(jq -nc --arg c "$cmd" '{command: $c, summary: "outlast the handover"}')")
+cmd="before=\$($main); while [ \"\$($main)\" = \"\$before\" ]; do sleep 1; done; sleep 120; echo slept past the \"handover\""
+chat=$(chat "tool bash $(jq -nc --arg c "$cmd" '{command: $c, timeout_ms: 600000, summary: "outlast the handover"}')")
 echo "chat $chat"
 until journal "$since" | grep -q "bash dispatched"; do sleep 1; done
 relaunch
