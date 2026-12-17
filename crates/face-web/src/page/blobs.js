@@ -928,9 +928,11 @@ export function layer(host) {
       return on ?? best;
     },
     // The marks, MARK floats each, as they are now.
+    // A frame only where marks in view change: some were or now are.
     marks(m, n) {
+      const were = marksShown();
       marks = m; nmarks = n; marksVersion++;
-      if (marksShown()) wake();
+      if (were || marksShown()) wake();
     },
     // Whether a blob of session s is in view, so a change to it is seen.
     shows(s) {
