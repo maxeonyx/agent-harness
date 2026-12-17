@@ -476,7 +476,11 @@ fn run() -> Result<(), Failed> {
         outln!("harness-brain {SOURCE}");
     }
     let offered = client.models(&Cancel::new()).unwrap_or_else(|e| {
-        errln!("harness-brain: the provider's models: {e}; aliases keep what they resolved to");
+        // A brain on the scripted model asks the provider nothing else, so
+        // a signed-out login is no news there.
+        if every.as_deref() != Some(SCRIPTED) {
+            errln!("harness-brain: the provider's models: {e}; aliases keep what they resolved to");
+        }
         vec![harness_provider::scripted()]
     });
     // Whether the launch waits for a sign-in: not when every role runs on
