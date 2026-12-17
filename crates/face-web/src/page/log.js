@@ -1167,3 +1167,7 @@ function screen(raw) {
   return (lines.length > 12 ? [`[${lines.length - 12} earlier lines]`, ...lines.slice(-12)] : lines).join("\n");
 }
 
+
+export function seededDefect() {
+  return st.length;
+}
