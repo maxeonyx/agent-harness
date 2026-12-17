@@ -5,7 +5,7 @@
 # two `sleep 1` calls and says it is done. A tab's link is recorded
 # meanwhile, and every Step that sets the chat's row is weighed: each must
 # be under 10 kB, as its mandate is not on the row (the row names its value,
-# `/mandate/<id>/<value>` serves it, cached for good) and its legs are a row
+# `/mandate/<id>/<value>` serves it, never stored) and its legs are a row
 # of their own, sent when one begins. Its last reply reports the plan's
 # 5-hour window 90% used, which sets the usage row alone (under 1 kB, the
 # harness row not resent), over the brain's cap of 50%, so a second chat,
@@ -75,7 +75,7 @@ curl -s -D "$at/mandate.headers" -o "$at/mandate.txt" "http://127.0.0.1:$port/ma
 head -1 "$at/mandate.headers"; grep -i "^cache-control" "$at/mandate.headers" || true
 echo "  $(wc -c <"$at/mandate.txt") bytes, its first line: $(head -1 "$at/mandate.txt")"
 grep -q quokkaburra "$at/mandate.txt" || fail "/mandate/$chat/$value does not hold the mandate"
-grep -qi "^cache-control: .*immutable" "$at/mandate.headers" || fail "/mandate/$chat/$value is not cached for good"
+grep -qi "^cache-control: no-store" "$at/mandate.headers" || fail "/mandate/$chat/$value may be stored, and it is agent output"
 
 echo "== a second chat, held unread by the cap"
 unread=$(drive chat chat "$PWD/$at/dir" "say The numbatnoodle is this chat's alone.")
