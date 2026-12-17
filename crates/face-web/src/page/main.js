@@ -1,12 +1,12 @@
 import { $, fail } from "./base.js";
 import { boot, tab } from "./tab.js";
-import { byId, forgetRows, takeChange, view } from "./map.js";
+import { byId, forgetRows, takeChange } from "./map.js";
 import "./camera.js";
 import { refresh } from "./draw.js";
-import { fillTip, tipFor } from "./hover.js";
+import "./hover.js";
 import "./chrome.js";
 import "./actions.js";
-import { hashed, moving, NEW, openId, openPending, renderPanel, route } from "./card.js";
+import { hashed, moving, NEW, openId, openPending, route } from "./card.js";
 import { liveReset } from "./log.js";
 import { settleLocal } from "./compose.js";
 import "./newchat.js";
@@ -29,5 +29,3 @@ export async function viewArrived(fresh) {
   if (!openPending() && !openId && task && (byId[task] || task === NEW) && !moving.started) { moving.started = true; route(); }
 }
 boot().catch((e) => { $("#link").className = "down"; $("#link").title = `this tab could not start: ${e}`; fail("starting this tab", e); });
-// Waits grow between events: the hover's words, and the open card's.
-setInterval(() => { if (view) { if (tipFor) fillTip(); if (openId) renderPanel(); } }, 1000);

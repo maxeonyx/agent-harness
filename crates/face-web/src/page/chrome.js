@@ -4,6 +4,7 @@ import { byId, view } from "./map.js";
 import { fit, setNewPoint } from "./camera.js";
 import { go, NEW } from "./card.js";
 import { startFind } from "./newchat.js";
+import { now } from "./clock.js";
 
 // ─── Telling Max when he is not looking ───────────────────────────────────
 // When something newly waits on him and this tab is not in front, the
@@ -38,7 +39,7 @@ const pct = (f) => f == null ? "?" : `${Math.round(f * 100)}%`;
 const resets = (ms) => {
   if (ms == null) return "";
   const d = new Date(ms);
-  return d.toDateString() === new Date().toDateString() ? `Resets ${clock(ms)}` : `Resets ${when(ms)}`;
+  return d.toDateString() === new Date(now()).toDateString() ? `Resets ${clock(ms)}` : `Resets ${when(ms)}`;
 };
 const windowName = (n) => ({ five_hour: "5-hour", seven_day: "Weekly", seven_day_opus: "Weekly Opus", seven_day_sonnet: "Weekly Sonnet" })[n] ?? `${n[0].toUpperCase()}${n.slice(1).replaceAll("_", " ")}`;
 // This tab's click until the view shows the call, and why the brain refused it.

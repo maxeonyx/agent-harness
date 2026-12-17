@@ -5,6 +5,7 @@ import { holding, restoreLocal } from "./compose.js";
 import { viewArrived } from "./main.js";
 import * as liveness from "./liveness.js";
 import { build, keptRows } from "./kept.js";
+import { now, waker } from "./clock.js";
 
 // ─── This tab: a replica on the substrate ────────────────────────────────────
 // The tab is the wasm build of harness-face-tab: its own records, kept in
@@ -21,12 +22,16 @@ import { build, keptRows } from "./kept.js";
 // be lost or cut off: nothing `holding` in the box, every record the brain's,
 // and Max not typing (a key in the last 10 s), or not looking. A focused box
 // alone is no reason to wait: an open card focuses it, and the card and the
-// words in it come back after the reload.
-let stale = null;
-let typedAt = 0;
-addEventListener("input", () => { typedAt = Date.now(); }, true);
+// words in it come back after the reload. Asked again as each of those can
+// change: as the brain answers, as Max stops typing, and as the page hides.
+let stale = false;
+let typedAt = -Infinity;
+addEventListener("input", () => { typedAt = now(); }, true);
+const typingEnds = waker(reloadIfIdle);
 function reloadIfIdle() {
-  const typing = !document.hidden && Date.now() - typedAt < 10_000;
+  if (!stale) return;
+  const typing = !document.hidden && now() - typedAt < 10_000;
+  typingEnds.set(typing ? typedAt + 10_000 : Infinity);
   if (!typing && !holding() && tab?.settled()) location.reload();
 }
 
@@ -37,7 +42,7 @@ function reloadIfIdle() {
 export let can = { dictation: false, sample: false, checking: null, build: null, hold: false };
 const wire = () => fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).then((c) => {
   can = c;
-  if (c.build && c.build !== build) stale ??= setInterval(reloadIfIdle, 2000);
+  if (c.build && c.build !== build) { stale = true; reloadIfIdle(); }
   render();
 });
 const wired = wire().catch(() => {});
@@ -180,6 +185,7 @@ class Replica {
         return false;
       });
       this.onView?.(fresh);
+      reloadIfIdle();
     };
     ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { setTimeout(() => this.reconnect(), 1000); } };
   }
@@ -213,7 +219,7 @@ class Replica {
   // Say a batch: stored, then shipped. Resolves with null once the brain
   // includes it, or with why it refused it; until then it is pending.
   async say(batch) {
-    const { out } = tabCall("say", JSON.stringify(batch), this.h, Date.now());
+    const { out } = tabCall("say", JSON.stringify(batch), this.h, now());
     if (out.error) { fail(`saying facts ${JSON.stringify(batch.facts)}`, out.error); return out.error; }
     await this.persist();
     if (this.ws?.readyState === WebSocket.OPEN) this.send(out.up);
@@ -270,10 +276,10 @@ export async function boot() {
 let hiddenAt = 0;
 addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    hiddenAt = Date.now();
+    hiddenAt = now();
     tab?.keepRows();
-    if (stale) reloadIfIdle();
-  } else if (tab?.ws && Date.now() - hiddenAt > 30_000) tab.relink();
+    reloadIfIdle();
+  } else if (tab?.ws && now() - hiddenAt > 30_000) tab.relink();
 });
 // A closed tab's replica, whose lock is free: ship what it had not, then
 // forget it, so nothing typed in a tab that was closed offline is lost.

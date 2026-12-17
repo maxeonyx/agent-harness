@@ -5,30 +5,35 @@
 // is taken for dead. Subscribe with `liveness.addEventListener`:
 //   "pulse": data was sent or received, at most once per PULSE_MS;
 //   "alive": `alive` changed.
+import { now, waker } from "./clock.js";
+
 export const liveness = new EventTarget();
 export let alive = false;
 
 const KEEPALIVE_MS = 4000, PULSE_MS = 300;
-let heard = 0, pulsed = 0;
+let pulsed = 0;
 
-function setAlive(now) {
-  if (now === alive) return;
-  alive = now;
+function setAlive(on) {
+  if (on === alive) return;
+  alive = on;
   const link = document.getElementById("link");
   link.classList.toggle("down", !alive);
   link.title = alive ? "live" : "reconnecting";
   liveness.dispatchEvent(new Event("alive"));
 }
 function pulse() {
-  const now = Date.now();
-  if (now - pulsed < PULSE_MS) return;
-  pulsed = now;
+  const t = now();
+  if (t - pulsed < PULSE_MS) return;
+  pulsed = t;
   liveness.dispatchEvent(new Event("pulse"));
 }
 
 // The tab's link calls these.
-export function received() { heard = Date.now(); setAlive(true); pulse(); }
+// The link is taken for dead at its deadline, moved on by each message, so
+// the clock wakes for it only once one is missed.
+export function received() { const heard = now(); setAlive(true); pulse(); deadline.set(heard + DEAD_MS); }
 export function sent() { pulse(); }
-export function dropped() { setAlive(false); }
+export function dropped() { setAlive(false); deadline.set(Infinity); }
 
-setInterval(() => { if (alive && Date.now() - heard > 2 * KEEPALIVE_MS + 1000) setAlive(false); }, 1000);
+const DEAD_MS = 2 * KEEPALIVE_MS + 1000;
+const deadline = waker(() => setAlive(false));

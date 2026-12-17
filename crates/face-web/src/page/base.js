@@ -1,6 +1,7 @@
 import hljs from "./highlight.js";
 import { marked } from "./marked.js";
 import DOMPurify from "./purify.js";
+import { flips, now } from "./clock.js";
 
 // ─── Small things ──────────────────────────────────────────────────────────
 export const $ = (s, root = document) => root.querySelector(s);
@@ -17,8 +18,10 @@ export const clock = (ms) => { const d = new Date(ms); return isNaN(d) ? String(
 // A moment hours or days away, always with its day: "Mon 11:00".
 const weekday = new Intl.DateTimeFormat([], { weekday: "short" });
 export const when = (ms) => `${weekday.format(new Date(ms))} ${clock(ms)}`;
+// How long ago `ms` was, noting when that text next changes (clock.js).
 export const ago = (ms) => {
-  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  const s = Math.max(0, Math.round((now() - ms) / 1000)), step = s < 60 ? 1 : s < 86400 ? 60 : 86400;
+  flips(ms + ((Math.floor(s / step) + 1) * step - 0.5) * 1000);
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m` : `${Math.floor(s / 86400)}d`;
 };
 // The window's size, read once each time it changes: read after a write to
