@@ -160,7 +160,7 @@ async function brain() {
 // Each frame the tab received, and each project's graph as the frames left
 // it: a task's root, its graph's digest, and each legs row's.
 function link(browser, session) {
-  const frames = [], roots = new Map(), graphs = new Map(), legs = new Map();
+  const frames = [], unread = [], roots = new Map(), graphs = new Map(), legs = new Map();
   const graph = (t) => JSON.stringify([t.started_by, t.waiting?.kind, t.outcome?.kind, t.ended, t.closing]);
   // The projects a frame changed.
   const changed = (rows, gone) => {
@@ -168,9 +168,10 @@ function link(browser, session) {
     for (const [k, v] of rows) {
       const [kind, id] = [k.slice(0, k.indexOf(":")), k.slice(k.indexOf(":") + 1)];
       if (kind === "task") {
-        roots.set(id, v.Task.look.root);
+        const root = v.Task.look?.root ?? roots.get(id) ?? id;
+        roots.set(id, root);
         const g = graph(v.Task);
-        if (graphs.get(id) !== g) touched.add(v.Task.look.root);
+        if (graphs.get(id) !== g) touched.add(root);
         graphs.set(id, g);
       } else if (kind === "legs") {
         const l = JSON.stringify(v);
@@ -187,18 +188,21 @@ function link(browser, session) {
   };
   browser.listeners.add((m) => {
     if (m.sessionId !== session || m.method !== "Network.webSocketFrameReceived" || m.params.response.opcode !== 1) return;
-    const text = m.params.response.payloadData, f = { at: Date.now(), bytes: Buffer.byteLength(text), kind: text.slice(2, text.indexOf('"', 2)), set: [] };
+    const text = m.params.response.payloadData, f = { at: Date.now(), bytes: Buffer.byteLength(text), kind: text.slice(2, text.indexOf('"', 2)) };
     if (f.kind === "View" || f.kind === "Step") {
-      const d = JSON.parse(text)[f.kind];
-      f.set = f.kind === "View" ? Object.entries(d.rows) : d.set.map(([k, v]) => [k, v]);
-      f.sizes = f.set.map(([k, v]) => [k, Buffer.byteLength(JSON.stringify(v))]);
-      f.changes = changed(f.set, d.gone ?? []).size;
-      delete f.set;
+      try {
+        const d = JSON.parse(text)[f.kind];
+        const set = f.kind === "View" ? Object.entries(d.rows) : d.set;
+        f.sizes = set.map(([k, v]) => [k, Buffer.byteLength(JSON.stringify(v))]);
+        f.changes = changed(set, d.gone ?? []).size;
+      } catch (e) {
+        unread.push(`the soak could not read a ${f.kind}: ${e.message}`);
+      }
     }
     frames.push(f);
   });
   const since = (t) => frames.filter((f) => f.at >= t);
-  return { frames, since, changes: (t) => since(t).reduce((n, f) => n + (f.changes ?? 0), 0) };
+  return { frames, unread, since, changes: (t) => since(t).reduce((n, f) => n + (f.changes ?? 0), 0) };
 }
 
 // ─── What the trace says ──────────────────────────────────────────────────
@@ -317,7 +321,7 @@ async function soak() {
     errors.push(...t.errors);
     if (long) await longRun(browser, t);
     else await quick(browser, t, probe);
-    errors.push(...t.errors.filter((e) => !errors.includes(e)));
+    errors.push(...t.errors.filter((e) => !errors.includes(e)), ...t.l.unread);
   } finally {
     browser?.close();
     const log = fs.existsSync(path.join(at, "brain.log")) ? fs.readFileSync(path.join(at, "brain.log"), "utf8") : "";
