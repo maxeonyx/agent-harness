@@ -2,6 +2,8 @@
   #link { position: fixed; top: max(.6em, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40; display: none; padding: .2em .8em; border-radius: 999px; background: var(--maroon); color: var(--paper); font-size: 12.5px; pointer-events: none; }
   #link.down { display: block; animation: late 1.5s steps(1, end) both; }
   #link.down::after { content: "reconnecting"; }
+  #link.behind:not(.down) { display: block; }
+  #link.behind:not(.down)::after { content: "behind"; }
   @keyframes late { from { opacity: 0; } to { opacity: 1; } }
 
   /* The map: an endless dotted ground, the world on it. The camera alone

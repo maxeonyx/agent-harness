@@ -1939,6 +1939,8 @@ comes to you as a message. `stop` it to close it.",
                 // Only the current link speaks for its limb.
                 Up::Record(record) => self.heard(conn, record),
                 Up::Live(live) => self.feed.push(live.live),
+                // A limb states no want.
+                Up::Want(want) => match want.want {},
             },
             Event::Link(conn, link::Said::Left) => self.left(conn),
         }

@@ -42,6 +42,11 @@ pub struct Step<K, R, F> {
     pub standing: Option<Standing<F>>,
     pub set: Vec<(K, R)>,
     pub gone: Vec<K>,
+    /// The newest [`Want`] this step answers: the rows it leaves are cut to
+    /// it, so a follower that hears no answer to a want knows it went
+    /// unheard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<u64>,
 }
 
 /// One row's value as a decider and its followers both name it: a 64-bit
@@ -118,13 +123,36 @@ pub enum Down<K: Ord, R, F, L> {
 }
 
 /// What a follower ships its decider: its own records, with [`Live`] data
-/// between them.
+/// between them, and what it wants of its view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(bound(serialize = "L: Serialize", deserialize = "L: Deserialize<'de>"))]
-pub enum Up<S: Schema, L> {
+#[serde(bound(
+    serialize = "L: Serialize, W: Serialize",
+    deserialize = "L: Deserialize<'de>, W: Deserialize<'de>"
+))]
+pub enum Up<S: Schema, L, W = Never> {
     Record(Record<S>),
     Live(Live<L>),
+    Want(Want<W>),
 }
+
+/// What a follower wants of its view, numbered by the follower.
+///
+/// **Concept.** Demand, stated by the follower on its link: which of the
+/// decider's rows and live data it wants now (a tab's: what is on Max's
+/// screen). It is the link's, never stored, so it ends with the link and a
+/// new link states it afresh. The decider answers each with a [`Step`]
+/// naming its `n` ([`Publisher::answer`]), empty if nothing differs, so a
+/// follower that hears no answer knows the want went unheard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Want<W> {
+    /// Counts up on each link from 1.
+    pub n: u64,
+    pub want: W,
+}
+
+/// No value: the want of a follower that states none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Never {}
 
 /// A decider's side of one follower's view: what the follower holds, so
 /// it ships only what changed.
@@ -136,6 +164,11 @@ pub enum Up<S: Schema, L> {
 /// has to be kept for it while it is away.
 pub struct Publisher<K: Ord, R, F> {
     holds: Holds<K, R, F>,
+    /// The standing last shipped to a follower whose rows it holds are not
+    /// known ([`Publisher::stand`] before any publish).
+    stood: Option<Standing<F>>,
+    /// The want the next step answers.
+    answer: Option<u64>,
 }
 
 /// What a publisher knows the follower holds.
@@ -152,6 +185,8 @@ impl<K: Ord, R, F> Default for Publisher<K, R, F> {
     fn default() -> Self {
         Publisher {
             holds: Holds::Unsaid,
+            stood: None,
+            answer: None,
         }
     }
 }
@@ -165,7 +200,19 @@ impl<K: Ord, R: Digested, F> Publisher<K, R, F> {
     pub fn resume(hold: Hold<K>) -> Self {
         Publisher {
             holds: Holds::Claimed(hold, R::digest),
+            stood: None,
+            answer: None,
         }
+    }
+
+    /// Answer want `n`: the next publish or stand ships a step naming it,
+    /// even one that sets and removes nothing. A follower that said nothing
+    /// it holds is taken to hold nothing, so that step is the first.
+    pub fn answer(&mut self, n: u64) {
+        if let Holds::Unsaid = self.holds {
+            self.holds = Holds::Claimed(Hold(BTreeMap::new()), R::digest);
+        }
+        self.answer = Some(n);
     }
 }
 
@@ -203,6 +250,7 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
                     standing: Some(view.standing.clone()),
                     set,
                     gone,
+                    answers: self.answer.take(),
                 };
                 self.holds = Holds::Shipped(view);
                 return Some(Down::Step(step));
@@ -221,10 +269,43 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
             standing,
             set,
             gone,
+            answers: self.answer.take(),
         };
         self.holds = Holds::Shipped(view);
         let empty = step.standing.is_none() && step.set.is_empty() && step.gone.is_empty();
-        (!empty).then_some(Down::Step(step))
+        (!empty || step.answers.is_some()).then_some(Down::Step(step))
+    }
+
+    /// What to ship for `view` to a follower that is not reading its rows
+    /// (a tab Max can't see): only its standing, if that changed, so it
+    /// still learns what became of its own records. Its rows wait for the
+    /// next [`Publisher::publish`], which ships what differs from those it
+    /// holds. The step is as of the rows it holds where known, and of
+    /// `view` otherwise.
+    pub fn stand<L>(&mut self, view: View<K, R, F>) -> Option<Down<K, R, F, L>> {
+        let (as_of, last) = match &mut self.holds {
+            Holds::Shipped(shipped) => (shipped.as_of, Some(&mut shipped.standing)),
+            Holds::Unsaid | Holds::Claimed(..) => (view.as_of, self.stood.as_mut()),
+        };
+        let standing = match last {
+            Some(last) if *last == view.standing => None,
+            Some(last) => {
+                *last = view.standing.clone();
+                Some(view.standing)
+            }
+            None => {
+                self.stood = Some(view.standing.clone());
+                Some(view.standing)
+            }
+        };
+        let answers = self.answer.take();
+        (standing.is_some() || answers.is_some()).then_some(Down::Step(Step {
+            as_of,
+            standing,
+            set: Vec::new(),
+            gone: Vec::new(),
+            answers,
+        }))
     }
 }
 

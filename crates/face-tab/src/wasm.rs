@@ -123,18 +123,40 @@ pub extern "C" fn say(handle: u32, clock: f64) {
     });
 }
 
-/// Take in a message from the brain: `{"live"}` if it was live progress
-/// to show, else `{}`, and the view has moved on: [`changed`] says how. Its
-/// rows are scanned and kept as the bytes they are, not parsed.
+/// Take in the messages from the brain that arrived since the last call:
+/// the input's first `len` bytes, a JSON array of them. Returns `{"live",
+/// "rows", "answers", "errors"}`: the live progress to show, in order;
+/// whether the view moved on ([`changed`] says how); the newest want a
+/// step answered, or null; and why each message that could not be read
+/// was not, which the others are applied without.
 #[unsafe(no_mangle)]
-pub extern "C" fn down(handle: u32) {
-    let text = input();
-    with_tab(handle, |tab| match serde_json::from_slice::<Down>(&text) {
-        Ok(down) => match tab.down(down) {
-            Some(live) => json!({ "live": live }),
-            None => json!({}),
-        },
-        Err(e) => json!({ "error": format!("not a view: {e}") }),
+pub extern "C" fn down(handle: u32, len: usize) {
+    let mut text = input();
+    text.truncate(len);
+    with_tab(handle, |tab| {
+        let frames = match serde_json::from_slice::<Vec<&serde_json::value::RawValue>>(&text) {
+            Ok(frames) => frames,
+            Err(e) => return json!({ "error": format!("not a list of messages: {e}") }),
+        };
+        let (mut live, mut rows, mut answers, mut errors) = (Vec::new(), false, None, Vec::new());
+        for frame in frames {
+            match serde_json::from_str::<Down>(frame.get()) {
+                Ok(down) => {
+                    if let harness_substrate::Down::Step(step) = &down {
+                        answers = step.answers.max(answers);
+                    }
+                    match tab.down(down) {
+                        Some(progress) => live.push(progress),
+                        None => rows = true,
+                    }
+                }
+                Err(e) => {
+                    let start: String = frame.get().chars().take(80).collect();
+                    errors.push(format!("not a view: {e}: {start}"));
+                }
+            }
+        }
+        json!({ "live": live, "rows": rows, "answers": answers, "errors": errors })
     });
 }
 
