@@ -110,7 +110,7 @@ const breached = () => budgets.filter((b) => b.limit !== "-" && b.value > b.limi
 
 // Builds, then runs this same command again in the soak's slice.
 function capped() {
-  execFileSync("cargo", ["build", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
+  execFileSync("cargo", ["build", "--locked", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
   const set = spawnSync("systemctl", ["--user", "set-property", "--runtime", SLICE, "CPUQuota=100%", "IOWeight=1"], { encoding: "utf8" });
   if (set.status !== 0) die(`the soak runs capped, in ${SLICE}, and systemd said: ${(set.error?.message ?? set.stderr).trim()}`);
   const run = spawnSync("systemd-run", ["--user", "--quiet", "--scope", "--collect", `--slice=${SLICE}`, "--",
