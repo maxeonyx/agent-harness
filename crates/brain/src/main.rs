@@ -260,9 +260,11 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
 
   --db DB          the database; a new one is made if none is there
   --port PORT      where the face is served, over plain HTTP on 127.0.0.1
-  --login DB       the database whose claude.ai login to use: the home
-                   brain's (~/.local/share/agent-harness/home/brain.sqlite)
-                   unless named, so one sign-in serves every brain
+  --login DB       the database whose claude.ai login to use: the machine's
+                   ($XDG_DATA_HOME/agent-harness/login.sqlite) unless named,
+                   so one sign-in serves every brain on it. None there is
+                   signed out: work on a real model waits for a sign-in,
+                   on the page or with harness-api (crates/provider)
   --roles DIR      the role files the brain reads; a new database needs it,
                    and on an existing one it moves the `roles` set to DIR
   --browser SET=REACH
@@ -438,7 +440,8 @@ fn run() -> Result<(), Failed> {
     }
     let login = match login {
         Some(login) => login,
-        None => Login::home().map_err(|e| e.to_string())?,
+        None => Login::shared(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+            .map_err(|e| e.to_string())?,
     };
     let client = Client::new(login.clone()).map_err(|e| e.0)?;
     // `--model sonnet/low`: the model, and the effort after a slash.
@@ -473,7 +476,11 @@ fn run() -> Result<(), Failed> {
         outln!("harness-brain {SOURCE}");
     }
     let offered = client.models(&Cancel::new()).unwrap_or_else(|e| {
-        errln!("harness-brain: the provider's models: {e}; aliases keep what they resolved to");
+        // A brain on the scripted model asks the provider nothing else, so
+        // a signed-out login is no news there.
+        if every.as_deref() != Some(SCRIPTED) {
+            errln!("harness-brain: the provider's models: {e}; aliases keep what they resolved to");
+        }
         vec![harness_provider::scripted()]
     });
     // Whether the launch waits for a sign-in: not when every role runs on
