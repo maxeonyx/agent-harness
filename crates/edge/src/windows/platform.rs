@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
-use super::{allow, build, edge};
+use super::{allow, build, edge, raise};
 use crate::browser::Browser;
 use crate::platform::{NewTab, Platform, Profile, Sighting};
 
@@ -288,6 +288,10 @@ impl Platform for Windows {
             || info["targetId"]
                 .as_str()
                 .is_some_and(|target| lock(&self.own).contains(target))
+    }
+
+    fn raise(&self, title: &str) -> String {
+        raise::raise(title)
     }
 
     fn hand_over(&self) -> String {

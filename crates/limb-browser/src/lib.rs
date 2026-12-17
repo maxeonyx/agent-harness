@@ -1105,7 +1105,8 @@ impl Inner {
                 let target = target.clone();
                 let this = this.clone();
                 Rc::new(move |args: &[Json]| {
-                    this.command(&target(args)?, "Page.bringToFront", json!({}))?;
+                    let params = json!({ "targetId": target(args)? });
+                    this.connect()?.call(None, "Target.activateTarget", params, COMMAND)?;
                     Ok(Json::Null)
                 })
             }),

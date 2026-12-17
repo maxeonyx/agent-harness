@@ -270,6 +270,8 @@ struct Route {
 enum Then {
     Nothing,
     Attached(String),
+    /// The tab is its window's active tab: the platform raises the window.
+    Activated(String),
 }
 
 impl Keeper {
@@ -1077,7 +1079,7 @@ impl Link {
                 if !self.in_view(&profile, &target) {
                     return not_in_view();
                 }
-                self.forward(conn, frame, Then::Nothing)
+                self.forward(conn, frame, Then::Activated(target))
             }
             "Target.closeTarget" => {
                 if !self.in_view(&profile, &target) || self.owned.get(&target) != Some(&client.name)
@@ -1257,6 +1259,13 @@ impl Link {
                         self.sessions.remove(session);
                         self.fire("Target.detachFromTarget", json!({ "sessionId": session }));
                     }
+                }
+            }
+            Then::Activated(target) => {
+                let title = self.targets.get(target).and_then(|info| info["title"].as_str());
+                if let (Some(title), None) = (title, frame.get("error")) {
+                    let (platform, title) = (self.platform.clone(), title.to_string());
+                    thread::spawn(move || eprintln!("{}", platform.raise(&title)));
                 }
             }
             Then::Nothing => {}
