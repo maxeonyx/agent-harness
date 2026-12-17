@@ -855,7 +855,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             }
         }
         Fact::Ranking(_) => "an earlier build's ranking, ignored".into(),
-        Fact::Focus(_) => "a face changed focus".into(),
+        Fact::Focus(_) => "an earlier build's focus, ignored".into(),
         Fact::Page(id, PageEvent::Edited { .. }) => format!("{} edited its page", name(*id)),
         Fact::Page(id, PageEvent::Presented { .. }) => {
             format!("{} presented its page to Max", name(*id))

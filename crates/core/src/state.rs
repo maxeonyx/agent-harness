@@ -138,7 +138,6 @@ pub struct State {
     /// Which of Max's words each task has heard. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
-    focus: OrdMap<ReplicaId, TaskId>,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
     drafts: OrdMap<DeliveryId, Draft>,
@@ -1042,7 +1041,7 @@ impl State {
                 );
                 self.regrant();
             }
-            Fact::Ranking(_) => {}
+            Fact::Ranking(_) | Fact::Focus(_) => {}
             Fact::Face(replica) => {
                 self.faces.insert(*replica);
             }
@@ -1086,20 +1085,6 @@ impl State {
                 self.feedback
                     .insert(*id, [events, vec![event.clone()]].concat());
             }
-            Fact::Focus(focus) => {
-                let Author::Max = record.by else {
-                    return Err(Rejected::Author);
-                };
-                let face = record.event.at.replica;
-                match focus.task {
-                    Some(task) => {
-                        self.focus.insert(face, task);
-                    }
-                    None => {
-                        self.focus.remove(&face);
-                    }
-                }
-            }
         }
         self.last = Some(record.seq);
         Ok(())
@@ -1108,7 +1093,7 @@ impl State {
     /// Whether `by` may state `fact`.
     ///
     /// The brain states what it decides and observes, but never Max's words,
-    /// his marking a task done, his stop, what his face shows, a task no
+    /// his marking a task done, his stop, a task no
     /// agent's call created (but, in records from before his words reached
     /// a waiting task, the aside his unread words opened), a limb's
     /// description or what it found in a
@@ -1118,7 +1103,7 @@ impl State {
     /// description, what it found in its own directories, how its own
     /// dispatched calls ended and how its own resources changed. Max states
     /// his words, his calls, his controls over the tree, the tasks of his
-    /// own scope, what his own face shows, his presence, and the
+    /// own scope, his presence, and the
     /// definitions of roles and limbs; never what a model or a limb did.
     fn authorised(&self, by: &Author, fact: &Fact) -> bool {
         let brains = |limb: LimbId| self.runs(limb) == Some(Runs::Brain);
@@ -3076,11 +3061,6 @@ impl State {
 
     pub fn resource(&self, key: &ResourceKey) -> Option<&Current> {
         self.resources.get(key)
-    }
-
-    /// The task a face shows Max.
-    pub fn focus(&self, face: ReplicaId) -> Option<TaskId> {
-        self.focus.get(&face).copied()
     }
 
     /// Whether the brain accepted `replica` as one of Max's faces.

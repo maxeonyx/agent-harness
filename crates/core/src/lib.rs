@@ -34,7 +34,7 @@
 //! | A thing outside the harness | [`outside::Thing`] of an [`outside::Source`] | [`outside::Reading`] on change, [`outside::Sweep`] per pass, [`outside::Blind`] for what nothing reads, [`outside::Tail`] | [`state::State::known`] (its [`outside::Known`], with `as_of` and [`outside::Stale`]), [`state::State::unseen`], [`state::State::blind`], the one limb granted its source ([`state::State::writer`]), what that limb watches (outside things in [`limb::LimbRow::Watch`]), [`state::State::wakes`]; [`outside::Mismatch`] still to fold |
 //! | A person other than Max | [`outside::Handle`] per source; [`outside::Person`] across them | [`outside::Person`], stated as knowledge | [`state::State::who`], [`state::State::person`], [`state::State::shared_handles`] |
 //! | A resource | [`resource::ResourceKey`] | [`resource::Change`] | [`state::State::resource`], [`state::State::stale`] |
-//! | Max's attention | [`attention::Focus`] (the newest per face is kept) | each new one | [`state::State::queue`] |
+//! | Max's attention | [`attention::Focus`]: what each face shows him, stated on its link and never stored; [`attention::Queued`], a task waiting on him | a face stating a new `Focus` (not wired yet); for the queue, the facts that make a task owe him a word | the queue: [`state::State::queue`]; `Focus`: nothing yet (`docs/fast-page.md`) |
 //! | Max's faces | [`fact::Fact::Face`] | the brain accepting each replica | [`state::State::is_face`]; what each showed him is [`fact::Fact::Seen`] |
 //!
 //! A scope is not an identity: it is the spawn call that owns it
@@ -193,6 +193,18 @@
 //!   and refused in the brain's [`harness_substrate::Included`]. A refused
 //!   record of the brain's own is a bug and is never written. A face offers
 //!   Max only acts its view says are possible; the brain decides the races.
+//! - **What Max looks at sets what a face costs.** Each face states on its
+//!   link what it shows him ([`attention::Focus`]), and what it is sent is
+//!   cut to that: the rows its map and its open card read, the live
+//!   progress of that card's task, nothing while he cannot see it. Every
+//!   change is carried once, as the substrate's `Step` of rows, and found
+//!   by position (a row's digest, a context's entry, a stream's offset), so
+//!   a slow link or a relink sends nothing twice. No view reads the clock:
+//!   what changes with time alone (a limit lifting, a reading going stale)
+//!   is stated as the instant it changes, and whoever shows or acts on it
+//!   wakes then, on the brain's clock. None of this is built yet: every tab
+//!   is sent every row and every stream, and the rows read the clock
+//!   (`docs/fast-page.md`).
 //!
 //! # Lifecycle of a task
 //!

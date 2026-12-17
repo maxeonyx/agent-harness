@@ -87,8 +87,7 @@ impl Row {
 
 type FaceView = View<Key, Row, Refusal>;
 
-/// What every face sees: every task and every draft. A real face's rows
-/// are what its `Focus` selects.
+/// What every face sees: every task and every draft.
 fn rows(state: &State) -> BTreeMap<Key, Row> {
     let tasks = state.tasks().map(|t| {
         let life = match &t.life {
@@ -513,20 +512,20 @@ fn main() {
         phone.view().rows[&Key::Draft(successor)].describe(&words_of)
     );
 
-    println!("7. Max clicks between sessions a hundred times.");
+    println!("7. A tab on an earlier build says which session it shows, a hundred times.");
     let before = hub.brain.storage().records().count();
+    let old: Fact = serde_json::from_value(serde_json::json!({ "Focus": { "task": task } }))
+        .expect("an earlier build's Focus reads as ignored");
     for _ in 0..100 {
         let clock = hub.tick();
         pc.act(clock, |_| Batch {
             values: vec![],
-            facts: vec![Fact::Focus(harness_core::attention::Focus {
-                task: Some(task),
-            })],
+            facts: vec![old.clone()],
         });
         hub.sync(&mut pc);
     }
     let after = hub.brain.storage().records().count();
-    println!("  the brain held {before} records before and {after} after");
+    println!("  read as {old:?}; the brain held {before} records before and {after} after");
     assert!(after <= before + 2);
 
     println!("8. Streamed tokens ride the same link and are never stored.");

@@ -1,17 +1,61 @@
 //! Attention: Max's queue, and what he is looking at.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::id::{TaskId, Timestamp};
 
-/// Which task the face stating it shows Max, if any. Faces differ: the
-/// phone can be on the queue while the desktop is in a chat. The face is the
-/// replica that states it, so no face can state another's. Only the newest per
-/// face is kept ([`crate::schema::Key::Focus`]): clicking around all day
-/// does not grow the database.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a face shows Max: whether he can see it, whose card is open over
+/// the map, and which folded work he opened.
+///
+/// **Concept.** Demand: who is looking at what. A face's rows, the live
+/// progress it is sent and the folds of its map are to be cut to its own
+/// `Focus`, so that what a face costs the brain, the wire and Max's laptop
+/// follows what is on his screen, not everything the harness holds. A view
+/// that needs less (a phone showing only the queue) is a new field here,
+/// not a second mechanism.
+///
+/// It is the face's want as a follower: stated on its link, with the link's
+/// first frame and again whenever it changes, and never stored. So it lasts
+/// as long as the link. A face that crashed, slept or closed shows Max
+/// nothing, with no record left behind to say otherwise; a relink states it
+/// afresh, so no lost write can leave a face cut to what it no longer
+/// shows. The face answers each statement with a Step, empty if nothing
+/// differs, so a face that hears nothing back links again. Max is looking at a face while it is linked and its `Focus` is
+/// visible, and at nothing else. A link that states no `Focus` (a tab on a
+/// build from before it) is sent everything, as every tab is today, and is
+/// not counted as Max looking.
+///
+/// Time is not in here. Which finished work shows folded is the brain's
+/// rule, applied where the link is served: it reads what Max has seen (the
+/// [`crate::fact::Fact::Seen`] his acts carry) and the brain's clock, and
+/// no device's clock decides what the brain sends.
+///
+/// **Vision.** "The harness schedules the user": Max is the scarce
+/// resource. "Memory that scales with active work." The page is "a graph
+/// of everything he is doing", where finished work folds away. Dalkaline,
+/// which the harness moves onto, has the same shape: a read request is an
+/// impulse folded into subscriptions, who is watching is an ordinary view,
+/// and a view nobody watches is not computed.
+///
+/// Not built: no face states it and nothing reads it. Every tab is sent
+/// every row and every stream. `docs/fast-page.md` has the work that wires
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Focus {
+    /// Whether Max can see the face: false while the page is hidden, and for
+    /// a closed tab's replica that another tab ships records for. A face he
+    /// cannot see is sent only what became of its own records; on showing
+    /// again it is sent what changed while it was away.
+    pub visible: bool,
+    /// The task whose card is open over the map. Its detail and its live
+    /// progress are sent to the faces that have it open, and no others.
     pub task: Option<TaskId>,
+    /// The folded roots Max opened anyway. The page owns this set: what he
+    /// opened, restated on each link. The brain folds by it and never keeps
+    /// it.
+    pub unfolded: BTreeSet<TaskId>,
 }
 
 /// A task in Max's queue.
