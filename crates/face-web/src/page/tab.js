@@ -226,19 +226,22 @@ class Replica {
       for (const l of out.live) if (!liveArrived(l)) { count("reconnects: a gap in live text"); return this.relink(); }
     }
     if (out.answers !== null && out.answers >= this.asked) this.answer();
-    if (!out.rows) return;
-    if (fresh) count("resyncs");
-    this.heard++;
-    this.persist();
-    this.waiting = this.waiting.filter((w) => {
-      const s = this.status(w.n);
-      if (s === "pending") return true;
-      if (s !== "included") count("acts refused");
-      w.ok(s === "included" ? null : s.refused);
-      return false;
-    });
-    this.onView?.(this.arrived);
-    reloadIfIdle();
+    if (out.rows) {
+      if (fresh) count("resyncs");
+      this.heard++;
+      this.persist();
+      this.waiting = this.waiting.filter((w) => {
+        const s = this.status(w.n);
+        if (s === "pending") return true;
+        if (s !== "included") count("acts refused");
+        w.ok(s === "included" ? null : s.refused);
+        return false;
+      });
+      this.onView?.(this.arrived);
+      reloadIfIdle();
+    }
+    // A step followed rows this tab doesn't hold: linking again says which it does.
+    if (out.missed) { count("reconnects: a missed step"); this.relink(); }
   }
   // Tell the brain what this replica shows (core's `Focus`) and how much of
   // each stream it holds. The step that answers names the statement's number;

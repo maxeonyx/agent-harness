@@ -39,6 +39,13 @@ pub struct View<K: Ord, R, F> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step<K, R, F> {
     pub as_of: Time,
+    /// The time of the rows this step applies to: the `as_of` of the view
+    /// or step shipped before it. A follower holding rows of another time
+    /// missed a step ([`Missed`]). Absent from a step answering a [`Hold`],
+    /// which applies to the rows the hold named, and from a decider that
+    /// predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Time>,
     pub standing: Option<Standing<F>>,
     pub set: Vec<(K, R)>,
     pub gone: Vec<K>,
@@ -247,6 +254,7 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
                     .collect();
                 let step = Step {
                     as_of: view.as_of,
+                    since: None,
                     standing: Some(view.standing.clone()),
                     set,
                     gone,
@@ -266,14 +274,23 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
         let standing = (view.standing != shipped.standing).then(|| view.standing.clone());
         let step = Step {
             as_of: view.as_of,
+            since: Some(shipped.as_of),
             standing,
             set,
             gone,
             answers: self.answer.take(),
         };
-        self.holds = Holds::Shipped(view);
         let empty = step.standing.is_none() && step.set.is_empty() && step.gone.is_empty();
-        (!empty || step.answers.is_some()).then_some(Down::Step(step))
+        if empty && step.answers.is_none() {
+            // Nothing ships, so the follower's rows stay as of the time it heard.
+            self.holds = Holds::Shipped(View {
+                as_of: shipped.as_of,
+                ..view
+            });
+            return None;
+        }
+        self.holds = Holds::Shipped(view);
+        Some(Down::Step(step))
     }
 
     /// What to ship for `view` to a follower that is not reading its rows
@@ -283,9 +300,13 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
     /// holds. The step is as of the rows it holds where known, and of
     /// `view` otherwise.
     pub fn stand<L>(&mut self, view: View<K, R, F>) -> Option<Down<K, R, F, L>> {
-        let (as_of, last) = match &mut self.holds {
-            Holds::Shipped(shipped) => (shipped.as_of, Some(&mut shipped.standing)),
-            Holds::Unsaid | Holds::Claimed(..) => (view.as_of, self.stood.as_mut()),
+        let (as_of, since, last) = match &mut self.holds {
+            Holds::Shipped(shipped) => (
+                shipped.as_of,
+                Some(shipped.as_of),
+                Some(&mut shipped.standing),
+            ),
+            Holds::Unsaid | Holds::Claimed(..) => (view.as_of, None, self.stood.as_mut()),
         };
         let standing = match last {
             Some(last) if *last == view.standing => None,
@@ -301,6 +322,7 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
         let answers = self.answer.take();
         (standing.is_some() || answers.is_some()).then_some(Down::Step(Step {
             as_of,
+            since,
             standing,
             set: Vec::new(),
             gone: Vec::new(),
@@ -342,6 +364,36 @@ impl<K: Ord + Clone, R: Digested, F> Mirror<K, R, F> {
     }
 }
 
+/// A step that follows rows other than those a [`Mirror`] holds: one
+/// shipped before it never arrived, or was not applied. The mirror is left
+/// as it was; the follower links again, saying what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Missed {
+    /// The time of the rows held, if any are.
+    pub held: Option<Time>,
+    /// The time of the rows the step follows.
+    pub since: Time,
+}
+
+impl std::fmt::Display for Missed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.held {
+            Some(held) => write!(
+                f,
+                "a step follows rows as of {}, and those held are as of {held}",
+                self.since
+            ),
+            None => write!(
+                f,
+                "a step follows rows as of {}, and none are held",
+                self.since
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Missed {}
+
 impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
     /// Take in what the decider shipped, and say which rows changed: each
     /// key whose row differs from the one held before, set or gone, once,
@@ -353,8 +405,12 @@ impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
     /// one: it answers a [`Hold`] of nothing, which is what
     /// [`Mirror::hold`] says then, and its standing, which such an answer
     /// always carries, is the view's.
-    pub fn apply<L>(&mut self, down: Down<K, R, F, L>) -> Vec<K> {
-        match down {
+    ///
+    /// A step that names the time it follows applies only to rows of that
+    /// time ([`Missed`] otherwise), except one that brings the rows to the
+    /// time they are already as of: a step heard twice changes nothing.
+    pub fn apply<L>(&mut self, down: Down<K, R, F, L>) -> Result<Vec<K>, Missed> {
+        Ok(match down {
             Down::View(view) => {
                 let changed = match &self.view {
                     None => view.rows.keys().cloned().collect(),
@@ -374,6 +430,15 @@ impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
                 changed
             }
             Down::Step(step) => {
+                let held = self.view.as_ref().map(|v| v.as_of);
+                if let Some(since) = step.since
+                    && held != Some(since)
+                {
+                    if held == Some(step.as_of) {
+                        return Ok(Vec::new());
+                    }
+                    return Err(Missed { held, since });
+                }
                 let view = self.view.get_or_insert_with(|| View {
                     as_of: step.as_of,
                     standing: Standing::default(),
@@ -398,7 +463,7 @@ impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
                 changed.into_iter().collect()
             }
             Down::Live(_) => Vec::new(),
-        }
+        })
     }
 }
 

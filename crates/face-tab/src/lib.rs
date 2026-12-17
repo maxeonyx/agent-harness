@@ -40,7 +40,8 @@ use harness_core::id::{CallId, DeliveryId, ModelCallId, ParseError, TaskId, Time
 use harness_core::live::Live;
 use harness_core::schema::{Harness, Record};
 use harness_substrate::{
-    Digested, Hold, Log, Mirror, ReplicaId, Restored, RowDigest, Standing, Status, Storage, Time,
+    Digested, Hold, Log, Mirror, Missed, ReplicaId, Restored, RowDigest, Standing, Status, Storage,
+    Time,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -351,6 +352,7 @@ impl Tab {
             };
             mirror
                 .apply::<Progress>(Down::View(view))
+                .expect("a whole view applies whatever rows are held")
                 .into_iter()
                 .collect()
         });
@@ -399,17 +401,19 @@ impl Tab {
     }
 
     /// Take in what the brain shipped, and collect what its standing now
-    /// covers. Live progress is handed back for the page to show.
-    pub fn down(&mut self, down: Down) -> Option<Progress> {
+    /// covers. Live progress is handed back for the page to show. A step
+    /// that follows rows other than those held is not taken in: the tab
+    /// links again.
+    pub fn down(&mut self, down: Down) -> Result<Option<Progress>, Missed> {
         if let harness_substrate::Down::Live(live) = down {
-            return Some(live.live);
+            return Ok(Some(live.live));
         }
-        self.unseen.extend(self.mirror.apply::<Progress>(down));
+        self.unseen.extend(self.mirror.apply::<Progress>(down)?);
         if let Some(view) = self.mirror.view() {
             let standing = view.standing.clone();
             let Ok(()) = self.log.cover(&standing);
         }
-        None
+        Ok(None)
     }
 
     /// What to say first on (re)linking, to a brain that resumes links:

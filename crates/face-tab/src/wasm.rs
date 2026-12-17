@@ -128,7 +128,9 @@ pub extern "C" fn say(handle: u32, clock: f64) {
 /// "rows", "answers", "errors"}`: the live progress to show, in order;
 /// whether the view moved on ([`changed`] says how); the newest want a
 /// step answered, or null; and why each message that could not be read
-/// was not, which the others are applied without.
+/// was not, which the others are applied without. With `"missed"` too, a
+/// step followed rows other than those held: it and the messages after it
+/// were not taken in, and the tab links again.
 #[unsafe(no_mangle)]
 pub extern "C" fn down(handle: u32, len: usize) {
     let mut text = input();
@@ -142,12 +144,20 @@ pub extern "C" fn down(handle: u32, len: usize) {
         for frame in frames {
             match serde_json::from_str::<Down>(frame.get()) {
                 Ok(down) => {
-                    if let harness_substrate::Down::Step(step) = &down {
-                        answers = step.answers.max(answers);
-                    }
+                    let answering = match &down {
+                        harness_substrate::Down::Step(step) => step.answers,
+                        _ => None,
+                    };
                     match tab.down(down) {
-                        Some(progress) => live.push(progress),
-                        None => rows = true,
+                        Ok(Some(progress)) => live.push(progress),
+                        Ok(None) => {
+                            rows = true;
+                            answers = answering.max(answers);
+                        }
+                        Err(missed) => {
+                            let missed = missed.to_string();
+                            return json!({ "live": live, "rows": rows, "answers": answers, "errors": errors, "missed": missed });
+                        }
                     }
                 }
                 Err(e) => {
