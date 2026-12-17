@@ -87,7 +87,9 @@ jobs:
           # A base that can't be read fails here, rather than reading as no change.
           changed=$(git diff --name-only "$base" HEAD)
           # Docs nothing is built from: docs/, the root's Markdown, the demos' list.
-          if code=$(grep -vE '^(docs/|[^/]+\.md$|demos/README\.md$)' <<< "$changed"); then
+          # grep exits 1 when every line is docs; any other failure fails the step.
+          code=$(grep -vE '^(docs/|[^/]+\.md$|demos/README\.md$)' <<< "$changed") || [ $? -eq 1 ]
+          if [ -n "$code" ]; then
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           else
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
