@@ -44,7 +44,7 @@
 // and each minute a sample of the tab's JS heap, DOM nodes, and the
 // longest task since the last (from a PerformanceObserver the soak puts
 // in the tab), and every 10 min the renderer's and GPU's private
-// footprint (a light memory dump), into .drive.ignore/NAME/long.jsonl. It
+// footprint (a light memory dump), into .drive.ignore/NAME-long.jsonl. It
 // reports the longest task and the heap and footprint at the start, end
 // and peak; no limits yet (`-`): V4 sets the longest task's, T0 the 8 h
 // memory's.
@@ -375,7 +375,7 @@ const LONGTASKS = `window.__soak = { longest: 0, count: 0 };
 new PerformanceObserver((l) => { for (const e of l.getEntries()) { __soak.longest = Math.max(__soak.longest, e.duration); __soak.count++; } }).observe({ type: "longtask", buffered: true });`;
 
 async function longRun(browser, t) {
-  const out = path.join(at, "long.jsonl");
+  const out = `${at}-long.jsonl`; // beside the brain's directory, which its end wipes
   fs.writeFileSync(out, "");
   const { pid } = counted((await traced(browser, () => wait(3000))).events, `http://127.0.0.1:${port()}/`);
   const end = Date.now() + hours * 3600e3, steps = Math.max(1, Math.round(10 - work));
@@ -402,6 +402,7 @@ async function longRun(browser, t) {
   };
   budget("long-longest-task", longest, "ms");
   report("heap", "MB");
+  report("nodes", "nodes");
   report("renderer", "MB");
   report("gpu", "MB");
   console.log(`samples in ${out}`);
