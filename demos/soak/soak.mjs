@@ -76,6 +76,7 @@
 // Each version's PR adds its budgets here.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { connect, DESKTOP, kb, launch, PHONE, tabIn, traced, wait } from "../app-perf/chromium.mjs";
 
@@ -152,6 +153,15 @@ const streamer = () => chat(`Stream.\nslow 250 long ${Math.ceil((long ? hours * 
 
 async function brain() {
   try { drive("down", "--wipe"); } catch { /* none yet */ }
+  // The brain's unit is the user manager's, outside the run's scope, so a
+  // run that is interrupted (SIGTERM first, as a limb's call ends) still
+  // takes it down; Chromium closes on exit (chromium.mjs).
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    process.on(signal, () => {
+      try { drive("down", "--wipe"); } catch (e) { console.error(`the brain did not go down: ${e.message}`); }
+      process.exit(128 + os.constants.signals[signal]);
+    });
+  }
   fs.mkdirSync(path.join(at, "work"), { recursive: true });
   drive("up", "scripted", "--slice", SLICE);
 }
