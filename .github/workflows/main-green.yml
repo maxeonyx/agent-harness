@@ -1,0 +1,73 @@
+# `main-green` on the head commit of each open PR: whether main's newest
+# finished `check` run passed, so branch protection refuses merges onto a red
+# main. A PR labelled `fixes-main` always passes it. Posted for every open PR
+# when a run on main finishes, and for one PR when it is pushed or relabelled.
+name: main-green
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_run:
+    workflows: [check]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  statuses: write
+  actions: read
+  pull-requests: read
+
+jobs:
+  # Not named main-green: a job is a check run, and one named like the
+  # status would satisfy the required context in its place.
+  post:
+    if: github.event_name == 'pull_request' || github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      - name: Post main-green
+        run: |
+          set -euo pipefail
+          # Main's newest finished run of check, by when it started: one that
+          # finishes late never overrides a newer one. A cancelled run says
+          # nothing about main, so it is passed over.
+          main=$(gh api "repos/$GH_REPO/actions/runs?branch=main&event=push&status=completed&per_page=50" \
+            --jq '[.workflow_runs[] | select(.path == ".github/workflows/check.yml" and .conclusion != "cancelled")] | first // empty')
+          if [ -z "$main" ]; then
+            state=success description="No run of check on main has finished yet" url=""
+          else
+            conclusion=$(jq -r .conclusion <<< "$main")
+            commit=$(jq -r '.head_sha[:12]' <<< "$main")
+            url=$(jq -r .html_url <<< "$main")
+            if [ "$conclusion" = success ]; then
+              state=success description="main at $commit passed check"
+            else
+              state=failure description="main at $commit: check $conclusion. Fix main first; label its fix fixes-main"
+            fi
+          fi
+
+          post() { # commit state description
+            gh api "repos/$GH_REPO/statuses/$1" -f state="$2" -f context=main-green \
+              -f description="$3" ${url:+-f target_url="$url"} > /dev/null
+            echo "${1:0:12}: $2, $3"
+          }
+          for_pr() { # head labels
+            if jq -e 'index("fixes-main")' <<< "$2" > /dev/null; then
+              post "$1" success "Labelled fixes-main"
+            else
+              post "$1" "$state" "$description"
+            fi
+          }
+
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            for_pr "$PR_HEAD" "$PR_LABELS"
+          else
+            gh pr list --state open --limit 500 --json headRefOid,labels \
+              --jq '.[] | [.headRefOid, ([.labels[].name] | tojson)] | @tsv' |
+            while IFS=$'\t' read -r head labels; do for_pr "$head" "$labels"; done
+          fi
