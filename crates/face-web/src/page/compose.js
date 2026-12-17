@@ -1,5 +1,5 @@
 import { $, el, fail, icon, ICONS, kTokens, panel, parse, report } from "./base.js";
-import { now, past } from "./clock.js";
+import { now, past, waker } from "./clock.js";
 import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
@@ -181,6 +181,7 @@ const message = (blocks) => blocks.reduce((m, b) => {
 }, []);
 // The brain's draft in the box, if this tab has nothing of its own unsaved:
 // what another device changed.
+const unlock = waker(() => { if (box) renderComposeState(byId[box.dataset.key]); });
 export function syncCompose() {
   if (!box || dictation || unborn(box.dataset.key)) return;
   const key = box.dataset.key;
@@ -191,7 +192,7 @@ export function syncCompose() {
   // Another device changed the draft: sending waits a moment for Max to
   // see it.
   lockedUntil = now() + 2000;
-  setTimeout(() => { if (box?.dataset.key === key) renderComposeState(byId[key]); }, 2000);
+  unlock.set(lockedUntil);
   renderComposeState(byId[key]);
 }
 // The session's other drafts: words held when the session could not take

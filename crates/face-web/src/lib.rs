@@ -241,8 +241,8 @@ pub struct PageReport {
 pub enum Reported {
     /// An error, and what the page was trying to do.
     Error { doing: String, error: String },
-    /// A health sample, as JSON.
-    Health(String),
+    /// A health sample: a JSON object, at most the request head's 16 KiB.
+    Health(serde_json::Map<String, Value>),
 }
 
 /// One line, however many lines the page's words run to.
@@ -258,7 +258,11 @@ impl fmt::Display for PageReport {
                 line(error)
             ),
             Reported::Health(sample) => {
-                write!(f, "page health in tab {tab} at {at}: {}", line(sample))
+                write!(
+                    f,
+                    "page health in tab {tab} at {at}: {}",
+                    Value::Object(sample.clone())
+                )
             }
         }
     }
@@ -611,14 +615,16 @@ impl<S: Source> Face<S> {
                 let field = |name| request.query(name).map(find::decode);
                 let what = match (field("doing"), field("error"), field("health")) {
                     (Some(doing), Some(error), None) => Some(Reported::Error { doing, error }),
-                    (None, None, Some(sample)) => Some(Reported::Health(sample)),
+                    (None, None, Some(sample)) => {
+                        serde_json::from_str(&sample).ok().map(Reported::Health)
+                    }
                     _ => None,
                 };
                 let (Some(tab), Some(what)) = (field("tab"), what) else {
                     return http::refuse(
                         stream,
                         "400 Bad Request",
-                        "expected ?tab=<replica>&doing=<what>&error=<why> or ?tab=<replica>&health=<sample>",
+                        "expected ?tab=<replica>&doing=<what>&error=<why> or ?tab=<replica>&health=<JSON object>",
                     );
                 };
                 (self.wiring.report)(PageReport {
