@@ -91,7 +91,7 @@ curl -s "http://127.0.0.1:$port/find?q=numbatnoodle" | jq -e --arg c "$unread" '
 
 echo "== the page: the chat's hover and find; Max edits its first message; its hover again; the unread chat's card"
 tipped='(async () => { for (let i = 0; i < 50 && !/WORD/.test(document.querySelector("#tip .m")?.innerText); i++) await new Promise((r) => setTimeout(r, 100)); return document.querySelector("#tip .m")?.innerText; })()'
-shown=$(flock "$HOME/agent-harness-workspace/ui-feedback/chromium.ignore.lock" node dev/drive.mjs page --brain lean-rows \
+shown=$(node dev/drive.mjs page --brain lean-rows \
   hover "a[href=\"#$chat\"]" wait "#tip .m" eval "document.querySelector('#tip .m').innerText" \
   key Escape key / type "#find" quokkaburra wait "#found .hit" eval "document.querySelector('#found').innerText" key Escape \
   open "$chat" click ".mv[title^=\"Edit this message\"]" \
