@@ -31,7 +31,11 @@ windows = { version = "0.62", features = [
 ] }
 
 [lints.clippy]
+# The workspace's lints, then this crate's stricter ones.
 unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 expect_used = "deny"
 panic = "deny"
 unreachable = "deny"

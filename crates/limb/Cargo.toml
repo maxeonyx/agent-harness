@@ -15,7 +15,11 @@ serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [lints.clippy]
+# The workspace's lints, then this crate's stricter ones.
 unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 expect_used = "deny"
 panic = "deny"
 unreachable = "deny"

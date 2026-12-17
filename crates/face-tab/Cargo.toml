@@ -13,3 +13,6 @@ harness-core = { path = "../core" }
 harness-substrate = { path = "../substrate" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+
+[lints]
+workspace = true

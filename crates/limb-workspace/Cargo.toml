@@ -20,7 +20,11 @@ serde_json = "1"
 harness-store = { path = "../store" }
 
 [lints.clippy]
+# The workspace's lints, then this crate's stricter ones.
 unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 expect_used = "deny"
 panic = "deny"
 unreachable = "deny"

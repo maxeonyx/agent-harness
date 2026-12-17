@@ -7,3 +7,6 @@ description = "The process half of cancellation on Linux: a stop that reaches bl
 
 [dependencies]
 libc = "0.2"
+
+[lints]
+workspace = true
