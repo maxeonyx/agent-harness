@@ -126,7 +126,7 @@ fn is_edge(pid: u32) -> bool {
 }
 
 /// The executable process `pid` runs.
-fn exe(pid: u32) -> Option<String> {
+pub fn exe(pid: u32) -> Option<String> {
     // SAFETY: the handle is closed below; the buffer outlives the call.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
