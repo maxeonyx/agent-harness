@@ -315,6 +315,7 @@ and returns at once: the agent that started you gets their results with yours.",
         name: SET.into(),
         instructions: vec![Instruction {
             with: None,
+            fault: false,
             observes: Observation {
                 resource: ResourceKey::Limb {
                     limb,

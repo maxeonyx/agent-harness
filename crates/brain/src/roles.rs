@@ -122,6 +122,8 @@ pub fn watch(dir: &Path, read: impl Fn(Result<Vec<File>, String>) -> bool) {
 pub struct File {
     /// The file it was read from, and its version.
     pub path: String,
+    /// The line each frontmatter key is on.
+    pub lines: BTreeMap<&'static str, usize>,
     pub version: Version,
     pub name: String,
     pub description: String,
@@ -146,9 +148,10 @@ pub fn read(dir: &Path) -> Result<Vec<File>, String> {
     paths
         .iter()
         .map(|p| {
-            let text = std::fs::read_to_string(p).map_err(|e| format!("{p:?}: {e}"))?;
-            let mut role = parse(&text).map_err(|e| format!("{p:?}: {e}"))?;
-            role.path = p.display().to_string();
+            let path = p.display().to_string();
+            let text = std::fs::read_to_string(p).map_err(|e| format!("{path}: {e}"))?;
+            let mut role = parse(&text).map_err(|(line, e)| format!("{path}:{line}: {e}"))?;
+            role.path = path;
             role.version = Version::Is(Digest::of(text.as_bytes()));
             Ok(role)
         })
@@ -163,61 +166,81 @@ const LISTS: [&str; 2] = ["tools", "starts"];
 /// A role file: frontmatter of one `key: value` per line, then the prompt.
 /// The frontmatter is a subset of YAML, and anything outside it (a quoted,
 /// folded or multi-line value, an unknown or repeated key) is refused
-/// rather than misread.
-fn parse(text: &str) -> Result<File, String> {
-    let rest = text.strip_prefix("---\n").ok_or("no frontmatter")?;
-    let (front, prompt) = rest
-        .split_once("\n---\n")
-        .ok_or("unterminated frontmatter")?;
-    let mut keys: BTreeMap<&str, &str> = BTreeMap::new();
-    for line in front.lines().filter(|l| !l.trim().is_empty()) {
-        let outside = || format!("`{line}` is outside the frontmatter this harness reads");
+/// rather than misread, with the line it is on.
+fn parse(text: &str) -> Result<File, (usize, String)> {
+    let rest = (text.strip_prefix("---\n")).ok_or((1, "no frontmatter".into()))?;
+    let (front, prompt) =
+        (rest.split_once("\n---\n")).ok_or((1, "unterminated frontmatter".into()))?;
+    let mut keys: BTreeMap<&'static str, (usize, &str)> = BTreeMap::new();
+    for (i, line) in front.lines().enumerate() {
+        // The file's first line is the opening `---`.
+        let at = i + 2;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let outside = || {
+            (
+                at,
+                format!("`{line}` is outside the frontmatter this harness reads"),
+            )
+        };
         let (key, value) = line.split_once(':').ok_or_else(outside)?;
+        let key = *KEYS.iter().find(|k| **k == key).ok_or_else(outside)?;
         let value = value.trim();
-        let list = LISTS.contains(&key);
-        let plain = !value.starts_with(['"', '\'', '|', '>', '[', '{', '&', '*', '!', '#']);
-        let ok = KEYS.contains(&key)
-            && if list {
-                value.starts_with('[') && value.ends_with(']')
-            } else {
-                plain
-            };
-        if !ok || keys.insert(key, value).is_some() {
+        let ok = if LISTS.contains(&key) {
+            value.starts_with('[') && value.ends_with(']')
+        } else {
+            !value.starts_with(['"', '\'', '|', '>', '[', '{', '&', '*', '!', '#'])
+        };
+        if !ok || keys.insert(key, (at, value)).is_some() {
             return Err(outside());
         }
     }
-    let one = |k: &str| keys.get(k).map(|v| v.to_string());
+    let at = |k: &str| keys.get(k).map_or(1, |(at, _)| *at);
+    let one = |k: &str| keys.get(k).map(|(_, v)| v.to_string());
     let list = |k: &str| -> Vec<String> {
         keys.get(k)
-            .map(|v| &v[1..v.len() - 1])
+            .map(|(_, v)| &v[1..v.len() - 1])
             .into_iter()
             .flat_map(|v| v.split(','))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect()
     };
-    let model = one("model").ok_or("no `model`")?;
+    let model = one("model").ok_or((1, "no `model`".to_owned()))?;
     let tools = list("tools");
-    // Every instance of a kind has the same tools: a role holds at most one.
     for (i, set) in tools.iter().enumerate() {
+        if set == harness_core::limb::MAX {
+            return Err((
+                at("tools"),
+                format!("`tools` holds `{set}`, which no role names: a task facing Max holds it"),
+            ));
+        }
+        // Every instance of a kind has the same tools: a role holds at most one.
         let kind = harness_core::limb::kind(set);
         if let Some(other) = tools[..i]
             .iter()
             .find(|t| harness_core::limb::kind(t) == kind)
         {
-            return Err(format!(
-                "`tools` holds both `{other}` and `{set}`: a role holds at most one tool set of a kind"
+            return Err((
+                at("tools"),
+                format!(
+                    "`tools` holds both `{other}` and `{set}`: a role holds at most one tool set of a kind"
+                ),
             ));
         }
     }
     let effort: Effort = match one("effort") {
-        Some(named) => named.parse().map_err(|e: UnknownEffort| e.to_string())?,
+        Some(named) => named
+            .parse()
+            .map_err(|e: UnknownEffort| (at("effort"), e.to_string()))?,
         None => Effort::Medium,
     };
     Ok(File {
         path: String::new(),
+        lines: keys.iter().map(|(k, (at, _))| (*k, *at)).collect(),
         version: Version::Gone,
-        name: one("name").ok_or("no `name`")?,
+        name: one("name").ok_or((1, "no `name`".to_owned()))?,
         description: one("description").unwrap_or_default(),
         model,
         effort,
@@ -227,18 +250,70 @@ fn parse(text: &str) -> Result<File, String> {
     })
 }
 
+impl File {
+    /// Where the file says `key`: `path:line`.
+    fn at(&self, key: &str) -> String {
+        format!(
+            "{}:{}",
+            self.path,
+            self.lines.get(key).copied().unwrap_or(1)
+        )
+    }
+}
+
+/// Why the role files cannot be the roles, a line each naming the file and
+/// line: a role named twice, a tool set of a kind none of `offered` is, or
+/// a role to start that no file defines.
+pub fn refused<'a>(files: &[File], offered: impl IntoIterator<Item = &'a Offer>) -> Vec<String> {
+    let kinds: Vec<&str> = (offered.into_iter())
+        .map(|o| harness_core::limb::kind(&o.set))
+        .collect();
+    let mut whys = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        if let Some(first) = files[..i].iter().find(|o| o.name == f.name) {
+            whys.push(format!(
+                "{}: the role `{}` again, after {}",
+                f.at("name"),
+                f.name,
+                first.at("name")
+            ));
+        }
+        for set in &f.tools {
+            if !kinds.contains(&harness_core::limb::kind(set)) {
+                whys.push(format!(
+                    "{}: no tool set `{set}`: the limbs offer only {}",
+                    f.at("tools"),
+                    kinds.join(", ")
+                ));
+            }
+        }
+        for role in &f.starts {
+            if !files.iter().any(|o| o.name == *role) {
+                whys.push(format!("{}: no role `{role}` to start", f.at("starts")));
+            }
+        }
+    }
+    whys
+}
+
 /// The batch that brings the roles up to the role files: each role that
 /// is new or says something else, as a new version, with the change to its
 /// file. Ids are kept by name from `current`; a new role's is its fact's
 /// event at `at`, the record the batch is said in. `owner` is the brain's
-/// limb, whose resources the files are.
-pub fn batch(
+/// limb, whose resources the files are; the tool sets the roles name are
+/// of the kinds the limbs `offered`. Refused as [`refused`] says.
+pub fn batch<'a>(
     files: &[File],
     current: &[&Role],
+    offered: impl IntoIterator<Item = &'a Offer>,
     models: &Models,
     owner: LimbId,
     at: Time,
-) -> Result<Batch, String> {
+) -> Result<Batch, Vec<String>> {
+    let whys = refused(files, offered);
+    if !whys.is_empty() {
+        return Err(whys);
+    }
     let existing = |name: &str| current.iter().find(|r| r.name == name).copied();
     // New roles first, so each one's fact is at the index its id names.
     let mut order: Vec<&File> = files
@@ -286,12 +361,9 @@ pub fn batch(
             starts: f
                 .starts
                 .iter()
-                .map(|s| {
-                    ids.get(s.as_str())
-                        .copied()
-                        .ok_or(format!("{}: no role `{s}` to start", f.name))
-                })
-                .collect::<Result<_, _>>()?,
+                // Each is a file's: `refused` said so.
+                .filter_map(|s| ids.get(s.as_str()).copied())
+                .collect(),
             source: Some(source.clone()),
         };
         if i >= fresh && old == Some(&role) {

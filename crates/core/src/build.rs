@@ -308,7 +308,10 @@ pub enum Pathway {
     /// [`Launched`], its limbs' definitions), what it would do first
     /// ([`crate::state::State::todo`]), and the face's view of the whole
     /// state. A panic in what every launch computes from real state, which
-    /// once open would loop on every restart.
+    /// once open would loop on every restart. And what it would load: role
+    /// files and a skills list that name what does not exist (a misspelt
+    /// skill, a tool set no limb offers, a role to start that no file
+    /// defines), each refused naming its file and line.
     Decide,
     /// Each live session's next request, rendered and accepted by the
     /// provider's token count, which generates nothing. A refusal the build

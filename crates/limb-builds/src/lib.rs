@@ -122,6 +122,7 @@ agent's work would be lost.\n",
             name: SET.into(),
             instructions: vec![Instruction {
                 with: None,
+                fault: false,
                 observes: Observation {
                     resource: ResourceKey::Limb {
                         limb: self.voice.limb(),
