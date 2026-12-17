@@ -96,7 +96,7 @@ export function mandateOf(id) {
   if (m) { mandates.delete(v); mandates.set(v, m); return m; }
   if (mandates.size >= MANDATES) mandates.delete(mandates.keys().next().value);
   m = { text: undefined };
-  m.ready = fetch(`/mandate/${id}/${v}`)
+  m.ready = fetch(`/mandate/${id}/${v}`, { cache: "no-store" })
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
     .then((text) => { m.text = text; }, (e) => { mandates.delete(v); fail(`reading the mandate of task ${id}`, e); });
   mandates.set(v, m);

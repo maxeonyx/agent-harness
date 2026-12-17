@@ -14,10 +14,11 @@ cp -r roles "$roles"
 node dev/drive.mjs up --brain config-edits --roles "$roles"
 port=$(cat .drive.ignore/config-edits/port)
 index() { # whether a chat's root offers `check`
-  local view head
+  local view head system
   view=$(curl -s "http://127.0.0.1:$port/view")
   head=$(jq -r ".rows[\"task:$1\"].Task.head" <<<"$view")
-  if curl -s "http://127.0.0.1:$port/context/$head" | jq -r '.[0].system | tostring' | grep -q 'check: When work'; then
+  system=$(curl -s "http://127.0.0.1:$port/context/$head" | jq -r '.entries[0].system.value')
+  if curl -s "http://127.0.0.1:$port/value/$system" | grep -q 'check: When work'; then
     echo "$2: its root offers check"
   else
     echo "$2: its root does not offer check"

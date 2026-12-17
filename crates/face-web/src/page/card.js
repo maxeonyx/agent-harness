@@ -4,7 +4,7 @@ import { byId, graph, parentOf, unfolded, view } from "./map.js";
 import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, refocus, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { dot, nodeEls, rebuild, render } from "./draw.js";
 import { hideTip, hoverable } from "./hover.js";
-import { blocksOf, contextOf, renderLog, stopFollowing } from "./log.js";
+import { blocksOf, chatContext, renderLog, stopFollowing } from "./log.js";
 import { dressWindow } from "./ground.js";
 import { buildCompose, dictation, renderComposeState, say, stopDictation } from "./compose.js";
 import { buildNew } from "./newchat.js";
@@ -230,7 +230,7 @@ function mixOf(chain) {
     : b.type === "thinking" || b.type === "redacted_thinking" ? JSON.stringify(b).length * 2.7 / 5
     : JSON.stringify(b).length;
   for (const e of chain) {
-    if (e.role === "root") { m.system += (e.system || "").length; m.tools += (e.tools || "").length; continue; }
+    if (e.role === "root") { m.system += e.system.bytes ?? 0; m.tools += e.tools.bytes ?? 0; continue; }
     blocksOf(e).forEach((b, k) => {
       const who = e.role === "user" ? (e.by || [])[k]?.by || "harness" : null;
       const into = b.type === "tool_result" ? "results" : b.type === "tool_use" ? "calls"
@@ -247,7 +247,7 @@ async function renderMix(t) {
   const key = `${t.id}:${t.head}:${t.tokens?.context}:${logState?.exact}`;
   if (box.dataset.key === key) return;
   box.dataset.key = key;
-  const chain = t.head ? await contextOf(t.head) : null;
+  const chain = t.head ? await chatContext(t) : null;
   if (!chain || box.dataset.key !== key) return;
   const m = mixOf(chain), total = Object.values(m).reduce((a, b) => a + b, 0) || 1, tokens = t.tokens?.context || 0;
   const stack = el("div", "stack"), table = el("table");

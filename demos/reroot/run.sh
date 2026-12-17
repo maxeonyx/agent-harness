@@ -19,8 +19,8 @@ drive up --roles "$dir/roles"
 port=$(cat "$at/port")
 context() { curl -s "http://127.0.0.1:$port/context/$1"; }
 # The root's prompt, and each user message's harness lines.
-root() { context "$1" | jq -r '.[0].system | fromjson | map(.text) | join("\n")' | grep -c 'rerooted' || true; }
-said() { context "$1" | jq -r '.[] | select(.role == "user") | .content | fromjson? // [] | .[] | .text? // empty' | grep -o "$2" || true; }
+root() { curl -s "http://127.0.0.1:$port/value/$(context "$1" | jq -r '.entries[0].system.value')" | jq -r 'map(.text) | join("\n")' | grep -c 'rerooted' || true; }
+said() { context "$1" | jq -r '.entries[] | select(.role == "user") | .content | fromjson? // [] | .[] | .text? // empty' | grep -o "$2" || true; }
 
 echo "== a chat works a step and compacts: onto its checkpoint"
 chat=$(drive chat chat "$dir/work" 'tool bash {"command": "echo step one"}
@@ -64,4 +64,4 @@ drive settle "$long"
 echo "-- the compaction:"
 grep -E 'compacted' "$at/brain.log" | tail -1 | cut -c1-160
 echo "-- its context now:"
-context "$long" | jq -r '.[] | "\(.role)\t\(.content // "" | fromjson? // [] | map(.text? // "[\(.type)]") | join(" | ") | gsub("\n"; " ") | .[0:120])"'
+context "$long" | jq -r '.entries[] | "\(.role)\t\(.content // "" | fromjson? // [] | map(.text? // "[\(.type)]") | join(" | ") | gsub("\n"; " ") | .[0:120])"'

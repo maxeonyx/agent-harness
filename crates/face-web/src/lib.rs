@@ -39,15 +39,27 @@
 //! empty text message, so a quiet link still shows its tab it is alive, and
 //! a tab that hears nothing for longer knows its link is not.
 //!
-//! **A context is a value.** It is fetched by its head entry
-//! (`/context/<entry>`), read off the fold ([`State::context`]) with the
+//! **A context is read by entry range.** `/context/<entry>` is the context
+//! ending at that entry, read off the fold ([`State::context`]) with the
 //! bytes each entry names from the [`Source`], and when each response was
-//! sent and ended and the context it was sent with, which never change; so
-//! the browser caches it forever and refetches only when the task's head
-//! moves. A task's context as it is now is `/context/<task>`, never stored.
-//! Its mandate is `/mandate/<task>/<value>`, as text, kept forever too: its
-//! row names the value, which an edit of the first message changes. What
-//! the harness knows of outside things, which no tab reads, is `/outside`.
+//! sent and ended and the context it was sent with. A query names which of
+//! its entries (`range`): a tab following a chat asks for those after the
+//! last it holds, so a new entry costs its own bytes, and a compaction that
+//! leaves that entry behind answers with the tail, marked as a reset. The
+//! root's system prompt and tools, drawn only when opened, come by
+//! reference, fetched from `/value/<value>`. A task's context as it is now
+//! is `/context/<task>`. Its mandate is `/mandate/<task>/<value>`, as
+//! text: its row names the value, which an edit of the first message
+//! changes. What the harness knows of outside things, which no tab reads,
+//! is `/outside`.
+//!
+//! **Agent output is never stored.** Contexts, values, mandates, pictures,
+//! images, versions and finds are what agents, tools and Max wrote: each
+//! goes out `no-store`, so no disk holds it but the brain's, neither the
+//! browser's cache nor a proxy's (Caddy, the tunnel); and sandboxed, as the
+//! type it names and nothing a browser sniffs ([`http::Body::Output`]). The
+//! page keeps what its log shows, in memory, and draws agent text only as
+//! text or through its sanitiser (`markdown` in `page/base.js`).
 //!
 //! **The map** is each task's legs (its `legs:<task>` row), drawn from the
 //! rows the tab already has (`page/map.js`): every live task is a big node
@@ -165,6 +177,7 @@ mod dictation;
 mod find;
 mod http;
 mod live;
+mod range;
 mod sheet;
 mod view;
 
@@ -189,12 +202,15 @@ use harness_core::state::{Delivered, State};
 use harness_face_tab::{Down, FaceKey, FaceRow, Up, View};
 use harness_provider::image;
 use harness_substrate::{Hold, Live, Publisher, Standing};
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 pub use dictation::Dictation;
 use dictation::Socket;
+use http::Body;
 pub use live::{Feed, Running};
+use range::Range;
 pub use view::{describe, rows};
 
 /// Where a face reads the values the facts name. A face never writes.
@@ -472,19 +488,21 @@ impl<S: Source> Face<S> {
                     &mut stream,
                     "text/html; charset=utf-8",
                     document.as_bytes(),
-                    false,
+                    Body::Now,
                 ),
                 Err(e) => http::refuse(&mut stream, "500 Internal Server Error", &e.to_string()),
             },
             "/page/sw.js" => match self.page_file("sw.js") {
-                Ok(bytes) => http::respond(&mut stream, JS, &bytes, false),
+                Ok(bytes) => http::respond(&mut stream, JS, &bytes, Body::Now),
                 Err(e) => http::refuse(&mut stream, "500 Internal Server Error", &e.to_string()),
             },
             "/page/manifest.webmanifest" => match self.page_file("manifest.webmanifest") {
-                Ok(bytes) => http::respond(&mut stream, "application/manifest+json", &bytes, false),
+                Ok(bytes) => {
+                    http::respond(&mut stream, "application/manifest+json", &bytes, Body::Now)
+                }
                 Err(e) => http::refuse(&mut stream, "500 Internal Server Error", &e.to_string()),
             },
-            "/icon.png" => http::respond(&mut stream, "image/png", ICON, false),
+            "/icon.png" => http::respond(&mut stream, "image/png", ICON, Body::Now),
             "/wiring" => {
                 let dictation = self.wiring.dictation.as_ref();
                 let checking = self.include.get().is_none().then_some(&self.wiring.source);
@@ -499,7 +517,7 @@ impl<S: Source> Face<S> {
                     &mut stream,
                     "application/json",
                     can.to_string().as_bytes(),
-                    false,
+                    Body::Now,
                 )
             }
             "/view" => self.view(&mut stream),
@@ -509,7 +527,7 @@ impl<S: Source> Face<S> {
                     &mut stream,
                     "application/json",
                     outside.to_string().as_bytes(),
-                    false,
+                    Body::Now,
                 )
             }
             "/words" => {
@@ -518,7 +536,7 @@ impl<S: Source> Face<S> {
                     &mut stream,
                     "application/json",
                     held.to_string().as_bytes(),
-                    false,
+                    Body::Now,
                 )
             }
             "/link" => self.link(stream, &request),
@@ -533,7 +551,7 @@ impl<S: Source> Face<S> {
                     &mut stream,
                     "application/json",
                     found.to_string().as_bytes(),
-                    false,
+                    Body::Output,
                 )
             }
             path => {
@@ -554,7 +572,9 @@ impl<S: Source> Face<S> {
                         }
                     };
                     return match self.asset(name) {
-                        Ok(bytes) if build == now => http::respond(&mut stream, kind, &bytes, true),
+                        Ok(bytes) if build == now => {
+                            http::respond(&mut stream, kind, &bytes, Body::Page)
+                        }
                         _ => http::not_found(&mut stream),
                     };
                 }
@@ -565,19 +585,30 @@ impl<S: Source> Face<S> {
                     return self.picture(&mut stream, at);
                 }
                 if let Some(at) = path.strip_prefix("/context/") {
-                    if let Ok(head) = at.parse() {
-                        return self.context(&mut stream, head, true);
-                    }
-                    let task = at
-                        .parse()
-                        .ok()
-                        .and_then(|t| self.read().task(t).and_then(|t| t.head()));
-                    return match task {
-                        Some(head) => self.context(&mut stream, head, false),
+                    let range = match Range::parse(request.params()) {
+                        Ok(range) => range,
+                        Err(why) => return http::refuse(&mut stream, "400 Bad Request", &why),
+                    };
+                    let head = at.parse().ok().or_else(|| {
+                        let task = at.parse().ok()?;
+                        self.read().task(task)?.head()
+                    });
+                    return match head {
+                        Some(head) => self.context(&mut stream, head, &range),
                         None => http::not_found(&mut stream),
                     };
                 }
-                // A mandate is named by its value, so it is cached for good.
+                if let Some(at) = path.strip_prefix("/value/") {
+                    return match at.parse().ok().and_then(|id| self.source.value(id)) {
+                        Some(bytes) => http::respond(
+                            &mut stream,
+                            "text/plain; charset=utf-8",
+                            &bytes,
+                            Body::Output,
+                        ),
+                        None => http::not_found(&mut stream),
+                    };
+                }
                 if let Some(at) = path.strip_prefix("/mandate/") {
                     let read = |id| self.source.value(id);
                     let at = at.split_once('/');
@@ -588,7 +619,7 @@ impl<S: Source> Face<S> {
                             &mut stream,
                             "text/plain; charset=utf-8",
                             m.as_bytes(),
-                            true,
+                            Body::Output,
                         ),
                         None => http::not_found(&mut stream),
                     };
@@ -596,7 +627,12 @@ impl<S: Source> Face<S> {
                 match path.strip_prefix("/versions/").and_then(|t| t.parse().ok()) {
                     Some(task) => {
                         let body = versions(&self.read(), task).to_string();
-                        http::respond(&mut stream, "application/json", body.as_bytes(), false)
+                        http::respond(
+                            &mut stream,
+                            "application/json",
+                            body.as_bytes(),
+                            Body::Output,
+                        )
                     }
                     None => http::not_found(&mut stream),
                 }
@@ -632,7 +668,7 @@ impl<S: Source> Face<S> {
                     at: now(),
                     what,
                 });
-                http::respond(stream, "text/plain", b"", false)
+                http::respond(stream, "text/plain", b"", Body::Now)
             }
             // A sign-in: posted from a tab of its own, `/login` begins one
             // and sends the tab on to claude.ai; then `?code=CODE` finishes
@@ -645,7 +681,7 @@ impl<S: Source> Face<S> {
                     None => login.begin().map(|url| http::redirect(stream, &url)),
                     Some(code) => login
                         .finish(&code)
-                        .map(|()| http::respond(stream, "text/plain", b"Signed in.", false)),
+                        .map(|()| http::respond(stream, "text/plain", b"Signed in.", Body::Now)),
                 };
                 match done {
                     Ok(sent) => sent,
@@ -791,7 +827,7 @@ impl<S: Source> Face<S> {
             rows: &s.rows,
         });
         let body = serde_json::to_vec(&view).expect("rows and times serialise");
-        http::respond(stream, "application/json", &body, false)
+        http::respond(stream, "application/json", &body, Body::Now)
     }
 
     /// The dictation socket: `?rate=<Hz>` of the page's PCM, or `?sample`.
@@ -820,38 +856,49 @@ impl<S: Source> Face<S> {
         self.shown.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The context ending at `head`, root first, with the bytes its entries
-    /// name as text; stored by the browser forever if `forever`.
-    fn context(&self, stream: &mut impl Write, head: EntryId, forever: bool) -> io::Result<()> {
-        let text = |id: ValueId| {
-            self.source
-                .value(id)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        };
+    /// The entries of the context ending at `head` that `range` names,
+    /// root first, with the bytes they name as text, but for the root's
+    /// system prompt and tools, which the log draws only when opened, and
+    /// which come by reference ([`reference`]).
+    fn context(&self, stream: &mut impl Write, head: EntryId, range: &Range) -> io::Result<()> {
         // What each response cost and when it came, and who wrote each
         // block of what the harness sent, read with the chain so the store
         // is read with no lock held.
-        let (chain, sent) = {
+        let (span, chain, sent) = {
             let state = self.read();
-            let chain: Vec<(EntryId, Entry, (Value, Option<ValueId>))> = state
-                .context(head)
-                .into_iter()
-                .map(|(id, entry)| (id, entry.clone(), response(&state, id)))
-                .collect();
+            let whole = state.context(head);
+            let ids: Vec<EntryId> = whole.iter().map(|(id, _)| *id).collect();
+            let span = range.span(&ids);
+            let chain: Vec<(EntryId, Entry, (Value, Option<ValueId>))> = whole
+                [span.entries.clone()]
+            .iter()
+            .map(|(id, entry)| (*id, (*entry).clone(), response(&state, *id)))
+            .collect();
             let sent = sent(&state, &chain);
-            (chain, sent)
+            (span, chain, sent)
         };
+        if span.length == 0 {
+            return http::not_found(stream);
+        }
         let mut by = authors(sent, &|id| self.source.value(id));
-        let chain: Vec<Value> = chain
+        let entries: Vec<Value> = chain
             .into_iter()
             .map(|(id, entry, (mut response, params))| match entry {
-                Entry::Root(root) => json!({
-                    "id": id.to_string(),
-                    "role": "root",
-                    "model": root.model,
-                    "system": text(root.system),
-                    "tools": text(root.tools),
-                }),
+                Entry::Root(root) => {
+                    let tools = self.source.value(root.tools);
+                    let count = (tools.as_deref())
+                        .and_then(|b| serde_json::from_slice::<Vec<IgnoredAny>>(b).ok())
+                        .map(|t| t.len());
+                    let mut tools = reference(root.tools, tools.as_deref());
+                    tools["count"] = count.into();
+                    json!({
+                        "id": id.to_string(),
+                        "role": "root",
+                        "model": root.model,
+                        "system": reference(root.system, self.source.value(root.system).as_deref()),
+                        "tools": tools,
+                    })
+                }
                 Entry::Message { message, .. } => {
                     if let Some(params) = params.and_then(|p| self.source.value(p)) {
                         response["effort"] = json!(harness_provider::effort(&params));
@@ -866,16 +913,18 @@ impl<S: Source> Face<S> {
                 }
             })
             .collect();
-        if chain.is_empty() {
-            return http::not_found(stream);
-        }
-        let body = serde_json::to_vec(&chain).expect("a JSON value serialises");
-        http::respond(stream, "application/json", &body, forever)
+        let body = json!({
+            "at": span.entries.start,
+            "length": span.length,
+            "reset": span.reset,
+            "entries": entries,
+        });
+        let body = serde_json::to_vec(&body).expect("a JSON value serialises");
+        http::respond(stream, "application/json", &body, Body::Output)
     }
 
     /// `/picture/VALUE`: a page's picture ([`harness_core::body::Image`]),
-    /// the one image in the value of the call result that showed it; stored
-    /// by the browser forever, since a value is its bytes.
+    /// the one image in the value of the call result that showed it.
     fn picture(&self, stream: &mut impl Write, at: &str) -> io::Result<()> {
         let blocks = (at.parse::<ValueId>().ok())
             .and_then(|v| self.source.value(v))
@@ -887,8 +936,7 @@ impl<S: Source> Face<S> {
     }
 
     /// `/image/ENTRY/N`: the `N`th image of entry ENTRY's content, as
-    /// [`by_reference`] numbers them; stored by the browser forever, since
-    /// an entry is its bytes.
+    /// [`by_reference`] numbers them.
     fn image(&self, stream: &mut impl Write, at: &str) -> io::Result<()> {
         let at = at.split_once('/');
         let entry =
@@ -908,8 +956,14 @@ impl<S: Source> Face<S> {
     }
 }
 
-/// The `n`th image at any depth of `blocks`, content blocks that are
-/// immutable bytes, so the browser keeps it forever.
+/// A value the page fetches from `/value/VALUE` when it shows it, and its
+/// size, which the page counts without fetching it: none if the store has
+/// lost the value.
+fn reference(id: ValueId, bytes: Option<&[u8]>) -> Value {
+    json!({ "value": id.to_string(), "bytes": bytes.map(<[u8]>::len) })
+}
+
+/// The `n`th image at any depth of `blocks`, content blocks.
 fn nth_image(stream: &mut impl Write, mut blocks: Value, n: usize) -> io::Result<()> {
     let (mut i, mut found) = (0, None);
     image::each_image(&mut blocks, &mut |source| {
@@ -923,7 +977,7 @@ fn nth_image(stream: &mut impl Write, mut blocks: Value, n: usize) -> io::Result
         i += 1;
     });
     match found {
-        Some((kind, bytes)) => http::respond(stream, &kind, &bytes, true),
+        Some((kind, bytes)) => http::respond(stream, &kind, &bytes, Body::Output),
         None => http::not_found(stream),
     }
 }

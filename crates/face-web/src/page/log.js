@@ -9,14 +9,41 @@ import { controlsOf, halt } from "./actions.js";
 import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
+// The contexts the page holds, by head, in memory alone: agent output never
+// reaches a disk. Each is `{ task, chain }`, its chain a promise of its
+// entries, root first. A chat's context is read on from the last the page
+// read of that chat, so a new entry costs its own bytes, and comes whole
+// when it no longer descends from that (a compaction, a move to another
+// version: the face's reset).
 const contexts = new Map();
-export async function contextOf(head) {
-  if (!contexts.has(head)) {
-    contexts.set(head, getJson(`/context/${head}`, `loading the context ending at ${head}`, null)
-      .then((c) => { if (!c) contexts.delete(head); return c; }));
+function contextOf(head, task) {
+  let c = contexts.get(head);
+  if (c === undefined) {
+    const held = task === undefined ? undefined : [...contexts.values()].findLast((c) => c.task === task);
+    c = { task, chain: read(head, held?.chain) };
+    c.chain.then((chain) => { if (!chain) contexts.delete(head); });
+    contexts.set(head, c);
     while (contexts.size > 20) contexts.delete(contexts.keys().next().value);
   }
-  return contexts.get(head);
+  return c.chain;
+}
+// The context a chat's card shows: its head's.
+export const chatContext = (t) => contextOf(t.head, t.id);
+// The context ending at `head`, joined onto `held` (a promise of the chain
+// of an earlier head) when it descends from it; null if it can't be read.
+async function read(head, held) {
+  const earlier = await held;
+  const last = earlier?.[earlier.length - 1].id;
+  const doing = `loading the context ending at ${head}`;
+  const got = await getJson(`/context/${head}${last === undefined ? "" : `?after=${last}`}`, doing, null, { cache: "no-store" });
+  if (!got) return null;
+  const whole = last === undefined || got.reset;
+  const at = whole ? 0 : earlier.length;
+  if (got.at !== at || got.at + got.entries.length !== got.length) {
+    fail(doing, new Error(`the face sent entries ${got.at} to ${got.at + got.entries.length} of ${got.length}, where the page wanted from ${at} to the end`));
+    return null;
+  }
+  return whole ? got.entries : earlier.concat(got.entries);
 }
 
 // Where the task's context has other versions, read again with each head
@@ -39,7 +66,7 @@ export async function renderLog(t) {
     s.seen = seen;
     const head = t.head, moved = s.head !== head;
     if (moved && head && s.rendered.length === 0 && !contexts.has(head)) load(t);
-    const versions = versionsOf(t.id), chain = moved && head ? await contextOf(head) : [];
+    const versions = versionsOf(t.id), chain = moved && head ? await chatContext(t) : [];
     if (logState !== s || s.seen !== seen) return;
     if (!chain) { s.seen = undefined; return; }
     if (moved) { s.head = head; stick(() => appendChain(s, chain, t)); }
@@ -247,10 +274,18 @@ function exactEntry(into, e) {
   const div = el("div", `exact-entry ${e.role}`);
   const who = e.role[0].toUpperCase() + e.role.slice(1);
   div.append(el("div", "who", e.role === "root" ? `${who}: ${e.model}` : who));
-  if (e.role === "root") div.append(el("div", "io", e.system || ""), el("div", "io", e.tools || ""));
-  else { const c = parse(e.content); div.append(el("div", "io", c === undefined ? e.content : JSON.stringify(c, null, 2))); }
+  if (e.role === "root") {
+    const system = el("div", "io"), tools = el("div", "io");
+    div.append(system, tools);
+    rootValues(e).then(([s, t]) => { system.textContent = s; tools.textContent = t; },
+      (err) => div.append(broken(`the system prompt and tools of entry ${e.id}`, err)));
+  } else { const c = parse(e.content); div.append(el("div", "io", c === undefined ? e.content : JSON.stringify(c, null, 2))); }
   into.append(div);
 }
+// The root's system prompt and tools, which come by reference: fetched when
+// shown, and kept only as what draws them.
+const rootValues = (e) => Promise.all([e.system, e.tools].map((v) =>
+  fetch(`/value/${v.value}`, { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status} for value ${v.value}`); return r.text(); })));
 
 export function blocksOf(e) {
   let c = parse(e.content);
@@ -366,20 +401,20 @@ function entry(s, into, e, _index, t, parent, only) {
 // by its name and the first line of what it says it does, opened to the rest
 // and its parameters.
 function rootEntry(e) {
-  const tools = parse(e.tools) || [];
-  const d = fold(el("span", "what", `System prompt and ${tools.length} tools`), el("span", "n", modelName(e.model)));
-  // Folded it shows only its head, so the rest is drawn the first time it opens.
+  const d = fold(el("span", "what", `System prompt and ${e.tools.count ?? "its"} tools`), el("span", "n", modelName(e.model)));
+  // Folded it shows only its head, so the rest is fetched and drawn the first time it opens.
   let drawn = false;
   $(".head", d).addEventListener("click", () => {
     if (drawn) return;
     drawn = true;
-    try { rootBody(d, e, tools); } catch (err) { d.append(broken(`the system prompt and tools of entry ${e.id}`, err)); }
+    rootValues(e).then(([system, tools]) => rootBody(d, system, parse(tools) || []))
+      .catch((err) => d.append(broken(`the system prompt and tools of entry ${e.id}`, err)));
   });
   return d;
 }
-function rootBody(d, e, tools) {
-  const system = parse(e.system);
-  for (const b of Array.isArray(system) ? system : [{ text: e.system || "" }]) {
+function rootBody(d, text, tools) {
+  const system = parse(text);
+  for (const b of Array.isArray(system) ? system : [{ text }]) {
     const section = markdown(b.text || "");
     section.classList.add("section");
     d.append(section);
