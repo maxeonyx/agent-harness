@@ -64,7 +64,7 @@ export async function proxy(target) {
     client.on("close", end);
     server.on("close", end);
     function deliver({ bytes, text }) {
-      if (cutting !== null && text !== null && text.length > 0) {
+      if (cutting !== null && text?.startsWith('{"Step"')) {
         client.write(bytes.subarray(0, bytes.length >> 1));
         counts.cut++;
         const done = cutting;
@@ -143,9 +143,12 @@ export async function proxy(target) {
       if (mode === "hold") for (const l of links) { for (const q of l.queue) q.at = Date.now(); l.pump(); }
       mode = m;
     },
-    // Cuts the next link to carry a message with something in it halfway
-    // through that message; resolves once it has.
-    cut: () => new Promise((ok) => { cutting = ok; }),
+    // Cuts the next link to carry a Step halfway through that Step;
+    // resolves once it has, and fails if no Step goes down in `s` seconds.
+    cut: (s = 60) => new Promise((ok, fail) => {
+      const timer = setTimeout(() => { cutting = null; fail(new Error(`no Step went down the link in ${s} s, so the cut fault cut nothing`)); }, s * 1000);
+      cutting = () => { clearTimeout(timer); ok(undefined); };
+    }),
     close() { for (const l of links) { l.client.destroy(); l.server.destroy(); } server.close(); },
   };
 }
