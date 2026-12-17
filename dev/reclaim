@@ -166,7 +166,7 @@ reclaim() {
       held=$(held_paths)
       if held "$clone"; then
         echo "keep  $size $clone: stale ($why), but a process started working in it"
-      elif out=$(cd "$clone" && RUSTUP_AUTO_INSTALL=0 cargo clean 2>&1); then
+      elif out=$(cd "$clone" && RUSTUP_AUTO_INSTALL=0 cargo clean --target-dir "$clone/target" 2>&1); then
         echo "freed $size $clone: $why"
         freed=$((freed + bytes))
       else
