@@ -4,7 +4,8 @@
 # this clone's build, from one snapshot of his work data, so a later change
 # to the look is shown against the same map. DIR holds his agents' output,
 # private work data, so it lives outside every repo and never reaches
-# GitHub (the pin of 17 Dec 2026, on d6e3bfa, is ~/agent-harness-work/pin-look).
+# GitHub. The pin is ~/agent-harness-work/pin-look/afe4613 on mc-wsl-fd:
+# the snapshot of 17 Dec 2026, on main d6e3bfa plus these scripts.
 #
 #   DIR/work.sqlite  dev/snapshot of the work brain's database, and DIR/clock
 #                    the time it was taken (ms): taken by the first run in
@@ -34,8 +35,11 @@ repo=$(git -C "$here" rev-parse --show-toplevel)
 mkdir -p "$dir"
 chmod 700 "$dir"
 if [ ! -f "$dir/work.sqlite" ]; then
-  "$repo/dev/snapshot" work "$dir/work.sqlite"
+  # Under another name until whole, so a run cut short leaves no snapshot.
+  rm -f "$dir/work.sqlite.part"
+  "$repo/dev/snapshot" work "$dir/work.sqlite.part"
   date +%s%3N > "$dir/clock"
+  mv "$dir/work.sqlite.part" "$dir/work.sqlite"
 fi
 clock=$(cat "$dir/clock")
 out=$dir/$(git -C "$repo" describe --always --dirty)
