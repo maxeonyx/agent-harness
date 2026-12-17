@@ -20,11 +20,11 @@
 // is made, `offset` is where the stamp goes. Animation reads its own frame
 // times (`performance.now`): those say how far a glide has got, not what
 // time it is.
-let offset = 0;
+const offset = 0;
 export const now = () => Date.now() + offset;
 
 const wakers = new Set();
-let timer = 0, timerAt = Infinity, noted = null;
+let timer, timerAt = Infinity, noted = null;
 export function waker(run) {
   const w = { at: Infinity, run, set(at) { if (at !== w.at) { w.at = at; arm(); } } };
   wakers.add(w);

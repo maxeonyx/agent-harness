@@ -56,7 +56,8 @@ function sample(why) {
   const ms = lags.sort((a, b) => a - b), at = (p) => (ms.length ? Math.round(ms[Math.min(ms.length - 1, Math.floor(p * ms.length))]) : null);
   const s = {
     why, build, secs: Math.round((now() - since) / 1000),
-    heap: performance.memory?.usedJSHeapSize ?? null, wasm: wasmBytes(), dom: document.getElementsByTagName("*").length,
+    // The heap is Chromium's alone.
+    heap: /** @type {any} */ (performance).memory?.usedJSHeapSize ?? null, wasm: wasmBytes(), dom: document.getElementsByTagName("*").length,
     longTasks, worst, drawn: { steps: ms.length, p50: at(0.5), p95: at(0.95), max: at(1) }, ...counts,
   };
   counts = {}; worst = []; longTasks = 0; lags = []; since = now();
