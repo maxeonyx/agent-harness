@@ -42,7 +42,9 @@
 //                          another chat, after the step answering its
 //                          hiding (0; pings are not messages)
 //   shown-steps            the messages a tab shown again takes to hold
-//                          what changed while it was hidden (1)
+//                          what changed while it was hidden, a tenth more
+//                          work among it (1); its longest task, reported
+//                          (shown-longest-task: load moves it)
 //   relink-resent-bytes    live text sent again after the tab relinks
 //                          mid-stream with the chat's card open (0)
 //   relink-text-differs    whether the text streamed across that relink
@@ -395,7 +397,7 @@ async function quick(browser, t, probe) {
   const used = await turn("Used.\nused 61/30 say quiet");
   console.log(`  a turn moved ${kb(plain)} of other rows, and ${kb(used)} when its response reported usage`);
   budget("usage-tick-bytes", Math.max(0, used - plain), "bytes", 1000);
-  await shown(t, probe);
+  await shown(browser, t, probe);
 }
 
 // Hides the tab as a phone or another window does, and shows it again:
@@ -408,7 +410,7 @@ const visibility = (hidden) => `(() => {
 const bytesOf = (frames) => frames.reduce((n, f) => n + f.bytes, 0);
 
 // V2: what a tab is sent is what it shows.
-async function shown(t, probe) {
+async function shown(browser, t, probe) {
   console.log("a response with no card open, a hidden tab, a relink mid-stream:");
   let t0 = Date.now();
   drive("say", probe, "Long.\nslow 20 long 40");
@@ -423,13 +425,14 @@ async function shown(t, probe) {
   t0 = Date.now();
   drive("say", probe, "Hidden.\nsay while hidden");
   settle(probe, 120);
+  await grow(work / 10); // a tenth more work while away, as a night's would
   await wait(3000);
   budget("hidden-bytes", bytesOf(t.l.since(t0)), "bytes", 0);
   t0 = Date.now();
-  await evaluate(t.S, visibility(false));
-  await wait(3000);
+  const { events } = await traced(browser, async () => { await evaluate(t.S, visibility(false)); await wait(3000); });
   const after = t.l.since(t0), caught = after.findIndex((f) => f.sizes?.some(([k]) => k === `task:${probe}`));
   budget("shown-steps", caught < 0 ? Infinity : caught + 1, "messages", 1);
+  budget("shown-longest-task", counted(events, `http://127.0.0.1:${port()}/`).longest, "ms");
 
   await evaluate(t.S, `location.hash = ${JSON.stringify(probe)}`);
   await wait(3000);

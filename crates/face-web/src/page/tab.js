@@ -177,7 +177,7 @@ class Replica {
     ws.onopen = () => {
       this.link.received();
       if (hold) { ws.send(dec.decode(tabBytes("hold", this.h))); this.link.sent(); }
-      if (focus) this.state();
+      if (focus) this.state(); else this.answer(); // a brain that cuts nothing is never behind
       this.shipUnsent();
       if (this === tab) wire();
     };
@@ -193,7 +193,13 @@ class Replica {
       }
       this.frames.push(m.data);
     };
-    ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { count("reconnects: closed"); setTimeout(() => this.reconnect(), 1000); } };
+    ws.onclose = () => {
+      this.link.dropped();
+      if (this.ws !== ws) return;
+      clearTimeout(this.behind); clearTimeout(this.lost); // linking again states it again
+      count("reconnects: closed");
+      setTimeout(() => this.reconnect(), 1000);
+    };
   }
   // The frames that arrived, written straight into the tab's buffer as one
   // JSON array: one copy from the socket's strings into the wasm.
@@ -278,7 +284,7 @@ class Replica {
     old.onclose = null;
     this.apply(old);
     if (this.ws !== old) return; // what arrived had a gap, and relinked
-    this.answer();
+    clearTimeout(this.behind); clearTimeout(this.lost); // still behind until the new link answers
     this.connect();
     old.close();
   }
