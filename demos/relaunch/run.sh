@@ -50,10 +50,12 @@ git clone -q "$work/upstream.git" "$home/$name/source"
 # A target directory of its own for each, kept between runs so
 # dependencies stay built. Never shared: cargo would take one clone's build
 # as fresh for the other, and this clone's binaries would be the demo's
-# commits.
+# commits. Set in each clone's parent, since cargo merges it with the
+# repository's own .cargo/config.toml, which a change in the clone would
+# make dirty.
 for dir in clone source; do
-    to=$work/$dir
-    [[ $dir == clone ]] || to=$home/$name/source
+    to=$work
+    [[ $dir == clone ]] || to=$home/$name
     mkdir "$to/.cargo"
     printf '[build]\ntarget-dir = "%s/.demo-relaunch-%s-target.ignore"\n' "$repo" "$dir" > "$to/.cargo/config.toml"
 done
