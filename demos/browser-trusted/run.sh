@@ -14,7 +14,7 @@ page="file://$PWD/demos/browser-trusted/page.html"
 script=$(cat <<'JS'
 // The tab opens in the background: wait for it to be listed.
 let open = tabs();
-for (let i = 0; !open.length && i < 1e5; i++) open = tabs();
+for (const end = Date.now() + 30000; !open.length && Date.now() < end; ) open = tabs();
 const t = tab(open[0].tab);
 t.waitFor('#ready');
 t.eval(() => document.querySelector('#code').click());
