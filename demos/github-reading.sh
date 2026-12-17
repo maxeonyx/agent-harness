@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Code reading GitHub into a test brain, with no agent and no model: the
 # limb's `github` set reads this repository's open pull requests, with
-# Max's `gh` login, on the test brain `github` (dev/drive.mjs). /view shows:
+# Max's `gh` login, on the test brain `github` (dev/drive.mjs). /outside shows:
 # - pull request 344 as a reading: its state, whose move, as of when;
 # - the next projection: nothing new stated, the same reading unchanged
 #   as of a later time;

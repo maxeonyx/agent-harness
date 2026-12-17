@@ -17,7 +17,7 @@
 #   ses_hi1fork, a fork of ses_hi1;
 # - in a second database, a test's copy of ses_dock's first message
 #   under /tmp, which OpenCode gives no mark of a copy.
-# It shows, each step checked against the brain's `/view` and `/words`:
+# It shows, each step checked against the brain's `/outside` and `/words`:
 # - every send recorded, with whose its store says it is; his sayings,
 #   and each send held out of them listed with why;
 # - a third session opened by "hi": the two earlier "hi"s move out of his

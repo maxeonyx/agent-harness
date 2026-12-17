@@ -3,7 +3,7 @@
 # and time, on the test brain `outside` (dev/drive.mjs). Its machine's limb
 # is crates/limb-machine/examples/reader-limb.rs, whose scripted `reader`
 # set offers to read `github.com` and states each line of an inbox file as
-# code reading GitHub would. Step by step, /view shows:
+# code reading GitHub would. Step by step, /outside shows:
 # - a reading of pull request 12 and two sweeps that confirm it: unchanged
 #   as of the second;
 # - a sweep that finds GitHub signed out: `stale: Unseen`, last read at the

@@ -25,7 +25,7 @@
 #   added;
 # - session C, with an entry too large for the brain between two of his:
 #   the one before it arrives, the log is held at it, with the brain's
-#   reason in /view, and the one after waits; rewriting the file without
+#   reason in /outside, and the one after waits; rewriting the file without
 #   it lets the log go on.
 # Free: the chat runs on the scripted model.
 set -euo pipefail
