@@ -14,7 +14,7 @@
 #    minutes. If the handover waited on it, neither would ever finish.
 #    Watch: the brain logs its shutdown within a second of SIGUSR2, the
 #    new build opens, and two minutes later the bash's result reaches the
-#    chat once (`bash completed` once in the journal; once in the chat).
+#    chat once (`bash completed` once in the journal; once in the chat, as the call's result).
 # 2. A chat's response streams for about 280 s when the handover begins,
 #    and the drain waits for it. Once the brain before starts the
 #    candidate, the demo stops the candidate's process for 240 s
@@ -88,7 +88,7 @@ drive settle "$chat" --timeout 300
 step "1. what the brain logged"
 journal "$since" | grep -E "SIGUSR2|brain shutting down|harness-brain [0-9a-f]{12}$|fold:|handed over|bash (dispatched|completed)|shut down$" | cut -c1-160
 echo "bash completed: $(journal "$since" | grep -c "bash completed") time(s)"
-echo "the result in the chat: $(drive log "$chat" --full | grep -c 'slept past the handover') time(s)"
+echo "the result in the chat: $(drive log "$chat" --full | grep -c '^  ← slept past the handover') time(s)"
 
 step "2. a long drain, then a slow open"
 since=$(date '+%F %T')
