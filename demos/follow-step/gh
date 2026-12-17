@@ -12,7 +12,7 @@ set -euo pipefail
 dir=${FAKE_GITHUB:?FAKE_GITHUB names the stand-in GitHub directory}
 git() { command git -C "$dir/origin.git" "$@"; }
 
-filter= words=()
+filter="" words=()
 while (($#)); do
     case $1 in
         --jq) filter=$2 && shift 2 ;;

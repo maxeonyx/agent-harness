@@ -56,7 +56,7 @@ retire() {
 trap retire EXIT
 trap "exit 1" INT TERM
 
-# The stand-in GitHub: main at HEAD, and a commit off it.
+# The stand-in GitHub: main at HEAD.
 mkdir -p "$fake"
 git clone -q --bare "$repo" "$fake/origin.git"
 git -C "$fake/origin.git" update-ref refs/heads/main HEAD
@@ -71,11 +71,6 @@ merge() {
     echo "$(work rev-parse HEAD) $2" >>"$fake/runs"
     made+=("$(work rev-parse --short=12 HEAD)")
 }
-work checkout -q -b side
-work commit -q --allow-empty -m "Off main"
-work push -q origin side
-side=$(work rev-parse --short=12 HEAD)
-work checkout -q --detach origin/main
 
 echo "== starting $name on $head"
 git clone -q "$fake/origin.git" "$data/source"
@@ -100,6 +95,13 @@ grep -q '^SPACING=0$' "$scratch/follow" || { echo "dev/follow has no line SPACIN
 chmod +x "$scratch/follow"
 mkdir -p "$fake/bin"
 ln -s "$repo/demos/follow-step/gh" "$fake/bin/gh"
+# Relaunch by hand onto $1, which must be refused.
+refused() {
+    local said
+    said=$("$limb" relaunch "$unit" "$1" 2>&1)
+    echo "$said"
+    grep -q '^refused at rehearsal: ' <<<"$said" || { echo "the relaunch onto $1 was not refused" >&2; exit 1; }
+}
 tick() {
     echo "== a tick"
     PATH=$fake/bin:$PATH FAKE_GITHUB=$fake FOLLOW_WAKE=$chat "$scratch/follow" "$name" "$port"
@@ -107,11 +109,17 @@ tick() {
     echo "$name runs $(curl -s --max-time 5 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source)"
 }
 
-echo "== relaunching onto $side, a commit off main"
-"$limb" relaunch "$unit" "$side" 2>&1 | tail -n 2
-
 merge 9001 success
 merge 9002 failure
+# A commit off main: on HEAD, without #9001 and #9002.
+work checkout -q -b side "$head"
+work commit -q --allow-empty -m "Off main"
+work push -q origin side
+side=$(work rev-parse --short=12 HEAD)
+work checkout -q --detach origin/main
+echo "== relaunching onto $side, a commit off main"
+refused "$side"
+
 echo "== main: #9001 passed, #9002 (main's newest) failed"
 tick
 
@@ -125,7 +133,7 @@ tick
 
 old=$(git -C "$fake/origin.git" rev-parse --short=12 main~4)
 echo "== relaunching onto $old (#9001), a commit of main older than the running build"
-"$limb" relaunch "$unit" "$old" 2>&1 | tail -n 2
+refused "$old"
 
 echo "== deploys.jsonl"
 jq -c '{kind, commit, main, prs, outcome, key, reason}' "$state/deploys.jsonl"
