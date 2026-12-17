@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# A stand-in for gh, first on dev/follow's PATH in demos/follow-step: it
+# answers the calls dev/follow makes of GitHub from a local repository,
+# so the demo decides which commits of main passed their check and which
+# PRs are labelled, with nothing on GitHub touched.
+#
+# FAKE_GITHUB names its directory: origin.git, the repository whose
+# `main` is main; runs, a line `COMMIT success|failure` per commit with a
+# finished check run on main; and labels, a line `PR LABEL` per label.
+set -euo pipefail
+
+dir=${FAKE_GITHUB:?FAKE_GITHUB names the stand-in GitHub directory}
+git() { command git -C "$dir/origin.git" "$@"; }
+
+filter="" words=()
+while (($#)); do
+    case $1 in
+        --jq) filter=$2 && shift 2 ;;
+        --paginate) shift ;;
+        -R | --workflow | --event | --branch | --limit | --json) shift 2 ;;
+        *) words+=("$1") && shift ;;
+    esac
+done
+# gh prints a string --jq yields raw, as jq -r does.
+answer() { if [[ -n $filter ]]; then jq -r "$filter"; else cat; fi; }
+
+repo=repos/maxeonyx/agent-harness
+case ${words[0]} in
+    api)
+        path=${words[1]%%\?*}
+        case $path in
+            "$repo/commits/main")
+                jq -n --arg sha "$(git rev-parse main)" '{sha: $sha}' | answer
+                ;;
+            "$repo/compare/"*)
+                range=${path#"$repo/compare/"} base=${range%...*} head=${range#*...}
+                git rev-parse -q --verify "$base^{commit}" >/dev/null ||
+                    { echo "gh: No commit found for SHA: $base (HTTP 404)" >&2; exit 1; }
+                if [[ $(git rev-parse "$base") == $(git rev-parse "$head") ]]; then status=identical
+                elif git merge-base --is-ancestor "$base" "$head"; then status=ahead
+                elif git merge-base --is-ancestor "$head" "$base"; then status=behind
+                else status=diverged; fi
+                git log --reverse --format='%H%x1f%P%x1f%cI%x1f%B%x1e' "$base..$head" |
+                    jq -Rs --arg status "$status" '{status: $status, commits: [split("\u001e")[]
+                        | ltrimstr("\n") | select(length > 0) | split("\u001f")
+                        | {sha: .[0], parents: [.[1] | splits(" ") | {sha: .}],
+                           commit: {committer: {date: .[2]}, message: .[3]}}]}' | answer
+                ;;
+            *) echo "gh stand-in: no answer for api $path" >&2 && exit 1 ;;
+        esac
+        ;;
+    run)
+        jq -Rn '[inputs | split(" ") | {headSha: .[0], status: "completed", conclusion: .[1],
+            url: "https://github.invalid/runs/\(.[0][0:12])"}]' "$dir/runs" | answer
+        ;;
+    pr)
+        jq -Rn --arg pr "${words[2]}" '{labels: [inputs | split(" ") | select(.[0] == $pr) | {name: .[1]}]}' \
+            "$dir/labels" | answer
+        ;;
+    *) echo "gh stand-in: no answer for ${words[*]}" >&2 && exit 1 ;;
+esac
