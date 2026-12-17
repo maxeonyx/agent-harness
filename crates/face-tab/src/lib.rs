@@ -54,9 +54,11 @@ pub mod wasm;
 ///
 /// **Where a field goes.** Every tab holds every row, and a step resends a
 /// row whole when any of it changes. So a field is on a row when the map,
-/// the hover or the chrome reads it for many tasks at once. Text read for
-/// one task at a time (a mandate) is behind an endpoint the page fetches
-/// when it shows it. A large list that changes on its own schedule (a
+/// the hover or the chrome reads it for many tasks at once. What only a
+/// task's card reads is on its detail row. Text read for one task or call
+/// at a time (a mandate, a call's input) is behind an endpoint the page
+/// fetches when it shows it. No row reads the clock: what flips with time
+/// alone is the instant it flips. A large list that changes on its own schedule (a
 /// task's legs, the subscription's use) is a row of its own, so the rows it
 /// would ride on stay small. What no tab reads (what the harness knows of
 /// outside things) is on no row: it is behind an endpoint.
@@ -70,6 +72,10 @@ pub enum FaceKey {
     /// Max's queue, in order.
     Queue,
     Task(TaskId),
+    /// What only the task's card shows of it: its sheet, the replies Max's
+    /// Stop cut, what was delivered that it has not read, and the round's
+    /// calls that settled. Absent while there is none of it.
+    Detail(TaskId),
     /// How the task's context began, compacted, joined and was edited: the
     /// map's graph of it, which changes when a leg begins.
     Legs(TaskId),
@@ -159,6 +165,7 @@ pub enum RowValue {
     Usage(Value),
     Queue(Value),
     Task(Value),
+    Detail(Value),
     Legs(Value),
     Draft(DraftRow),
 }
@@ -417,6 +424,7 @@ impl fmt::Display for FaceKey {
             FaceKey::Usage => f.write_str("usage"),
             FaceKey::Queue => f.write_str("queue"),
             FaceKey::Task(id) => write!(f, "task:{id}"),
+            FaceKey::Detail(id) => write!(f, "detail:{id}"),
             FaceKey::Legs(id) => write!(f, "legs:{id}"),
             FaceKey::Draft(id) => write!(f, "draft:{id}"),
         }
@@ -435,6 +443,7 @@ impl FromStr for FaceKey {
             None if text == "usage" => FaceKey::Usage,
             None if text == "queue" => FaceKey::Queue,
             Some(("task", id)) => FaceKey::Task(id.parse()?),
+            Some(("detail", id)) => FaceKey::Detail(id.parse()?),
             Some(("legs", id)) => FaceKey::Legs(id.parse()?),
             Some(("draft", id)) => FaceKey::Draft(id.parse()?),
             _ => return Err(invalid),

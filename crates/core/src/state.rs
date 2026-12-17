@@ -443,8 +443,8 @@ pub enum Waiting {
         limbs: Vec<(LimbId, Option<String>)>,
         since: Timestamp,
     },
-    /// On the brain's own work between asynchronous calls: building and
-    /// sending its next request, or dispatching a response's calls.
+    /// On the brain's own work between asynchronous calls: dispatching a
+    /// response's calls.
     Brain {
         since: Timestamp,
     },
@@ -458,9 +458,11 @@ pub enum Waiting {
     Stopped {
         since: Timestamp,
     },
-    /// On the account: ready, and every task waits with it.
-    Held {
-        hold: Hold,
+    /// Ready: its next request is the brain's to build and send, at once
+    /// unless the account holds every task ([`State::hold`]). Which of
+    /// the two it is changes with time alone, as a limit or a cap lifts,
+    /// so it is left to whoever reads the clock.
+    Ready {
         since: Timestamp,
     },
     /// On the model: sent at `since`, streaming once its first byte came.
@@ -3247,12 +3249,17 @@ impl State {
 
     /// Until when the account is limited, if it is at `now`.
     pub fn limited(&self, now: Timestamp) -> Option<Timestamp> {
-        self.limited_until.filter(|until| *until > now)
+        self.limit().filter(|until| *until > now)
     }
 
-    /// Whether the account waits for a sign-in ([`Hold::SignedOut`]).
-    pub fn signed_out(&self) -> bool {
-        self.signed_out.is_some()
+    /// Until when the account was last limited: it is while that is ahead.
+    pub fn limit(&self) -> Option<Timestamp> {
+        self.limited_until
+    }
+
+    /// Since when the account waits for a sign-in ([`Hold::SignedOut`]).
+    pub fn signed_out(&self) -> Option<Timestamp> {
+        self.signed_out
     }
 
     /// The cap the brain was launched under.
@@ -3271,6 +3278,13 @@ impl State {
     /// at the gauges, and nothing sends while every task waits. A
     /// [`Fact::LimitLifted`] drops the reading, which the reset made stale.
     pub fn capped(&self, now: Timestamp) -> Option<Timestamp> {
+        self.cap_lifts().filter(|until| *until > now)
+    }
+
+    /// When the newest reading stops holding the account at Max's cap, if
+    /// it has a window at or over it: it holds while that is ahead
+    /// ([`State::capped`]).
+    pub fn cap_lifts(&self) -> Option<Timestamp> {
         let cap = self.cap();
         let ended = self.quota()?;
         let quota = ended.quota.as_ref()?;
@@ -3279,7 +3293,7 @@ impl State {
             let until = window
                 .resets
                 .unwrap_or(Timestamp(ended.at.at.0 + 5 * 60 * 60 * 1000));
-            (window.used >= f64::from(cap) / 100.0 && until > now).then_some(until)
+            (window.used >= f64::from(cap) / 100.0).then_some(until)
         };
         over(&quota.five_hour, cap.five_hour).max(over(&quota.seven_day, cap.seven_day))
     }
@@ -3696,8 +3710,8 @@ impl State {
         })
     }
 
-    /// What a task is waiting on now.
-    pub fn waiting_on(&self, task: TaskId, now: Timestamp) -> Option<Waiting> {
+    /// What a task is waiting on.
+    pub fn waiting_on(&self, task: TaskId) -> Option<Waiting> {
         let t = self.tasks.get(&task)?;
         let since = t.since;
         let live = match &t.life {
@@ -3712,10 +3726,7 @@ impl State {
         };
         Some(match &live.phase {
             Phase::Ready if self.gated(t) => Waiting::Paused { since },
-            Phase::Ready => match self.hold(now) {
-                Some(hold) => Waiting::Held { hold, since },
-                None => Waiting::Brain { since },
-            },
+            Phase::Ready => Waiting::Ready { since },
             Phase::Thinking(call) => {
                 let sent = self.model_calls.get(call)?;
                 Waiting::Model {

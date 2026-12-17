@@ -26,9 +26,14 @@ chat=$(drive chat orchestrator "$dir/repo" "$(cat "$mandate")")
 echo "chat $chat"
 # Kill it while a check.sh is running: a bash call, which may not be rerun.
 # The face's view, read as the page reads it.
+# A call's input is not on the rows: the page reads it from /input/<call>.
 running_check() {
-  curl -sS "http://127.0.0.1:$port/view" |
-    jq -e '[.rows[] | .Task // empty | .waiting.calls[]? | select(.tool == "bash" and (.input | contains("check.sh")))] | length > 0' >/dev/null
+  local id
+  for id in $(curl -sS "http://127.0.0.1:$port/view" |
+    jq -r '.rows[] | .Task // empty | .waiting.calls[]? | select(.tool == "bash") | .id'); do
+    curl -sS "http://127.0.0.1:$port/input/$id" | grep -q check.sh && return 0
+  done
+  return 1
 }
 until running_check 2>/dev/null; do sleep 0.2; done
 sleep 4

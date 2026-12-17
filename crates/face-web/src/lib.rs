@@ -21,8 +21,8 @@
 //!
 //! **Rows.** After every fold the brain hands the face a [`Folded`]: the
 //! state, the brain time it is as of, and every replica's standing. The face
-//! derives the rows once ([`view::rows`]: each task, the queue, the
-//! harness, Max's drafts), and each link's [`Publisher`] ships its tab
+//! derives the rows once ([`view::rows`]: each task, what its card alone
+//! shows, the queue, the harness, Max's drafts), and each link's [`Publisher`] ships its tab
 //! what changed, then steps. Nothing about a tab is kept here while it is
 //! away: a tab whose link says `&hold` (`/wiring` says `hold`) first says
 //! which rows it holds, by digest ([`Hold`]), and gets a step of what
@@ -50,12 +50,14 @@
 //! reference, fetched from `/value/<value>`. A task's context as it is now
 //! is `/context/<task>`. Its mandate is `/mandate/<task>/<value>`, as
 //! text: its row names the value, which an edit of the first message
-//! changes. What the harness knows of outside things, which no tab reads,
-//! is `/outside`.
+//! changes. A call's input is `/input/<call>`: the rows name the call. The
+//! rows read no clock: a limit or a cap ships as the instant it lifts, and
+//! the page's clock reads it. What the harness knows of outside things,
+//! which no tab reads, is `/outside`.
 //!
-//! **Agent output is never stored.** Contexts, values, mandates, pictures,
-//! images, versions and finds are what agents, tools and Max wrote: each
-//! goes out `no-store`, so no disk holds it but the brain's, neither the
+//! **Agent output is never stored.** Contexts, values, mandates, inputs,
+//! pictures, images, versions and finds are what agents, tools and Max
+//! wrote: each goes out `no-store`, so no disk holds it but the brain's, neither the
 //! browser's cache nor a proxy's (Caddy, the tunnel); and sandboxed, as the
 //! type it names and nothing a browser sniffs ([`http::Body::Output`]). The
 //! page keeps what its log shows, in memory, and draws agent text only as
@@ -382,7 +384,6 @@ impl<S: Source> Face<S> {
                 &value,
                 &self.wiring.models,
                 &self.wiring.source,
-                now(),
             );
             // A row the last fold showed, unchanged, is shared rather than
             // held twice.
@@ -619,6 +620,21 @@ impl<S: Source> Face<S> {
                             &mut stream,
                             "text/plain; charset=utf-8",
                             m.as_bytes(),
+                            Body::Output,
+                        ),
+                        None => http::not_found(&mut stream),
+                    };
+                }
+                // A call's input, which an agent wrote: the rows name the
+                // call, and whoever shows it reads it.
+                if let Some(at) = path.strip_prefix("/input/") {
+                    let read = |id| self.source.value(id);
+                    let text = (at.parse().ok()).and_then(|c| view::input(&self.read(), &read, c));
+                    return match text {
+                        Some(i) => http::respond(
+                            &mut stream,
+                            "application/json; charset=utf-8",
+                            i.as_bytes(),
                             Body::Output,
                         ),
                         None => http::not_found(&mut stream),
