@@ -17,7 +17,7 @@ at=.drive.ignore/$brain
 port=$(cat "$at/port")
 dir=$PWD/$at/dir
 mkdir -p "$dir"
-harness() { curl -s "http://127.0.0.1:$port/view" | jq -c '.rows.harness.Harness | {cap, capped, usage: .usage.windows}'; }
+harness() { curl -s "http://127.0.0.1:$port/view" | jq -c '.rows.usage.Usage | {cap, capped, usage: .windows}'; }
 waiting() { curl -s "http://127.0.0.1:$port/view" | jq -c --arg id "$1" '.. | objects | select(.id? == $id and has("waiting")) | .waiting | {kind, until}' | head -1; }
 
 echo "== under both caps: a reply reporting 30% and 20%, then another chat is answered"

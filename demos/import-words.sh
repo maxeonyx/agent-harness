@@ -25,7 +25,7 @@
 #   added;
 # - session C, with an entry too large for the brain between two of his:
 #   the one before it arrives, the log is held at it, with the brain's
-#   reason in /view, and the one after waits; rewriting the file without
+#   reason in /outside, and the one after waits; rewriting the file without
 #   it lets the log go on.
 # Free: the chat runs on the scripted model.
 set -euo pipefail
@@ -79,7 +79,7 @@ up
 view() {
   local port
   port=$(cat "$at/port")
-  curl -s "http://127.0.0.1:$port/view" | jq -c '.rows.harness.Harness.outside | {sayings, tails: [.tails[] | {log, upto}], refused,
+  curl -s "http://127.0.0.1:$port/outside" | jq -c '{sayings, tails: [.tails[] | {log, upto}], refused,
     unread: [.sweeps[].sweep.outcome.Read.unread // [] | .[] | {log: "\(.[0].source)/\(.[0].kind):\(.[0].name)", why: .[1]}],
     health: [.health[] | select(.source | startswith("claude-code.")) | {source, unread}]}'
 }

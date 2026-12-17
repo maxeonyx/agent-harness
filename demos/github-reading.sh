@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Code reading GitHub into a test brain, with no agent and no model: the
 # limb's `github` set reads this repository's open pull requests, with
-# Max's `gh` login, on the test brain `github` (dev/drive.mjs). /view shows:
+# Max's `gh` login, on the test brain `github` (dev/drive.mjs). /outside shows:
 # - pull request 344 as a reading: its state, whose move, as of when;
 # - the next projection: nothing new stated, the same reading unchanged
 #   as of a later time;
@@ -35,8 +35,8 @@ search='["repo:maxeonyx/agent-harness is:pr is:open"]'
 token=$(jq -cn --arg bad "$bad" '["sh", "-c", "if [ -e \"$1\" ]; then printf bad; else gh auth token; fi", "token", $bad]')
 settings() { jq -cn --argjson token "$1" --argjson searches "$2" '{searches: $searches, every: 20000, token: $token}'; }
 up() { drive up scripted --offer "github=$(settings "$1" "${2:-$search}")" >/dev/null; }
-view() { curl -s "http://127.0.0.1:$(cat "$at/port")/view" | jq '.rows.harness.Harness.outside'; }
-# The outside row, once the jq test `$1` holds of it.
+view() { curl -s "http://127.0.0.1:$(cat "$at/port")/outside" | jq .; }
+# What it knows of outside things, once the jq test `$1` holds of it.
 until_view() {
   for _ in $(seq 600); do
     if view | jq -e "$1" >/dev/null 2>&1; then

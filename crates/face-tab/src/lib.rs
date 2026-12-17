@@ -57,13 +57,16 @@ pub mod wasm;
 /// the hover or the chrome reads it for many tasks at once. Text read for
 /// one task at a time (a mandate) is behind an endpoint the page fetches
 /// when it shows it. A large list that changes on its own schedule (a
-/// task's legs) is a row of its own, so the rows it would ride on stay
-/// small.
+/// task's legs, the subscription's use) is a row of its own, so the rows it
+/// would ride on stay small. What no tab reads (what the harness knows of
+/// outside things) is on no row: it is behind an endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FaceKey {
-    /// The harness as a whole: its build, its roles and working directories,
-    /// the subscription's use.
+    /// The harness as a whole: its build, its roles and working directories.
     Harness,
+    /// The subscription's use: its windows as last read, and whether it
+    /// holds every task.
+    Usage,
     /// Max's queue, in order.
     Queue,
     Task(TaskId),
@@ -153,6 +156,7 @@ impl<'de> Deserialize<'de> for FaceRow {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RowValue {
     Harness(Value),
+    Usage(Value),
     Queue(Value),
     Task(Value),
     Legs(Value),
@@ -410,6 +414,7 @@ impl fmt::Display for FaceKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FaceKey::Harness => f.write_str("harness"),
+            FaceKey::Usage => f.write_str("usage"),
             FaceKey::Queue => f.write_str("queue"),
             FaceKey::Task(id) => write!(f, "task:{id}"),
             FaceKey::Legs(id) => write!(f, "legs:{id}"),
@@ -423,10 +428,11 @@ impl FromStr for FaceKey {
 
     fn from_str(text: &str) -> Result<FaceKey, ParseError> {
         let invalid = ParseError {
-            expected: "a row: harness, queue, task:{id}, legs:{id} or draft:{id}",
+            expected: "a row: harness, usage, queue, task:{id}, legs:{id} or draft:{id}",
         };
         Ok(match text.split_once(':') {
             None if text == "harness" => FaceKey::Harness,
+            None if text == "usage" => FaceKey::Usage,
             None if text == "queue" => FaceKey::Queue,
             Some(("task", id)) => FaceKey::Task(id.parse()?),
             Some(("legs", id)) => FaceKey::Legs(id.parse()?),

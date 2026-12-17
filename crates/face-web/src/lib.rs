@@ -46,7 +46,8 @@
 //! the browser caches it forever and refetches only when the task's head
 //! moves. A task's context as it is now is `/context/<task>`, never stored.
 //! Its mandate is `/mandate/<task>/<value>`, as text, kept forever too: its
-//! row names the value, which an edit of the first message changes.
+//! row names the value, which an edit of the first message changes. What
+//! the harness knows of outside things, which no tab reads, is `/outside`.
 //!
 //! **The map** is each task's legs (its `legs:<task>` row), drawn from the
 //! rows the tab already has (`page/map.js`): every live task is a big node
@@ -475,6 +476,15 @@ impl<S: Source> Face<S> {
                 )
             }
             "/view" => self.view(&mut stream),
+            "/outside" => {
+                let outside = view::outside(&self.read(), now());
+                http::respond(
+                    &mut stream,
+                    "application/json",
+                    outside.to_string().as_bytes(),
+                    false,
+                )
+            }
             "/words" => {
                 let held = view::held(&self.read(), &|id| self.source.value(id));
                 http::respond(

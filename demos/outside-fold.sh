@@ -3,7 +3,7 @@
 # and time, on the test brain `outside` (dev/drive.mjs). Its machine's limb
 # is crates/limb-machine/examples/reader-limb.rs, whose scripted `reader`
 # set offers to read `github.com` and states each line of an inbox file as
-# code reading GitHub would. Step by step, /view shows:
+# code reading GitHub would. Step by step, /outside shows:
 # - a reading of pull request 12 and two sweeps that confirm it: unchanged
 #   as of the second;
 # - a sweep that finds GitHub signed out: `stale: Unseen`, last read at the
@@ -49,9 +49,9 @@ up() { drive up scripted --limbs "$PWD/$at/limbs" --offer "reader=$reader" >/dev
 view() {
   local port
   port=$(cat "$at/port")
-  curl -s "http://127.0.0.1:$port/view" | jq '.rows.harness.Harness.outside'
+  curl -s "http://127.0.0.1:$port/outside" | jq .
 }
-# The outside row, once the jq test `$1` holds of it.
+# What it knows of outside things, once the jq test `$1` holds of it.
 until_view() {
   for _ in $(seq 100); do
     if view | jq -e "$1" >/dev/null 2>&1; then

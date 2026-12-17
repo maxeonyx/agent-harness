@@ -158,7 +158,7 @@ up
 view() {
   local port
   port=$(cat "$at/port")
-  curl -s "http://127.0.0.1:$port/view" | jq -c '.rows.harness.Harness.outside | {sayings,
+  curl -s "http://127.0.0.1:$port/outside" | jq -c '{sayings,
     logs: [.tails[] | {log, upto}], refused: (.refused | length),
     health: [.health[] | select(.source | endswith(".demo-box")) | {source, unread}]}'
 }
