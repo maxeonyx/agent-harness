@@ -27,9 +27,9 @@
 # container or a box with its own PID namespace, or another user's
 # processes: the hour's grace is all that protects those.
 #
-# A brain relaunches from its own source clone,
-# ~/.local/share/agent-harness/NAME/source, which this never scans; the
-# clone dev/serve was run from is on main, so only the week's rule frees it.
+# Relaunches build in the machine's builder clone,
+# ~/.local/share/agent-harness/source (dev/build), which this never scans;
+# the clone dev/serve was run from is on main, so only the week's rule frees it.
 #
 # If gh can't list a repo's PRs, the run still frees what the other rules
 # allow, then exits 1, so the timer's unit shows as failed.

@@ -69,7 +69,7 @@ build_lock() { # what
 # own target directory, never one a caller's CARGO_TARGET_DIR names, where
 # cargo could take another clone's build as fresh.
 cargo_build() { # clone
-    (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && nice cargo build --locked --release --workspace --bins --example act \
+    (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && nice cargo build -q --locked --release --workspace --bins --example act \
         --message-format=json-render-diagnostics {lock}>&-) |
         grep -o '"executable":"[^"]*"' | cut -d'"' -f4
 }
