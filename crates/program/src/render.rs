@@ -1147,7 +1147,7 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
             "Your `{}` call (`{}`), which moved to the background{}, has settled",
             record.call.tool,
             call.label(),
-            if state.held(call) || record.call.tool == meta::WAKE {
+            if state.held(call) {
                 ""
             } else {
                 " when you were written to"

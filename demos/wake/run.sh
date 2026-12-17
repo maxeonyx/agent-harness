@@ -12,7 +12,7 @@ drive() { node dev/drive.mjs "$1" --brain wake "${@:2}"; }
 at() { TZ=Pacific/Auckland date '+%T %Z'; }
 label() { drive log "$chat" | grep -o 'Your wake `call-[0-9a-f]*`' | tail -1 | grep -o 'call-[0-9a-f]*'; }
 woken() { drive log "$chat" | grep -E '^harness: \[harness\] Your wake' | tail -1; drive log "$chat" | tail -2; }
-dues() { drive log "$chat" | awk -v w="is due: $1" '/^harness: / && index($0, w) { n++ } END { print n + 0 }'; }
+dues() { drive log "$chat" | awk -v w=": $1" '/^harness: \[harness\] Your wake set at / && substr($0, length($0) - length(w) + 1) == w { n++ } END { print n + 0 }'; }
 drive down --wipe >/dev/null
 drive up
 repo=$PWD/.drive.ignore/wake/repo

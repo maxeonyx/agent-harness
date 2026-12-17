@@ -1235,12 +1235,12 @@ impl Brain {
             // Its input was checked when it was set, by this build or one
             // before, so a wake that cannot be read is reported, not panicked.
             let said = meta::wake(&self.value(input), set).map(|wake| {
-                let late = match now.0 - wake.due.0 > 10_000 {
-                    true => format!(" It fell due at {}.", local(wake.due)),
-                    false => String::new(),
+                let due = match now.0 - wake.due.0 > 10_000 {
+                    true => format!("fell due at {}", local(wake.due)),
+                    false => "is due".to_owned(),
                 };
                 let said = format!(
-                    "[harness] Your wake set at {} is due: {}{late}",
+                    "[harness] Your wake set at {} {due}: {}",
                     local(set),
                     wake.why
                 );
