@@ -105,7 +105,7 @@ function textAt(url, what) {
   if (m) { texts.delete(url); texts.set(url, m); return m; }
   if (texts.size >= TEXTS) texts.delete(texts.keys().next().value);
   m = { text: undefined };
-  m.ready = fetch(url)
+  m.ready = fetch(url, { cache: "no-store" })
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
     .then((text) => { m.text = text; }, (e) => { texts.delete(url); fail(`reading ${what}`, e); });
   texts.set(url, m);

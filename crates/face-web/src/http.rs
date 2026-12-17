@@ -50,10 +50,13 @@ impl Request {
 
     /// A query parameter's value, undecoded.
     pub fn query(&self, name: &str) -> Option<&str> {
-        self.query.split('&').find_map(|p| {
-            let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            (k == name).then_some(v)
-        })
+        self.params().find_map(|(k, v)| (k == name).then_some(v))
+    }
+
+    /// Each query parameter, its name and value undecoded.
+    pub fn params(&self) -> impl Iterator<Item = (&str, &str)> {
+        (self.query.split('&').filter(|p| !p.is_empty()))
+            .map(|p| p.split_once('=').unwrap_or((p, "")))
     }
 }
 
@@ -107,24 +110,40 @@ pub fn read_request<S: Read + Write>(stream: S) -> io::Result<(Request, S)> {
     Ok((request, reader.into_inner().into_inner()))
 }
 
-/// A whole response: stored forever if `immutable`, otherwise never
-/// stored, by the browser or anything between: `no-store`, the strictest
-/// directive, so no cache's own lifetime stands in for it.
+/// What a response carries, which says who may keep it and what it may do.
+/// Every response is read as the type it names (`nosniff`), never as one a
+/// browser guesses from its bytes.
+#[derive(Clone, Copy)]
+pub enum Body {
+    /// One of the page's own files, named by its build: stored forever.
+    Page,
+    /// The face's own answer, as of now: never stored, by the browser or
+    /// anything between (`no-store`, the strictest directive, so no cache's
+    /// own lifetime stands in for it).
+    Now,
+    /// What an agent or a tool wrote, or Max: never stored, as `Now`, so
+    /// no disk holds it but the brain's; and sandboxed, so a picture an
+    /// agent made that Max opens on its own (an SVG with a script) runs
+    /// nothing as the page's origin.
+    Output,
+}
+
+/// A whole response.
 pub fn respond(
     stream: &mut impl Write,
     content_type: &str,
     body: &[u8],
-    immutable: bool,
+    kind: Body,
 ) -> io::Result<()> {
-    let cache = if immutable {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-store"
+    let headers = match kind {
+        Body::Page => "Cache-Control: public, max-age=31536000, immutable\r\n",
+        Body::Now => "Cache-Control: no-store\r\n",
+        Body::Output => "Cache-Control: no-store\r\nContent-Security-Policy: sandbox\r\n",
     };
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
-         Cache-Control: {cache}\r\nConnection: close\r\n\r\n",
+         X-Content-Type-Options: nosniff\r\n{headers}Connection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(body)?;
