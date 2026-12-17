@@ -312,6 +312,8 @@ const WEAKENING = [
   { test: (l) => l.file.endsWith(".rs") && /#\[\s*ignore\b/.test(l.text), what: "a test ignored" },
   { test: (l) => /(^|\/)Cargo\.toml$/.test(l.file) && /=\s*(\{[^}]*level\s*=\s*)?"(allow|warn)"/.test(l.text), what: "a lint level lowered" },
   { test: (l) => ["clippy.toml", "rustfmt.toml", "deno.json", "deny.toml", ".gitleaks.toml", ".gitleaksignore"].includes(l.file), what: "a checker's configuration changed" },
+  // A PR's run uses the PR's own workflows, so a change to them changes the gate it is judged by.
+  { test: (l) => l.file.startsWith(".github/"), what: "CI or main's protection changed" },
   { test: (l) => /deno-lint-ignore|eslint-disable/.test(l.text), what: "a JS lint ignored" },
   { test: (l) => /@ts-(ignore|expect-error|nocheck)/.test(l.text), what: "a type error ignored" },
   { test: (l) => /shellcheck\s+disable/.test(l.text), what: "a shellcheck rule disabled" },
@@ -570,6 +572,8 @@ const STEPS = {
   // The dependency tree against deny.toml, and dependencies no crate uses.
   // Only with --all: it fetches the advisory database, and an advisory
   // published today would fail a change that didn't touch a dependency.
+  // CI runs --all on every PR, so there such an advisory fails every PR
+  // (docs/todo.md).
   async deps({ all }) {
     if (!all) return none("only with --all, which CI runs");
     // One at a time: both read the dependency tree through cargo's lock.
