@@ -8,6 +8,8 @@ import { notify, renderUsage } from "./chrome.js";
 import { renderBuilds } from "./builds.js";
 import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
+import { now, past, waker } from "./clock.js";
+import { staged } from "./health.js";
 import { finding, found } from "./newchat.js";
 
 // ─── Drawing the map ───────────────────────────────────────────────────────
@@ -556,7 +558,7 @@ export function trouble(t) {
   if (failed.length) return `${failed.map((f) => `Couldn't make ${f.limb}: ${f.why}.`).join(" ")} The harness keeps trying: abandon it, or start again elsewhere.`;
   const x = t.trouble;
   if (!x || isDone(t)) return null;
-  if (x.until != null) return x.until > Date.now() ? `Limited until ${when(x.until)}` : null;
+  if (x.until != null) return past(x.until) ? null : `Limited until ${when(x.until)}`;
   if (!t.failures) return null;
   const times = t.failures === 1 ? "once" : `${t.failures} times in a row`;
   const next = x.retry == null ? "" : ` Trying again at ${new Date(x.retry).toLocaleTimeString([], { hour12: false })}.`;
@@ -568,8 +570,8 @@ let shownBefore = false;
 // The view folded into the map: what it is, where everything goes, drawn
 // again where that moved once its layouts have landed. Whether it moved.
 export async function rebuild() {
-  const plan = layout(openId, Date.now());
-  foldWhenDue();
+  const plan = layout(openId, now());
+  foldWhenDue.set(foldsAt);
   if (plan === null) return false;
   await plan.ready;
   return placed(plan);
@@ -580,15 +582,8 @@ function placed(plan) {
   drawMap();
   return true;
 }
-// The map again when the next finished project's fold falls due, and not
-// before: a timer can fire early. Set again only when that moves.
-let foldTimer = null, timerFor = Infinity;
-function foldWhenDue(early = false) {
-  if (foldsAt === timerFor && !early) return;
-  clearTimeout(foldTimer);
-  timerFor = foldsAt;
-  if (foldsAt < Infinity) foldTimer = setTimeout(() => (Date.now() >= foldsAt ? refresh() : foldWhenDue(true)), foldsAt - Date.now());
-}
+// The map again when the next finished project's fold falls due.
+const foldWhenDue = waker(() => refresh());
 // The map redrawn from the view. It resolves once a layout that began after
 // the call has landed, so a caller can rely on what this view put there:
 // a call while one runs waits for the one after it, which all such calls share.
@@ -604,20 +599,20 @@ export function refresh() {
   running = (async () => {
     try {
       await landed();
-      const plan = layout(openId, Date.now());
-      foldWhenDue();
-      if (plan?.waits) { dressNodes(); render(); }
+      const plan = staged("laying out the map", () => layout(openId, now()));
+      foldWhenDue.set(foldsAt);
+      if (plan?.waits) { staged("dressing the map", dressNodes); staged("drawing the page", render); }
       if (plan !== null) await plan.ready;
       await landed();
-      const changed = plan !== null && placed(plan);
-      if (!changed) dressNodes();
+      const changed = plan !== null && staged("placing the map", () => placed(plan));
+      if (!changed) staged("dressing the map", dressNodes);
       if (glided.positions !== positions || glided.seam !== seam) {
         glided = { positions, seam };
         glide(null, { T: shownBefore ? 420 : 0 });
       }
       if (changed && framed && !openId) fit(shownBefore, true);
       shownBefore = true;
-      render();
+      staged("drawing the page", render);
     } finally {
       running = null;
     }
@@ -631,8 +626,6 @@ async function landed() {
 // A face that arrives after the labels were measured changes their widths;
 // a face only the card uses changes nothing on the map.
 document.fonts.addEventListener("loadingdone", (e) => { if (remeasure(e.fontfaces)) refresh(); });
-// A tab in the background may wake late: its folds caught up on its return.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 export function render() {
   if (!view) return;

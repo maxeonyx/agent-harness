@@ -512,7 +512,7 @@ fn run() -> Result<(), Failed> {
             models: offered.clone(),
             source: SOURCE.into(),
             page,
-            report: Box::new(|error| errln!("harness-brain: {error}")),
+            report: Box::new(|report| errln!("harness-brain: {report}")),
         },
     );
     let (folds, followed) = mpsc::channel();

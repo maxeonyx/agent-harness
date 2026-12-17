@@ -1,4 +1,5 @@
 import { $, el, fail, icon, ICONS, kTokens, panel, parse, report } from "./base.js";
+import { now, past, waker } from "./clock.js";
 import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
@@ -180,6 +181,7 @@ const message = (blocks) => blocks.reduce((m, b) => {
 }, []);
 // The brain's draft in the box, if this tab has nothing of its own unsaved:
 // what another device changed.
+const unlock = waker(() => { if (box) renderComposeState(byId[box.dataset.key]); });
 export function syncCompose() {
   if (!box || dictation || unborn(box.dataset.key)) return;
   const key = box.dataset.key;
@@ -189,8 +191,8 @@ export function syncCompose() {
   box.value = prev = c.text; renderParts(); autosize();
   // Another device changed the draft: sending waits a moment for Max to
   // see it.
-  lockedUntil = Date.now() + 2000;
-  setTimeout(() => { if (box?.dataset.key === key) renderComposeState(byId[key]); }, 2000);
+  lockedUntil = now() + 2000;
+  unlock.set(lockedUntil);
   renderComposeState(byId[key]);
 }
 // The session's other drafts: words held when the session could not take
@@ -426,7 +428,7 @@ export function renderTune(t) {
   if (!pill || (t && isDone(t))) return pill?.replaceChildren();
   const now = tuneOf(t);
   if (!now.role || !now.model) return pill.replaceChildren();
-  const warm = now.warm && now.warm.until > Date.now() ? now.warm.tokens : 0;
+  const warm = now.warm && !past(now.warm.until) ? now.warm.tokens : 0;
   const key = `${now.model}|${now.effort}|${warm}|${now.role.name}`;
   if (pill.dataset.key === key) return;
   pill.dataset.key = key;
@@ -513,7 +515,7 @@ export function renderComposeState(t) {
   const mine = t && key === t.id;
   if (key === NEW) box.placeholder = "New chat";
   else if (mine) box.placeholder = isDone(t) ? "Continue this chat" : "Reply";
-  const saving = unsaved(key), locked = lockedUntil > Date.now();
+  const saving = unsaved(key), locked = lockedUntil > now();
   const sends = !typed && staged;
   send.disabled = !typed && (!staged || locked);
   send.classList.toggle("armed", sends);
@@ -534,7 +536,7 @@ function press() {
     return;
   }
   if (box.value.trim()) return stage();
-  if (lockedUntil <= Date.now()) submit();
+  if (lockedUntil <= now()) submit();
 }
 // Only what went wrong is said; what went right shows as itself. What went
 // wrong clears itself on his next edit, or after a while, and reaches the

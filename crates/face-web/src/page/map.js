@@ -86,12 +86,15 @@ export function takeChange(change) {
 }
 // A task's mandate, which its row names by value: `text` once `ready`. Read
 // once per value, as an edit of the first message is a new one; a read that
-// failed leaves `text` unset, and the next ask reads it again.
-const mandates = new Map(); // value -> { text, ready }
+// failed leaves `text` unset, and the next ask reads it again. Only what is
+// shown is held: the hover's and the open card's, so the last few asked for.
+const mandates = new Map(); // value -> { text, ready }, the last asked for last
+const MANDATES = 4;
 export function mandateOf(id) {
   const v = byId[id].mandate;
   let m = mandates.get(v);
-  if (m) return m;
+  if (m) { mandates.delete(v); mandates.set(v, m); return m; }
+  if (mandates.size >= MANDATES) mandates.delete(mandates.keys().next().value);
   m = { text: undefined };
   m.ready = fetch(`/mandate/${id}/${v}`)
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
@@ -487,24 +490,29 @@ export const LABEL_FONT = `600 12.5px ${SERIF}`, CHIP_FONT = `12px ${SANS}`;
 export const radius = (n) => (n.kind === "chip" ? (n.running ? 7.5 : 3) : n.kind === "planned" ? 4.6 : 3.4);
 export const label = (n) => n.label;
 // The labels' widths, as measured in the fonts there are: `epoch` moves
-// when a face arrives that changes them.
-const widths = new Map();
+// when a face arrives that changes them. Only what the last layout and this
+// one measured is held (`fresh`, the widths measured since `layout` began).
+let widths = new Map(), fresh = new Map();
 let epoch = 0;
 const ctx2d = document.createElement("canvas").getContext("2d");
 function measure(text, font) {
   const k = font + "\n" + text;
-  if (!widths.has(k)) {
+  let w = fresh.get(k);
+  if (w !== undefined) return w;
+  w = widths.get(k);
+  if (w === undefined) {
     if (ctx2d.font !== font) ctx2d.font = font;
-    widths.set(k, ctx2d.measureText(text).width);
+    w = ctx2d.measureText(text).width;
   }
-  return widths.get(k);
+  fresh.set(k, w);
+  return w;
 }
 // Faces that arrived: whether the map measures with any of them, and if so
 // the widths forgotten.
 export function remeasure(faces) {
   const fonts = `${SERIF},${SANS}`.split(",").map((f) => f.trim().replace(/^["']|["']$/g, ""));
   if (!faces.some((f) => fonts.includes(f.family.replace(/^["']|["']$/g, "")))) return false;
-  widths.clear();
+  widths = new Map(); fresh = new Map();
   epoch++;
   return true;
 }
@@ -527,15 +535,13 @@ let shape = [];
 export const laid = new Map();      // a project's layout input, as JSON -> it laid out (layout.js's `project`), with its `boxes` where it sits
 // A project's nodes, as layout.js takes them, and that as JSON (`sig`),
 // kept for the project and the widths it was measured in. A leg still
-// going ends at the latest time the project knows, so its layout is a
-// function of the project alone and never of the clock.
+// going has no end (`time: [began, null]`), so its layout is a function of
+// the project's graph alone: nothing in it moves with the clock.
 const inputs = new WeakMap();
 function input(c) {
   let m = inputs.get(c);
   if (m?.epoch === epoch) return m;
-  let latest = -Infinity;
-  for (const n of c.nodes) for (const x of n.time ?? []) if (x != null) latest = Math.max(latest, x);
-  const ns = c.nodes.map((n) => ({ id: n.id, deps: n.deps, ...extent(n), time: n.time && [n.time[0], n.time[1] ?? Math.max(n.time[0], latest)], kind: n.kind,
+  const ns = c.nodes.map((n) => ({ id: n.id, deps: n.deps, ...extent(n), time: n.time, kind: n.kind,
     light: n.kind === "chip" || n.kind === "ring", life: n.life, line: n.line, end: n.end, old: n.old, solid: n.solid, fork: n.kind === "leg" && n.fork }));
   inputs.set(c, m = { epoch, ns, sig: JSON.stringify(ns) });
   return m;
@@ -598,6 +604,7 @@ const PROJECT = 56, CARD_H = 34;
 let asked = 0;
 export function layout(openId, now) {
   const gen = ++asked;
+  widths = fresh; fresh = new Map();
   fold(openId, now);
   const parts = graph.comps.map((c) => {
     if (c.folded) {

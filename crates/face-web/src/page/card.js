@@ -8,6 +8,7 @@ import { blocksOf, contextOf, renderLog, stopFollowing } from "./log.js";
 import { dressWindow } from "./ground.js";
 import { buildCompose, dictation, renderComposeState, say, stopDictation } from "./compose.js";
 import { buildNew } from "./newchat.js";
+import { drawing, waker } from "./clock.js";
 
 // ─── Opening a node ────────────────────────────────────────────────────────
 // The URL names the open node, so back closes it and a middle click opens a
@@ -158,7 +159,10 @@ x.onclick = (e) => { if (e.timeStamp - lifted > 1000) closeNode(); };
 hoverable(mini, () => openId);
 mini.onclick = refocus;
 
-export function renderPanel() {
+// Drawn again as what it shows changes, and as the time it says moves on.
+const panelAgain = waker(renderPanel);
+export function renderPanel() { drawing(panelAgain, drawPanel); }
+function drawPanel() {
   const t = byId[openId];
   if (!t) return;
   dot(mini, t);

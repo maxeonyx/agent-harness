@@ -4,6 +4,7 @@ import { drag } from "./camera.js";
 import { trouble } from "./draw.js";
 import { actionButton, actionsKey, actionsOf, callActionsOf } from "./actions.js";
 import { go } from "./card.js";
+import { drawing, waker } from "./clock.js";
 
 // ─── The preview: the words the map does not show, and what Max can do ────
 // A short hover on a node opens it beside the node: its words, which he can
@@ -51,7 +52,7 @@ function openTip(f) {
   fillTip();
   if (tipFor === f) placeTip();
 }
-export function hideTip() { clearTimeout(tipTimer); clearTimeout(tipClosing); tipClosing = 0; tipFor = null; leftAt = null; tip.hidden = true; }
+export function hideTip() { clearTimeout(tipTimer); clearTimeout(tipClosing); tipClosing = 0; tipFor = null; leftAt = null; tip.hidden = true; tipAgain.set(Infinity); }
 
 // Is the point in the triangle from where the pointer left the node to the
 // preview's two corners nearest it?
@@ -76,9 +77,12 @@ addEventListener("pointermove", (e) => {
 addEventListener("pointerdown", (e) => { if (tipFor?.pinned && !tip.contains(e.target)) hideTip(); }, true);
 addEventListener("keydown", (e) => { if (e.key === "Escape" && tipFor && !tip.hidden) { e.stopPropagation(); hideTip(); } }, true);
 
-// Its words, drawn again as they change; a line that has not changed is
-// left as it is, so what Max selected in it stays selected.
-export function fillTip() {
+// Its words, drawn again as they change, and as the time they say moves on;
+// a line that has not changed is left as it is, so what Max selected in it
+// stays selected.
+const tipAgain = waker(fillTip);
+export function fillTip() { drawing(tipAgain, drawTip); }
+function drawTip() {
   if (!tipFor || !tipFor.target.isConnected) return hideTip();
   const id = typeof tipFor.id === "function" ? tipFor.id() : tipFor.id;
   const lines = [];

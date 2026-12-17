@@ -76,15 +76,25 @@
 //!   camera --> blobs
 //! ```
 //!
+//! **Nothing runs while nothing shown changes.** The page reads the clock
+//! in one place (`page/clock.js`), which wakes once, at the earliest instant
+//! something shown flips: a label's next step, a fold falling due, the
+//! link's deadline. Nothing polls. The map's layout is a function of its
+//! graph, never of the clock, and the blobs' frame loop runs only while a
+//! blob in view moves: a change out of view asks for no frame.
+//!
 //! A chat is found by what was said in it (`/find?q=<words>`), read off
 //! the fold the same way.
 //!
-//! **Page errors.** An error the page hits (uncaught, or handled by showing
-//! something else) is a [`PageError`]: which tab, what it was trying to do,
-//! and the error. The page's first script ships it as `GET /report`, not up
+//! **Page reports.** An error the page hits (uncaught, or handled by showing
+//! something else) is a [`PageReport`]: which tab, what it was trying to do,
+//! and the error. The page's first script ships it as `POST /report`, not up
 //! the link, since the errors that matter most are those that stop the link
-//! or the page's own scripts from starting. The face hands it to
-//! [`Wiring::report`]; the brain decides what becomes of it.
+//! or the page's own scripts from starting. A health sample (`health.js`:
+//! what the tab holds and what it cost, as JSON) goes the same way, on each
+//! hide and show and every 10 minutes while the tab is seen. The face stamps
+//! each with its own clock and hands it to [`Wiring::report`]; the brain
+//! decides what becomes of it.
 //!
 //! The box takes dictation too ([`Dictation`]): the page's microphone,
 //! relayed to Anthropic's speech-to-text endpoint, the transcript arriving in
@@ -213,31 +223,48 @@ pub struct Wiring {
     /// each request, so an edit shows on reload; `None` serves the ones
     /// built in.
     pub page: Option<PathBuf>,
-    /// Where each error the page reports goes.
-    pub report: Box<dyn Fn(PageError) + Send + Sync>,
+    /// Where each report from the page goes.
+    pub report: Box<dyn Fn(PageReport) + Send + Sync>,
 }
 
-/// An error the page hit, as it reported it: all text, as the page wrote it.
+/// What a tab reported, stamped with the face's clock as it arrived: all
+/// text, as the page wrote it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PageError {
+pub struct PageReport {
     /// The tab's replica id, or `unknown` before it had one.
     pub tab: String,
-    /// What the page was trying to do.
-    pub doing: String,
-    pub error: String,
+    pub at: Timestamp,
+    pub what: Reported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reported {
+    /// An error, and what the page was trying to do.
+    Error { doing: String, error: String },
+    /// A health sample: a JSON object, at most the request head's 16 KiB.
+    Health(serde_json::Map<String, Value>),
 }
 
 /// One line, however many lines the page's words run to.
-impl fmt::Display for PageError {
+impl fmt::Display for PageReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let line = |s: &str| s.replace(|c: char| c.is_control(), " ");
-        write!(
-            f,
-            "page error in tab {} while {}: {}",
-            line(&self.tab),
-            line(&self.doing),
-            line(&self.error)
-        )
+        let (tab, at) = (line(&self.tab), self.at.0);
+        match &self.what {
+            Reported::Error { doing, error } => write!(
+                f,
+                "page error in tab {tab} at {at} while {}: {}",
+                line(doing),
+                line(error)
+            ),
+            Reported::Health(sample) => {
+                write!(
+                    f,
+                    "page health in tab {tab} at {at}: {}",
+                    Value::Object(sample.clone())
+                )
+            }
+        }
     }
 }
 
@@ -586,16 +613,25 @@ impl<S: Source> Face<S> {
             // than up the link, as the link may be what failed.
             "/report" => {
                 let field = |name| request.query(name).map(find::decode);
-                let (Some(tab), Some(doing), Some(error)) =
-                    (field("tab"), field("doing"), field("error"))
-                else {
+                let what = match (field("doing"), field("error"), field("health")) {
+                    (Some(doing), Some(error), None) => Some(Reported::Error { doing, error }),
+                    (None, None, Some(sample)) => {
+                        serde_json::from_str(&sample).ok().map(Reported::Health)
+                    }
+                    _ => None,
+                };
+                let (Some(tab), Some(what)) = (field("tab"), what) else {
                     return http::refuse(
                         stream,
                         "400 Bad Request",
-                        "expected ?tab=<replica>&doing=<what>&error=<why>",
+                        "expected ?tab=<replica>&doing=<what>&error=<why> or ?tab=<replica>&health=<JSON object>",
                     );
                 };
-                (self.wiring.report)(PageError { tab, doing, error });
+                (self.wiring.report)(PageReport {
+                    tab,
+                    at: now(),
+                    what,
+                });
                 http::respond(stream, "text/plain", b"", false)
             }
             // A sign-in: posted from a tab of its own, `/login` begins one

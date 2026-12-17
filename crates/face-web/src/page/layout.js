@@ -16,8 +16,8 @@
 // below. `lo` and `hi` are how far it reaches
 // left and right of its centre (its label is to the right), `along` how
 // tall it is. `now` is a live node, `planned` one that waits on what it
-// depends on. `time`, if known, is [when it began, when it ended or now], in
-// ms. Nodes come after everything they depend on.
+// depends on. `time`, if known, is [when it began, when it ended], in ms,
+// the end null while it goes on. Nodes come after everything they depend on.
 
 // An agent's line is LIFE wide, a tool's (`light`) TOOL. A line of a dot's
 // own life runs TUCK under its edge. A taper runs from TIP up to its line's
@@ -101,11 +101,13 @@ function rows(V, by) {
 // can be) to one row above what depends on it, or the present row if
 // nothing does (as late as it can be). The critical path, which sets how
 // many rows there are, and live and planned nodes have none. Every other
-// node sits as far through the rows between its neighbours as the middle of
-// its life is through the time between what it depends on ending and what
-// depends on it beginning (or now), on the nearest row its slack allows. A
-// node with no `time` began with what it depends on. A few sweeps, as its
-// neighbours move with it.
+// node that something depends on sits as far through the rows between its
+// neighbours as the middle of its life is through the time between what it
+// depends on ending and what depends on it beginning, on the nearest row its
+// slack allows; one still going counts from when it began. One that nothing
+// depends on sits as early as its slack allows: nothing reads the clock, so
+// an append moves nothing else. A node with no `time` began with what it
+// depends on. A few sweeps, as its neighbours move with it.
 function byTime(V, by, P, kids) {
   const fixed = (v) => v.n.now || v.n.planned;
   for (let i = V.length - 1; i >= 0; i--) {
@@ -115,24 +117,24 @@ function byTime(V, by, P, kids) {
     v.late = Math.max(v.rank, r);
     v.slack = v.late > v.rank && !fixed(v);
   }
-  let now = -Infinity;
   for (const v of V) {
     let t = 0;
     for (const d of v.deps) t = Math.max(t, by.get(d).t0);
-    [v.t0, v.t1] = v.n.time ?? [t, t];
-    now = Math.max(now, v.t1);
+    const [t0, t1] = v.n.time ?? [t, t];
+    v.t0 = t0; v.t1 = t1 ?? Infinity; v.mid = t1 == null ? t0 : (t0 + t1) / 2;
   }
   for (let sweep = 0; sweep < 4; sweep++) {
     for (const v of V) {
       if (!v.slack) continue;
       let yA = 0, lo = 0, tA = v.deps.length ? -Infinity : v.t0;
       for (const d of v.deps) { const u = by.get(d); yA = Math.max(yA, u.rank); lo = Math.max(lo, u.rank + 1); tA = Math.max(tA, u.t1); }
-      tA = Math.min(tA, v.t0);
       const ks = kids.get(v.id);
-      let yB = ks.length ? Infinity : P, tB = ks.length ? Infinity : now;
+      if (!ks.length) { v.rank = Math.min(v.late, lo); continue; }
+      tA = Math.min(tA, v.t0);
+      let yB = Infinity, tB = Infinity;
       for (const k of ks) { yB = Math.min(yB, k.rank); tB = Math.min(tB, k.t0); }
       tB = Math.max(tB, tA);
-      const f = tB > tA ? Math.min(1, Math.max(0, ((v.t0 + v.t1) / 2 - tA) / (tB - tA))) : 0.5;
+      const f = tB > tA ? Math.min(1, Math.max(0, (v.mid - tA) / (tB - tA))) : 0.5;
       // Off its neighbours' rows when there is room.
       const g = Math.min(0.5, (yB - yA) / 2);
       const want = Math.min(yB - g, Math.max(yA + g, yA + f * (yB - yA)));

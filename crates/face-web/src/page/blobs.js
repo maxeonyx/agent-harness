@@ -152,14 +152,14 @@ for (const [name, st] of Object.entries(STATES)) {
 // `scale` what its host's transform shrinks it by, so they stay legible.
 export function session(state = "starting") {
   return { state, since: performance.now(), via: 0, pips: 0, mark: "?", hollow: false, lastPacket: 0, voice: null, heard: 0, offers: new Set(), scale: 1,
-    scaled(k) { if (k !== this.scale) { this.scale = k; wake(); } },
+    scaled(k) { if (k !== this.scale) { this.scale = k; wake(this); } },
     offer(controls) {
       if (controls.length === this.offers.size && controls.every((c) => this.offers.has(c))) return;
-      this.offers = new Set(controls); wake();
+      this.offers = new Set(controls); wake(this);
     },
     dress(mark, hollow, pips) {
       if (mark === this.mark && hollow === this.hollow && pips === this.pips) return;
-      this.mark = mark; this.hollow = hollow; this.pips = pips; wake();
+      this.mark = mark; this.hollow = hollow; this.pips = pips; wake(this);
     },
     shown(now) { return now < this.via ? "brain" : this.state; },
     set(next, jump = false) {
@@ -167,13 +167,13 @@ export function session(state = "starting") {
       const now = performance.now(), a = satOf(this.shown(now)), b = satOf(next);
       this.via = !jump && a && b && a !== b ? now + 260 : 0;
       this.state = next; this.since = now;
-      wake();
+      wake(this);
     },
     hear(level) {
       if (this.voice === null) this.heard = performance.now();
-      this.voice = level; wake();
+      this.voice = level; wake(this);
     },
-    packet() { this.lastPacket = performance.now(); wake(); },
+    packet() { this.lastPacket = performance.now(); wake(this); },
     // Whether its blob moves even once its springs are at rest.
     moving(now) { return !STATES[this.state].still || this.voice !== null || now - this.lastPacket < DISK_MS; } };
 }
@@ -691,10 +691,13 @@ function program(gl, vs, fs) {
 
 // ─── The frame loop, shared by every layer ─────────────────────────────────
 // It runs while some layer shows a blob that moves, and stops when none does.
+// A session that changes wakes it only where one of its blobs is in view: a
+// blob off its canvas is drawn afresh as it comes into view, which moving
+// the camera or the box wakes the loop for.
 const layers = [], steps = new Set();
 let running = false, last = 0;
-function wake() {
-  if (running) return;
+function wake(s) {
+  if (running || (s !== undefined && !layers.some((l) => l.shows(s)))) return;
   running = true; last = performance.now();
   requestAnimationFrame(frame);
 }
@@ -716,7 +719,9 @@ export function onFrame(step) { steps.add(step); wake(); }
 // nothing until the browser restores it, and then everything is rebuilt.
 export function layer(host) {
   const clip = document.createElement("div"), cv = document.createElement("canvas");
-  const gl = cv.getContext("webgl2", { antialias: false });
+  // Blending alone orders what is drawn: no depth buffer, which would be as
+  // big as the drawing buffer itself.
+  const gl = cv.getContext("webgl2", { antialias: false, depth: false });
   if (!gl) return null;
   clip.style.cssText = "position: absolute; inset: 0; overflow: clip; pointer-events: none; z-index: 1";
   cv.style.cssText = "position: absolute; left: 0; top: 0; width: 100%; height: 100%";
@@ -790,6 +795,37 @@ export function layer(host) {
   const resized = new ResizeObserver(() => { hostW = host.clientWidth; hostH = host.clientHeight; dirty = true; wake(); });
   resized.observe(host);
   let cover = null, shown = null; // the cover, and the scene last drawn
+  // The canvas's size in device px, from the host's as last observed.
+  const canvas = () => { const dpr = Math.min(3, devicePixelRatio || 1); return { W: Math.round(hostW * dpr), H: Math.round(hostH * dpr), dpr }; };
+  // Where blob i's box is on the canvas, in device px, into `xy`, its size
+  // set for the camera; false while it is hidden or out of the page.
+  const xy = new Float64Array(2);
+  const placed = (i, dpr) => {
+    if (a.WORLD[i]) {
+      if (a.WORLD[i] === 2) return false;
+      a.SIZE[i] = a.BASE[i] * cam.k;
+      xy[0] = (cam.x + a.WX[i] * cam.k - a.SIZE[i] / 2) * dpr; xy[1] = (cam.y + a.WY[i] * cam.k - a.SIZE[i] / 2) * dpr;
+    } else {
+      if (a.DOCX[i] < -1e8) return false;
+      xy[0] = a.DOCX[i] * dpr; xy[1] = a.DOCY[i] * dpr;
+    }
+    return true;
+  };
+  // Whether a box at x, y of `size` device px shows: on the canvas, and not
+  // wholly under the cover.
+  const inView = (x, y, size, W, H, dpr) => !(x + size < 0 || y + size < 0 || x > W || y > H)
+    && !(cover && x >= cover.l * dpr && y >= cover.t * dpr && x + size <= cover.r * dpr && y + size <= cover.b * dpr);
+  // Whether any mark is in view now.
+  const marksShown = () => {
+    const { W, H, dpr } = canvas();
+    for (let j = 0; j < nmarks; j++) {
+      const r = (marks[MARK * j + 2] * cam.k + 2) * dpr, x = (cam.x + marks[MARK * j] * cam.k) * dpr - r, y = (cam.y + marks[MARK * j + 1] * cam.k) * dpr - r;
+      if (inView(x, y, 2 * r, W, H, dpr)) return true;
+    }
+    return false;
+  };
+  // Whether blob i is in view now.
+  const visible = (i) => { const { W, H, dpr } = canvas(); return W > 0 && H > 0 && placed(i, dpr) && inView(xy[0], xy[1], a.SIZE[i] * dpr, W, H, dpr); };
   const order = []; // the blobs last drawn, by instance
   let atBox = null; // the box `at` measured this frame, and its rect
   const measure = () => {
@@ -848,8 +884,14 @@ export function layer(host) {
     moved() { dirty = true; wake(); },
     // A blob in the world, in a box of px at zoom 1, centred where `at` says.
     put(px, s) {
-      const h = { at(x, y) { const i = boxes.indexOf(h); a.WX[i] = x; a.WY[i] = y; wake(); },
-        hide(on) { const i = boxes.indexOf(h); a.WORLD[i] = on ? 2 : 1; wake(); },
+      const h = { at(x, y) {
+          const i = boxes.indexOf(h);
+          if (a.WX[i] === x && a.WY[i] === y) return;
+          const was = visible(i);
+          a.WX[i] = x; a.WY[i] = y;
+          if (was || visible(i)) wake();
+        },
+        hide(on) { const i = boxes.indexOf(h), w = on ? 2 : 1; if (a.WORLD[i] !== w) { a.WORLD[i] = w; wake(); } },
         set(s2) { sessions[boxes.indexOf(h)] = s2; }, remove() { kept.remove(h); } };
       if (count === cap) grow();
       const i = count++;
@@ -886,12 +928,23 @@ export function layer(host) {
       return on ?? best;
     },
     // The marks, MARK floats each, as they are now.
-    marks(m, n) { marks = m; nmarks = n; marksVersion++; wake(); },
+    // A frame only where marks in view change: some were or now are.
+    marks(m, n) {
+      const were = marksShown();
+      marks = m; nmarks = n; marksVersion++;
+      if (were || marksShown()) wake();
+    },
+    // Whether a blob of session s is in view, so a change to it is seen.
+    shows(s) {
+      if (dirty) return true;
+      for (let i = 0; i < count; i++) if (sessions[i] === s && visible(i)) return true;
+      return false;
+    },
     cover(rect) { cover = rect; wake(); },
     draw(now, dt) {
       if (gl.isContextLost()) return false;
       if (dirty) measure();
-      const dpr = Math.min(3, devicePixelRatio || 1), W = Math.round(hostW * dpr), H = Math.round(hostH * dpr);
+      const { W, H, dpr } = canvas();
       // A host with no size, a closed card's dock, shows nothing: the canvas
       // keeps its buffer, cleared, for when it is shown again. Sizing it to
       // nothing and back takes the buffer down and up, and with it the GPU's
@@ -900,23 +953,13 @@ export function layer(host) {
         if (shown !== null) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); shown = null; }
         return false;
       }
-      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       let drawn = 0, moving = false, changed = false;
       const kc = 1 - Math.exp(-dt / .18);
       for (let i = 0; i < count; i++) {
-        let x, y;
-        if (a.WORLD[i]) {
-          if (a.WORLD[i] === 2) continue;
-          a.SIZE[i] = a.BASE[i] * cam.k;
-          x = (cam.x + a.WX[i] * cam.k - a.SIZE[i] / 2) * dpr; y = (cam.y + a.WY[i] * cam.k - a.SIZE[i] / 2) * dpr;
-        } else {
-          if (a.DOCX[i] < -1e8) continue;
-          x = a.DOCX[i] * dpr; y = a.DOCY[i] * dpr;
-        }
+        if (!placed(i, dpr)) continue;
+        const x = xy[0], y = xy[1], size = a.SIZE[i] * dpr;
+        if (!inView(x, y, size, W, H, dpr)) continue;
         if (sessions[i].moving(now)) moving = true;
-        const px = a.SIZE[i], size = px * dpr;
-        if (x + size < 0 || y + size < 0 || x > W || y > H) continue;
-        if (cover && x >= cover.l * dpr && y >= cover.t * dpr && x + size <= cover.r * dpr && y + size <= cover.b * dpr) continue;
         const o = drawn++;
         if (this.blob(i, o, now, dt, kc, x, y, size)) moving = true;
         if (order[o] !== i) { order[o] = i; changed = true; }
@@ -925,6 +968,11 @@ export function layer(host) {
       const scene = `${W} ${H} ${cam.x} ${cam.y} ${cam.k} ${marksVersion} ${atlasVersion} ${drawn}`;
       if (!changed && shown === scene) return moving;
       shown = scene;
+      // With nothing in view, the drawing buffer is a pixel, cleared: its
+      // memory follows what is shown.
+      const empty = drawn === 0 && !marksShown();
+      if (cv.width !== (empty ? 1 : W) || cv.height !== (empty ? 1 : H)) { cv.width = empty ? 1 : W; cv.height = empty ? 1 : H; }
+      if (empty) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); return moving; }
       let ndots = 0, nsegs = 0;
       for (let o = 0; o < drawn; o++) {
         const i = order[o], b = INST * o;
