@@ -35,7 +35,7 @@ for (const todo = [task.head]; todo.length; ) {
   const head = todo.pop();
   if (seen.has(head)) continue;
   seen.add(head);
-  for (const e of await get(`/context/${head}`)) {
+  for (const e of (await get(`/context/${head}`)).entries) {
     recorded.add(e.id);
     const note = /Turn (\d+), note 1/.exec(e.content);
     if (note) notes.set(+note[1], e.id);
