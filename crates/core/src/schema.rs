@@ -113,12 +113,6 @@ impl Schema for Harness {
         Durability::Latest(key.unwrap_or(Key::Clock(at.replica)))
     }
 
-    /// A seed as the brain starts shutting down, so the next brain of
-    /// this build folds only the records the drain wrote.
-    fn seeds(said: &Batch) -> bool {
-        (said.facts.iter()).any(|f| matches!(f, Fact::Shutdown { .. }))
-    }
-
     fn fold(state: &mut State, folding: Folding<'_, Harness>) -> Result<(), Refusal> {
         state.fold(folding)
     }
