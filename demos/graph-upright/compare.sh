@@ -3,10 +3,10 @@
 # Compares a run of pin.sh (RUN, a DIR/BUILD) with the pin (PIN, DIR/pin).
 # First the data: whether RUN's build made the same map of the snapshot
 # (areas.json, every node the map lays out) and the same rows (view.json,
-# all but the build's name). A build that folds or derives the rows
-# differently draws a different map, so its pictures differ for that
-# reason as well as for its look; rows the map doesn't draw (the usage
-# bar's) show in the chrome alone, which the pictures hide.
+# all but the build's name and the usage bar's, which the brain may or may
+# not have by the capture and which the pictures hide). A build that folds
+# or derives the rows differently draws a different map, so its pictures
+# differ for that reason as well as for its look.
 # Then each picture both hold: the same when under 0.1% of its pixels
 # differ by more than 1% (two runs of one build differ by about one pixel,
 # anti-aliasing); otherwise RUN/beside-NAME is the pin's on the left, Pin,
@@ -23,10 +23,11 @@ else
   echo "map: DIFFERS from the pin's (areas.json): pictures differ for that too"
   differs=1
 fi
-if cmp -s <(jq -S "del(.rows.harness)" "$pin/view.json") <(jq -S "del(.rows.harness)" "$run/view.json"); then
+rows='del(.rows.harness, .rows.usage)'
+if cmp -s <(jq -S "$rows" "$pin/view.json") <(jq -S "$rows" "$run/view.json"); then
   echo "rows: the same as the pin's"
 else
-  echo "rows: differ from the pin's (view.json, the build's name aside)"
+  echo "rows: differ from the pin's (view.json, the build's name and usage aside)"
 fi
 for p in "$pin"/*.png; do
   name=$(basename "$p")
