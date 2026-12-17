@@ -109,7 +109,7 @@ refused() {
 tick() {
     echo "== a tick"
     PATH=$fake/bin:$PATH FAKE_GITHUB=$fake FOLLOW_WAKE=$chat "$scratch/follow" "$name" "$port"
-    tail -n 1 "$state/deploys.jsonl" | jq -c 'select(.kind == "deploy") | {commit, main, from, prs, outcome}'
+    tail -n 1 "$state/deploys.jsonl" | jq -c 'select(.kind == "deploy") | {commit, main, from, prs, args, outcome}'
     echo "$name runs $(curl -s --max-time 5 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source)"
 }
 
@@ -140,4 +140,4 @@ echo "== relaunching onto $old (#9001), a commit of main older than the running 
 refused "$old"
 
 echo "== deploys.jsonl"
-jq -c '{kind, commit, main, prs, outcome, key, reason}' "$state/deploys.jsonl"
+jq -c '{kind, commit, main, prs, args, outcome, key, reason}' "$state/deploys.jsonl"

@@ -34,9 +34,10 @@
 #
 # Each deploy and each new hold appends a JSON line to
 # ~/.local/state/agent-harness/NAME/deploys.jsonl, times in NZ time, with
-# `main` main's newest commit when the tick looked:
+# `main` main's newest commit when the tick looked and `args` relaunch's
+# arguments after the commit (`--one-way` for a declared one-way PR):
 #   {"kind":"deploy","commit":..,"main":..,"from":..,"prs":[..],"merged":..
-#    "start":..,"end":..,"outcome":"opened"|"went back"|...,"words":..,
+#    "args":[..],"start":..,"end":..,"outcome":"opened"|"went back"|...,"words":..,
 #    "stages":[{"said":..,"start":..,"end":..,"seconds":..}]}
 #   {"kind":"hold","at":..,"key":..,"reason":..}
 # A stage is each step relaunch says; one over STAGE_BUDGET, a relaunch
@@ -247,6 +248,7 @@ relaunch() {
     end_epoch=$(date +%s) end=$(now)
     local entry
     entry=$(jq -Rsc --arg commit "$commit" --arg main "$main" --arg from "$from" --argjson prs "$prs" --arg merged "$merged" \
+        --argjson args "$(jq -nc '$ARGS.positional' --args -- "$@")" \
         --arg start "$start" --arg end "$end" --argjson epoch "$epoch" \
         --argjson end_epoch "$end_epoch" --arg endiso "$end" '
         [split("\n")[] | select(length > 0) | split("\t") | {at: (.[0] | tonumber), iso: .[1], said: .[2:] | join("\t")}] as $lines
@@ -256,7 +258,7 @@ relaunch() {
         | (if $at == null then {o: "ended without a stage", w: ($lines | last | .said // "")}
            else ($lines[$at].said | capture($stage)) as $c
              | {o: $c.o, w: ([$c.w] + [$lines[$at + 1:][] | .said] | join("\n"))} end) as $ended
-        | {kind: "deploy", commit: $commit, main: $main, from: $from, prs: $prs, merged: $merged,
+        | {kind: "deploy", commit: $commit, main: $main, from: $from, prs: $prs, merged: $merged, args: $args,
            start: $start, end: $end, epoch: $epoch, outcome: $ended.o, words: $ended.w,
            stages: [range(0; $lines | length) as $i | $lines[$i] as $l
              | ($lines[$i + 1] // {at: $end_epoch, iso: $endiso}) as $next
