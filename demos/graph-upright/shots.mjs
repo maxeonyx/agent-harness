@@ -43,7 +43,7 @@ try {
         const base = performance.getEntriesByType("resource").map((e) => e.name).find((n) => n.endsWith("/draw.js")).replace(/draw\.js$/, "");
         window.M = await import(base + "map.js"); window.C = await import(base + "camera.js");
         const w = JSON.parse(v);
-        M.takeChange({ as_of: w.as_of, set: Object.entries(w.rows), gone: [] });
+        window.M.takeChange({ as_of: w.as_of, set: Object.entries(w.rows), gone: [] });
         await (await import(base + "draw.js")).refresh();
         await new Promise((r) => setTimeout(r, 8000));
       }, view);
@@ -53,14 +53,14 @@ try {
       // Each layout's box round the area: x0, x1, y0, y1.
       // Each layout's box round the area, and round the chat AT names: f0, f1.
       const boxes = await Promise.all(pages.map(({ page }) => page.evaluate(({ area, at }) => {
-        const c = M.graph.comps.find((c) => !c.folded && M.shortName(c.root).startsWith(area));
+        const c = window.M.graph.comps.find((c) => !c.folded && window.M.shortName(c.root).startsWith(area));
         if (!c) return null;
         let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, f0 = Infinity, f1 = -Infinity;
         for (const n of c.nodes) {
-          const p = M.positions.get(n.id);
+          const p = window.M.positions.get(n.id);
           if (!p) continue;
           x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + p.w); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + p.h);
-          if (at && n.t && M.shortName(n.t).startsWith(at)) { f0 = Math.min(f0, p.y); f1 = Math.max(f1, p.y + p.h); }
+          if (at && n.t && window.M.shortName(n.t).startsWith(at)) { f0 = Math.min(f0, p.y); f1 = Math.max(f1, p.y + p.h); }
         }
         return { x0, x1, y0, y1, f0, f1 };
       }, { area, at: AT })));
@@ -73,8 +73,8 @@ try {
         const { x0, x1, y0, y1, f0, f1 } = boxes[i];
         const y = !AT ? h / 2 - ((y0 + y1) / 2) * k : AT === "top" ? 40 - y0 * k : AT === "bottom" ? h - 40 - y1 * k : h / 2 - ((f0 + f1) / 2) * k;
         await page.evaluate(async (to) => {
-          C.setFramed(false);
-          await C.glide(to, { T: 0 });
+          window.C.setFramed(false);
+          await window.C.glide(to, { T: 0 });
           await new Promise((r) => setTimeout(r, 2500));
         }, { k, x: w / 2 - ((x0 + x1) / 2) * k, y });
         const half = `${name}-${size}.half${i}.ignore.png`;

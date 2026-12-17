@@ -156,7 +156,7 @@ function measure(ns, layOut) {
     }
   });
   const box = ns.map((n) => { const p = l.at.get(n.id); return [p.x - n.lo, p.x + n.lo, p.y - n.top, p.y + n.foot, n.id]; });
-  const inWay = (x, y, i, e) => {
+  const inWay = (_x, y, i, e) => {
     const xs = [];
     for (const [l0, r0, t, b, id] of box) if (y >= t && y <= b && id !== e.from && id !== e.to) xs.push([l0, r0]);
     for (const [x0, y0, x1, y1, k] of segs.get(Math.floor(y / SEG)) ?? []) {

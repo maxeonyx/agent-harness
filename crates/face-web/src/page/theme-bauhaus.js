@@ -123,7 +123,7 @@ const KINDS = [
     },
   },
   { // Black arcs round a red one and a black half disc on the edge, each broken at its own angle.
-    primary(p, r, hair, foot) {
+    primary(p, r, _hair, foot) {
       const arcs = [[2.12, 0.14, 0.08, 0.62, "K"], [1.72, 0.2, 0, 1, "K"], [1.32, 0.12, 0.3, 1, "K"], [0.96, 0.22, 0, 0.74, "R"]];
       for (const [R, t, a0, a1, k] of arcs) {
         const s = r.range(-0.05, 0.05);
@@ -139,7 +139,7 @@ const KINDS = [
     },
   },
   { // A pinwheel of quarter discs: red and blue round a shared middle, black and yellow fans outside.
-    primary(p, r, hair, foot) {
+    primary(p, r, _hair, foot) {
       const c = 0.72, b = 0.5, mid = [0, b + c];
       const [m0, m1] = r.chance(0.5) ? ["R", "B"] : ["B", "R"];
       // The four middle cells turn on the corner they share, so their quarters make one disc.

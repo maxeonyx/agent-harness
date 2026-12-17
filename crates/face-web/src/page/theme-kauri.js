@@ -258,7 +258,7 @@ export default {
 // Where the trunks stand, far to near: [x at the foot, width, distance 0..1, seed]. The further, the
 // narrower and the more of them. Near trunks stand clear of the quiet box; where the box spans the
 // width, they show only an edge, in its margin.
-function placeTrunks({ w, h, U, q, r, vp, layout, giantSide, wide, fx }) {
+function placeTrunks({ w, h, U, q, r, vp, layout, giantSide, wide }) {
   const at = (x, y) => x + (vp[0] - x) * ((h - y) / (h - vp[1]));
   // Clear of the box at its top and its foot, since the trunks lean.
   const clear = (x, wd, margin) => [q.y, q.y + q.h].every((y) => { const c = at(x, y); return c + wd / 2 < q.x - margin || c - wd / 2 > q.x + q.w + margin; });
@@ -380,7 +380,7 @@ function frondFill(c, f, r, n) {
 
 // The near ferns: fronds in one or two corners, drawn
 // small and blurred as foliage close to the eye is, each leaflet lit by how much light reaches it.
-function drawFerns(ctx, { w, h, U, r, q, layout, giantSide, focus, floor, hour }) {
+function drawFerns(ctx, { w, h, r, q, layout, giantSide, focus, hour }) {
   const S = Math.max(w, h) * 0.32;
   const diag = Math.hypot(w, h);
   const litness = (x, y) => Math.max(0, 1 - Math.hypot(x - focus[0], y - focus[1]) / (diag * 1.1));

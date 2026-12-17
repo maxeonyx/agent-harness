@@ -45,7 +45,7 @@ const clients = new Set();
 edge.addEventListener("message", ({ data }) => {
   const m = JSON.parse(data);
   if (m.id !== undefined) {
-    const [client, id, method, params] = answers.get(m.id) ?? [];
+    const [client, id, method] = answers.get(m.id) ?? [];
     answers.delete(m.id);
     if (client && method === "Target.createTarget" && m.result) client.opened.add(m.result.targetId);
     if (client?.resolve) return client.resolve(m);
@@ -56,7 +56,7 @@ edge.addEventListener("message", ({ data }) => {
 });
 const product = await call(null, "Browser.getVersion", {}).then((v) => v.product);
 
-function call(client, method, params) {
+function call(_client, method, params) {
   return new Promise((resolve) => {
     const id = next++;
     answers.set(id, [{ resolve: (m) => resolve(m.result), opened: new Set() }, id, method, params]);

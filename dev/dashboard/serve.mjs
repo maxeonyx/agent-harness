@@ -102,7 +102,7 @@ async function build(commit) {
   return {
     rev: rev.replace(/^origin\//, ""), commit, time: Number(time) * 1000, subject, github, weekAgo: weekAgo.trim() || null,
     docs,
-    crates: crates.map(({ modules, ...c }) => c),
+    crates: crates.map(({ modules: _modules, ...c }) => c),
     items: items(crates, text),
     files: files.map((f) => ({ path: f.path, size: f.size })),
     refs: references(files, crates, text),
