@@ -99,8 +99,12 @@ tick() {
     flock -n "$data/relaunch.lock" true || { echo "a relaunch of $name is under way"; return 0; }
 
     local running main tip merged
-    running=$(curl -sf --max-time 10 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source) ||
-        die "$name's face on port $port didn't answer /view, so which build it runs is unknown"
+    # A face that doesn't answer is starting, stopping or stalled: whether
+    # it is up is dev/uptime-probe's to say, so the tick just waits.
+    if ! running=$(curl -sf --max-time 10 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source); then
+        echo "$name's face on port $port didn't answer /view; trying again next tick"
+        return 0
+    fi
     main=$(gh api "repos/$repo/commits/main" --jq '.sha + " " + .commit.committer.date' 2>&1) ||
         die "can't read $repo's main from GitHub: $main"
     local sha

@@ -35,6 +35,7 @@ from=$(git rev-parse --short=12 "${1:-origin/main^1}")
 
 retire() {
     systemctl --user disable --now "harness-$name-follow.timer" 2>/dev/null || true
+    systemctl --user stop "harness-$name-follow.service" 2>/dev/null || true
     systemctl --user disable --now "harness-$name.service" 2>/dev/null || true
     rm -f "$units/harness-$name-follow.timer" "$units/harness-$name-follow.service" "$units/harness-$name.service"
     systemctl --user daemon-reload
@@ -42,6 +43,8 @@ retire() {
     echo "retired $name"
 }
 trap retire EXIT
+trap "exit 1" INT TERM
+since=$(date "+%F %T")
 
 echo "== starting $name on $from"
 if [[ -d $home/builds/$from ]]; then
@@ -71,8 +74,8 @@ dev/serve "$name" "$port" --follow "$chat"
 
 echo "== waiting for it to deploy or hold (each tick says what it saw)"
 until [[ -s $state/deploys.jsonl ]]; do sleep 5; done
-until journalctl --user -u "harness-$name-follow" -o cat -q | tail -n 1 | grep -qE '^(Finished|Failed) '; do sleep 2; done
-journalctl --user -u "harness-$name-follow" -t follow -o short-iso --no-pager -q
+until journalctl --user -u "harness-$name-follow" --since "$since" -o cat -q | tail -n 1 | grep -qE '^(Finished|Failed) '; do sleep 2; done
+journalctl --user -u "harness-$name-follow" --since "$since" -t follow -o short-iso --no-pager -q
 echo "== deploys.jsonl"
 jq . "$state/deploys.jsonl"
 echo "== $name now runs $(curl -s --max-time 2 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source); main is at $(git rev-parse --short=12 origin/main)"
