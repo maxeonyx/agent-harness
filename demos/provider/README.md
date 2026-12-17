@@ -1,7 +1,7 @@
 # Provider demo
 
 ```sh
-cargo run -q -p harness-provider --example fork
+cargo run --locked -q -p harness-provider --example fork
 ```
 
 Run it from the repo root, with the harness signed in (`harness-api login`, as `demos/home/README.md` says). An optional argument picks the model, by id or by family (`sonnet`, `opus`), read from the provider's list; the default is `haiku`, the newest Haiku, so a run costs little.

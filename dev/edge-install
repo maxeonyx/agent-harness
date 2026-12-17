@@ -22,7 +22,7 @@ root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$root"
 
 HARNESS_EDGE_SOURCE=$(git describe --always --dirty) \
-    cargo build -q --release -p harness-edge --target x86_64-pc-windows-gnu
+    cargo build --locked -q --release -p harness-edge --target x86_64-pc-windows-gnu
 exe=target/x86_64-pc-windows-gnu/release/harness-edge.exe
 
 script=target/x86_64-pc-windows-gnu/edge-install.ps1

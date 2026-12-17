@@ -16,7 +16,7 @@ dir=$repo/.drive.ignore/limb-swap-demo
 drive() { node dev/drive.mjs "$1" --brain limb-swap "${@:2}"; }
 trap 'drive down' EXIT
 drive down --wipe >/dev/null
-cargo build -q --release --bins --example act
+cargo build --locked -q --release --bins --example act
 rm -rf "$dir" && mkdir -p "$dir/A" "$dir/B" "$dir/work"
 cp target/release/harness-limb "$dir/A/"
 cp target/release/harness-limb "$dir/B/" && printf '\0' >>"$dir/B/harness-limb"

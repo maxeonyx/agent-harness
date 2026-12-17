@@ -34,7 +34,7 @@ if [ ! -x "$old/target/release/harness-limb" ]; then
   echo "== Building the old importer's limb"
   mkdir -p "$old/src"
   git archive 2fd7c29 | tar -x -C "$old/src"
-  CARGO_TARGET_DIR=$old/target cargo build -q --release --manifest-path "$old/src/Cargo.toml" -p harness-limb-machine
+  CARGO_TARGET_DIR=$old/target cargo build --locked -q --release --manifest-path "$old/src/Cargo.toml" -p harness-limb-machine
 fi
 
 root=$PWD/$at/stores

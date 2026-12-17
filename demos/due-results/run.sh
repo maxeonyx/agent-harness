@@ -26,7 +26,7 @@ drive() { node dev/drive.mjs "$1" --brain due "${@:2}"; }
 at=.drive.ignore/due
 drive down --wipe
 drive up
-cargo build -q --release -p harness-brain --example act
+cargo build --locked -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@" >/dev/null; }
 view() { curl -s "http://127.0.0.1:$port/view"; }

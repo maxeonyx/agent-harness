@@ -64,7 +64,7 @@ if systemctl --user -q is-active "$unit"; then
         --db "$data/brain.sqlite" --port "$port" --roles "$data/build/roles" "$@"
 fi
 
-build=$(cargo run -q --release -p harness-limb-machine -- install "$repo")
+build=$(cargo run --locked -q --release -p harness-limb-machine -- install "$repo")
 commit=${build##*/}
 data=$home/$name
 mkdir -p "$data"

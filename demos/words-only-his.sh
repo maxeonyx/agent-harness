@@ -47,7 +47,7 @@ at=.drive.ignore/words-his
 stop() { drive down >/dev/null; for pid in $(fuser "$at"/state/harness/limbs/*/lock 2>/dev/null); do kill "$pid"; done; }
 trap stop EXIT
 drive down --wipe >/dev/null
-cargo build -q -p harness-limb-machine
+cargo build --locked -q -p harness-limb-machine
 
 root=$PWD/$at/stores
 rm -rf "$root"

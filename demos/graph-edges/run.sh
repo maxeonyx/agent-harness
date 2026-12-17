@@ -18,7 +18,7 @@ drive() { node dev/drive.mjs "$1" --brain edges "${@:2}"; }
 at=.drive.ignore/edges
 drive down --wipe
 drive up
-cargo build -q --release -p harness-brain --example act
+cargo build --locked -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@" >/dev/null; }
 mkdir -p "$at/w" "$at/h" "$at/p"

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 B="--brain limbs-per-machine"
 node dev/drive.mjs down $B --wipe
 node dev/drive.mjs up $B
-cargo build -q --release -p harness-brain --example act
+cargo build --locked -q --release -p harness-brain --example act
 W=$PWD/.drive.ignore/limbs-per-machine/dirs
 mkdir -p "$W/a/nested" "$W/b"
 echo original >"$W/a/nested/note.txt"
