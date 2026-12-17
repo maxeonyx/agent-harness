@@ -229,7 +229,7 @@ and returns at once: the agent that started you gets their results with yours.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "on": { "type": "array", "items": { "type": "string" }, "description": "The background calls' names, or their labels (`call-…`). Default: all your running background work, or, with none running, words alone." },
+                "on": { "type": "array", "items": { "type": "string" }, "description": "The background calls' names, or their labels (`call-…`). Default: all your background work still running or landed and not yet given you, or, with none, words alone." },
                 "until": { "type": "string", "enum": ["any", "all"], "description": "Return when any of them has landed, or all. Default `any`." }
             }
         }

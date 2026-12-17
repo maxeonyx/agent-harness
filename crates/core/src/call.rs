@@ -289,8 +289,10 @@ impl CallEvent {
 /// with a foreground `sleep`, and every one of those agents worked on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wait {
-    /// The calls it waits on, each running background work of the caller's
-    /// when it is stated. The tool's default is all of it. One passed on
+    /// The calls it waits on, each background work of the caller's when it
+    /// is stated: running, or settled with its result not yet given it
+    /// ([`crate::task::Input::Background`]), which the wait then reads at
+    /// once. The tool's default is all of it. One passed on
     /// since is no longer waited on. Empty, it waits for words alone: Max's,
     /// or a message ([`crate::message::Message`]).
     pub on: Vec<CallId>,
