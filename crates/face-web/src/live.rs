@@ -33,12 +33,14 @@ pub(crate) struct Streams {
 }
 
 impl Default for Feed {
-    /// A feed whose first attempt is the clock's nanoseconds now, later
-    /// than any a brain that ran before on this machine numbered.
+    /// A feed whose first attempt is the clock's microseconds now, later
+    /// than any a brain that ran before on this machine numbered (it would
+    /// have to start more streams than microseconds passed), and within the
+    /// integers a page's JSON reads exactly (2^53, for two centuries more).
     fn default() -> Self {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+            .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
         Feed(Arc::new(Inner {
             streams: Mutex::new(Streams {
                 next: now,

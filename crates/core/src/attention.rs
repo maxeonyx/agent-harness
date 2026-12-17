@@ -39,9 +39,11 @@ use crate::id::{TaskId, Timestamp};
 /// impulse folded into subscriptions, who is watching is an ordinary view,
 /// and a view nobody watches is not computed.
 ///
-/// Not built: no face states it and nothing reads it. Every tab is sent
-/// every row and every stream. `docs/fast-page.md` has the work that wires
-/// it.
+/// Built: the page states it on its link, and the web face cuts each
+/// link's rows, detail and live progress to it (`harness-face-web`'s
+/// `link`). Not built: nothing else reads it, so no state says whether Max
+/// is looking, and the brain still derives every row on each fold
+/// (`docs/fast-page.md`, V6).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Focus {
     /// Whether Max can see the face: false while the page is hidden, and for

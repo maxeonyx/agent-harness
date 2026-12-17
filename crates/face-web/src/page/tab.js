@@ -272,7 +272,16 @@ class Replica {
     if (this.ws) this.connect();
   }
   // Link afresh, without waiting for the old link to be seen to drop.
-  relink() { const old = this.ws; old.onclose = null; this.answer(); this.connect(); old.close(); }
+  // What arrived on the old link is taken in first: the new one is told it is held.
+  relink() {
+    const old = this.ws;
+    old.onclose = null;
+    this.apply(old);
+    if (this.ws !== old) return; // what arrived had a gap, and relinked
+    this.answer();
+    this.connect();
+    old.close();
+  }
   close() { const ws = this.ws; this.ws = null; this.answer(); ws?.close(); tabCall("close", undefined, this.h); }
   shipUnsent() {
     const { out } = tabCall("unsent", undefined, this.h);

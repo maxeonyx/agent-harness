@@ -33,6 +33,20 @@
 //                          bytes the rows outside the answering chat's own
 //                          carry over a turn whose response reports usage,
 //                          less the same turn's without (1000)
+//   idle-live-bytes        live progress in the idle window, no card open
+//                          while ten agents stream (0)
+//   response-no-card-bytes what a 40-line response costs the link with
+//                          no card open: its chat's rows and live
+//                          progress (5000)
+//   hidden-bytes           what reaches a hidden tab over a turn of
+//                          another chat, after the step answering its
+//                          hiding (0; pings are not messages)
+//   shown-steps            the messages a tab shown again takes to hold
+//                          what changed while it was hidden (1)
+//   relink-resent-bytes    live text sent again after the tab relinks
+//                          mid-stream with the chat's card open (0)
+//   relink-text-differs    whether the text streamed across that relink
+//                          differs from the reply's record (0)
 // A change to a project is a Step that sets one of its `legs:` rows to new
 // content, or adds, removes or changes the graph of one of its `task:`
 // rows (its parent, state, outcome, end and closing). A layout is a
@@ -196,9 +210,12 @@ function link(browser, session) {
     }
     return touched;
   };
+  const opened = new Map(); // each link's socket, by when it opened
   browser.listeners.add((m) => {
+    if (m.sessionId === session && m.method === "Network.webSocketCreated") opened.set(m.params.requestId, Date.now());
     if (m.sessionId !== session || m.method !== "Network.webSocketFrameReceived" || m.params.response.opcode !== 1) return;
-    const text = m.params.response.payloadData, f = { at: Date.now(), bytes: Buffer.byteLength(text), kind: text.slice(2, text.indexOf('"', 2)) };
+    const text = m.params.response.payloadData, f = { at: Date.now(), bytes: Buffer.byteLength(text), kind: text.slice(2, text.indexOf('"', 2)), opened: opened.get(m.params.requestId) };
+    if (f.kind === "Live") f.live = JSON.parse(text).Live.live;
     if (f.kind === "View" || f.kind === "Step") {
       try {
         const d = JSON.parse(text)[f.kind];
@@ -269,6 +286,7 @@ async function idle(browser, l, prefix, s, limits) {
   budget("idle-layouts", Math.max(0, c.layouts - l.changes(from)), "layouts", limits ? 0 : "-");
   budget("idle-link-messages", frames.length, "messages");
   budget("idle-link-bytes", frames.reduce((n, f) => n + f.bytes, 0), "bytes");
+  budget("idle-live-bytes", frames.filter((f) => f.kind === "Live").reduce((n, f) => n + f.bytes, 0), "bytes", limits ? 0 : "-");
   console.log(`  in ${s} s: ${c.frames} animation frames, ${c.timers} timers, ${c.commits} commits, ${c.layouts} layouts for ${l.changes(from)} changes to projects, ${frames.length} link messages (${kb(frames.reduce((n, f) => n + f.bytes, 0))}), longest task ${c.longest.toFixed(0)} ms`);
   return c;
 }
@@ -377,6 +395,69 @@ async function quick(browser, t, probe) {
   const used = await turn("Used.\nused 61/30 say quiet");
   console.log(`  a turn moved ${kb(plain)} of other rows, and ${kb(used)} when its response reported usage`);
   budget("usage-tick-bytes", Math.max(0, used - plain), "bytes", 1000);
+  await shown(t, probe);
+}
+
+// Hides the tab as a phone or another window does, and shows it again:
+// the page reads visibility only through these.
+const visibility = (hidden) => `(() => {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => ${hidden} });
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "${hidden ? "hidden" : "visible"}" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+})()`;
+const bytesOf = (frames) => frames.reduce((n, f) => n + f.bytes, 0);
+
+// V2: what a tab is sent is what it shows.
+async function shown(t, probe) {
+  console.log("a response with no card open, a hidden tab, a relink mid-stream:");
+  let t0 = Date.now();
+  drive("say", probe, "Long.\nslow 20 long 40");
+  settle(probe, 120);
+  await wait(3000);
+  const turn = t.l.since(t0), live = bytesOf(turn.filter((f) => f.kind === "Live"));
+  const own = turn.flatMap((f) => f.sizes ?? []).filter(([k]) => k.endsWith(probe)).reduce((n, [, b]) => n + b, 0);
+  budget("response-no-card-bytes", own + live, "bytes", 5000);
+
+  await evaluate(t.S, visibility(true));
+  await wait(1000);
+  t0 = Date.now();
+  drive("say", probe, "Hidden.\nsay while hidden");
+  settle(probe, 120);
+  await wait(3000);
+  budget("hidden-bytes", bytesOf(t.l.since(t0)), "bytes", 0);
+  t0 = Date.now();
+  await evaluate(t.S, visibility(false));
+  await wait(3000);
+  const after = t.l.since(t0), caught = after.findIndex((f) => f.sizes?.some(([k]) => k === `task:${probe}`));
+  budget("shown-steps", caught < 0 ? Infinity : caught + 1, "messages", 1);
+
+  await evaluate(t.S, `location.hash = ${JSON.stringify(probe)}`);
+  await wait(3000);
+  t0 = Date.now();
+  drive("say", probe, "Relink.\nslow 100 long 60");
+  await until(t.S, "document.querySelector('.live-holder')?.innerText.length > 500", 60);
+  await evaluate(t.S, "import(new URL('tab.js', document.querySelector('script[type=module]').src)).then((m) => m.tab.relink())");
+  settle(probe, 120);
+  await wait(2000);
+  // The stream's text as the pieces that crossed the link make it, and
+  // how much of what a link sent had crossed before that link opened
+  // (what the old link had in flight as the tab relinked crossed once).
+  const pieces = t.l.since(t0).filter((f) => f.live?.stream && "Model" in f.live.stream.running);
+  let held = Buffer.alloc(0), resent = 0, attempt = pieces[0]?.live.stream.attempt;
+  const arrived = []; // [when, bytes held then]
+  const heldAt = (when) => arrived.findLast(([at]) => at < when)?.[1] ?? 0;
+  for (const { live: p, opened, at: when } of pieces) {
+    if (p.stream.attempt !== attempt) { console.log("  the stream started again (a new attempt)"); attempt = p.stream.attempt; held = Buffer.alloc(0); arrived.length = 0; }
+    const chunk = Buffer.from(p.chunk);
+    resent += Math.max(0, Math.min(heldAt(opened ?? 0), p.at + chunk.length) - p.at);
+    if (p.at + chunk.length > held.length) held = Buffer.concat([held.subarray(0, p.at), chunk]);
+    arrived.push([when, held.length]);
+  }
+  budget("relink-resent-bytes", resent, "bytes", 0);
+  const context = await (await fetch(`http://127.0.0.1:${port()}/context/${probe}`)).json();
+  const reply = JSON.parse(context.findLast((e) => e.role === "assistant").content).filter((b) => b.type === "text").map((b) => b.text).join("");
+  console.log(`  ${pieces.length} pieces, ${kb(held.length)} streamed, the record ${kb(Buffer.byteLength(reply))}`);
+  budget("relink-text-differs", held.toString() === reply ? 0 : 1, "", 0);
 }
 
 // What the long run's tab keeps of its long tasks: the longest since it
