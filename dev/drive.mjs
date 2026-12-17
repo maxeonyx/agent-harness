@@ -2,7 +2,7 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]
+//   node dev/drive.mjs up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
@@ -24,7 +24,8 @@
 // says it serves (`face: …`), or fails with the log's tail. The brain runs
 // as the transient user unit harness-drive-NAME-CLONE.service, handed to
 // the user manager, so it outlives the command that ran `up`, a limb's
-// call included; with no user manager it runs detached, in that
+// call included, in the user manager's default slice or `--slice SLICE`
+// (so a demo caps the brain with what it runs); with no user manager it runs detached, in that
 // command's scope, and `up` says so. The database
 // outlives `up`, and so do its limbs, as any brain's do: the next `up`
 // relaunches a rebuilt brain on the same chats, linked to the same limbs,
@@ -171,10 +172,12 @@ async function up(brain, args) {
   const flags = [...flag("--sample", "a WAV"), ...flag("--login", "a database")];
   const cap = args.indexOf("--cap");
   if (cap >= 0) flags.push(...args.splice(cap, 2));
+  const at = args.indexOf("--slice");
+  const slice = at < 0 ? undefined : args.splice(at, 2)[1] ?? fail("--slice needs a slice");
   for (const repeated of ["--browser", "--offer", "--limbs"])
     for (let at; (at = args.indexOf(repeated)) >= 0;) flags.push(...args.splice(at, 2));
   const roles = flag("--roles", "a directory")[1] ?? path.join(repo, "roles");
-  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
+  if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
   const model = args[0] ?? "scripted";
   execFileSync("cargo", ["build", "--locked", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
   await stop(brain);
@@ -184,7 +187,7 @@ async function up(brain, args) {
   for (const port of candidates(brain)) {
     if (tried.has(port) || !(await free(port))) continue;
     tried.add(port);
-    const launched = await launch(brain, model, port, log, roles, flags);
+    const launched = await launch(brain, model, port, log, roles, flags, slice);
     if (launched === "taken") continue;
     fs.writeFileSync(brain.file("port"), `${port}\n`);
     fs.writeFileSync(brain.file("pid"), `${launched}\n`);
@@ -196,14 +199,14 @@ async function up(brain, args) {
 
 // Start the brain on `port`: its pid once this launch's log says it
 // serves, or "taken" if another process bound the port first.
-async function launch(brain, model, port, log, roles, flags) {
+async function launch(brain, model, port, log, roles, flags, slice) {
   fs.closeSync(fs.openSync(log, "a"));
   const from = fs.statSync(log).size;
   const command = [path.join(repo, "target/release/harness-brain"),
     "--roles", roles, "--db", brain.file("brain.sqlite"), "--port", String(port), "--model", model,
     "--page", path.join(repo, "crates/face-web/src/page"), ...flags];
   const env = { ...process.env, [brain.mark]: "1", XDG_STATE_HOME: brain.file("state") };
-  const { pid, exited } = service(brain, command, env, log) ?? detached(command, env, log);
+  const { pid, exited } = service(brain, command, env, log, slice) ?? detached(command, env, log);
   const said = () => {
     const fd = fs.openSync(log, "r");
     const size = fs.fstatSync(fd).size;
@@ -227,14 +230,14 @@ async function launch(brain, model, port, log, roles, flags) {
 
 // The brain as a transient user service, handed to the user manager as
 // any long-lived server is, so it outlives the command that started it
-// (a limb's call ends everything in its scope). Undefined with no user
-// manager.
-function service(brain, [program, ...args], env, log) {
+// (a limb's call ends everything in its scope), in `slice` if given.
+// Undefined with no user manager.
+function service(brain, [program, ...args], env, log, slice) {
   systemctl("reset-failed", brain.unit);
   // Not what the manager sets itself, for the unit's own run, nor names
   // it refuses, such as a limb's call mark (HARNESS_OWNER_<call>).
   const own = /^(INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|MANAGERPID|NOTIFY_SOCKET|LISTEN_\w+|WATCHDOG_\w+)$|\W/;
-  const r = spawnSync("systemd-run", ["--user", "--quiet", `--unit=${brain.unit}`, "--collect", "--same-dir",
+  const r = spawnSync("systemd-run", ["--user", "--quiet", `--unit=${brain.unit}`, "--collect", "--same-dir", ...(slice ? [`--slice=${slice}`] : []),
     `--description=drive brain ${brain.name} (${repo})`, "-p", "TimeoutStopSec=10",
     "-p", `StandardOutput=append:${log}`, "-p", `StandardError=append:${log}`,
     ...Object.entries(env).filter(([k]) => !own.test(k)).map(([k, v]) => `--setenv=${k}=${v}`),
