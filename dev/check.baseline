@@ -64,7 +64,6 @@ demos/log-crash/look.mjs TS2363 1
 demos/page-bottom/frames.mjs TS2362 1
 demos/page-bottom/frames.mjs TS2363 1
 demos/soak/soak.mjs TS2339 1
-demos/soak/soak.mjs TS2345 5
 dev/dashboard/serve.mjs TS2362 1
 dev/dashboard/serve.mjs TS2363 1
 dev/drive.mjs TS2339 26
