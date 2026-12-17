@@ -34,6 +34,7 @@ unit=harness-$name.service
 home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
 data=$home/$name
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+state=${XDG_STATE_HOME:-$HOME/.local/state}/harness/limbs
 work=$repo/demos/handover-window/.work.ignore
 step() { printf '\n== %s\n' "$*"; }
 stamp() { while IFS= read -r line; do printf '%s  %s\n' "$(date +%T)" "$line"; done; }
@@ -43,12 +44,17 @@ stamp() { while IFS= read -r line; do printf '%s  %s\n' "$(date +%T)" "$line"; d
 
 retire() {
     step "retire $name: its unit, its limbs and its state"
-    # Its limbs outlive the brain, as any brain's do: each runs from a
-    # build's bin with HARNESS_BRAIN naming this brain's port.
-    local limbs
-    limbs=$(grep -lzs "HARNESS_PORT=$port\b" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 || true)
+    # Its limbs outlive the brain, as any brain's do: each is
+    # `harness-limb serve|attach REPLICA.…`, REPLICA the brain's own.
+    local replica=
+    [[ -f $data/brain.sqlite ]] && replica=$(sqlite3 -readonly "$data/brain.sqlite" "SELECT replica FROM meta")
     systemctl --user disable --now --quiet "$unit" 2>/dev/null || true
-    for pid in $limbs; do kill "$pid" 2>/dev/null || true; done
+    if [[ -n $replica ]]; then
+        for pid in $(ps -eo pid=,args= | awk -v r="$replica." '$2 ~ /harness-limb$/ && index($4, r) == 1 {print $1}'); do
+            kill "$pid" 2>/dev/null || true
+        done
+        rm -rf "$state/$replica".*
+    fi
     rm -f "$units/$unit"
     systemctl --user daemon-reload
     rm -rf "$data" "$work" ".drive.ignore/$name"

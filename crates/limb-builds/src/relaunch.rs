@@ -963,13 +963,22 @@ fn hand_over(
         let _ = systemctl(&["kill", "--kill-whom=main", "-s", "SIGKILL", unit]);
     };
     let signalled = Instant::now();
-    let child = loop {
-        if let Some(pid) = child_running(old.pid, &exe) {
-            break pid;
+    // A candidate that opened between two looks has ended the brain
+    // before, so it is no child to find: the link says it opened.
+    while !opened() {
+        if let Some(child) = child_running(old.pid, &exe) {
+            say(&format!(
+                "{} drained in {}s and started {} as process {child}, which has {}s to open",
+                old.commit,
+                signalled.elapsed().as_secs(),
+                name(build),
+                OPENING.as_secs()
+            ));
+            break;
         }
         if ended() {
             return Err(format!(
-                "the brain before ended before it started the candidate{}",
+                "the brain before ended, with no candidate open{}",
                 last_words(unit, since)
             ));
         }
@@ -983,14 +992,7 @@ fn hand_over(
             ));
         }
         thread::sleep(EVERY);
-    };
-    say(&format!(
-        "{} drained in {}s and started {} as process {child}, which has {}s to open",
-        old.commit,
-        signalled.elapsed().as_secs(),
-        name(build),
-        OPENING.as_secs()
-    ));
+    }
     let until = Instant::now() + OPENING;
     loop {
         if opened() {
