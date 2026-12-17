@@ -1,0 +1,3 @@
+# Findings gitleaks reports that aren't secrets, each with why.
+# A Sec-WebSocket-Key in a demo: a nonce of the WebSocket handshake.
+4811bfb946970404f8e7ad595e9a43f6a5f06e9d:demos/chat/dictate-sample.mjs:generic-api-key:5

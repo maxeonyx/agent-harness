@@ -4,8 +4,8 @@
 //   dev/check                     what the branch changes against its merge
 //                                 base with origin/main, plus uncommitted work
 //   dev/check --all               everything (what CI runs)
-//   dev/check --update-baselines  rewrite dev/check.baseline once it has gone
-//                                 down; it never goes up
+//   dev/check --update-baselines  rewrite dev/check.baseline to today's counts;
+//                                 a count that grows shows under `weakened`
 //
 // Each step is named, timed and shown against its budget, and the steps run
 // side by side. A step with nothing to check in the change says so. Two
@@ -14,11 +14,12 @@
 // appends a line to ~/.local/state/agent-harness/checks.jsonl: the commit,
 // whether the tree was dirty, the arguments, and each step's result and time.
 //
-// The page's types: `deno check` runs non-strict over the whole page, since a
-// change to one module can break its importers. Unknown names, missing
-// exports and unresolved modules fail at once; the other errors, mostly
-// properties of untyped values, are counted by file and code against
-// dev/check.baseline, and a count may only go down. deno.json leaves out
+// Types: `deno check` runs non-strict over the whole page, since a change to
+// one module can break its importers, and over the Node scripts (`.mjs`)
+// under dev/ and demos/ that changed. Unknown names, missing exports and
+// unresolved modules fail at once; the other errors, mostly properties of
+// untyped values, are counted by file and code against dev/check.baseline,
+// and a count may only go down. deno.json leaves out
 // three of deno lint's recommended rules: `no-window` and `no-import-prefix`
 // are conventions of Deno's runtime, and this code runs in browsers and Node;
 // `require-await` would have dropped `async` from functions whose callers
@@ -55,7 +56,7 @@ const TYPES_NEVER = new Set(["TS2304", "TS2552", "TS2305", "TS2614", "TS2307"]);
 const LITERALS = [
   { pattern: /\b(mx-hv-mj|mc-wsl-fd)\b/, what: "the name of one of Max's machines" },
   { pattern: /\b(mclarke|maxwell\.clarke)\b/, what: "a user name on one of Max's machines" },
-  { pattern: /\/home\/[\w.-]/, what: "a path under /home" },
+  { pattern: /(?<![\w.~$-])\/home\/[\w.-]/, what: "a path under /home" },
   { pattern: /(?<![\w.~$-])\/tmp\b/, what: "/tmp" },
 ];
 
@@ -70,6 +71,10 @@ const LITERAL_EXCEPTIONS = [
 const RUST_GLOBAL = new Set(["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", "rustfmt.toml", ".cargo/config.toml"]);
 
 const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
+
+// Paths the plans name before they are built. The task that builds one
+// removes it here; `names` says when one exists.
+const PLANNED = ["dev/build", "dev/follow", "dev/long", "dev/reclaim", "dev/signals", "demos/relaunch-midwork", "demos/scenarios", "demos/soak", "roles/reviewer.md"];
 
 // --- the edges: the command line, git, and the tools ---
 
@@ -200,6 +205,10 @@ function affectedCrates(paths, { crates, dependents }) {
   return [...affected].sort();
 }
 
+function isNodeScript(file) {
+  return file.endsWith(".mjs") && underAny(file, ["dev/", "demos/"]);
+}
+
 function isShellScript(file) {
   if (!underAny(file, ["dev/", "demos/"])) return false;
   if (file.endsWith(".sh")) return true;
@@ -252,7 +261,7 @@ function parseBaseline(text) {
 function formatBaseline(counts, denoVersion) {
   const lines = [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([key, n]) => `${key} ${n}`);
   return [
-    "# The page's type errors that may only go down, by file and code: `deno check` in dev/check's js-types.",
+    "# Type errors that may only go down, by file and code: `deno check` in dev/check's js-types.",
     `# Written by dev/check --update-baselines with ${denoVersion}.`,
     ...lines,
     "",
@@ -299,6 +308,7 @@ const WEAKENING = [
   { test: (l) => l.file === "dev/check" && /\bwhy:/.test(l.text), what: "a literal exception" },
   { test: (l) => l.file === "dev/check" && /^\s*("?[\w-]+"?): \d+,$/.test(l.text), what: "a step's budget" },
   { test: (l) => l.file.startsWith("demos/") && /\|\|\s*true\b/.test(l.text), what: "a demo ignoring a failure" },
+  { test: (l) => l.file === "dev/check" && /^const PLANNED\b/.test(l.text), what: "the paths names lets be missing" },
 ];
 
 function weakened(change, baseBaseline, baseline) {
@@ -338,7 +348,7 @@ function size(change) {
 }
 
 function demoRowName(line) {
-  const m = line.match(/^\|\s*([\w.-]+)/);
+  const m = line.match(/^\|\s*(\w[\w.-]*)/);
   return m === null || m[1] === "Demo" ? undefined : m[1];
 }
 
@@ -360,8 +370,9 @@ function brokenNames(doc, text, topLevel) {
       if (/[*?{}<>…$~]|\.\.\./.test(path) || segments.some((s) => /^[A-Z][A-Z0-9_]*$/.test(s))) continue;
       const full = join(ROOT, path);
       if (!existsSync(full)) {
+        if (PLANNED.includes(path)) continue;
         found.push(`${at}: \`${path}\` doesn't exist`);
-      } else if (segments[0] === "dev" && segments.length === 2 && statSync(full).isFile() && (statSync(full).mode & 0o111) === 0) {
+      } else if (segments[0] === "dev" && segments.length === 2 && readText(path)?.startsWith("#!") && (statSync(full).mode & 0o111) === 0) {
         if (m[1].startsWith(path + " ") || m[1] === path) found.push(`${at}: \`${path}\` is named as a command but isn't executable`);
       }
     }
@@ -371,13 +382,14 @@ function brokenNames(doc, text, topLevel) {
 
 function demosAgainstRows(readme, files) {
   const rows = new Set(readme.split("\n").map(demoRowName).filter((n) => n !== undefined));
-  const demos = new Set(
-    files.filter((f) => f.startsWith("demos/") && f !== "demos/README.md" && f !== "demos/scenarios")
-      .map((f) => f.split("/")[1].replace(/\.(sh|mjs)$/, ""))
-  );
+  // A demo is a directory; a script at the top of demos/ may have a row too,
+  // or be a helper the demos share.
+  const inDemos = files.filter((f) => f.startsWith("demos/")).map((f) => f.split("/").slice(1));
+  const dirs = new Set(inDemos.filter((p) => p.length > 1).map((p) => p[0]));
+  const scripts = new Set(inDemos.filter((p) => p.length === 1).map((p) => p[0].replace(/\.(sh|mjs)$/, "")));
   return [
-    ...[...rows].filter((r) => !demos.has(r)).map((r) => `demos/README.md: the row ${r} names no demo under demos/`),
-    ...[...demos].filter((d) => !rows.has(d)).map((d) => `demos/${d}: has no row in demos/README.md`),
+    ...[...rows].filter((r) => !dirs.has(r) && !scripts.has(r)).map((r) => `demos/README.md: the row ${r} names no demo under demos/`),
+    ...[...dirs].filter((d) => !rows.has(d)).map((d) => `demos/${d}/: has no row in demos/README.md`),
   ];
 }
 
@@ -440,12 +452,18 @@ const STEPS = {
     return result(problems);
   },
 
-  async "js-types"({ all, paths, updateBaselines }) {
-    const page = paths.some((f) => f.startsWith(PAGE) && f.endsWith(".js"));
-    if (!all && !updateBaselines && !page && !paths.includes("deno.json") && !paths.includes(BASELINE)) return none("no page module changed");
-    const modules = readdirSync(join(ROOT, PAGE)).filter((f) => f.endsWith(".js")).map((f) => PAGE + f).filter((f) => !isVendored(f));
-    const [checked, version] = await Promise.all([run("deno", ["check", ...modules]), run("deno", ["--version"])]);
-    const { found, graph } = parseTypeErrors(checked.out + checked.err);
+  async "js-types"({ all, paths, files, updateBaselines }) {
+    const whole = all || updateBaselines || paths.includes("deno.json") || paths.includes(BASELINE);
+    const page = whole || paths.some((f) => f.startsWith(PAGE) && f.endsWith(".js"));
+    const scripts = (whole ? files : paths).filter(isNodeScript);
+    if (!page && scripts.length === 0) return none("no page module or Node script changed");
+    const programs = [];
+    if (page) programs.push(readdirSync(join(ROOT, PAGE)).filter((f) => f.endsWith(".js")).map((f) => PAGE + f).filter((f) => !isVendored(f)));
+    if (scripts.length > 0) programs.push(scripts);
+    const checkedFiles = new Set(programs.flat());
+    const [version, ...checks] = await Promise.all([run("deno", ["--version"]), ...programs.map((p) => run("deno", ["check", ...p]))]);
+    const parsed = checks.map((c) => ({ ...c, ...parseTypeErrors(c.out + c.err) }));
+    const found = parsed.flatMap((c) => c.found), graph = parsed.flatMap((c) => c.graph);
     // Vendored modules are copies, never edited, so their errors aren't ours.
     const ours = found.filter((e) => !isVendored(e.file));
     const where = (e) => `${e.file}:${e.line}:${e.col}: ${e.code}: ${e.message}`;
@@ -459,9 +477,12 @@ const STEPS = {
       problems.push(`${file}: ${n} of ${code}, where ${BASELINE} allows ${allowed}:`);
       problems.push(...ours.filter((e) => e.file === file && e.code === code).map((e) => `  ${where(e)}`));
     }
-    if (checked.code !== 0 && found.length === 0 && graph.length === 0) problems.push((checked.err || checked.out).trim());
-    const lower = [...baseline].filter(([key, n]) => (counts.get(key) ?? 0) < n);
-    if (updateBaselines && problems.length === 0) {
+    for (const c of parsed) if (c.code !== 0 && c.found.length === 0 && c.graph.length === 0) problems.push((c.err || c.out).trim());
+    const lower = [...baseline].filter(([key, n]) => checkedFiles.has(key.split(" ")[0]) && (counts.get(key) ?? 0) < n);
+    if (updateBaselines) {
+      // A count that grows shows under `weakened`, for the PR to justify.
+      const blocking = [...graph, ...ours.filter((e) => TYPES_NEVER.has(e.code)).map(where)];
+      if (blocking.length > 0) return result(blocking, `${BASELINE} left as it was: fix these first`);
       writeFileSync(join(ROOT, BASELINE), formatBaseline(counts, version.out.split("\n")[0]));
       return result([], `${BASELINE} rewritten`);
     }
@@ -500,7 +521,12 @@ const STEPS = {
   async secrets({ all, change }) {
     const flags = ["--no-banner", "--redact", "--exit-code", "0", "--report-format", "json", "--report-path", "-", "-l", "error"];
     const scans = [];
-    if (all) scans.push(run("gitleaks", ["git", ...flags, "."]));
+    if (all) {
+      // A clone made with --filter=blob:none fetches each old blob as gitleaks
+      // reads it, which takes half an hour; one backfill fetches them in seconds.
+      if ((await run("git", ["config", "remote.origin.promisor"])).out.trim() === "true") await git("backfill");
+      scans.push(run("gitleaks", ["git", ...flags, "--log-opts=HEAD", "."]));
+    }
     else if (change.committed > 0) scans.push(run("gitleaks", ["git", ...flags, `--log-opts=${change.base}..HEAD`, "."]));
     scans.push(run("gitleaks", ["git", ...flags, "--staged", "."]));
     scans.push(run("gitleaks", ["git", ...flags, "--pre-commit", "."]));
@@ -522,6 +548,7 @@ const STEPS = {
   async names({ files }) {
     const topLevel = new Set(files.map((f) => f.split("/")[0]));
     const problems = files.filter((f) => DOCS.test(f)).flatMap((doc) => brokenNames(doc, readText(doc) ?? "", topLevel));
+    problems.push(...PLANNED.filter((p) => existsSync(join(ROOT, p))).map((p) => `dev/check: ${p} exists now, so remove it from PLANNED`));
     problems.push(...demosAgainstRows(readText("demos/README.md") ?? "", files));
     return result(problems);
   },
