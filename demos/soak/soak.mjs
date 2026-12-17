@@ -33,6 +33,15 @@
 //                          bytes the rows outside the answering chat's own
 //                          carry over a turn whose response reports usage,
 //                          less the same turn's without (1000)
+//   fault-NAME-rows-off    after each fault on the link (faults.mjs), the
+//                          rows the tab was handed that differ from a
+//                          fresh tab's (`rowsOff`), a turn having run
+//                          through the fault: duplicate (0), delay (0),
+//                          sleep (0), drop (-: a dropped Step is never
+//                          noticed, so the tab diverges until it relinks;
+//                          T5 notices it), cut (0)
+// The page reaches its brain only through faults.mjs's proxy, which passes
+// everything through until a fault is set.
 // A change to a project is a Step that sets one of its `legs:` rows to new
 // content, or adds, removes or changes the graph of one of its `task:`
 // rows (its parent, state, outcome, end and closing). A layout is a
@@ -74,11 +83,14 @@
 // runs no brain or browser, so it runs as it is started.
 //
 // Each version's PR adds its budgets here.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { connect, DESKTOP, kb, launch, PHONE, tabIn, traced, wait } from "../app-perf/chromium.mjs";
+import { DELAY_MS, Mirror, proxy } from "./faults.mjs";
 
 const repo = path.resolve(import.meta.dirname, "../..");
 const SLICE = "harness-soak.slice";
@@ -103,6 +115,7 @@ if (args.length) die(`unknown: ${args.join(" ")}`);
 if (tab && !url) die("--tab needs --url TEXT: which of its pages to read");
 
 const budgets = [];
+/** @param {number | "-"} limit */
 function budget(what, value, unit, limit = "-") {
   budgets.push({ what, value, unit, limit });
   console.log(`budget ${what} ${Number.isInteger(value) ? value : value.toFixed(2)} ${unit} ${limit}`);
@@ -121,8 +134,12 @@ function capped() {
 
 // ─── The throwaway brain and its work ─────────────────────────────────────
 const at = path.join(repo, ".drive.ignore", name);
-const drive = (...a) => execFileSync(process.execPath, [path.join(repo, "dev/drive.mjs"), ...a, "--brain", name], { cwd: repo, encoding: "utf8" }).trim();
+// Never blocks: the proxy runs in this process.
+const drive = async (...a) => (await promisify(execFile)(process.execPath, [path.join(repo, "dev/drive.mjs"), ...a, "--brain", name], { cwd: repo, encoding: "utf8" })).stdout.trim();
+const down = () => execFileSync(process.execPath, [path.join(repo, "dev/drive.mjs"), "down", "--wipe", "--brain", name], { cwd: repo, encoding: "utf8" });
 const port = () => fs.readFileSync(path.join(at, "port"), "utf8").trim();
+let link0 = null; // the proxy the page reaches the brain through
+const page = () => `http://127.0.0.1:${link0.port}/`;
 const view = async () => (await fetch(`http://127.0.0.1:${port()}/view`)).json();
 
 // A task with `n - 1` below it, as its mandate's script: about √n
@@ -137,14 +154,15 @@ function tree(n) {
 }
 
 const chats = [];
-function chat(words) { const id = drive("chat", "chat", path.join(at, "work"), words); chats.push(id); return id; }
+async function chat(words) { const id = await drive("chat", "chat", path.join(at, "work"), words); chats.push(id); return id; }
 const settle = (id, s) => drive("settle", id, "--timeout", String(s));
 
 // Adds `x` times today's projects, and waits for them.
 async function grow(x) {
   const t0 = Date.now();
-  const roots = TODAY.projects.map((n) => chat(tree(Math.max(1, Math.round(n * x)))));
-  for (const r of roots) settle(r, 7200);
+  const roots = [];
+  for (const n of TODAY.projects) roots.push(await chat(tree(Math.max(1, Math.round(n * x)))));
+  for (const r of roots) await settle(r, 7200);
   const tasks = Object.keys((await view()).rows).filter((k) => k.startsWith("task:")).length;
   console.log(`work: ${tasks} tasks, grown in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 }
@@ -152,18 +170,56 @@ async function grow(x) {
 const streamer = () => chat(`Stream.\nslow 250 long ${Math.ceil((long ? hours * 3600 : 3600) * 4)}`);
 
 async function brain() {
-  try { drive("down", "--wipe"); } catch { /* none yet */ }
+  try { down(); } catch { /* none yet */ }
   // The brain's unit is the user manager's, outside the run's scope, so a
   // run that is interrupted (SIGTERM first, as a limb's call ends) still
   // takes it down; Chromium closes on exit (chromium.mjs).
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
     process.on(signal, () => {
-      try { drive("down", "--wipe"); } catch (e) { console.error(`the brain did not go down: ${e.message}`); }
+      try { down(); } catch (e) { console.error(`the brain did not go down: ${e.message}`); }
       process.exit(128 + os.constants.signals[signal]);
     });
   }
   fs.mkdirSync(path.join(at, "work"), { recursive: true });
-  drive("up", "scripted", "--slice", SLICE);
+  await drive("up", "scripted", "--slice", SLICE);
+  link0 = await proxy(port);
+}
+
+// ─── A tab's rows against a fresh tab's ──────────────────────────────────
+// The rows `tab` holds that a fresh tab doesn't, or holds otherwise, as
+// `KEY: why`: a new link straight to the brain is the fresh tab, and the
+// two are compared at the first time both hold rows as of the same time.
+// A tab that holds none in `s` seconds is behind for good, since a fresh
+// link answers at once: then its rows are compared with the fresh tab's
+// anyway, and its time is one more difference.
+async function rowsOff(tab, s = 10) {
+  const fresh = new Mirror();
+  const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}`;
+  const ws = new WebSocket(url);
+  ws.onmessage = (m) => { if (m.data.length > 0) fresh.apply(m.data); };
+  let check, timer;
+  try {
+    return await new Promise((ok, fail) => {
+      timer = setTimeout(() => {
+        if (fresh.asOf === null) return fail(new Error(`a fresh link to the brain sent no rows in ${s} s, so the tab's could not be compared with them`));
+        ok([`as of: the tab ${tab.asOf}, a fresh tab ${fresh.asOf}`, ...differences(tab.rows, fresh.rows)]);
+      }, s * 1000);
+      ws.onerror = () => fail(new Error(`a fresh link to the brain, ${url}, failed`));
+      check = () => { if (fresh.asOf !== null && fresh.asOf === tab.asOf) ok(differences(tab.rows, fresh.rows)); };
+      tab.listeners.add(check);
+      fresh.listeners.add(check);
+    });
+  } finally {
+    clearTimeout(timer);
+    tab.listeners.delete(check);
+    ws.close();
+  }
+}
+function differences(held, fresh) {
+  const off = [];
+  for (const [k, v] of held) if (!fresh.has(k)) off.push(`${k}: only in the tab`); else if (fresh.get(k) !== v) off.push(`${k}: differs`);
+  for (const k of fresh.keys()) if (!held.has(k)) off.push(`${k}: missing from the tab`);
+  return off;
 }
 
 // ─── What crosses the link ────────────────────────────────────────────────
@@ -281,7 +337,7 @@ async function open(browser, dev, init = "") {
   await t.S("Network.enable");
   await t.S("Performance.enable");
   const l = link(browser, t.s);
-  await t.S("Page.navigate", { url: `http://127.0.0.1:${port()}/` });
+  await t.S("Page.navigate", { url: page() });
   await until(t.S, "document.querySelectorAll('#nodes .node').length > 0", 120);
   await wait(5000);
   return { ...t, l };
@@ -323,9 +379,9 @@ async function soak() {
   try {
     await brain();
     await grow(work);
-    for (let i = 0; i < STREAMERS; i++) streamer();
-    const probe = chat("Probe.\nsay ready");
-    settle(probe, 120);
+    for (let i = 0; i < STREAMERS; i++) await streamer();
+    const probe = await chat("Probe.\nsay ready");
+    await settle(probe, 120);
     browser = await launch(at);
     const t = await open(browser, long ? PHONE : DESKTOP, long ? LONGTASKS : "");
     errors.push(...t.errors);
@@ -336,7 +392,8 @@ async function soak() {
     browser?.close();
     const log = fs.existsSync(path.join(at, "brain.log")) ? fs.readFileSync(path.join(at, "brain.log"), "utf8") : "";
     const panics = log.split("\n").filter((x) => /panicked/.test(x));
-    try { drive("down", "--wipe"); } catch (e) { console.error(`the brain did not go down: ${e.message}`); }
+    link0?.close();
+    try { down(); } catch (e) { console.error(`the brain did not go down: ${e.message}`); }
     if (panics.length) { console.log(`the brain panicked:\n  ${panics.slice(0, 5).join("\n  ")}`); process.exitCode = 1; }
   }
   if (errors.length) { console.log(`the page's errors:\n  ${errors.slice(0, 10).join("\n  ")}`); process.exitCode = 1; }
@@ -346,7 +403,7 @@ async function soak() {
 }
 
 async function quick(browser, t, probe) {
-  const prefix = `http://127.0.0.1:${port()}/`;
+  const prefix = page();
   console.log("idle, panned off every node, ten agents streaming:");
   await panAway(t.S);
   await wait(3000);
@@ -356,8 +413,8 @@ async function quick(browser, t, probe) {
   const from = Date.now();
   const { events } = await traced(browser, async () => {
     for (let i = 0; i < 3; i++) {
-      drive("say", probe, `Spawn ${i}.\ntool spawn ${JSON.stringify({ fork: [{ name: `s${i}`, mandate: "say done" }] })}\nsay spawned`);
-      settle(probe, 120);
+      await drive("say", probe, `Spawn ${i}.\ntool spawn ${JSON.stringify({ fork: [{ name: `s${i}`, mandate: "say done" }] })}\nsay spawned`);
+      await settle(probe, 120);
       await wait(3000);
     }
   });
@@ -368,8 +425,8 @@ async function quick(browser, t, probe) {
   // Bytes outside the chat's own rows over one turn on it.
   const turn = async (words) => {
     const t0 = Date.now();
-    drive("say", probe, words);
-    settle(probe, 120);
+    await drive("say", probe, words);
+    await settle(probe, 120);
     await wait(3000);
     return t.l.since(t0).flatMap((f) => f.sizes ?? []).filter(([k]) => !k.endsWith(probe)).reduce((n, [, b]) => n + b, 0);
   };
@@ -377,6 +434,39 @@ async function quick(browser, t, probe) {
   const used = await turn("Used.\nused 61/30 say quiet");
   console.log(`  a turn moved ${kb(plain)} of other rows, and ${kb(used)} when its response reported usage`);
   budget("usage-tick-bytes", Math.max(0, used - plain), "bytes", 1000);
+
+  console.log("faults on the link, each through a turn:");
+  /** @param {string} fault @param {() => Promise<void>} why @param {number | "-"} limit */
+  const through = async (fault, why, limit = 0) => {
+    const t0 = Date.now();
+    const turn = (async () => { await drive("say", probe, `Fault ${fault}.\nsay through`); await settle(probe, 120); })();
+    await why();
+    await turn;
+    link0.set(null);
+    await wait(DELAY_MS + 1000);
+    const off = await rowsOff(link0.tab());
+    console.log(`  ${fault}: ${t.l.since(t0).length} messages, ${off.length} rows off${off.length > 0 ? `: ${off.slice(0, 5).join(", ")}` : ""}`);
+    budget(`fault-${fault}-rows-off`, off.length, "rows", limit);
+  };
+  await through("duplicate", async () => { link0.set("duplicate"); await wait(5000); });
+  await through("delay", async () => { link0.set("delay"); await wait(5000); });
+  // A sleep: the page frozen and nothing reaching it, for longer than the
+  // page waits before taking its link for dead (liveness.js).
+  await through("sleep", async () => {
+    link0.set("hold");
+    // DevTools' own scripts run in a frozen page; its timers don't.
+    await evaluate(t.S, "window.__ticks = 0; window.__ticker = setInterval(() => __ticks++, 100)");
+    await t.S("Page.setWebLifecycleState", { state: "frozen" });
+    const from = await evaluate(t.S, "__ticks");
+    await wait(30_000);
+    const ticked = (await evaluate(t.S, "__ticks")) - from;
+    if (ticked > 0) throw new Error(`the page's timer fired ${ticked} times while frozen (Page.setWebLifecycleState), so the sleep fault froze nothing`);
+    await t.S("Page.setWebLifecycleState", { state: "active" });
+    await evaluate(t.S, "clearInterval(__ticker)");
+  });
+  await through("drop", async () => { link0.set("drop"); await wait(5000); }, "-");
+  await through("cut", async () => { await link0.cut(); await wait(3000); });
+  console.log(`  the proxy: ${JSON.stringify(link0.counts)}`);
 }
 
 // What the long run's tab keeps of its long tasks: the longest since it
@@ -387,7 +477,7 @@ new PerformanceObserver((l) => { for (const e of l.getEntries()) { __soak.longes
 async function longRun(browser, t) {
   const out = `${at}-long.jsonl`; // beside the brain's directory, which its end wipes
   fs.writeFileSync(out, "");
-  const { pid } = counted((await traced(browser, () => wait(3000))).events, `http://127.0.0.1:${port()}/`);
+  const { pid } = counted((await traced(browser, () => wait(3000))).events, page());
   const end = Date.now() + hours * 3600e3, steps = Math.max(1, Math.round(10 - work));
   let grown = work, nextGrow = Date.now() + (hours * 3600e3) / (steps + 1), longest = 0, n = 0;
   const samples = [];
