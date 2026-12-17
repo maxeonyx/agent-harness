@@ -36,12 +36,12 @@ fn main() {
         .unwrap_or(4400);
     let dir = PathBuf::from("target/face-controls-demo");
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).expect("the demo makes its directory under target/");
     let made = Command::new("demos/brain/scratch.sh")
         .arg(dir.join("repo"))
         .stdout(Stdio::null())
         .status()
-        .unwrap();
+        .expect("demos/brain/scratch.sh runs, from the repo's root");
     assert!(made.success(), "the scratch repo");
     let db = dir.join("brain.sqlite");
     // Its children must be mid-request when stopped, which a
@@ -52,12 +52,15 @@ fn main() {
     println!("  watch it at http://localhost:{port}");
     let mut max = Device::connect("tab", port);
     max.pump_until(|d| d.role("orchestrator").is_some());
-    let orchestrator = max.role("orchestrator").unwrap();
-    let repo = fs::canonicalize(dir.join("repo")).unwrap();
-    let mandate = fs::read_to_string("demos/brain/mandate.md").unwrap();
+    let orchestrator = max
+        .role("orchestrator")
+        .expect("the tab waited for the orchestrator role");
+    let repo = fs::canonicalize(dir.join("repo")).expect("scratch.sh made the repo");
+    let mandate = fs::read_to_string("demos/brain/mandate.md")
+        .expect("demos/brain/mandate.md reads, from the repo's root");
     max.chat(orchestrator, repo.to_str(), &mandate);
     max.pump_until(|d| d.root().is_some());
-    let root = max.root().unwrap();
+    let root = max.root().expect("the tab waited for the root task");
     say(&format!("the root task is {}", name(&max, root)));
 
     title("pause the root: nothing under it sends a request until it is resumed");
@@ -148,7 +151,12 @@ fn main() {
     });
     verdict(&mut max, "words", told);
     say("the same record again, as a tab whose link dropped would resend it:");
-    let record = max.tab.records().find(|r| r.at.n == told).cloned().unwrap();
+    let record = max
+        .tab
+        .records()
+        .find(|r| r.at.n == told)
+        .cloned()
+        .expect("the tab keeps the record it just said");
     max.ship(Up::Record(record));
     max.listen(Duration::from_secs(1), |_| false);
     println!(
@@ -388,8 +396,8 @@ fn text_of(live: &[Live], call: ModelCallId) -> String {
 
 /// How many times the database holds the delivery `id`.
 fn deliveries(db: &Path, id: DeliveryId) -> usize {
-    let store = Store::open(db).unwrap();
-    let records = Storage::<Harness>::load(&store).unwrap();
+    let store = Store::open(db).expect("the brain's database opens");
+    let records = Storage::<Harness>::load(&store).expect("the brain's database loads");
     records
         .iter()
         .filter_map(|r| match &r.what {
@@ -432,10 +440,10 @@ impl Brain {
             .spawn()
             .expect("target/release/harness-brain runs");
         let (send, lines) = mpsc::channel();
-        let out = child.stdout.take().unwrap();
-        let err = child.stderr.take().unwrap();
+        let out = child.stdout.take().expect("the brain's stdout is piped");
+        let err = child.stderr.take().expect("the brain's stderr is piped");
         let log = db.with_file_name("brain.log");
-        let mut file = fs::File::create(&log).unwrap();
+        let mut file = fs::File::create(&log).expect("the demo writes the brain's log");
         let send2 = send.clone();
         thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
@@ -506,7 +514,7 @@ impl Brain {
             .arg(format!("-{name}"))
             .arg(self.child.id().to_string())
             .status()
-            .unwrap()
+            .expect("the demo signals the brain with kill")
             .success();
         assert!(ok);
     }
@@ -520,7 +528,7 @@ impl Brain {
             }
             thread::sleep(Duration::from_millis(200));
         }
-        let status = self.child.wait().unwrap();
+        let status = self.child.wait().expect("the brain's exit status reads");
         self.log.extend(self.lines.try_iter());
         say(&format!("brain exited: {status}"));
     }

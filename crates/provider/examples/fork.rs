@@ -212,7 +212,7 @@ fn turn(
 fn root(store: &mut Store, model: &str) -> Root {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
+        .expect("the system clock reads after 1970")
         .as_nanos();
     let ports = ["Lyttelton", "Napier", "Nelson", "Timaru", "Bluff", "Picton"];
     let mut ledger = format!("Shipping ledger {nonce}. Answer questions about it briefly.\n");

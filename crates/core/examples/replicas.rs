@@ -128,7 +128,7 @@ impl Face {
     fn new(name: &'static str, replica: ReplicaId) -> Face {
         Face {
             name,
-            log: Log::open(replica, Memory::default()).unwrap(),
+            log: open_log(replica),
             mirror: Mirror::default(),
         }
     }
@@ -140,14 +140,11 @@ impl Face {
     /// Max acts: one record, carrying what his screen showed.
     fn act(&mut self, clock: Timestamp, act: impl FnOnce(Time) -> Batch) -> Time {
         let seen = self.mirror.view().map(|v| v.as_of);
-        let record = self
-            .log
-            .say(clock, |at| {
-                let mut batch = act(at);
-                batch.facts.extend(seen.map(Fact::Seen));
-                batch
-            })
-            .unwrap();
+        let Ok(record) = self.log.say(clock, |at| {
+            let mut batch = act(at);
+            batch.facts.extend(seen.map(Fact::Seen));
+            batch
+        });
         record.at
     }
 
@@ -176,16 +173,22 @@ impl Hub {
 
     fn say(&mut self, said: impl FnOnce(Time) -> Batch) -> Time {
         let clock = self.tick();
-        self.brain.say(clock, said).unwrap()
+        self.brain
+            .say(clock, said)
+            .expect("the brain's fold includes what the brain says")
     }
 
     /// The face connects or is connected: it ships what the brain has not
     /// included, and the brain ships it what changed in its view.
     fn sync(&mut self, face: &mut Face) {
         let replica = face.log.here();
-        for record in face.log.unsent(&self.brain.standing(replica)).unwrap() {
+        let unsent = face
+            .log
+            .unsent(&self.brain.standing(replica))
+            .expect("a face syncing here keeps its storage, so it holds all the brain holds of it");
+        for record in unsent {
             let clock = self.tick();
-            self.brain.include(clock, record).unwrap();
+            let Ok(_) = self.brain.include(clock, record);
         }
         let view = View {
             as_of: self.brain.head(),
@@ -196,7 +199,7 @@ impl Hub {
         if let Some(down) = publisher.publish::<Live>(view) {
             face.mirror.apply(down);
         }
-        face.log.cover(&face.view().standing.clone()).unwrap();
+        let Ok(()) = face.log.cover(&face.view().standing.clone());
     }
 
     fn live(&self, face: &mut Face, live: Live) {
@@ -236,10 +239,16 @@ fn remember(cache: &mut BTreeMap<ValueId, String>, text: &str) -> (ValueId, Byte
     (id, bytes)
 }
 
+/// A replica's log on fresh memory, which can't fail to open.
+fn open_log(replica: ReplicaId) -> Log<Harness, Memory<Harness>> {
+    let Ok(log) = Log::open(replica, Memory::default());
+    log
+}
+
 fn main() {
     let mut words_of: BTreeMap<ValueId, String> = BTreeMap::new();
 
-    let (brain, _) = Brain::open(BRAIN, Memory::default(), BUILD, Open::Seeded).unwrap();
+    let Ok((brain, _)) = Brain::open(BRAIN, Memory::default(), BUILD, Open::Seeded);
     let mut hub = Hub {
         brain,
         publishers: BTreeMap::new(),
@@ -395,7 +404,7 @@ fn main() {
     };
     println!(
         "  the phone shows the PC's draft: {:?}",
-        words_of[&text.unwrap()]
+        words_of[&text.expect("the PC typed words into the draft")]
     );
 
     println!("4. Both press Send on the same draft at once; the phone had added words.");
@@ -444,7 +453,11 @@ fn main() {
             println!("    {}", face.view().rows[&key].describe(&words_of));
         }
     }
-    let delivered = hub.brain.state().delivery(draft).unwrap();
+    let delivered = hub
+        .brain
+        .state()
+        .delivery(draft)
+        .expect("the brain delivered the draft both sent");
     let (harness_core::fact::Author::Max, Some(seen)) = (delivered.by, delivered.seen) else {
         panic!("Max sent it");
     };
@@ -452,9 +465,9 @@ fn main() {
         .brain
         .state()
         .draft(draft)
-        .unwrap()
+        .expect("the brain holds the draft both sent")
         .sent
-        .unwrap()
+        .expect("the brain took one of the two sends")
         .by
         .at
         .replica;
@@ -539,15 +552,20 @@ fn main() {
 
     println!("9. The brain crashes and restarts from what it stored.");
     let stored = hub.brain.storage().clone();
-    let (brain, opened) = Brain::open(BRAIN, stored, BUILD, Open::Refold).unwrap();
+    let Ok((brain, opened)) = Brain::open(BRAIN, stored, BUILD, Open::Refold);
     assert!(opened.divergences.is_empty());
     let replayed = brain.state() == hub.brain.state();
     println!("  replayed state equals live state: {replayed}");
     assert!(replayed);
     hub.brain = brain;
     hub.publishers.clear();
-    let resent = pc.log.records().last().unwrap().clone();
-    let again = hub.brain.include(Timestamp(hub.clock), resent).unwrap();
+    let resent = pc
+        .log
+        .records()
+        .last()
+        .expect("the PC's log keeps its last included record")
+        .clone();
+    let Ok(again) = hub.brain.include(Timestamp(hub.clock), resent);
     println!("  the PC resends its last record anyway: the brain skips it ({again:?})");
     assert!(again.is_none());
     hub.sync(&mut pc);
@@ -557,7 +575,7 @@ fn main() {
     );
 
     println!("10. The phone's storage is wiped, and it opens with the same replica id.");
-    let restored: Log<Harness, Memory<Harness>> = Log::open(PHONE, Memory::default()).unwrap();
+    let restored = open_log(PHONE);
     match restored.unsent(&hub.brain.standing(PHONE)) {
         Err(restored) => println!(
             "  the brain holds the phone up to {}, the phone's storage only to {}: it continues as a new replica",

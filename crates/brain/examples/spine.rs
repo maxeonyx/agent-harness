@@ -41,12 +41,12 @@ fn main() {
         .unwrap_or(4398);
     let dir = PathBuf::from("target/spine-demo");
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).expect("the demo makes its directory under target/");
     let made = Command::new("demos/brain/scratch.sh")
         .arg(dir.join("repo"))
         .stdout(Stdio::null())
         .status()
-        .unwrap();
+        .expect("demos/brain/scratch.sh runs, from the repo's root");
     assert!(made.success(), "the scratch repo");
     let db = dir.join("brain.sqlite");
     // Scripted unless `MODEL` names a real one: then each message asks in
@@ -63,8 +63,10 @@ fn main() {
     let mut pc = Device::connect("pc", port);
     let mut phone = Device::connect("phone", port);
     pc.pump_until(|d| d.role("engineer").is_some());
-    let engineer = pc.role("engineer").unwrap();
-    let repo = fs::canonicalize(dir.join("repo")).unwrap();
+    let engineer = pc
+        .role("engineer")
+        .expect("the PC waited for the engineer role");
+    let repo = fs::canonicalize(dir.join("repo")).expect("scratch.sh made the repo");
     pc.chat(
         engineer,
         repo.to_str(),
@@ -77,7 +79,7 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
     brain.wait("responded, EndTurn");
     pc.pump_until(|d| d.session().is_some());
     phone.pump_until(|d| d.session().is_some());
-    let session = pc.session().unwrap();
+    let session = pc.session().expect("the PC waited for the session");
 
     title("1. The phone dictates; the PC finishes the words and sends them");
     let opened = phone.tab.next();
@@ -93,7 +95,8 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
     pc.pump_until(|d| d.draft(draft).is_some());
     println!(
         "  the PC's replica holds the phone's draft {draft}: {:?}",
-        pc.draft(draft).unwrap()
+        pc.draft(draft)
+            .expect("the PC waited for the phone's draft")
     );
     let finished = blocks("Reply with one word: pineapple.");
     let sent = pc.say(Batch {
@@ -116,7 +119,7 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
     );
     println!(
         "  phone: the draft row is gone from its replica too (as of {}): sent",
-        phone.tab.view().unwrap().as_of
+        phone.tab.view().expect("a linked tab holds a view").as_of
     );
     println!("  agent: {}", brain.wait("responded, EndTurn"));
 
@@ -137,7 +140,10 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
     println!("  the stop: {}", status(&pc, stop));
     let seen = brain.until(": response cut");
     let first = seen.iter().any(|l| l.contains("first byte"));
-    println!("  brain: {}", seen.last().unwrap());
+    println!(
+        "  brain: {}",
+        seen.last().expect("until ends on the line it waited for")
+    );
     println!("  it had a first byte before it ended: {first}");
     brain.settle();
 
@@ -185,7 +191,7 @@ in as few words as you can. Now reply only `ready`, and end your turn.",
 
     title("2. Done on a chat the brain already finished");
     // The phone looks away: what it holds stays as it was.
-    let stale = phone.tab.view().unwrap().as_of;
+    let stale = phone.tab.view().expect("a linked tab holds a view").as_of;
     let done = pc.done(session);
     pc.pump_until(|d| matches!(d.tab.status(done), Status::Included));
     println!("  PC: its Done {}", status(&pc, done));
@@ -239,10 +245,10 @@ impl Brain {
             .spawn()
             .expect("target/release/harness-brain runs");
         let (send, lines) = mpsc::channel();
-        let out = child.stdout.take().unwrap();
-        let err = child.stderr.take().unwrap();
+        let out = child.stdout.take().expect("the brain's stdout is piped");
+        let err = child.stderr.take().expect("the brain's stderr is piped");
         let log = db.with_file_name(format!("launch{n}.log"));
-        let mut file = fs::File::create(&log).unwrap();
+        let mut file = fs::File::create(&log).expect("the demo writes the brain's log");
         let send2 = send.clone();
         thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
@@ -280,7 +286,9 @@ impl Brain {
 
     /// The next log line containing `pattern`, trimmed of its timing.
     fn wait(&mut self, pattern: &str) -> String {
-        self.until(pattern).pop().unwrap()
+        self.until(pattern)
+            .pop()
+            .expect("until ends on the line it waited for")
     }
 
     /// The log lines up to the next containing `pattern`, each trimmed of
@@ -318,7 +326,7 @@ impl Brain {
             .arg(format!("-{name}"))
             .arg(self.child.id().to_string())
             .status()
-            .unwrap()
+            .expect("the demo signals the brain with kill")
             .success();
         assert!(ok);
     }
@@ -337,14 +345,14 @@ impl Brain {
                 break;
             }
         }
-        let status = self.child.wait().unwrap();
+        let status = self.child.wait().expect("the brain's exit status reads");
         println!("  brain exited: {status}");
     }
 
     /// Every model call's usage, in the order the database holds them.
     fn ended(&self) -> Vec<(ModelCallId, Value)> {
-        let store = Store::open(&self.db).unwrap();
-        let records = Storage::<Harness>::load(&store).unwrap();
+        let store = Store::open(&self.db).expect("the brain's database opens");
+        let records = Storage::<Harness>::load(&store).expect("the brain's database loads");
         let mut ended = Vec::new();
         for record in records {
             let What::Said(batch) = &record.what else {

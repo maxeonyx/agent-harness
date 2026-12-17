@@ -176,16 +176,22 @@ impl Device {
     }
 
     pub fn ship(&mut self, up: Up) {
-        let text = serde_json::to_string(&up).unwrap();
-        self.socket.send(Message::text(text)).unwrap();
+        let text = serde_json::to_string(&up).expect("what a tab ships is plain JSON");
+        let name = self.name;
+        self.socket
+            .send(Message::text(text))
+            .unwrap_or_else(|e| panic!("{name} could not ship to the brain's face: {e}"));
     }
 
     /// Say a batch as Max at this tab, and ship it; its time.
     pub fn say(&mut self, batch: Batch) -> u64 {
         let record = self
             .tab
-            .say(now(), &serde_json::to_string(&batch).unwrap())
-            .unwrap();
+            .say(
+                now(),
+                &serde_json::to_string(&batch).expect("a batch is plain JSON"),
+            )
+            .expect("the tab reads back the batch it was just given as JSON");
         let n = record.at.n;
         self.ship(Up::Record(record));
         n
@@ -459,9 +465,8 @@ fn random() -> [u8; 8] {
     let mut bytes = [0; 8];
     use std::io::Read as _;
     fs::File::open("/dev/urandom")
-        .unwrap()
-        .read_exact(&mut bytes)
-        .unwrap();
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .unwrap_or_else(|e| panic!("a device's replica id needs /dev/urandom: {e}"));
     bytes
 }
 
@@ -469,7 +474,7 @@ fn random() -> [u8; 8] {
 fn link(replica: ReplicaId, port: u16) -> Result<WebSocket<TcpStream>, String> {
     let tcp = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     tcp.set_read_timeout(Some(Duration::from_millis(50)))
-        .unwrap();
+        .map_err(|e| e.to_string())?;
     let url = format!("ws://127.0.0.1:{port}/link?replica={replica}");
     let mut attempt = tungstenite::client::client(url.as_str(), tcp);
     loop {

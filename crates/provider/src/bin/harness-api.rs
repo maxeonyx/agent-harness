@@ -36,8 +36,12 @@ fn main() -> ExitCode {
 /// Whether the provider answered 2xx.
 fn run() -> Result<bool, String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let login = match args.first().map(String::as_str) {
-        Some("--login") if args.len() > 1 => Login::at(args.drain(..2).nth(1).unwrap().into()),
+    let login = match args.as_slice() {
+        [flag, path, ..] if flag == "--login" => {
+            let login = Login::at(path.into());
+            args.drain(..2);
+            login
+        }
         _ => Login::home().map_err(|e| e.to_string())?,
     };
     let (method, path, file) = match args.as_slice() {
