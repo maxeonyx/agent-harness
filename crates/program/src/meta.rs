@@ -31,7 +31,7 @@ use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
-use harness_core::task::{Context, Input, Outcome, Phase, Task};
+use harness_core::task::{Context, Outcome, Phase, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
@@ -154,7 +154,8 @@ results.",
 it: it returns at once. Say what you are starting. When you have nothing to do until it lands, call `wait`: it returns \
 the first of your background work to land (`until: any`, the default) or all of it (`until: all`), each result whole \
 and given you only there. Never `sleep` on your own work. A result that lands while you are not waiting reaches you \
-as a message, and starts a new turn if yours has ended. Words, Max's or another agent's message, end a wait, saying what \
+as a message, and starts a new turn if yours has ended; a `wait` made before it reaches you ends at once, and it \
+comes right after. Words, Max's or another agent's message, end a wait, saying what \
 still runs.\n\n\
 End your turn when your work is done, with your result. You cannot finish while background work you own still \
 runs: `wait` for it, and when words end a wait, answer them and wait again. `stop` background work when you no longer need it, \
@@ -225,11 +226,11 @@ and returns at once: the agent that started you gets their results with yours.",
     });
     let wait = json!({
         "name": WAIT,
-        "description": "Wait for your own background work: until the first of it lands (`until: any`, the default) or all of it (`until: all`). The results come whole in this call's output. With none running, name nothing to wait for words. Any words end it early, Max's or another agent's message, saying what still runs.",
+        "description": "Wait for your own background work: until the first of it lands (`until: any`, the default) or all of it (`until: all`). The results come whole in this call's output. A result you haven't been given, from work it isn't on or from before you waited, ends it at once and comes right after it. With none running, name nothing to wait for words. Any words end it early, Max's or another agent's message, saying what still runs.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "on": { "type": "array", "items": { "type": "string" }, "description": "The background calls' names, or their labels (`call-…`). Default: all your background work still running or landed and not yet given you, or, with none, words alone." },
+                "on": { "type": "array", "items": { "type": "string" }, "description": "The background calls' names, or their labels (`call-…`). Default: all your running background work, or, with none running, words alone." },
                 "until": { "type": "string", "enum": ["any", "all"], "description": "Return when any of them has landed, or all. Default `any`." }
             }
         }
@@ -633,11 +634,9 @@ pub enum Waiting {
     Holds(String),
 }
 
-/// What a `wait` by `owner` asks for: the background calls its input names,
-/// or all of them, which may be none, when it waits for words; or, when
-/// what it names has landed and reached it already, to return at once. A
-/// call that has landed but whose result has not reached it yet is waited
-/// on, so the wait returns that result at once.
+/// What a `wait` by `owner` asks for: the running background calls its
+/// input names, or all of them, which may be none, when it waits for words;
+/// or, when what it names has landed already, to return at once.
 pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let until = match value["until"].as_str() {
@@ -645,54 +644,49 @@ pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String
         Some("all") => Until::All,
         Some(other) => return Err(format!("`until` is `any` or `all`, not `{other}`")),
     };
-    let unread: Vec<CallId> = (owner.pending.iter())
-        .filter_map(|p| match p {
-            Input::Background(call) => Some(*call),
-            _ => None,
-        })
-        .collect();
     let (mut on, mut landed) = (Vec::new(), Vec::new());
     match &value["on"] {
         // Naming nothing is waiting on all of it: a wait for words alone
-        // while work runs, or while a result waits unread, would outlast
-        // the work.
-        Value::Null => on = [&unread[..], &owner.background[..]].concat(),
-        Value::Array(names) if names.is_empty() => {
-            on = [&unread[..], &owner.background[..]].concat();
-        }
+        // while work runs would outlast the work.
+        Value::Null => on.clone_from(&owner.background),
+        Value::Array(names) if names.is_empty() => on.clone_from(&owner.background),
         Value::Array(names) => {
             for n in names {
                 let n = n.as_str().ok_or("`on` must be a list of names")?;
                 match named(state, owner, n) {
                     Some(call) => on.push(call),
-                    None => {
-                        let call = settled(state, owner, n)
-                            .ok_or(format!("you have no background call named `{n}`"))?;
-                        match unread.contains(&call) {
-                            true => on.push(call),
-                            false => landed.push(call),
-                        }
-                    }
+                    None => landed.push(
+                        settled(state, owner, n)
+                            .ok_or(format!("you have no background call named `{n}`"))?,
+                    ),
                 }
             }
         }
         _ => return Err("`on` must be a list of names".into()),
     }
     on.dedup();
-    // With nothing running or unread, it waits for words alone. With an
-    // unread result among what it names, it holds at once and returns it.
-    let fresh = on.iter().any(|c| unread.contains(c));
-    if landed.is_empty() || fresh || (!on.is_empty() && until == Until::All) {
+    // With nothing running, it waits for words alone.
+    if landed.is_empty() || (!on.is_empty() && until == Until::All) {
         return Ok(Waiting::On(Wait { on, until }));
     }
-    let names = |calls: &[CallId]| -> String {
-        let names: Vec<String> = calls.iter().map(|c| background_name(state, *c)).collect();
-        names.join(", ")
-    };
-    let mut said = format!(
-        "Already landed, and its result has reached you: {}.",
-        names(&landed)
-    );
+    let names = |calls: &[CallId]| landed_names(state, calls);
+    let unread = owner.unread_landed();
+    let (fresh, read): (Vec<CallId>, Vec<CallId>) =
+        landed.into_iter().partition(|c| unread.contains(c));
+    let mut said = Vec::new();
+    if !read.is_empty() {
+        said.push(format!(
+            "Already landed, and its result has reached you: {}.",
+            names(&read)
+        ));
+    }
+    if !fresh.is_empty() {
+        said.push(format!(
+            "Already landed, and its result comes to you right after this: {}.",
+            names(&fresh)
+        ));
+    }
+    let mut said = said.join(" ");
     if !on.is_empty() {
         said.push_str(&format!(" Still running: {}.", names(&on)));
     }
@@ -856,6 +850,12 @@ fn settled(state: &State, owner: &Task, name: &str) -> Option<CallId> {
         .max()
 }
 
+/// Calls named to their owner, joined.
+fn landed_names(state: &State, calls: &[CallId]) -> String {
+    let names: Vec<String> = calls.iter().map(|c| background_name(state, *c)).collect();
+    names.join(", ")
+}
+
 /// How a background call is named to its owner: its name and its label.
 fn background_name(state: &State, call: CallId) -> String {
     match state.call(call).map(|r| &r.call.caller) {
@@ -867,8 +867,8 @@ fn background_name(state: &State, call: CallId) -> String {
 /// A wait's output, and whether it completed: the whole result of each
 /// call it waits on that has settled, then what still runs, and, for one
 /// ended early, why. Only one its task's stopping ended is interrupted;
-/// one that words, or a member waiting to hear from it, ended is an
-/// ordinary result.
+/// one that words, an unread outcome, or a member waiting to hear from it
+/// ended is an ordinary result.
 pub fn waited(state: &State, values: Values, call: CallId) -> Option<(Bytes, bool)> {
     let wait = state.call(call)?.waits.as_ref()?;
     let (landed, running) = state.waited(call)?;
@@ -894,10 +894,14 @@ pub fn waited(state: &State, values: Values, call: CallId) -> Option<(Bytes, boo
 needs, {then}",
                 listening.join(", ")
             ),
-            (false, Some(owner)) => {
-                let who = writers(state, owner).unwrap_or_else(|| "Words came".to_owned());
-                format!("[harness] {who} to you: answer, {then}")
-            }
+            (false, Some(owner)) => match writers(state, owner) {
+                Some(who) => format!("[harness] {who} to you: answer, {then}"),
+                None if !owner.unread_landed().is_empty() => format!(
+                    "[harness] {} landed, and its result comes to you right after this: read it, {then}",
+                    landed_names(state, &owner.unread_landed())
+                ),
+                None => format!("[harness] Words came to you: answer, {then}"),
+            },
             (false, None) => format!("[harness] This wait ended: {then}"),
         }));
     }

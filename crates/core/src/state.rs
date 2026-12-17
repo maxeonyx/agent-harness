@@ -2152,15 +2152,14 @@ impl State {
                 Ok(())
             }
             CallEvent::Settled(outcome) => self.settle(id, outcome, record),
-            CallEvent::Waits(wait) => self.waits(id, wait, record),
+            CallEvent::Waits(wait) => self.waits(id, wait),
         }
     }
 
     /// A call of an agent's round, dispatched to the brain and still
-    /// running, waits on some of the agent's background work, running or
-    /// settled and unread, or, naming none, for words. It reads each unread
-    /// one in its output, so that result no longer comes as a message.
-    fn waits(&mut self, id: CallId, wait: &Wait, record: &Stated) -> Result<(), Rejected> {
+    /// running, waits on some of the agent's running background work, or,
+    /// naming none, for words.
+    fn waits(&mut self, id: CallId, wait: &Wait) -> Result<(), Rejected> {
         let made = self.calls.get(&id).ok_or(Rejected::Unknown)?;
         if made.settled.is_some() {
             return Err(Rejected::Finished);
@@ -2171,17 +2170,13 @@ impl State {
         let Caller::Agent { task, .. } = made.call.caller else {
             return Err(Rejected::NotForTask);
         };
-        let mut task = self.tasks.get(&task).ok_or(Rejected::Unknown)?.clone();
-        let own = |c: &CallId| {
-            task.background.contains(c) || task.pending.contains(&Input::Background(*c))
-        };
+        let task = self.tasks.get(&task).ok_or(Rejected::Unknown)?;
+        let own = |c: &CallId| task.background.contains(c);
         let in_round =
             matches!(task.phase(), Some(Phase::Acting(step)) if step.outstanding.contains(&id));
         if !in_round || !wait.on.iter().all(own) {
             return Err(Rejected::NotForTask);
         }
-        task.apply(record, self)?;
-        self.put(task);
         if let Some(made) = self.calls.get_mut(&id) {
             made.waits = Some(wait.clone());
         }
@@ -2211,8 +2206,12 @@ impl State {
 
     /// Whether the brain settles the wait `call` now: what it waits on
     /// holds, words have reached its task (Max's, one of his acts, or a
-    /// message), a member it waits on waits to hear from it
-    /// ([`State::listening`]), or its task is stopping ([`Todo::Settle`]).
+    /// message), an outcome has landed for its task that nothing has read
+    /// ([`Task::unread_landed`]: background work it isn't on, or that
+    /// landed before it was made, or a late outcome), a member it waits on
+    /// waits to hear from it ([`State::listening`]), or its task is
+    /// stopping ([`Todo::Settle`]). An unread outcome comes after it, in the
+    /// next request, as it would have without a wait.
     fn wait_due(&self, call: CallId, wait: &Wait) -> bool {
         let task = self.call_owner(call).and_then(|t| self.tasks.get(&t));
         let Some(task) = task else {
@@ -2221,6 +2220,7 @@ impl State {
         self.wait_holds(call, wait)
             || task.drain().is_some()
             || self.spoken_to(task, None).is_some()
+            || !task.unread_landed().is_empty()
             || wait.on.iter().any(|c| !self.listening(*c).is_empty())
     }
 
