@@ -109,7 +109,7 @@ const unheard = { received() {}, sent() {}, dropped() {} };
 class Replica {
   constructor(id, handle, onView, link) {
     this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); this.heard = 0;
-    this.frames = []; this.stated = 0; this.asked = null;
+    this.frames = []; this.stated = 0; this.asked = null; this.unread = 0; this.unreadAt = 0;
   }
   // `rows`: the bytes of the rows a tab kept (`keepRows`), which the tab
   // holds and says it holds as it links. Rows the wasm cannot read are not
@@ -206,7 +206,7 @@ class Replica {
   apply(ws) {
     const frames = this.frames;
     this.frames = [];
-    if (this.ws !== ws || !frames.length) return;
+    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || !frames.length) return; // a link put off reads no more
     const room = frames.reduce((n, f) => n + 3 * f.length + 1, 1);
     const at = wasm.io(room), io = new Uint8Array(wasm.memory.buffer, at, room);
     io[0] = 0x5b; // [
@@ -222,7 +222,7 @@ class Replica {
     const fresh = out.rows && !this.answered;
     if (out.rows) this.answered = true;
     if (this === tab) {
-      if (fresh) liveReset();
+      if (fresh) liveReset(!this.focusing);
       for (const l of out.live) if (!liveArrived(l)) { count("reconnects: a gap in live text"); return this.relink(); }
     }
     if (out.answers !== null && out.answers >= this.asked) this.answer();
@@ -241,7 +241,28 @@ class Replica {
       reloadIfIdle();
     }
     // A step followed rows this tab doesn't hold: linking again says which it does.
-    if (out.missed) { count("reconnects: a missed step"); this.relink(); }
+    if (out.missed) {
+      count("reconnects: a missed step");
+      if (!out.errors.length) return this.relink();
+      this.relinkLater();
+    }
+  }
+  // The tab couldn't read a frame, so the steps after it miss. A brain on a
+  // later build sends what this build can't read on every fold, and the tab
+  // reloads onto that build once Max is idle; meanwhile each link waits
+  // twice as long as the last, up to a minute, rather than resyncing on
+  // every fold. A minute with every frame read starts over from a second.
+  relinkLater() {
+    const old = this.ws;
+    if (now() - this.unreadAt > 60_000) this.unread = 0;
+    this.unreadAt = now();
+    const wait = Math.min(1000 * 2 ** this.unread++, 60_000);
+    count("links put off: an unreadable frame");
+    old.onclose = null;
+    old.close();
+    clearTimeout(this.behind); clearTimeout(this.lost);
+    this.link.dropped();
+    setTimeout(() => { if (this.ws === old) this.connect(); }, wait);
   }
   // Tell the brain what this replica shows (core's `Focus`) and how much of
   // each stream it holds. The step that answers names the statement's number;

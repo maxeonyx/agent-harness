@@ -1188,9 +1188,11 @@ export function liveArrived(l) {
 }
 // How much of each stream the tab holds: `[stream, bytes]`.
 export const liveHeld = () => [...pieces.values()].filter((p) => p.stream).map((p) => [p.stream, p.bytes]);
-// A whole view from a brain before pieces: it sends every chunk again.
-export function liveReset() {
-  for (const [key, p] of pieces) if (!p.stream) { pieces.delete(key); watchers.get(key)?.(""); }
+// A whole view on a new link. A brain before pieces sends every chunk again,
+// so all the text held goes (`all`, the text of pieces too, after a rollback
+// mid-stream); one that sends pieces carries on from what the tab holds.
+export function liveReset(all) {
+  for (const [key, p] of pieces) if (all || !p.stream) { pieces.delete(key); watchers.get(key)?.(""); }
 }
 function watch(key, f) { watchers.set(key, f); f(pieces.get(key)?.text || ""); }
 let modelStream = null;

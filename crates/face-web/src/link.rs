@@ -249,6 +249,15 @@ impl<S: Source> Face<S> {
                 true
             }
             Ok(Up::Want(want)) if link.states => {
+                // A tab that moved its focus keeps text only of the streams
+                // it says it holds: a card closed and opened again before
+                // this link ships starts from what the tab holds, not from
+                // where this link left it.
+                if link.focus.as_ref() != Some(&want.want.focus) {
+                    let held = &want.want.held;
+                    link.cursors
+                        .retain(|stream, _| held.iter().any(|(s, _)| s == stream));
+                }
                 for (stream, at) in want.want.held {
                     let at = usize::try_from(at).unwrap_or(usize::MAX);
                     link.cursors.entry(stream).or_insert(at);
