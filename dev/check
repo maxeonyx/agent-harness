@@ -15,8 +15,8 @@
 // whether the tree was dirty, the arguments, and each step's result and time.
 //
 // Types: `deno check` runs non-strict over the whole page, since a change to
-// one module can break its importers, and over the Node scripts (`.mjs`)
-// under dev/ and demos/ that changed. Unknown names, missing exports and
+// one module can break its importers, and for the same reason over all the
+// Node scripts (`.mjs`) under dev/ and demos/ when one changed. Unknown names, missing exports and
 // unresolved modules fail at once; the other errors, mostly properties of
 // untyped values, are counted by file and code against dev/check.baseline,
 // and a count may only go down. deno.json leaves out
@@ -451,13 +451,13 @@ const STEPS = {
     // dev/check has no extension, so deno lint is told what it is.
     if (whole || paths.includes("dev/check")) runs.push(run("deno", ["lint", "--json", "--ext=js", "dev/check"]));
     const problems = [];
-    for (const { out, err } of await Promise.all(runs)) {
+    for (const { code, out, err } of await Promise.all(runs)) {
       const report = JSON.parse(out);
       for (const d of report.diagnostics) {
         problems.push(`${relative(ROOT, d.filename.replace(/^file:\/\//, ""))}:${d.range.start.line}:${d.range.start.col + 1}: ${d.code}: ${d.message}`);
       }
       for (const e of report.errors) problems.push(`${relative(ROOT, e.file_path)}: ${e.message}`);
-      if (report.diagnostics.length === 0 && report.errors.length === 0 && err.includes("error:")) problems.push(err.trim());
+      if (code !== 0 && report.diagnostics.length === 0 && report.errors.length === 0) problems.push(err.trim() || `deno lint failed (exit ${code}) and reported nothing`);
     }
     return result(problems);
   },
@@ -465,7 +465,9 @@ const STEPS = {
   async "js-types"({ all, paths, files, updateBaselines }) {
     const whole = all || updateBaselines || paths.includes("deno.json") || paths.includes(BASELINE);
     const page = whole || paths.some((f) => f.startsWith(PAGE) && f.endsWith(".js"));
-    const scripts = (whole ? files : paths).filter(isNodeScript);
+    // A script's change can break the scripts that import it, so one changed
+    // script checks them all.
+    const scripts = whole || paths.some(isNodeScript) ? files.filter(isNodeScript) : [];
     if (!page && scripts.length === 0) return none("no page module or Node script changed");
     const programs = [];
     if (page) programs.push(readdirSync(join(ROOT, PAGE)).filter((f) => f.endsWith(".js")).map((f) => PAGE + f).filter((f) => !isVendored(f)));
