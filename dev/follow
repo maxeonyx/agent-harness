@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# One tick of a long-lived brain following green main: what the timer
+# `dev/serve NAME PORT --follow CHAT` installs runs every 2 minutes.
+#
+#   dev/follow NAME PORT
+#
+# The brain is harness-NAME.service, serving on PORT. A tick relaunches it
+# onto main's newest commit when that commit's `check` run on main passed,
+# the running build (/view's source) doesn't contain it, and no relaunch
+# of NAME is under way. It relaunches as dev/serve does, with the running
+# build's harness-limb and the brain's own flags, so the judge of the new
+# build never runs its code; merges that land meanwhile go in the next.
+# Until docs/dev-loop.md 3.5 lands, each relaunch folds the whole database
+# twice, so it relaunches at most once an hour.
+#
+# It holds instead, and says why, when:
+# - main's newest commit failed `check`: it stays where it is, since
+#   relaunch takes only a commit that contains all of main;
+# - main's newest commit is marked bad (builds/COMMIT/bad);
+# - its last relaunch onto that commit failed its gate or went back;
+# - the relaunch would be one-way and no PR it brings is labelled
+#   `state-format`, or one is but the relaunch brings other PRs too (a
+#   one-way PR deploys alone, with relaunch's --one-way);
+# - GitHub doesn't have the running build's commit;
+# - a tick of its own fails.
+#
+# Each deploy and each new hold appends a JSON line to
+# ~/.local/state/agent-harness/NAME/deploys.jsonl, times in NZ time:
+#   {"kind":"deploy","commit":..,"from":..,"prs":[..],"merged":..,
+#    "start":..,"end":..,"outcome":"opened"|"went back"|...,"words":..,
+#    "stages":[{"said":..,"start":..,"end":..,"seconds":..}]}
+#   {"kind":"hold","at":..,"key":..,"reason":..}
+# A stage is each step relaunch says; one over STAGE_BUDGET, a relaunch
+# that doesn't open, and each new hold wake the loop's holder, the chat
+# FOLLOW_WAKE of the brain itself (`act PORT say`), once per cause; with
+# no FOLLOW_WAKE it prints what it would say. A say that fails is retried
+# at the next tick. Its own log: journalctl --user -u harness-NAME-follow.
+set -euo pipefail
+
+repo=maxeonyx/agent-harness
+# The ladder's Deploy budget (docs/dev-loop.md) can't hold before 2.4
+# (no build on the VM) and 3.5 (a fold under 2 minutes): a relaunch today
+# builds for about 3 minutes and folds for 50 to 390 s, twice.
+STAGE_BUDGET=600
+# One relaunch an hour, until 3.5 makes a fold cheap.
+SPACING=3600
+
+die() { echo "dev/follow: $*" >&2; exit 1; }
+
+[[ $# -eq 2 ]] || die "usage: dev/follow NAME PORT"
+name=$1 port=$2
+[[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "NAME is lowercase letters, digits and -: $name"
+[[ $port =~ ^[0-9]+$ ]] || die "PORT is a number: $port"
+
+unit=harness-$name.service
+home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
+data=$home/$name
+state=${XDG_STATE_HOME:-$HOME/.local/state}/agent-harness/$name
+log=$state/deploys.jsonl
+mkdir -p "$state"
+touch "$log" "$state/held" "$state/woken"
+
+now() { TZ=Pacific/Auckland date -Iseconds; }
+
+# Say $1 to the holder; fails if the brain doesn't take it.
+say() {
+    if [[ -z ${FOLLOW_WAKE:-} ]]; then
+        echo "would wake the holder (FOLLOW_WAKE is not set) with: $1"
+        return 0
+    fi
+    timeout 10 "$data/build/bin/act" "$port" say "$FOLLOW_WAKE" "From dev/follow $name, not Max: $1" >/dev/null
+}
+
+# Wake the holder with $2 once for the cause $1.
+wake() {
+    grep -Fxq "$1" "$state/woken" && return 0
+    if say "$2"; then echo "$1" >>"$state/woken"; fi
+}
+
+# Hold for the cause $1, saying $2: logged once, and the holder woken once.
+hold() {
+    echo "holds: $2"
+    if ! grep -Fxq "$1" "$state/held"; then
+        jq -nc --arg at "$(now)" --arg key "$1" --arg reason "$2" \
+            '{kind: "hold", at: $at, key: $key, reason: $reason}' >>"$log"
+        echo "$1" >>"$state/held"
+    fi
+    wake "$1" "$name holds its deploy: $2"
+}
+
+# The last deploy line of commit $1, or of any commit with no argument.
+last_deploy() {
+    jq -c --arg c "${1:-}" 'select(.kind == "deploy" and ($c == "" or .commit == $c))' "$log" | tail -n 1
+}
+
+tick() {
+    systemctl --user -q is-active "$unit" || { echo "$unit is not running; nothing to follow"; return 0; }
+    # A relaunch under way, by this follower or anyone, holds its lock.
+    flock -n "$data/relaunch.lock" true || { echo "a relaunch of $name is under way"; return 0; }
+
+    local running main tip merged
+    running=$(curl -sf --max-time 10 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source) ||
+        die "$name's face on port $port didn't answer /view, so which build it runs is unknown"
+    main=$(gh api "repos/$repo/commits/main" --jq '.sha + " " + .commit.committer.date' 2>&1) ||
+        die "can't read $repo's main from GitHub: $main"
+    local sha
+    read -r sha merged <<<"$main"
+    tip=${sha:0:12}
+
+    local run
+    run=$(gh run list -R "$repo" --workflow check.yml --event push --commit "$sha" --limit 1 \
+        --json status,conclusion,url --jq '.[0] // empty')
+    if [[ -z $run || $(jq -r .status <<<"$run") != completed ]]; then
+        echo "main is at $tip, whose check on main hasn't finished"
+        return 0
+    fi
+    if [[ $(jq -r .conclusion <<<"$run") != success ]]; then
+        hold "red $tip" "main's newest commit $tip failed check ($(jq -r .url <<<"$run")), so $name stays on $running. Revert the PR that turned main red first, labelled fixes-main, and fix it after."
+        return 0
+    fi
+
+    # Whether the running build contains main's tip, and the PRs it lacks.
+    local compared status prs
+    if ! compared=$(gh api "repos/$repo/compare/${running%+dirty}...$tip" \
+        --jq '.status, (.commits[].commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n)' 2>&1); then
+        hold "unknown $running" "$name runs $running, which GitHub can't compare with main ($compared), so whether main is in it is unknown. Relaunch it onto main by hand: dev/serve $name $port from a clone at main."
+        return 0
+    fi
+    status=$(head -n 1 <<<"$compared")
+    prs=$(tail -n +2 <<<"$compared" | jq -sc 'map(tonumber)')
+    if [[ $running != *+dirty && ($status == identical || $status == behind) ]]; then
+        echo "$name runs $running, which has main's $tip"
+        return 0
+    fi
+
+    if [[ -e $home/builds/$tip/bad ]]; then
+        hold "bad $tip" "main's newest commit $tip is marked bad ($home/builds/$tip/bad), so $name stays on $running until main moves past it."
+        return 0
+    fi
+    local before
+    before=$(last_deploy "$tip")
+    case $(jq -r '.outcome // empty' <<<"$before") in
+        "failed its gate" | "went back")
+            hold "failed $tip" "its last relaunch onto $tip $(jq -r '.outcome + ": " + .words' <<<"$before") $name stays on $running until main moves past it."
+            return 0
+            ;;
+    esac
+    local last
+    last=$(last_deploy | jq -r .epoch)
+    if (($(date +%s) - ${last:-0} < SPACING)); then
+        echo "main is at $tip; $name relaunched less than an hour ago, so it waits"
+        return 0
+    fi
+
+    # A PR it brings declares a one-way change by its state-format label.
+    local declared=() pr labels
+    for pr in $(jq -r '.[]' <<<"$prs"); do
+        labels=$(gh pr view -R "$repo" "$pr" --json labels --jq '.labels[].name')
+        if grep -Fxq state-format <<<"$labels"; then declared+=("$pr"); fi
+    done
+    local one_way=()
+    if [[ ${#declared[@]} -gt 0 ]]; then
+        if [[ $(jq length <<<"$prs") -gt 1 ]]; then
+            hold "alone $tip" "main at $tip brings the one-way PR #${declared[0]} with others ($(jq -r 'map("#\(.)") | join(" ")' <<<"$prs")), and a one-way PR deploys alone, but relaunch takes only a commit that contains all of main. Decide whether to relaunch $name onto $tip with --one-way by hand."
+            return 0
+        fi
+        one_way=(--one-way)
+    fi
+
+    relaunch "$running" "$tip" "$merged" "$prs" "${one_way[@]}"
+}
+
+# Relaunch from $1 onto $2 (merged at $3, bringing the PRs $4), with any
+# further arguments, logging it.
+relaunch() {
+    local from=$1 tip=$2 merged=$3 prs=$4
+    shift 4
+    local pid limb out=$state/relaunch.out
+    pid=$(systemctl --user show -p MainPID --value "$unit")
+    limb=$(dirname "$(readlink -f "/proc/$pid/exe")")/harness-limb
+    echo "relaunching $name from $from onto $tip"
+    local epoch start
+    epoch=$(date +%s) start=$(now)
+    set +e
+    "$limb" relaunch "$unit" "$tip" "$@" 2>&1 | while IFS= read -r line; do
+        printf '%s\t%s\t%s\n' "$(date +%s)" "$(now)" "$line"
+    done >"$out"
+    set -e
+    local end_epoch end
+    end_epoch=$(date +%s) end=$(now)
+    local entry
+    entry=$(jq -Rsc --arg commit "$tip" --arg from "$from" --argjson prs "$prs" --arg merged "$merged" \
+        --arg start "$start" --arg end "$end" --argjson epoch "$epoch" \
+        --argjson end_epoch "$end_epoch" --arg endiso "$end" '
+        [split("\n")[] | select(length > 0) | split("\t") | {at: (.[0] | tonumber), iso: .[1], said: .[2:] | join("\t")}] as $lines
+        | "^(?<o>refused at rehearsal|failed its gate|opened|went back): (?<w>.*)" as $stage
+        # The last line relaunch says is "STAGE: words", and its words may run on over more lines.
+        | ([range(0; $lines | length) | select($lines[.].said | test($stage))] | last) as $at
+        | (if $at == null then {o: "ended without a stage", w: ($lines | last | .said // "")}
+           else ($lines[$at].said | capture($stage)) as $c
+             | {o: $c.o, w: ([$c.w] + [$lines[$at + 1:][] | .said] | join("\n"))} end) as $ended
+        | {kind: "deploy", commit: $commit, from: $from, prs: $prs, merged: $merged,
+           start: $start, end: $end, epoch: $epoch, outcome: $ended.o, words: $ended.w,
+           stages: [range(0; $lines | length) as $i | $lines[$i] as $l
+             | ($lines[$i + 1] // {at: $end_epoch, iso: $endiso}) as $next
+             | {said: $l.said, start: $l.iso, end: $next.iso, seconds: ($next.at - $l.at)}]}' "$out")
+    echo "$entry" >>"$log"
+
+    local outcome words
+    outcome=$(jq -r .outcome <<<"$entry") words=$(jq -r .words <<<"$entry")
+    jq -r --argjson budget "$STAGE_BUDGET" '.stages[] | select(.seconds > $budget) | "\(.seconds)\t\(.said)"' <<<"$entry" |
+        while IFS=$'\t' read -r seconds said; do
+            wake "slow $tip ${said:0:60}" "relaunching $name onto $tip, a stage took ${seconds} s, over its budget of $STAGE_BUDGET s: $said. Find out why and fix it or track it in docs/todo.md."
+        done
+    case $outcome in
+        opened) echo "$name runs $tip" ;;
+        "refused at rehearsal")
+            if [[ $words == *"would be one-way"* ]]; then
+                hold "one-way $tip" "relaunching $name onto $tip would be one-way, and no PR it brings ($(jq -r 'map("#\(.)") | join(" ")' <<<"$prs")) is labelled state-format: an escape, since CI should have seen it. $words"
+            else
+                wake "refused $tip" "the relaunch of $name onto $tip was refused at rehearsal, so it runs $from; dev/follow tries again in an hour. $words"
+            fi
+            ;;
+        *) wake "$outcome $tip" "the relaunch of $name onto $tip $outcome, so it runs $from until main moves past $tip: $words" ;;
+    esac
+}
+
+# A tick that fails is a hold too, once per kind of failure, so a broken
+# follower reaches the holder rather than only its journal.
+# The subshell keeps errexit on inside it, and die's exit from it.
+err=$state/tick.err
+set +e
+(
+    set -e
+    tick
+) 2>"$err"
+failed=$?
+set -e
+cat "$err" >&2
+if ((failed)); then
+    why=$(tail -n 1 "$err")
+    hold "error $(sed -E 's/[0-9a-f]{7,}|[0-9]+/N/g' <<<"$why")" "a tick of dev/follow failed: $why"
+    exit 1
+fi
