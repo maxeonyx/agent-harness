@@ -7,7 +7,9 @@
 //! the brain's own service, the systemd user unit its settings name
 //! ([`Settings`]). Its `relaunch` tool names its target (`main`,
 //! `previous` or a commit: [`relaunch`]), and refuses in band a commit no
-//! branch has or one that lacks some of `main`, a second relaunch while
+//! branch has, one off `main` that lacks some of it, one on `main` that
+//! doesn't descend from the running build (other than the build before),
+//! a second relaunch while
 //! one is under way, a build that fails its rehearsal, and a one-way
 //! relaunch unless the call says `one_way`: each before anything touches
 //! the live database, since the call's result arrives only after the
@@ -98,7 +100,8 @@ impl ToolSet for Builds {
 `relaunch` moves the brain you run on ({}) onto a target build, and every session, yours included, \
 carries on from the same records on the new build. The target is `main`, the latest commit of the \
 harness's `main`; a commit of any pushed branch that contains all of `main`, so you can relaunch work \
-before it merges; or `previous`, the build this brain ran before the one it runs, to go back. It builds \
+before it merges; a commit of `main` that descends from the running build; or `previous`, the build \
+this brain ran before the one it runs, to go back. It builds \
 and installs a commit, and rehearses it beside the running brain: the new build's gate on a copy of the \
 database, two scratch brains of it making a tool round trip through the running build's limb and its \
 own, and the running build reading back what they wrote. Then the brain stops (its requests in flight \
@@ -212,7 +215,8 @@ fn tool() -> Tool {
     it reached and whether the harness went back.",
         "input_schema": { "type": "object", "properties": {
             "target": { "type": "string", "description": "`main`; a commit of a pushed branch that contains all of \
-    `main`; or `previous`, the build this brain ran before this one." },
+    `main`; a commit of `main` that descends from the running build; or `previous`, the build this brain ran \
+    before this one." },
             "one_way": { "type": "boolean", "description": "Go ahead with a one-way relaunch, one the running build \
     cannot read back. Only when one-way cannot be avoided: a relaunch refused as one-way is a sign to change the \
     design instead." },

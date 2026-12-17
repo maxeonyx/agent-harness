@@ -20,10 +20,12 @@
 //! A target is `main`, `previous` or a commit ([`target`]). A commit is
 //! built in `NAME/source`, the brain's own clone of the harness's
 //! repository ([`UPSTREAM`], cloned there on its first relaunch), with a
-//! target directory of its own, after fetching every branch: so an
-//! unmerged commit can be relaunched once it is pushed, as long as it
-//! contains all of `main`. Nothing merged is undone, except by going back
-//! to `previous` on purpose.
+//! target directory of its own, after fetching every branch. A commit is
+//! taken when it contains all of `main` (so an unmerged commit can be
+//! relaunched once it is pushed), when it is on `main` and descends from
+//! the running build (so a follower can stop short of `main`'s newest
+//! commit), or when it is the build before, to go back ([`allowed`]).
+//! Nothing merged is undone, except by going back on purpose.
 //!
 //! The relaunch from the running build A onto a new build B
 //! ([`relaunch`]), each stage judged by A's code and by what any build
@@ -1043,8 +1045,8 @@ fn clean_commit(clone: &Path) -> Result<String, String> {
 
 /// The installed build `target` names for the brain `old` runs: `main`,
 /// the latest commit of its source's `main`; `previous`, the build it ran
-/// before this one; or a commit of any branch of its source that contains
-/// all of `main`, as a hash or anything else `git rev-parse` reads.
+/// before this one; or a commit of any branch of its source that
+/// [`allowed`] takes, as a hash or anything else `git rev-parse` reads.
 fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
     if target == "previous" {
         return std::fs::canonicalize(old.data().join("previous"))
@@ -1071,14 +1073,43 @@ fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, St
             )
         })?,
     };
-    if !descends(&source, &main, &commit)? {
-        return Err(format!(
-            "{commit} does not contain all of main, which is at {main}: relaunching it would undo \
-             merged work. Merge main into it and push it, or target `main`"
-        ));
-    }
+    allowed(&source, &main, old, &commit)?;
     git(&source, &["checkout", "-q", "--detach", "--force", &commit])?;
     install(&source, say)
+}
+
+/// Whether a relaunch of `old` may take `commit`, with `main` at `main`:
+/// one that contains all of `main`, which undoes nothing merged; one on
+/// `main` that descends from the build `old` runs, which undoes nothing
+/// that runs, so a follower can move to main's newest commit that passed
+/// its checks, or to the commit before a one-way change; or the build
+/// before, to go back. Any other commit would undo merged work.
+fn allowed(source: &Path, main: &str, old: &Running, commit: &str) -> Result<(), String> {
+    if descends(source, main, commit)? {
+        return Ok(());
+    }
+    let on_main = descends(source, commit, main)?;
+    if on_main && descends(source, &old.commit, commit)? {
+        return Ok(());
+    }
+    let previous = std::fs::canonicalize(old.data().join("previous")).ok();
+    if previous.is_some_and(|build| name(&build) == commit) {
+        return Ok(());
+    }
+    Err(if on_main {
+        format!(
+            "{commit} is on main, which is at {main}, but does not descend from {}, which {} \
+             runs: relaunching it would undo work that runs. Target a later commit of main, or \
+             `previous` to go back to the build before",
+            old.commit, old.unit
+        )
+    } else {
+        format!(
+            "{commit} is not on main and does not contain all of main, which is at {main}: \
+             relaunching it would undo merged work. Merge main into it and push it, or target \
+             `main`"
+        )
+    })
 }
 
 /// The brain's source clone, `NAME/source` beside its database, cloned from
