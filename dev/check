@@ -573,8 +573,10 @@ const STEPS = {
   async deps({ all }) {
     if (!all) return none("only with --all, which CI runs");
     // One at a time: both read the dependency tree through cargo's lock.
-    const deny = await run("cargo", ["deny", "--color", "never", "check"]);
-    const machete = await run("cargo", ["machete"]);
+    // Run directly rather than as cargo subcommands, so a missing one says
+    // how to install it rather than cargo's "no such command".
+    const deny = await run("cargo-deny", ["--color", "never", "check"]);
+    const machete = await run("cargo-machete", []);
     const problems = [];
     if (deny.code !== 0) {
       // Each finding's header line; the tree under it is in the full output.
