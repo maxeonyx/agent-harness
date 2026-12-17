@@ -1907,7 +1907,8 @@ impl Task {
             // The wait reads what it names that has landed already, in its
             // output, as it reads what lands while it waits.
             CallEvent::Waits(wait) => {
-                (self.pending).retain(|p| !matches!(p, Input::Background(c) if wait.on.contains(c)));
+                (self.pending)
+                    .retain(|p| !matches!(p, Input::Background(c) if wait.on.contains(c)));
                 Ok(())
             }
             CallEvent::Settled(_) if world.call(id).is_some_and(|c| c.settled.is_some()) => {
