@@ -98,7 +98,11 @@ ln -s "$repo/demos/follow-step/gh" "$fake/bin/gh"
 # Relaunch by hand onto $1, which must be refused.
 refused() {
     local said
-    said=$("$limb" relaunch "$unit" "$1" 2>&1)
+    if said=$("$limb" relaunch "$unit" "$1" 2>&1); then
+        echo "$said"
+        echo "the relaunch onto $1 was not refused" >&2
+        exit 1
+    fi
     echo "$said"
     grep -q '^refused at rehearsal: ' <<<"$said" || { echo "the relaunch onto $1 was not refused" >&2; exit 1; }
 }
