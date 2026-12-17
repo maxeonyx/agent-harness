@@ -9,6 +9,7 @@ import { renderBuilds } from "./builds.js";
 import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { now, past, waker } from "./clock.js";
+import { staged } from "./health.js";
 import { finding, found } from "./newchat.js";
 
 // ─── Drawing the map ───────────────────────────────────────────────────────
@@ -598,20 +599,20 @@ export function refresh() {
   running = (async () => {
     try {
       await landed();
-      const plan = layout(openId, now());
+      const plan = staged("laying out the map", () => layout(openId, now()));
       foldWhenDue.set(foldsAt);
-      if (plan?.waits) { dressNodes(); render(); }
+      if (plan?.waits) { staged("dressing the map", dressNodes); staged("drawing the page", render); }
       if (plan !== null) await plan.ready;
       await landed();
-      const changed = plan !== null && placed(plan);
-      if (!changed) dressNodes();
+      const changed = plan !== null && staged("placing the map", () => placed(plan));
+      if (!changed) staged("dressing the map", dressNodes);
       if (glided.positions !== positions || glided.seam !== seam) {
         glided = { positions, seam };
         glide(null, { T: shownBefore ? 420 : 0 });
       }
       if (changed && framed && !openId) fit(shownBefore, true);
       shownBefore = true;
-      render();
+      staged("drawing the page", render);
     } finally {
       running = null;
     }

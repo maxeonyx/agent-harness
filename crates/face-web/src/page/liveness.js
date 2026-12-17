@@ -6,6 +6,7 @@
 //   "pulse": data was sent or received, at most once per PULSE_MS;
 //   "alive": `alive` changed.
 import { now, waker } from "./clock.js";
+import { count } from "./health.js";
 
 export const liveness = new EventTarget();
 export let alive = false;
@@ -36,4 +37,4 @@ export function sent() { pulse(); }
 export function dropped() { setAlive(false); deadline.set(Infinity); }
 
 const DEAD_MS = 2 * KEEPALIVE_MS + 1000;
-const deadline = waker(() => setAlive(false));
+const deadline = waker(() => { count("link quiet past its deadline"); setAlive(false); });

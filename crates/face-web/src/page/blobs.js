@@ -719,7 +719,9 @@ export function onFrame(step) { steps.add(step); wake(); }
 // nothing until the browser restores it, and then everything is rebuilt.
 export function layer(host) {
   const clip = document.createElement("div"), cv = document.createElement("canvas");
-  const gl = cv.getContext("webgl2", { antialias: false });
+  // Blending alone orders what is drawn: no depth buffer, which would be as
+  // big as the drawing buffer itself.
+  const gl = cv.getContext("webgl2", { antialias: false, depth: false });
   if (!gl) return null;
   clip.style.cssText = "position: absolute; inset: 0; overflow: clip; pointer-events: none; z-index: 1";
   cv.style.cssText = "position: absolute; left: 0; top: 0; width: 100%; height: 100%";
@@ -813,6 +815,15 @@ export function layer(host) {
   // wholly under the cover.
   const inView = (x, y, size, W, H, dpr) => !(x + size < 0 || y + size < 0 || x > W || y > H)
     && !(cover && x >= cover.l * dpr && y >= cover.t * dpr && x + size <= cover.r * dpr && y + size <= cover.b * dpr);
+  // Whether any mark is in view now.
+  const marksShown = () => {
+    const { W, H, dpr } = canvas();
+    for (let j = 0; j < nmarks; j++) {
+      const r = (marks[MARK * j + 2] * cam.k + 2) * dpr, x = (cam.x + marks[MARK * j] * cam.k) * dpr - r, y = (cam.y + marks[MARK * j + 1] * cam.k) * dpr - r;
+      if (inView(x, y, 2 * r, W, H, dpr)) return true;
+    }
+    return false;
+  };
   // Whether blob i is in view now.
   const visible = (i) => { const { W, H, dpr } = canvas(); return W > 0 && H > 0 && placed(i, dpr) && inView(xy[0], xy[1], a.SIZE[i] * dpr, W, H, dpr); };
   const order = []; // the blobs last drawn, by instance
@@ -919,11 +930,7 @@ export function layer(host) {
     // The marks, MARK floats each, as they are now.
     marks(m, n) {
       marks = m; nmarks = n; marksVersion++;
-      const { W, H, dpr } = canvas();
-      for (let j = 0; j < n; j++) {
-        const r = (m[MARK * j + 2] * cam.k + 2) * dpr, x = (cam.x + m[MARK * j] * cam.k) * dpr - r, y = (cam.y + m[MARK * j + 1] * cam.k) * dpr - r;
-        if (inView(x, y, 2 * r, W, H, dpr)) return wake();
-      }
+      if (marksShown()) wake();
     },
     // Whether a blob of session s is in view, so a change to it is seen.
     shows(s) {
@@ -944,7 +951,6 @@ export function layer(host) {
         if (shown !== null) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); shown = null; }
         return false;
       }
-      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       let drawn = 0, moving = false, changed = false;
       const kc = 1 - Math.exp(-dt / .18);
       for (let i = 0; i < count; i++) {
@@ -960,6 +966,11 @@ export function layer(host) {
       const scene = `${W} ${H} ${cam.x} ${cam.y} ${cam.k} ${marksVersion} ${atlasVersion} ${drawn}`;
       if (!changed && shown === scene) return moving;
       shown = scene;
+      // With nothing in view, the drawing buffer is a pixel, cleared: its
+      // memory follows what is shown.
+      const empty = drawn === 0 && !marksShown();
+      if (cv.width !== (empty ? 1 : W) || cv.height !== (empty ? 1 : H)) { cv.width = empty ? 1 : W; cv.height = empty ? 1 : H; }
+      if (empty) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); return moving; }
       let ndots = 0, nsegs = 0;
       for (let o = 0; o < drawn; o++) {
         const i = order[o], b = INST * o;

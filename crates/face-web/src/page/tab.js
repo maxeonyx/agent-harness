@@ -6,6 +6,7 @@ import { viewArrived } from "./main.js";
 import * as liveness from "./liveness.js";
 import { build, keptRows } from "./kept.js";
 import { now, waker } from "./clock.js";
+import { count, measuresWasm, staged } from "./health.js";
 
 // ─── This tab: a replica on the substrate ────────────────────────────────────
 // The tab is the wasm build of harness-face-tab: its own records, kept in
@@ -120,7 +121,7 @@ class Replica {
       io[io.length - 1] = 0x7d; // }
       return tabCall("open");
     };
-    let { ret, out } = opening(rows);
+    let { ret, out } = staged("opening the replica", () => opening(rows));
     if (ret === 0xffffffff && rows) {
       fail("opening on the rows kept from the last open, so this open waits for all the brain's", out.error);
       rows = null;
@@ -169,25 +170,29 @@ class Replica {
     };
     ws.onmessage = (m) => {
       if (this.ws !== ws) return;
+      const arrived = performance.now();
       this.link.received();
       if (!m.data) return; // the brain's keepalive
-      const { out } = tabCall("down", m.data, this.h);
+      count("bytes in", m.data.length);
+      const { out } = staged("applying a frame", () => tabCall("down", m.data, this.h));
       if (out.error) return fail("reading a message from the brain", out.error);
       if (out.live) return liveArrived(out.live.live);
       const fresh = !answered;
       answered = true;
+      if (fresh) count("resyncs");
       this.heard++;
       this.persist();
       this.waiting = this.waiting.filter((w) => {
         const s = this.status(w.n);
         if (s === "pending") return true;
+        if (s !== "included") count("acts refused");
         w.ok(s === "included" ? null : s.refused);
         return false;
       });
-      this.onView?.(fresh);
+      this.onView?.(fresh, arrived);
       reloadIfIdle();
     };
-    ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { setTimeout(() => this.reconnect(), 1000); } };
+    ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { count("reconnects: closed"); setTimeout(() => this.reconnect(), 1000); } };
   }
   // Behind a login such as Cloudflare Access, a link that drops may be a
   // session that expired: the login redirects the brain's requests away.
@@ -203,9 +208,10 @@ class Replica {
   shipUnsent() {
     const { out } = tabCall("unsent", undefined, this.h);
     if (out.restored) return restored(this);
+    if (out.ups.length) count("acts sent again", out.ups.length);
     for (const up of out.ups) this.send(up);
   }
-  send(up) { this.ws?.send(JSON.stringify(up)); this.link.sent(); }
+  send(up) { const text = JSON.stringify(up); this.ws?.send(text); count("bytes out", text.length); this.link.sent(); }
   status(n) { return tabCall("status", undefined, this.h, n).out; }
   // The rows that changed since the last call: `{as_of, set, gone}`.
   changed() {
@@ -258,6 +264,7 @@ export async function boot() {
   const read = keptRows().catch((e) => { fail("reading the rows this device kept, so this open waits for all the brain's", e); return null; });
   const [instance, rows] = await Promise.all([WebAssembly.instantiateStreaming(fetch(new URL("tab.wasm", import.meta.url))), read]);
   wasm = instance.instance.exports;
+  measuresWasm(() => wasm.memory.buffer.byteLength);
   let id = sessionStorage.getItem("replica");
   if (!id || !(await hold(id))) { do id = mintReplica(); while (!(await hold(id))); }
   sessionStorage.setItem("replica", id);
@@ -279,7 +286,7 @@ addEventListener("visibilitychange", () => {
     hiddenAt = now();
     tab?.keepRows();
     reloadIfIdle();
-  } else if (tab?.ws && now() - hiddenAt > 30_000) tab.relink();
+  } else if (tab?.ws && now() - hiddenAt > 30_000) { count("reconnects: sleep"); tab.relink(); }
 });
 // A closed tab's replica, whose lock is free: ship what it had not, then
 // forget it, so nothing typed in a tab that was closed offline is lost.
