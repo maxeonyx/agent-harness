@@ -31,7 +31,7 @@ use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
-use harness_core::task::{Context, Outcome, Phase, Task};
+use harness_core::task::{Context, Input, Outcome, Phase, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
@@ -633,9 +633,11 @@ pub enum Waiting {
     Holds(String),
 }
 
-/// What a `wait` by `owner` asks for: the running background calls its
-/// input names, or all of them, which may be none, when it waits for words;
-/// or, when what it names has landed already, to return at once.
+/// What a `wait` by `owner` asks for: the background calls its input names,
+/// or all of them, which may be none, when it waits for words; or, when
+/// what it names has landed and reached it already, to return at once. A
+/// call that has landed but whose result has not reached it yet is waited
+/// on, so the wait returns that result at once.
 pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let until = match value["until"].as_str() {
@@ -643,29 +645,44 @@ pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String
         Some("all") => Until::All,
         Some(other) => return Err(format!("`until` is `any` or `all`, not `{other}`")),
     };
+    let unread: Vec<CallId> = (owner.pending.iter())
+        .filter_map(|p| match p {
+            Input::Background(call) => Some(*call),
+            _ => None,
+        })
+        .collect();
     let (mut on, mut landed) = (Vec::new(), Vec::new());
     match &value["on"] {
         // Naming nothing is waiting on all of it: a wait for words alone
-        // while work runs would outlast the work.
-        Value::Null => on.clone_from(&owner.background),
-        Value::Array(names) if names.is_empty() => on.clone_from(&owner.background),
+        // while work runs, or while a result waits unread, would outlast
+        // the work.
+        Value::Null => on = [&unread[..], &owner.background[..]].concat(),
+        Value::Array(names) if names.is_empty() => {
+            on = [&unread[..], &owner.background[..]].concat();
+        }
         Value::Array(names) => {
             for n in names {
                 let n = n.as_str().ok_or("`on` must be a list of names")?;
                 match named(state, owner, n) {
                     Some(call) => on.push(call),
-                    None => landed.push(
-                        settled(state, owner, n)
-                            .ok_or(format!("you have no background call named `{n}`"))?,
-                    ),
+                    None => {
+                        let call = settled(state, owner, n)
+                            .ok_or(format!("you have no background call named `{n}`"))?;
+                        match unread.contains(&call) {
+                            true => on.push(call),
+                            false => landed.push(call),
+                        }
+                    }
                 }
             }
         }
         _ => return Err("`on` must be a list of names".into()),
     }
     on.dedup();
-    // With nothing running, it waits for words alone.
-    if landed.is_empty() || (!on.is_empty() && until == Until::All) {
+    // With nothing running or unread, it waits for words alone. With an
+    // unread result among what it names, it holds at once and returns it.
+    let fresh = on.iter().any(|c| unread.contains(c));
+    if landed.is_empty() || fresh || (!on.is_empty() && until == Until::All) {
         return Ok(Waiting::On(Wait { on, until }));
     }
     let names = |calls: &[CallId]| -> String {
