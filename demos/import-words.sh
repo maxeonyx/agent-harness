@@ -71,7 +71,7 @@ printf '%s' "${said_3:0:half}" >>"$a"
 said_4=$(entry $sid_b b1 2026-12-08T01:00:00.000Z user human false '"Carry on from where we were."')
 printf '%s\n' "$said_1" "$said_2" "$said_4" >"$b"
 
-cargo build -q --release -p harness-limb-machine
+cargo build --locked -q --release -p harness-limb-machine
 offer=$(jq -cn --arg p "$projects" '{projects: $p, machine: "demo-box"}')
 up() { drive up scripted --offer "transcripts=$offer" >/dev/null; }
 up

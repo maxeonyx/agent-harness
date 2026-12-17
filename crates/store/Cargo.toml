@@ -13,3 +13,6 @@ serde_json = "1"
 
 [dev-dependencies]
 ciborium = "0.2.2"
+
+[lints]
+workspace = true

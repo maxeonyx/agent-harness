@@ -10,7 +10,7 @@
 # which changes nothing. On a copy of the home brain (`dev/snapshot home
 # FILE`), run the dry run alone:
 #
-#   cargo run -q --release -p harness-store --example values -- FILE
+#   cargo run --locked -q --release -p harness-store --example values -- FILE
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 drive() { node dev/drive.mjs "$1" --brain seeds "${@:2}"; }
@@ -24,6 +24,6 @@ drive up
 grep '^fold:' "$at/brain.log"
 drive down
 sqlite3 -readonly "$at/brain.sqlite" "SELECT 'seed at ' || n || ' by ' || build || ': ' || length(state) || ' bytes' FROM seed"
-cargo run -q --release -p harness-store --example values -- "$at/brain.sqlite"
+cargo run --locked -q --release -p harness-store --example values -- "$at/brain.sqlite"
 drive down --wipe
 rm -r "$at-work"

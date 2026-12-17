@@ -17,7 +17,7 @@ drive() { node dev/drive.mjs "$1" --brain take-back "${@:2}"; }
 at=.drive.ignore/take-back
 drive down --wipe >/dev/null
 drive up >/dev/null
-cargo build -q --release -p harness-brain --example act
+cargo build --locked -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@"; }
 task() { curl -s "http://127.0.0.1:$port/view" | jq --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }

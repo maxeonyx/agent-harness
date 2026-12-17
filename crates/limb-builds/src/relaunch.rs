@@ -1142,6 +1142,7 @@ fn stage(clone: &Path, commit: &str, staging: &Path) -> Result<(), String> {
         .current_dir(clone)
         .args([
             "build",
+            "--locked",
             "--release",
             "--workspace",
             "--bins",

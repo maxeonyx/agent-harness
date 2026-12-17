@@ -10,3 +10,6 @@ ciborium = "0.2.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[lints]
+workspace = true

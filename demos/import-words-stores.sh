@@ -44,7 +44,7 @@ drive() { node dev/drive.mjs "$1" --brain words-stores "${@:2}"; }
 at=.drive.ignore/words-stores
 trap 'drive down' EXIT
 drive down --wipe >/dev/null
-cargo build -q -p harness-limb-machine
+cargo build --locked -q -p harness-limb-machine
 
 root=$PWD/$at/stores
 rm -rf "$root"

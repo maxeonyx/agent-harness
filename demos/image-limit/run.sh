@@ -33,7 +33,7 @@ body = {"model": "claude-haiku-5-5", "max_tokens": 50, "system": system, "messag
 json.dump(body, open(f"{root}/raw.json", "w"))
 EOF
 echo "== the 21 images sent as they are"
-cargo run -q -p harness-provider --bin harness-api -- POST /v1/messages "$root/raw.json" 2>/dev/null || true
+cargo run --locked -q -p harness-provider --bin harness-api -- POST /v1/messages "$root/raw.json" 2>/dev/null || true
 echo
 echo
 echo "== the same images read through the harness"

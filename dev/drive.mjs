@@ -176,7 +176,7 @@ async function up(brain, args) {
   const roles = flag("--roles", "a directory")[1] ?? path.join(repo, "roles");
   if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
   const model = args[0] ?? "scripted";
-  execFileSync("cargo", ["build", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
+  execFileSync("cargo", ["build", "--locked", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
   await stop(brain);
   fs.mkdirSync(brain.file("state"), { recursive: true });
   const log = brain.file("brain.log");

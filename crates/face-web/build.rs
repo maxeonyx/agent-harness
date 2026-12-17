@@ -15,7 +15,13 @@ fn main() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target = out.join("tab");
     let status = Command::new(cargo)
-        .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
+        .args([
+            "build",
+            "--locked",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+        ])
         .arg("--manifest-path")
         .arg(tab.join("Cargo.toml"))
         .arg("--target-dir")
@@ -32,8 +38,7 @@ fn main() {
         .expect("cargo runs");
     assert!(
         status.success(),
-        "building the tab for wasm32 failed; is the target installed? \
-         rustup target add wasm32-unknown-unknown"
+        "building the tab for wasm32 failed: cargo's errors are above"
     );
     let wasm = target.join("wasm32-unknown-unknown/release/harness_face_tab.wasm");
     std::fs::copy(&wasm, out.join("tab.wasm")).expect("the tab's wasm was built");

@@ -22,7 +22,7 @@ drive() { node dev/drive.mjs "$1" --brain stop-interrupt "${@:2}"; }
 at=.drive.ignore/stop-interrupt
 drive down --wipe >/dev/null
 drive up >/dev/null
-cargo build -q --release -p harness-brain --example act
+cargo build --locked -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@"; }
 kind() { curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id) | .waiting.kind'; }

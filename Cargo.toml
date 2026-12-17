@@ -5,3 +5,12 @@ members = ["crates/*"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
+
+# Each crate takes these with `[lints] workspace = true`. A crate with
+# stricter lints can't extend them (cargo refuses both in one crate), so
+# it repeats them in its own table.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

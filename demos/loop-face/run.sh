@@ -27,7 +27,7 @@ B=loop-face at=.drive.ignore/loop-face shots=${SHOTS:-demos/loop-face/shots.igno
 drive() { node dev/drive.mjs "$1" --brain "$B" "${@:2}"; }
 drive down --wipe >/dev/null
 drive up >/dev/null
-cargo build -q --release -p harness-brain --example act
+cargo build --locked -q --release -p harness-brain --example act
 port=$(cat "$at/port")
 act() { target/release/examples/act "$port" "$@"; }
 mkdir -p "$at/work" "$shots"

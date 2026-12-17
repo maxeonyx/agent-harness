@@ -9,7 +9,7 @@
 # ~/.cache/ms-playwright. Prints each exchange, then the keeper's log.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-cargo build -q -p harness-edge
+cargo build --locked -q -p harness-edge
 shell=$(ls -d ~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell | sort -V | tail -1)
 dir=$PWD/target/edge-keeper
 rm -rf "$dir"

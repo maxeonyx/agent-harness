@@ -434,14 +434,15 @@ fn read_wav(path: &Path) -> Result<Vec<u8>, String> {
     }
     let mut at = 12;
     let mut format_ok = false;
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     while at + 8 <= bytes.len() {
         let id = &bytes[at..at + 4];
-        let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        let len = u32_at(&bytes, at + 4) as usize;
         let body = &bytes[at + 8..(at + 8 + len).min(bytes.len())];
         match id {
             b"fmt " if body.len() >= 16 => {
                 let field = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
-                let rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
+                let rate = u32_at(body, 4);
                 format_ok = field(0) == 1 && field(2) == 1 && rate == 16_000 && field(14) == 16;
             }
             b"data" if format_ok => return Ok(body.to_vec()),

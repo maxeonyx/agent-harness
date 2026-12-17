@@ -38,7 +38,7 @@ at=.drive.ignore/outside
 trap 'drive down' EXIT
 drive down --wipe
 
-cargo build -q --release -p harness-limb-machine --example reader-limb
+cargo build --locked -q --release -p harness-limb-machine --example reader-limb
 mkdir -p "$at/limbs"
 ln -sf "$PWD/target/release/examples/reader-limb" "$at/limbs/harness-limb"
 inbox=$PWD/$at/inbox.jsonl
