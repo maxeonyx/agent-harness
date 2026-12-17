@@ -35,8 +35,8 @@
 // it. The face serves the page from crates/face-web/src/page as it is on disk
 // (`--page`), so an edit to the page shows on reload, with no rebuild.
 // `--sample WAV` gives the page a recording to dictate, and `--login DB`
-// the claude.ai login in DB rather than the home brain's (the brain's
-// flags): an empty database is a brain that is signed out. `--roles DIR`
+// the claude.ai login in DB rather than the machine's (the brain's
+// flags): an empty or missing database is a brain that is signed out. `--roles DIR`
 // defines its roles from DIR rather than this clone's roles/, so a demo can
 // change one while it runs. `--browser SET=REACH`, repeatable, is the
 // brain's: a browser tool set of its limb; so are `--offer SET=CONFIG`,

@@ -469,7 +469,7 @@ fn rehearse_in(
         let theirs = said.lines().find_map(|l| l.strip_prefix("signed in: "));
         let ours = match next_login {
             Some(db) => Ok(Login::at(PathBuf::from(db))),
-            None => Login::home(),
+            None => Login::shared(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME")),
         }
         .and_then(|login| login.signed_in())
         .map(|signed_in| if signed_in { "yes" } else { "no" })
