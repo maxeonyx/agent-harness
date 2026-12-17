@@ -5,6 +5,7 @@
 // is taken for dead. Subscribe with `liveness.addEventListener`:
 //   "pulse": data was sent or received, at most once per PULSE_MS;
 //   "alive": `alive` changed.
+// Shown as "behind" while a statement of what the tab shows waits unanswered.
 import { now, waker } from "./clock.js";
 import { count } from "./health.js";
 
@@ -35,6 +36,8 @@ function pulse() {
 export function received() { const heard = now(); setAlive(true); pulse(); deadline.set(heard + DEAD_MS); }
 export function sent() { pulse(); }
 export function dropped() { setAlive(false); deadline.set(Infinity); }
+// The view is behind: the brain has not answered what the tab said it shows.
+export function behind(on) { document.getElementById("link").classList.toggle("behind", on); }
 
 const DEAD_MS = 2 * KEEPALIVE_MS + 1000;
 const deadline = waker(() => { count("link quiet past its deadline"); setAlive(false); });

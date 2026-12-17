@@ -1,6 +1,8 @@
 import { fail } from "./base.js";
 import { render } from "./draw.js";
-import { liveArrived } from "./log.js";
+import { liveArrived, liveHeld, liveReset } from "./log.js";
+import { NEW, openId } from "./card.js";
+import { unfolded } from "./map.js";
 import { holding, restoreLocal } from "./compose.js";
 import { viewArrived } from "./main.js";
 import * as liveness from "./liveness.js";
@@ -39,8 +41,10 @@ function reloadIfIdle() {
 // The face's wiring. Read again each time the tab links, since a brain that
 // was checking a build (`checking`, its commit) holds what Max sends until one opens.
 // A brain that resumes links (`hold`) is told first what the tab holds; a link
-// made before it was heard, or to a brain rolled back, gets a whole view.
-export let can = { dictation: false, sample: false, checking: null, build: null, hold: false };
+// made before it was heard, or to a brain rolled back, gets a whole view. A
+// brain that cuts what it sends to what the tab shows (`focus`) is told that
+// as the tab links and as it changes; one that does not sends everything.
+export let can = { dictation: false, sample: false, checking: null, build: null, hold: false, focus: false };
 const wire = () => fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).then((c) => {
   can = c;
   if (c.build && c.build !== build) { stale = true; reloadIfIdle(); }
@@ -103,7 +107,10 @@ async function forget(replica) {
 // hears the link's traffic: the main tab's is the page's liveness.
 const unheard = { received() {}, sent() {}, dropped() {} };
 class Replica {
-  constructor(id, handle, onView, link) { this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); this.heard = 0; }
+  constructor(id, handle, onView, link) {
+    this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); this.heard = 0;
+    this.frames = []; this.stated = 0; this.asked = null; this.unread = 0; this.unreadAt = 0;
+  }
   // `rows`: the bytes of the rows a tab kept (`keepRows`), which the tab
   // holds and says it holds as it links. Rows the wasm cannot read are not
   // held.
@@ -157,28 +164,71 @@ class Replica {
   }
   // A link's messages count only while it is this replica's link. Its first
   // rows are the brain's answer to a new link: a whole view, or the step that
-  // answers the rows the tab said it holds.
+  // answers the rows the tab said it holds. The frames that arrive before the
+  // next animation frame are applied together, then (`apply`); at once while
+  // the page is hidden, when none comes.
   connect() {
-    const hold = can.hold === true;
-    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}${hold ? "&hold" : ""}`);
-    let answered = false;
+    const hold = can.hold === true, focus = can.focus === true;
+    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}${hold ? "&hold" : ""}${focus ? "&focus" : ""}`);
+    this.frames = [];
+    this.focusing = focus;
+    this.answered = false;
+    this.asked = null;
+    this.unreadable = false;
     ws.onopen = () => {
       this.link.received();
       if (hold) { ws.send(dec.decode(tabBytes("hold", this.h))); this.link.sent(); }
+      if (focus) this.state(); else this.answer(); // a brain that cuts nothing is never behind
       this.shipUnsent();
       if (this === tab) wire();
     };
     ws.onmessage = (m) => {
       if (this.ws !== ws) return;
-      const arrived = performance.now();
       this.link.received();
       if (!m.data) return; // the brain's keepalive
       count("bytes in", m.data.length);
-      const { out } = staged("applying a frame", () => tabCall("down", m.data, this.h));
-      if (out.error) return fail("reading a message from the brain", out.error);
-      if (out.live) return liveArrived(out.live.live);
-      const fresh = !answered;
-      answered = true;
+      if (!this.frames.length) {
+        this.arrived = performance.now();
+        if (document.hidden) setTimeout(() => this.apply(ws));
+        else requestAnimationFrame(() => this.apply(ws));
+      }
+      this.frames.push(m.data);
+    };
+    ws.onclose = () => {
+      this.link.dropped();
+      if (this.ws !== ws) return;
+      clearTimeout(this.behind); clearTimeout(this.lost); // linking again states it again
+      count("reconnects: closed");
+      setTimeout(() => this.reconnect(), 1000);
+    };
+  }
+  // The frames that arrived, written straight into the tab's buffer as one
+  // JSON array: one copy from the socket's strings into the wasm.
+  apply(ws) {
+    const frames = this.frames;
+    this.frames = [];
+    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || !frames.length) return; // a link put off reads no more
+    const room = frames.reduce((n, f) => n + 3 * f.length + 1, 1);
+    const at = wasm.io(room), io = new Uint8Array(wasm.memory.buffer, at, room);
+    io[0] = 0x5b; // [
+    let len = 1;
+    frames.forEach((f, i) => {
+      if (i) io[len++] = 0x2c; // ,
+      len += enc.encodeInto(f, io.subarray(len)).written;
+    });
+    io[len++] = 0x5d; // ]
+    const { out } = staged("applying frames", () => tabCall("down", undefined, this.h, len));
+    if (out.error) return fail("reading messages from the brain", out.error);
+    for (const e of out.errors) fail("reading a message from the brain", e);
+    if (out.errors.length) this.unreadable = true;
+    const fresh = out.rows && !this.answered;
+    if (out.rows) this.answered = true;
+    if (this === tab) {
+      if (fresh) liveReset(!this.focusing);
+      for (const l of out.live) if (!liveArrived(l)) { count("reconnects: a gap in live text"); return this.relink(); }
+    }
+    if (out.answers !== null && out.answers >= this.asked) this.answer();
+    if (out.rows) {
       if (fresh) count("resyncs");
       this.heard++;
       this.persist();
@@ -189,10 +239,56 @@ class Replica {
         w.ok(s === "included" ? null : s.refused);
         return false;
       });
-      this.onView?.(fresh, arrived);
+      this.onView?.(this.arrived);
       reloadIfIdle();
-    };
-    ws.onclose = () => { this.link.dropped(); if (this.ws === ws) { count("reconnects: closed"); setTimeout(() => this.reconnect(), 1000); } };
+    }
+    // A step followed rows this tab doesn't hold: linking again says which it does.
+    if (out.missed) { count("reconnects: a missed step"); this.relink(); }
+  }
+  // A link with a frame the tab couldn't read relinks later: the steps after
+  // that frame miss, and the answer it carried may never come. A brain on a
+  // later build sends what this build can't read on every fold, and the tab
+  // reloads onto that build once Max is idle; meanwhile each link waits
+  // twice as long as the last, up to a minute, rather than resyncing on
+  // every fold. A minute with every frame read starts over from a second.
+  relinkLater(old) {
+    if (now() - this.unreadAt > 60_000) this.unread = 0;
+    this.unreadAt = now();
+    const wait = Math.min(1000 * 2 ** this.unread++, 60_000);
+    count("links put off: an unreadable frame");
+    old.onclose = null;
+    old.close();
+    clearTimeout(this.behind); clearTimeout(this.lost);
+    this.link.dropped();
+    clearTimeout(this.later);
+    this.later = setTimeout(() => { if (this.ws === old) this.connect(); }, wait);
+  }
+  // Tell the brain what this replica shows (core's `Focus`) and how much of
+  // each stream it holds. The step that answers names the statement's number;
+  // with none by 1 s the main tab shows its view behind, and by 5 s it links
+  // afresh, which states it again. A hidden page runs no timers, so it
+  // waits on nothing: the brain pings it.
+  state() {
+    if (this.ws?.readyState !== WebSocket.OPEN || !this.focusing) return;
+    const main = this === tab, visible = main && !document.hidden;
+    const focus = main
+      ? { visible, task: openId && openId !== NEW ? openId : null, unfolded: [...unfolded] }
+      : { visible: false, task: null, unfolded: [] };
+    const n = ++this.stated;
+    this.send({ Want: { n, want: { focus, held: main ? liveHeld() : [] } } });
+    count("focus stated");
+    if (this.asked === null) this.asked = n;
+    if (!visible) return;
+    this.asked = n;
+    const ws = this.ws;
+    clearTimeout(this.behind); clearTimeout(this.lost);
+    this.behind = setTimeout(() => { if (this.ws === ws) this.link.behind?.(true); }, 1000);
+    this.lost = setTimeout(() => { if (this.ws === ws) { count("reconnects: focus unanswered"); this.relink(); } }, 5000);
+  }
+  answer() {
+    this.asked = null;
+    clearTimeout(this.behind); clearTimeout(this.lost);
+    this.link.behind?.(false);
   }
   // Behind a login such as Cloudflare Access, a link that drops may be a
   // session that expired: the login redirects the brain's requests away.
@@ -200,11 +296,23 @@ class Replica {
   async reconnect() {
     const probe = await fetch("/wiring", { redirect: "manual", cache: "no-store" }).catch(() => null);
     if (probe?.type === "opaqueredirect" || probe?.status === 401 || probe?.status === 403) return location.reload();
+    // The brain may be another build now (a relaunch, or a rollback): link as it can.
+    if (probe?.ok) can = await probe.json().catch(() => can);
     if (this.ws) this.connect();
   }
   // Link afresh, without waiting for the old link to be seen to drop.
-  relink() { const old = this.ws; old.onclose = null; this.connect(); old.close(); }
-  close() { const ws = this.ws; this.ws = null; ws?.close(); tabCall("close", undefined, this.h); }
+  // What arrived on the old link is taken in first: the new one is told it is held.
+  relink() {
+    const old = this.ws;
+    old.onclose = null;
+    this.apply(old);
+    if (this.ws !== old) return; // what arrived had a gap, and relinked
+    if (this.unreadable) return this.relinkLater(old);
+    clearTimeout(this.behind); clearTimeout(this.lost); // still behind until the new link answers
+    this.connect();
+    old.close();
+  }
+  close() { const ws = this.ws; this.ws = null; this.answer(); ws?.close(); tabCall("close", undefined, this.h); }
   shipUnsent() {
     const { out } = tabCall("unsent", undefined, this.h);
     if (out.restored) return restored(this);
@@ -272,7 +380,7 @@ export async function boot() {
   keeper();
   restoreLocal();
   // Reading the kept rows was a long task: the map is drawn in the next.
-  if (tab.held && rows.ours) { await new Promise((ok) => setTimeout(ok)); viewArrived(false); }
+  if (tab.held && rows.ours) { await new Promise((ok) => setTimeout(ok)); viewArrived(); }
   await wired;
   tab.connect();
   adoptOrphans();
@@ -286,8 +394,11 @@ addEventListener("visibilitychange", () => {
     hiddenAt = now();
     tab?.keepRows();
     reloadIfIdle();
-  } else if (tab?.ws && now() - hiddenAt > 30_000) { count("reconnects: sleep"); tab.relink(); }
+  } else if (tab?.ws && now() - hiddenAt > 30_000) { count("reconnects: sleep"); tab.relink(); return; }
+  tab?.state();
 });
+// What this tab shows changed: a card opened or closed, a project unfolded.
+export function focusMoved() { tab?.state(); }
 // A closed tab's replica, whose lock is free: ship what it had not, then
 // forget it, so nothing typed in a tab that was closed offline is lost.
 async function adoptOrphans() {

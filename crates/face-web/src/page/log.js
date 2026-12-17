@@ -1159,16 +1159,42 @@ function stick(change) {
 }
 
 // A request streaming, or a command printing: neither is a fact. Each
-// arrives on the link as live pieces, all of them again after a reconnect.
+// arrives on the link as pieces of the stream's text from a byte offset, for
+// the streams of the open card alone; the tab says what it holds of each as
+// it links, so a relink sends only the rest (`liveHeld`). A stream's text is
+// kept while the card that shows it is open. A brain from before pieces
+// sends every stream's chunks, all of them again after a relink: appended.
 const pieces = new Map(), watchers = new Map();
+const utf8 = new TextEncoder(), text8 = new TextDecoder();
+// Takes in a piece; false if it starts past what is held, so text is missing.
 export function liveArrived(l) {
-  const [kind] = Object.keys(l), key = `${kind}:${l[kind].call}`;
-  const text = (pieces.get(key) || "") + l[kind].chunk;
-  pieces.set(key, text);
-  watchers.get(key)?.(text);
+  if (!l.stream) {
+    const [kind] = Object.keys(l), key = `${kind}:${l[kind].call}`;
+    const text = (pieces.get(key)?.text || "") + l[kind].chunk;
+    pieces.set(key, { text });
+    watchers.get(key)?.(text);
+    return true;
+  }
+  const { stream, at, chunk } = l, [kind] = Object.keys(stream.running), key = `${kind}:${stream.running[kind]}`;
+  let p = pieces.get(key);
+  if (p?.stream?.attempt !== stream.attempt) pieces.set(key, p = { stream, bytes: 0, text: "" }); // a new run starts afresh
+  if (at > p.bytes) return false;
+  const bytes = utf8.encode(chunk);
+  if (at + bytes.length <= p.bytes) return true;
+  p.text += at === p.bytes ? chunk : text8.decode(bytes.subarray(p.bytes - at));
+  p.bytes = at + bytes.length;
+  watchers.get(key)?.(p.text);
+  return true;
 }
-export function liveReset() { pieces.clear(); for (const f of watchers.values()) f(""); }
-function watch(key, f) { watchers.set(key, f); f(pieces.get(key) || ""); }
+// How much of each stream the tab holds: `[stream, bytes]`.
+export const liveHeld = () => [...pieces.values()].filter((p) => p.stream).map((p) => [p.stream, p.bytes]);
+// A whole view on a new link. A brain before pieces sends every chunk again,
+// so all the text held goes (`all`, the text of pieces too, after a rollback
+// mid-stream); one that sends pieces carries on from what the tab holds.
+export function liveReset(all) {
+  for (const [key, p] of pieces) if (all || !p.stream) { pieces.delete(key); watchers.get(key)?.(""); }
+}
+function watch(key, f) { watchers.set(key, f); f(pieces.get(key)?.text || ""); }
 let modelStream = null;
 const callStreams = new Set();
 function followModel(call) {
@@ -1200,7 +1226,7 @@ function followCall(c, row) {
   callStreams.add(c.id);
   watch(`Call:${c.id}`, (raw) => { blobSession.packet(); stick(() => { out.textContent = screen(raw); }); });
 }
-export function stopFollowing() { stopModel(); for (const id of callStreams) watchers.delete(`Call:${id}`); callStreams.clear(); }
+export function stopFollowing() { stopModel(); for (const id of callStreams) watchers.delete(`Call:${id}`); callStreams.clear(); pieces.clear(); }
 // A command's output as a terminal would leave it: only the last screenful.
 function screen(raw) {
   const lines = raw.replace(/\r\n/g, "\n").split("\n").map((l) => l.slice(l.lastIndexOf("\r") + 1));
