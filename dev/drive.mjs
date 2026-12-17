@@ -43,6 +43,14 @@
 // any other set, and `--limbs DIR`, the harness-limb its limb runs. `--cap FIVE_HOUR/WEEK` is the brain's: how full
 // the plan's windows may get before every task waits.
 //
+// Every command fails, printing the lines, on trouble in the brain's log
+// since any command last looked: a page error, a panic, the provider's
+// refusal (the scripted model refuses as the API does), or another error
+// line (`dev/log-lines.mjs` says which lines are ordinary). A demo that
+// makes one on purpose names it with `--allow REGEX`, repeatable, which
+// goes anywhere. `down` fails too on a defunct child of any process of the
+// brain's, and on one that did not end in 15 s of SIGTERM (demos/end.sh).
+//
 // `chat` starts a chat as Max does at a tab, with no browser (the `act`
 // example): in ROLE, working in DIR or in no directory, with WORDS as
 // its mandate, and prints its id. `say` sends a chat WORDS as Max's next
@@ -82,8 +90,10 @@
 //
 // It fails, with a screenshot in .drive.ignore/NAME/failed.png, the
 // page's errors and its console, at the first step that cannot be done,
-// the first wait that times out (60 s unless --timeout), and the first
-// exception the page throws. Every run keeps its whole log, each console
+// the first wait that times out (60 s unless --timeout), the first
+// exception the page throws, the first page error the brain logs (a tab
+// reports the errors it handles), and the first control without an
+// accessible name, checked once the page links and after each step. Every run keeps its whole log, each console
 // line and exception timed against each step, in .drive.ignore/NAME/page.log
 // (or --log FILE). Its Chromium ends with it, killed or not.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -92,6 +102,8 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+
+import { classify } from "./log-lines.mjs";
 
 const repo = path.resolve(import.meta.dirname, "..");
 
@@ -139,10 +151,82 @@ async function stop(brain) {
 }
 
 // End every process carrying the brain's mark: the brain, its limbs, any
-// Chromium a page run left.
+// Chromium a page run left. What did not end when asked, and had to be
+// killed, each a line.
 function end(brain) {
-  execFileSync(path.join(repo, "demos/end.sh"), [brain.mark], { stdio: "inherit" });
+  const r = spawnSync(path.join(repo, "demos/end.sh"), [brain.mark], { encoding: "utf8" });
+  if (r.status !== 0 && r.status !== 1) fail(`demos/end.sh: ${r.error?.message ?? `exit ${r.status}`}: ${r.stderr}`);
+  return r.stdout.split("\n").filter(Boolean);
 }
+
+// Each process now: its pid, command, state and parent, from /proc.
+function processes() {
+  return fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d)).flatMap((pid) => {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      // The command is in parentheses, and may hold spaces and parentheses.
+      const [state, ppid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return [{ pid: Number(pid), comm: stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")")), state, ppid: Number(ppid) }];
+    } catch { return []; } // gone since the listing
+  });
+}
+
+const marked = (brain, pid) => {
+  try { return fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`${brain.mark}=1`); } catch { return false; }
+};
+
+// The defunct children of the brain's processes: each a line. A child that
+// has just ended is defunct until its parent reaps it, so only one still
+// defunct a second later counts.
+async function defunct(brain) {
+  const now = () => {
+    const all = processes();
+    const ours = new Set(all.filter((p) => marked(brain, p.pid)).map((p) => p.pid));
+    return all.filter((p) => p.state === "Z" && ours.has(p.ppid));
+  };
+  const first = now();
+  if (first.length === 0) return [];
+  await sleep(1000);
+  const still = new Set(now().map((p) => p.pid));
+  return first.filter((p) => still.has(p.pid)).map((p) => `defunct: pid ${p.pid} (${p.comm}), a child of ${p.ppid} (${fs.readFileSync(`/proc/${p.ppid}/cmdline`, "utf8").replaceAll("\0", " ").trim()})`);
+}
+
+// What its log says went wrong since the last look, by this command or
+// another: each line once, as `kind: line`, a panic with its message. A
+// line is trouble when it is a page error, a panic, the provider's
+// refusal or an error line (`dev/log-lines.mjs`), and no `--allow` matches
+// it. A task's failure is `settle`'s to report, and the provider's 5xx a
+// demo's to drive.
+const TROUBLE = new Set(["page error", "panic", "refusal", "error line"]);
+const allowed = [];
+function trouble(brain) {
+  const log = brain.file("brain.log");
+  if (!fs.existsSync(log)) return [];
+  const fd = fs.openSync(log, "r");
+  const size = fs.fstatSync(fd).size;
+  // A log shorter than what was read is a new one.
+  const checked = Number(brain.read("checked") ?? 0);
+  const from = checked > size ? 0 : checked;
+  const buf = Buffer.alloc(size - from);
+  fs.readSync(fd, buf, 0, buf.length, from);
+  fs.closeSync(fd);
+  // Up to the last whole line; the rest is for the next look.
+  const whole = buf.lastIndexOf(0x0a) + 1;
+  const lines = buf.subarray(0, whole).toString("utf8").split("\n");
+  fs.writeFileSync(brain.file("checked"), `${from + whole}\n`);
+  return lines.flatMap((text, i) => {
+    const c = classify(text, lines[i + 1]);
+    if (!TROUBLE.has(c?.kind) || allowed.some((a) => a.test(text))) return [];
+    return [`${c.kind}: ${text}${c.kind === "panic" ? `\n    ${lines[i + 1] ?? ""}` : ""}`];
+  });
+}
+
+function noTrouble(brain) {
+  const found = trouble(brain);
+  if (found.length > 0) fail(saidInLog(brain, found));
+}
+
+const saidInLog = (brain, found) => `the brain's log (${brain.file("brain.log")}) says:\n  ${found.join("\n  ")}`;
 
 const tail = (text, n) => text.trimEnd().split("\n").slice(-n).join("\n");
 const listening = (port) => new Promise((r) => {
@@ -180,6 +264,8 @@ async function up(brain, args) {
   if (args.length > 1) fail("usage: up [MODEL] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
   const model = args[0] ?? "scripted";
   execFileSync("cargo", ["build", "--locked", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
+  // What its last life wrote since the last look, a crash's panic included.
+  noTrouble(brain);
   await stop(brain);
   fs.mkdirSync(brain.file("state"), { recursive: true });
   const log = brain.file("brain.log");
@@ -262,10 +348,17 @@ function detached([program, ...args], env, log) {
   return { pid: child.pid, exited: () => status };
 }
 
-function down(brain, wipe) {
+// The brain and everything of its ended. It fails, naming each, on a
+// defunct child of any of its processes, a process that had to be killed
+// for not ending when asked, and trouble in its log.
+async function down(brain, wipe) {
+  const wrong = await defunct(brain);
   systemctl("stop", brain.unit);
-  end(brain);
+  wrong.push(...end(brain).map((line) => `left behind: ${line}`));
+  const found = trouble(brain);
   if (wipe) fs.rmSync(brain.dir, { recursive: true, force: true });
+  if (found.length > 0) wrong.push(saidInLog(brain, found));
+  if (wrong.length > 0) fail(`brain ${brain.name} went down, but:\n${wrong.join("\n")}`);
 }
 
 // ─── A chat, from the brain ───────────────────────────────────────────────
@@ -351,6 +444,7 @@ async function settle(brain, id) {
   const deadline = Date.now() + timeout;
   for (;;) {
     const { task: t } = await task(brain, id);
+    noTrouble(brain);
     const failed = t.trouble || t.outcome?.kind === "failed" || t.waiting?.failed?.length > 0;
     if (failed) fail(`${id}: ${state(t)}`);
     if (t.waiting?.kind === "max" || t.waiting?.kind === "done") return t;
@@ -497,8 +591,26 @@ class Browser {
     return "value" in r.result ? r.result.value : r.result.description;
   }
 
+  // The page threw, or the brain logged trouble: a page error a tab
+  // reported, a panic.
   check() {
     if (this.errors.length > 0) fail("the page threw");
+    noTrouble(this.brain);
+  }
+
+  // Every control on the page has a name assistive technology can read
+  // out (CDP's accessibility tree): fails, showing each that has none.
+  async named() {
+    const { nodes } = await this.send("Accessibility.getFullAXTree");
+    const nameless = nodes.filter((n) => !n.ignored && CONTROLS.has(n.role?.value) && !n.name?.value?.trim());
+    if (nameless.length === 0) return;
+    const shown = await Promise.all(nameless.slice(0, 10).map(async (n) => {
+      const { object } = await this.send("DOM.resolveNode", { backendNodeId: n.backendDOMNodeId });
+      const { result } = await this.send("Runtime.callFunctionOn", { objectId: object.objectId, returnByValue: true,
+        functionDeclaration: "function () { return this.outerHTML.slice(0, 300); }" });
+      return `${n.role.value}: ${result.value}`;
+    }));
+    fail(`${nameless.length} control(s) with no accessible name:\n  ${shown.join("\n  ")}`);
   }
 
   async until(what, test) {
@@ -612,6 +724,10 @@ function described(d) {
   return (d.exception?.description ?? d.exception?.value ?? d.text) + where;
 }
 
+// The roles of what Max can operate, each of which needs a name.
+const CONTROLS = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio", "switch", "combobox", "listbox",
+  "menuitem", "menuitemcheckbox", "menuitemradio", "option", "slider", "spinbutton", "tab", "treeitem"]);
+
 let timeout = 60_000;
 // The element `CSS`, `CSS @N` or `CSS @last` names among the visible
 // matches, as a JS expression: undefined if there is none.
@@ -695,10 +811,12 @@ async function page(brain, args) {
   try {
     await b.send("Page.navigate", { url: `http://127.0.0.1:${port}/` });
     await b.until("the page to link to the brain", `document.querySelector("#link")?.className === ""`);
+    await b.named();
     for (const [name, step, words] of plan) {
       at = [name, ...words.map((w) => JSON.stringify(w))].join(" ");
       b.note(`» ${at}`);
       await step(b, ...words);
+      await b.named();
     }
   } catch (e) {
     if (!(e instanceof Failed)) throw e;
@@ -718,14 +836,17 @@ async function page(brain, args) {
   }
 }
 
-// `--brain NAME` and `--timeout S` go anywhere; the rest is the command's.
+// `--brain NAME`, `--timeout S` and `--allow REGEX` go anywhere; the rest
+// is the command's.
 const args = process.argv.slice(2);
 const option = (flag) => {
   const at = args.indexOf(flag);
   return at < 0 ? undefined : args.splice(at, 2)[1] ?? fail(`${flag} needs a value`);
 };
+let brain;
 try {
-  const brain = brainOf(option("--brain") ?? "test");
+  brain = brainOf(option("--brain") ?? "test");
+  for (let a; (a = option("--allow")) !== undefined;) allowed.push(new RegExp(a));
   const seconds = option("--timeout");
   if (seconds !== undefined) timeout = Number(seconds) * 1000;
   const [command, ...rest] = args;
@@ -734,12 +855,19 @@ try {
   else if (command === "say") await say(brain, rest);
   else if (command === "settle") console.log(state(await settle(brain, rest[0] ?? fail("usage: settle CHAT"))));
   else if (command === "log") await log(brain, rest[0] ?? fail("usage: log CHAT [--full]"), rest[1] === "--full");
-  else if (command === "down") down(brain, rest[0] === "--wipe");
+  else if (command === "down") await down(brain, rest[0] === "--wipe");
   else if (command === "page") await page(brain, rest);
   else fail(`usage: node dev/drive.mjs up|chat|say|settle|log|page|down [--brain NAME] ... (see the top of dev/drive.mjs)`);
 } catch (e) {
   if (!(e instanceof Failed)) throw e;
   console.error(e.message);
+  process.exitCode = 1;
+}
+// Whatever the command did, and whether or not it failed, what the
+// brain's log says went wrong while it ran fails it too.
+const found = brain === undefined ? [] : trouble(brain);
+if (found.length > 0) {
+  console.error(saidInLog(brain, found));
   process.exitCode = 1;
 }
 // Exit once what was printed has been written: a pipe takes it in
