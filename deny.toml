@@ -1,0 +1,51 @@
+# cargo deny check: what the dependency tree may hold. dev/check's `deps`
+# step runs it with --all, which is what CI runs.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every RustSec advisory fails: a vulnerability, an unmaintained crate or a
+# yanked version. An exception goes in `ignore` with the advisory's id and why.
+yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0292", reason = "imbl-sized-chunks: a double drop only when an element's Drop panics, and no element type here panics in Drop. The fix needs imbl 7 in harness-core (docs/todo.md)." },
+  { id = "RUSTSEC-2026-0459", reason = "bundled SQLite: exposed only when opening a database and -wal a less trusted party wrote, and the harness opens only its own. The fix needs rusqlite 0.41 (docs/todo.md)." },
+]
+
+[licenses]
+# The repo is MIT and public, so a dependency's licence must let it be
+# shipped under MIT. These are the licences the tree used when this was
+# written; a new one is a decision, made here in a PR.
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "ISC",
+  "LGPL-2.1-or-later",
+  "MIT",
+  "MIT-0",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "deny"
+
+[bans]
+# Two versions of one crate compile twice: printed, not failed, for whoever
+# next touches the dependency to fold.
+multiple-versions = "warn"
+# The workspace's path dependencies carry no version, which cargo-deny calls a
+# wildcard; a registry dependency always has one in Cargo.lock.
+wildcards = "allow"
+
+[sources]
+# Only crates.io: a git or other registry dependency is a decision, made here.
+unknown-registry = "deny"
+unknown-git = "deny"

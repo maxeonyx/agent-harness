@@ -3,7 +3,8 @@
 //
 //   dev/check                     what the branch changes against its merge
 //                                 base with origin/main, plus uncommitted work
-//   dev/check --all               everything (what CI runs)
+//   dev/check --all               everything (what CI runs), and `deps`:
+//                                 cargo deny check and cargo machete
 //   dev/check --update-baselines  rewrite dev/check.baseline to today's counts;
 //                                 a count that grows shows under `weakened`
 //
@@ -33,7 +34,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PAGE = "crates/face-web/src/page/";
 const BASELINE = "dev/check.baseline";
-const INSTALL = "nix profile install nixpkgs#deno nixpkgs#shellcheck nixpkgs#gitleaks";
+const INSTALL = "nix profile install nixpkgs#deno nixpkgs#shellcheck nixpkgs#gitleaks nixpkgs#cargo-deny nixpkgs#cargo-machete";
 
 // Seconds each step should take warm; a step over it is shown, not failed.
 const BUDGETS = {
@@ -45,6 +46,7 @@ const BUDGETS = {
   literals: 2,
   secrets: 15,
   names: 2,
+  deps: 30,
 };
 
 // Codes that are always wrong in the page: a name, export or module that
@@ -309,7 +311,7 @@ const WEAKENING = [
   { test: (l) => l.file.endsWith(".rs") && /#!?\[\s*(allow|expect)\s*\(/.test(l.text), what: "a lint allowed" },
   { test: (l) => l.file.endsWith(".rs") && /#\[\s*ignore\b/.test(l.text), what: "a test ignored" },
   { test: (l) => /(^|\/)Cargo\.toml$/.test(l.file) && /=\s*(\{[^}]*level\s*=\s*)?"(allow|warn)"/.test(l.text), what: "a lint level lowered" },
-  { test: (l) => ["clippy.toml", "rustfmt.toml", "deno.json", ".gitleaks.toml", ".gitleaksignore"].includes(l.file), what: "a checker's configuration changed" },
+  { test: (l) => ["clippy.toml", "rustfmt.toml", "deno.json", "deny.toml", ".gitleaks.toml", ".gitleaksignore"].includes(l.file), what: "a checker's configuration changed" },
   { test: (l) => /deno-lint-ignore|eslint-disable/.test(l.text), what: "a JS lint ignored" },
   { test: (l) => /@ts-(ignore|expect-error|nocheck)/.test(l.text), what: "a type error ignored" },
   { test: (l) => /shellcheck\s+disable/.test(l.text), what: "a shellcheck rule disabled" },
@@ -563,6 +565,25 @@ const STEPS = {
     problems.push(...PLANNED.filter((p) => existsSync(join(ROOT, p))).map((p) => `dev/check: ${p} exists now, so remove it from PLANNED`));
     problems.push(...demosAgainstRows(readText("demos/README.md") ?? "", files));
     return result(problems);
+  },
+
+  // The dependency tree against deny.toml, and dependencies no crate uses.
+  // Only with --all: it fetches the advisory database, and an advisory
+  // published today would fail a change that didn't touch a dependency.
+  async deps({ all }) {
+    if (!all) return none("only with --all, which CI runs");
+    // One at a time: both read the dependency tree through cargo's lock.
+    const deny = await run("cargo", ["deny", "--color", "never", "check"]);
+    const machete = await run("cargo", ["machete"]);
+    const problems = [];
+    if (deny.code !== 0) {
+      // Each finding's header line; the tree under it is in the full output.
+      const found = deny.err.split("\n").filter((l) => /^error(\[[\w-]+\])?:/.test(l));
+      problems.push(...(found.length > 0 ? found : [deny.err.trim().split("\n").slice(-20).join("\n")]), "cargo deny check shows each with its dependency path");
+    }
+    if (machete.code !== 0) problems.push((machete.out + machete.err).trim());
+    const duplicates = deny.err.split("\n").filter((l) => /^warning\[duplicate\]/.test(l)).length;
+    return result(problems, `${duplicates} crates compiled at two versions (cargo deny check bans lists them)`);
   },
 };
 
