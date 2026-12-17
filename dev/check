@@ -222,6 +222,12 @@ function parseTypeErrors(output) {
   let current;
   for (const line of output.split("\n")) {
     const head = line.match(/^(TS\d+) \[ERROR\]: (.*)$/);
+    // Related information ("The last overload is declared here") comes as its own
+    // line, its message indented: it belongs to the diagnostic before it.
+    if (head !== null && /^\s/.test(head[2])) {
+      current = { related: true };
+      continue;
+    }
     if (head !== null) {
       current = { code: head[1], message: head[2] };
       found.push(current);
