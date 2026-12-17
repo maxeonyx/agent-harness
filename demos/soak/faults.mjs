@@ -14,8 +14,6 @@ import net from "node:net";
 
 // How long `delay` holds each message, in order.
 export const DELAY_MS = 2000;
-// `drop` drops every DROP_EVERYth message with something in it.
-const DROP_EVERY = 3;
 
 // The rows a link has handed its tab, by key, each as the brain's JSON.
 export class Mirror {
@@ -52,7 +50,7 @@ function frame(b) {
 export async function proxy(target) {
   const mirrors = new Map(); // replica → Mirror
   const links = new Set();
-  let mode = null, dropped = 0, cutting = null;
+  let mode = null, cutting = null;
   const counts = { delivered: 0, dropped: 0, duplicated: 0, cut: 0 };
 
   // A link's downward messages, queued in order, each due at `at`.
@@ -106,7 +104,7 @@ export async function proxy(target) {
         if (!f.fin) continue;
         const bytes = Buffer.concat(parts), text = opcode === 1 ? Buffer.concat(parts.map((p) => frame(p).payload)).toString("utf8") : null;
         parts = [];
-        if (mode === "drop" && text !== null && text.length > 0 && ++dropped % DROP_EVERY === 0) { counts.dropped++; continue; }
+        if (mode === "drop" && text?.startsWith('{"Step"')) { counts.dropped++; continue; }
         const at = mode === "hold" ? Infinity : mode === "delay" ? Date.now() + DELAY_MS : Date.now();
         queue.push({ at, bytes, text });
       }
@@ -128,16 +126,18 @@ export async function proxy(target) {
       else link(client, brain, replica);
     });
   });
-  await new Promise((ok, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", ok); });
+  await new Promise((ok, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", () => ok(undefined)); });
 
   return {
-    port: server.address().port,
+    port: /** @type {net.AddressInfo} */ (server.address()).port,
     counts,
     // The rows the newest replica's tab was handed: the tab's own, in a
     // soak with one tab.
     tab: () => [...mirrors.values()].at(-1) ?? null,
-    // `null` (pass), "drop", "duplicate", "delay" or "hold" (nothing goes
-    // down, as through a sleep), from the next message on. Leaving
+    // `null` (pass), "drop" (every Step, while the stream's text and the
+    // keepalives go on, so the link looks well), "duplicate", "delay" or
+    // "hold" (nothing goes down, as through a sleep), from the next
+    // message on. Leaving
     // `hold` sends what it held at once, in order.
     set(m) {
       if (mode === "hold") for (const l of links) { for (const q of l.queue) q.at = Date.now(); l.pump(); }

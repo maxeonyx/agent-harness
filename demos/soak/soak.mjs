@@ -115,6 +115,7 @@ if (args.length) die(`unknown: ${args.join(" ")}`);
 if (tab && !url) die("--tab needs --url TEXT: which of its pages to read");
 
 const budgets = [];
+/** @param {number | "-"} limit */
 function budget(what, value, unit, limit = "-") {
   budgets.push({ what, value, unit, limit });
   console.log(`budget ${what} ${Number.isInteger(value) ? value : value.toFixed(2)} ${unit} ${limit}`);
@@ -188,15 +189,22 @@ async function brain() {
 // The rows `tab` holds that a fresh tab doesn't, or holds otherwise, as
 // `KEY: why`: a new link straight to the brain is the fresh tab, and the
 // two are compared at the first time both hold rows as of the same time.
-async function rowsOff(tab, s = 30) {
+// A tab that holds none in `s` seconds is behind for good, since a fresh
+// link answers at once: then its rows are compared with the fresh tab's
+// anyway, and its time is one more difference.
+async function rowsOff(tab, s = 10) {
   const fresh = new Mirror();
-  const ws = new WebSocket(`ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}`);
+  const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}`;
+  const ws = new WebSocket(url);
   ws.onmessage = (m) => { if (m.data.length > 0) fresh.apply(m.data); };
   let check, timer;
   try {
     return await new Promise((ok, fail) => {
-      timer = setTimeout(() => fail(new Error(`in ${s} s the tab (rows as of ${tab.asOf}) and a fresh link (as of ${fresh.asOf}) never held rows as of the same time, so they could not be compared`)), s * 1000);
-      ws.onerror = (e) => fail(new Error(`a fresh link to the brain failed: ${e.message}`));
+      timer = setTimeout(() => {
+        if (fresh.asOf === null) return fail(new Error(`a fresh link to the brain sent no rows in ${s} s, so the tab's could not be compared with them`));
+        ok([`as of: the tab ${tab.asOf}, a fresh tab ${fresh.asOf}`, ...differences(tab.rows, fresh.rows)]);
+      }, s * 1000);
+      ws.onerror = () => fail(new Error(`a fresh link to the brain, ${url}, failed`));
       check = () => { if (fresh.asOf !== null && fresh.asOf === tab.asOf) ok(differences(tab.rows, fresh.rows)); };
       tab.listeners.add(check);
       fresh.listeners.add(check);
@@ -428,6 +436,7 @@ async function quick(browser, t, probe) {
   budget("usage-tick-bytes", Math.max(0, used - plain), "bytes", 1000);
 
   console.log("faults on the link, each through a turn:");
+  /** @param {string} fault @param {() => Promise<void>} why @param {number | "-"} limit */
   const through = async (fault, why, limit = 0) => {
     const t0 = Date.now();
     const turn = (async () => { await drive("say", probe, `Fault ${fault}.\nsay through`); await settle(probe, 120); })();
@@ -445,9 +454,15 @@ async function quick(browser, t, probe) {
   // page waits before taking its link for dead (liveness.js).
   await through("sleep", async () => {
     link0.set("hold");
+    // DevTools' own scripts run in a frozen page; its timers don't.
+    await evaluate(t.S, "window.__ticks = 0; window.__ticker = setInterval(() => __ticks++, 100)");
     await t.S("Page.setWebLifecycleState", { state: "frozen" });
+    const from = await evaluate(t.S, "__ticks");
     await wait(30_000);
+    const ticked = (await evaluate(t.S, "__ticks")) - from;
+    if (ticked > 0) throw new Error(`the page's timer fired ${ticked} times while frozen (Page.setWebLifecycleState), so the sleep fault froze nothing`);
     await t.S("Page.setWebLifecycleState", { state: "active" });
+    await evaluate(t.S, "clearInterval(__ticker)");
   });
   await through("drop", async () => { link0.set("drop"); await wait(5000); }, "-");
   await through("cut", async () => { await link0.cut(); await wait(3000); });
