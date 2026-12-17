@@ -641,15 +641,16 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
     /// own: for an embedding about to stop, whose next start of this build
     /// then folds nothing. It takes as long as encoding and writing the
     /// whole state, and the caller waits. Not written when it holds no
-    /// record of its own yet, or when the state does not encode, which is
-    /// the error: the records are the truth.
+    /// record of its own yet or its newest one already kept a seed (every
+    /// [`SEED_EVERY`]), or when the state does not encode, which is the
+    /// error: the records are the truth.
     pub fn seed(&mut self) -> Result<(), String>
     where
         St::Error: std::fmt::Display,
     {
         // Its own records are numbered from 1.
         let n = self.next - 1;
-        if n == 0 {
+        if n == 0 || n.is_multiple_of(SEED_EVERY) {
             return Ok(());
         }
         let bytes = encode(&self.working).map_err(|e| format!("its state does not encode: {e}"))?;
