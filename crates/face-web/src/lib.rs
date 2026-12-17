@@ -43,8 +43,8 @@
 //! ending at that entry, read off the fold ([`State::context`]) with the
 //! bytes each entry names from the [`Source`], and when each response was
 //! sent and ended and the context it was sent with. A query names which of
-//! its entries (`range`): a tab following a chat asks for those after the
-//! last it holds, so a new entry costs its own bytes, and a compaction that
+//! its entries (`range`): a tab asks for those after the start (`?after=`)
+//! when it holds none, then for those after the last it holds, so a new entry costs its own bytes, and a compaction that
 //! leaves that entry behind answers with the tail, marked as a reset. The
 //! root's system prompt and tools, drawn only when opened, come by
 //! reference, fetched from `/value/<value>`. A task's context as it is now
@@ -884,6 +884,18 @@ impl<S: Source> Face<S> {
         let entries: Vec<Value> = chain
             .into_iter()
             .map(|(id, entry, (mut response, params))| match entry {
+                Entry::Root(root) if range.none() => {
+                    let text = |v| {
+                        (self.source.value(v)).map(|b| String::from_utf8_lossy(&b).into_owned())
+                    };
+                    json!({
+                        "id": id.to_string(),
+                        "role": "root",
+                        "model": root.model,
+                        "system": text(root.system),
+                        "tools": text(root.tools),
+                    })
+                }
                 Entry::Root(root) => {
                     let tools = self.source.value(root.tools);
                     let count = (tools.as_deref())
@@ -913,6 +925,15 @@ impl<S: Source> Face<S> {
                 }
             })
             .collect();
+        // A request naming no range comes from a tab on a build before
+        // ranges, still open across the relaunch onto this one: it reads the
+        // whole context as a bare array, the root's values inline. Delete
+        // this, and `Range::none`, in the first PR after this shape has been
+        // live through one relaunch of `home`, by when no such tab is left.
+        if range.none() {
+            let body = serde_json::to_vec(&entries).expect("a JSON value serialises");
+            return http::respond(stream, "application/json", &body, Body::Output);
+        }
         let body = json!({
             "at": span.entries.start,
             "length": span.length,

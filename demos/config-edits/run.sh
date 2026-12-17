@@ -17,7 +17,7 @@ index() { # whether a chat's root offers `check`
   local view head system
   view=$(curl -s "http://127.0.0.1:$port/view")
   head=$(jq -r ".rows[\"task:$1\"].Task.head" <<<"$view")
-  system=$(curl -s "http://127.0.0.1:$port/context/$head" | jq -r '.entries[0].system.value')
+  system=$(curl -s "http://127.0.0.1:$port/context/$head?after=" | jq -r '.entries[0].system.value')
   if curl -s "http://127.0.0.1:$port/value/$system" | grep -q 'check: When work'; then
     echo "$2: its root offers check"
   else

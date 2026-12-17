@@ -65,7 +65,7 @@ await sleep(1500);
 
 const view = await (await fetch(`${base}/view`)).json();
 const task = Object.values(view.rows).map((r) => r.Task).find((t) => t?.id === chat);
-const { entries: context } = await (await fetch(`${base}/context/${task.head}`)).json();
+const { entries: context } = await (await fetch(`${base}/context/${task.head}?after=`)).json();
 const seen = await ev(`(() => {
   const log = document.querySelector("#panel .log"), text = log.innerText;
   return {

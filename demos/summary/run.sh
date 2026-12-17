@@ -19,7 +19,7 @@ mkdir -p "$dir"
 port=$(cat .drive.ignore/$b/port)
 tools() {
   local at
-  at=$(curl -s "http://127.0.0.1:$port/context/$1" | jq -r '.entries[0].tools.value')
+  at=$(curl -s "http://127.0.0.1:$port/context/$1?after=" | jq -r '.entries[0].tools.value')
   curl -s "http://127.0.0.1:$port/value/$at" | jq -r 'map(select(.input_schema)) | .[].name'
 }
 probe=$(node dev/drive.mjs chat --brain $b orchestrator "$dir" "say Listed.")

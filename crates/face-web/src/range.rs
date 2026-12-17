@@ -13,9 +13,11 @@ use std::ops;
 use harness_core::context::EntryId;
 
 /// `?after=ENTRY`, `?before=ENTRY` or `?around=ENTRY`, at most one, and
-/// `limit=N`: the most entries to answer with. With no entry, the tail.
+/// `limit=N`: the most entries to answer with. `?after=` naming no entry
+/// counts from the context's start; with no entry at all, the tail.
 pub struct Range {
-    from: Option<(Side, EntryId)>,
+    /// The side, and the entry counted from: none for the context's start.
+    from: Option<(Side, Option<EntryId>)>,
     limit: Option<usize>,
 }
 
@@ -65,7 +67,11 @@ impl Range {
                     continue;
                 }
             };
-            match value.parse() {
+            let entry = match (side, value) {
+                (Side::After, "") => Ok(None),
+                _ => value.parse().map(Some),
+            };
+            match entry {
                 Ok(_) if range.from.is_some() => {
                     wrong.push(format!("{name}={value} is a second entry to count from"));
                 }
@@ -76,11 +82,18 @@ impl Range {
         match wrong.is_empty() {
             true => Ok(range),
             false => Err(format!(
-                "A context is read as ?after=, ?before= or ?around= one of its entries, \
-                 and limit= at most so many of them; this request's query has: {}",
+                "A context is read as ?after=, ?before= or ?around= one of its entries \
+                 (?after= alone: from its start), and limit= at most so many of them; \
+                 this request's query has: {}",
                 wrong.join("; ")
             )),
         }
+    }
+
+    /// Whether the request named no range at all: what a page from a build
+    /// before ranges asks, which is answered in the shape it reads.
+    pub fn none(&self) -> bool {
+        self.from.is_none() && self.limit.is_none()
     }
 
     /// Where the range lies in the context whose entries are `ids`, root
@@ -96,6 +109,10 @@ impl Range {
         let tail = length - limit..length;
         let Some((side, entry)) = self.from else {
             return span(tail, false);
+        };
+        let Some(entry) = entry else {
+            // `?after=` alone: after the start, so from the root on.
+            return span(0..limit, false);
         };
         let Some(at) = ids.iter().position(|id| *id == entry) else {
             return span(tail, true);

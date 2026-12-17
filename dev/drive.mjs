@@ -372,7 +372,7 @@ async function log(brain, id, full) {
   };
   const indent = (text) => text.replaceAll("\n", "\n    ");
   console.log(`${t.id} "${t.name}": ${t.role} on ${t.tuning?.model ?? "?"}${t.workdir ? ` in ${t.workdir}` : ""}`);
-  const chain = t.head ? (await get(brain, `/context/${t.head}`)).entries : [];
+  const chain = t.head ? (await get(brain, `/context/${t.head}?after=`)).entries : [];
   for (const entry of chain.slice(1)) {
     const blocks = JSON.parse(entry.content);
     blocks.forEach((b, i) => {

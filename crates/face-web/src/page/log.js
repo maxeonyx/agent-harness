@@ -35,8 +35,11 @@ async function read(head, held) {
   const earlier = await held;
   const last = earlier?.[earlier.length - 1].id;
   const doing = `loading the context ending at ${head}`;
-  const got = await getJson(`/context/${head}${last === undefined ? "" : `?after=${last}`}`, doing, null, { cache: "no-store" });
+  const got = await getJson(`/context/${head}?after=${last ?? ""}`, doing, null, { cache: "no-store" });
   if (!got) return null;
+  // A brain on a build before ranges answers any read with the whole
+  // context, as an array.
+  if (Array.isArray(got)) return got;
   const whole = last === undefined || got.reset;
   const at = whole ? 0 : earlier.length;
   if (got.at !== at || got.at + got.entries.length !== got.length) {
@@ -284,7 +287,8 @@ function exactEntry(into, e) {
 }
 // The root's system prompt and tools, which come by reference: fetched when
 // shown, and kept only as what draws them.
-const rootValues = (e) => Promise.all([e.system, e.tools].map((v) =>
+// A brain on a build before that sends them inline, as text.
+const rootValues = (e) => Promise.all([e.system, e.tools].map((v) => typeof v?.value !== "string" ? v ?? "" :
   fetch(`/value/${v.value}`, { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status} for value ${v.value}`); return r.text(); })));
 
 export function blocksOf(e) {
@@ -401,7 +405,7 @@ function entry(s, into, e, _index, t, parent, only) {
 // by its name and the first line of what it says it does, opened to the rest
 // and its parameters.
 function rootEntry(e) {
-  const d = fold(el("span", "what", `System prompt and ${e.tools.count ?? "its"} tools`), el("span", "n", modelName(e.model)));
+  const d = fold(el("span", "what", `System prompt and ${e.tools?.count ?? "its"} tools`), el("span", "n", modelName(e.model)));
   // Folded it shows only its head, so the rest is fetched and drawn the first time it opens.
   let drawn = false;
   $(".head", d).addEventListener("click", () => {

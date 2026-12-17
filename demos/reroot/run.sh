@@ -17,7 +17,7 @@ trap 'drive down' EXIT
 drive down --wipe
 drive up --roles "$dir/roles"
 port=$(cat "$at/port")
-context() { curl -s "http://127.0.0.1:$port/context/$1"; }
+context() { curl -s "http://127.0.0.1:$port/context/$1?after="; }
 # The root's prompt, and each user message's harness lines.
 root() { curl -s "http://127.0.0.1:$port/value/$(context "$1" | jq -r '.entries[0].system.value')" | jq -r 'map(.text) | join("\n")' | grep -c 'rerooted' || true; }
 said() { context "$1" | jq -r '.entries[] | select(.role == "user") | .content | fromjson? // [] | .[] | .text? // empty' | grep -o "$2" || true; }

@@ -5,7 +5,7 @@ set -euo pipefail
 port=$1
 c() { curl -sS "http://127.0.0.1:$port$1"; }
 head=$(c /view | jq -r '.rows[] | .Task // empty | select(.owner == null) | .head')
-c "/context/$head" | jq -r '.entries[] |
+c "/context/$head?after=" | jq -r '.entries[] |
   if .role == "root" then "root      \(.model)"
   else
     (.content | fromjson? // []) as $blocks |

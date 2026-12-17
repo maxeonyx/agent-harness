@@ -19,7 +19,7 @@ id() { view | jq -r --arg n "$1" '.rows | to_entries[] | select(.value.Task.name
 # offers `open_chat`, and whether its system prompt has the facing text.
 root() {
   local at value
-  at=$(curl -s "http://127.0.0.1:$port/context/$1" | jq -c '.entries[0]')
+  at=$(curl -s "http://127.0.0.1:$port/context/$1?after=" | jq -c '.entries[0]')
   value() { curl -s "http://127.0.0.1:$port/value/$(jq -r ".$1.value" <<<"$at")"; }
   jq -cn --arg who "$2" --argjson tools "$(value tools)" --rawfile system <(value system) '
     ($tools | map(.name)) as $tools
@@ -43,7 +43,7 @@ for n in "$chat" builder twin helper; do
 done
 echo
 echo "== the facing text in Max's chat's root"
-curl -s "http://127.0.0.1:$port/value/$(curl -s "http://127.0.0.1:$port/context/$chat" | jq -r '.entries[0].system.value')" | jq -r '
+curl -s "http://127.0.0.1:$port/value/$(curl -s "http://127.0.0.1:$port/context/$chat?after=" | jq -r '.entries[0].system.value')" | jq -r '
     map(.text) | join("\n\n") | split("\n\n")[] | select(test("Max.s\\. End|talk to him as you go"))'
 echo
 echo "end it with: node dev/drive.mjs down --brain $b"

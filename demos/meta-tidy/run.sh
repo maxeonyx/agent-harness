@@ -58,7 +58,7 @@ PY
 chat=$(drive chat orchestrator "$repo" "$mandate")
 drive settle "$chat" --timeout 90 >/dev/null
 port=$(cat .drive.ignore/meta-tidy/port)
-context() { curl -s "http://127.0.0.1:$port/context/$1"; }
+context() { curl -s "http://127.0.0.1:$port/context/$1?after="; }
 # The root's system prompt or tools (WHICH) of task $1, which come by reference.
 root() { curl -s "http://127.0.0.1:$port/value/$(context "$1" | jq -r ".entries[0].$2.value")"; }
 first=$(context "$chat" | grep -o 'max-[0-9a-f]\{8\}' | head -1)

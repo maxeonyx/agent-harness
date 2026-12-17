@@ -42,7 +42,7 @@ drive settle "$chat" >/dev/null
 now=$(head_of "$chat")
 
 echo "== a new entry costs its own bytes"
-whole=$(get "/context/$now")
+whole=$(get "/context/$now?after=")
 after=$(get "/context/$now?after=$before")
 n=$(jq '.length' <<<"$whole")
 echo "  the whole context: $n entries, $(wc -c <<<"$whole") bytes"
@@ -76,12 +76,12 @@ echo "== a compacted chat resets cleanly"
 compacting=$(drive chat chat "$dir" 'tool bash {"command": "echo step one"}
 tool compact_and_continue {"carry": "Step one done.\nsay Step one is done."}')
 drive settle "$compacting" >/dev/null
-old=$(get "/context/$compacting" | jq -r '.entries | map(select(.by // [] | any(.by == "compacted"))) | .[0].by | map(select(.by == "compacted")) | .[0].from')
+old=$(get "/context/$compacting?after=" | jq -r '.entries | map(select(.by // [] | any(.by == "compacted"))) | .[0].by | map(select(.by == "compacted")) | .[0].from')
 [ "$old" != null ] || fail "chat $compacting did not compact"
 new=$(head_of "$compacting")
 reset=$(get "/context/$new?after=$old")
 echo "  ?after= the head it compacted away from: $(jq -c '{at, length, reset, entries: (.entries | length)}' <<<"$reset")"
-jq -e --argjson w "$(get "/context/$new")" '.reset and .at == 0 and .entries == $w.entries' <<<"$reset" >/dev/null \
+jq -e --argjson w "$(get "/context/$new?after=")" '.reset and .at == 0 and .entries == $w.entries' <<<"$reset" >/dev/null \
   || fail "?after= a head the compaction left is not the new context whole, marked reset"
 
 echo "== agent output is never stored"

@@ -19,9 +19,9 @@ drive settle "$chat" --timeout 300 >/dev/null
 drive log "$chat"
 face=http://127.0.0.1:$port
 echo "== the line in the agent's system prompt"
-curl -s "$face/value/$(curl -s "$face/context/$chat" | jq -r '.entries[0].system.value')" | grep -o "To read another agent's work[^\"]*"
+curl -s "$face/value/$(curl -s "$face/context/$chat?after=" | jq -r '.entries[0].system.value')" | grep -o "To read another agent's work[^\"]*"
 echo "== curl -s '$face/find?q=codeword+is'"
 curl -s "$face/find?q=codeword+is" | jq -c '.[]'
 alpha=$(curl -s "$face/find?q=codeword+is" | jq -r 'map(select(.snippet.after | test("^ [0-9]+$"))) | .[0].task')
-echo "== curl -s $face/context/$alpha, its last entry"
-curl -s "$face/context/$alpha" | jq -c '.entries[-1] | {role, content}'
+echo "== curl -s $face/context/$alpha?after=, its last entry"
+curl -s "$face/context/$alpha?after=" | jq -c '.entries[-1] | {role, content}'
