@@ -1,0 +1,139 @@
+# The gate off Max's machine: dev/check --all, and the release build relaunch
+# makes, on every pull request's head commit and every push to main. Branch
+# protection on main requires both jobs, and main-green (main-green.yml).
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A newer push to a PR cancels its older run. Each push to main runs to the
+# end, since main-green reads main's newest finished run.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # The commit checked: a PR's head, not the merge GitHub makes of it, so the
+  # result and the build belong to a commit that exists on the branch.
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          # dev/check compares with origin/main, and its secrets step reads all of history.
+          fetch-depth: 0
+      - name: Install the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          # The version dev/check.baseline was written with.
+          deno-version: 2.9.7
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3,cargo-machete@0.10.1,shellcheck@0.11.0
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf gitleaks.tar.gz -C "$RUNNER_TEMP/bin" gitleaks
+          rm gitleaks.tar.gz
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check
+          # Keyed on Cargo.lock and the toolchain; main writes it, PRs read it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: dev/check --all
+        run: |
+          start=$(date +%s)
+          set +e
+          dev/check --all 2>&1 | tee check.out
+          status=${PIPESTATUS[0]}
+          {
+            echo "### dev/check --all on ${COMMIT:0:12}: $(( $(date +%s) - start )) s"
+            echo '```'
+            cat check.out
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - name: Is the change docs only?
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base=$(git merge-base origin/main HEAD); else base=$BEFORE; fi
+          # A base that can't be read fails here, rather than reading as no change.
+          changed=$(git diff --name-only "$base" HEAD)
+          # Docs nothing is built from: docs/, the root's Markdown, the demos' list.
+          if code=$(grep -vE '^(docs/|[^/]+\.md$|demos/README\.md$)' <<< "$changed"); then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "### No build: the change since ${base:0:12} is docs only" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "$code"
+      - name: Install the toolchain rust-toolchain.toml pins
+        if: steps.scope.outputs.docs_only == 'false'
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.docs_only == 'false'
+        with:
+          shared-key: build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the release, as relaunch does
+        id: build
+        if: steps.scope.outputs.docs_only == 'false'
+        run: |
+          start=$(date +%s)
+          # The command crates/limb-builds' install runs, so features never differ.
+          cargo build --locked --release --workspace --bins --example act \
+            --message-format=json-render-diagnostics > cargo.json
+          # The layout install makes: bin/ and roles/.
+          mkdir -p build/bin
+          jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' cargo.json \
+            | xargs -I{} cp {} build/bin/
+          git archive HEAD roles | tar -x -C build
+          short=${COMMIT:0:12}
+          built=$(build/bin/harness-brain --version)
+          if [ "$built" != "harness-brain $short" ]; then
+            echo "::error::the build says it is $built, not harness-brain $short"
+            exit 1
+          fi
+          # A tarball keeps the executable bits, which an artifact's zip drops.
+          tar -czf "harness-$short.tar.gz" -C build .
+          echo "name=harness-$short" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release build of $short: $(( $(date +%s) - start )) s"
+            echo '```'
+            ls -l build/bin
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.scope.outputs.docs_only == 'false'
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: ${{ steps.build.outputs.name }}.tar.gz
+          # Already compressed.
+          compression-level: 0
+          if-no-files-found: error
