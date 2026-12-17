@@ -237,6 +237,7 @@ It removes: a release LTO wasm build on every core edit in every profile and clo
 **5.3 Stale targets go.** Region: `dev/reclaim` (new), its timer.
 - Daily, `cargo clean` in each clone under the agents' work directory whose branch is merged or whose PR is closed, or untouched for 7 days, and that no process is working in, printing what it freed. It never deletes a clone.
 - Done when: a run frees the stale targets (the PR states how much) and leaves active clones alone.
+- Built: `dev/reclaim` (a dry run by default; `--run` frees; `install` runs `--run` daily at 04:00 as `harness-reclaim.timer`). It also keeps a stale clone that changed in the last hour, since an agent between two commands has no process in its clone.
 
 **5.4 Test brains on an incremental build.** Region: `dev/drive.mjs`, `Cargo.toml` profiles, the demos' build lines.
 - Test brains run the scripted model on small databases and don't need release speed, but a release build can't build incrementally, so every core edit recompiles all its dependents optimised. Time `drive.mjs up` after a one-line change in `crates/brain` and in `crates/core`, and one scripted demo's run, release against the dev profile (`debug = "line-tables-only"`, dependencies optimised). Switch if dev is faster and the demos pass within their timeouts.
