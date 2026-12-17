@@ -431,7 +431,7 @@ const init = (clock) => `(() => {
   const F = window.fetch;
   window.fetch = (u, o) => {
     const at = new URL(u instanceof Request ? u.url : String(u), location.href).pathname;
-    if (at.startsWith("/context/")) return Promise.resolve(new Response("[]", { headers: { "content-type": "application/json" } }));
+    if (at.startsWith("/context/")) return Promise.resolve(new Response('{"at":0,"length":0,"reset":false,"entries":[]}', { headers: { "content-type": "application/json" } }));
     if (at.startsWith("/versions/")) return Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } }));
     return F(u, o);
   };

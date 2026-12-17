@@ -58,7 +58,9 @@ PY
 chat=$(drive chat orchestrator "$repo" "$mandate")
 drive settle "$chat" --timeout 90 >/dev/null
 port=$(cat .drive.ignore/meta-tidy/port)
-context() { curl -s "http://127.0.0.1:$port/context/$1"; }
+context() { curl -s "http://127.0.0.1:$port/context/$1?after="; }
+# The root's system prompt or tools (WHICH) of task $1, which come by reference.
+root() { curl -s "http://127.0.0.1:$port/value/$(context "$1" | jq -r ".entries[0].$2.value")"; }
 first=$(context "$chat" | grep -o 'max-[0-9a-f]\{8\}' | head -1)
 resume=$(python3 - "$first" <<'PY'
 import json, sys
@@ -72,12 +74,12 @@ eng=$(curl -s "http://127.0.0.1:$port/view" | jq -r '.rows[] | .Task? | select(.
 echo "== The engineer, stopped mid-sleep, ends its tidy-up turn with compact_and_report:"
 drive log "$eng"
 echo "== The roles in the orchestrator's instructions:"
-context "$chat" | jq -r '.[0].system | fromjson | .[].text | select(contains("The roles you can start fresh"))' \
+root "$chat" system | jq -r '.[].text | select(contains("The roles you can start fresh"))' \
   | grep -A4 '^The roles you can start fresh'
 helper=$(curl -s "http://127.0.0.1:$port/view" | jq -r '.rows[] | .Task? | select(.name == "helper" and .origin == "resume") | .id' | head -1)
 echo "== The resumed helper's messages from its spawn: the quote, then its mandate. It quotes Max's first message ($first):"
-context "$helper" | jq -r '.[-3:-1][] | .content | fromjson | map(.text) | join("\n")' | cut -c1-160
+context "$helper" | jq -r '.entries[-3:-1][] | .content | fromjson | map(.text) | join("\n")' | cut -c1-160
 echo "== spawn's schema, for the orchestrator and for the engineer (which starts nothing fresh):"
-fields() { context "$1" | jq -c '.[0].tools | fromjson | .[] | select(.name == "spawn") | .input_schema.properties | {spawn: keys, fork: (.fork.items.properties | keys), resume: (.resume.items.properties | keys), start: (.start.properties // {} | with_entries(.value |= (.items.properties // null | if . then keys else "shared" end)))}'; }
+fields() { root "$1" tools | jq -c '.[] | select(.name == "spawn") | .input_schema.properties | {spawn: keys, fork: (.fork.items.properties | keys), resume: (.resume.items.properties | keys), start: (.start.properties // {} | with_entries(.value |= (.items.properties // null | if . then keys else "shared" end)))}'; }
 fields "$chat"
 fields "$eng"

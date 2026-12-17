@@ -18,12 +18,14 @@ id() { view | jq -r --arg n "$1" '.rows | to_entries[] | select(.value.Task.name
 # What a task's root holds: its sets (from the tool names), whether it
 # offers `open_chat`, and whether its system prompt has the facing text.
 root() {
-  curl -s "http://127.0.0.1:$port/context/$1" | jq -c --arg who "$2" '
-    [.. | objects | select(.role? == "root")][0]
-    | (.tools | fromjson | map(.name)) as $tools
+  local at value
+  at=$(curl -s "http://127.0.0.1:$port/context/$1?after=" | jq -c '.entries[0]')
+  value() { curl -s "http://127.0.0.1:$port/value/$(jq -r ".$1.value" <<<"$at")"; }
+  jq -cn --arg who "$2" --argjson tools "$(value tools)" --rawfile system <(value system) '
+    ($tools | map(.name)) as $tools
     | { who: $who,
         open_chat: ($tools | index("open_chat") != null),
-        facing: (.system | contains("This chat is Max'"'"'s")) }'
+        facing: ($system | contains("This chat is Max'"'"'s")) }'
 }
 chat=$(node dev/drive.mjs chat --brain $b chat "$dir" "$(cat demos/max-set/mandate.md)")
 node dev/drive.mjs settle --brain $b "$chat" >/dev/null
@@ -41,7 +43,7 @@ for n in "$chat" builder twin helper; do
 done
 echo
 echo "== the facing text in Max's chat's root"
-curl -s "http://127.0.0.1:$port/context/$chat" | jq -r '[.. | objects | select(.role? == "root")][0].system
-    | fromjson | map(.text) | join("\n\n") | split("\n\n")[] | select(test("Max.s\\. End|talk to him as you go"))'
+curl -s "http://127.0.0.1:$port/value/$(curl -s "http://127.0.0.1:$port/context/$chat?after=" | jq -r '.entries[0].system.value')" | jq -r '
+    map(.text) | join("\n\n") | split("\n\n")[] | select(test("Max.s\\. End|talk to him as you go"))'
 echo
 echo "end it with: node dev/drive.mjs down --brain $b"

@@ -28,7 +28,7 @@ drive page --timeout 60 open "$chat" text "ah-graph is 3 s slower" sleep 4000 sh
 drive log "$chat"
 port=$(cat .drive.ignore/pages/port)
 head=$(curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$chat" '.rows[] | select(.Task.id == $id) | .Task.head')
-tools=$(curl -s "http://127.0.0.1:$port/context/$head" | grep -oE '\\*"name\\*":\\*"[a-z_]+' | sed 's/.*"//' | sort -u | tr '\n' ' ')
+tools=$(curl -s "http://127.0.0.1:$port/value/$(curl -s "http://127.0.0.1:$port/context/$head?after=" | jq -r '.entries[0].tools.value')" | jq -r '.[].name' | sort -u | tr '\n' ' ')
 echo
 echo "== its tools: $tools"
 for t in page_write page_edit present; do
@@ -43,7 +43,7 @@ echo "== its page is at version $version: $shots/written.png, then $shots/edited
 eng=$(drive chat engineer "$dir" "say ready")
 drive settle "$eng" --timeout 120
 head=$(curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$eng" '.rows[] | select(.Task.id == $id) | .Task.head')
-line=$(curl -s "http://127.0.0.1:$port/context/$head" | grep -oE 'Your report is the message itself[^\\]*' | head -1)
+line=$(curl -s "http://127.0.0.1:$port/value/$(curl -s "http://127.0.0.1:$port/context/$head?after=" | jq -r '.entries[0].system.value')" | grep -oE 'Your report is the message itself[^\\"]*' | head -1)
 if [ -z "$line" ]; then
   echo "FAIL: the engineer is not told its report is the message itself" >&2
   exit 1
