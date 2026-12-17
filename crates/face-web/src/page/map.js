@@ -1,5 +1,6 @@
 import { ago, fail, when, windowSize } from "./base.js";
 import { keepOnlyLayouts, keptLayouts } from "./kept.js";
+import { past } from "./clock.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
 // The map is a graph of how contexts began, compacted, forked, spawned,
@@ -43,8 +44,13 @@ const rows = new Map();
 const drafts = new Map();
 const shapes = new Map();   // task id -> its shape
 const legRows = new Map();  // task id -> its legs row: `legs`, and `leg`, its head's
+const details = new Map();  // task id -> its detail row, what only its card shows
 // A task's legs, `{ legs, leg }`, or null before its first leg.
 export const legsOf = (id) => legRows.get(id) ?? null;
+// What only a task's card shows of it: its sheet (`page`), the replies Max's
+// Stop cut, what it has not read yet, and the round's calls that settled.
+const NO_DETAIL = Object.freeze({ page: null, cuts: [], pending: [], settled: [] });
+export const detailOf = (id) => details.get(id) ?? NO_DETAIL;
 export function takeChange(change) {
   const moved = new Set();  // the tasks whose shape changed, or that went
   const dirty = new Set();  // the tasks whose task or legs row was set
@@ -54,6 +60,7 @@ export function takeChange(change) {
     const row = rows.get(key);
     if (row?.Task) { delete byId[row.Task.id]; reshape(row.Task.id, null); moved.add(row.Task.id); joined = true; }
     else if (row?.Legs) { legRows.delete(idOf(key)); dirty.add(idOf(key)); }
+    else if (row?.Detail) details.delete(idOf(key));
     else if (row?.Draft) drafts.delete(key);
     rows.delete(key);
   }
@@ -64,6 +71,7 @@ export function takeChange(change) {
       byId[row.Task.id] = row.Task;
       dirty.add(row.Task.id);
     } else if (row.Legs) { legRows.set(idOf(key), row.Legs); dirty.add(idOf(key)); }
+    else if (row.Detail) details.set(idOf(key), row.Detail);
     else if (row.Draft) drafts.set(key, { id: idOf(key), ...row.Draft });
   }
   for (const id of dirty) {
@@ -84,26 +92,31 @@ export function takeChange(change) {
   };
   if (moved.size) regraph(moved);
 }
-// A task's mandate, which its row names by value: `text` once `ready`. Read
-// once per value, as an edit of the first message is a new one; a read that
-// failed leaves `text` unset, and the next ask reads it again. Only what is
-// shown is held: the hover's and the open card's, so the last few asked for.
-const mandates = new Map(); // value -> { text, ready }, the last asked for last
-const MANDATES = 4;
-export function mandateOf(id) {
-  const v = byId[id].mandate;
-  let m = mandates.get(v);
-  if (m) { mandates.delete(v); mandates.set(v, m); return m; }
-  if (mandates.size >= MANDATES) mandates.delete(mandates.keys().next().value);
+// Text the rows name rather than hold, read when it is shown: `text` once
+// `ready`. Each URL names what it serves for good (a mandate by its value,
+// as an edit of the first message is a new one; a call's input by the
+// call); a read that failed leaves `text` unset, and the next ask reads it
+// again. Only what is shown is held: the hover's and the open card's, so
+// the last few asked for.
+const texts = new Map(); // url -> { text, ready }, the last asked for last
+const TEXTS = 4;
+function textAt(url, what) {
+  let m = texts.get(url);
+  if (m) { texts.delete(url); texts.set(url, m); return m; }
+  if (texts.size >= TEXTS) texts.delete(texts.keys().next().value);
   m = { text: undefined };
-  m.ready = fetch(`/mandate/${id}/${v}`)
+  m.ready = fetch(url)
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
-    .then((text) => { m.text = text; }, (e) => { mandates.delete(v); fail(`reading the mandate of task ${id}`, e); });
-  mandates.set(v, m);
+    .then((text) => { m.text = text; }, (e) => { texts.delete(url); fail(`reading ${what}`, e); });
+  texts.set(url, m);
   return m;
 }
+// A task's mandate.
+export const mandateOf = (id) => textAt(`/mandate/${id}/${byId[id].mandate}`, `the mandate of task ${id}`);
+// A call's input, as JSON text.
+export const inputOf = (call) => textAt(`/input/${call}`, `the input of call ${call}`);
 // The tab's rows came from another replica, which knew none of these.
-export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); legRows.clear(); mandates.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
+export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); legRows.clear(); details.clear(); texts.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
 
 // nodes: id -> node; comps: the projects, in the order their roots began.
 // A node's `t` and a project's `root` and `tasks` are the current rows.
@@ -121,7 +134,7 @@ class Project {
 // What a task is doing, as the map shows it: classes for its dot, and the
 // words its hover says.
 export function look(t) {
-  const w = t.waiting || {};
+  const w = waitingOf(t);
   const since = w.since != null ? ` for ${ago(w.since)}` : "";
   const stopping = t.stop && w.kind !== "done" ? " cancelling" : "";
   switch (w.kind) {
@@ -148,6 +161,22 @@ export function look(t) {
     }
   }
   return { cls: "", text: w.kind || "" };
+}
+// What holds every ready task at the clock, as the brain orders it: a
+// sign-in, then the plan's limit, then Max's cap, each while the instant it
+// lifts is ahead. Null when nothing does.
+export function holdOf(u) {
+  if (u?.signedOut != null) return { kind: "signedOut" };
+  if (u?.limited != null && !past(u.limited)) return { kind: "limited", until: u.limited };
+  if (u?.capped != null && !past(u.capped)) return { kind: "capped", until: u.capped };
+  return null;
+}
+// What a task waits on at the clock: a ready one on the account while it is
+// held, and on the harness, which sends its request, otherwise.
+function waitingOf(t) {
+  const w = t.waiting || {};
+  if (w.kind !== "ready") return w;
+  return { ...(holdOf(view?.usage) ?? { kind: "harness" }), since: w.since };
 }
 // The relations between tasks read the tasks `get` finds: the rows by
 // default, a family's shapes while its graph is derived.
@@ -181,7 +210,7 @@ export const heldBy = (t) => !t.pause ? null : t.pause.by === t.id ? t : ancestr
 // to resume it, not on its children, though they finish what they run;
 // stopped, it waits on his words, as on its turn.
 export function stateOf(t) {
-  const w = t.waiting || {};
+  const w = waitingOf(t);
   switch (w.kind) {
     case "model": return w.streaming ? "streaming" : "first";
     case "calls": return !waitsOnKids(t) ? "tools" : t.pause ? "paused" : "children";

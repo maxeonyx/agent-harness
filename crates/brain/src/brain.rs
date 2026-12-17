@@ -211,7 +211,7 @@ impl Opening {
             cap,
         })];
         // Signed out with nothing refused yet: wait for a sign-in now.
-        if signed_out && !state.signed_out() {
+        if signed_out && state.signed_out().is_none() {
             facts.push(Fact::SignedOut);
         }
         let roles = match roles {

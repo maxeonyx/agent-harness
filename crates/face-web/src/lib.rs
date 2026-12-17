@@ -21,8 +21,8 @@
 //!
 //! **Rows.** After every fold the brain hands the face a [`Folded`]: the
 //! state, the brain time it is as of, and every replica's standing. The face
-//! derives the rows once ([`view::rows`]: each task, the queue, the
-//! harness, Max's drafts), and each link's [`Publisher`] ships its tab
+//! derives the rows once ([`view::rows`]: each task, what its card alone
+//! shows, the queue, the harness, Max's drafts), and each link's [`Publisher`] ships its tab
 //! what changed, then steps. Nothing about a tab is kept here while it is
 //! away: a tab whose link says `&hold` (`/wiring` says `hold`) first says
 //! which rows it holds, by digest ([`Hold`]), and gets a step of what
@@ -46,7 +46,10 @@
 //! the browser caches it forever and refetches only when the task's head
 //! moves. A task's context as it is now is `/context/<task>`, never stored.
 //! Its mandate is `/mandate/<task>/<value>`, as text, kept forever too: its
-//! row names the value, which an edit of the first message changes. What
+//! row names the value, which an edit of the first message changes. A
+//! call's input is `/input/<call>`, kept forever: the rows name the call.
+//! The rows read no clock: a limit or a cap ships as the instant it lifts,
+//! and the page's clock reads it. What
 //! the harness knows of outside things, which no tab reads, is `/outside`.
 //!
 //! **The map** is each task's legs (its `legs:<task>` row), drawn from the
@@ -366,7 +369,6 @@ impl<S: Source> Face<S> {
                 &value,
                 &self.wiring.models,
                 &self.wiring.source,
-                now(),
             );
             // A row the last fold showed, unchanged, is shared rather than
             // held twice.
@@ -588,6 +590,21 @@ impl<S: Source> Face<S> {
                             &mut stream,
                             "text/plain; charset=utf-8",
                             m.as_bytes(),
+                            true,
+                        ),
+                        None => http::not_found(&mut stream),
+                    };
+                }
+                // A call's input, which the call fixes, so it is cached for
+                // good: the rows name the call, and whoever shows it reads it.
+                if let Some(at) = path.strip_prefix("/input/") {
+                    let read = |id| self.source.value(id);
+                    let text = (at.parse().ok()).and_then(|c| view::input(&self.read(), &read, c));
+                    return match text {
+                        Some(i) => http::respond(
+                            &mut stream,
+                            "application/json; charset=utf-8",
+                            i.as_bytes(),
                             true,
                         ),
                         None => http::not_found(&mut stream),

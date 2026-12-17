@@ -212,10 +212,9 @@ fn decide(
         let opening = Opening::of(decider.state(), at, roles, offered, signed_out, cap)?;
         let state = (opening.said(decider.state(), at))
             .map_err(|why| format!("the state refuses its launch: {why:?}"))?;
-        let now = now();
-        state.todo(now);
+        state.todo(now());
         let value = |id| decider.storage().value(id).ok().flatten();
-        harness_face_web::rows(&state, &value, &[], crate::SOURCE, now);
+        harness_face_web::rows(&state, &value, &[], crate::SOURCE);
         Ok(opening)
     })
     .and_then(|decided| decided)

@@ -1,6 +1,6 @@
 import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
-import { byId, glyph, isDone, look, mandateOf, order, shortName, view } from "./map.js";
+import { byId, detailOf, glyph, isDone, look, mandateOf, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending, takeBack } from "./compose.js";
@@ -68,7 +68,7 @@ export async function renderLog(t) {
 // Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
 // the entry that made the call.
 function land(s, t) {
-  if (t.page) sheetSeen(t);
+  if (detailOf(t.id).page !== null) sheetSeen(t);
   const w = t.work?.find((w) => w.call === s.at);
   if (w) s.at = w.at;
   return landAt(s);
@@ -652,7 +652,7 @@ function toolRow(s, b, t) {
     line.insertBefore(open, line.lastChild);
   }
   // A present: the page it put in front of Max, as it stands now.
-  if (b.name === "present" && t.page) {
+  if (b.name === "present" && detailOf(t.id).page !== null) {
     const open = icon("open", "open-file", "Go to the page");
     open.onclick = (e) => { e.stopPropagation(); s.follow = false; toSheet(false); };
     line.insertBefore(open, line.lastChild);
@@ -951,12 +951,13 @@ function renderTail(s, t) {
   logEl.classList.toggle("unversionable", unmovable(t) !== null);
   // Running calls of the round: their rows show them running.
   for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
-    if (c.children.length) continue;
-    const r = [...s.rows.values()].findLast((r) => r.b.name === c.tool && JSON.stringify(r.b.input) === JSON.stringify(parse(c.input)));
+    if (c.children.length || c.use == null) continue;
+    const r = s.rows.get(c.use);
     if (r && c.status === "running") followCall(c, r.row);
   }
+  const { pending, settled } = detailOf(t.id);
   // Settled, and not read yet: each row says how it ended at once.
-  for (const c of t.settled || []) {
+  for (const c of settled) {
     const r = s.rows.get(c.use);
     if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
   }
@@ -966,7 +967,7 @@ function renderTail(s, t) {
   else stopModel();
   showBlob(t);
   // Not read yet: dashed, until the request that reads it.
-  for (const p of t.pending || []) {
+  for (const p of pending) {
     const when = `${clock(p.at)}${p.from ? `, from ${p.from}` : ""}, not read yet`;
     const words = p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words");
     if (p.id) words.append(moves([["undo", "Take back", "Take these words back before it reads them: they go back into your draft", () => takeBack(t.id, p.id, p.content)]]));
@@ -980,7 +981,7 @@ function renderTail(s, t) {
   if (bad) parts.push(el("div", "entry card ended", bad));
   const o = t.outcome;
   if (o?.kind === "failed") parts.push(el("div", "entry card ended", `Failed: ${o.reason}`));
-  const key = JSON.stringify([t.waiting?.kind, t.waiting?.call, t.pending, unsent, bad, o, t.head]);
+  const key = JSON.stringify([t.waiting?.kind, t.waiting?.call, pending, unsent, bad, o, t.head]);
   if (tail.dataset.key !== key || parts.some((p) => p.classList?.contains("live-holder"))) {
     tail.dataset.key = key;
     tail.replaceChildren(...parts);
@@ -990,7 +991,7 @@ function renderTail(s, t) {
 // A reply Max's Stop cut, as far as it streamed, after the entry it was
 // sent from, marked quietly as stopped: for drawn entries `from` to `to`.
 function drawCuts(s, t, from, to) {
-  for (const c of t.cuts || []) {
+  for (const c of detailOf(t.id).cuts) {
     const i = s.rendered.findIndex((r) => r.id === c.after), at = s.rendered[i]?.el;
     if (i < from || i >= to || !at || $(".cut > .stopped", at)) continue;
     const p = markdown(c.text);

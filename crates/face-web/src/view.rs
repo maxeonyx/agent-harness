@@ -17,7 +17,7 @@ use harness_core::model_call::{Ending, ModelCallEvent, Window};
 use harness_core::outside::Outcome as Swept;
 use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
-use harness_core::state::{Ended, Hold, State, Waiting};
+use harness_core::state::{Ended, State, Waiting};
 use harness_core::task::{
     Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Scope, Task, TaskEvent,
 };
@@ -44,6 +44,12 @@ pub fn mandate(state: &State, value: Text, task: TaskId, is: ValueId) -> Option<
         .then(|| text(value, now))
         .flatten()
         .map(|m| plain(&m))
+}
+
+/// A call's input as text, which `/input/<call>` serves: the page reads it
+/// for one call at a time.
+pub fn input(state: &State, value: Text, call: CallId) -> Option<String> {
+    text(value, state.call(call)?.call.input)
 }
 
 /// The text of a mandate, which may be one of Max's messages as he sent
@@ -75,27 +81,25 @@ fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
     })
 }
 
-/// Every tab's rows, as of the state: each task, Max's queue, the harness
-/// as a whole, the subscription's use, and his drafts that can still be
-/// sent or were held.
+/// Every tab's rows, as of the state: each task, what its card shows of
+/// it, Max's queue, the harness as a whole, the subscription's use, and his
+/// drafts that can still be sent or were held.
 /// `models` are the ones on offer, newest first.
+///
+/// A function of the state alone: what changes with time alone (a limit
+/// or a cap lifting) is the instant it does, for the page's clock to read.
 pub fn rows(
     state: &State,
     value: Text,
     models: &[Model],
     source: &str,
-    now: Timestamp,
 ) -> BTreeMap<FaceKey, RowValue> {
     let mut rows = BTreeMap::new();
-    // Each task's newest request: what an interrupt names. And the replies
-    // Max's interrupt cut, as far as they streamed, each by the entry it
-    // would have followed. The newest request at each decides, so an older
-    // cut there (a restart's, retried) never shows as his Stop.
-    let mut turns = BTreeMap::new();
+    // The replies Max's interrupt cut, as far as they streamed, each by the
+    // entry it would have followed. The newest request at each decides, so
+    // an older cut there (a restart's, retried) never shows as his Stop.
     let mut cuts: BTreeMap<TaskId, BTreeMap<EntryId, String>> = BTreeMap::new();
-    for (id, record) in state.model_calls() {
-        let newest = turns.entry(record.call.task).or_insert(id);
-        *newest = (*newest).max(id);
+    for (_, record) in state.model_calls() {
         let head = record.call.head();
         if state.interrupted(head).is_none() {
             continue;
@@ -111,13 +115,14 @@ pub fn rows(
         };
     }
     for t in state.tasks() {
-        let mut row = task(state, value, t, state.last_turn(t.id), now);
-        row["turn"] = json!(turns.get(&t.id).map(|id| id.to_string()));
-        row["cuts"] = (cuts.get(&t.id).into_iter().flatten())
-            .map(|(after, text)| json!({"after": after.to_string(), "text": text}))
-            .collect();
-        row["page"] = json!(crate::sheet::row(state, value, t));
-        rows.insert(FaceKey::Task(t.id), RowValue::Task(row));
+        let last = state.last_turn(t.id);
+        rows.insert(
+            FaceKey::Task(t.id),
+            RowValue::Task(task(state, value, t, last)),
+        );
+        if let Some(d) = detail(state, value, t, cuts.remove(&t.id).unwrap_or_default()) {
+            rows.insert(FaceKey::Detail(t.id), RowValue::Detail(d));
+        }
         if let Some(l) = state.legs(t.id) {
             let row = json!({"legs": legs(t.id, l), "leg": l.head.to_string()});
             rows.insert(FaceKey::Legs(t.id), RowValue::Legs(row));
@@ -167,14 +172,14 @@ pub fn rows(
         "brain": brain.map(|l| l.to_string()),
     });
     rows.insert(FaceKey::Harness, RowValue::Harness(harness));
+    // What holds every ready task, as `State::hold` orders it: a sign-in,
+    // then the plan's limit, then Max's cap, each holding while the instant
+    // it lifts is ahead.
     let mut usage = usage(state, value, brain);
-    usage["limited"] = json!(state.limited(now).map(|t| t.0));
-    usage["capped"] = json!(state.capped(now).map(|t| t.0));
+    usage["limited"] = json!(state.limit().map(|t| t.0));
+    usage["capped"] = json!(state.cap_lifts().map(|t| t.0));
     usage["cap"] = json!({"five_hour": state.cap().five_hour, "seven_day": state.cap().seven_day});
-    usage["signedOut"] = json!(match state.hold(now) {
-        Some(Hold::SignedOut { since }) => Some(since.0),
-        _ => None,
-    });
+    usage["signedOut"] = json!(state.signed_out().map(|since| since.0));
     rows.insert(FaceKey::Usage, RowValue::Usage(usage));
     // A sent draft is a delivery in its session; a discarded one is gone.
     // What is left can still be sent, or was held with its words kept: a
@@ -340,7 +345,9 @@ fn trouble(ended: &Ended, failures: u32) -> Value {
     }
 }
 
-fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timestamp) -> Value {
+/// What the map, the hover and the chrome read of a task, for every task at
+/// once.
+fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
     let (origin, from) = match t.origin {
         Origin::Fresh { .. } => ("fresh", None),
         Origin::Fork { from } => ("fork", Some(from)),
@@ -409,22 +416,16 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
         "trouble": last.map_or(Value::Null, |e| {
             trouble(e, t.live().map_or(0, |l| l.failures))
         }),
-        "pending": pending_words(state, value, t),
-        // The round's calls that have settled, before a request renders
-        // their results: each by its tool use, and how it ended.
-        "settled": t.pending.iter().filter_map(|p| match p {
-            Input::Result(c) => Some(*c),
-            _ => None,
-        }).filter_map(|c| Some(json!({
-            "use": tool_use(state, c)?.0,
-            "outcome": self::outcome(state.call(c)?.outcome()?),
-        }))).collect::<Vec<_>>(),
-        "background": t.background.iter().map(|c| call(state, value, *c)).collect::<Vec<_>>(),
+        // Max's own words wait unread: Interrupt cuts in for them.
+        "unread": t.pending.iter().any(|p| matches!(p, Input::Delivery(id)
+            if state.delivery(*id).is_some_and(|d| matches!(d.by, Author::Max)
+                && matches!(d.delivery.content, Content::Words(_))))),
+        "background": t.background.iter().map(|c| call(state, *c)).collect::<Vec<_>>(),
         // What it passed to Max that still runs: his now.
         "handed": state
             .handed()
             .filter(|(_, r)| r.passed.last().is_some_and(|h| h.by == t.id))
-            .map(|(c, _)| call(state, value, c))
+            .map(|(c, _)| call(state, c))
             .collect::<Vec<_>>(),
         // Its context as its own clock counts it.
         "tokens": state.context_used(t).zip(last.and_then(|e| e.usage)).map(|(context, u)| json!({
@@ -432,8 +433,41 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>, now: Timesta
             "output": u.output,
         })),
         "outcome": outcome,
-        "waiting": state.waiting_on(t.id, now).map(|w| waiting(state, value, &w)),
+        "waiting": state.waiting_on(t.id).map(|w| waiting(state, &w)),
     })
+}
+
+/// What only a task's card shows of it: its sheet, the replies Max's Stop
+/// cut, what was delivered that it has not read, and the round's calls that
+/// settled. `None` when there is none of it.
+fn detail(state: &State, value: Text, t: &Task, cuts: BTreeMap<EntryId, String>) -> Option<Value> {
+    let page = crate::sheet::row(state, value, t);
+    let pending = pending_words(state, value, t);
+    // Each by its tool use, and how it ended, before a request renders
+    // their results.
+    let settled: Vec<Value> = (t.pending.iter())
+        .filter_map(|p| match p {
+            Input::Result(c) => Some(*c),
+            _ => None,
+        })
+        .filter_map(|c| {
+            Some(json!({
+                "use": tool_use(state, c)?.0,
+                "outcome": self::outcome(state.call(c)?.outcome()?),
+            }))
+        })
+        .collect();
+    if page.is_none() && cuts.is_empty() && pending.is_empty() && settled.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "page": page,
+        "cuts": (cuts.into_iter())
+            .map(|(after, text)| json!({"after": after.to_string(), "text": text}))
+            .collect::<Vec<_>>(),
+        "pending": pending,
+        "settled": settled,
+    }))
 }
 
 /// How the task's context began, compacted, joined and was edited: the
@@ -537,10 +571,11 @@ fn tool_use(state: &State, call: CallId) -> Option<&ToolUseId> {
     }
 }
 
-/// The throbber: what the task is waiting on, and since when.
-fn waiting(state: &State, value: Text, w: &Waiting) -> Value {
-    let calls =
-        |calls: &[CallId]| -> Vec<Value> { calls.iter().map(|c| call(state, value, *c)).collect() };
+/// The throbber: what the task is waiting on, and since when. A ready
+/// task's is `ready`, which the page reads as held while the usage row's
+/// hold is ahead of its clock. The background work it waits beside is on
+/// its row's `background`.
+fn waiting(state: &State, w: &Waiting) -> Value {
     match w {
         Waiting::Starting { limbs, since } => json!({
             "kind": "starting",
@@ -551,18 +586,7 @@ fn waiting(state: &State, value: Text, w: &Waiting) -> Value {
         Waiting::Brain { since } => json!({"kind": "harness", "since": since.0}),
         Waiting::Paused { since } => json!({"kind": "held", "since": since.0}),
         Waiting::Stopped { since } => json!({"kind": "stopped", "since": since.0}),
-        Waiting::Held {
-            hold: Hold::Limited { until },
-            since,
-        } => json!({"kind": "limited", "until": until.0, "since": since.0}),
-        Waiting::Held {
-            hold: Hold::SignedOut { .. },
-            since,
-        } => json!({"kind": "signedOut", "since": since.0}),
-        Waiting::Held {
-            hold: Hold::Capped { until },
-            since,
-        } => json!({"kind": "capped", "until": until.0, "since": since.0}),
+        Waiting::Ready { since } => json!({"kind": "ready", "since": since.0}),
         Waiting::Model {
             call,
             since,
@@ -573,21 +597,13 @@ fn waiting(state: &State, value: Text, w: &Waiting) -> Value {
             "since": since.0,
             "streaming": streaming,
         }),
-        Waiting::Calls { calls: c, since } => json!({
+        Waiting::Calls { calls, since } => json!({
             "kind": "calls",
             "since": since.0,
-            "calls": calls(c),
+            "calls": calls.iter().map(|c| call(state, *c)).collect::<Vec<_>>(),
         }),
-        Waiting::Max { background, since } => json!({
-            "kind": "max",
-            "since": since.0,
-            "calls": calls(background),
-        }),
-        Waiting::Listening { background, since } => json!({
-            "kind": "listening",
-            "since": since.0,
-            "calls": calls(background),
-        }),
+        Waiting::Max { since, .. } => json!({"kind": "max", "since": since.0}),
+        Waiting::Listening { since, .. } => json!({"kind": "listening", "since": since.0}),
         Waiting::Done { since } => json!({"kind": "done", "since": since.0}),
     }
 }
@@ -600,7 +616,9 @@ fn owner(owner: Owner) -> String {
     }
 }
 
-fn call(state: &State, value: Text, id: CallId) -> Value {
+/// A call, without its input, which `/input/<call>` serves to whoever
+/// shows it.
+fn call(state: &State, id: CallId) -> Value {
     let Some(record) = state.call(id) else {
         return json!({"id": id.to_string()});
     };
@@ -621,7 +639,8 @@ fn call(state: &State, value: Text, id: CallId) -> Value {
         "id": id.to_string(),
         "tool": record.call.tool,
         "limb": record.limb.and_then(|l| state.limb(l)).map(|l| l.name.clone()),
-        "input": text(value, record.call.input),
+        // The tool use it answers, which names its row in the context.
+        "use": tool_use(state, id).map(|u| u.0.clone()),
         "made": record.made.at.0,
         "status": status,
         "children": children,
