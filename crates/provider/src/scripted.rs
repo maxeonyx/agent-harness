@@ -4,6 +4,10 @@
 //! wire format, so everything after the socket runs as it does for a real
 //! response: the status, the event stream, the assembly, the ending.
 //!
+//! A request that breaks a rule the API is known to enforce
+//! ([`crate::contract`]) is refused as the API refuses it, a 400 in its
+//! words, whatever the script says.
+//!
 //! Its reply is a function of the request. The script is the words of the
 //! latest user message that has any of someone's words, not the harness's
 //! (which start `[harness]`): each line starting with a verb is one
@@ -50,6 +54,7 @@ use harness_runtime::{Cancel, Cancelled, Waiter};
 use serde_json::{Value, json};
 
 use crate::Model;
+use crate::contract::refusal;
 use crate::http::{Body, Response};
 
 /// The scripted model's id: what a role file, a tuning or `--model` names.
@@ -79,6 +84,9 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
         Ok(v) => v,
         Err(e) => return refused(400, &format!("the request is not JSON: {e}")),
     };
+    if let Some(why) = refusal(&request) {
+        return refused_by_contract(&why);
+    }
     let messages = request["messages"].as_array().cloned().unwrap_or_default();
     let asked = {
         let mut hasher = DefaultHasher::new();
@@ -405,7 +413,17 @@ fn tool_results(message: &Value) -> String {
 
 /// A refusal with the provider's error body.
 fn refused(status: u16, message: &str) -> Response {
-    let body = json!({"type": "error", "error": {"type": "scripted", "message": message}});
+    refusal_of(status, "scripted", message)
+}
+
+/// The API's refusal of a request that breaks a rule it enforces
+/// ([`crate::contract`]): a 400, in its words.
+fn refused_by_contract(message: &str) -> Response {
+    refusal_of(400, "invalid_request_error", message)
+}
+
+fn refusal_of(status: u16, kind: &str, message: &str) -> Response {
+    let body = json!({"type": "error", "error": {"type": kind, "message": message}});
     Response {
         status,
         headers: vec![("content-type".into(), "application/json".into())],
