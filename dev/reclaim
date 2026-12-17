@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Frees the build output of agents' clones that are finished with it.
+#
+#   dev/reclaim [DIR...]         say what a run would free, and why
+#   dev/reclaim --run [DIR...]   free it, printing what each clone freed
+#   dev/reclaim install          run --run daily as the user timer
+#                                harness-reclaim.timer
+#
+# DIR holds clones, one per directory: by default the agents' work
+# directories, ~/agent-harness-workspace and ~/agent-harness-work, those
+# that exist. A clone's target is stale when its branch is merged (its
+# HEAD is in its origin/main, or its PR is merged), its PR is closed, or
+# nothing in it changed for 7 days; and it is freed only when no process
+# has its working directory, binary or an open file under the clone and
+# nothing in it changed in the last hour, since an agent's clone between
+# two commands has no process in it. A clone is never deleted, only its
+# target, by `cargo clean`.
+#
+# It cleans rather than moving the target to the trash (safe-rm): the
+# trash is on the same disk, so that frees nothing until it is emptied,
+# and a target is a cache any build makes again. `cargo clean` removes
+# only the clone's own target. RUSTUP_AUTO_INSTALL=0 stops it downloading
+# an old clone's pinned toolchain just to clean: such a clone is reported
+# and left.
+#
+# install copies this script to ~/.local/share/agent-harness/reclaim, so
+# the timer runs no clone's copy; run install again after changing it.
+# Its runs: journalctl --user -u harness-reclaim.service
+# Stop it with: systemctl --user disable --now harness-reclaim.timer
+set -euo pipefail
+
+installed=~/.local/share/agent-harness/reclaim
+units=~/.config/systemd/user
+now=$(date +%s)
+week=$((7 * 24 * 3600))
+hour=3600
+
+install() {
+  mkdir -p "$(dirname "$installed")" "$units"
+  cp "$0" "$installed"
+  cat >"$units/harness-reclaim.service" <<EOF
+[Unit]
+Description=Free the build output of finished agents' clones
+
+[Service]
+Type=oneshot
+ExecStart=$installed --run
+# The installer's, so the timer finds the same cargo, git and gh.
+Environment=PATH=$PATH
+Slice=harness.slice
+Nice=19
+IOSchedulingClass=idle
+EOF
+  cat >"$units/harness-reclaim.timer" <<EOF
+[Unit]
+Description=Free the build output of finished agents' clones daily
+
+[Timer]
+OnCalendar=*-*-* 04:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable --now harness-reclaim.timer
+  systemctl --user list-timers harness-reclaim.timer --no-pager
+}
+
+# Every path a process of ours holds: working directory, binary, open files.
+held_paths() {
+  local p
+  for p in /proc/[0-9]*; do
+    readlink "$p/cwd" "$p/exe" "$p"/fd/* 2>/dev/null || true
+  done
+}
+
+held() { awk -v c="$1" '$0 == c || index($0, c "/") == 1 { f = 1 } END { exit !f }' <<<"$held"; }
+
+# Seconds since the newest change in the clone outside its target, counting
+# a commit or checkout (.git/index, .git/logs/HEAD) but not a fetch.
+idle_for() {
+  local clone=$1 newest
+  newest=$(
+    {
+      find "$clone" \( -path "$clone/target" -o -path "$clone/.git" -o -name node_modules \) -prune \
+        -o -printf '%T@\n'
+      stat -c %Y "$clone/.git/index" "$clone/.git/logs/HEAD" 2>/dev/null || true
+    } | sort -n | tail -1
+  )
+  echo $((now - ${newest%.*}))
+}
+
+# owner/repo of a clone's origin on GitHub, or nothing.
+github_repo() {
+  git -C "$1" remote get-url origin 2>/dev/null | sed -nE 's#^(git@github\.com:|https://github\.com/)([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//'
+}
+
+# "BRANCH STATE" for every PR of a repo, newest first; once per repo.
+declare -A prs=()
+pr_states() {
+  local repo=$1
+  if [[ -z ${prs[$repo]+set} ]]; then
+    if ! prs[$repo]=$(gh pr list -R "$repo" --state all --limit 2000 --json headRefName,state \
+      --jq '.[] | "\(.headRefName) \(.state)"' 2>&1); then
+      echo "warning: can't list $repo's PRs, so only merges into origin/main and age count: ${prs[$repo]}" >&2
+      prs[$repo]=
+    fi
+  fi
+  printf '%s\n' "${prs[$repo]}"
+}
+
+# Why the clone's target is stale, or nothing if it isn't.
+stale_because() {
+  local clone=$1 idle=$2 branch repo states
+  branch=$(git -C "$clone" symbolic-ref --short -q HEAD || true)
+  if git -C "$clone" rev-parse -q --verify origin/main >/dev/null &&
+    [[ $(git -C "$clone" rev-parse HEAD) != $(git -C "$clone" rev-parse origin/main) ]] &&
+    git -C "$clone" merge-base --is-ancestor HEAD origin/main; then
+    echo "its HEAD is merged into origin/main"
+    return
+  fi
+  repo=$(github_repo "$clone")
+  if [[ -n $branch && $branch != main && -n $repo ]]; then
+    states=$(pr_states "$repo" | awk -v b="$branch" '$1 == b { print $2 }')
+    # An open PR on the branch outranks an older closed one.
+    grep -qx OPEN <<<"$states" && states=
+    case ${states%%$'\n'*} in
+      MERGED) echo "its PR ($branch) is merged" && return ;;
+      CLOSED) echo "its PR ($branch) is closed" && return ;;
+    esac
+  fi
+  if ((idle >= week)); then
+    echo "nothing in it changed for $((idle / 86400)) days"
+  fi
+}
+
+reclaim() {
+  local run=$1
+  shift
+  local dirs=("$@") d clone bytes size why idle out failed=0 freed=0
+  if ((${#dirs[@]} == 0)); then
+    for d in ~/agent-harness-workspace ~/agent-harness-work; do
+      [[ -d $d ]] && dirs+=("$d")
+    done
+  fi
+  held=$(held_paths)
+  local clones=()
+  for d in "${dirs[@]}"; do clones+=("${d%/}"/*); done
+  for clone in "${clones[@]}"; do
+    [[ -d $clone/.git && -f $clone/Cargo.toml && -f $clone/target/CACHEDIR.TAG ]] || continue
+    bytes=$(du -sB1 "$clone/target" | cut -f1)
+    size=$(numfmt --to=iec "$bytes")
+    idle=$(idle_for "$clone")
+    why=$(stale_because "$clone" "$idle")
+    if [[ -z $why ]]; then
+      echo "keep  $size $clone: not stale (branch not merged, changed $((idle / 3600)) hours ago)"
+    elif held "$clone"; then
+      echo "keep  $size $clone: stale ($why), but a process is working in it"
+    elif ((idle < hour)); then
+      echo "keep  $size $clone: stale ($why), but changed $((idle / 60)) minutes ago"
+    elif ((!run)); then
+      echo "free  $size $clone: $why"
+    else
+      # Look again just before cleaning: a build may have started since.
+      held=$(held_paths)
+      if held "$clone"; then
+        echo "keep  $size $clone: stale ($why), but a process started working in it"
+      elif out=$(cd "$clone" && RUSTUP_AUTO_INSTALL=0 cargo clean 2>&1); then
+        echo "freed $size $clone: $why"
+        freed=$((freed + bytes))
+      else
+        echo "error $size $clone: stale ($why), but cargo clean failed: $out" >&2
+        failed=1
+      fi
+    fi
+  done
+  ((run)) && echo "Freed $(numfmt --to=iec "$freed") in all."
+  return $failed
+}
+
+case ${1:-} in
+  install) install ;;
+  --run) shift && reclaim 1 "$@" ;;
+  *) reclaim 0 "$@" ;;
+esac
