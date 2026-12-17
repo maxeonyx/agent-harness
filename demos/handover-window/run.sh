@@ -48,10 +48,10 @@ retire() {
     # `harness-limb serve|attach REPLICA.…`, REPLICA the brain's own.
     local replica=
     [[ -f $data/brain.sqlite ]] && replica=$(sqlite3 -readonly "$data/brain.sqlite" "SELECT replica FROM meta")
-    systemctl --user disable --now --quiet "$unit" 2>/dev/null || true
+    if [[ -e $units/$unit ]]; then systemctl --user disable --now --quiet "$unit"; fi
     if [[ -n $replica ]]; then
         for pid in $(ps -eo pid=,args= | awk -v r="$replica." '$2 ~ /harness-limb$/ && index($4, r) == 1 {print $1}'); do
-            kill "$pid" 2>/dev/null || true
+            kill "$pid" || echo "limb process $pid had already ended"
         done
         rm -rf "$state/$replica".*
     fi
