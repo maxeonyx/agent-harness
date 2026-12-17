@@ -32,10 +32,10 @@ port=${2:-4461}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 mkdir -p "$dir"
+chmod 700 "$dir"
 if [ ! -f "$dir/work.sqlite" ]; then
   "$repo/dev/snapshot" work "$dir/work.sqlite"
   date +%s%3N > "$dir/clock"
-  chmod 600 "$dir/work.sqlite"
 fi
 clock=$(cat "$dir/clock")
 out=$dir/$(git -C "$repo" describe --always --dirty)
@@ -50,7 +50,6 @@ until grep -q "^gate: passed" "$out/gate.log"; do
   sleep 2
 done
 curl -sf "http://127.0.0.1:$port/view" -o "$out/view.json"
-chmod 600 "$out/view.json"
 node "$here/capture.mjs" "$out/view.json" "$clock" "$out/areas.json" "$port"
 # Today's layout leans (measure.mjs's verdict), which is part of the look.
 node "$here/measure.mjs" "$out/areas.json" "$repo/crates/face-web/src/page/layout.js" | tee "$out/measures.txt" || true
