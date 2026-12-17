@@ -627,15 +627,39 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
             Holder { at, included: None },
             None,
         );
-        let seeds = S::seeds(&said);
         let record = Record {
             at,
             clock,
             what: What::Said(said),
         };
-        self.commit(&[record], plan, state, None, seeds)
+        self.commit(&[record], plan, state, None)
             .map_err(Error::Storage)?;
         Ok(at)
+    }
+
+    /// Keep a seed of its state as of its newest record, in a commit of its
+    /// own: for an embedding about to stop, whose next start of this build
+    /// then folds nothing. It takes as long as encoding and writing the
+    /// whole state, and the caller waits. Not written when it holds no
+    /// record of its own yet or its newest one already kept a seed (every
+    /// [`SEED_EVERY`]), or when the state does not encode, which is the
+    /// error: the records are the truth.
+    pub fn seed(&mut self) -> Result<(), String>
+    where
+        St::Error: std::fmt::Display,
+    {
+        // Its own records are numbered from 1.
+        let n = self.next - 1;
+        if n == 0 || n.is_multiple_of(SEED_EVERY) {
+            return Ok(());
+        }
+        let bytes = encode(&self.working).map_err(|e| format!("its state does not encode: {e}"))?;
+        let seed = Seed {
+            n,
+            build: self.build.clone(),
+            bytes,
+        };
+        (self.storage.commit_seeded(&[], &[], &seed)).map_err(|e| format!("storing it: {e}"))
     }
 
     /// Include a follower's record: fold it, or record why not, in a record
@@ -693,25 +717,24 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
             clock,
             what: What::Included(included.clone()),
         };
-        self.commit(&[record, receipt], plan, state, Some(&included), false)?;
+        self.commit(&[record, receipt], plan, state, Some(&included))?;
         Ok(Some(here))
     }
 
     /// Store `put`, the last of it the decider's own next record, then take
     /// what it does: `plan`, `state` and, for a follower's record, its
     /// receipt `included`. A seed of what that leaves goes in the same
-    /// commit every [`SEED_EVERY`] records, and where the schema `seeds`.
+    /// commit every [`SEED_EVERY`] records.
     fn commit(
         &mut self,
         put: &[Record<S>],
         plan: Plan<S::Key>,
         state: S::State,
         included: Option<&Included<S::Refusal>>,
-        seeds: bool,
     ) -> Result<(), St::Error> {
         let n = self.next;
         let mut after = None;
-        if seeds || n.is_multiple_of(SEED_EVERY) {
+        if n.is_multiple_of(SEED_EVERY) {
             let mut working = Working {
                 state: state.clone(),
                 ..self.working.clone()

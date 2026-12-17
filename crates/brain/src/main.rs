@@ -634,6 +634,9 @@ fn run() -> Result<(), Failed> {
         feed,
     );
     let ran = panic::catch_unwind(AssertUnwindSafe(|| brain.run()));
+    if ran.is_ok() && !brain.handing_over() {
+        brain.seed();
+    }
     let handed = ran.is_ok()
         && brain.handing_over()
         && listening.get().is_some_and(|listener| {
