@@ -12,12 +12,16 @@
 #     mandate go out no-store, nosniff and sandboxed;
 #   - the page reads on: with the chat open, a reply makes the page fetch
 #     the context after the head it held, and the root's values only when
-#     the system prompt is opened.
+#     the system prompt is opened; a compaction then makes the same fetch,
+#     answered as a reset, and the log draws the new context afresh.
 # Free (scripted), on the test brain `context-range`, about a minute.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain context-range "${@:2}"; }
 at=.drive.ignore/context-range
+dir=target/context-range-demo
+rm -rf "$dir"
+mkdir -p "$dir"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 trap 'drive down' EXIT
 drive down --wipe
@@ -26,7 +30,7 @@ port=$(cat "$at/port")
 get() { curl -sf "http://127.0.0.1:$port$1"; }
 head_of() { get /view | jq -r --arg k "task:$1" '.rows[$k].Task.head'; }
 
-chat=$(drive chat chat - 'say One.')
+chat=$(drive chat chat "$dir" 'say One.')
 drive settle "$chat" >/dev/null
 for n in Two Three Four; do
   drive say "$chat" "say $n." >/dev/null
@@ -69,7 +73,7 @@ code=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/context/$n
 echo "  two entries to count from: 400, $(curl -s "http://127.0.0.1:$port/context/$now?after=$before&before=$before" | cut -c1-90)…"
 
 echo "== a compacted chat resets cleanly"
-compacting=$(drive chat chat - 'tool bash {"command": "echo step one"}
+compacting=$(drive chat chat "$dir" 'tool bash {"command": "echo step one"}
 tool compact_and_continue {"carry": "Step one done.\nsay Step one is done."}')
 drive settle "$compacting" >/dev/null
 old=$(get "/context/$compacting" | jq -r '.entries | map(select(.by // [] | any(.by == "compacted"))) | .[0].by | map(select(.by == "compacted")) | .[0].from')
@@ -96,12 +100,19 @@ drive page open "$chat" text "Five." \
   eval 'performance.clearResourceTimings(); "cleared"' \
   type ".compose textarea" "say Six." key Enter sleep 500 key Enter text "Six." sleep 1000 \
   eval 'JSON.stringify(performance.getEntriesByType("resource").filter((r) => /\/(context|value)\//.test(r.name)).map((r) => [new URL(r.name).pathname + new URL(r.name).search, r.encodedBodySize]))' \
-  click ".log .fold .head" text "Tools" \
+  click ".log .fold .head" wait ".log .fold .section" \
   eval 'JSON.stringify(performance.getEntriesByType("resource").filter((r) => /\/value\//.test(r.name)).map((r) => [new URL(r.name).pathname, r.encodedBodySize]))' \
+  eval 'performance.clearResourceTimings(); "cleared"' \
+  type ".compose textarea" 'tool compact_and_continue {"carry": "Kept.\nsay Seven."}' key Enter sleep 500 key Enter text "Seven." sleep 1000 \
+  eval 'JSON.stringify({ fetched: performance.getEntriesByType("resource").filter((r) => /\/context\//.test(r.name)).map((r) => new URL(r.name).search), divider: document.querySelector(".log .divider")?.textContent, drawn: document.querySelectorAll(".log .chunk").length })' \
   | grep '^"' | tee "$at/fetched.txt"
-fetched=$(sed -n 1p "$at/fetched.txt" | jq -r 'fromjson | .[] | .[0]')
+fetched=$(sed -n 2p "$at/fetched.txt" | jq -r 'fromjson | .[] | .[0]')
 grep -q "?after=" <<<"$fetched" || fail "the page fetched no ?after= range on the reply"
 grep -qv "?after=" <<<"$fetched" && fail "the page fetched more than ranges after what it held: $fetched"
-[ "$(sed -n 2p "$at/fetched.txt" | jq 'fromjson | length')" -ge 2 ] || fail "opening the system prompt fetched no values"
+[ "$(sed -n 3p "$at/fetched.txt" | jq 'fromjson | length')" -ge 2 ] || fail "opening the system prompt fetched no values"
 echo "  on the reply the page fetched only ranges after what it held, and the root's values when opened"
+compacted=$(sed -n 5p "$at/fetched.txt" | jq -c 'fromjson')
+echo "  compacted while open: $compacted"
+jq -e '(.fetched | length) > 0 and all(.fetched[]; startswith("?after=")) and (.divider | test("Compacted"))' <<<"$compacted" >/dev/null \
+  || fail "a compaction while the chat was open did not read on and draw the new context afresh"
 echo "PASS"
