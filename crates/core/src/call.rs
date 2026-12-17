@@ -292,7 +292,10 @@ pub struct Wait {
     /// The calls it waits on, each running background work of the caller's
     /// when it is stated. The tool's default is all of it. One passed on
     /// since is no longer waited on. Empty, it waits for words alone: Max's,
-    /// or a message ([`crate::message::Message`]).
+    /// or a message ([`crate::message::Message`]). Any wait also ends at
+    /// once while an outcome its task hasn't read is there (one
+    /// [`crate::task::Input::Background`] or [`crate::task::Input::Late`]),
+    /// which comes after it.
     pub on: Vec<CallId>,
     pub until: Until,
 }
