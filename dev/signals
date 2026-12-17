@@ -22,7 +22,7 @@
 // defunct children, memory and open files; and the disk's use.
 //
 // With --json it prints one object, which dev/uptime-probe reads.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
 import { homedir } from "node:os";
 
@@ -35,12 +35,12 @@ const unit = names[0].endsWith(".service") ? names[0] : `harness-${names[0]}.ser
 
 // Only the lines that can carry a signal; journalctl filters the rest out
 // before they are decoded, which makes reading weeks of journal take seconds.
-const wanted = String.raw`^(harness-brain|thread '|limb \S+: |\S+\.service: (Failed|Main process exited|Killing)|\s*[0-9.]+s \S+  .*( request failed| failing: | is past its deadline))`;
+const wanted = String.raw`^(harness-brain|thread '|limb \S+: |\S+\.service: (Failed|Main process exited|Killing)|\s*[0-9.]+s \S+ {2}.*( request failed| failing: | is past its deadline))`;
 
-const props = show(unit, ["ControlGroup", "MainPID", "WorkingDirectory", "StandardOutput"]);
-const file = /^(append|file|truncate):(.+)$/.exec(props.StandardOutput)?.[2];
+const props = show(unit, ["ControlGroup", "WorkingDirectory"]);
+const file = outputFile(unit);
 const lines = file === undefined ? journal(unit) : logFile(file);
-const report = { unit, ...byBuild(lines), now: processes(props), disk: disk(props.WorkingDirectory) };
+const report = { unit, ...byBuild(lines), now: processes(props.ControlGroup), disk: disk(props.WorkingDirectory) };
 console.log(json ? JSON.stringify(report) : render(report));
 
 function fail(message) {
@@ -53,14 +53,22 @@ function show(unit, properties) {
   return Object.fromEntries(out.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
 }
 
+// `systemctl show` names an output file's mode but not its path.
+function outputFile(unit) {
+  const r = spawnSync("systemctl", ["--user", "cat", unit], { encoding: "utf8" });
+  return /^StandardOutput=(?:append|file|truncate):(.+)$/m.exec(r.stdout ?? "")?.[1];
+}
+
 // Each wanted line as { at, text, next }: its time in ms (null in a file,
 // whose lines carry none), and, for a panic, the line after it (its message).
 function journal(unit) {
-  const read = (extra) =>
-    execFileSync("journalctl", ["--user", "-u", unit, "--no-pager", "-q", "-o", "short-unix", ...extra], {
-      encoding: "utf8",
-      maxBuffer: 1 << 30,
-    });
+  // journalctl -g exits 1 when nothing matches.
+  const read = (extra) => {
+    const args = ["--user", "-u", unit, "--no-pager", "-q", "-o", "short-unix", ...extra];
+    const r = spawnSync("journalctl", args, { encoding: "utf8", maxBuffer: 1 << 30 });
+    if (r.status === 0 || (r.status === 1 && r.stdout === "" && r.stderr === "")) return r.stdout;
+    throw new Error(`journalctl ${args.join(" ")}: ${r.error?.message ?? `exit ${r.status}`}: ${r.stderr}`);
+  };
   const parse = (out) =>
     out.split("\n").flatMap((l) => {
       const m = /^(\d+\.\d+) \S+ \S+: (.*)$/.exec(l);
@@ -95,7 +103,7 @@ function classify(text, next) {
   if (where !== undefined) return { kind: "panic", signature: where, example: `panicked at ${where}: ${next ?? ""}` };
   const page = /^harness-brain: page error in tab \S+ while (.*?): (.*)$/.exec(text);
   if (page !== null) return { kind: "page error", signature: shape(page[2]), example: `while ${page[1]}: ${page[2]}` };
-  const fact = /^\s*[0-9.]+s \S+  (.*)$/.exec(text)?.[1];
+  const fact = /^\s*[0-9.]+s \S+ {2}(.*)$/.exec(text)?.[1];
   if (fact !== undefined) {
     // A call's line quotes its input, which may say anything.
     if (/^.*?'s \S+( `[^`]*`)? made /.test(fact)) return undefined;
@@ -167,41 +175,34 @@ function byBuild(lines) {
 }
 
 // The unit's processes now, and the defunct children of any of them.
-function processes({ ControlGroup: group }) {
+function processes(group) {
   if (group === "") return null;
   const pids = cgroupPids(`/sys/fs/cgroup${group}`);
   if (pids.length === 0) return null;
   const inUnit = new Set(pids);
   let defunct = 0;
   for (const pid of readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
-    const stat = read(`/proc/${pid}/stat`);
+    const stat = orGone(() => readFileSync(`/proc/${pid}/stat`, "utf8"));
     // The command name, in parentheses, may hold spaces and parentheses.
     const [state, ppid] = stat?.slice(stat.lastIndexOf(")") + 2).split(" ") ?? [];
     if (state === "Z" && inUnit.has(ppid)) defunct += 1;
   }
-  const files = pids.reduce((n, pid) => n + (readdirOr(`/proc/${pid}/fd`)?.length ?? 0), 0);
-  return { processes: pids.length, defunct, memory: Number(read(`/sys/fs/cgroup${group}/memory.current`) ?? NaN), files };
+  const files = pids.reduce((n, pid) => n + (orGone(() => readdirSync(`/proc/${pid}/fd`))?.length ?? 0), 0);
+  const memory = Number(orGone(() => readFileSync(`/sys/fs/cgroup${group}/memory.current`, "utf8")) ?? NaN);
+  return { processes: pids.length, defunct, memory, files };
 }
 
 function cgroupPids(dir) {
-  const own = (read(`${dir}/cgroup.procs`) ?? "").split("\n").filter((p) => p !== "");
-  const nested = (readdirOr(dir, { withFileTypes: true }) ?? []).filter((d) => d.isDirectory()).flatMap((d) => cgroupPids(`${dir}/${d.name}`));
+  const own = (orGone(() => readFileSync(`${dir}/cgroup.procs`, "utf8")) ?? "").split("\n").filter((p) => p !== "");
+  const nested = (orGone(() => readdirSync(dir, { withFileTypes: true })) ?? []).filter((d) => d.isDirectory()).flatMap((d) => cgroupPids(`${dir}/${d.name}`));
   return [...own, ...nested];
 }
 
-// A file or directory under /proc may vanish as it is read: its process ended.
-function read(path) {
+// A file or directory under /proc may vanish as it is read: its process
+// ended. That reads as undefined; any other error is thrown.
+function orGone(read) {
   try {
-    return readFileSync(path, "utf8");
-  } catch (e) {
-    if (e.code === "ENOENT" || e.code === "ESRCH") return undefined;
-    throw e;
-  }
-}
-
-function readdirOr(path, options) {
-  try {
-    return readdirSync(path, options);
+    return read();
   } catch (e) {
     if (e.code === "ENOENT" || e.code === "ESRCH") return undefined;
     throw e;
