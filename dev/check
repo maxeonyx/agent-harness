@@ -76,7 +76,7 @@ const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
 
 // Paths the plans name before they are built. The task that builds one
 // removes it here; `names` says when one exists.
-const PLANNED = ["dev/build", "dev/follow", "dev/long", "dev/reclaim", "dev/signals", "demos/relaunch-midwork", "demos/scenarios", "roles/reviewer.md"];
+const PLANNED = ["dev/build", "dev/follow", "dev/long", "demos/relaunch-midwork", "demos/scenarios", "roles/reviewer.md"];
 
 // --- the edges: the command line, git, and the tools ---
 
@@ -212,6 +212,13 @@ function affectedCrates(paths, { crates, dependents }) {
 
 function isNodeScript(file) {
   return file.endsWith(".mjs") && underAny(file, ["dev/", "demos/"]);
+}
+
+// A Node script with no extension (dev/check, dev/signals), by its shebang.
+function isBareNodeScript(file) {
+  if (!underAny(file, ["dev/", "demos/"]) || /\.[^/]*$/.test(file)) return false;
+  const text = readText(file);
+  return text !== undefined && /^#!.*\bnode\b/.test(text.split("\n", 1)[0]);
 }
 
 function isShellScript(file) {
@@ -445,15 +452,16 @@ const STEPS = {
     return result(problems, global ? "the whole workspace" : crates.join(" "));
   },
 
-  async "js-lint"({ all, paths }) {
+  async "js-lint"({ all, paths, files: everyFile }) {
     const lintable = (f) => /\.(m?js)$/.test(f) && underAny(f, [PAGE, "dev/", "demos/"]) && !isVendored(f);
     const files = paths.filter(lintable);
     const whole = all || paths.includes("deno.json");
-    if (!whole && files.length === 0 && !paths.includes("dev/check")) return none("no JavaScript changed");
+    const bare = (whole ? everyFile : paths).filter(isBareNodeScript);
+    if (!whole && files.length === 0 && bare.length === 0) return none("no JavaScript changed");
     const runs = [];
     if (whole || files.length > 0) runs.push(run("deno", ["lint", "--json", ...(whole ? [] : files)]));
-    // dev/check has no extension, so deno lint is told what it is.
-    if (whole || paths.includes("dev/check")) runs.push(run("deno", ["lint", "--json", "--ext=js", "dev/check"]));
+    // An extensionless script has no extension to say what it is, so deno lint is told.
+    if (bare.length > 0) runs.push(run("deno", ["lint", "--json", "--ext=js", ...bare]));
     const problems = [];
     for (const { code, out, err } of await Promise.all(runs)) {
       const report = JSON.parse(out);
