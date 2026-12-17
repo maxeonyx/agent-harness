@@ -1,6 +1,6 @@
-// node measure.mjs [--early EARLY] AREAS BEFORE AFTER
-// Lays out each area of AREAS (from capture.mjs) with two copies of
-// layout.js and prints, per area, how each does:
+// node measure.mjs [--early EARLY] AREAS BEFORE [AFTER]
+// Lays out each area of AREAS (from capture.mjs) with a copy of layout.js,
+// or two, and prints, per area, how each does:
 //   extra   area width minus its widest band's (bands BAND px tall, dots
 //           and lines, not labels): how far something reaches past what
 //           the widest section forces (property 1)
@@ -47,6 +47,8 @@
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 
+// Math.min and max of an array too long to spread into a call.
+const least = (xs) => xs.reduce((a, b) => Math.min(a, b), Infinity), most = (xs) => xs.reduce((a, b) => Math.max(a, b), -Infinity);
 const BAND = 150, LONG = 10, SLACK = 24, TURN = 2, GAP = 4, NEAR = 24;
 const args = process.argv.slice(2), early = args[0] === "--early" ? args.splice(0, 2)[1] : null;
 const [AREAS, ...LAYOUTS] = args;
@@ -66,16 +68,16 @@ function measure(ns, layOut) {
   const pts = [];
   for (const n of ns) { const p = l.at.get(n.id); pts.push([p.y, p.x - n.lo, p.x + n.lo]); }
   for (const e of l.edges) for (const [x, y] of e.P) pts.push([y, x, x]);
-  const top = Math.min(...pts.map((p) => p[0])), bot = Math.max(...pts.map((p) => p[0]));
+  const top = least(pts.map((p) => p[0])), bot = most(pts.map((p) => p[0]));
   const bands = [];
   for (let y = bot; y > top - BAND; y -= BAND) {
     const ps = pts.filter((p) => p[0] <= y && p[0] > y - BAND);
-    bands.push(ps.length ? [Math.min(...ps.map((p) => p[1])), Math.max(...ps.map((p) => p[2]))] : null);
+    bands.push(ps.length ? [least(ps.map((p) => p[1])), most(ps.map((p) => p[2]))] : null);
   }
   // A run of bands' width minus its widest band's.
   const over = (B) => {
     const b = B.filter(Boolean);
-    return b.length ? Math.max(...b.map((x) => x[1])) - Math.min(...b.map((x) => x[0])) - Math.max(...b.map((x) => x[1] - x[0])) : 0;
+    return b.length ? most(b.map((x) => x[1])) - least(b.map((x) => x[0])) - most(b.map((x) => x[1] - x[0])) : 0;
   };
   let stagger = 0;
   for (const w of [2, 4, 8, 16]) for (let i = 0; i < bands.length; i += w) stagger += over(bands.slice(i, i + w));
@@ -191,7 +193,7 @@ function moved(then, ns, layOut) {
   for (const [id, p] of a) if (b.has(id)) dx.push(b.get(id).x - p.x);
   if (!dx.length) return { moved: NaN, movedX: NaN };
   const m = median(dx), d = dx.map((x) => Math.abs(x - m));
-  return { moved: median(d), movedX: Math.max(...d) };
+  return { moved: median(d), movedX: most(d) };
 }
 function median(xs) { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1]; }
 
@@ -212,7 +214,7 @@ const vs = (X, W) => [
   ...(sum(X, "extra") > (sum(W, "extra") * 2) / 3 ? [`extra width over all areas ${r(sum(W, "extra"))} -> ${r(sum(X, "extra"))} px, not cut by a third`] : []),
 ];
 const say = (name, bad) => console.log(bad.length ? `\n${name} fails:\n  ${bad.join("\n  ")}` : `\n${name} passes.`);
-const bad = [...own(B), ...vs(B, A)];
+const bad = B ? [...own(B), ...vs(B, A)] : own(A);
 say(`A (${LAYOUTS[0]}), on its own`, own(A));
-say(`B (${LAYOUTS[1]}), on its own and against A`, bad);
+if (B) say(`B (${LAYOUTS[1]}), on its own and against A`, bad);
 process.exit(bad.length ? 1 : 0);
