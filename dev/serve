@@ -49,8 +49,10 @@
 # CPU and IO priority, waking CHAT, the loop's holder in this brain. It
 # copies dev/follow to ~/.local/share/agent-harness/NAME/follow, so the
 # timer runs no clone's copy: run it again after changing dev/follow.
-# What it deployed and why it held: dev/follow's top comment. To stop it:
+# What it deployed and why it held: dev/follow's top comment. To remove it:
 #   systemctl --user disable --now harness-NAME-follow.timer
+#   rm ~/.config/systemd/user/harness-NAME-follow.{timer,service} \
+#      ~/.local/share/agent-harness/NAME/follow
 set -euo pipefail
 
 die() { echo "dev/serve: $*" >&2; exit 1; }
