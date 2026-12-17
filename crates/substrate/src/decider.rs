@@ -647,9 +647,11 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
     where
         St::Error: std::fmt::Display,
     {
-        let Some(n) = self.next.checked_sub(1) else {
+        // Its own records are numbered from 1.
+        let n = self.next - 1;
+        if n == 0 {
             return Ok(());
-        };
+        }
         let bytes = encode(&self.working).map_err(|e| format!("its state does not encode: {e}"))?;
         let seed = Seed {
             n,
