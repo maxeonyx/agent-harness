@@ -47,6 +47,7 @@ github-pr-ready
 github-merge
 
 # This machine
+browser
 linux-cleanup
 systemd-user-jobs
 local-vm-tls
