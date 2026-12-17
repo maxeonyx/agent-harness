@@ -18,7 +18,9 @@ permissions:
   pull-requests: read
 
 jobs:
-  main-green:
+  # Not named main-green: a job is a check run, and one named like the
+  # status would satisfy the required context in its place.
+  post:
     if: github.event_name == 'pull_request' || github.event.workflow_run.event == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
