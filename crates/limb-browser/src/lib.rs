@@ -1106,7 +1106,8 @@ impl Inner {
                 let this = this.clone();
                 Rc::new(move |args: &[Json]| {
                     let params = json!({ "targetId": target(args)? });
-                    this.connect()?.call(None, "Target.activateTarget", params, COMMAND)?;
+                    this.connect()?
+                        .call(None, "Target.activateTarget", params, COMMAND)?;
                     Ok(Json::Null)
                 })
             }),

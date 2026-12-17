@@ -8,9 +8,9 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
-    SetForegroundWindow, ShowWindow,
+    EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
+    ShowWindow,
 };
 use ::windows::core::BOOL;
 
@@ -63,7 +63,11 @@ pub fn raise(title: &str) -> String {
     }
     format!(
         "{} the Edge window of {title:?}; foreground was {before}, now {}",
-        if raised { "raised" } else { "Windows refused to raise, so flashed," },
+        if raised {
+            "raised"
+        } else {
+            "Windows refused to raise, so flashed,"
+        },
         allow::foreground()
     )
 }
@@ -95,7 +99,10 @@ fn edge_window(title: &str) -> Option<HWND> {
         // SAFETY: the buffer and `pid` outlive the calls.
         let (visible, len) = unsafe {
             GetWindowThreadProcessId(window, Some(&mut pid));
-            (IsWindowVisible(window).as_bool(), GetWindowTextW(window, &mut buffer))
+            (
+                IsWindowVisible(window).as_bool(),
+                GetWindowTextW(window, &mut buffer),
+            )
         };
         let text = String::from_utf16_lossy(&buffer[..len.max(0) as usize]);
         let edge = allow::exe(pid).is_some_and(|exe| exe.to_lowercase().ends_with("msedge.exe"));

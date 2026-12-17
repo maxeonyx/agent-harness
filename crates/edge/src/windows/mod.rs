@@ -9,8 +9,8 @@ pub mod build;
 pub mod edge;
 pub mod log;
 pub mod pipe;
-mod raise;
 mod platform;
+mod raise;
 
 pub use platform::Windows;
 

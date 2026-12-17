@@ -1262,7 +1262,10 @@ impl Link {
                 }
             }
             Then::Activated(target) => {
-                let title = self.targets.get(target).and_then(|info| info["title"].as_str());
+                let title = self
+                    .targets
+                    .get(target)
+                    .and_then(|info| info["title"].as_str());
                 if let (Some(title), None) = (title, frame.get("error")) {
                     let (platform, title) = (self.platform.clone(), title.to_string());
                     thread::spawn(move || eprintln!("{}", platform.raise(&title)));
