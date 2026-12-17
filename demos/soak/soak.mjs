@@ -507,8 +507,8 @@ const bytesOf = (frames) => frames.reduce((n, f) => n + f.bytes, 0);
 async function shown(browser, t, probe) {
   console.log("a response with no card open, a hidden tab, a relink mid-stream:");
   let t0 = Date.now();
-  drive("say", probe, "Long.\nslow 20 long 40");
-  settle(probe, 120);
+  await drive("say", probe, "Long.\nslow 20 long 40");
+  await settle(probe, 120);
   await wait(3000);
   const turn = t.l.since(t0), live = bytesOf(turn.filter((f) => f.kind === "Live"));
   const own = turn.flatMap((f) => f.sizes ?? []).filter(([k]) => k.endsWith(probe)).reduce((n, [, b]) => n + b, 0);
@@ -517,8 +517,8 @@ async function shown(browser, t, probe) {
   await evaluate(t.S, visibility(true));
   await wait(1000);
   t0 = Date.now();
-  drive("say", probe, "Hidden.\nsay while hidden");
-  settle(probe, 120);
+  await drive("say", probe, "Hidden.\nsay while hidden");
+  await settle(probe, 120);
   await grow(work / 10); // a tenth more work while away, as a night's would
   await wait(3000);
   budget("hidden-bytes", bytesOf(t.l.since(t0)), "bytes", 0);
@@ -531,10 +531,10 @@ async function shown(browser, t, probe) {
   await evaluate(t.S, `location.hash = ${JSON.stringify(probe)}`);
   await wait(3000);
   t0 = Date.now();
-  drive("say", probe, "Relink.\nslow 100 long 60");
+  await drive("say", probe, "Relink.\nslow 100 long 60");
   await until(t.S, "document.querySelector('.live-holder')?.innerText.length > 500", 60);
   await evaluate(t.S, "import(new URL('tab.js', document.querySelector('script[type=module]').src)).then((m) => m.tab.relink())");
-  settle(probe, 120);
+  await settle(probe, 120);
   await wait(2000);
   // The stream's text as the pieces that crossed the link make it, and
   // how much of what a link sent had crossed before that link opened
