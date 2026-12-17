@@ -1,9 +1,14 @@
-// node shots.mjs VIEW CLOCK PORT OUT [--with WITH [--now NOW]] [--at top|bottom|CHAT] [AREA...]
+// node shots.mjs VIEW CLOCK PORT OUT [--with WITH [--now NOW]] [--at top|bottom|CHAT]
+//   [--size desktop|phone] [--folded] [AREA...]
 // Pictures of each AREA (the start of its name; without one, every area)
 // on a desktop (1920x1080) and a phone (390x844, twice the pixels), from a
 // saved GET /view (VIEW) taken at CLOCK (ms), drawn by the face at PORT,
 // read-only (face.mjs): OUT-<place>-<area>[-<at>]-desktop.png and
-// -phone.png, where place is its place in the map, left to right.
+// -phone.png, where place is its place in the map, left to right; --size
+// draws one size alone. Every area is unfolded; with --folded, each is as
+// the page folds it at CLOCK, named OUT-…-folded-<size>.png. A picture
+// takes as long as it takes (minutes for a big area on a phone under load):
+// there is no time limit to fail it.
 // Alone, each is the area as the face lays it out. With WITH (a copy of
 // layout.js), each is Now beside With change: on the left labelled Now,
 // laid out by the face's layout.js or NOW, on the right by WITH, both at
@@ -19,7 +24,9 @@ import { open, playwright } from "./face.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
-const AT = opt("--at"), NOW = opt("--now"), WITH = opt("--with");
+const AT = opt("--at"), NOW = opt("--now"), WITH = opt("--with"), SIZE = opt("--size");
+const FOLDED = args.includes("--folded");
+if (FOLDED) args.splice(args.indexOf("--folded"), 1);
 const [VIEW, CLOCK, PORT, OUT, ...named] = args;
 const { chromium } = await playwright();
 const view = fs.readFileSync(VIEW, "utf8");
@@ -27,9 +34,10 @@ const layouts = WITH ? [NOW && fs.readFileSync(NOW, "utf8"), fs.readFileSync(WIT
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const b = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 try {
-  for (const [size, w, h, dpr, mobile] of [["desktop", 1920, 1080, 1, false], ["phone", 390, 844, 2, true]]) {
+  const sizes = [["desktop", 1920, 1080, 1, false], ["phone", 390, 844, 2, true]];
+  for (const [size, w, h, dpr, mobile] of sizes.filter(([s]) => !SIZE || s === SIZE)) {
     const pages = [];
-    for (const layout of layouts) pages.push(await open(b, { port: PORT, view, clock: +CLOCK, size: [w, h, dpr, mobile], layout, hide: true }));
+    for (const layout of layouts) pages.push(await open(b, { port: PORT, view, clock: +CLOCK, size: [w, h, dpr, mobile], layout, hide: true, folded: FOLDED }));
     // Areas by their place in the map, since two may share a name.
     const all = await pages[0].page.evaluate(() => M.graph.comps.map((c) => M.shortName(c.root)));
     const areas = !named.length ? [...all.keys()] : named.flatMap((n) => {
@@ -53,7 +61,7 @@ try {
       const wide = Math.max(...boxes.map((x) => x.x1 - x.x0)), tall = Math.max(...boxes.map((x) => x.y1 - x.y0));
       if (AT && !["top", "bottom"].includes(AT) && boxes.some((x) => x.f0 === Infinity)) { console.error(`no chat named ${AT}… in ${area}`); continue; }
       const k = AT ? Math.min(1, w / (wide + 60)) : Math.min(w / (wide + 160), h / (tall + 120));
-      const name = `${OUT}-${String(area).padStart(2, "0")}-${slug(all[area])}${AT ? "-" + slug(AT) : ""}`, out = `${name}-${size}.png`;
+      const name = `${OUT}-${String(area).padStart(2, "0")}-${slug(all[area])}${AT ? "-" + slug(AT) : ""}${FOLDED ? "-folded" : ""}`, out = `${name}-${size}.png`;
       const halves = [];
       for (const [i, { page }] of pages.entries()) {
         const { x0, x1, y0, y1, f0, f1 } = boxes[i];
@@ -64,7 +72,7 @@ try {
           await new Promise((r) => setTimeout(r, 2500));
         }, { k, x: w / 2 - ((x0 + x1) / 2) * k, y });
         const path = pages.length > 1 ? `${name}-${size}.half${i}.ignore.png` : out;
-        await page.screenshot({ path, timeout: 600000 });
+        await page.screenshot({ path, timeout: 0 });
         halves.push(path);
       }
       if (pages.length > 1) {
