@@ -210,7 +210,7 @@ const INST = 56; // floats per blob instance: 14 vec4
 // STEP (the box's place and size, and in blob units the balls, the mark
 // and the quad's reach); a colour, above half a level; a turn, its arc on
 // its ball above STEP; anything else, any change.
-const STEP = .25, EXACT = 0, PX = 1, UNITS = 2, COLOUR = 3, TURN = 4;
+const STEP = .25, PX = 1, UNITS = 2, COLOUR = 3, TURN = 4;
 const KIND = new Uint8Array(INST);
 for (const k of [0, 1, 2]) KIND[k] = PX;
 for (const k of [4, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 47, 48, 49, 50, 52, 53, 54]) KIND[k] = UNITS;

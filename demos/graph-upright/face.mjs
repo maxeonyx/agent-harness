@@ -43,8 +43,8 @@ export async function open(browser, { port, view, clock, size: [width, height, d
     const base = [...document.scripts].find((s) => s.src.endsWith("/main.js")).src.replace(/main\.js$/, "");
     window.M = await import(base + "map.js"); window.C = await import(base + "camera.js");
     const w = JSON.parse(v);
-    M.takeChange({ as_of: w.as_of, set: Object.entries(w.rows), gone: [] });
-    if (!folded) for (const c of M.graph.comps) M.unfolded.add(c.rootId);
+    window.M.takeChange({ as_of: w.as_of, set: Object.entries(w.rows), gone: [] });
+    if (!folded) for (const c of window.M.graph.comps) window.M.unfolded.add(c.rootId);
     await (await import(base + "draw.js")).refresh();
   }, [view, folded]);
   return { ctx, page };

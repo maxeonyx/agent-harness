@@ -134,8 +134,8 @@ const MOTHS = {
     fa: -0.32, fs: 0.8, fk: [[0, 0.9], [0.07, 1], [0.45, 0.86], [0.72, 0.62], [0.9, 0.34], [1, 0.05]],
     ha: 0.18, hs: 1.12, hl: 0.74, hk: [[0, 0.66], [0.3, 0.78], [0.62, 0.72], [0.86, 0.48], [1, 0.06]],
     body: 0.085, abd: 0.6, ant: "fil",
-    fore: (ρ, ψ, X, Y, n) => 0.05 + 0.78 * smooth(-0.05, 0.05, n.n2(X * 4.4, Y * 4.4) + 0.4 * n.n2(X * 9 + 3, Y * 9)) + 0.3 * (1 - ρ) ** 5,
-    hind: (ρ, ψ, X, Y, n) => 0.04 + 0.35 * (1 - ρ) ** 4 + 0.85 * smooth(0.38, 0.48, n.n2(X * 5.5 + 11, Y * 5.5 - 4)) * smooth(0.3, 0.45, ρ),
+    fore: (ρ, _ψ, X, Y, n) => 0.05 + 0.78 * smooth(-0.05, 0.05, n.n2(X * 4.4, Y * 4.4) + 0.4 * n.n2(X * 9 + 3, Y * 9)) + 0.3 * (1 - ρ) ** 5,
+    hind: (ρ, _ψ, X, Y, n) => 0.04 + 0.35 * (1 - ρ) ** 4 + 0.85 * smooth(0.38, 0.48, n.n2(X * 5.5 + 11, Y * 5.5 - 4)) * smooth(0.3, 0.45, ρ),
   },
   hawk: {
     fa: -0.2, fs: 0.5, fk: [[0, 0.94], [0.05, 1], [0.35, 0.86], [0.7, 0.58], [0.88, 0.36], [1, 0.05]],
@@ -167,7 +167,7 @@ const MOTHS = {
     ha: 0.2, hs: 1.25, hl: 0.85, hk: [[0, 0.6], [0.3, 0.8], [0.62, 0.84], [0.86, 0.62], [1, 0.06]], hc: [0.4, 0.4],
     body: 0.06, abd: 0.55, ant: "comb",
     fore: (ρ, ψ, X, Y, n, c) => 0.08 + 0.75 * bump(ρ, 0.32 + 0.03 * Math.sin(ψ * 16), 0.024) + 0.8 * bump(ρ, 0.64 + 0.035 * Math.sin(ψ * 18 + 1), 0.024) + 0.8 * bump(Math.hypot(X - c[0], Y - c[1]), 0, 0.035) + 0.3 * bump(ρ, 0.94, 0.03) + 0.06 * n.n2(X * 20, Y * 20),
-    hind: (ρ, ψ, X, Y, n, c) => 0.07 + 0.75 * bump(ρ, 0.52 + 0.03 * Math.sin(ψ * 16), 0.024) + 0.7 * bump(Math.hypot(X - c[0], Y - c[1]), 0, 0.03) + 0.25 * bump(ρ, 0.94, 0.03),
+    hind: (ρ, ψ, X, Y, _n, c) => 0.07 + 0.75 * bump(ρ, 0.52 + 0.03 * Math.sin(ψ * 16), 0.024) + 0.7 * bump(Math.hypot(X - c[0], Y - c[1]), 0, 0.03) + 0.25 * bump(ρ, 0.94, 0.03),
   },
 };
 
@@ -228,7 +228,7 @@ function body(ctx, M, L, sp, wash, r) {
   hatch(ctx, na, 14, (u, v, o) => {
     const hw = half(u), x = (2 * v - 1) * hw;
     o[0] = x; o[1] = y0 + u * ab + 0.3 * hw * (1 - (2 * v - 1) ** 2); o[2] = ab / (na - 1);
-  }, (x, y, u, v) => dome(2 * v - 1, -0.15, 0.62) + 0.35 * ((u * 7) % 1 < 0.2 ? 1 : 0) + 0.25 * u, 0.5);
+  }, (_x, _y, u, v) => dome(2 * v - 1, -0.15, 0.62) + 0.35 * ((u * 7) % 1 < 0.2 ? 1 : 0) + 0.25 * u, 0.5);
   ctx.restore();
   outline(ctx, A, 0.5);
   const hy = -ry - b * 0.35, T = ellipse(0, 0, rx, ry), Hd = ellipse(0, hy, b * 0.62, b * 0.55);
@@ -278,7 +278,7 @@ const BEETLES = {
 };
 
 // A beetle about s px across its legs, its shoulders at the origin, head up.
-function beetle(ctx, f, s, wash, r, n, dpr) {
+function beetle(ctx, f, s, wash, r, _n, dpr) {
   const K = BEETLES[f.sp], B = s * 0.82, sp = spacing(s, dpr), el = K.el * B, pl = K.pl * B, hl = K.hl * B;
   const ew = K.ew * B, pw = K.pw * B, hw = K.hw * B, hy = -pl - hl * 0.45, j = () => (r() - 0.5) * 0.2;
   // Legs and antennae first, under the body.
@@ -323,11 +323,11 @@ function beetle(ctx, f, s, wash, r, n, dpr) {
   for (const side of [1, -1]) {
     hatch(ctx, ni, nj, (u, v, o) => {
       const W = ew * prof(v); o[0] = side * W * (0.04 + 0.93 * u); o[1] = v * el; o[2] = Math.max(0.4, (W * 0.93) / (ni - 1));
-    }, (x, y, u, v) => { const W = ew * prof(v); return dome((x - (side * W) / 2) / (W / 2 + 0.01), (v - 0.4) / 0.62, 0.66) + 0.12 * (Math.round(u * (ni - 1)) % 2); }, 0.55);
+    }, (x, _y, u, v) => { const W = ew * prof(v); return dome((x - (side * W) / 2) / (W / 2 + 0.01), (v - 0.4) / 0.62, 0.66) + 0.12 * (Math.round(u * (ni - 1)) % 2); }, 0.55);
     const nk = Math.round(el / sp);
     hatch(ctx, nk, Math.round(ew / 1.4), (u, v, o) => {
       const W = ew * prof(u); o[0] = side * W * v; o[1] = u * el + 0.08 * ew * v * v; o[2] = el / (nk - 1);
-    }, (x, y, u, v) => { const W = ew * prof(u); return 1.7 * (dome((x - (side * W) / 2) / (W / 2 + 0.01), (u - 0.4) / 0.62, 0.66) - 0.55); }, 0.5);
+    }, (x, _y, u, _v) => { const W = ew * prof(u); return 1.7 * (dome((x - (side * W) / 2) / (W / 2 + 0.01), (u - 0.4) / 0.62, 0.66) - 0.55); }, 0.5);
   }
   ctx.restore();
   outline(ctx, E, 0.6);
@@ -370,14 +370,14 @@ function stalk(ctx, x, y, len, bend, w, wash, sp) {
   ground(ctx, S, wash, 0.5);
   const ni = Math.max(3, Math.round((2 * w) / sp) + 1);
   ctx.save(); ctx.clip(S);
-  hatch(ctx, ni, Math.round(len / 2), (u, v, o) => { const [cx, cy] = at(v); o[0] = cx + (2 * u - 1) * hw(v); o[1] = cy; o[2] = (2 * hw(v)) / (ni - 1); }, (px, py, u) => dome(2 * u - 1, 0, 0.6), 0.55);
+  hatch(ctx, ni, Math.round(len / 2), (u, v, o) => { const [cx, cy] = at(v); o[0] = cx + (2 * u - 1) * hw(v); o[1] = cy; o[2] = (2 * hw(v)) / (ni - 1); }, (_px, _py, u) => dome(2 * u - 1, 0, 0.6), 0.55);
   ctx.restore();
   outline(ctx, S, 0.5);
 }
 
 // A dandelion clock s px across on a stalk `stem` long: each seed a beak to its pappus, those behind
 // fainter, a gap where the wind took some, and a few drifting off.
-function clock(ctx, f, s, stem, wash, r, n, dpr, out) {
+function clock(ctx, _f, s, stem, wash, r, _n, dpr, out) {
   const R = s * 0.5, r0 = R * 0.08, sp = spacing(s, dpr);
   stalk(ctx, 0, r0 * 0.6, stem - r0 * 0.6, (r() - 0.5) * R * 0.25, Math.max(1.1, R * 0.045), wash, sp);
   const N = Math.round(clamp(R * 1.2, 40, 96)), tilt = 0.3;
@@ -386,7 +386,7 @@ function clock(ctx, f, s, stem, wash, r, n, dpr, out) {
   const front = new Path2D(), back = new Path2D(), seeds = new Path2D();
   for (let i = 0; i < N; i++) {
     const z0 = 1 - (2 * (i + 0.5)) / N, rad = Math.sqrt(1 - z0 * z0), ph = i * 2.39996;
-    let dx = rad * Math.cos(ph), dy = rad * Math.sin(ph) * Math.cos(tilt) - z0 * Math.sin(tilt), dz = rad * Math.sin(ph) * Math.sin(tilt) + z0 * Math.cos(tilt);
+    const dx = rad * Math.cos(ph), dy = rad * Math.sin(ph) * Math.cos(tilt) - z0 * Math.sin(tilt), dz = rad * Math.sin(ph) * Math.sin(tilt) + z0 * Math.cos(tilt);
     if (Math.cos(Math.atan2(dy, dx) - gap) > 0.62 && dz < 0.6 && r() < 0.85) continue;
     const into = dz < 0 ? back : front, tx = dx * R * 0.78, ty = dy * R * 0.78;
     seeds.moveTo(dx * r0, dy * r0); seeds.lineTo(dx * (r0 + R * 0.12), dy * (r0 + R * 0.12));
@@ -417,7 +417,7 @@ function clock(ctx, f, s, stem, wash, r, n, dpr, out) {
 }
 
 // A poppy's capsule s px across on its stalk: an urn in lines down it, its crown of rays on top.
-function poppy(ctx, f, s, stem, wash, r, n, dpr) {
+function poppy(ctx, _f, s, stem, wash, r, _n, dpr) {
   const cw = s * 0.32, ch = s * 0.8, sp = spacing(s, dpr), top = 0;
   const P = (t) => cw * (0.72 + 0.28 * Math.sin(Math.PI * Math.min(1, t * 1.1))) * (1 - 0.72 * smooth(0.7, 1, t));
   stalk(ctx, 0, ch * 0.95, stem - ch * 0.95, (r() - 0.5) * cw * 0.6, Math.max(1.1, cw * 0.1), wash, sp);
@@ -429,10 +429,10 @@ function poppy(ctx, f, s, stem, wash, r, n, dpr) {
   ctx.save(); ctx.clip(C);
   const ni = Math.round((2 * cw) / sp) + 1, nj = Math.round(ch / 1.4);
   hatch(ctx, ni, nj, (u, v, o) => { const w = P(v); o[0] = (2 * u - 1) * w; o[1] = top + v * ch; o[2] = Math.max(0.4, (2 * w) / (ni - 1)); },
-    (x, y, u, v) => dome(2 * u - 1, (v - 0.45) / 0.62, 0.66) + 0.14 * (Math.round(u * (ni - 1)) % 3 === 0 ? 1 : 0), 0.55);
+    (_x, _y, u, v) => dome(2 * u - 1, (v - 0.45) / 0.62, 0.66) + 0.14 * (Math.round(u * (ni - 1)) % 3 === 0 ? 1 : 0), 0.55);
   const nk = Math.round(ch / sp);
   hatch(ctx, nk, Math.round(cw / 0.7), (u, v, o) => { const w = P(u); o[0] = (2 * v - 1) * w; o[1] = top + u * ch + 0.12 * w * (1 - (2 * v - 1) ** 2); o[2] = ch / (nk - 1); },
-    (x, y, u, v) => 1.7 * (dome(2 * v - 1, (u - 0.45) / 0.62, 0.66) - 0.55), 0.5);
+    (_x, _y, u, v) => 1.7 * (dome(2 * v - 1, (u - 0.45) / 0.62, 0.66) - 0.55), 0.5);
   ctx.restore();
   outline(ctx, C, 0.6);
   // The crown: a flat disc of rays, scalloped between them.

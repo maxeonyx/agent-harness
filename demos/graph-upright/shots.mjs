@@ -39,7 +39,7 @@ try {
     const pages = [];
     for (const layout of layouts) pages.push(await open(b, { port: PORT, view, clock: +CLOCK, size: [w, h, dpr, mobile], layout, hide: true, folded: FOLDED }));
     // Areas by their place in the map, since two may share a name.
-    const all = await pages[0].page.evaluate(() => M.graph.comps.map((c) => M.shortName(c.root)));
+    const all = await pages[0].page.evaluate(() => window.M.graph.comps.map((c) => window.M.shortName(c.root)));
     const areas = !named.length ? [...all.keys()] : named.flatMap((n) => {
       const i = all.findIndex((a) => a.startsWith(n));
       if (i < 0) console.error(`no area named ${n}…`);
@@ -48,13 +48,13 @@ try {
     for (const area of areas) {
       // Each layout's box round the area: x0, x1, y0, y1, and round the chat AT names: f0, f1.
       const boxes = await Promise.all(pages.map(({ page }) => page.evaluate(({ area, at }) => {
-        const c = M.graph.comps[area];
+        const c = window.M.graph.comps[area];
         let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, f0 = Infinity, f1 = -Infinity;
         for (const n of c.nodes) {
-          const p = M.positions.get(n.id);
+          const p = window.M.positions.get(n.id);
           if (!p) continue;
           x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + p.w); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + p.h);
-          if (at && n.t && M.shortName(n.t).startsWith(at)) { f0 = Math.min(f0, p.y); f1 = Math.max(f1, p.y + p.h); }
+          if (at && n.t && window.M.shortName(n.t).startsWith(at)) { f0 = Math.min(f0, p.y); f1 = Math.max(f1, p.y + p.h); }
         }
         return { x0, x1, y0, y1, f0, f1 };
       }, { area, at: AT })));
@@ -67,8 +67,8 @@ try {
         const { x0, x1, y0, y1, f0, f1 } = boxes[i];
         const y = !AT ? h / 2 - ((y0 + y1) / 2) * k : AT === "top" ? 40 - y0 * k : AT === "bottom" ? h - 40 - y1 * k : h / 2 - ((f0 + f1) / 2) * k;
         await page.evaluate(async (to) => {
-          C.setFramed(false);
-          await C.glide(to, { T: 0 });
+          window.C.setFramed(false);
+          await window.C.glide(to, { T: 0 });
           await new Promise((r) => setTimeout(r, 2500));
         }, { k, x: w / 2 - ((x0 + x1) / 2) * k, y });
         const path = pages.length > 1 ? `${name}-${size}.half${i}.ignore.png` : out;

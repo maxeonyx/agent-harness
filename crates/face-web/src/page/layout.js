@@ -70,7 +70,7 @@ export function layOut(nodes) {
   for (const e of edges) route(e);
   const cuts = crossings(edges);
   const key = (e) => `${e.v.id}>${e.d.id}`;
-  const gaps = edges.map((e, i) => cuts.filter((c) => c.under === i && c.angle >= STEEP).map((c) => ({ over: key(edges[c.over]), ...near(edges[c.over], c) })));
+  const gaps = edges.map((_e, i) => cuts.filter((c) => c.under === i && c.angle >= STEEP).map((c) => ({ over: key(edges[c.over]), ...near(edges[c.over], c) })));
   const sheet = sheets(edges, gaps);
   return { at: new Map(V.map((v) => [v.id, { x: v.x, y: v.y }])), edges: edges.map((e, i) => ({ from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, sheet: sheet[i], gaps: gaps[i] })) };
 }

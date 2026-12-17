@@ -109,7 +109,7 @@ function compose(set, P, lay, w, h, S, stream) {
   const seq = [P.main[0], P.acc[0], P.white, P.main[1], P.acc[1], P.main[2], P.white, P.acc[2], P.main[3]];
   const unit = 7 + 9 * S, cloudy = set.edge === "scallop";
   if (!lay.wide) {
-    const { y0, F } = lay, tilt = rs.range(-0.12, 0.12) * F, u = Math.min(unit, F * 0.13);
+    const { F } = lay, tilt = rs.range(-0.12, 0.12) * F, u = Math.min(unit, F * 0.13);
     const tops = cloudy ? [0.56, 0.34, 0.14] : [0.34, 0.14], cols = cloudy ? [P.main[0], P.acc[1], P.main[3]] : [P.main[1], P.main[3]];
     const banks = tops.map((top, k) => {
       const prof = cloudy ? profile(rs, w, u) : wave(rs, w, F * 0.05), slow = wave(rs, w, F * 0.04), lean = 1 - k / tops.length;
