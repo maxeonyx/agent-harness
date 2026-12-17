@@ -9,11 +9,10 @@
 //   node demos/soak/soak.mjs --tab WS-URL --url TEXT [--secs S]
 //
 // The work is the 17 Dec 2026 work brain's shape (TODAY below: its
-// projects' sizes, about three legs a task, and the Claude Code
-// transcripts it imported, each a tail on the harness row) times X:
-// each project X times bigger, as fork trees each leg of which spawns a
-// wave, and X times the transcripts, as one-line session files its
-// machine limb imports. The ten streamers are chats replying a line every
+// projects' sizes and about three legs a task) times X: each project X
+// times bigger, as fork trees each leg of which spawns a wave. Outside
+// facts (its Claude Code transcripts' tails) are left out: they reach a
+// tab only through /outside, which the page never links to. The ten streamers are chats replying a line every
 // 250 ms. Today's brain derives every row on each fold, so building the
 // work costs it the square of its size: X = 1 takes about two minutes at
 // one core, and X = 10 hours.
@@ -83,8 +82,8 @@ import { connect, DESKTOP, kb, launch, PHONE, tabIn, traced, wait } from "../app
 const repo = path.resolve(import.meta.dirname, "../..");
 const SLICE = "harness-soak.slice";
 // The work brain's shape on 17 Dec 2026, from its /view: 776 tasks in 9
-// projects shown, 3.3 legs a task, 6969 transcripts' tails.
-const TODAY = { projects: [648, 114, 7, 2, 1, 1, 1, 1, 1], tails: 6969 };
+// projects shown, 3.3 legs a task.
+const TODAY = { projects: [648, 114, 7, 2, 1, 1, 1, 1, 1] };
 const STREAMERS = 10;
 
 const args = process.argv.slice(2);
@@ -136,36 +135,17 @@ function tree(n) {
   return ["Node.", ...waves.map((w, i) => `tool spawn ${JSON.stringify({ fork: w.map((s, j) => ({ name: `w${i}-${j}`, mandate: tree(s) })) })}`), "say ok"].join("\n");
 }
 
-// One-line Claude Code sessions, a tail each once imported.
-function transcripts(dir, from, count) {
-  for (let i = from; i < from + count; i++) {
-    const project = path.join(dir, `-soak-p${i % 100}`);
-    fs.mkdirSync(project, { recursive: true });
-    const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
-    fs.writeFileSync(path.join(project, `${id}.jsonl`), JSON.stringify({ parentUuid: null, isSidechain: false, userType: "external", cwd: "/soak",
-      sessionId: id, version: "2.0.0", type: "user", message: { role: "user", content: `Soak words ${i}.` }, uuid: `u${i}`, timestamp: new Date(Date.UTC(2026, 11, 1) + i * 1000).toISOString(), origin: { kind: "human" } }) + "\n");
-  }
-}
-
-const tails = async () => (await view()).rows.harness?.Harness.outside.tails.length ?? 0;
 const chats = [];
 function chat(words) { const id = drive("chat", "chat", path.join(at, "work"), words); chats.push(id); return id; }
 const settle = (id, s) => drive("settle", id, "--timeout", String(s));
 
-// Adds `x` times today's projects and transcripts, and waits for them.
-let transcribed = 0;
+// Adds `x` times today's projects, and waits for them.
 async function grow(x) {
   const t0 = Date.now();
   const roots = TODAY.projects.map((n) => chat(tree(Math.max(1, Math.round(n * x)))));
   for (const r of roots) settle(r, 7200);
   const tasks = Object.keys((await view()).rows).filter((k) => k.startsWith("task:")).length;
-  console.log(`work: ${tasks} tasks in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
-  // After the tasks: today each fold derives every tail again.
-  const want = Math.round(TODAY.tails * x);
-  transcripts(path.join(at, "transcripts"), transcribed, want);
-  transcribed += want;
-  while ((await tails()) < transcribed) await wait(5000);
-  console.log(`work: ${transcribed} tails in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+  console.log(`work: ${tasks} tasks, grown in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 }
 // Streams for the whole run: four lines a second.
 const streamer = () => chat(`Stream.\nslow 250 long ${Math.ceil((long ? hours * 3600 : 3600) * 4)}`);
@@ -173,9 +153,7 @@ const streamer = () => chat(`Stream.\nslow 250 long ${Math.ceil((long ? hours * 
 async function brain() {
   try { drive("down", "--wipe"); } catch { /* none yet */ }
   fs.mkdirSync(path.join(at, "work"), { recursive: true });
-  fs.mkdirSync(path.join(at, "transcripts"), { recursive: true });
-  const offer = JSON.stringify({ projects: path.join(at, "transcripts"), machine: "soak-box" });
-  drive("up", "scripted", "--slice", SLICE, "--offer", `transcripts=${offer}`);
+  drive("up", "scripted", "--slice", SLICE);
 }
 
 // ─── What crosses the link ────────────────────────────────────────────────
