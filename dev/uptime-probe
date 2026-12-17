@@ -153,7 +153,7 @@ $1"
 # The brain's signals now, and this script's own errors since the last time.
 signals() {
   local report errs=$state/uptime-probe.err
-  report=$("$here/signals" "$brain" --json) || { echo "dev/uptime-probe: dev/signals $brain failed" >&2; return 0; }
+  report=$(nice -n 19 "$here/signals" "$brain" --json) || { echo "dev/uptime-probe: dev/signals $brain failed" >&2; return 0; }
   {
     jq -r --arg brain "$brain" --arg day "$(date +%F)" '
       .build as $build
@@ -167,18 +167,25 @@ signals() {
     if [ -s "$errs" ]; then
       printf 'stderr %s\tdev/uptime-probe'"'"'s own commands wrote to stderr: %s\n' \
         "$(head -n 1 "$errs" | sed -E 's/[0-9]+/N/g')" "$(tail -n 3 "$errs" | tr '\n' ' ')"
-      : >"$errs"
     fi
   } | wake_once "Run dev/signals $brain, find the root cause, fix it or report it, and stop."
+  # Keep the errors until the holder has heard of them, if there is one.
+  if [ -s "$errs" ] && { [ -z "${UPTIME_WAKE:-}" ] || grep -Fxq "stderr $(head -n 1 "$errs" | sed -E 's/[0-9]+/N/g')" "$state/woken"; }; then
+    : >"$errs"
+  fi
 }
 
 # Main's protection, compared with what 2.1 sets; once it has matched,
 # each PR merged since the last look whose head lacked a required check.
 protection() {
   local now seen=$state/protection.seen
-  now=$(gh api "repos/$repo/branches/main/protection" --jq \
-    '"checks=\(.required_status_checks.contexts // [] | sort | join(",")) admins=\(.enforce_admins.enabled)"' \
-    2>/dev/null) || now=none
+  # A failed read (the network, the login) says nothing about protection:
+  # only GitHub's "Branch not protected" means none.
+  if ! now=$(gh api "repos/$repo/branches/main/protection" --jq \
+    '"checks=\(.required_status_checks.contexts // [] | sort | join(",")) admins=\(.enforce_admins.enabled)"' 2>&1); then
+    grep -q 'Branch not protected' <<<"$now" || return 0
+    now=none
+  fi
   if [ "$now" != "$protected" ]; then
     printf 'protection %s\tmain'"'"'s branch protection is now "%s", where docs/dev-loop.md 2.1 sets "%s". Unless a PR of yours announced it, set it back, and put it on Max'"'"'s review list.\n' \
       "$now" "$now" "$protected" | wake_once "Find who changed it and why, and stop."
