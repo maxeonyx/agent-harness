@@ -109,8 +109,7 @@ function executable() {
 // the phone slowed 4x, against 0.4 composited on the GPU). It rasters on
 // the CPU: with SwiftShader's GPU raster, the raster time the demos read
 // stays ~0.1 ms whatever the map draws. CHROME_FLAGS replaces the
-// flags. `send(method, params, sessionId)`;
-// `listeners` hear every event.
+// flags. Its session is `connect`'s.
 export async function launch(dir) {
   const profile = fs.mkdtempSync(path.join(dir, "chrome-profile.ignore-"));
   const proc = spawn(executable(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
@@ -124,8 +123,18 @@ export async function launch(dir) {
   }
   if (!port) throw new Error("Chromium did not open its DevTools port within a minute");
   const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-  const ws = new WebSocket(webSocketDebuggerUrl);
-  await new Promise((r) => ws.addEventListener("open", r, { once: true }));
+  const browser = await connect(webSocketDebuggerUrl);
+  return { ...browser, pid: proc.pid, close: () => { browser.close(); cleanup(); } };
+}
+
+// A DevTools session with the browser at `url`, its `ws://…/devtools/browser/…`
+// address: `send(method, params, sessionId)`, and `listeners` hear every event.
+export async function connect(url) {
+  const ws = new WebSocket(url);
+  await new Promise((ok, no) => {
+    ws.addEventListener("open", ok, { once: true });
+    ws.addEventListener("error", () => no(new Error(`no DevTools session at ${url}`)), { once: true });
+  });
   let nextId = 0;
   const pending = new Map(), listeners = new Set();
   ws.addEventListener("message", (m) => {
@@ -138,7 +147,7 @@ export async function launch(dir) {
     pending.set(id, { ok, no, method });
     ws.send(JSON.stringify({ id, method, params, sessionId }));
   });
-  return { send, listeners, close: () => { ws.close(); cleanup(); } };
+  return { send, listeners, close: () => ws.close() };
 }
 
 export async function evaluate(S, expression) {
