@@ -25,7 +25,7 @@ export function classify(text, next) {
   if (opened !== null) return { opened: opened[1] };
   const where = panic(text);
   if (where !== undefined) return { kind: "panic", signature: where, example: `panicked at ${where}: ${next ?? ""}` };
-  const page = /^harness-brain: page error in tab \S+ while (.*?): (.*)$/.exec(text);
+  const page = /^harness-brain: page error in tab \S+(?: at \S+)? while (.*?): (.*)$/.exec(text);
   if (page !== null) return { kind: "page error", signature: shape(page[2]), example: `while ${page[1]}: ${page[2]}` };
   const fact = /^\s*[0-9.]+s \S+ {2}(.*)$/.exec(text)?.[1];
   if (fact !== undefined) {

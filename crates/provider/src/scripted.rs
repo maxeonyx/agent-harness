@@ -18,7 +18,9 @@
 //! text block quoting them, so a test sees each arrive.
 //!
 //! ```text
-//! say TEXT              a reply (`\n` is a line break); the turn ends
+//! say TEXT              a reply (`\n` is a line break); the turn ends.
+//!                       With no TEXT, nothing is said, nor the notices
+//!                       quoted: `think "TEXT" say` is a thought alone
 //! tool NAME [JSON]      a tool use, with that input (`{}` if none); more
 //!                       `tool NAME JSON` after it are in the same response
 //! long N                a reply of N lines
@@ -113,7 +115,10 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
     if let Some(text) = &step.text {
         events.text_block(text, " ");
     }
-    if let Some(last) = messages.last() {
+    // A `say` with nothing to say is a response of its thought alone, as a
+    // model that thinks and then ends its turn sends.
+    let silent = verb == "say" && rest.is_empty();
+    if let Some(last) = messages.last().filter(|_| !silent) {
         let notices = notices(last);
         if !notices.is_empty() {
             let noted = format!("(scripted) Noted: {}\n\n", notices.join("\n"));
@@ -121,6 +126,7 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
         }
     }
     match verb {
+        "say" if silent => events.end("end_turn"),
         "say" => events.text(&rest.replace("\\n", "\n"), " ", "end_turn"),
         "vary" => events.text(&format!("{rest} (try {asked})"), " ", "end_turn"),
         "tool" => match uses(rest) {

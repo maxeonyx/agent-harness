@@ -17,4 +17,12 @@ echo "== its first chat, $chat: the link above, then #$chat"
 node dev/drive.mjs settle --brain scripted "$chat" >/dev/null
 node dev/drive.mjs log --brain scripted "$chat"
 echo
+echo "== a reply of only a thought, then Max writes again: the request after it"
+echo "   ends at that thought, and its cache breakpoint goes on a block that takes one (#320)"
+node dev/drive.mjs say --brain scripted "$chat" 'think "Thinking, and saying nothing." say'
+node dev/drive.mjs settle --brain scripted "$chat" >/dev/null
+node dev/drive.mjs say --brain scripted "$chat" "say Carried on after a reply of only a thought."
+node dev/drive.mjs settle --brain scripted "$chat" >/dev/null
+node dev/drive.mjs log --brain scripted "$chat" | tail -4
+echo
 echo "end it with: node dev/drive.mjs down --brain scripted"
