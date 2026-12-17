@@ -30,7 +30,7 @@
 //   biggest, a spawn, background work added, passed on and finished, a
 //   member becoming due, a task finishing and then, with no Step, the
 //   clock moving past its fold, a parent renamed, a row gone and back, a
-//   dependency joining two families and then removed, the queue, harness and draft rows changed,
+//   dependency joining two families and then removed, the queue, usage and draft rows changed,
 //   set and gone, an as-of-only Step, and a relink (a whole View, rows
 //   changed and one gone, its keys shuffled) with a Step after it. Half
 //   way, a small family's card opens, and stays open until, last, one of
@@ -353,8 +353,8 @@ function synthetic() {
   step("the queue reordered, with a new entry", "appearance", [["queue", { Queue: [{ task: S1, since: clock, why: "Do: look at this" }, ...queue.Queue.slice().reverse()] }]]);
   step("the queue gone", "appearance", [], ["queue"]);
   step("the queue back", "appearance", [["queue", queue]]);
-  const h = structuredClone(cur.get("harness")); h.Harness.usage.windows.five_hour.used += 0.07;
-  step("the harness row changed", "appearance", [["harness", h]]);
+  const u = structuredClone(cur.get("usage") ?? { Usage: {} }); u.Usage.at = clock;
+  step("a usage reading", "appearance", [["usage", u]]);
   const draftKey = [...cur.keys()].find((k) => k.startsWith("draft:"));
   const newDraft = `draft:${newId()}`;
   step("a draft set", "appearance", [[newDraft, structuredClone(cur.get(draftKey))]]);
@@ -505,8 +505,9 @@ const READ = `async (cam, detail) => {
   for (const t of v.tasks) rows.set("task:" + t.id, t);
   if (v.queue.length) rows.set("queue", v.queue);
   for (const { id, ...d } of v.drafts) rows.set("draft:" + id, d);
-  const harness = Object.fromEntries(Object.entries(v).filter(([k]) => !["as_of", "seq", "tasks", "queue", "drafts"].includes(k)).sort());
+  const harness = Object.fromEntries(Object.entries(v).filter(([k]) => !["as_of", "seq", "tasks", "queue", "drafts", "usage"].includes(k)).sort());
   rows.set("harness", harness);
+  if (v.usage) rows.set("usage", v.usage);
   const lit = () => [...document.querySelectorAll("#edges path")].filter((p) => p.getAttribute("d"));
   if (detail?.row) return rows.get(detail.row) ?? null;
   if (detail?.edge !== undefined) return lit()[detail.edge]?.getAttribute("d").split(/(?=M)/).sort() ?? null;

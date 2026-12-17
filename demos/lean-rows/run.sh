@@ -7,7 +7,8 @@
 # be under 10 kB, as its mandate is not on the row (the row names its value,
 # `/mandate/<id>/<value>` serves it, cached for good) and its legs are a row
 # of their own, sent when one begins. Its last reply reports the plan's
-# 5-hour window 90% used, over the brain's cap of 50%, so a second chat,
+# 5-hour window 90% used, which sets the usage row alone (under 1 kB, the
+# harness row not resent), over the brain's cap of 50%, so a second chat,
 # whose mandate holds "numbatnoodle", waits unread. Then `/find` finds both
 # words, and in one page the first chat's hover and find show its mandate;
 # Max edits its first message to one holding "wombatwhistle", and its hover
@@ -53,6 +54,18 @@ node -e '
   if (heaviest > 10e3) { console.log(`FAIL the heaviest weighs ${(heaviest / 1e3).toFixed(1)} kB: budget 10 kB`); process.exit(1); }
   console.log(`  the heaviest ${(heaviest / 1e3).toFixed(1)} kB: within 10 kB`);
 ' "$at/link.jsonl" "$chat" || fails=$((fails + 1))
+
+echo "== its last reply's usage reading: the usage row alone, under 1 kB; the harness row never resent"
+node -e '
+  const lines = require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
+  const sets = lines.filter((l) => l.startsWith("{\"Step\"")).flatMap((l) => JSON.parse(l).Step.set);
+  const usage = sets.filter(([k]) => k === "usage").map(([, row]) => JSON.stringify(row).length);
+  const harness = sets.filter(([k]) => k === "harness").length;
+  console.log(`  usage rows sent: ${usage.map((b) => `${b} B`).join(", ") || "none"}; harness rows resent: ${harness}`);
+  if (!usage.length) { console.log("FAIL no Step set the usage row"); process.exit(1); }
+  if (Math.max(...usage) >= 1000) { console.log("FAIL a usage row weighs 1 kB or more"); process.exit(1); }
+  if (harness) { console.log("FAIL a usage reading resent the harness row"); process.exit(1); }
+' "$at/link.jsonl" || fails=$((fails + 1))
 
 mandate_of() { curl -s "http://127.0.0.1:$port/view" | jq -r --arg k "task:$1" '.rows[$k].Task.mandate'; }
 echo "== its row names its mandate's value; /mandate/$chat/<value> serves it"

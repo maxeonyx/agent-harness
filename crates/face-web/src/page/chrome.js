@@ -62,8 +62,8 @@ export function renderUsage() {
   const u = view.usage, span = $("#usage"), w = u?.windows || {};
   const busy = refreshAsked || u?.refreshing, failed = refreshRefused || u?.failed;
   gauges.replaceChildren();
-  if (view.limited) gauges.append(el("span", "limited", `100% until ${when(view.limited)}`));
-  else if (view.capped) gauges.append(el("span", "limited", `At your cap until ${when(view.capped)}`));
+  if (u?.limited) gauges.append(el("span", "limited", `100% until ${when(u.limited)}`));
+  else if (u?.capped) gauges.append(el("span", "limited", `At your cap until ${when(u.capped)}`));
   else for (const [label, name] of [["5h", "five_hour"], ["7d", "seven_day"]]) {
     const f = w[name]?.used;
     const g = el("span", `gauge${f > .8 ? " high" : ""}`);
@@ -74,7 +74,7 @@ export function renderUsage() {
   const table = el("table");
   for (const [name, x] of Object.entries(w)) {
     const tr = el("tr");
-    const cap = view.cap?.[name];
+    const cap = u.cap?.[name];
     tr.append(el("td", "", windowName(name)), el("td", "n", pct(x.used)), el("td", "", cap == null ? "" : `Cap ${cap}%`), el("td", "", resets(x.resets)));
     table.append(tr);
   }
@@ -83,7 +83,7 @@ export function renderUsage() {
   usageCard.replaceChildren(table, foot);
   if (failed && !busy) usageCard.append(el("div", "failed", failed));
   span.classList.toggle("busy", !!busy);
-  span.classList.toggle("signed-out", !!view.signedOut);
+  span.classList.toggle("signed-out", !!u?.signedOut);
 }
 // Signing the harness in to claude.ai, when it is not: every task waits
 // until it is. One click on Sign in posts `/login` from a new tab, which

@@ -80,6 +80,7 @@ export function takeChange(change) {
     queue: rows.get("queue")?.Queue ?? [],
     drafts: touched("draft") ? [...drafts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, d]) => d) : view.drafts,
     roles: rows.get("harness")?.Harness.roles ?? [],
+    usage: rows.get("usage")?.Usage,
   };
   if (moved.size) regraph(moved);
 }

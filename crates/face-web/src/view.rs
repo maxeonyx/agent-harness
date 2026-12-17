@@ -76,7 +76,8 @@ fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
 }
 
 /// Every tab's rows, as of the state: each task, Max's queue, the harness
-/// as a whole, and his drafts that can still be sent or were held.
+/// as a whole, the subscription's use, and his drafts that can still be
+/// sent or were held.
 /// `models` are the ones on offer, newest first.
 pub fn rows(
     state: &State,
@@ -163,18 +164,18 @@ pub fn rows(
             .filter(|l| state.superseded(l.id).is_some())
             .map(|l| l.name.as_str())
             .collect::<Vec<_>>(),
-        "limited": state.limited(now).map(|t| t.0),
-        "capped": state.capped(now).map(|t| t.0),
-        "cap": json!({"five_hour": state.cap().five_hour, "seven_day": state.cap().seven_day}),
-        "signedOut": match state.hold(now) {
-            Some(Hold::SignedOut { since }) => Some(since.0),
-            _ => None,
-        },
         "brain": brain.map(|l| l.to_string()),
-        "usage": usage(state, value, brain),
-        "outside": outside(state, now),
     });
     rows.insert(FaceKey::Harness, RowValue::Harness(harness));
+    let mut usage = usage(state, value, brain);
+    usage["limited"] = json!(state.limited(now).map(|t| t.0));
+    usage["capped"] = json!(state.capped(now).map(|t| t.0));
+    usage["cap"] = json!({"five_hour": state.cap().five_hour, "seven_day": state.cap().seven_day});
+    usage["signedOut"] = json!(match state.hold(now) {
+        Some(Hold::SignedOut { since }) => Some(since.0),
+        _ => None,
+    });
+    rows.insert(FaceKey::Usage, RowValue::Usage(usage));
     // A sent draft is a delivery in its session; a discarded one is gone.
     // What is left can still be sent, or was held with its words kept: a
     // finished session's draft is the words that continue it.
@@ -934,8 +935,9 @@ fn limb_name(state: &State, limb: LimbId) -> String {
 /// source and which others offer it; how well each source is seen (its
 /// health); the reader facts refused; the sources
 /// no code reads; each import's watermark; the people and any handle two
-/// of them hold; and how many sayings of Max's it holds.
-fn outside(state: &State, now: Timestamp) -> Value {
+/// of them hold; and how many sayings of Max's it holds. `/outside` serves
+/// it, for a script: no tab reads it, so it is on no row.
+pub fn outside(state: &State, now: Timestamp) -> Value {
     let known: Vec<Value> = (state.things())
         .filter_map(|t| Some(json!({"thing": t.to_string(), "known": state.known(t, now)?})))
         .collect();
