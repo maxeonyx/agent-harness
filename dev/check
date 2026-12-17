@@ -80,9 +80,13 @@ const PLANNED = ["dev/build", "dev/follow", "dev/long", "dev/reclaim", "dev/sign
 
 class MissingTool extends Error {}
 
-function run(cmd, args, { input, env } = {}) {
+function run(cmd, args, { env } = {}) {
   return new Promise((done, fail) => {
-    const child = spawn(cmd, args, { cwd: ROOT, env: { ...process.env, NO_COLOR: "1", ...env } });
+    const child = spawn(cmd, args, {
+      cwd: ROOT,
+      env: { ...process.env, NO_COLOR: "1", ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let out = "", err = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
@@ -90,7 +94,6 @@ function run(cmd, args, { input, env } = {}) {
       fail(e.code === "ENOENT" ? new MissingTool(`${cmd} is not installed. Install it: ${installLine(cmd)}`) : e)
     );
     child.on("close", (code) => done({ code, out, err }));
-    child.stdin.end(input ?? "");
   });
 }
 
@@ -311,17 +314,18 @@ const WEAKENING = [
   { test: (l) => /@ts-(ignore|expect-error|nocheck)/.test(l.text), what: "a type error ignored" },
   { test: (l) => /shellcheck\s+disable/.test(l.text), what: "a shellcheck rule disabled" },
   { test: (l) => /gitleaks:allow/.test(l.text), what: "a secret allowed" },
-  { test: (l) => l.file === "dev/check" && /\bwhy:/.test(l.text), what: "a literal exception" },
-  { test: (l) => l.file === "dev/check" && /^\s*("?[\w-]+"?): \d+,$/.test(l.text), what: "a step's budget" },
+  { test: (l) => l.file === "dev/check" && /\bwhy:/.test(l.text), what: "a literal exception", own: true },
+  { test: (l) => l.file === "dev/check" && /^\s*("?[\w-]+"?): \d+,$/.test(l.text), what: "a step's budget", own: true },
   { test: (l) => l.file.startsWith("demos/") && /\|\|\s*true\b/.test(l.text), what: "a demo ignoring a failure" },
-  { test: (l) => l.file === "dev/check" && /^const PLANNED\b/.test(l.text), what: "the paths names lets be missing" },
+  { test: (l) => l.file === "dev/check" && /^const PLANNED\b/.test(l.text), what: "the paths names lets be missing", own: true },
 ];
 
 function weakened(change, baseBaseline, baseline) {
   const lines = parseDiff(change.diff);
   const found = [];
   for (const l of lines.filter((l) => l.added)) {
-    const rule = WEAKENING.find((w) => w.test(l));
+    // dev/check's own source spells out every pattern here: only its own rules apply to it.
+    const rule = WEAKENING.find((w) => (l.file !== "dev/check" || w.own) && w.test(l));
     if (rule !== undefined) found.push(`${l.file}:${l.line}: ${rule.what}: ${l.text.trim()}`);
   }
   const before = parseBaseline(baseBaseline);
