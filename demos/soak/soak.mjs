@@ -53,9 +53,9 @@
 //                          rows the tab was handed that differ from a
 //                          fresh tab's (`rowsOff`), a turn having run
 //                          through the fault: duplicate (0), delay (0),
-//                          sleep (0), drop (-: a dropped Step is never
-//                          noticed, so the tab diverges until it relinks;
-//                          T5 notices it), cut (0)
+//                          sleep (0), drop (0: the next Step names the
+//                          time it follows, so the tab sees the gap and
+//                          relinks), cut (0)
 // The page reaches its brain only through faults.mjs's proxy, which passes
 // everything through until a fault is set.
 // A change to a project is a Step that sets one of its `legs:` rows to new
@@ -489,7 +489,7 @@ async function quick(browser, t, probe) {
     await t.S("Page.setWebLifecycleState", { state: "active" });
     await evaluate(t.S, "clearInterval(__ticker)");
   });
-  await through("drop", async () => { link0.set("drop"); await wait(5000); }, "-");
+  await through("drop", async () => { link0.set("drop"); await wait(5000); });
   await through("cut", async () => { await link0.cut(); await wait(3000); });
   console.log(`  the proxy: ${JSON.stringify(link0.counts)}`);
 }
