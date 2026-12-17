@@ -44,11 +44,11 @@ jobs:
           tool: cargo-deny@0.22.3,cargo-machete@0.10.1,shellcheck@0.11.0
       - name: Install gitleaks
         run: |
+          cd "$RUNNER_TEMP"
           curl -sSfL -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum -c
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf gitleaks.tar.gz -C "$RUNNER_TEMP/bin" gitleaks
-          rm gitleaks.tar.gz
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -59,12 +59,13 @@ jobs:
         run: |
           start=$(date +%s)
           set +e
-          dev/check --all 2>&1 | tee check.out
+          # Outside the tree, which dev/check would report as uncommitted changes.
+          dev/check --all 2>&1 | tee "$RUNNER_TEMP/check.out"
           status=${PIPESTATUS[0]}
           {
             echo "### dev/check --all on ${COMMIT:0:12}: $(( $(date +%s) - start )) s"
             echo '```'
-            cat check.out
+            cat "$RUNNER_TEMP/check.out"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
@@ -108,32 +109,33 @@ jobs:
           start=$(date +%s)
           # The command crates/limb-builds' install runs, so features never differ.
           cargo build --locked --release --workspace --bins --example act \
-            --message-format=json-render-diagnostics > cargo.json
-          # The layout install makes: bin/ and roles/.
-          mkdir -p build/bin
-          jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' cargo.json \
-            | xargs -I{} cp {} build/bin/
-          git archive HEAD roles | tar -x -C build
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.json"
+          # The layout install makes: bin/ and roles/, outside the tree.
+          build=$RUNNER_TEMP/build
+          mkdir -p "$build/bin"
+          jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' "$RUNNER_TEMP/cargo.json" \
+            | xargs -I{} cp {} "$build/bin/"
+          git archive HEAD roles | tar -x -C "$build"
           short=${COMMIT:0:12}
-          built=$(build/bin/harness-brain --version)
+          built=$("$build/bin/harness-brain" --version)
           if [ "$built" != "harness-brain $short" ]; then
             echo "::error::the build says it is $built, not harness-brain $short"
             exit 1
           fi
           # A tarball keeps the executable bits, which an artifact's zip drops.
-          tar -czf "harness-$short.tar.gz" -C build .
+          tar -czf "$RUNNER_TEMP/harness-$short.tar.gz" -C "$build" .
           echo "name=harness-$short" >> "$GITHUB_OUTPUT"
           {
             echo "### Release build of $short: $(( $(date +%s) - start )) s"
             echo '```'
-            ls -l build/bin
+            ls -l "$build/bin"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.scope.outputs.docs_only == 'false'
         with:
           name: ${{ steps.build.outputs.name }}
-          path: ${{ steps.build.outputs.name }}.tar.gz
+          path: ${{ runner.temp }}/${{ steps.build.outputs.name }}.tar.gz
           # Already compressed.
           compression-level: 0
           if-no-files-found: error
