@@ -205,8 +205,8 @@ function link(browser, session) {
 // Counts in the renderer showing a page at an address starting `prefix`.
 function counted(events, prefix) {
   const started = events.find((e) => e.name === "TracingStartedInBrowser");
-  const frame = started?.args.data.frames?.find((f) => f.url?.startsWith(prefix) && !f.parent);
-  const pid = frame?.processId ?? events.find((e) => e.name === "TracingStartedInPage")?.pid;
+  const frame = started?.args.data?.frames?.find((f) => f.url?.startsWith(prefix) && !f.parent);
+  const pid = frame?.processId ?? events.find((e) => e.args?.data?.url?.startsWith(prefix))?.pid;
   if (pid === undefined) throw new Error(`the trace shows no page at ${prefix}`);
   const names = new Map(events.filter((e) => e.pid === pid && e.ph === "M" && e.name === "thread_name").map((e) => [e.tid, e.args.name]));
   const main = [...names].find(([, n]) => n === "CrRendererMain")?.[0];
@@ -214,7 +214,7 @@ function counted(events, prefix) {
   const mainly = (n) => on.filter((e) => e.tid === main && e.name === n).length;
   const tasks = on.filter((e) => e.tid === main && e.ph === "X" && (e.name === "ThreadControllerImpl::RunTask" || e.name === "RunTask"));
   return {
-    frames: mainly("FireAnimationFrame"), timers: mainly("TimerFire"), commits: mainly("Commit"),
+    pid, frames: mainly("FireAnimationFrame"), timers: mainly("TimerFire"), commits: mainly("Commit"),
     layouts: on.filter((e) => e.tid !== main && e.name === "FunctionCall" && e.args.data?.url?.endsWith("/layout-worker.js")).length,
     longest: Math.max(0, ...tasks.map((t) => t.dur / 1000)),
   };
@@ -284,15 +284,18 @@ async function until(S, expression, s) {
   }
 }
 
-// Drags the map until no node is in the viewport, as Max pans away.
+// Drags the map until no node is in the viewport, as Max pans away: each
+// drag goes the shortest way the nodes' bounding box can leave the screen.
+const away = `(() => { let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity; for (const n of document.querySelectorAll('#nodes .node')) { const q = n.getBoundingClientRect(); l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } return [[-(r + 50), 0], [innerWidth - l + 50, 0], [0, -(b + 50)], [0, innerHeight - t + 50]].sort((p, q) => Math.hypot(...p) - Math.hypot(...q))[0]; })()`;
 const inView = `[...document.querySelectorAll('#nodes .node')].filter((n) => { const r = n.getBoundingClientRect(); return r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight; }).length`;
-async function panAway(S, dev) {
+async function panAway(S) {
   const mouse = (type, x, y) => S("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
-  for (let i = 0; i < 20 && (await evaluate(S, inView)) > 0; i++) {
-    const [x, y] = await evaluate(S, `(() => { for (let y = innerHeight - 20; y > 20; y -= 40) for (let x = 20; x < innerWidth / 2; x += 40) { const e = document.elementFromPoint(x, y); if (e && e.closest('#map') && !e.closest('.node, #panel, .offscreen, a, button')) return [x, y]; } return [20, innerHeight - 20]; })()`);
+  for (let i = 0; i < 40 && (await evaluate(S, inView)) > 0; i++) {
+    const [dx, dy] = (await evaluate(S, away)).map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
+    const [x, y] = await evaluate(S, `(() => { const ok = (v, d, m) => v + d > 5 && v + d < m - 5; for (let y = 20; y < innerHeight - 20; y += 40) for (let x = 20; x < innerWidth - 20; x += 40) { const e = document.elementFromPoint(x, y); if (ok(x, ${dx}, innerWidth) && ok(y, ${dy}, innerHeight) && e && e.closest('#map') && !e.closest('.node, #panel, .offscreen, a, button')) return [x, y]; } return [innerWidth / 2, innerHeight / 2]; })()`);
     await mouse("mousePressed", x, y);
-    for (let k = 1; k <= 10; k++) await mouse("mouseMoved", x + (k * dev.w) / 10, y + (k * dev.h) / 10);
-    await mouse("mouseReleased", x + dev.w, y + dev.h);
+    for (let k = 1; k <= 10; k++) await mouse("mouseMoved", x + (k * dx) / 10, y + (k * dy) / 10);
+    await mouse("mouseReleased", x + dx, y + dy);
     await wait(1500);
   }
   const left = await evaluate(S, inView);
@@ -331,7 +334,7 @@ async function soak() {
 async function quick(browser, t, probe) {
   const prefix = `http://127.0.0.1:${port()}/`;
   console.log("idle, panned off every node, ten agents streaming:");
-  await panAway(t.S, DESKTOP);
+  await panAway(t.S);
   await wait(3000);
   await idle(browser, t.S, t.l, prefix, 30, true);
 
@@ -370,7 +373,7 @@ new PerformanceObserver((l) => { for (const e of l.getEntries()) { __soak.longes
 async function longRun(browser, t) {
   const out = path.join(at, "long.jsonl");
   fs.writeFileSync(out, "");
-  const pid = await rendererOf(browser, `http://127.0.0.1:${port()}/`);
+  const { pid } = counted((await traced(browser, () => wait(3000))).events, `http://127.0.0.1:${port()}/`);
   const end = Date.now() + hours * 3600e3, steps = Math.max(1, Math.round(10 - work));
   let grown = work, nextGrow = Date.now() + (hours * 3600e3) / (steps + 1), longest = 0, n = 0;
   const samples = [];
@@ -417,19 +420,13 @@ async function readTab() {
     const m = await metrics(S);
     budget("tab-heap", m.heap, "MB");
     budget("tab-nodes", m.nodes, "nodes");
-    const f = await footprint(browser, await rendererOf(browser, prefix));
+    const f = await footprint(browser, c.pid);
     budget("tab-renderer", f.renderer, "MB");
     budget("tab-gpu", f.gpu, "MB");
     await browser.send("Target.detachFromTarget", { sessionId });
   } finally {
     browser.close();
   }
-}
-
-// The renderer showing the page at `prefix`, from a moment's trace.
-async function rendererOf(browser, prefix) {
-  const { events } = await traced(browser, () => wait(200));
-  return events.find((e) => e.name === "TracingStartedInBrowser")?.args.data.frames?.find((f) => f.url?.startsWith(prefix) && !f.parent)?.processId;
 }
 
 if (tab) await readTab();
