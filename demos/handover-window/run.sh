@@ -99,13 +99,24 @@ relaunch &
 relaunching=$!
 exe=$(readlink -f "$data/build")/bin/harness-brain
 old=$($main)
-until candidate=$(for c in $(cat /proc/"$old"/task/*/children 2>/dev/null); do
-    [[ $(readlink "/proc/$c/exe") == "$exe" ]] && echo "$c"; done) && [[ -n $candidate ]]; do sleep 0.5; done
-kill -STOP "$candidate"
-echo "$(date +%T)  stopped the candidate, process $candidate, for 240 s"
-sleep 240
-kill -CONT "$candidate"
-echo "$(date +%T)  let it go on"
+# The candidate opens this small database in a fraction of a second, so
+# look often, and stop looking once the relaunch or the brain before ended.
+candidate=
+until [[ -n $candidate ]]; do
+    candidate=$(for c in $(cat /proc/"$old"/task/*/children 2>/dev/null); do
+        [[ $(readlink "/proc/$c/exe") == "$exe" ]] && echo "$c"; done) || true
+    [[ -n $candidate ]] || { [[ -e /proc/$old ]] && kill -0 "$relaunching" 2>/dev/null; } || break
+    sleep 0.02
+done
+if [[ -n $candidate ]]; then
+    kill -STOP "$candidate"
+    echo "$(date +%T)  stopped the candidate, process $candidate, for 240 s"
+    sleep 240
+    kill -CONT "$candidate"
+    echo "$(date +%T)  let it go on"
+else
+    echo "$(date +%T)  the demo never caught the candidate before it opened, so this step shows no slow open: run it again"
+fi
 wait "$relaunching"
 step "2. what the brain logged"
 journal "$since" | grep -E "SIGUSR2|brain shutting down|harness-brain [0-9a-f]{12}$|fold:|handed over|responded|shut down$" | cut -c1-160
