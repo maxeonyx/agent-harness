@@ -132,10 +132,10 @@ Today three spawns in his biggest project cost 6.7 s on a worker and +220 MB, an
   | Biggest project (1919 nodes), width × height | 701 × 22375 px | 1025 × 31608 px |
   | Work-side (187 nodes) | 1037 × 4247 px | 1336 × 5878 px |
   | graph-upright: extra width, all projects | 146 px | 46 px |
-  | stagger, all | 1492 | 1312 |
+  | stagger, all | 1492 | 1557 |
   | lifelines' travel, all | 3681 px | 0 |
-  | crossings, all | 2165 | 1738 |
-  | unforced reach (outU), Work-side | 13 | 22 |
+  | crossings, all | 2165 | 1707 |
+  | unforced reach (outU), Work-side | 13 | 21 |
   | an append at 1440-1919 nodes, median / p95 | 6.3 s / 18 s, routing included | 21 / 56 ms; routing apart, 106 ms median |
   | nodes moved across by that append, median / p95 | 1328 / 1717 | 0 / 594 |
   | lifelines bent by it, p95 | 526 | 0 |

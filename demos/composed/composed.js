@@ -231,9 +231,9 @@ export class Composer {
   // present row, and each edge's line. A line runs through a point on each
   // row it crosses: a life's own line straight down, any other line
   // straight from end to end, so a change of column is spread over every
-  // gap the line crosses. Rows are today's heights: each as tall as its tallest node plus
-  // 17, and apart enough that no line between two rows runs flatter than
-  // FLAT.
+  // gap the line crosses. Rows are today's heights: each as tall as its
+  // tallest node plus 17, and apart enough that no line between two rows
+  // runs flatter than FLAT.
   laid() {
     const edges = this.ruler();
     ports(edges);
@@ -266,7 +266,16 @@ export class Composer {
     for (let r = 1; r < rows; r++) ys[r] = ys[r - 1] + Math.max((tall[r - 1] ?? 0) / 2 + (tall[r] ?? 0) / 2 + 17, (wide[r - 1] ?? 0) / Math.tan(FLAT));
     const y0 = ys[Math.max(0, this.present)] ?? 0;
     for (const v of this.order) v.y = ys[v.row] - y0;
-    for (const e of edges) for (const m of e.mid) m.y = ys[m.row] - y0;
+    // A line out of its own life's runs straight: each gap it crosses
+    // takes its share of the change of column by its height. Each was
+    // made tall enough for an equal share, so no share runs flatter.
+    for (const e of edges) {
+      const { v, d } = e, h = ys[v.row] - ys[d.row];
+      for (const m of e.mid) {
+        m.y = ys[m.row] - y0;
+        if (e.kind !== "life") m.x = d.x + ((v.x - d.x) * (ys[m.row] - ys[d.row])) / h;
+      }
+    }
     return edges;
   }
 }
