@@ -1,0 +1,30 @@
+<!doctype html>
+<title>Does it look like a person?</title>
+<style>
+  body { font: 16px sans-serif; margin: 20px; }
+  #box { position: relative; width: 200px; height: 40px; }
+  #veil { position: absolute; inset: 0; background: #fffc; }
+  iframe { width: 200px; height: 40px; border: 1px solid #888; }
+</style>
+<p><button id="code">Get a Code</button></p>
+<p><input id="name" placeholder="Name"></p>
+<div id="box"><button id="hidden">Under a veil</button><div id="veil"></div></div>
+<!-- Another origin (sandboxed srcdoc): no selector from this page reaches inside. -->
+<iframe sandbox="allow-scripts" srcdoc="
+  <body style='margin:0'>
+  <input type=checkbox id=robot style='position:absolute;left:10px;top:10px;width:20px;height:20px;margin:0'>
+  <input id=card style='position:absolute;left:50px;top:10px;width:100px;height:20px'>
+  <script>
+    const say = (what, e) => parent.postMessage({ what, trusted: e.isTrusted, value: e.target.type === 'checkbox' ? e.target.checked : e.target.value }, '*');
+    robot.addEventListener('click', e => say('frame checkbox click', e));
+    card.addEventListener('input', e => say('frame field input', e));
+  </script>"></iframe>
+<p id="ready">Ready</p>
+<script>
+  window.seen = [];
+  const note = (what, e) => seen.push({ what, trusted: e.isTrusted, value: e.target.value || undefined });
+  document.querySelector('#code').addEventListener('click', e => note('Get a Code click', e));
+  document.querySelector('#hidden').addEventListener('click', e => note('veiled button click', e));
+  document.querySelector('#name').addEventListener('input', e => note('name input', e));
+  addEventListener('message', e => seen.push(e.data));
+</script>

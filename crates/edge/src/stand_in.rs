@@ -119,6 +119,10 @@ impl Platform for StandIn {
         false
     }
 
+    fn raise(&self, title: &str) -> String {
+        format!("the stand-in has no windows to raise for {title:?}")
+    }
+
     fn hand_over(&self) -> String {
         // The stand-in is never replaced while it runs.
         loop {
