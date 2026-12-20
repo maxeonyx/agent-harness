@@ -9,8 +9,12 @@ node dev/drive.mjs up --brain scripted
 repo=$PWD/.drive.ignore/scripted/repo
 demos/brain/scratch.sh "$repo"
 echo
-echo "== the models on offer, read from the provider (one call, no cost)"
-target/release/harness-api GET /v1/models 2>/dev/null | jq -r '.data[] | "\(.id)  \(.display_name)"'
+echo "== the models on offer, read from the provider (one call, no cost; a machine signed out says so)"
+if models=$(target/release/harness-api GET /v1/models 2>&1); then
+  echo "$models" | jq -r '.data[] | "\(.id)  \(.display_name)"'
+else
+  echo "$models"
+fi
 echo
 chat=$(node dev/drive.mjs chat --brain scripted orchestrator "$repo" "$(cat demos/scripted/mandate.md)")
 echo "== its first chat, $chat: the link above, then #$chat"
