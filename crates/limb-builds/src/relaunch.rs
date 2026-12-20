@@ -36,7 +36,7 @@
 //!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, loaded in headless Chrome:<br/>no uncaught exception;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
 //!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
 //!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
-//!   T -->|"B's process ends, or 3 min pass (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
+//!   T -->|"B's process ends; or A has not started B 330 s after the signal,<br/>or B has not opened 10 min after it started (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
 //!   T -->|"the link names B"| W["Opened: watched for 3 min"]
 //!   W -->|"B's process ends"| Back["Went back: the link is A again,<br/>and A starts, skipping and logging<br/>what it cannot read"]
 //!   W -->|"B outlives the window"| Opened["Opened"]
@@ -69,14 +69,19 @@ use harness_store::Store;
 use harness_substrate::Open;
 use serde_json::json;
 
-/// How long a candidate gets to open the live database before it is
-/// killed: its gate's pathways take a few seconds, and retry provider
-/// trouble for a minute.
-const OPENING: Duration = Duration::from_secs(3 * 60);
-/// How long a handover gets, from the signal to the candidate opening: the
-/// running brain's drain, as long as its unit's stop allows, then
-/// [`OPENING`].
-const HANDING_OVER: Duration = Duration::from_secs(330 + 3 * 60);
+/// How long a candidate gets to open the live database, from its start,
+/// before it is killed: it folds every record (40 to 390 s on the work
+/// brain under load, Dec 2026, until a candidate folds only what changed),
+/// its gate's pathways take a few seconds, and it retries provider trouble
+/// for a minute.
+const OPENING: Duration = Duration::from_secs(10 * 60);
+/// How long a handing-over brain gets, from the signal, to drain and start
+/// the candidate: its requests in flight get 300 s
+/// (`harness_program::policy::DRAIN`) and are then cut, its loop ends 2 s
+/// after that at most, and the rest is margin for a loaded machine. So Max's
+/// agents wait at most this plus [`OPENING`] before either build serves
+/// them, and then the build before's restart.
+const DRAINING: Duration = Duration::from_secs(330);
 /// How long an opened build is watched, so that its process ending goes
 /// back to the build before.
 const WINDOW: Duration = Duration::from_secs(3 * 60);
@@ -269,7 +274,7 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
              {commit} gates on its listener, and the face serves throughout",
             old.commit
         ));
-        hand_over(unit, &old, &build, before, &candidate, by, since)
+        hand_over(unit, &old, &build, before, &candidate, by, say)
     } else {
         say(&format!(
             "stopping {unit} on {}: its requests in flight drain first",
@@ -815,7 +820,11 @@ fn awaits(
             let said = std::fs::read_to_string(log_path).unwrap_or_default();
             let lines: Vec<&str> = said.lines().collect();
             let tail = lines[lines.len().saturating_sub(5)..].join("\n");
-            return Err(format!("exited ({status}) {when}, saying:\n{tail}"));
+            let saying = match tail.is_empty() {
+                true => String::new(),
+                false => format!(", saying:\n{tail}"),
+            };
+            return Err(format!("exited ({status}) {when}{saying}"));
         }
         if Instant::now() > until {
             return Err(format!(
@@ -929,10 +938,13 @@ fn linked(link: &Path, build: &Path, before: Option<u64>) -> bool {
 
 /// Hand `unit` over from `old` to the `candidate` command line in `build`:
 /// name it in [`Start::HANDOVER`] and signal the running brain, which
-/// drains and starts it. Then wait as [`open`] does: the candidate's
-/// process, which the unit names its main once it has opened, or why it
-/// did not open: the brain before ended, as it does once the candidate
-/// has, or [`HANDING_OVER`] passed and it was killed.
+/// drains and starts it as its child. Each stage has a window of its own,
+/// so a long drain takes nothing from the candidate's: [`DRAINING`] from the
+/// signal until the candidate's process runs, then [`OPENING`] from there.
+/// Then wait as [`open`] does: the candidate's process, which the unit
+/// names its main once it has opened, or why it did not open: the brain
+/// before ended, as it does once the candidate has, or a window passed and
+/// the brain before was killed, which stops the candidate with it.
 fn hand_over(
     unit: &str,
     old: &Running,
@@ -940,38 +952,90 @@ fn hand_over(
     before: Option<u64>,
     candidate: &[String],
     by: Option<CallId>,
-    since: SystemTime,
+    say: &dyn Fn(&str),
 ) -> Result<u32, String> {
+    let since = SystemTime::now();
     let asked = json!({ "argv": candidate, "by": by.map(|c| c.to_string()) });
     write(&old.data().join(Start::HANDOVER), &asked.to_string())?;
     systemctl(&["kill", "--kill-whom=main", "-s", "SIGUSR2", unit])?;
+    let exe = build.join("bin/harness-brain");
     let link = old.data().join("build");
     let opened = || linked(&link, build, before);
-    let until = Instant::now() + HANDING_OVER;
-    loop {
-        if opened() {
-            return match started(unit, &build.join("bin/harness-brain"), old.pid) {
-                0 => Err("it opened, but the unit never named it its main process".into()),
-                pid => Ok(pid),
-            };
+    // The candidate links itself before it names itself the main process,
+    // so a main process that changed since a look at the link is the
+    // candidate's only if the link names it now.
+    let ended = || main_pid(unit).is_ok_and(|now| now != Some(old.pid)) && !opened();
+    let kill = || {
+        let _ = systemctl(&["kill", "--kill-whom=main", "-s", "SIGKILL", unit]);
+    };
+    let signalled = Instant::now();
+    // A candidate that opened between two looks has ended the brain
+    // before, so it is no child to find: the link says it opened.
+    while !opened() {
+        if let Some(child) = child_running(old.pid, &exe) {
+            say(&format!(
+                "{} drained in {}s and started {} as process {child}, which has {}s to open",
+                old.commit,
+                signalled.elapsed().as_secs(),
+                name(build),
+                OPENING.as_secs()
+            ));
+            break;
         }
-        // The candidate links itself before it names itself the main
-        // process, so a main process that changed since the look above
-        // is the candidate's only if the link names it now.
-        if main_pid(unit).is_ok_and(|now| now != Some(old.pid)) && !opened() {
-            return Err(format!("its process ended{}", last_words(unit, since)));
-        }
-        if Instant::now() > until {
-            let _ = systemctl(&["kill", "--kill-whom=main", "-s", "SIGKILL", unit]);
+        if ended() {
             return Err(format!(
-                "it had not opened {}s after the handover began, so the brain before was \
-                 killed{}",
-                HANDING_OVER.as_secs(),
+                "the brain before ended, with no candidate open{}",
+                last_words(unit, since)
+            ));
+        }
+        if signalled.elapsed() > DRAINING {
+            kill();
+            return Err(format!(
+                "the brain before had not drained and started it {}s after the handover began, \
+                 so the brain before was killed{}",
+                DRAINING.as_secs(),
                 last_words(unit, since)
             ));
         }
         thread::sleep(EVERY);
     }
+    let until = Instant::now() + OPENING;
+    loop {
+        if opened() {
+            return match started(unit, &exe, old.pid) {
+                0 => Err("it opened, but the unit never named it its main process".into()),
+                pid => Ok(pid),
+            };
+        }
+        if ended() {
+            return Err(format!("its process ended{}", last_words(unit, since)));
+        }
+        if Instant::now() > until {
+            kill();
+            return Err(format!(
+                "it had not opened {}s after it started, so the brain before was killed, and \
+                 it with it{}",
+                OPENING.as_secs(),
+                last_words(unit, since)
+            ));
+        }
+        thread::sleep(EVERY);
+    }
+}
+
+/// A child of process `parent` running `exe`, if one runs.
+fn child_running(parent: u32, exe: &Path) -> Option<u32> {
+    let threads = std::fs::read_dir(format!("/proc/{parent}/task")).ok()?;
+    let children: Vec<u32> = (threads.flatten())
+        .filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok())
+        .flat_map(|c| {
+            c.split_whitespace()
+                .filter_map(|p| p.parse().ok())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    (children.into_iter())
+        .find(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|e| e == exe))
 }
 
 /// Once a candidate has ended unopened, the unit's restart runs the
