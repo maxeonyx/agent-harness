@@ -49,7 +49,8 @@ const SETS: &[Kind] = &[
     },
 ];
 
-const USAGE: &str = "usage: harness-limb relaunch UNIT TARGET [--one-way] [-- ARG...] | start UNIT ARGV...";
+const USAGE: &str =
+    "usage: harness-limb relaunch UNIT TARGET [--one-way] [-- ARG...] | start UNIT ARGV...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -19,8 +19,8 @@ scratch_upstream() {
     git -C "$repo" push -q "$work/upstream.git" HEAD:refs/heads/main
     git clone -q "$work/upstream.git" "$work/clone"
     builder=$("$repo/dev/build" fetch)
-    git -C "$builder" remote remove "$name" 2>/dev/null || true
-    git -C "$builder" remote add "$name" "$work/upstream.git"
+    git -C "$builder" config "remote.$name.url" "$work/upstream.git"
+    git -C "$builder" config "remote.$name.fetch" "+refs/heads/*:refs/remotes/$name/*"
 }
 
 scratch_end() {

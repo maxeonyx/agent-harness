@@ -46,7 +46,7 @@ retire() {
     systemctl --user disable --now "$unit" 2>/dev/null || true
     rm -f "$units/$unit"
     systemctl --user daemon-reload
-    [[ -z ${builder:-} ]] || git -C "$builder" remote remove "$name" 2>/dev/null || true
+    [[ -z ${builder:-} ]] || git -C "$builder" remote remove "$name"
     rm -rf "$data" "$state" "$scratch"
     echo "retired $name"
 }
@@ -76,8 +76,8 @@ echo "== starting $name on $head"
 # The stand-in is the brain's main: the remote named for it in the
 # machine's builder clone (dev/build), which relaunch fetches.
 builder=$(dev/build fetch)
-git -C "$builder" remote remove "$name" 2>/dev/null || true
-git -C "$builder" remote add "$name" "$fake/origin.git"
+git -C "$builder" config "remote.$name.url" "$fake/origin.git"
+git -C "$builder" config "remote.$name.fetch" "+refs/heads/*:refs/remotes/$name/*"
 mkdir -p "$data"
 ln -sfn "$(dev/build "$head")" "$data/build"
 "$data/build/bin/harness-limb" start "$unit" "$data/build/bin/harness-brain" \
