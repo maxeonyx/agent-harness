@@ -143,4 +143,5 @@ systemctl --user disable --now --quiet "$unit"
 rm "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
 systemctl --user daemon-reload
 scratch_end
+rm -rf "$home/$name"
 echo "its limbs end themselves 15 minutes after their brain"
