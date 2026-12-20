@@ -265,8 +265,10 @@ impl File {
 /// line: a role named twice, a tool set of a kind none of `offered` is, or
 /// a role to start that no file defines.
 pub fn refused<'a>(files: &[File], offered: impl IntoIterator<Item = &'a Offer>) -> Vec<String> {
+    // `max` is no role's to name: `parse` refused it.
     let kinds: Vec<&str> = (offered.into_iter())
         .map(|o| harness_core::limb::kind(&o.set))
+        .filter(|kind| *kind != harness_core::limb::MAX)
         .collect();
     let mut whys = Vec::new();
     for (i, f) in files.iter().enumerate() {
