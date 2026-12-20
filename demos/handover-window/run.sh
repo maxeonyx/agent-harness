@@ -104,7 +104,7 @@ old=$($main)
 candidate=
 until [[ -n $candidate ]]; do
     candidate=$(for c in $(cat /proc/"$old"/task/*/children 2>/dev/null); do
-        [[ $(readlink "/proc/$c/exe") == "$exe" ]] && echo "$c"; done) || true
+        if [[ $(readlink "/proc/$c/exe") == "$exe" ]]; then echo "$c"; fi; done)
     [[ -n $candidate ]] || { [[ -e /proc/$old ]] && kill -0 "$relaunching" 2>/dev/null; } || break
     sleep 0.02
 done
