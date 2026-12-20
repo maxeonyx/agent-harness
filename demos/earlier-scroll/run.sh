@@ -57,11 +57,7 @@ port=$(cat .drive.ignore/earlier-scroll/port)
 # turns 3 to 40 as above with no compaction, so its history is drawn a
 # turn at a time as he nears it.
 plain() { turn "$1" | sed '$d'; echo 'long 6'; }
-# Stop is a ball of the chat's blob: what its tap does, by the page's own modules.
-stop='(async () => { const src = document.querySelector("script[type=module]").src;
-  const [a, m, tab] = await Promise.all(["actions.js", "map.js", "tab.js"].map((f) => import(new URL(f, src))));
-  return `stop: ${await tab.act(a.controlsOf(m.byId[location.hash.slice(1)]).find((c) => c.label === "Stop").facts) || "sent"}`; })()'
-long=$(drive page chat chat "slow 500 long 40" sleep 2500 eval "$stop" sleep 1500 | sed -n 's/^chat //p')
+long=$(drive page chat chat "slow 500 long 40" sleep 2500 press Stop sleep 1500 | sed -n 's/^chat //p')
 drive say "$long" 'tool spawn {"fork":[{"name":"helper","mandate":"say Helped."}],"summary":"Start a helper"}
 say Started a helper.'
 drive settle "$long" >/dev/null

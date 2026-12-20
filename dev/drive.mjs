@@ -74,6 +74,9 @@
 //   open ID              open a chat by its link
 //   click CSS / hover CSS / type CSS TEXT / key KEY (Enter, Escape, Tab, a letter)
 //                        (on a phone a click is a tap, and there is no hover)
+//   press NAME           focus the control whose accessible name is NAME,
+//                        and press Enter, as Max does with a keyboard or
+//                        screen reader: press Stop
 //   wait CSS             until something it matches is visible
 //   gone CSS             until nothing it matches is visible
 //   box CSS              prints where it is and its size, in CSS pixels
@@ -613,6 +616,22 @@ class Browser {
     fail(`${nameless.length} control(s) with no accessible name:\n  ${shown.join("\n  ")}`);
   }
 
+  // Pressed as Max does without a pointer: the control assistive
+  // technology names NAME, focused, then Enter.
+  async press(name) {
+    const deadline = Date.now() + 2000;
+    for (;;) {
+      const { nodes } = await this.send("Accessibility.getFullAXTree");
+      const found = nodes.find((n) => !n.ignored && CONTROLS.has(n.role?.value) && n.name?.value?.trim() === name);
+      if (found !== undefined) {
+        await this.send("DOM.focus", { backendNodeId: found.backendDOMNodeId });
+        return this.key("Enter");
+      }
+      if (Date.now() > deadline) fail(`no control is named ${JSON.stringify(name)}`);
+      await sleep(100);
+    }
+  }
+
   async until(what, test) {
     const deadline = Date.now() + timeout;
     while (!(await this.eval(test))) {
@@ -767,6 +786,7 @@ const steps = {
   hover: (b, css) => b.hover(css),
   type: (b, css, text) => b.type(css, text),
   key: (b, name) => b.key(name),
+  press: (b, name) => b.press(name),
   wait: (b, css) => b.until(css, visible(css)),
   gone: (b, css) => b.until(`${css} to go`, `!${visible(css)}`),
   box: async (b, css) => {
