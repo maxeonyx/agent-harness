@@ -199,9 +199,10 @@ async function defunct(brain) {
 // line is trouble when it is a page error, a panic, the provider's
 // refusal or an error line (`dev/log-lines.mjs`), and no `--allow` matches
 // it. A task's failure is `settle`'s to report, and the provider's 5xx a
-// demo's to drive.
+// demo's to drive. A test brain is signed out, so the dictation + starts
+// may be refused for that, and say so to Max, before `chat` stops it.
 const TROUBLE = new Set(["page error", "panic", "refusal", "error line"]);
-const allowed = [];
+const allowed = [/while showing Max: Dictation: login: the harness is not signed in to claude\.ai/];
 function trouble(brain) {
   const log = brain.file("brain.log");
   if (!fs.existsSync(log)) return [];
