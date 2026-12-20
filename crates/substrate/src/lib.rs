@@ -35,8 +35,9 @@
 //!   follower that returns says what it holds and gets what differs; one
 //!   that says nothing gets a whole view.
 //! - **A decider reopens from a seed.** Every [`SEED_EVERY`] of its own
-//!   records, and where its schema says, it stores a [`Seed`]: its whole
-//!   working state as of that record, in the same commit. Its build reopens
+//!   records it stores a [`Seed`]: its whole working state as of that
+//!   record, in the same commit; and one more when its embedding asks
+//!   ([`Decider::seed`]), as it stops. Its build reopens
 //!   from the newest and folds only the records after it; any other build
 //!   folds every record. [`Open::Refold`] does both and compares them, so
 //!   a rehearsal shows that a seed opens to what the records say.
