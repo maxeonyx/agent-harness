@@ -234,6 +234,9 @@ fn decide(
 /// skills the `config` set of the limb on this machine offers, each of
 /// which this machine must have unless the skills file marks it as only on
 /// some machines (`name?`); one so marked and missing here is only said.
+/// A machine with no skills directory at all (a CI runner, a demo's
+/// scratch home) has none of Max's skills, so it checks only the skills
+/// file's form, and says so.
 fn loaded(state: &State, roles: Option<&Path>) -> Vec<String> {
     let mut whys = Vec::new();
     if let Some(dir) = roles {
@@ -259,6 +262,16 @@ fn loaded(state: &State, roles: Option<&Path>) -> Vec<String> {
     let skills = config::skills(&settings);
     whys.extend(skills.unreadable);
     let here = settings.dir.join("skills");
+    if !here.is_dir() {
+        if !skills.missing.is_empty() {
+            outln!(
+                "decide: no skills directory at {}, so the {} skills the skills file names are not checked here",
+                here.display(),
+                skills.missing.len()
+            );
+        }
+        return whys;
+    }
     for listed in skills.missing {
         let (at, name) = (&listed.at, &listed.name);
         match listed.somewhere {
