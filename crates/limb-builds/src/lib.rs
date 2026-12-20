@@ -121,6 +121,7 @@ agent's work would be lost.\n",
             sight: Default::default(),
             name: SET.into(),
             instructions: vec![Instruction {
+                with: None,
                 observes: Observation {
                     resource: ResourceKey::Limb {
                         limb: self.voice.limb(),

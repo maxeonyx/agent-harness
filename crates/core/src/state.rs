@@ -2707,9 +2707,13 @@ impl State {
     /// Running background work agents have passed to Max ([`Owner::Max`]):
     /// his to use and stop.
     pub fn handed(&self) -> impl Iterator<Item = (CallId, &CallRecord)> {
-        (self.open.calls.iter())
-            .filter_map(|id| Some((*id, self.calls.get(id)?)))
+        self.open_calls()
             .filter(|(_, r)| r.owner == Owner::Max && !r.passed.is_empty())
+    }
+
+    /// Every call not yet settled.
+    pub fn open_calls(&self) -> impl Iterator<Item = (CallId, &CallRecord)> {
+        (self.open.calls.iter()).filter_map(|id| Some((*id, self.calls.get(id)?)))
     }
 
     pub fn calls(&self) -> impl Iterator<Item = (CallId, &CallRecord)> {

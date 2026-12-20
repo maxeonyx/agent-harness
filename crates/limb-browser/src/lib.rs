@@ -652,6 +652,7 @@ impl Inner {
             sight: Default::default(),
             name: self.set.clone(),
             instructions: vec![Instruction {
+                with: None,
                 observes: Observation {
                     resource: ResourceKey::Limb {
                         limb: self.voice.limb(),
@@ -1085,7 +1086,31 @@ impl Inner {
             ("__click", {
                 let target = target.clone();
                 let this = this.clone();
-                Rc::new(move |args: &[Json]| this.click(&target(args)?, &arg(args, 1)))
+                Rc::new(move |args: &[Json]| {
+                    let target = target(args)?;
+                    match (
+                        args.get(1).and_then(Json::as_f64),
+                        args.get(2).and_then(Json::as_f64),
+                    ) {
+                        (Some(x), Some(y)) => this.click_at(&target, x, y),
+                        _ => this.click(&target, &arg(args, 1)),
+                    }
+                })
+            }),
+            ("__type", {
+                let target = target.clone();
+                let this = this.clone();
+                Rc::new(move |args: &[Json]| this.type_text(&target(args)?, &arg(args, 1)))
+            }),
+            ("__front", {
+                let target = target.clone();
+                let this = this.clone();
+                Rc::new(move |args: &[Json]| {
+                    let params = json!({ "targetId": target(args)? });
+                    this.connect()?
+                        .call(None, "Target.activateTarget", params, COMMAND)?;
+                    Ok(Json::Null)
+                })
             }),
             ("__fill", {
                 let target = target.clone();
@@ -1171,7 +1196,13 @@ impl Inner {
 
     fn click(&self, target: &str, selector: &str) -> Result<Json, String> {
         let at = self.evaluate(target, &tools::centre_script(selector))?;
-        let (x, y) = (at["x"].as_f64(), at["y"].as_f64());
+        let centre = |axis: &str| at[axis].as_f64().ok_or("the page gave no centre");
+        self.click_at(target, centre("x")?, centre("y")?)
+    }
+
+    /// A click as a person's, at `x`, `y` in the viewport: the page sees
+    /// trusted events, as it would not from a script's `click()`.
+    fn click_at(&self, target: &str, x: f64, y: f64) -> Result<Json, String> {
         for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
             self.command(
                 target,
@@ -1189,8 +1220,14 @@ impl Inner {
         if text.is_empty() {
             self.press(target, "Delete")?;
         } else {
-            self.command(target, "Input.insertText", json!({ "text": text }))?;
+            self.type_text(target, text)?;
         }
+        Ok(Json::Null)
+    }
+
+    /// Typing `text` into what has focus, in whichever frame.
+    fn type_text(&self, target: &str, text: &str) -> Result<Json, String> {
+        self.command(target, "Input.insertText", json!({ "text": text }))?;
         Ok(Json::Null)
     }
 

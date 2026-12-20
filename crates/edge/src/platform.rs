@@ -85,6 +85,11 @@ pub trait Platform: Send + Sync + 'static {
     /// on the keeper's deciding thread, so it must not wait on Edge.
     fn is_own(&self, info: &Json) -> bool;
 
+    /// Bring forward the window showing the tab titled `title`, which Edge
+    /// has just made its window's active tab, so Max sees it. Returns what
+    /// it did, for the log. Called off the deciding thread.
+    fn raise(&self, title: &str) -> String;
+
     /// Wait until a new build of the keeper should take this one's place,
     /// start it, and return what it did. The keeper then closes the tabs
     /// the platform kept for itself, closes its clients with
