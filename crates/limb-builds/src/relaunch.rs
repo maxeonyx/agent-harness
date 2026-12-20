@@ -820,7 +820,11 @@ fn awaits(
             let said = std::fs::read_to_string(log_path).unwrap_or_default();
             let lines: Vec<&str> = said.lines().collect();
             let tail = lines[lines.len().saturating_sub(5)..].join("\n");
-            return Err(format!("exited ({status}) {when}, saying:\n{tail}"));
+            let saying = match tail.is_empty() {
+                true => String::new(),
+                false => format!(", saying:\n{tail}"),
+            };
+            return Err(format!("exited ({status}) {when}{saying}"));
         }
         if Instant::now() > until {
             return Err(format!(
