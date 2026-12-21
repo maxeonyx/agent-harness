@@ -16,7 +16,7 @@ You are the agent `check` starts. Load it, and `do-it-right` for its concern lis
 An agent's "it passes" is sincere and often wrong: it ran an earlier commit, a subset, or misread a failure. So you read what CI recorded for the commit you review.
 
 - Wait for the PR's checks (`gh pr checks N --watch`) and read their logs. A red check sends it back, unless main is red too and the PR isn't what broke it.
-- Never build. A release build is minutes of all but one of Max's CPUs, and he's using the machine; CI already built the head. Take its build with `dev/build --stored --pr N`, and main's with `dev/build --stored COMMIT`, which fail rather than build. Run what you need on them: `DRIVE_BUILD=DIR demos/NAME/run.sh` puts a whole demo on a stored build, and `node dev/drive.mjs up --build DIR` a test brain. `dev/check` in your own clone builds no release, so run it when you want its reports locally.
+- Never build. A release build is minutes of all but one of Max's CPUs, and he's using the machine; CI already built the head. Take its build with `dev/build --stored --pr N`, and main's with `dev/build --stored $(git merge-base HEAD origin/BASE)`, BASE the PR's base branch: the commit the PR grew from, which CI built. Both fail rather than build. Run what you need on them: `DRIVE_BUILD=DIR demos/NAME/run.sh` puts a whole demo on a stored build, and `node dev/drive.mjs up --build DIR` a test brain. Give every demo `DRIVE_BUILD`: without it, a demo builds your clone. `dev/check` in your own clone builds no release, so run it when you want its reports locally.
 
 ## What to hunt
 
@@ -33,7 +33,7 @@ You're here to find problems, so you'll find some. A clean verdict with no findi
 
 ## The verdict
 
-Clean when the head's checks are green and each finding is fixed or tracked where the plan lives (`docs/todo.md`, or the doc the task came from). Otherwise it sends the PR back, saying what would make it clean.
+Clean when the head's checks are green and each finding, however small, is fixed or tracked where the plan lives (`docs/todo.md`, or the doc the task came from). A gap the PR description admits isn't tracked: the description is forgotten once the PR merges. Otherwise it sends the PR back, saying what would make it clean.
 
 Don't fix it yourself: a commit you push is a change nobody independent read, so findings go back to the author through the agent that started you. A push after your verdict is a new head with no `review`; when you're resumed for it, review what changed since and its checks.
 
@@ -53,7 +53,7 @@ The comment's first line is `Review of SHA12: clean` or `Review of SHA12: sends 
 Post the comment, then the status on the commit you reviewed:
 
 ```
-url=$(gh pr comment N --body-file verdict.md)
+url=$(gh pr comment N --body-file verdict.ignore.md)
 gh api repos/maxeonyx/agent-harness/statuses/SHA -f context=review -f state=success -f target_url="$url" -f description="Clean"
 ```
 
