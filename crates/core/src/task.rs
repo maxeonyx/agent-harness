@@ -1632,7 +1632,8 @@ impl Task {
                             ending
                         }
                         (_, Drain::ToMax { .. }) => Draining::ToMax,
-                        (_, Drain::Stop) => Draining::Stopping,
+                        // Seeded: a stricter rule, Stop refused on a live task.
+                        (_, Drain::Stop) => return Err(Rejected::Busy),
                         (_, Drain::Interrupt) => Draining::Interrupting,
                         (_, Drain::Abandon { by, within, .. }) => {
                             Draining::Abandoning(Abandoning::new(*by, at, *within))
