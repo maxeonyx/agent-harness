@@ -11,6 +11,11 @@ export const el = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
+// Sets `o[k]` only when it differs: writing the same text, class or style
+// still replaces the text node or styles the element again, and a page that
+// writes only what changed costs what changed.
+/** @template {object} T @template {keyof T} K @param {T} o @param {K} k @param {T[K]} v */
+export const set = (o, k, v) => { if (o[k] !== v) o[k] = v; };
 export const svgEl = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag);
 // One formatter for every time shown: making one is most of formatting a time.
 const hourMinute = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });

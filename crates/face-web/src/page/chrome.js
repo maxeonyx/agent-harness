@@ -5,6 +5,8 @@ import { fit, setNewPoint } from "./camera.js";
 import { go, NEW } from "./card.js";
 import { startFind } from "./newchat.js";
 import { shown } from "./shown.svelte.js";
+import Builds from "./Builds.svelte";
+import { can } from "./tab.js";
 import Usage from "./Usage.svelte";
 
 // ─── Telling Max when he is not looking ───────────────────────────────────
@@ -30,19 +32,25 @@ export async function notify(queue) {
   }
 }
 
-// ─── Usage ─────────────────────────────────────────────────────────────────
-// The plan's usage and signing in (`Usage.svelte`), first in the corner.
+// ─── The corner ────────────────────────────────────────────────────────────
+// The plan's usage and signing in (`Usage.svelte`), then which build runs
+// (`Builds.svelte`).
 const corner = $("#corner");
-mount(Usage, { target: corner, anchor: corner.firstChild });
-// What the gauges show, set each time the page draws (`render`, draw.js):
+mount(Usage, { target: corner });
+mount(Builds, { target: corner });
+// What the corner shows, set each time the page draws (`render`, draw.js):
 // the hold is read here, in that drawing, so the clock wakes it when the
 // limit lifts.
-export function renderUsage() {
+export function renderCorner() {
   const hold = holdOf(view.usage);
   shown.usage = view.usage;
   shown.brain = view.brain;
   shown.holdKind = hold?.kind ?? null;
   shown.holdUntil = hold?.until ?? null;
+  shown.source = view.source ?? null;
+  shown.relaunch = view.relaunch ?? null;
+  shown.superseded = view.superseded ?? null;
+  shown.checking = can.checking;
 }
 const findButton = icon("find", "", "Find a chat (Ctrl+K or /)");
 const fitButton = icon("fit", "", "Fit the map (F)"), newButton = icon("plus", "", "New chat (or double-click the map)");

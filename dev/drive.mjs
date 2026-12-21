@@ -119,7 +119,7 @@ import net from "node:net";
 import path from "node:path";
 
 import { classify } from "./log-lines.mjs";
-import { buildPage, pageBuild, WEB } from "../crates/face-web/page.mjs";
+import { buildPage, WEB } from "../crates/face-web/page.mjs";
 
 const repo = path.resolve(import.meta.dirname, "..");
 
@@ -336,14 +336,12 @@ function here(brain) {
 // by a process of the brain's that `stop` and `down` end. A rebuild that
 // fails says why in page-build.log and leaves the last build served.
 function watchPage(brain, slice) {
-  let command;
-  try { command = pageBuild(brain.file("page")); buildPage(brain.file("page"), { dev: true }); } catch (e) { fail(e.message); }
-  const env = { ...process.env, PAGE_DEV: "1", [brain.mark]: "1" };
+  try { buildPage(brain.file("page"), { dev: true }); } catch (e) { fail(e.message); }
+  const env = { ...process.env, [brain.mark]: "1" };
   const log = brain.file("page-build.log");
   const watcher = { unit: brain.unit.replace(/\.service$/, "-page.service"), name: `${brain.name}'s page build` };
-  const [program, ...args] = command;
   /** @type {[string, ...string[]]} */
-  const watch = [program, ...args, "--watch"];
+  const watch = [process.execPath, path.join(WEB, "page.mjs"), "watch", brain.file("page")];
   const started = service(watcher, watch, env, log, slice, WEB) ?? detached(watch, env, log, WEB);
   fs.writeFileSync(brain.file("page-build.pid"), `${started.pid}\n`);
 }
