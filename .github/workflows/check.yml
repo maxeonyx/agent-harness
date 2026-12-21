@@ -1,6 +1,8 @@
-# The gate off Max's machine: dev/check --all, and the release build relaunch
-# makes, on every pull request's head commit and every push to main. Branch
-# protection on main requires both jobs, and main-green (main-green.yml).
+# The gate off Max's machine: the release build relaunch makes, then dev/check
+# --all with the scenarios on that build, on every pull request's head commit
+# and every push to main; on main, the scenarios' budgets go into the
+# commit's note. Branch protection on main requires check and build, and
+# main-green (main-green.yml).
 name: check
 
 on:
@@ -24,9 +26,18 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  # dev/check --all, then the scenarios on the commit's release build, which
+  # the build job makes and keeps: one build, never a second here. It runs
+  # even when the build failed, so the cheap checks still say what they found.
   check:
+    needs: build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      # The run's start, for its wall time in the summary.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,24 +66,120 @@ jobs:
           shared-key: check
           # Keyed on Cargo.lock and the toolchain; main writes it, PRs read it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: dev/check --all
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.outputs.name != ''
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: ${{ runner.temp }}
+      - name: Give the scenarios what a test brain needs
+        id: scenarios
+        if: needs.build.outputs.name != ''
         run: |
+          build=$RUNNER_TEMP/build
+          mkdir -p "$build"
+          tar -xzf "$RUNNER_TEMP/${{ needs.build.outputs.name }}.tar.gz" -C "$build"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          # A systemd user manager, which runs test brains as units and
+          # limbs' calls in scopes, as on Max's machines.
+          sudo loginctl enable-linger "$USER"
+          uid=$(id -u)
+          for _ in $(seq 50); do [ -S "/run/user/$uid/bus" ] && break; sleep 0.2; done
+          [ -S "/run/user/$uid/bus" ] || { echo "::error::no user manager came up for $USER"; exit 1; }
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          # The runner's Chrome, for dev/drive.mjs's pages.
+          echo "CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          # Demos commit in scratch repositories.
+          git config --global user.name "harness CI"
+          git config --global user.email "ci@harness.invalid"
+          # Main's budgets, to show each beside; absent until main's first note.
+          git fetch --quiet origin refs/notes/budgets:refs/notes/budgets || echo "no budgets noted on main yet"
+      - name: dev/check
+        env:
+          BUILD: ${{ steps.scenarios.outputs.build }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The scenarios run on the commit's build; a docs-only change has
+          # none, and runs none. On main, every scenario listed.
+          args=(--all)
+          shown=--all
+          if [ -n "$BUILD" ]; then
+            if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--scenarios=all); else args+=(--scenarios); fi
+            shown="${args[*]} --build (the build job's)"
+            args+=(--build "$BUILD")
+          elif [ "${{ needs.build.result }}" != success ]; then
+            echo "::error::no scenarios: the build job ${{ needs.build.result }}"
+          fi
           start=$(date +%s)
           set +e
           # Outside the tree, which dev/check would report as uncommitted changes.
-          dev/check --all 2>&1 | tee "$RUNNER_TEMP/check.out"
+          dev/check "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/check.out"
           status=${PIPESTATUS[0]}
+          [ "${{ needs.build.result }}" = success ] || status=1
+          began=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
           {
-            echo "### dev/check --all on ${COMMIT:0:12}: $(( $(date +%s) - start )) s"
+            echo "### dev/check $shown on ${COMMIT:0:12}: $(( $(date +%s) - start )) s; the run's wall time $(( $(date +%s) - $(date -d "$began" +%s) )) s"
             echo '```'
             cat "$RUNNER_TEMP/check.out"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Keep what the scenarios left, for reading a failure
+        if: ${{ !cancelled() && steps.scenarios.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenarios-${{ env.COMMIT }}
+          path: |
+            .drive.ignore/scenarios/
+            .drive.ignore/*/brain.log
+            .drive.ignore/*/page.log
+            .drive.ignore/*/failed.png
+          if-no-files-found: ignore
+
+  # Main's scenario budgets, added to its commit's note in refs/notes/budgets:
+  # a job of its own, so only it holds a token that can push.
+  budgets:
+    needs: check
+    if: github.event_name == 'push' && needs.check.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scenarios-${{ env.COMMIT }}
+          path: ${{ runner.temp }}/scenarios
+      - name: Add the budgets to the commit's note
+        run: |
+          budgets=$RUNNER_TEMP/scenarios/scenarios/budgets.jsonl
+          [ -s "$budgets" ] || { echo "no budgets: no scenario printed one"; exit 0; }
+          git config user.name "harness CI"
+          git config user.email "ci@harness.invalid"
+          # Another push to main may add its note between our fetch and push:
+          # fetch again and append again, a few times.
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin "+refs/notes/budgets:refs/notes/budgets" || true
+            git notes --ref=budgets append -F "$budgets" "$COMMIT"
+            if git push --quiet origin refs/notes/budgets; then
+              { echo "### Budgets noted on ${COMMIT:0:12}"; echo '```'; cat "$budgets"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git notes --ref=budgets remove "$COMMIT" || true
+            sleep $(( attempt * 3 ))
+          done
+          echo "::error::could not push refs/notes/budgets"
+          exit 1
 
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      # The artifact's name; empty when the change is docs only.
+      name: ${{ steps.build.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

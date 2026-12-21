@@ -25,7 +25,7 @@ state() {
   view | jq -r --arg id "$1" '.rows["task:" + $id].Task
     | "waiting: \(.waiting.kind // "nothing"); background: \([.background[] | .tool] | join(", ") | if . == "" then "none" else . end)"'
 }
-act() { target/release/examples/act "$port" "$@" || true; }
+act() { "$(drive bin act)" "$port" "$@"; }
 # The harness's words to the agent, from its full log after the line
 # matching $2 (a fork's log starts with its parent's context).
 told() { drive log "$1" --full | sed -n "/${2:-.}/,\$p" | grep -o '\[harness\] Max wrote to you[^"]*\|Started `[^`]*` ([^)]*) in the background[^"]*\|Your turn ended, but[^"]*' | sort -u; }

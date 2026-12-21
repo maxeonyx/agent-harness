@@ -10,7 +10,7 @@ repo=$PWD/.drive.ignore/scripted/repo
 demos/brain/scratch.sh "$repo"
 echo
 echo "== the models on offer, read from the provider (one call, no cost; a machine signed out says so)"
-if models=$(target/release/harness-api GET /v1/models 2>&1); then
+if models=$("$(node dev/drive.mjs bin --brain scripted harness-api)" GET /v1/models 2>&1); then
   echo "$models" | jq -r '.data[] | "\(.id)  \(.display_name)"'
 else
   echo "$models"

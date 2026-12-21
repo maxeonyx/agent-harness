@@ -1,1 +1,4 @@
 /target
+# Local-only files, as every machine of Max's ignores them; a runner has no global gitignore.
+*.ignore
+*.ignore.*
