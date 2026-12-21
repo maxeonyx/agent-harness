@@ -242,11 +242,15 @@ class Replica {
     };
   }
   // The frames that arrived, written straight into the tab's buffer as one
-  // JSON array: one copy from the socket's strings into the wasm.
+  // JSON array: one copy from the socket's strings into the wasm. The
+  // frames are only ever the current link's (`connect` empties them), so a
+  // call for a link since replaced, such as the animation frame an old link
+  // asked for before a relink, leaves them to the new link's own call.
   apply(ws) {
+    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return; // a link put off reads no more
     const frames = this.frames;
     this.frames = [];
-    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || !frames.length) return; // a link put off reads no more
+    if (!frames.length) return;
     const room = frames.reduce((n, f) => n + 3 * f.length + 1, 1);
     const at = wasm.io(room), io = new Uint8Array(wasm.memory.buffer, at, room);
     io[0] = 0x5b; // [
