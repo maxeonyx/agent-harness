@@ -42,17 +42,17 @@
 //                          (cards-nodes-left); the painter's workers alive
 //                          once they closed (cards-painter-idle, 0); from
 //                          click to log drawn, p95, reported (cards-open-ms)
-//   chat-open-bytes        a long chat (longchat.mjs: about 2100 entries
-//                          and 5 MB since its compaction, built before the
+//   chat-open-bytes        a long chat (longchat.mjs: about 1000 entries
+//                          since its compaction, built before the
 //                          streamers start) opened from the map: its
 //                          `/context/` bytes (200 KB); then scrolled up
 //                          1.8 screens at a time to its top and
 //                          back, the most the entry at the view's top moved
 //                          as pages came and went (chat-page-shift, 1 px),
 //                          the focus and selection lost from a page left
-//                          behind (chat-kept-lost, 0), and reported: the
-//                          reads, the most entries drawn at once, and the
-//                          heap it grew by
+//                          behind (chat-kept-lost, 0), the most entries
+//                          drawn at once (chat-entries-most, 300), and
+//                          reported: the reads and the heap it grew by
 //   idle-live-bytes        live progress in the idle window, no card open
 //                          while ten agents stream (0)
 //   response-no-card-bytes what a 40-line response costs the link with

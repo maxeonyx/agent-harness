@@ -3,13 +3,17 @@
 // through `drive.mjs` on the scripted model, and the page is read through
 // DevTools, never through its own variables.
 //
-// The chat has the shape of a long working chat of Max's: one compaction
-// early, then `turns` of his messages, each answered by `calls` tool calls
-// (a line of prose and a `read` of a file in its directory, mostly 0.2-3 kB,
-// one in 32 20-60 kB) and a closing reply, two of them long replies over
-// 64 kB. About 2 + 2 × `calls` entries a turn: the defaults make about 2100
-// entries and about 5 MB of context since the compaction, as served: a
-// chat near the end of a 1M-token context.
+// The chat has the shape a page reads of a long working chat of Max's: one
+// compaction early, then `turns` runs of `calls` tool calls (a line of
+// prose and a `read` of a file in its directory, mostly 0.2-3 kB, one in 32
+// 20-60 kB), said as three of his messages, each ending in a reply: a long
+// one over 64 kB, a longer one, then a short one. The page cuts its pages
+// at each of the agent's requests, not at his messages, so three messages
+// read as many turns do, and each costs one wait for the chat to settle.
+// About 2 × `calls` entries a turn: the defaults make about 1000 entries,
+// about 25 pages, and over a megabyte of context since the compaction, as
+// served: as long as the stage's budgets need, and no longer, since the
+// scripted model's work grows with the square of a context's length.
 import fs from "node:fs";
 import path from "node:path";
 import { wait } from "../app-perf/chromium.mjs";
@@ -29,29 +33,30 @@ function files(dir) {
   return sizes.length;
 }
 
-// One of Max's messages as the scripted model's script: `calls` tool calls,
-// each said with a line of prose, then `end` (a reply).
-function turn(k, calls, count, end) {
+// Turn `k` as lines of the scripted model's script: `calls` tool calls,
+// each said with a line of prose.
+function steps(k, calls, count) {
   const lines = [];
   for (let c = 0; c < calls; c++) {
     const f = (k * calls + c) % count;
     lines.push(`text "Turn ${k}, step ${c}: reading f${f}.txt to see what it says about the problem at hand." tool read ${JSON.stringify({ path: `f${f}.txt`, summary: `Read f${f}` })}`);
   }
-  lines.push(end);
-  return `Turn ${k}.\n${lines.join("\n")}`;
+  return lines;
 }
 
 // Builds the long chat on the brain `drive` drives (soak.mjs's `drive`:
 // drive.mjs's arguments, its stdout back), working in `dir`, and returns
-// its id. Each turn is settled before the next is said.
-export async function longChat(drive, dir, { turns = 42, calls = 24 } = {}) {
+// its id. Each message is settled before the next is said.
+export async function longChat(drive, dir, { turns = 21, calls = 24 } = {}) {
   const count = files(dir);
   const compact = `tool compact_and_report ${JSON.stringify({ carry: "The first turn read a few files.", report: "Compacted.", summary: "Compact" })}`;
-  const id = await drive("chat", "chat", dir, turn(0, 3, count, compact));
+  const id = await drive("chat", "chat", dir, `Turn 0.\n${steps(0, 3, count).join("\n")}\n${compact}`);
   await drive("settle", id, "--timeout", "300");
-  for (let k = 1; k <= turns; k++) {
-    const end = k === Math.floor(turns / 3) ? "long 2000" : k === Math.floor((2 * turns) / 3) ? "long 3000" : `say Turn ${k} is done: the files say what they say.`;
-    await drive("say", id, turn(k, calls, count, end));
+  const ends = ["long 2000", "long 3000", "say Done: the files say what they say."];
+  for (let m = 0; m < ends.length; m++) {
+    const lines = [];
+    for (let k = 1 + Math.round((m * turns) / 3); k <= Math.round(((m + 1) * turns) / 3); k++) lines.push(...steps(k, calls, count));
+    await drive("say", id, `Part ${m + 1}.\n${lines.join("\n")}\n${ends[m]}`);
     await drive("settle", id, "--timeout", "600");
   }
   return id;
@@ -108,7 +113,7 @@ export async function closeCard(S) {
 }
 
 // The stage: the long chat opened from the map, scrolled up 1.8 screens at
-// a time (pages within two are read) to its top, about 50 pages, with
+// a time (pages within two are read) to its top, about 25 pages, with
 // focus and a selection put on a page a few screens up, then scrolled back
 // to its end. Each step waits until the page has read what is near.
 //   chat-open-bytes    the `/context/` bytes opening it, until none is in
@@ -122,8 +127,9 @@ export async function closeCard(S) {
 //   chat-reads-up      the reads scrolling up to the top (reported; at
 //                      least 20, or the chat is too short to test)
 //   chat-pages-read    the reads scrolling up and back (reported)
-//   chat-entries-most  the most entries drawn at once (reported: what the
-//                      window keeps, whatever the chat's length)
+//   chat-entries-most  the most entries drawn at once: what the window
+//                      keeps, whatever the chat's length (300, about seven
+//                      pages)
 //   chat-heap-scrolled the JS heap after GC back at the end, less the same
 //                      once opened (reported; V5's long run's is 10 MB)
 export async function screenful(S, net, id, budget) {
@@ -201,7 +207,7 @@ export async function screenful(S, net, id, budget) {
   budget("chat-kept-lost", lost, "kept", 0);
   budget("chat-reads-up", up, "reads");
   budget("chat-pages-read", reads, "reads");
-  budget("chat-entries-most", most, "entries");
+  budget("chat-entries-most", most, "entries", 300);
   budget("chat-heap-scrolled", +((back - opened) / MB).toFixed(2), "MB");
   await evaluate(S, "delete window.__eye, delete window.__step, delete window.__at, delete window.__kept");
   await closeCard(S);
