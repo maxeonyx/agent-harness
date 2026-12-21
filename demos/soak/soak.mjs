@@ -436,13 +436,22 @@ async function until(S, expression, s) {
   }
 }
 
-// Drags the map until no node is in the viewport, as Max pans away: each
-// drag goes the shortest way the nodes' bounding box can leave the screen.
-const away = `(() => { let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity; for (const n of document.querySelectorAll('#nodes .node')) { const q = n.getBoundingClientRect(); l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } return [[-(r + 50), 0], [innerWidth - l + 50, 0], [0, -(b + 50)], [0, innerHeight - t + 50]].sort((p, q) => Math.hypot(...p) - Math.hypot(...q))[0]; })()`;
-const inView = `[...document.querySelectorAll('#nodes .node')].filter((n) => { const r = n.getBoundingClientRect(); return r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight; }).length`;
+// Drags the map until nothing of any node is in the viewport, as Max pans
+// away: each drag goes the shortest way the nodes' bounding box can leave
+// the screen. A node's element doesn't hold all it draws: a big node's is
+// its blob's centre alone, a box of no size, and the canvas draws its blob
+// in a BIG (64) css px square around that, at zoom 1, as the soak keeps it.
+// So a node counts as in view while its box comes within REACH of the
+// screen, else the blob of a streaming agent past the edge stays drawn
+// and animating, and the idle stage counts its frames. Each drag aims
+// 50 px past REACH, so the last is never a press that moves less than a
+// drag's 5 px, which the map takes for a click.
+const REACH = 64;
+const away = `(() => { let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity; for (const n of document.querySelectorAll('#nodes .node')) { const q = n.getBoundingClientRect(); l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } return [[-(r + ${REACH} + 50), 0], [innerWidth - l + ${REACH} + 50, 0], [0, -(b + ${REACH} + 50)], [0, innerHeight - t + ${REACH} + 50]].sort((p, q) => Math.hypot(...p) - Math.hypot(...q))[0]; })()`;
+const inView = `[...document.querySelectorAll('#nodes .node')].filter((n) => { const r = n.getBoundingClientRect(); return r.right + ${REACH} > 0 && r.bottom + ${REACH} > 0 && r.left - ${REACH} < innerWidth && r.top - ${REACH} < innerHeight; })`;
 async function panAway(S) {
   const mouse = (type, x, y) => S("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
-  for (let i = 0; i < 40 && (await evaluate(S, inView)) > 0; i++) {
+  for (let i = 0; i < 40 && (await evaluate(S, `${inView}.length`)) > 0; i++) {
     const [dx, dy] = (await evaluate(S, away)).map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
     const [x, y] = await evaluate(S, `(() => { const ok = (v, d, m) => v + d > 5 && v + d < m - 5; for (let y = 20; y < innerHeight - 20; y += 40) for (let x = 20; x < innerWidth - 20; x += 40) { const e = document.elementFromPoint(x, y); if (ok(x, ${dx}, innerWidth) && ok(y, ${dy}, innerHeight) && e && e.closest('#map') && !e.closest('.node, #panel, .offscreen, a, button')) return [x, y]; } return [innerWidth / 2, innerHeight / 2]; })()`);
     await mouse("mousePressed", x, y);
@@ -450,8 +459,8 @@ async function panAway(S) {
     await mouse("mouseReleased", x + dx, y + dy);
     await wait(1500);
   }
-  const left = await evaluate(S, inView);
-  if (left > 0) throw new Error(`${left} nodes still in view after panning away`);
+  const left = await evaluate(S, `${inView}.map((n) => { const r = n.getBoundingClientRect(); return \`\${n.className} at \${r.left | 0},\${r.top | 0} \${r.width | 0}x\${r.height | 0}\`; })`);
+  if (left.length > 0) throw new Error(`${left.length} nodes still in view after panning away, in a viewport of ${await evaluate(S, "`${innerWidth}x${innerHeight}`")}: ${left.slice(0, 5).join(", ")}`);
 }
 
 // ─── The runs ─────────────────────────────────────────────────────────────
