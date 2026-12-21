@@ -13,8 +13,9 @@ import { detailOf } from "./map.js";
 // history, which grows above it. The history and the page are one scroll,
 // with a stop at the page's top that holds only going up: a fling up the
 // page ends there, the next carries on into the history, and nothing holds
-// a scroll down. The browser makes the stop for a finger, the keyboard and
-// a script (card.css), and this file makes it for a wheel (`holdAtTop`).
+// a scroll down. On a touch screen the browser makes the stop for a
+// finger, the keyboard and a script (card.css), and this file makes it for
+// a wheel, below.
 // The card opens at the page's top until this tab has landed on that
 // version, then at the live end, the page's end. A change to the page
 // leaves Max where he is on it, and tints for a moment what it changed
@@ -72,12 +73,13 @@ export function toSheet(end) {
 // How far the view's top is below the page's: negative in the history.
 const below = () => scrollEl.getBoundingClientRect().top - sheetEl.getBoundingClientRect().top;
 
-// The page's top holding a wheel going up. The browser cannot: it snaps a
-// wheel (card.css) only once its run of ticks ends, long after a spinning
-// wheel has carried the view past the stop. A run is the browser's scroll
-// sequence, ended by half a second without a tick; a script may cancel only
-// its first tick, and the rest only if it cancelled that one (Chromium 153,
-// by real wheel clicks: demos/one-scroll). So the first tick of a run up
+// The page's top holding a wheel going up. The browser's snap cannot
+// (card.css): it snaps a wheel only once its run of ticks ends, long after
+// a spinning wheel has carried the view past the stop. A run is the
+// browser's scroll sequence, ended by half a second without a tick; a
+// script may cancel only its first tick, and the rest only if it cancelled
+// that one (Chromium 153, by real wheel clicks: demos/one-scroll). So the
+// first tick of a run up
 // begun on the page is cancelled and scrolled here instead, at once, which
 // keeps the run cancellable. The tick that would pass the stop is
 // cancelled, and every tick up after it, and the view goes the rest of the

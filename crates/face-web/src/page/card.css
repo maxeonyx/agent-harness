@@ -85,12 +85,13 @@
      the stop from above. Below its top the leaf is taller than the view,
      so anywhere on it is a place to rest, out to the chat's end, which its
      margin reaches. The browser snaps a finger's fling, a key and a
-     script's scroll; a wheel's run it snaps only at its end, so sheet.js
-     holds a wheel. */
-  @supports (animation-timeline: view()) {
+     script's scroll, but a wheel's run only at its end, and over a snap
+     area it scrolls each wheel click twice as far (Chromium 153), so the
+     snap is a touch screen's alone, and sheet.js holds a wheel. */
+  @media (pointer: coarse) { @supports (animation-timeline: view()) {
     .pane > .scroll { scroll-snap-type: y proximity; }
     .leaf { scroll-margin-bottom: 100vh; animation: stop linear; animation-timeline: view(); animation-range: contain 0% cover 100%; }
-  }
+  } }
   @keyframes stop { from, to { scroll-snap-align: start; scroll-snap-stop: always; } }
   /* Each block of text in the window, whatever it is (a turn of the chat, a
      part of a page), stands on a veil over the painting (theme.js

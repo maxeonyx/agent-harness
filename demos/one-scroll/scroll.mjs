@@ -253,7 +253,7 @@ if (!phone) {
   // and a scroll down a second later is not pulled back.
   await scene("slow-up", async () => {
     await at(550); await js(`window.track = []`);
-    await wheels(8, 330, -100);
+    await wheels(8, 330, -120);
     await sleep(1000);
     const held = await rel();
     await js(`document.querySelector(".pane > .scroll").scrollBy({ top: 400, behavior: "instant" })`);
