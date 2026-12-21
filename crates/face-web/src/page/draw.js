@@ -1,5 +1,5 @@
 import { $, el, set, svgEl, when, windowSize } from "./base.js";
-import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
+import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, ROLE, session, STATES } from "./blobs.js";
 import { GAP, LIFE, LINE, paths } from "./layout.js";
@@ -7,10 +7,10 @@ import { fillTip, hoverable, tipFor } from "./hover.js";
 import { notify, renderCorner } from "./chrome.js";
 import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
-import { drawing, now, past, waker } from "./clock.js";
+import { drawing, past, waker } from "./clock.js";
 import { staged } from "./health.js";
-import { focusMoved } from "./tab.js";
 import { finding, found } from "./newchat.js";
+import { watch } from "./onscreen.js";
 
 // ─── Drawing the map ───────────────────────────────────────────────────────
 // Three layers, moved by the camera together: the lines, in one SVG under
@@ -128,27 +128,28 @@ function dressNodes() {
     if (kind === "card") {
       const fc = folded.get(id), t = byId[id];
       if (!fc || !t) continue;
-      set(a, "className", `node archived${faded}`);
+      set(a, "className", `node archived${n?.fold?.new ? " new" : ""}${faded}`);
       if (a.style.getPropertyValue("--st") !== colours(t).fill) a.style.setProperty("--st", colours(t).fill);
       set(a.style, "width", `${positions.get(id).w}px`);
       set($(".name", a), "textContent", shortName(t));
-      let more = $(".more", a);
-      if (fc.tasks.length > 1) {
-        if (!more) { a.append(more = el("button", "more", "⌄")); more.title = "Unfold the project"; more.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); unfolded.add(id); focusMoved(); refresh(); }); }
-      } else more?.remove();
+      if (n?.fold) set(a, "ariaLabel", foldName(n));
     } else {
-      set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${id === openId ? " selected" : ""}${faded}`);
+      set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${id === openId ? " selected" : ""}${faded}`);
       set($(".name", a), "textContent", label(n));
+      if (n.fold) set(a, "ariaLabel", foldName(n));
     }
   }
   if (dressMarks()) blobs?.marks(marks, nmarks);
   if (tipFor) fillTip();
 }
-// Which element a node has: a card, a big node's, a running chip's (`work`:
-// card.css styles `.chip`), or none.
+// What a fold says to a screen reader: what it holds, and whether Max has
+// seen it.
+const foldName = (n) => `${shortName(n.t)}: ${n.fold.tasks} finished ${n.fold.tasks === 1 ? "task" : "tasks"}, folded${n.fold.new ? ", not yet seen" : ""}`;
+// Which element a node has: a card, a big node's, a fold's (its name), a
+// running chip's (`work`: card.css styles `.chip`), or none.
 function elOf(id) {
   const p = positions.get(id), n = graph.nodes.get(id);
-  return p?.card ? "card" : n?.big ? "big" : n?.kind === "chip" && n.running ? "work" : null;
+  return p?.card ? "card" : n?.big ? "big" : n?.fold ? "fold" : n?.kind === "chip" && n.running ? "work" : null;
 }
 
 // Every node where it is shown now, or only those in `ids`, which moved: the
@@ -567,15 +568,6 @@ export function trouble(t) {
 
 // ─── The whole page, from the view ─────────────────────────────────────────
 let shownBefore = false;
-// The view folded into the map: what it is, where everything goes, drawn
-// again where that moved once its layouts have landed. Whether it moved.
-export async function rebuild() {
-  const plan = layout(openId, now());
-  foldWhenDue.set(foldsAt);
-  if (plan === null) return false;
-  await plan.ready;
-  return placed(plan);
-}
 function placed(plan) {
   if (!plan.place()) return false;
   if (openId) setSeam(seamFor(openId) || seam);
@@ -585,8 +577,6 @@ function placed(plan) {
 // The page again when the account's hold lifts: the gauges, and each held
 // task's node.
 const holdLifts = waker(() => refresh());
-// The map again when the next finished project's fold falls due.
-const foldWhenDue = waker(() => refresh());
 // The map redrawn from the view. It resolves once a layout that began after
 // the call has landed, so a caller can rely on what this view put there:
 // a call while one runs waits for the one after it, which all such calls share.
@@ -602,8 +592,7 @@ export function refresh() {
   running = (async () => {
     try {
       await landed();
-      const plan = staged("laying out the map", () => layout(openId, now()));
-      foldWhenDue.set(foldsAt);
+      const plan = staged("laying out the map", layout);
       if (plan?.waits) { staged("dressing the map", dressNodes); staged("drawing the page", render); }
       if (plan !== null) await plan.ready;
       await landed();
@@ -616,6 +605,7 @@ export function refresh() {
       if (changed && framed && !openId) fit(shownBefore, true);
       shownBefore = true;
       staged("drawing the page", render);
+      watch();
     } finally {
       running = null;
     }

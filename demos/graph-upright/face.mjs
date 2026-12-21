@@ -3,9 +3,9 @@
 // refused, and its own GET /view too, so the saved view is all it sees.
 // Its clock stands at CLOCK (ms since the epoch), when the view was taken,
 // so what follows from the time (a finished leaf's place, "ago") is drawn
-// as it was then, and every project is unfolded, so each is drawn
-// whatever its age, unless FOLDED asks for the folds the page itself
-// draws at that time. Needs playwright-core (PLAYWRIGHT, its index.mjs;
+// as it was then. A saved view holds every row and no fold's summary, so
+// every project is drawn unfolded, `folded` or not: folded pictures need
+// the rows of a link that folds (docs/fast-page.md, T12's Left). Needs playwright-core (PLAYWRIGHT, its index.mjs;
 // default the newest under ~/.npm/_npx whose Chromium is installed).
 import fs from "node:fs";
 
@@ -26,7 +26,7 @@ export async function playwright() {
 // A page of the face, sized [width, height, pixel ratio, phone?], drawing
 // the view in VIEW (its text) with the map's modules as M and the camera's
 // as C on window. LAYOUT, if given, is served in place of layout.js.
-export async function open(browser, { port, view, clock, size: [width, height, dpr, mobile] = [1920, 1080, 1, false], layout, hide = false, folded = false }) {
+export async function open(browser, { port, view, clock, size: [width, height, dpr, mobile] = [1920, 1080, 1, false], layout, hide = false }) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: dpr, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block" });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.error("page:", e.message));
@@ -39,13 +39,12 @@ export async function open(browser, { port, view, clock, size: [width, height, d
   // Everything but the map: the link's dot, the marks, the bars and tips.
   if (hide) await page.addStyleTag({ content: "#link, #marks, #gold, #bottom, #corner, #usage, #tip { display: none !important; }" });
   await page.waitForTimeout(2500);
-  await page.evaluate(async ([v, folded]) => {
+  await page.evaluate(async ([v]) => {
     const base = [...document.scripts].find((s) => s.src.endsWith("/main.js")).src.replace(/main\.js$/, "");
     window.M = await import(base + "map.js"); window.C = await import(base + "camera.js");
     const w = JSON.parse(v);
     window.M.takeChange({ as_of: w.as_of, set: Object.entries(w.rows), gone: [] });
-    if (!folded) for (const c of window.M.graph.comps) window.M.unfolded.add(c.rootId);
     await (await import(base + "draw.js")).refresh();
-  }, [view, folded]);
+  }, [view]);
   return { ctx, page };
 }

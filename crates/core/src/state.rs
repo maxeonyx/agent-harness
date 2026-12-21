@@ -143,6 +143,10 @@ pub struct State {
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
+    /// When each finished task was first on Max's screen since it last
+    /// finished ([`Fact::Shown`]), and when a face first said any was.
+    shown: OrdMap<TaskId, Timestamp>,
+    showing: Option<Timestamp>,
     drafts: OrdMap<DeliveryId, Draft>,
     /// Every value a kept record carried, so a later fact may name it
     /// without carrying it again. A value only a collected record carried
@@ -684,6 +688,14 @@ impl State {
     /// alone continues it. A reader's fact comes from the limb that holds
     /// its source's grant ([`crate::outside::Sight`]).
     pub(crate) fn admit(&self, folding: Folding<'_, Harness>) -> Result<(), Refusal> {
+        // Only what is already held reads leniently: a record arriving now
+        // in a word this build lacks is refused, not kept as nothing.
+        if let Some(i) = (folding.said.facts.iter()).position(|f| matches!(f, Fact::Unknown(_))) {
+            return Err(Refusal {
+                fact: i as u32,
+                why: Rejected::Unknown,
+            });
+        }
         let by = self.author(folding.here.replica, folding.at.replica);
         for (i, fact) in folding.said.facts.iter().enumerate() {
             if let Some(source) = reading::source(fact)
@@ -1052,6 +1064,20 @@ impl State {
             }
             Fact::Seen(_) => {}
             Fact::Unknown(_) => self.unknown += 1,
+            // Said of a task this brain doesn't hold (a face's rows from
+            // another database), it says nothing, and refuses nothing
+            // said with it. Said of a task that has since gone on again,
+            // it says nothing of how it ends next.
+            Fact::Shown(task) => {
+                if let Some(t) = self.tasks.get(task) {
+                    if matches!(t.life, Life::Done { .. })
+                        && self.shown.get(task).is_none_or(|at| *at < t.since)
+                    {
+                        self.shown.insert(*task, record.at);
+                    }
+                    self.showing.get_or_insert(record.at);
+                }
+            }
             // A sign-in may be another account, whose limit is its own: if
             // it is limited too, its first refused request says so again.
             Fact::SignedIn => {
@@ -1152,6 +1178,7 @@ impl State {
                 )
                 | Fact::Focus(_)
                 | Fact::Seen(_)
+                | Fact::Shown(_)
                 | Fact::Draft(..)
                 | Fact::Described { .. }
                 | Fact::Workdir { .. } => false,
@@ -1241,7 +1268,7 @@ impl State {
                     matches!(call.caller, Caller::Max { .. })
                 }
                 Fact::Call(_, CallEvent::Abandon | CallEvent::Backgrounded) => true,
-                Fact::Focus(_) | Fact::Seen(_) | Fact::Draft(..) => true,
+                Fact::Focus(_) | Fact::Seen(_) | Fact::Shown(_) | Fact::Draft(..) => true,
                 Fact::Page(..) | Fact::Feedback(..) => false,
                 Fact::Role(_) | Fact::Limb(_) | Fact::Ranking(_) | Fact::Unknown(_) => true,
                 Fact::Launched(_)
@@ -3091,6 +3118,23 @@ impl State {
     /// Whether the brain accepted `replica` as one of Max's faces.
     pub fn is_face(&self, replica: ReplicaId) -> bool {
         self.faces.contains(&replica)
+    }
+
+    /// When a finished task counts as first shown to Max since it last
+    /// finished: the earliest [`Fact::Shown`] of it since then, or when it
+    /// finished, if that was more than [`crate::attention::FOLD_UNSHOWN`]
+    /// before any face first said `Shown`: nothing could say so of it then,
+    /// and unshown it would have folded by then, so the history a brain
+    /// had before its faces said `Shown` folds as seen rather than new.
+    /// `None` while it runs, and while it is not shown.
+    pub fn shown(&self, task: TaskId) -> Option<Timestamp> {
+        let t = self.tasks.get(&task)?;
+        if !matches!(t.life, Life::Done { .. }) {
+            return None;
+        }
+        let before = |first: &Timestamp| t.since.0 + crate::attention::FOLD_UNSHOWN < first.0;
+        (self.shown.get(&task).filter(|at| **at >= t.since).copied())
+            .or_else(|| self.showing.filter(before).map(|_| t.since))
     }
 
     /// The task whose page `task` works on: its nearest ancestor that is

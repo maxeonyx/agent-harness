@@ -25,7 +25,7 @@ import { past } from "./clock.js";
 // Each stage below is a pure function of a declared input, kept until that
 // input changes by value, so a Step costs what it changed:
 //
-//   rows ─▶ shapes ─▶ families ─▶ projects ─▶ folds, layout inputs ─▶ layout
+//   rows ─▶ shapes ─▶ families ─▶ projects ─▶ layout inputs ─▶ layout
 //
 // - A task's shape is what the graph and its layout read of its task and
 //   legs rows; the rest of the task row (its state, its words) only
@@ -34,7 +34,13 @@ import { past } from "./clock.js";
 //   makes across tasks (owner, from, held work, the nodes a task's legs
 //   depend on), so a family's projects are a function of its shapes alone,
 //   derived again only when one of them changed.
-// - Folds read the clock, Max's unfolds and the open card, each passed in.
+//
+// Finished work folds on the brain (core's `attention::Folds`): a folded
+// root's task row comes with `fold`, what it stands for, in place of the rows
+// of everything it started, and is one node, `f:<root>`, named by the root's
+// id. Lines into its legs (`fold.ends`) end at it, and its lines leave from
+// it to the legs outside it that its own depended on (`fold.on`). A project
+// that is folds alone shows as a card on the archive shelf.
 export let view = null;
 export let byId = {};
 // The tab's rows, one per object, patched by what changed: a row's object
@@ -266,7 +272,8 @@ const waitsOnWork = (t) => t.waiting?.kind === "listening" || waitsOnKids(t);
 // shape held: so the same shape object means the same shape.
 function shaped(t) {
   const done = isDone(t);
-  const s = { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: !!t.due,
+  const s = t.fold ? { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: false,
+    legs: [], leg: `f:${t.id}`, work: [], done: true, outcome: t.outcome?.kind ?? null, ended: t.fold.last, waits: false, fold: t.fold } : { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: !!t.due,
     legs: legsOf(t.id)?.legs ?? [], leg: legsOf(t.id)?.leg ?? null, work: t.work ?? [], done, outcome: done ? t.outcome?.kind ?? null : null,
     ended: done ? t.waiting.since ?? null : null, waits: !done && waitsOnWork(t) };
   const key = JSON.stringify(s);
@@ -282,6 +289,7 @@ function shaped(t) {
 // legs began, or the task finished, or `null` while it is the newest leg of
 // a live task.
 function protoNodes(s) {
+  if (s.fold) return [{ id: s.leg, kind: "leg", life: null, line: "ink", fold: s.fold, at: s.created.at, time: [s.created.at, s.fold.last], deps: s.fold.on }];
   const out = [];
   const mine = new Set(s.legs.map((l) => l.key));
   // The path to the head: from its leg, back along its own legs. Any
@@ -324,23 +332,25 @@ function protoNodes(s) {
   return out;
 }
 
-// Which tasks have a node of each key, and the keys more than one has.
+// Which tasks have a node of each key, and the keys more than one has. A
+// fold holds the keys of the legs it folds that others' depend on.
 const holders = new Map(), shared = new Set();
+const keysOf = (s) => [...s.protos.map((p) => p.id), ...(s.fold?.ends ?? [])];
 // Task `id`'s shape replaced by `s`, or gone (null).
 function reshape(id, s) {
-  for (const p of shapes.get(id)?.protos ?? []) {
-    const h = holders.get(p.id);
+  for (const key of shapes.has(id) ? keysOf(shapes.get(id)) : []) {
+    const h = holders.get(key);
     if (!h) continue;
     h.delete(id);
-    if (!h.size) holders.delete(p.id);
-    if (h.size < 2) shared.delete(p.id);
+    if (!h.size) holders.delete(key);
+    if (h.size < 2) shared.delete(key);
   }
   if (!s) { shapes.delete(id); return; }
   shapes.set(id, s);
-  for (const p of s.protos) {
-    const h = holders.get(p.id) ?? holders.set(p.id, new Set()).get(p.id);
+  for (const key of keysOf(s)) {
+    const h = holders.get(key) ?? holders.set(key, new Set()).get(key);
     h.add(id);
-    if (h.size > 1) shared.add(p.id);
+    if (h.size > 1) shared.add(key);
   }
 }
 
@@ -400,6 +410,9 @@ function projectsOf(tasks) {
     const own = nodes.get(s.leg);
     if (own && s.done) own.end = { result: "green", failed: "red" }[s.outcome];
   }
+  // A line into a leg a fold holds ends at the fold.
+  const folded = new Map(tasks.flatMap((s) => (s.fold?.ends ?? []).map((k) => [k, s.leg])));
+  if (folded.size) for (const n of nodes.values()) n.deps = n.deps.map((d) => folded.get(d) ?? d);
   // A planned join under each live task with work out: members and calls
   // whose results are still due to it.
   const members = new Map(), holds = new Map();
@@ -465,7 +478,7 @@ function projectsOf(tasks) {
     n.id = rename.get(n.id) ?? n.id;
     n.deps = n.deps.map((d) => rename.get(d) ?? d);
     if (n.big) n.pips = get(n.task).legs.filter((l) => l.began === "carry" && nodes.get(l.key)?.carry).length;
-    n.label = n.big ? shortName(get(n.task), get) : n.kind === "chip" && n.running ? n.work.name || "background" : "";
+    n.label = n.big ? shortName(get(n.task), get) : n.fold ? foldLabel(get(n.task), get) : n.kind === "chip" && n.running ? n.work.name || "background" : "";
     out.set(n.id, new Node(n));
   }
   // Projects: the connected pieces.
@@ -484,29 +497,16 @@ function projectsOf(tasks) {
     const root = ts[0];
     // Open while anything in it runs, a server handed to Max included.
     const live = ts.some((s) => !s.done || s.work.some((w) => w.running));
+    // `size`: how many tasks it stands for, its folds' included; `folded`:
+    // it is folds alone, a card on the archive shelf.
     return new Project({ rootId: root.id, ids: ts.map((s) => s.id), nodes: c.nodes, live, name: shortName(root, get),
-      last: Math.max(0, ...ts.map((s) => s.ended ?? 0)), abandoned: get(successor(root.id, tasks, get)).outcome === "abandoned", folded: false });
+      last: Math.max(0, ...ts.map((s) => s.ended ?? 0)), size: ts.reduce((k, s) => k + (s.fold?.tasks ?? 1), 0), folded: c.nodes.every((n) => n.fold) });
   });
 }
-
-// A finished project folds to its root once it has been finished a while,
-// or at once if Max abandoned it (his chat as he last left it, so a
-// reply to it, which carries it on, brings it back): a small card on the
-// archive shelf, below everything live. Never while Max has a task in it
-// open but its root, nor once he unfolded it. `foldsAt`: when the next
-// fold falls due.
-const FOLD_AFTER = 30 * 60 * 1000;
-export const unfolded = new Set();
-export let foldsAt = Infinity;
+// A fold's name: its root's, how many tasks it folds when that is more,
+// and `new` while Max hasn't seen it.
+const foldLabel = (t, get) => `${shortName(t, get)}${t.fold.tasks > 1 ? ` · ${t.fold.tasks}` : ""}${t.fold.new ? " · new" : ""}`;
 export const cardStatus = (c) => `Finished ${ago(c.last)} ago`;
-function fold(openId, now) {
-  foldsAt = Infinity;
-  for (const c of graph.comps) {
-    const due = c.live ? Infinity : c.abandoned ? -Infinity : c.last + FOLD_AFTER;
-    c.folded = now > due && !unfolded.has(c.rootId) && !(openId !== c.rootId && c.ids.includes(openId));
-    if (now <= due) foldsAt = Math.min(foldsAt, due + 1);
-  }
-}
 
 // ─── Layout: laid out again only where the shape changes ──────────────────
 // A node's size, from what it is: a big node is a blob (blobs.js) in a
@@ -625,23 +625,22 @@ function lay(id, sig, size) {
   return l;
 }
 
-// The folds at `now`, with the card `openId` open; then each project laid
-// out on its own, and again only when its input changes. Projects sit side
+// Each project laid out on its own, and again only when its input changes. Projects sit side
 // by side in the order they began, PROJECT px apart, their present rows on
 // one line, y = 0. Finished projects' cards shelve below.
 // Null when nothing would move; otherwise the layouts it `waits` for,
 // biggest first, `ready` once they have landed, and then `place()` puts
 // everything where it goes, unless a later call has been made since: the
 // map never shows a layout older than one it showed.
-const PROJECT = 56, CARD_H = 34;
+const PROJECT = 56, CARD_H = 34, NEW_ROOM = 26;
 let asked = 0;
-export function layout(openId, now) {
+export function layout() {
   const gen = ++asked;
   widths = fresh; fresh = new Map();
-  fold(openId, now);
   const parts = graph.comps.map((c) => {
     if (c.folded) {
-      const w = Math.min(240, Math.max(120, measure(c.name, `500 13px ${SERIF}`) + 34 + (c.ids.length > 1 ? 14 : 0)));
+      // A card Max hasn't seen keeps NEW_ROOM px clear for its `new` (map.css).
+      const w = Math.min(240, Math.max(120, measure(c.name, `500 13px ${SERIF}`) + 34)) + (graph.nodes.get(c.rootId)?.fold?.new ? NEW_ROOM : 0);
       return { c, sig: `card ${c.rootId} ${Math.round(w)}`, w };
     }
     return { c, ...input(c) };

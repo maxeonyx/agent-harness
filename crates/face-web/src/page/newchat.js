@@ -1,5 +1,5 @@
 import { $, el, getJson, panel } from "./base.js";
-import { byId, graph, view } from "./map.js";
+import { byId, view } from "./map.js";
 import { fit } from "./camera.js";
 import { drawMap } from "./draw.js";
 import { closeMix, closeNode, go, NEW, openId, start } from "./card.js";
@@ -105,16 +105,15 @@ findEl.addEventListener("input", () => {
   }, 150);
 });
 function showFound() {
-  const seq = (h) => byId[h.task]?.created.seq ?? -1;
-  hits = hits.filter((h) => byId[h.task]).sort((a, b) => seq(b) - seq(a));
+  // A task folded away (`folded`, its fold's root) matches through its fold.
+  const seq = (h) => byId[h.task]?.created.seq ?? byId[h.folded]?.created.seq ?? -1;
+  hits = hits.filter((h) => byId[h.task] || byId[h.folded]).sort((a, b) => seq(b) - seq(a));
   chosen = 0;
-  found = new Set(hits.map((h) => h.task));
-  // A folded project matches through what it folds.
-  for (const c of graph.comps) if (c.folded && c.tasks.some((t) => found.has(t.id))) found.add(c.root.id);
+  found = new Set(hits.flatMap((h) => (h.folded ? [h.task, h.folded] : [h.task])));
   foundEl.replaceChildren(...hits.map((h, i) => {
     const row = el("button", "hit");
     row.type = "button";
-    row.append(el("span", "name", byId[h.task].name));
+    row.append(el("span", "name", byId[h.task]?.name ?? h.name));
     if (h.hits > 1) row.append(el("span", "count", `${h.hits} places`));
     if (h.snippet) {
       const words = el("span", "said", h.snippet.before);

@@ -186,18 +186,19 @@ use std::io::{self, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use harness_core::attention::Folds;
 use harness_core::context::{Entry, EntryId, Note, Rendered};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::Refusal;
 use harness_core::id::{ReplicaId, TaskId, Time, Timestamp, ValueId};
 use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
-use harness_face_tab::{FaceKey, FaceRow};
+use harness_face_tab::{FaceKey, FaceRow, RowValue};
 use harness_provider::image;
 use harness_substrate::Standing;
 use serde::de::IgnoredAny;
@@ -329,10 +330,15 @@ struct Derived {
 pub type Include = Box<dyn Fn(Record) + Send + Sync>;
 
 /// What every link publishes from: the rows, derived and serialised once
-/// per fold, so a link's copy of them is a copy of `Arc`s.
+/// per fold, so a link's copy of them is a copy of `Arc`s; the folds at
+/// the instant they were derived, and each folded root's summary
+/// ([`view::summaries`]), which a link that folds sends in place of its
+/// rows.
 struct Shown {
     as_of: Time,
     rows: BTreeMap<FaceKey, FaceRow>,
+    folds: Folds,
+    summaries: BTreeMap<FaceKey, FaceRow>,
     standing: BTreeMap<ReplicaId, Standing<Refusal>>,
 }
 
@@ -378,46 +384,92 @@ impl<S: Source> Face<S> {
     }
 
     /// Follow the brain's folds until it stops sending them. Folds that
-    /// queue while rows are derived are shown as the last of them.
+    /// queue while rows are derived are shown as the last of them. Between
+    /// them it wakes when the next finished work falls due to fold
+    /// ([`Folds::next`]), at the minute after, and derives the rows again.
     pub fn follow(&self, folds: Receiver<Folded>) {
-        while let Ok(mut folded) = folds.recv() {
-            if let Some(last) = folds.try_iter().last() {
-                folded = last;
-            }
-            let value = |id| self.source.value(id);
-            let deriving = Instant::now();
-            let derived = view::rows(
-                &folded.state,
-                &value,
-                &self.wiring.models,
-                &self.wiring.source,
-            );
-            // A row the last fold showed, unchanged, is shared rather than
-            // held twice.
-            let last = self.show().clone();
-            let rows = derived
-                .into_iter()
-                .map(|(key, row)| {
-                    let row = FaceRow::new(&row);
-                    let held = last.as_ref().and_then(|s| s.rows.get(&key));
-                    (key, held.filter(|h| **h == row).cloned().unwrap_or(row))
-                })
-                .collect();
-            *self.state.write().unwrap_or_else(|e| e.into_inner()) = folded.state;
-            *self.show() = Some(Arc::new(Shown {
-                as_of: folded.as_of,
-                rows,
-                standing: folded.standing,
-            }));
-            let took = u64::try_from(deriving.elapsed().as_micros()).unwrap_or(u64::MAX);
-            {
-                let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
-                derived.folds += 1;
-                derived.last_us = took;
-                derived.total_us = derived.total_us.saturating_add(took);
-            }
-            self.bell.ring(|| live::Wake::Shown);
+        let mut wake: Option<Instant> = None;
+        loop {
+            let next = match wake {
+                None => folds.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => folds.recv_timeout(at.saturating_duration_since(Instant::now())),
+            };
+            let (as_of, standing) = match next {
+                Ok(mut folded) => {
+                    if let Some(last) = folds.try_iter().last() {
+                        folded = last;
+                    }
+                    *self.state.write().unwrap_or_else(|e| e.into_inner()) = folded.state;
+                    (folded.as_of, folded.standing)
+                }
+                Err(RecvTimeoutError::Timeout) => match self.show().clone() {
+                    Some(shown) => (shown.as_of, shown.standing.clone()),
+                    None => continue,
+                },
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let due = self.derive(as_of, standing);
+            wake = due.map(|due| {
+                const MINUTE: i64 = 60_000;
+                let at = (due.0 + MINUTE - 1).div_euclid(MINUTE) * MINUTE;
+                let ms = u64::try_from(at - now().0).unwrap_or(0);
+                Instant::now() + Duration::from_millis(ms)
+            });
         }
+    }
+
+    /// Derive the rows of the state held, and the folds at this instant,
+    /// and show them: when the next fold falls due, if any does.
+    fn derive(
+        &self,
+        as_of: Time,
+        standing: BTreeMap<ReplicaId, Standing<Refusal>>,
+    ) -> Option<Timestamp> {
+        let value = |id| self.source.value(id);
+        let deriving = Instant::now();
+        let state = self.read();
+        let derived = view::rows(&state, &value, &self.wiring.models, &self.wiring.source);
+        let folds = Folds::of(&state, now());
+        let summaries = view::summaries(&state, &folds, &derived);
+        drop(state);
+        // A row the last fold showed, unchanged, is shared rather than
+        // held twice.
+        let last = self.show().clone();
+        let share = |held: Option<&FaceRow>, row: RowValue| {
+            let row = FaceRow::new(&row);
+            held.filter(|h| **h == row).cloned().unwrap_or(row)
+        };
+        let rows = (derived.into_iter())
+            .map(|(key, row)| {
+                (
+                    key,
+                    share(last.as_ref().and_then(|s| s.rows.get(&key)), row),
+                )
+            })
+            .collect();
+        let summaries = (summaries.into_iter())
+            .map(|(key, row)| {
+                let held = last.as_ref().and_then(|s| s.summaries.get(&key));
+                (key, share(held, row))
+            })
+            .collect();
+        let next = folds.next;
+        *self.show() = Some(Arc::new(Shown {
+            as_of,
+            rows,
+            folds,
+            summaries,
+            standing,
+        }));
+        let took = u64::try_from(deriving.elapsed().as_micros()).unwrap_or(u64::MAX);
+        {
+            let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
+            derived.folds += 1;
+            derived.last_us = took;
+            derived.total_us = derived.total_us.saturating_add(took);
+        }
+        self.bell.ring(|| live::Wake::Shown);
+        next
     }
 
     /// The build the page's files make now: a hash of every one of them and
@@ -526,6 +578,7 @@ impl<S: Source> Face<S> {
                     "build": self.build().ok(),
                     "hold": true,
                     "focus": true,
+                    "folds": true,
                     "checking": checking,
                     "dictation": dictation.is_some(),
                     "sample": dictation.is_some_and(Dictation::has_sample),
@@ -561,9 +614,22 @@ impl<S: Source> Face<S> {
             "/find" => {
                 let query = find::decode(request.query("q").unwrap_or(""));
                 let tasks = harness_program::history::own_entries(&self.read());
-                let found = find::find(&self.wiring.index, tasks, &query, &|id| {
+                let mut found = find::find(&self.wiring.index, tasks, &query, &|id| {
                     self.source.value(id)
                 });
+                // A chat folded away is found through its folded root,
+                // and named here, since its tab holds no row of it.
+                if let (Some(shown), Value::Array(hits)) = (self.show().clone(), &mut found) {
+                    let state = self.read();
+                    for hit in hits {
+                        let task = hit["task"].as_str().and_then(|t| t.parse::<TaskId>().ok());
+                        let Some(root) = task.and_then(|t| shown.folds.of.get(&t)) else {
+                            continue;
+                        };
+                        hit["folded"] = json!(root.to_string());
+                        hit["name"] = json!(task.and_then(|t| state.task(t)).map(|t| &t.name));
+                    }
+                }
                 http::respond(
                     &mut stream,
                     "application/json",
@@ -731,6 +797,9 @@ impl<S: Source> Face<S> {
         struct Rows<'a> {
             as_of: Time,
             rows: &'a BTreeMap<FaceKey, FaceRow>,
+            /// Each folded root: how many tasks it folds, and whether it
+            /// folded unshown.
+            folds: BTreeMap<String, Value>,
             derived: Derived,
             links: Vec<Value>,
         }
@@ -739,6 +808,9 @@ impl<S: Source> Face<S> {
         let view = shown.as_deref().map(|s| Rows {
             as_of: s.as_of,
             rows: &s.rows,
+            folds: (s.folds.roots.iter())
+                .map(|(root, f)| (root.to_string(), json!({"tasks": f.tasks, "new": f.new})))
+                .collect(),
             derived,
             links: self.costs.json(),
         });

@@ -52,7 +52,7 @@ demos/deploy/access.mjs TS2339 1
 demos/deploy/access.mjs TS2769 1
 demos/graph-upright/capture.mjs TS2339 3
 demos/graph-upright/capture.mjs TS2345 1
-demos/graph-upright/face.mjs TS2339 5
+demos/graph-upright/face.mjs TS2339 3
 demos/graph-upright/measure.mjs TS2365 1
 demos/graph-upright/shots.mjs TS2322 4
 demos/graph-upright/shots.mjs TS2339 7

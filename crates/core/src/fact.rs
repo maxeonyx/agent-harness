@@ -158,6 +158,13 @@ pub enum Fact {
     /// the rest of this record says. A face puts one in every record it acts
     /// in, so what he had seen is a fact, kept with the act.
     Seen(Time),
+    /// A finished task was on Max's screen while he was there: its node
+    /// drawn finished, legibly, in view of a face he was using, or its card
+    /// open. Said by a face, about the tasks its rows mark as not shown
+    /// yet; the brain keeps the earliest since the task last finished
+    /// ([`crate::state::State::shown`]), which decides when finished work
+    /// folds ([`crate::attention::Folds`]).
+    Shown(TaskId),
     /// Max's words before they are a delivery.
     Draft(DeliveryId, DraftEvent),
     /// A word earlier builds said, which this one reads and ignores.
@@ -212,9 +219,10 @@ pub enum Fact {
     Person(Person),
     /// Whose a session's sends, or one send's, are. Stated by Max.
     Attributed(Attributed),
-    /// A fact a later build said in a word this one lacks: kept as it was
-    /// written, stated by anyone and folded as nothing, so this build reads
-    /// a database a later one wrote ([`Batch`] says how one is told apart).
+    /// A fact a later build said in a word this one lacks: held as it was
+    /// written and folded as nothing, whoever stated it, so this build reads
+    /// a database a later one wrote; refused in a record arriving now
+    /// ([`Batch`] says how one is told apart).
     #[serde(skip)]
     Unknown(Unknown),
 }
@@ -281,7 +289,7 @@ impl Fact {
                 prepared: _,
             } => {}
             Fact::Reach { limb: _, reach: _ } => {}
-            Fact::Face(_) | Fact::Seen(_) => {}
+            Fact::Face(_) | Fact::Seen(_) | Fact::Shown(_) => {}
             Fact::Draft(_, event) => match event {
                 DraftEvent::Text(text) | DraftEvent::Send { text, .. } => values.push(*text),
                 DraftEvent::Opened { session: _, at: _ } | DraftEvent::Discarded => {}
@@ -354,6 +362,18 @@ pub struct Ignored {}
 /// was read, so going back a build keeps the record and folds the rest of
 /// it. A fact in words this build has that does not parse still fails the
 /// record ([`harness_substrate::Unread`]): a schema only adds words.
+///
+/// This is the substrate's `Unread` again, one level down. `Unread` holds a
+/// whole record whose payload a build can't read, in any schema, and skips
+/// it; a harness record batches unrelated facts (a face's `Seen` with Max's
+/// act), so skipping all of it for one new word would lose the rest, and
+/// the brain's gate fails on any skipped record. Both stay: `Unread` for
+/// what no schema-level rule can read, `Unknown` so one new fact costs
+/// nothing else.
+///
+/// So that an older build keeps a newer fact whole, a new fact names no
+/// value that only it brings ([`Fact::values`] is empty for an unknown one,
+/// so nothing would keep such a value for it). `Shown` names a task only.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Batch {
     pub values: Vec<Bytes>,
@@ -420,7 +440,8 @@ mod facts {
 /// [`harness_substrate::Included`] that took it in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rejected {
-    /// Names an identity the brain has never seen.
+    /// Names an identity the brain has never seen, or, arriving now, says
+    /// a fact in a word this build lacks ([`Fact::Unknown`]).
     Unknown,
     /// Creates an identity that already exists, a second role or limb of
     /// one name, or runs a call the brain runs a second time.
