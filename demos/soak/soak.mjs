@@ -34,6 +34,14 @@
 //                          bytes the rows outside the answering chat's own
 //                          carry over a turn whose response reports usage,
 //                          less the same turn's without (1000)
+//   cards-heap-left        50 cards, the probe's and five streamers', each
+//                          opened by a click on its node (or its link, off
+//                          screen) and closed by Escape (cards.mjs): the JS heap after
+//                          GC, less the same before them (2 MB); the DOM
+//                          nodes counted the same way, reported
+//                          (cards-nodes-left); the painter's workers alive
+//                          once they closed (cards-painter-idle, 0); from
+//                          click to log drawn, p95, reported (cards-open-ms)
 //   idle-live-bytes        live progress in the idle window, no card open
 //                          while ten agents stream (0)
 //   response-no-card-bytes what a 40-line response costs the link with
@@ -132,6 +140,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { connect, DESKTOP, kb, launch, PHONE, tabIn, traced, wait } from "../app-perf/chromium.mjs";
+import { cards, workers } from "./cards.mjs";
 import { DELAY_MS, Mirror, proxy } from "./faults.mjs";
 
 const repo = path.resolve(import.meta.dirname, "../..");
@@ -525,6 +534,9 @@ async function quick(browser, t, probe) {
   const used = await turn("Used.\nused 61/30 say quiet");
   console.log(`  a turn moved ${kb(plain)} of other rows, and ${kb(used)} when its response reported usage`);
   budget("usage-tick-bytes", Math.max(0, used - plain), "bytes", 1000);
+  // Before the stages that open a card and leave it open.
+  console.log("cards opened and closed:");
+  await cards(t.S, await workers(browser, t.S, t.s), [probe, ...chats.filter((c) => c !== probe).slice(-5)], 50, budget);
   await shown(browser, t, probe);
   await reload(t);
 
