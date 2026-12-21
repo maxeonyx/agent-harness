@@ -145,8 +145,7 @@ jobs:
           CORPUS: ${{ steps.base.outputs.corpus }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Every listed scenario, on the commit's build; a docs-only change
-          # has none, and runs none.
+          # Every listed scenario, on the commit's build.
           args=(--all)
           shown=--all
           if [ -n "$BUILD" ]; then
@@ -206,7 +205,7 @@ jobs:
         with:
           name: scenarios-${{ env.COMMIT }}
           path: ${{ runner.temp }}/scenarios
-        # A docs-only commit ran no scenarios, and has nothing to note.
+        # A run whose build failed ran no scenarios, and has nothing to note.
         continue-on-error: true
       - name: Add the commit's notes
         env:
@@ -242,40 +241,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
-      # The artifact's name; empty when the change is docs only.
+      # The artifact's name; empty when the build failed.
       name: ${{ steps.build.outputs.name }}
+    # Every commit of main, docs only or not: dev/build takes this artifact,
+    # so no deploy of any commit compiles on Max's machine.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.COMMIT }}
-          fetch-depth: 0
-      - name: Is the change docs only?
-        id: scope
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          # A base that can't be read fails here, rather than reading as no change.
-          changed=$(git diff --name-only "$BEFORE" HEAD)
-          # Docs nothing is built from: docs/, the root's Markdown, the demos' list.
-          # grep exits 1 when every line is docs; any other failure fails the step.
-          code=$(grep -vE '^(docs/|[^/]+\.md$|demos/README\.md$)' <<< "$changed") || [ $? -eq 1 ]
-          if [ -n "$code" ]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-            echo "### No build: the change since ${BEFORE:0:12} is docs only" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "$code"
       - name: Install the toolchain rust-toolchain.toml pins
-        if: steps.scope.outputs.docs_only == 'false'
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.scope.outputs.docs_only == 'false'
         with:
           shared-key: build
       - name: Build the release, as relaunch does
         id: build
-        if: steps.scope.outputs.docs_only == 'false'
         run: |
           start=$(date +%s)
           # The command dev/build runs, so features never differ.
@@ -303,7 +283,6 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.scope.outputs.docs_only == 'false'
         with:
           name: ${{ steps.build.outputs.name }}
           path: ${{ runner.temp }}/${{ steps.build.outputs.name }}.tar.gz

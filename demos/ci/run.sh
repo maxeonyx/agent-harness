@@ -7,7 +7,7 @@
 # CI added to it (refs/notes/budgets, and refs/notes/state-format when its
 # build before couldn't fold what its scenarios wrote), then downloads the build CI kept for it
 # (the artifact harness-<commit>) and runs its harness-brain --version, which
-# names the same commit. A docs-only commit has no build to fetch. Needs gh,
+# names the same commit. Needs gh,
 # logged in; changes nothing but this clone's copy of the notes refs.
 set -euo pipefail
 
@@ -43,7 +43,7 @@ if [ -z "$run" ]; then
   exit 1
 fi
 if ! gh run download "$run" --repo "$repo" --name "harness-$short" --dir "$dir" 2> "$dir/err"; then
-  echo "No build kept for $short ($(cat "$dir/err")): a docs-only change, or the run hasn't finished."
+  echo "No build kept for $short ($(cat "$dir/err")): its build failed, or hasn't finished."
   exit 1
 fi
 tar -xzf "$dir/harness-$short.tar.gz" -C "$dir"
