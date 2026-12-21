@@ -947,6 +947,8 @@ pub enum Outcome {
 /// fact of another identity, folded in by `Task::apply`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskEvent {
+    // Seeded: written under a new name, read under both.
+    #[serde(rename = "Begun", alias = "Created")]
     Created(Box<Created>),
     ModeSet(Mode),
     Renamed(String),
