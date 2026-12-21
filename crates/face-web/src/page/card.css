@@ -141,7 +141,12 @@
   #panel.painted :is(.log > :not(:empty), .sheet > *)::before { background: var(--veil-soft, transparent); mix-blend-mode: var(--veil-soft-blend, normal);
     animation: var(--soft-frames, none) linear both; animation-timeline: view(); animation-range: cover; }
   #panel.painted :is(.log > :not(:empty), .sheet > *).far::before { animation: none; }
-  .log { max-width: 48rem; margin: 0 auto; padding: 1.4em 1.6em 2.5em; }
+  /* The log is a whole number of pixels tall. The browser scrolls to the
+     end of a scroll only to a whole pixel, so a log that grew by a fraction
+     would move what ends the scroll, the page or the log's last line, by
+     that fraction, and back by a pixel when the fractions added up to one:
+     the view at the end would shake as text streams in. */
+  .log { max-width: 48rem; margin: 0 auto; padding: 1.4em 1.6em 2.5em; height: calc-size(auto, round(up, size, 1px)); }
   .viewer { flex: 1; min-width: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--white); }
   .viewer header { display: flex; align-items: center; gap: .6em; padding: .5em .8em; border-bottom: 1px solid var(--line); font-size: 13px; }
   .viewer header .path { font-family: var(--mono); font-size: 12.5px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

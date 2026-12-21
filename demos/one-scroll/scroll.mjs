@@ -31,10 +31,12 @@
 //               goes up a screen, Home to the chat's start;
 //   earlier     jumping into the history, as its earlier entries draw, the
 //               entry in view stays where it is;
-//   live        PLAIN, a chat with no page, at its end while BRAIN's
-//               scripted model streams a long reply: the view keeps to the
-//               end; then PAGED, at the page's end while its history grows:
-//               the view stays at the end.
+//   live        at pixel ratios 2.625, 1.5 and 1, PLAIN, a chat with no
+//               page, at its end while BRAIN's scripted model streams a long
+//               reply: the view keeps to the end; then PAGED, at the page's
+//               end while its history grows: the view stays at the end; and
+//               what he reads (the log, the page) never moves one way in the
+//               view and then back, by even a hundredth of a pixel.
 // First it lists the scroll, wheel and touch listeners the page's scripts
 // add, and, during every scene, the changes any of them made to the page
 // while it ran (none may).
@@ -301,27 +303,38 @@ await scene("earlier", async () => {
   return { moved: y1 === null ? "gone" : y1 - y0 };
 }, (m) => [m.moved === 0, `the entry in view moved ${m.moved} px`]);
 await scene("live", async () => {
-  const gap = `(() => { const v = document.querySelector(".pane > .scroll"); return Math.round(v.scrollHeight - v.clientHeight - v.scrollTop); })()`;
   const say = (chat) => execFileSync("node", ["dev/drive.mjs", "say", "--brain", brain, chat, "slow 60 long 60"]);
-  // Every frame's distance from the end, while the reply streams.
-  const watch = async (chat) => {
-    await js(`window.gaps = []; window.gapping = true; (function g() { if (!window.gapping) return; window.gaps.push(${gap}); requestAnimationFrame(g); })()`);
+  // Every frame, where what he reads is in the view (with no page the log's
+  // top, which only ever goes up; at the page's end the page's top, which
+  // stays), and the view's distance from the end, while the reply streams.
+  const watch = async (chat, ref) => {
+    await js(`window.seen = []; window.watching = true; (function g() { if (!window.watching) return;
+      const v = document.querySelector(".pane > .scroll"), r = document.querySelector(${JSON.stringify(ref)});
+      window.seen.push([r.getBoundingClientRect().top - v.getBoundingClientRect().top, v.scrollHeight - v.clientHeight - v.scrollTop]);
+      requestAnimationFrame(g); })()`);
     const before = await js(`document.querySelector(".log").scrollHeight`);
     say(chat);
     await sleep(6000);
-    await js(`window.gapping = false`);
-    const grew = (await js(`document.querySelector(".log").scrollHeight`)) - before;
-    return { gaps: Math.max(...(await js(`window.gaps`))), grew };
+    await js(`window.watching = false`);
+    const grew = (await js(`document.querySelector(".log").scrollHeight`)) - before, seen = await js(`window.seen`);
+    const steps = seen.slice(1).map(([y], i) => y - seen[i][0]).filter((d) => Math.abs(d) > 0.01).map(Math.sign);
+    return { grew, gap: Math.max(...seen.map(([, g]) => g)), reversals: steps.slice(1).filter((s, i) => s !== steps[i]).length };
   };
-  await open(plain);
-  await js(`document.querySelector(".pane > .scroll").scrollTop = 1e9`);
-  await sleep(500);
-  const a = await watch(plain);
-  await open(paged);
-  await js(toEnd);
-  await sleep(500);
-  const b = await watch(paged);
-  return { plainGap: a.gaps, plainGrew: a.grew, pagedGap: b.gaps, pagedGrew: b.grew };
-}, (m) => [m.plainGrew > 200 && m.plainGap <= 40 && m.pagedGrew > 200 && m.pagedGap <= 40,
-  `with no page the log grew ${m.plainGrew} px and the view was at most ${m.plainGap} px from the end; at the page's end it grew ${m.pagedGrew} px and the view was at most ${m.pagedGap} px from the end`]);
+  // At each of a phone's, a laptop's and a plain screen's pixel ratios.
+  const runs = [];
+  for (const dpr of [2.625, 1.5, 1]) {
+    await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: dpr, mobile: phone });
+    await open(plain);
+    await js(`document.querySelector(".pane > .scroll").scrollTop = 1e9`);
+    await sleep(500);
+    runs.push({ dpr, page: false, ...await watch(plain, ".log") });
+    await open(paged);
+    await js(toEnd);
+    await sleep(500);
+    runs.push({ dpr, page: true, ...await watch(paged, ".sheet") });
+  }
+  await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: phone ? 2.625 : 1, mobile: phone });
+  return { runs };
+}, (m) => [m.runs.every((r) => r.grew > 200 && r.gap <= 1 && r.reversals === 0), m.runs.map((r) =>
+  `at DPR ${r.dpr} ${r.page ? "at the page's end" : "with no page"} the log grew ${r.grew} px, the view was at most ${r.gap.toFixed(2)} px from the end and what he reads reversed ${r.reversals} times`).join("; ")]);
 process.exit(results.every(Boolean) ? 0 : 1);
