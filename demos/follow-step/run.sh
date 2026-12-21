@@ -18,10 +18,12 @@
 #   with --one-way;
 # - a commit of main older than the running build, other than the build
 #   before, refused with nothing built.
-# Each relaunch builds the empty commit (an incremental release build),
-# rehearses it and watches it for 3 minutes: about 25 minutes in all,
-# more when HEAD's build isn't installed. Ctrl-C, or the end, retires the
-# brain, its state and the builds of the stand-in commits.
+# Each relaunch takes the empty commit's build from the store (dev/build),
+# building it the first time (an incremental release build), rehearses it
+# and watches it for 3 minutes: about 25 minutes in all, more when the
+# store lacks HEAD's build. The commits have fixed dates, so a second run
+# builds nothing. Ctrl-C, or the end, retires the brain and its state;
+# dev/build prunes the builds after a day.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -39,17 +41,12 @@ unit=harness-$name.service
 [[ -z $(ss -Hltn "sport = :$port") ]] || { echo "something already listens on port $port" >&2; exit 1; }
 [[ ! -e $data ]] || { echo "$data exists: a run before didn't clean up; retire $name first" >&2; exit 1; }
 head=$(git rev-parse --short=12 HEAD)
-made=()
-[[ -d $home/builds/$head ]] || made+=("$head")
 
 retire() {
     systemctl --user disable --now "$unit" 2>/dev/null || true
     rm -f "$units/$unit"
     systemctl --user daemon-reload
-    local commit
-    for commit in "${made[@]}"; do
-        [[ -d $home/builds/$commit ]] && chmod -R u+w "$home/builds/$commit" && rm -rf "$home/builds/$commit"
-    done
+    [[ -z ${builder:-} ]] || git -C "$builder" remote remove "$name"
     rm -rf "$data" "$state" "$scratch"
     echo "retired $name"
 }
@@ -63,28 +60,30 @@ git -C "$fake/origin.git" update-ref refs/heads/main HEAD
 : >"$fake/runs"
 : >"$fake/labels"
 git clone -q "$fake/origin.git" "$scratch/work"
-work() { git -C "$scratch/work" -c user.name=demo -c user.email=demo@invalid "$@"; }
+# Fixed dates, so each run makes the same commits and finds their builds stored.
+work() {
+    GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
+        git -C "$scratch/work" -c user.name=demo -c user.email=demo@invalid "$@"
+}
 # Merge PR $1 onto main, its check on main ending $2 (success or failure).
 merge() {
     work commit -q --allow-empty -m "Merge pull request #$1 from maxeonyx/follow-step-$1"
     work push -q origin HEAD:main
     echo "$(work rev-parse HEAD) $2" >>"$fake/runs"
-    made+=("$(work rev-parse --short=12 HEAD)")
 }
 
 echo "== starting $name on $head"
-git clone -q "$fake/origin.git" "$data/source"
-git -C "$data/source" checkout -q --detach "$head"
-if [[ -d $home/builds/$head ]]; then
-    ln -sfn "$home/builds/$head" "$data/build"
-    "$data/build/bin/harness-limb" start "$unit" "$data/build/bin/harness-brain" \
-        --db "$data/brain.sqlite" --port "$port" --roles "$data/build/roles" \
-        --model scripted --login "$data/brain.sqlite"
-    until curl -sf --max-time 2 "http://127.0.0.1:$port/view" >/dev/null; do sleep 1; done
-else
-    # Built in the brain's source clone, where each relaunch then builds incrementally.
-    "$data/source/dev/serve" "$name" "$port" --model scripted --login "$data/brain.sqlite"
-fi
+# The stand-in is the brain's main: the remote named for it in the
+# machine's builder clone (dev/build), which relaunch fetches.
+builder=$(dev/build fetch)
+git -C "$builder" config "remote.$name.url" "$fake/origin.git"
+git -C "$builder" config "remote.$name.fetch" "+refs/heads/*:refs/remotes/$name/*"
+mkdir -p "$data"
+ln -sfn "$(dev/build "$head")" "$data/build"
+"$data/build/bin/harness-limb" start "$unit" "$data/build/bin/harness-brain" \
+    --db "$data/brain.sqlite" --port "$port" --roles "$data/build/roles" \
+    --model scripted --login "$data/brain.sqlite"
+until curl -sf --max-time 2 "http://127.0.0.1:$port/view" >/dev/null; do sleep 1; done
 limb=$data/build/bin/harness-limb
 mkdir -p "$data/holder"
 chat=$("$data/build/bin/act" "$port" chat orchestrator "$data/holder" "You hold the deploy loop of $name." 2>/dev/null | awk '/^chat / { print $2 }')

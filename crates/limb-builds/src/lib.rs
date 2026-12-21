@@ -23,8 +23,8 @@
 //! never run the new build's code.
 //!
 //! The limb's executable, `harness-limb`, also relaunches a unit by hand
-//! (`relaunch`), and installs and starts a build for a brain's first launch
-//! (`install`, `start`): what `dev/serve` runs.
+//! (`relaunch`), and starts a stored build for a brain's first launch
+//! (`start`): what `dev/serve` runs.
 
 pub mod relaunch;
 
@@ -101,8 +101,8 @@ impl ToolSet for Builds {
 carries on from the same records on the new build. The target is `main`, the latest commit of the \
 harness's `main`; a commit of any pushed branch that contains all of `main`, so you can relaunch work \
 before it merges; a commit of `main` that descends from the running build; or `previous`, the build \
-this brain ran before the one it runs, to go back. It builds \
-and installs a commit, and rehearses it beside the running brain: the new build's gate on a copy of the \
+this brain ran before the one it runs, to go back. It takes \
+the commit's build from the build store (CI's, or built on this machine), and rehearses it beside the running brain: the new build's gate on a copy of the \
 database, two scratch brains of it making a tool round trip through the running build's limb and its \
 own, and the running build reading back what they wrote. Then the brain stops (its requests in flight \
 finish first), and the new build opens only once its gate has passed on the live database, writing \

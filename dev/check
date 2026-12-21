@@ -76,7 +76,7 @@ const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
 
 // Paths the plans name before they are built. The task that builds one
 // removes it here; `names` says when one exists.
-const PLANNED = ["dev/build", "dev/long", "demos/relaunch-midwork", "demos/scenarios", "roles/reviewer.md"];
+const PLANNED = ["dev/long", "demos/relaunch-midwork", "demos/scenarios", "roles/reviewer.md"];
 
 // --- the edges: the command line, git, and the tools ---
 

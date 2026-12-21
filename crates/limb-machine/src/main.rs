@@ -4,14 +4,12 @@
 //!   harness-limb attach [--existing] LIMB   reach the limb, starting it (harness_limb)
 //!   harness-limb serve LIMB                 the limb itself, as attach starts it
 //!   harness-limb relaunch UNIT TARGET [--one-way] [-- HARNESS-BRAIN-ARG...]
-//!   harness-limb install CLONE              prints the build's directory
 //!   harness-limb start UNIT HARNESS-BRAIN ARG...   durably, see relaunch::start
 //!
 //! `relaunch` runs as the `relaunch` tool does, saying each step on stderr,
 //! and exits 0 once the new build has opened and outlived its window, 1
 //! otherwise. After `--`, the new build's command line, as
 //! `relaunch::Asked::args` takes it; without, the running brain's.
-use std::path::Path;
 use std::process::ExitCode;
 
 use harness_limb::{Kind, carries_nothing};
@@ -51,7 +49,8 @@ const SETS: &[Kind] = &[
     },
 ];
 
-const USAGE: &str = "usage: harness-limb relaunch UNIT TARGET [--one-way] [-- ARG...] | install CLONE | start UNIT ARGV...";
+const USAGE: &str =
+    "usage: harness-limb relaunch UNIT TARGET [--one-way] [-- ARG...] | start UNIT ARGV...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,15 +74,11 @@ fn main() -> ExitCode {
                 Ended::Refused(_) | Ended::Failed(_) | Ended::WentBack(_) => ExitCode::FAILURE,
             })
         }
-        ["install", clone] => relaunch::install(Path::new(clone), &say).map(|build| {
-            println!("{}", build.display());
-            ExitCode::SUCCESS
-        }),
         ["start", unit, argv @ ..] if !argv.is_empty() => {
             let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
             relaunch::start(unit, &argv, &argv, None).map(|()| ExitCode::SUCCESS)
         }
-        ["relaunch" | "install" | "start", ..] => Err(USAGE.into()),
+        ["relaunch" | "start", ..] => Err(USAGE.into()),
         _ => return harness_limb::main(&args, SETS),
     };
     done.unwrap_or_else(|why| {
