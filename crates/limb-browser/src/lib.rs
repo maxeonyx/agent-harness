@@ -653,6 +653,7 @@ impl Inner {
             name: self.set.clone(),
             instructions: vec![Instruction {
                 with: None,
+                fault: false,
                 observes: Observation {
                     resource: ResourceKey::Limb {
                         limb: self.voice.limb(),

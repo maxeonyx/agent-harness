@@ -50,6 +50,10 @@ const EVERY: &str = "<!-- For every agent -->";
 /// The resource name of the skills index among the set's instructions.
 const INDEX: &str = "skills";
 
+/// The resource name, among the set's instructions, of the fault naming
+/// the skills offered that cannot be loaded here.
+const MISSING: &str = "skills-missing";
+
 /// The kind of a skill as a resource, named by the skill's name.
 const SKILL: &str = "skill";
 
@@ -59,8 +63,9 @@ pub struct Settings {
     /// Max's config directory: absolute, or `~/…`.
     pub dir: PathBuf,
     /// A file naming the set of Max's skills it offers, a name a line
-    /// (`#` for comments): the index lists only these and `skill` loads
-    /// only these. Every skill when absent, or when the file is.
+    /// (`#` for comments; `name?` for one that only some machines have):
+    /// the index lists only these and `skill` loads only these. Every
+    /// skill when absent, or when the file is ([`listed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<PathBuf>,
 }
@@ -80,7 +85,8 @@ impl Settings {
         harness_limb::offer(SET, self)
     }
 
-    fn parse(config: &str) -> Result<Settings, String> {
+    /// The settings of a `config` offer.
+    pub fn parse(config: &str) -> Result<Settings, String> {
         let settings: Settings = harness_limb::settings(config)?;
         Ok(Settings {
             dir: absolute(&settings.dir).map_err(|e| e.to_string())?,
@@ -138,6 +144,7 @@ impl ToolSet for Config {
                 observes: observes.clone(),
                 text: format!("Max's own instructions, for every agent:\n\n{every}"),
                 with: None,
+                fault: false,
             });
             if !facing.is_empty() {
                 instructions.push(Instruction {
@@ -146,24 +153,31 @@ impl ToolSet for Config {
                         "Max's own instructions, for an agent that talks with him:\n\n{facing}"
                     ),
                     with: Some(limb::MAX.into()),
+                    fault: false,
                 });
             }
         }
-        if let Some(index) = index(&skills) {
+        let read = [
+            (INDEX, index(&skills.found), false),
+            (MISSING, skills.fault(), true),
+        ];
+        for (name, text, fault) in read {
+            let Some(text) = text else { continue };
             instructions.push(Instruction {
-                with: None,
                 observes: Observation {
-                    resource: self.key(INDEX),
-                    version: Version::Is(Digest::of(index.as_bytes())),
+                    resource: self.key(name),
+                    version: Version::Is(Digest::of(text.as_bytes())),
                 },
-                text: index,
+                text,
+                with: None,
+                fault,
             });
         }
         limb::ToolSet {
             sight: Default::default(),
             name: SET.into(),
             instructions,
-            tools: tool(&skills).into_iter().collect(),
+            tools: tool(&skills.found).into_iter().collect(),
         }
     }
 
@@ -221,12 +235,13 @@ impl Config {
             Ok(bytes) => Version::Is(Digest::of(&bytes)),
             Err(_) => Version::Gone,
         };
+        let of = |text: Option<String>| {
+            text.map_or(Version::Gone, |t| Version::Is(Digest::of(t.as_bytes())))
+        };
         match (resource.kind(), resource.name()) {
             ("instructions", INSTRUCTIONS) => Some(text(&self.root().join(INSTRUCTIONS))),
-            ("instructions", INDEX) => Some(
-                index(&self.skills())
-                    .map_or(Version::Gone, |i| Version::Is(Digest::of(i.as_bytes()))),
-            ),
+            ("instructions", INDEX) => Some(of(index(&self.skills().found))),
+            ("instructions", MISSING) => Some(of(self.skills().fault())),
             (SKILL, name) => Some(text(&self.skill_file(name))),
             _ => None,
         }
@@ -278,47 +293,12 @@ impl Config {
         self.voice.redescribe(self.describe(), changes);
     }
 
-    /// The skills offered, by name, as the skills file says now; every one
-    /// when there is no file.
-    fn offered(&self) -> Option<Vec<String>> {
-        let skills = lock(&self.settings).skills.clone()?;
-        let text = fs::read_to_string(skills).ok()?;
-        let names = text
-            .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .map(String::from);
-        Some(names.collect())
-    }
-
     fn skill_file(&self, name: &str) -> PathBuf {
         self.root().join("skills").join(name).join("SKILL.md")
     }
 
-    /// The skills offered that exist, by name, with when to load each,
-    /// from its `SKILL.md` frontmatter.
-    fn skills(&self) -> Vec<(String, String)> {
-        let only = self.offered();
-        let mut skills: Vec<(String, String)> = fs::read_dir(self.root().join("skills"))
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
-                let text = fs::read_to_string(e.path().join("SKILL.md")).ok()?;
-                let front = text.strip_prefix("---\n")?.split_once("\n---")?.0;
-                let field = |k: &str| {
-                    front
-                        .lines()
-                        .find_map(|l| l.strip_prefix(k)?.strip_prefix(':'))
-                        .map(|v| v.trim().trim_matches('"').to_string())
-                };
-                let name = e.file_name().into_string().ok()?;
-                (field("name")? == name).then_some((name, field("description").unwrap_or_default()))
-            })
-            .filter(|(name, _)| only.as_ref().is_none_or(|only| only.contains(name)))
-            .collect();
-        skills.sort();
-        skills
+    fn skills(&self) -> Skills {
+        skills(&lock(&self.settings))
     }
 
     fn skill(&self, input: &[u8], report: &mut Report) -> Outcome {
@@ -329,7 +309,12 @@ impl Config {
         let loaded = serde_json::from_slice::<Skill>(input)
             .map_err(|e| format!("invalid input: {e}"))
             .and_then(|Skill { name }| {
-                if !self.skills().iter().any(|(offered, _)| *offered == name) {
+                if !self
+                    .skills()
+                    .found
+                    .iter()
+                    .any(|(offered, _)| *offered == name)
+                {
                     return Err(format!("no skill `{name}`; the index lists them all"));
                 }
                 let bytes = fs::read(self.skill_file(&name))
@@ -348,6 +333,138 @@ impl Config {
             }
             Err(message) => report.failed(&message),
         }
+    }
+}
+
+/// One name the skills file offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    /// Where the file names it: `path:line`.
+    pub at: String,
+    /// Written `name?`: only some of Max's machines have it, so its absence
+    /// here is no mistake in the file.
+    pub somewhere: bool,
+}
+
+/// The names the skills file at `path` offers; `None` when there is no
+/// file there, which offers every skill. A line that is not one name, or
+/// names one twice, is refused, naming it.
+pub fn listed(path: &Path) -> Result<Option<Vec<Listed>>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut names: Vec<Listed> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let at = format!("{}:{}", path.display(), i + 1);
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (name, somewhere) = line.strip_suffix('?').map_or((line, false), |n| (n, true));
+        let word = |c: char| c.is_ascii_alphanumeric() || "-_.:".contains(c);
+        if name.is_empty() || !name.chars().all(word) {
+            return Err(format!(
+                "{at}: `{line}` is not a skill's name, nor one with `?`"
+            ));
+        }
+        if let Some(first) = names.iter().find(|l| l.name == name) {
+            return Err(format!("{at}: `{name}` again, after {}", first.at));
+        }
+        names.push(Listed {
+            name: name.into(),
+            at,
+            somewhere,
+        });
+    }
+    Ok(Some(names))
+}
+
+/// The skills `settings` offer, read now from Max's config directory.
+#[derive(Clone, Debug, Default)]
+pub struct Skills {
+    /// Each one offered that is here, by name, with when to load it from
+    /// its `SKILL.md` frontmatter.
+    pub found: Vec<(String, String)>,
+    /// Each one the skills file names that is not here.
+    pub missing: Vec<Listed>,
+    /// Why the skills file cannot be read, which offers none.
+    pub unreadable: Option<String>,
+}
+
+impl Skills {
+    /// What an agent and Max are told of the skills offered that cannot be
+    /// loaded here; none when every one can.
+    pub fn fault(&self) -> Option<String> {
+        if let Some(why) = &self.unreadable {
+            return Some(format!(
+                "The skills file offers no skills, since it cannot be read: {why}"
+            ));
+        }
+        let names = |somewhere: bool| -> Vec<String> {
+            (self.missing.iter())
+                .filter(|l| l.somewhere == somewhere)
+                .map(|l| format!("`{}` ({})", l.name, l.at))
+                .collect()
+        };
+        let (typo, elsewhere) = (names(false), names(true));
+        let mut lines = Vec::new();
+        if !typo.is_empty() {
+            lines.push(format!(
+                "Max's skills file offers skills this machine does not have, and that it does not mark as only on some machines, so `skill` cannot load them: {}.",
+                typo.join(", ")
+            ));
+        }
+        if !elsewhere.is_empty() {
+            lines.push(format!(
+                "These skills are only on some of Max's machines, not this one, so `skill` cannot load them here: {}.",
+                elsewhere.join(", ")
+            ));
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+}
+
+/// The skills `settings` offer, and which of those named are missing here.
+pub fn skills(settings: &Settings) -> Skills {
+    let only = match settings.skills.as_deref().map(listed) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(only))) => Some(only),
+        Some(Err(why)) => {
+            return Skills {
+                unreadable: Some(why),
+                ..Skills::default()
+            };
+        }
+    };
+    let mut found: Vec<(String, String)> = fs::read_dir(settings.dir.join("skills"))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let text = fs::read_to_string(e.path().join("SKILL.md")).ok()?;
+            let front = text.strip_prefix("---\n")?.split_once("\n---")?.0;
+            let field = |k: &str| {
+                front
+                    .lines()
+                    .find_map(|l| l.strip_prefix(k)?.strip_prefix(':'))
+                    .map(|v| v.trim().trim_matches('"').to_string())
+            };
+            let name = e.file_name().into_string().ok()?;
+            (field("name")? == name).then_some((name, field("description").unwrap_or_default()))
+        })
+        .filter(|(name, _)| (only.as_ref()).is_none_or(|only| only.iter().any(|l| l.name == *name)))
+        .collect();
+    found.sort();
+    let missing = (only.into_iter().flatten())
+        .filter(|l| !found.iter().any(|(name, _)| *name == l.name))
+        .collect();
+    Skills {
+        found,
+        missing,
+        unreadable: None,
     }
 }
 
