@@ -1,8 +1,10 @@
 # The gate off Max's machine: the release build relaunch makes, then dev/check
 # --all with the scenarios on that build, on every pull request's head commit
-# and every push to main; on main, the scenarios' budgets go into the
-# commit's note. Branch protection on main requires check and build, and
-# main-green (main-green.yml).
+# and every push to main, with old state folded both ways: this build folds
+# the base branch's corpus, and the base's build folds what this one's
+# scenarios wrote, a PR it can't being labelled state-format. On main, the
+# scenarios' budgets go into the commit's note. Branch protection on main
+# requires check and build, and main-green (main-green.yml).
 name: check
 
 on:
@@ -34,9 +36,13 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      # Whether the base's build failed to fold what the scenarios wrote.
+      one_way: ${{ steps.check.outputs.one_way }}
     permissions:
       contents: read
-      # The run's start, for its wall time in the summary.
+      # The run's start, for its wall time in the summary, and the base
+      # branch's runs' build and corpus.
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,9 +106,50 @@ jobs:
           git config --global user.email "ci@harness.invalid"
           # Main's budgets, to show each beside; absent until main's first note.
           git fetch --quiet origin refs/notes/budgets:refs/notes/budgets || echo "no budgets noted on main yet"
+      - name: The base branch's build, and its corpus of old state
+        id: base
+        if: needs.build.outputs.name != ''
+        env:
+          BASE: ${{ github.event.pull_request.base.ref || 'main' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # From the base branch's newest runs of this workflow (on main, the
+          # commit before): the newest build, to fold what this one writes,
+          # and the newest scenarios' databases, for this build to fold.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=$BASE&status=completed&per_page=30" \
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id")
+          for run in $runs; do
+            names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired | not) | .name')
+            build=$(grep -m1 '^harness-' <<< "$names") || true
+            scenarios=$(grep -m1 '^scenarios-' <<< "$names") || true
+            if [ -z "$have_build" ] && [ -n "$build" ]; then
+              gh run download "$run" -n "$build" -D "$RUNNER_TEMP/base"
+              mkdir -p "$RUNNER_TEMP/base/build"
+              tar -xzf "$RUNNER_TEMP/base/$build.tar.gz" -C "$RUNNER_TEMP/base/build"
+              echo "build=$RUNNER_TEMP/base/build" >> "$GITHUB_OUTPUT"
+              echo "$BASE's build: $build, from run $run"
+              have_build=1
+            fi
+            if [ -z "$have_corpus" ] && [ -n "$scenarios" ]; then
+              gh run download "$run" -n "$scenarios" -D "$RUNNER_TEMP/base/scenarios"
+              if [ -d "$RUNNER_TEMP/base/scenarios/scenarios/corpus" ]; then
+                echo "corpus=$RUNNER_TEMP/base/scenarios/scenarios/corpus" >> "$GITHUB_OUTPUT"
+                echo "$BASE's corpus: $scenarios, from run $run"
+                have_corpus=1
+              else
+                rm -rf "$RUNNER_TEMP/base/scenarios"
+              fi
+            fi
+            [ -n "$have_build" ] && [ -n "$have_corpus" ] && break
+          done
+          [ -n "$have_build" ] || echo "::warning::no build of $BASE in its last 30 runs: nothing folds what this build writes"
+          [ -n "$have_corpus" ] || echo "::warning::no corpus from $BASE in its last 30 runs: no old state is folded"
       - name: dev/check
+        id: check
         env:
           BUILD: ${{ steps.scenarios.outputs.build }}
+          BASE_BUILD: ${{ steps.base.outputs.build }}
+          CORPUS: ${{ steps.base.outputs.corpus }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # The scenarios run on the commit's build; a docs-only change has
@@ -113,6 +160,8 @@ jobs:
             if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--scenarios=all); else args+=(--scenarios); fi
             shown="${args[*]} --build (the build job's)"
             args+=(--build "$BUILD")
+            if [ -n "$BASE_BUILD" ]; then shown+=" --main-build (the base's)"; args+=(--main-build "$BASE_BUILD"); fi
+            if [ -n "$CORPUS" ]; then shown+=" --corpus (the base's)"; args+=(--corpus "$CORPUS"); fi
           elif [ "${{ needs.build.result }}" != success ]; then
             echo "::error::no scenarios: the build job ${{ needs.build.result }}"
           fi
@@ -122,6 +171,7 @@ jobs:
           dev/check "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/check.out"
           status=${PIPESTATUS[0]}
           [ "${{ needs.build.result }}" = success ] || status=1
+          if [ -s .drive.ignore/scenarios/one-way.txt ]; then echo "one_way=true" >> "$GITHUB_OUTPUT"; fi
           began=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
           {
             echo "### dev/check $shown on ${COMMIT:0:12}: $(( $(date +%s) - start )) s; the run's wall time $(( $(date +%s) - $(date -d "$began" +%s) )) s"
@@ -143,6 +193,25 @@ jobs:
           if-no-files-found: ignore
           # .drive.ignore is a dot directory, which upload-artifact leaves out unless told.
           include-hidden-files: true
+
+  # A PR whose state the base's build can't fold is labelled state-format,
+  # which declares the one-way change to dev/follow: a job of its own, so
+  # only it holds a token that can label.
+  state-format:
+    needs: check
+    if: github.event_name == 'pull_request' && needs.check.outputs.one_way == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Label the PR state-format
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label state-format
+          echo "### One-way: labelled state-format. The PR says what going back from it costs." >> "$GITHUB_STEP_SUMMARY"
 
   # Main's scenario budgets, added to its commit's note in refs/notes/budgets:
   # a job of its own, so only it holds a token that can push.
