@@ -116,9 +116,11 @@ pub fn root(
 }
 
 /// What `system` says of the [`summary`](summarised) every tool takes: the
-/// schema alone leaves a model's first calls without one.
+/// schema alone leaves a model's first calls without one. The server tools are
+/// named since the provider runs them, and fails a call with an unknown field.
 const SUMMARY: &str = "Every tool call takes a `summary`, written last, after the arguments: what the call does, \
-like `run the tests` or `find where compactions render`. Max reads it in place of the call's input.";
+like `run the tests` or `find where compactions render`. Max reads it in place of the call's input. \
+Only `web_search` and `web_fetch` don't: they refuse a call that has one.";
 
 /// `tool` taking a required `summary` as its input's last property: the
 /// agent's few words on what each call does, which the page shows in place
