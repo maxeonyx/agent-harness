@@ -4,10 +4,12 @@
 //! relaunch's rehearsal shows that the new build's page runs on real state
 //! ([`harness_core::build::Pathway::Page`]).
 //!
-//! What fails is either the machine's or the page's. The machine's
-//! (no headless shell, a browser that does not start or answer) is
-//! [`Page::launch`]'s error: nothing is known of the page. Everything after
-//! is the page's, and [`Page::open`] says it as what is wrong there.
+//! What fails is either the page's, which [`Page::open`] says as what is
+//! wrong there, or a browser that does not start or answer, which is an
+//! error: [`Page::launch`]'s (no headless shell, no browser started), or
+//! a command to the page that failed. One that does not come back within
+//! [`WITHIN`] is a machine too loaded to answer or a page holding its
+//! thread, which look alike from here.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -84,6 +86,9 @@ impl Page {
                 // Without it the browser waits on the system keyring, and the
                 // page never loads.
                 .arg("--password-store=basic")
+                // With a session bus, it moves itself into a scope of its own
+                // in app.slice, out of any cap on the limb.
+                .env("DBUS_SESSION_BUS_ADDRESS", "disabled")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -176,43 +181,41 @@ impl Page {
     /// Go to `url`, as a link does (a new fragment of the same page moves
     /// within it), let the page settle, and say what is wrong there: each
     /// exception it threw since the last address, and each control with no
-    /// accessible name.
-    pub fn open(&self, url: &str) -> Vec<String> {
+    /// accessible name. Or which command to the browser failed, when one
+    /// did, which says nothing sure of the page.
+    pub fn open(&self, url: &str) -> Result<Vec<String>, String> {
         while self.loads.try_recv().is_ok() {}
-        let navigated = match self.call("Page.navigate", json!({"url": url})) {
-            Ok(navigated) => navigated,
-            Err(why) => return vec![why],
-        };
+        let navigated = self.call("Page.navigate", json!({"url": url}))?;
         if let Some(error) = navigated["errorText"].as_str() {
-            return vec![format!("did not load: {error}")];
+            return Ok(vec![format!("did not load: {error}")]);
         }
         // Only a load of a new document has a loader.
         if navigated.get("loaderId").is_some() && self.loads.recv_timeout(WITHIN).is_err() {
-            return vec![format!(
-                "did not finish loading within {}s",
+            return Err(format!(
+                "the page did not finish loading within {}s",
                 WITHIN.as_secs()
-            )];
+            ));
         }
         self.settle();
         let mut wrong: Vec<String> = std::mem::take(&mut crate::lock(&self.seen).thrown)
             .into_iter()
             .map(|thrown| format!("threw: {thrown}"))
             .collect();
-        wrong.extend(self.nameless());
-        wrong
+        wrong.extend(self.nameless()?);
+        Ok(wrong)
     }
 
     /// The value of the JS `expression` in the page, a promise's once it
-    /// settles; or why not.
-    pub fn eval(&self, expression: &str) -> Result<Json, String> {
+    /// settles, or what it threw; or which command to the browser failed.
+    pub fn eval(&self, expression: &str) -> Result<Result<Json, String>, String> {
         let evaluated = self.call(
             "Runtime.evaluate",
             json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
         )?;
-        match evaluated.get("exceptionDetails") {
+        Ok(match evaluated.get("exceptionDetails") {
             Some(details) => Err(describe(details)),
             None => Ok(evaluated["result"]["value"].clone()),
-        }
+        })
     }
 
     /// Until the page has been quiet for [`QUIET`], or [`SETTLE`] has
@@ -230,12 +233,10 @@ impl Page {
     }
 
     /// Each control on the page with no name assistive technology can read
-    /// out, the first few with their HTML.
-    fn nameless(&self) -> Vec<String> {
-        let tree = match self.call("Accessibility.getFullAXTree", json!({})) {
-            Ok(tree) => tree,
-            Err(why) => return vec![why],
-        };
+    /// out, the first few with their HTML; or which command to the browser
+    /// failed.
+    fn nameless(&self) -> Result<Vec<String>, String> {
+        let tree = self.call("Accessibility.getFullAXTree", json!({}))?;
         let nameless: Vec<&Json> = tree["nodes"]
             .as_array()
             .map(Vec::as_slice)
@@ -260,10 +261,11 @@ impl Page {
         if let Some(more) = nameless.len().checked_sub(DESCRIBED).filter(|m| *m > 0) {
             wrong.push(format!("{more} more controls with no accessible name"));
         }
-        wrong
+        Ok(wrong)
     }
 
-    /// The start of an accessibility node's element's HTML, or why not.
+    /// The start of an accessibility node's element's HTML, or why not:
+    /// the control is nameless either way.
     fn html(&self, node: &Json) -> String {
         let html = self
             .call(
@@ -289,8 +291,7 @@ impl Page {
         }
     }
 
-    /// A command to the page, in words if it fails: by now, a command that
-    /// does not come back is the page's, which holds its thread.
+    /// A command to the page, in words if it fails.
     fn call(&self, method: &str, params: Json) -> Result<Json, String> {
         self.cdp
             .call(self.session.as_deref(), method, params, WITHIN)

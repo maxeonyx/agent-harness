@@ -662,8 +662,8 @@ const LIVE: &str = r#"fetch("/view")
 /// Open the page at `url` in headless Chrome, at its map and then at each
 /// live chat, most recently active first, for as long as [`PAGE`] allows:
 /// what is wrong there, each thing once, with where it was first seen. Or
-/// why this machine can't run the browser now, which says nothing of the
-/// build.
+/// why this machine can't run the browser now, or a command to it failed,
+/// which says nothing sure of the build.
 fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String> {
     let page = harness_limb_browser::Page::launch(profile)?;
     let started = Instant::now();
@@ -676,8 +676,22 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
             }
         }
     };
-    note("at its map", page.open(&format!("{url}/")));
-    let live: Vec<(String, String)> = match page.eval(LIVE).and_then(|live| {
+    // A command that failed is a machine too loaded to answer or a page
+    // holding its thread, and a false refusal blamed on the page holds
+    // deploys as surely as a true one, so it is the machine's.
+    let failed = |at: &str, why: String| {
+        format!(
+            "{at}, the browser stopped answering: {why} (a loaded machine, or a page holding its thread)"
+        )
+    };
+    let map = page
+        .open(&format!("{url}/"))
+        .map_err(|why| failed("at its map", why))?;
+    note("at its map", map);
+    let listed = page
+        .eval(LIVE)
+        .map_err(|why| failed("listing its live chats", why))?;
+    let live: Vec<(String, String)> = match listed.and_then(|live| {
         serde_json::from_value(live).map_err(|e| format!("its /view's live chats: {e}"))
     }) {
         Ok(live) => live,
@@ -700,7 +714,10 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
             "" => format!("in chat {id}"),
             name => format!("in chat {id} ({name})"),
         };
-        note(&at, page.open(&format!("{url}/#{id}")));
+        let found = page
+            .open(&format!("{url}/#{id}"))
+            .map_err(|why| failed(&at, why))?;
+        note(&at, found);
         opened += 1;
     }
     Ok(Looked {
