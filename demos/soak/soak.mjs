@@ -55,6 +55,14 @@
 //                          reported: the reads and the heap it grew by;
 //                          and a hole's Show all clicked, what is wrong
 //                          with the entry it brings whole (chat-show-all, 0)
+//   head-move-calls        a turn on the long chat while its card is open:
+//                          the most model calls one read of what a head
+//                          move added visited in the brain (8), and the
+//                          most entries it walked for versions
+//                          (head-move-versions, 0); reported: the most
+//                          entries of the context it walked back from the
+//                          head (head-move-chain) and the reads
+//                          (longchat.mjs, `headMoves`)
 //   idle-live-bytes        live progress in the idle window, no card open
 //                          while ten agents stream (0)
 //   response-no-card-bytes what a 40-line response costs the link with

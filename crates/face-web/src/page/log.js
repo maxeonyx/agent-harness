@@ -1,6 +1,6 @@
 import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
-import { byId, detailOf, glyph, isDone, look, mandateOf, order, shortName, view } from "./map.js";
+import { byId, detailOf, glyph, isDone, look, mandateOf, order, shortName, startedBy } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
 import { go } from "./card.js";
 import { dictate, editMessage, micOn, modelName, readOnly, say, sending, takeBack } from "./compose.js";
@@ -986,10 +986,10 @@ function joined(blocks) {
 // is done a line, opened to its part of the call's result. Each name goes
 // to the agent. A part no agent here answers to (one the map has not
 // shown yet) is a line by its name alone.
-function fillMembers(s, toolUse, started = view.tasks.filter((x) => x.started_by === toolUse)) {
+function fillMembers(s, toolUse) {
   const r = s.rows.get(toolUse);
   if (!r?.row.members) return;
-  const members = started.toSorted(order);
+  const members = startedBy(toolUse).sort(order);
   const partOf = (m) => r.results.has(m.name) ? m.name : shortName(m);
   const drawn = (m) => [m.id, look(m).cls, glyph(m), shortName(m)];
   const working = members.filter((m) => !isDone(m) && !r.results.has(partOf(m)));
@@ -1245,11 +1245,7 @@ function viewFile(path, content, e) {
 // the agent has not read, how it went wrong. Each part is drawn once, by
 // what it shows (`reconcile`), so a part already drawn stays as it is.
 function renderTail(s, t) {
-  if (s.rows.size) {
-    const by = new Map();
-    for (const x of view.tasks) if (x.started_by != null) (by.get(x.started_by) ?? by.set(x.started_by, []).get(x.started_by)).push(x);
-    for (const [id] of s.rows) fillMembers(s, id, by.get(id) ?? []);
-  }
+  for (const [id] of s.rows) fillMembers(s, id);
   logEl.classList.toggle("unversionable", unmovable(t) !== null);
   // Running calls of the round: their rows show them running.
   for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
