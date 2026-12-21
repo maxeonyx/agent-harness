@@ -1,28 +1,47 @@
 // ─── A worker that lays out projects off the page's thread ────────────────
-// Each message is a project's root and its layout input as JSON (map.js's
-// `id` and `sig`), and
-// each answer, in the order they came, is that project laid out and its
-// lines drawn (layout.js's `project`). Each layout is kept on the device
-// (kept.js) for the next open; the first store failure is said as
-// `{unkept: why}`, and dots the layout had to misplace as `{toldMisplaced: why}`,
-// each out of that order. Each project's Composer is kept between its
-// layouts, so a change recomposes only what it touches, until a message
-// `{keep: ids}` names the projects the map still shows, unanswered.
-import { Composer, project } from "./layout.js";
+// Each message is a project's root (`id`) and its nodes as told since the
+// last (layout.js's `toldInput`; `whole` when the page holds nothing of it
+// here), and each answer, in the order they came, is that project laid out
+// and its lines drawn (layout.js's `project`), as sent since the last
+// (`sentLayout`). Each project's Composer is kept between its layouts, so a
+// change recomposes only what it touches, until a message `{keep: ids}`
+// names the projects the map still shows, unanswered. Its layout is kept on
+// the device (kept.js) for the next open, at most once every KEEP_EVERY ms
+// while it changes; the first store failure is said as `{unkept: why}`, and
+// dots the layout had to misplace as `{toldMisplaced: why}`, each out of
+// that order.
+import { Composer, heardInput, project, sentLayout } from "./layout.js";
 import { keepLayout } from "./kept.js";
 
-const composers = new Map();
-let told = false;
+const KEEP_EVERY = 5000;
+const held = new Map();   // id -> {composer, told: its nodes heard, sent: its layout sent}
+const unkept = new Set();
+let keeping = null, told = false;
 onmessage = (e) => {
   if (e.data.keep) {
     const keep = new Set(e.data.keep);
-    for (const id of composers.keys()) if (!keep.has(id)) composers.delete(id);
+    for (const id of held.keys()) if (!keep.has(id)) held.delete(id);
     return;
   }
-  const { id, sig } = e.data;
-  if (!composers.has(id)) composers.set(id, new Composer());
-  const laid = project(JSON.parse(sig), composers.get(id));
+  const { id, whole } = e.data;
+  if (!held.has(id)) held.set(id, { composer: new Composer(), told: null, sent: null });
+  const h = held.get(id);
+  if (whole) h.told = h.sent = null;
+  h.told = heardInput(h.told, e.data);
+  const laid = project(h.told, h.composer);
   if (laid.misplaced.length) postMessage({ toldMisplaced: `${laid.misplaced.length} dots, the first ${laid.misplaced[0]}` });
-  postMessage(laid);
-  keepLayout(id, sig, laid).catch((why) => { if (!told) postMessage({ unkept: String(why) }); told = true; });
+  postMessage(sentLayout(h.sent, laid));
+  h.sent = laid;
+  unkept.add(id);
+  keeping ??= setTimeout(keepAll, KEEP_EVERY);
 };
+// Each layout sent since the last kept, keyed by its input as JSON, which
+// the page's next open looks it up by.
+function keepAll() {
+  keeping = null;
+  for (const id of unkept) {
+    const h = held.get(id);
+    if (h) keepLayout(id, JSON.stringify(h.told), h.sent).catch((why) => { if (!told) postMessage({ unkept: String(why) }); told = true; });
+  }
+  unkept.clear();
+}

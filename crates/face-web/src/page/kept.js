@@ -13,9 +13,9 @@
 // sent every row that differs.
 //
 // The projects' layouts (map.js): each project's newest, under its build
-// and the project's root, with the input it was laid from. Kept as it is
-// laid, by the worker that laid it, so the page's thread never copies a
-// layout to keep it, and read back by that build alone, since a layout from
+// and the project's root, with the input it was laid from. Kept by the
+// worker that laid it, at most every few seconds while it changes, so the
+// page's thread never copies a layout to keep it, and read back by that build alone, since a layout from
 // other layout code is never shown. As the map stops showing a project,
 // its layout is dropped, and every other build's.
 //
