@@ -3,9 +3,10 @@ import { act, can } from "./tab.js";
 import { byId, detailOf, glyph, isDone, look, mandateOf, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
 import { go, logState } from "./card.js";
-import { dictate, dictation, editMessage, modelName, readOnly, say, sending, takeBack } from "./compose.js";
+import { dictate, editMessage, micOn, modelName, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
 import { controlsOf, halt } from "./actions.js";
+import { aim } from "./hints.js";
 import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
@@ -1057,7 +1058,7 @@ let blobs, blobBox = null, blobTask = null, actions = [];
 function actionsOf(t) {
   const out = [{ ball: "centre", label: "Scroll to the bottom", run: toBottom }];
   if (readOnly(t)) return out;
-  if (can.dictation) out.push({ ball: "max", get label() { return dictation ? "Stop dictating" : "Dictate"; }, run: () => { toBottom(); if (dictation || can.dictation) dictate(false); } });
+  if (can.dictation) out.push({ ball: "max", get label() { return micOn ? "Stop dictating" : "Dictate"; }, run: () => { toBottom(); dictate(false); } });
   for (const c of controlsOf(t)) out.push({ ball: c.ball, label: c.label, run: async () => { const why = await act(c.facts); if (why) say(`${c.label}: ${why}`, true); } });
   return out;
 }
@@ -1087,9 +1088,10 @@ function showBlob(t) {
 // see nothing of a ball (`card.css` shows one only while it has the
 // keyboard's focus, or always with no blob to draw); focused, it swells
 // its ball. Made again only when the balls change, so one with focus
-// keeps it while the chat moves on.
+// keeps it while the chat moves on; named again as the microphone turns
+// on and off (`compose.js`).
 const keys = pane.appendChild(el("div", "keys"));
-function showKeys() {
+export function showKeys() {
   if (actions.map((a) => a.ball).join() !== [...keys.children].map((b) => b.dataset.ball).join()) {
     keys.replaceChildren(...actions.map(({ ball }) => {
       const b = el("button");
@@ -1123,11 +1125,12 @@ panel.addEventListener("click", (e) => {
   // Its action is gone if the chat moved on between the press and the click.
   actions.find((a) => a.ball === ball)?.run();
 }, true);
-// The ball a mouse is over: swollen, its action named, and the pointer
-// shows it can be clicked (`card.css`).
+// The ball a mouse is over: swollen, its action named in a hint over the
+// blob (`hints.js`), and the pointer shows it can be clicked (`card.css`).
 function point(ball) {
   if (ball === (panel.dataset.ball ?? null)) return;
-  if (ball) { panel.dataset.ball = ball; panel.title = actions.find((a) => a.ball === ball).label; } else { delete panel.dataset.ball; panel.removeAttribute("title"); }
+  if (ball) panel.dataset.ball = ball; else delete panel.dataset.ball;
+  aim(blobBox, ball && actions.find((a) => a.ball === ball).label);
   if (blobBox) blobs.hover(blobBox, ball);
 }
 panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(e)); });

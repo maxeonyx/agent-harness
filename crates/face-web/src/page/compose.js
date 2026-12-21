@@ -3,7 +3,7 @@ import { now, past, waker } from "./clock.js";
 import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
-import { chatContext, hear, renderLog, unmovable, working } from "./log.js";
+import { chatContext, hear, renderLog, showKeys, unmovable, working } from "./log.js";
 import { halt } from "./actions.js";
 import { newRole, startNew } from "./newchat.js";
 
@@ -28,6 +28,8 @@ export const compose = $(".compose", panel);
 // under way, or a change not yet saved.
 export const holding = () => !!dictation || saving.size > 0;
 export let dictation = null;
+// Whether a press on the microphone stops dictation, as it shows.
+export let micOn = false;
 let box = null;
 // Until when sending waits, after another device changed the draft.
 let lockedUntil = 0;
@@ -781,6 +783,8 @@ export async function dictate(sample) {
   if (!matchMedia("(pointer: coarse)").matches) box.focus();
 }
 function micShows(on) {
+  micOn = on;
+  showKeys();
   const b = $(".mic", compose);
   if (!b) return;
   b.classList.toggle("on", on);
