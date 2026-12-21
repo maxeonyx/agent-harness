@@ -337,7 +337,9 @@ function here(brain) {
 // fails says why in page-build.log and leaves the last build served.
 function watchPage(brain, slice) {
   try { buildPage(brain.file("page"), { dev: true }); } catch (e) { fail(e.message); }
-  const env = { ...process.env, [brain.mark]: "1" };
+  // Rollup's watch holds about 400 MB; its heap is bounded so a leak in it
+  // fails the build rather than growing beside the brains.
+  const env = { ...process.env, [brain.mark]: "1", NODE_OPTIONS: "--max-old-space-size=512" };
   const log = brain.file("page-build.log");
   const watcher = { unit: brain.unit.replace(/\.service$/, "-page.service"), name: `${brain.name}'s page build` };
   /** @type {[string, ...string[]]} */

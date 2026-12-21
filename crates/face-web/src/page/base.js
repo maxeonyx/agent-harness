@@ -1,4 +1,3 @@
-import hljs from "@highlightjs/cdn-assets/es/highlight.min.js";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { flips, now } from "./clock.js";
@@ -138,6 +137,19 @@ const CONTAINED = {
 // Parsed as it is given (`async: false`), so a string.
 export const proseHtml = (text) => purify.sanitize(/** @type {string} */ (marked.parse(text, { gfm: true, breaks: false, async: false })), CONTAINED);
 
+// highlight.js, loaded when the first block of code names a language; a
+// load that fails leaves that code plain and is tried again for the next.
+let hljs = null, loadingHljs = null;
+function highlight(code, lang) {
+  const paint = (h) => { if (h.getLanguage(lang)) h.highlightElement(code); };
+  if (hljs) return paint(hljs);
+  loadingHljs ??= import("@highlightjs/cdn-assets/es/highlight.min.js").then((m) => (hljs = m.default), (e) => {
+    loadingHljs = null;
+    throw e;
+  });
+  loadingHljs.then(paint, (e) => console.warn("code stays plain:", e));
+}
+
 export function markdown(text) {
   const div = el("div", "prose");
   div.innerHTML = proseHtml(text);
@@ -145,7 +157,7 @@ export function markdown(text) {
   for (const code of div.querySelectorAll("pre > code")) {
     const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice(9);
     if (lang === "mermaid") diagram(code.parentElement, code.textContent);
-    else if (lang && hljs.getLanguage(lang)) hljs.highlightElement(code);
+    else if (lang) highlight(code, lang);
   }
   // Every passage keeps its source: Raw shows the Markdown as written.
   const raw = el("button", "raw-toggle", "Raw");

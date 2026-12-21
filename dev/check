@@ -459,6 +459,7 @@ const WEAKENING = [
   // A commit's run uses that commit's own workflows, so a change to them changes the check it is judged by.
   { test: (l) => l.file.startsWith(".github/"), what: "CI changed" },
   { test: (l) => /deno-lint-ignore|eslint-disable/.test(l.text), what: "a JS lint ignored" },
+  { test: (l) => l.file.endsWith(".svelte") && /svelte-ignore/.test(l.text), what: "a Svelte warning ignored" },
   { test: (l) => /@ts-(ignore|expect-error|nocheck)/.test(l.text), what: "a type error ignored" },
   { test: (l) => /shellcheck\s+disable/.test(l.text), what: "a shellcheck rule disabled" },
   { test: (l) => /gitleaks:allow/.test(l.text), what: "a secret allowed" },
@@ -684,7 +685,7 @@ const STEPS = {
     return result(problems);
   },
 
-  async "js-types"({ all, paths, files, updateBaselines }) {
+  async "js-types"({ all, paths, files, updateBaselines, installFailure }) {
     const whole = all || updateBaselines || paths.includes("deno.json") || paths.includes(BASELINE);
     const page = whole || paths.some((f) => f.startsWith(PAGE) && f.endsWith(".js"));
     // A script's change can break the scripts that import it, so one changed
@@ -698,8 +699,8 @@ const STEPS = {
     if (scripts.length > 0) programs.push(scripts);
     const checkedFiles = new Set(programs.flat());
     // The page's packages, whose types deno reads from node_modules, as the
-    // page's build installs them.
-    try { install(); } catch (e) { return result([e.message]); }
+    // page's build installs them (in main, before the steps are timed).
+    if (installFailure !== undefined) return result([installFailure]);
     const [version, ...checks] = await Promise.all([run("deno", ["--version"]), ...programs.map((p) => run("deno", ["check", ...p]))]);
     const parsed = checks.map((c) => ({ ...c, ...parseTypeErrors(c.out + c.err) }));
     const found = parsed.flatMap((c) => c.found), graph = parsed.flatMap((c) => c.graph);
@@ -953,7 +954,10 @@ async function main() {
   const args = parseArgs(argv);
   const change = await readChange();
   const paths = args.all ? change.files : change.changed;
-  const input = { ...args, paths: [...new Set(paths)].map(normalize), change, files: change.files };
+  // An install (npm ci) can take a minute and is no step's work to time.
+  let installFailure;
+  try { install(); } catch (e) { installFailure = e.message; }
+  const input = { ...args, paths: [...new Set(paths)].map(normalize), change, files: change.files, installFailure };
   const [results, baseBaseline] = await Promise.all([
     Promise.all(Object.entries(STEPS).map(([name, step]) => timed(name, step, input))),
     run("git", ["show", `${change.base}:${BASELINE}`]).then((r) => (r.code === 0 ? r.out : undefined)),

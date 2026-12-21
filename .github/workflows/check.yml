@@ -96,8 +96,9 @@ jobs:
           # Playwright's Chromium and headless shell, where dev/drive.mjs and
           # the demos look for them, as on Max's machines. Not the runner's
           # Chrome, whose crash handler outlives it and writes into a profile
-          # a demo is deleting.
-          npx --yes playwright@1.66.1 install chromium chromium-headless-shell
+          # a demo is deleting. The exact version the machines run, so the
+          # repo's .npmrc's age rule for picking versions doesn't apply.
+          npm_config_min_release_age=0 npx --yes playwright@1.66.1 install chromium chromium-headless-shell
           # Ubuntu 24.04 keeps unprivileged user namespaces from all but the
           # programs AppArmor names, and Chromium's sandbox needs one.
           sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0

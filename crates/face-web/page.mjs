@@ -21,9 +21,9 @@
 // node_modules is the clone's own, shared by every build of it (cargo's
 // clippy and build run build.rs side by side), so an install holds a lock
 // (flock, on node_modules.ignore.lock). A failure throws with what npm or
-// rollup said.
+// rollup said; an install that takes over 10 minutes is stopped and fails.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,10 +44,17 @@ export function install() {
   run("installing the page's packages", "flock", [path.join(ROOT, "node_modules.ignore.lock"), process.execPath, self, "install-locked"]);
 }
 
-// Under the lock: another build may have installed them meanwhile.
+// Under the lock: another build may have installed them meanwhile. npm
+// reaches the registry for what its cache lacks, so it has a deadline: a
+// stalled connection fails the build rather than holding the machine's
+// build lock (dev/build).
 function installLocked() {
   if (installed()) return;
-  run("npm ci", "npm", ["ci", "--prefer-offline", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+  run("npm ci", "npm", ["ci", "--prefer-offline", "--no-audit", "--no-fund", "--loglevel=error", "--fetch-timeout=60000", "--fetch-retries=2"], {
+    cwd: ROOT,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 600_000,
+  });
   writeFileSync(STAMP, readFileSync(path.join(ROOT, "package-lock.json")));
 }
 
@@ -55,16 +62,33 @@ function pageBuild(dir) {
   return [process.execPath, path.join(ROOT, "node_modules/rollup/dist/bin/rollup"), "--config", path.join(WEB, "rollup.config.mjs"), "--silent", "--dir", path.resolve(dir)];
 }
 
+// Mermaid's build, made once per install: inside node_modules, so a new
+// install deletes it. Two builds at once may both make it; the first moved
+// into place stands.
+const MERMAID = path.join(ROOT, "node_modules/.page-mermaid");
+function mermaid(dir) {
+  if (!existsSync(MERMAID)) {
+    const staging = `${MERMAID}.${process.pid}`;
+    const [program, ...args] = pageBuild(staging);
+    run("building mermaid (crates/face-web/rollup.config.mjs)", program, args, { cwd: WEB, env: { ...process.env, PAGE_PART: "mermaid" } });
+    try { renameSync(staging, MERMAID); } catch { rmSync(staging, { recursive: true, force: true }); }
+  }
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(path.join(MERMAID, "mermaid.js"), path.join(dir, "mermaid.js"));
+}
+
 export function buildPage(dir, { dev = false } = {}) {
   install();
   const [program, ...args] = pageBuild(dir);
   rmSync(dir, { recursive: true, force: true });
   run("building the page (crates/face-web/rollup.config.mjs)", program, args, { cwd: WEB, env: { ...process.env, PAGE_DEV: dev ? "1" : "" } });
+  mermaid(dir);
   return path.resolve(dir);
 }
 
 function watchPage(dir) {
   install();
+  mermaid(dir);
   const src = path.join(WEB, "src/page"), list = () => readdirSync(src).sort().join("\n");
   const [program, ...args] = pageBuild(dir);
   let files = list(), rollup = start();
