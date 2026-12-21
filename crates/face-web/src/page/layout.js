@@ -66,10 +66,11 @@ const BAG = 4;
 // The flattest a line between two rows runs on average, from upright.
 const FLAT = Math.PI / 3;
 
-// One project laid out from scratch: each node's centre, y = 0 on the
-// present row, and each edge's line.
-export function layOut(nodes) {
-  return new Composer().apply(nodes).laid();
+// One project laid out: each node's centre, y = 0 on the present row, and
+// each edge's line. With the project's Composer from its last layout, only
+// what changed since is recomposed; the picture is the same either way.
+export function layOut(nodes, composer = new Composer()) {
+  return composer.apply(nodes).laid();
 }
 
 // The composition kept between applies, so an apply costs what changed.
@@ -296,7 +297,8 @@ export class Composer {
     for (const e of edges) route(e);
     const cuts = crossings(edges);
     const key = (e) => `${e.v.id}>${e.d.id}`;
-    const gaps = edges.map((_e, i) => cuts.filter((c) => c.under === i && c.angle >= STEEP).map((c) => ({ over: key(edges[c.over]), ...near(edges[c.over], c) })));
+    const gaps = edges.map(() => []);
+    for (const c of cuts) if (c.angle >= STEEP) gaps[c.under].push({ over: key(edges[c.over]), ...near(edges[c.over], c) });
     const sheet = sheets(edges, gaps);
     return { misplaced: this.misplaced, at: new Map(this.order.map((v) => [v.id, { x: v.x, y: v.y }])), edges: edges.map((e, i) => ({ from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, sheet: sheet[i], gaps: gaps[i] })) };
   }
@@ -585,7 +587,9 @@ function crossings(edges) {
       const k = segs.push(s) - 1;
       for (let cx = Math.floor(Math.min(a[0], b[0]) / CELL); cx <= Math.floor(Math.max(a[0], b[0]) / CELL); cx++)
         for (let cy = Math.floor(Math.min(a[1], b[1]) / CELL); cy <= Math.floor(Math.max(a[1], b[1]) / CELL); cy++) {
-          const c = `${cx},${cy}`;
+          // One number a cell, exact within 786k px of the origin; past
+          // that, cells share a bucket, which costs only pairs to test.
+          const c = (cx + 32768) * 65536 + (cy + 32768);
           (grid.get(c) ?? grid.set(c, []).get(c)).push(k);
         }
     }
@@ -722,16 +726,17 @@ export function paths(r, at = null, ats = []) {
 // The colours of lines: an agent's, an old version's, a call's, Max's, and
 // a result done or not. Solid, so nothing shows through anything.
 export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };
-// A project's nodes laid out: where each is (`at`), how far the project
-// reaches, across from `x0` to `x1` and down to `y1`, and each edge's line
+// A project's nodes laid out (by its `composer`, as `layOut`): where each
+// is (`at`), how far the project reaches, across from `x0` to `x1` and down
+// to `y1`, any dots it had to misplace (`misplaced`), and each edge's line
 // as drawn, keyed "from>to": its points and widths, sheet, gaps, colour,
 // whether it is dashed, and its `paths` as laid out. Dashed into what is
 // planned, but for a solid one's line from its own leg. A line takes its
 // life's colour and keeps it: a life's own line and its start the colour
 // into the dot it reaches, an old version's faint, a result how its life
 // ended.
-export function project(ns) {
-  const { misplaced, at, edges } = layOut(ns), by = new Map(ns.map((n) => [n.id, n]));
+export function project(ns, composer = new Composer()) {
+  const { misplaced, at, edges } = layOut(ns, composer), by = new Map(ns.map((n) => [n.id, n]));
   let x0 = Infinity, x1 = -Infinity, y1 = 0;
   for (const n of ns) { const q = at.get(n.id); x0 = Math.min(x0, q.x - n.lo); x1 = Math.max(x1, q.x + n.hi); y1 = Math.max(y1, q.y + n.along / 2); }
   const planned = (id) => by.get(id).kind === "planned";

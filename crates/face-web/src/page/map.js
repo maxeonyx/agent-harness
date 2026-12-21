@@ -580,8 +580,9 @@ export const nodesOf = (c) => input(c).ns;
 // Projects are laid out off the page's thread, by a few workers
 // (layout-worker.js), so a big project's layout never holds up a frame.
 // Each worker answers in the order it was asked; a project goes to the one
-// with the fewest nodes still to lay, and a project already being laid is
-// asked for once. A worker that fails fails everything it holds, and the
+// that laid it last, which keeps its composition (layout-worker.js), or else
+// to the one with the fewest nodes still to lay, and a project already being
+// laid is asked for once. A worker that fails fails everything it holds, and the
 // next project asked of it gets a new one.
 const POOL = Math.max(1, Math.min(4, (navigator.hardwareConcurrency ?? 2) - 1));
 const workers = [];
@@ -609,10 +610,12 @@ function worker(i) {
   w.onmessageerror = (e) => failed(e, "its answer could not be read");
   return s;
 }
+const layer = new Map();      // a project's root -> the worker that laid it last
 function lay(id, sig, size) {
   if (inflight.has(sig)) return inflight.get(sig);
   for (let i = 0; i < POOL; i++) workers[i] ??= worker(i);
-  const s = workers.reduce((a, b) => (b.size < a.size ? b : a));
+  const last = layer.get(id), s = last && workers.includes(last) ? last : workers.reduce((a, b) => (b.size < a.size ? b : a));
+  layer.set(id, s);
   const l = new Promise((ok, no) => s.jobs.push({ ok, no, size }));
   s.size += size;
   s.w.postMessage({ id, sig });
@@ -699,6 +702,8 @@ function keepOnly(ids) {
   const key = ids.join();
   if (key === keptIds) return;
   keptIds = key;
+  for (const s of workers) s?.w.postMessage({ keep: ids });
+  for (const id of layer.keys()) if (!ids.includes(id)) layer.delete(id);
   keepOnlyLayouts(new Set(ids)).catch((e) => fail("dropping the layouts the map no longer shows", e));
 }
 // The fonts the labels are measured in, found while the view is on its way:
