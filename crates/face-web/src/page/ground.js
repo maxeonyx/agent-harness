@@ -1,4 +1,4 @@
-import { $, ahead, el, fail, leafEl, logEl, panel, scrollEl } from "./base.js";
+import { $, ahead, el, fail, logEl, panel, scrollEl } from "./base.js";
 import { paint, paints } from "./painter.js";
 import { hash, load, paintedInks, veilStyle, wear } from "./theme.js";
 
@@ -137,12 +137,12 @@ settles.observe(winEl);
 // Only the blocks of the window within `ahead` screens of the view run their
 // soft veil's view timeline; the rest are `far` (card.css), so what moving
 // the log costs stays that of a few screens, however long the log grows. The
-// browser says which are near, out to `ahead` screens either side of each
-// scroll: the chat's for its log's blocks, the page's for the page's. A
-// block is born near, and is marked once the browser has first seen it.
-for (const [holder, root] of [[logEl, scrollEl], [$(".sheet", panel), leafEl]]) {
-  const near = new IntersectionObserver((seen) => { for (const e of seen) e.target.classList.toggle("far", !e.isIntersecting); },
-    { root, rootMargin: `${ahead * 100}% 0px` });
+// browser says which are near, out to `ahead` screens either side of the
+// view, for the log's blocks and the page's. A block is born near, and is
+// marked once the browser has first seen it.
+const near = new IntersectionObserver((seen) => { for (const e of seen) e.target.classList.toggle("far", !e.isIntersecting); },
+  { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
+for (const holder of [logEl, $(".sheet", panel)]) {
   for (const b of holder.children) near.observe(b);
   new MutationObserver((changes) => {
     for (const c of changes) {

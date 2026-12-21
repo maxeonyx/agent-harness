@@ -1,4 +1,4 @@
-import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
+import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
 import { byId, detailOf, glyph, isDone, look, mandateOf, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
@@ -1132,9 +1132,7 @@ const docking = CSS.supports("animation-timeline: scroll()") && new Intersection
 if (docking) docking.observe($(".end", panel));
 // How loud Max is while he dictates, 0 to 1; null when he is not.
 export const hear = (level) => blobSession.hear(level);
-const toBottom = () => {
-  for (const box of [scrollEl, leafEl]) box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
-};
+const toBottom = () => scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" });
 function unread(t) {
   const c = mandateCard(`From ${byId[t.owner]?.name || "its owner"}`);
   $(".body", c).append(markdown(mandateOf(t.id).text));
