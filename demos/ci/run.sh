@@ -3,11 +3,12 @@
 #
 #   demos/ci/run.sh [COMMIT]    (default: origin/main)
 #
-# Prints the commit's `check` and `build` jobs and its `main-green` status,
-# each with its conclusion and time, then downloads the build CI kept for it
+# Prints the commit's jobs, each with its conclusion and time, and the notes
+# CI added to it (refs/notes/budgets, and refs/notes/state-format when its
+# build before couldn't fold what its scenarios wrote), then downloads the build CI kept for it
 # (the artifact harness-<commit>) and runs its harness-brain --version, which
 # names the same commit. A docs-only commit has no build to fetch. Needs gh,
-# logged in; reads only.
+# logged in; changes nothing but this clone's copy of the notes refs.
 set -euo pipefail
 
 repo=maxeonyx/agent-harness
@@ -19,8 +20,19 @@ echo
 echo "Checks:"
 gh api "repos/$repo/commits/$commit/check-runs" --jq '.check_runs[]
   | "  \(.name): \(.conclusion // .status)\(if .completed_at then ((.completed_at | fromdate) - (.started_at | fromdate)) as $s | ", \($s / 60 | floor) min \($s % 60) s" else "" end)  \(.html_url)"'
-gh api "repos/$repo/commits/$commit/statuses" --jq 'group_by(.context)[] | max_by(.created_at)
-  | "  \(.context): \(.state), \(.description)"'
+
+echo
+echo "Notes:"
+git fetch -q origin "+refs/notes/budgets:refs/notes/budgets" "+refs/notes/state-format:refs/notes/state-format" 2>/dev/null ||
+  git fetch -q origin "+refs/notes/budgets:refs/notes/budgets" || echo "  no notes on GitHub yet"
+for ref in budgets state-format; do
+  if note=$(git notes --ref="$ref" show "$commit" 2>/dev/null); then
+    echo "  refs/notes/$ref:"
+    sed 's/^/    /' <<<"$note"
+  else
+    echo "  refs/notes/$ref: none on $short"
+  fi
+done
 
 echo
 dir=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/harness-ci-demo.XXXXXX")

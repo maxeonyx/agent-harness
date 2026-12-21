@@ -130,7 +130,7 @@ load_prs() {
 stale_because() {
   local clone=$1 idle=$2 branch repo states
   branch=$(git -C "$clone" symbolic-ref --short -q HEAD || true)
-  # A clone on main sitting on an older commit is a reviewer's or a
+  # A clone on main sitting on an older commit is a checker's or a
   # brain's source, not finished work: only age frees it.
   if [[ $branch != main ]] && git -C "$clone" rev-parse -q --verify origin/main >/dev/null &&
     [[ $(git -C "$clone" rev-parse HEAD) != $(git -C "$clone" rev-parse origin/main) ]] &&

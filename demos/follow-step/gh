@@ -2,11 +2,12 @@
 # A stand-in for gh, first on dev/follow's PATH in demos/follow-step: it
 # answers the calls dev/follow makes of GitHub from a local repository,
 # so the demo decides which commits of main passed their check and which
-# PRs are labelled, with nothing on GitHub touched.
+# CI noted one-way, with nothing on GitHub touched.
 #
 # FAKE_GITHUB names its directory: origin.git, the repository whose
-# `main` is main; runs, a line `COMMIT success|failure` per commit with a
-# finished check run on main; and labels, a line `PR LABEL` per label.
+# `main` is main and whose refs/notes/state-format notes the one-way
+# commits; and runs, a line `COMMIT success|failure` per commit with a
+# finished check run on main.
 set -euo pipefail
 
 dir=${FAKE_GITHUB:?FAKE_GITHUB names the stand-in GitHub directory}
@@ -29,6 +30,15 @@ case ${words[0]} in
     api)
         path=${words[1]%%\?*}
         case $path in
+            "$repo/git/ref/notes/state-format")
+                sha=$(git rev-parse -q --verify refs/notes/state-format) ||
+                    { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+                jq -n --arg sha "$sha" '{object: {sha: $sha}}' | answer
+                ;;
+            "$repo/git/trees/"*)
+                git ls-tree -r "${path#"$repo/git/trees/"}" |
+                    jq -Rn '{tree: [inputs | capture("^[0-9]+ (?<type>[a-z]+) [0-9a-f]+\t(?<path>.*)$")]}' | answer
+                ;;
             "$repo/commits/main")
                 jq -n --arg sha "$(git rev-parse main)" '{sha: $sha}' | answer
                 ;;
@@ -52,10 +62,6 @@ case ${words[0]} in
     run)
         jq -Rn '[inputs | split(" ") | {headSha: .[0], status: "completed", conclusion: .[1],
             url: "https://github.invalid/runs/\(.[0][0:12])"}]' "$dir/runs" | answer
-        ;;
-    pr)
-        jq -Rn --arg pr "${words[2]}" '{labels: [inputs | split(" ") | select(.[0] == $pr) | {name: .[1]}]}' \
-            "$dir/labels" | answer
         ;;
     *) echo "gh stand-in: no answer for ${words[*]}" >&2 && exit 1 ;;
 esac

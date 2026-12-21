@@ -14,29 +14,31 @@
 # docs/dev-loop.md 3.5 lands, each relaunch folds the whole database
 # twice, so it relaunches at most once an hour.
 #
-# A PR labelled `state-format` declares a one-way change, which deploys
-# alone, with relaunch's --one-way: the tick moves first to the newest
-# passed commit before that PR's merge, and once it runs that, onto the
-# merge itself. Relaunch takes any commit of main that descends from the
-# running build, so stopping short of main's newest commit undoes nothing.
+# Each of main's first parents is one change, a merge or a commit pushed
+# alone. A commit CI noted in refs/notes/state-format (its build before
+# couldn't fold what its scenarios wrote) is a one-way change, which
+# deploys alone, with relaunch's --one-way: the tick moves first to the
+# newest passed commit before it, and once it runs that, onto it.
+# Relaunch takes any commit of main that descends from the running build,
+# so stopping short of main's newest commit undoes nothing.
 #
 # It holds, and says why, when:
 # - main's newest commit failed `check`: it still moves to the newest
 #   commit that passed, when it doesn't run that already;
-# - a one-way PR can't deploy alone, since its own commit failed `check`,
-#   or no commit between the running build and it passed;
+# - a one-way commit can't deploy alone, since it failed `check`, or no
+#   commit between the running build and it passed;
 # - the commit it would move to is marked bad (builds/COMMIT/bad);
 # - its last relaunch onto that commit failed its gate or went back;
-# - the relaunch would be one-way and no PR it brings is labelled
-#   `state-format`;
+# - the relaunch would be one-way and CI noted none of the commits it
+#   brings one-way;
 # - GitHub doesn't have the running build's commit;
 # - a tick of its own fails.
 #
 # Each deploy and each new hold appends a JSON line to
 # ~/.local/state/agent-harness/NAME/deploys.jsonl, times in NZ time, with
 # `main` main's newest commit when the tick looked and `args` relaunch's
-# arguments after the commit (`--one-way` for a declared one-way PR):
-#   {"kind":"deploy","commit":..,"main":..,"from":..,"prs":[..],"merged":..
+# arguments after the commit (`--one-way` for a noted one-way commit):
+#   {"kind":"deploy","commit":..,"main":..,"from":..,"merged":..
 #    "args":[..],"start":..,"end":..,"outcome":"opened"|"went back"|...,"words":..,
 #    "stages":[{"said":..,"start":..,"end":..,"seconds":..}]}
 #   {"kind":"hold","at":..,"key":..,"reason":..}
@@ -138,12 +140,25 @@ tick() {
         return 0
     fi
     if [[ $(jq -r .conclusion <<<"$run") != success ]]; then
-        hold "red $tip" "main's newest commit $tip failed check ($(jq -r .url <<<"$run")), so $name goes no further than main's newest commit that passed. Revert the PR that turned main red first, labelled fixes-main, and fix it after."
+        hold "red $tip" "main's newest commit $tip failed check ($(jq -r .url <<<"$run")), so $name goes no further than main's newest commit that passed. Revert the change that turned main red first (git revert -m 1 on its merge), and fix it after."
+    fi
+
+    # The commits CI noted one-way, by full hash: the paths of the notes
+    # ref's tree, each its commit's hash, split into directories once
+    # there are many. No ref yet is none.
+    local ref noted
+    if ref=$(gh api "repos/$repo/git/ref/notes/state-format" --jq .object.sha 2>&1); then
+        noted=$(gh api "repos/$repo/git/trees/$ref?recursive=1" --jq '[.tree[] | select(.type == "blob") | .path | gsub("/"; "")]')
+    elif [[ $ref == *"(HTTP 404)"* ]]; then
+        noted='[]'
+    else
+        die "can't read refs/notes/state-format from GitHub: $ref"
     fi
 
     # Main's commits after the running build, oldest first: its first
-    # parents back from main's newest commit (a PR's own commits are not
-    # main's), each with the PR it merges and whether its check passed.
+    # parents back from main's newest commit (a merged branch's own commits
+    # are not main's), each with whether its check passed and CI noted it
+    # one-way.
     local compared status chain
     if ! compared=$(gh api --paginate "repos/$repo/compare/${running%+dirty}...$main?per_page=100" \
         --jq '{status, commits: [.commits[] | {sha, parent: .parents[0].sha, message: .commit.message, merged: .commit.committer.date}]}' 2>&1); then
@@ -155,54 +170,42 @@ tick() {
         echo "$name runs $running, which has main's $tip"
         return 0
     fi
-    chain=$(jq -sc --arg tip "$main" --argjson runs "$runs" '
+    chain=$(jq -sc --arg tip "$main" --argjson runs "$runs" --argjson noted "$noted" '
         (map(.commits[]) | INDEX(.sha)) as $by
         | [$tip | recurse($by[.].parent; $by[.] != null)] | reverse
-        | map($by[.] | {sha: .sha[0:12], merged,
-            pr: ((.message | capture("^Merge pull request #(?<n>[0-9]+)").n | tonumber)? // null),
-            run: $runs[.sha]})' <<<"$compared")
-
-    # A PR declares a one-way change by its state-format label.
-    local pr labels declared=()
-    for pr in $(jq -r '.[].pr // empty' <<<"$chain"); do
-        labels=$(gh pr view -R "$repo" "$pr" --json labels --jq '.labels[].name')
-        if grep -Fxq state-format <<<"$labels"; then declared+=("$pr"); fi
-    done
+        | map($by[.] | {sha: .sha[0:12], merged, run: $runs[.sha], one_way: (.sha | IN($noted[]))})' <<<"$compared")
 
     # Where to move: the newest passed commit, short of the first one-way
-    # PR's merge unless that is the first PR it would bring.
+    # commit unless that is the first it would bring.
     local picked
-    picked=$(jq -c --argjson declared "$(printf '%s\n' "${declared[@]}" | jq -sc .)" '
-        map(.passed = (.run.conclusion == "success")
-            | .one_way = (.pr != null and (.pr | IN($declared[])))) as $c
+    picked=$(jq -c '
+        map(.passed = (.run.conclusion == "success")) as $c
         | ([range($c | length) | select($c[.].one_way)] | first) as $k
         | (if $k == null then $c
-           elif any($c[:$k][]; .pr != null) then $c[:$k]
-           else $c[:$k + 1] end) as $upto
+           elif $k > 0 then $c[:$k]
+           else $c[:1] end) as $upto
         | ([range($upto | length) | select($upto[.].passed)] | last) as $t
         | if $t != null then
-            {commit: $upto[$t].sha, merged: $upto[$t].merged, one_way: ($t == $k),
-             prs: [$upto[:$t + 1][] | .pr // empty]}
+            {commit: $upto[$t].sha, merged: $upto[$t].merged, one_way: ($t == $k)}
           elif $k == null then {wait: "no commit of main after it has passed check"}
-          elif ($upto | length) > $k and $c[$k].run.status != "completed" then
-            {wait: "the check of the one-way PR #\($c[$k].pr), \($c[$k].sha), which deploys alone, has not finished"}
-          elif ($upto | length) > $k then
-            {hold: "alone \($c[$k].sha)", reason: "the one-way PR #\($c[$k].pr) merged as \($c[$k].sha), which failed check (\($c[$k].run.url // "no run"))"}
+          elif $k == 0 and $c[0].run.status != "completed" then
+            {wait: "the check of the one-way commit \($c[0].sha), which deploys alone, has not finished"}
+          elif $k == 0 then
+            {hold: "alone \($c[0].sha)", reason: "the one-way commit \($c[0].sha) failed check (\($c[0].run.url // "no run"))"}
           else
-            {hold: "alone \($c[$k].sha)", reason: "no commit of main between it and the one-way PR #\($c[$k].pr), merged as \($c[$k].sha), passed check"}
+            {hold: "alone \($c[$k].sha)", reason: "no commit of main between it and the one-way commit \($c[$k].sha) passed check"}
           end' <<<"$chain")
     if jq -e 'has("wait")' <<<"$picked" >/dev/null; then
         echo "main is at $tip; $name stays on $running: $(jq -r .wait <<<"$picked")"
         return 0
     fi
     if jq -e 'has("hold")' <<<"$picked" >/dev/null; then
-        hold "$(jq -r .hold <<<"$picked")" "$name stays on $running, since a one-way PR deploys alone and $(jq -r .reason <<<"$picked"). Fix main, or relaunch by hand with --one-way onto a commit that passed, bringing the PRs before it too."
+        hold "$(jq -r .hold <<<"$picked")" "$name stays on $running, since a one-way commit deploys alone and $(jq -r .reason <<<"$picked"). Fix main, or relaunch by hand with --one-way onto a commit that passed, bringing the commits before it too."
         return 0
     fi
-    local commit merged prs one_way=()
+    local commit merged one_way=()
     commit=$(jq -r .commit <<<"$picked")
     merged=$(TZ=Pacific/Auckland date -Iseconds -d "$(jq -r .merged <<<"$picked")")
-    prs=$(jq -c .prs <<<"$picked")
     if jq -e .one_way <<<"$picked" >/dev/null; then one_way=(--one-way); fi
 
     if [[ -e $home/builds/$commit/bad ]]; then
@@ -224,14 +227,14 @@ tick() {
         return 0
     fi
 
-    relaunch "$running" "$commit" "$merged" "$prs" "$tip" "${one_way[@]}"
+    relaunch "$running" "$commit" "$merged" "$tip" "${one_way[@]}"
 }
 
-# Relaunch from $1 onto $2 (merged at $3, bringing the PRs $4, with main
-# at $5), with any further arguments, logging it.
+# Relaunch from $1 onto $2 (merged at $3, with main at $4), with any
+# further arguments, logging it.
 relaunch() {
-    local from=$1 commit=$2 merged=$3 prs=$4 main=$5
-    shift 5
+    local from=$1 commit=$2 merged=$3 main=$4
+    shift 4
     local pid limb out=$state/relaunch.out
     pid=$(systemctl --user show -p MainPID --value "$unit")
     limb=$(dirname "$(readlink -f "/proc/$pid/exe")")/harness-limb
@@ -247,7 +250,7 @@ relaunch() {
     local end_epoch end
     end_epoch=$(date +%s) end=$(now)
     local entry
-    entry=$(jq -Rsc --arg commit "$commit" --arg main "$main" --arg from "$from" --argjson prs "$prs" --arg merged "$merged" \
+    entry=$(jq -Rsc --arg commit "$commit" --arg main "$main" --arg from "$from" --arg merged "$merged" \
         --argjson args "$(jq -nc '$ARGS.positional' --args -- "$@")" \
         --arg start "$start" --arg end "$end" --argjson epoch "$epoch" \
         --argjson end_epoch "$end_epoch" --arg endiso "$end" '
@@ -258,7 +261,7 @@ relaunch() {
         | (if $at == null then {o: "ended without a stage", w: ($lines | last | .said // "")}
            else ($lines[$at].said | capture($stage)) as $c
              | {o: $c.o, w: ([$c.w] + [$lines[$at + 1:][] | .said] | join("\n"))} end) as $ended
-        | {kind: "deploy", commit: $commit, main: $main, from: $from, prs: $prs, merged: $merged, args: $args,
+        | {kind: "deploy", commit: $commit, main: $main, from: $from, merged: $merged, args: $args,
            start: $start, end: $end, epoch: $epoch, outcome: $ended.o, words: $ended.w,
            stages: [range(0; $lines | length) as $i | $lines[$i] as $l
              | ($lines[$i + 1] // {at: $end_epoch, iso: $endiso}) as $next
@@ -279,7 +282,7 @@ relaunch() {
         opened) echo "$name runs $commit" ;;
         "refused at rehearsal")
             if [[ $words == *"would be one-way"* ]]; then
-                hold "one-way $commit" "relaunching $name onto $commit would be one-way, and no PR it brings ($(jq -r 'map("#\(.)") | join(" ")' <<<"$prs")) is labelled state-format: an escape, since CI should have seen it. $words"
+                hold "one-way $commit" "relaunching $name onto $commit would be one-way, and CI noted none of the commits it brings from $from one-way in refs/notes/state-format: an escape, since CI should have seen it. $words"
             else
                 wake "refused $commit" "the relaunch of $name onto $commit was refused at rehearsal, so it runs $from; dev/follow tries again in an hour. $words"
             fi

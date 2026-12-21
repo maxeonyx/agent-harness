@@ -35,17 +35,17 @@
 //
 // State, both ways. Each scenario brain's database is kept in
 // .drive.ignore/scenarios/corpus/SCENARIO.BRAIN/, which CI keeps as the
-// corpus the next PR folds. A database is folded by `harness-brain --check
+// corpus main's next run folds. A database is folded by `harness-brain --check
 // DB --pathways fold,decide,serve`. The commit's build failing on the corpus
 // fails `corpus`: it would refuse old state. Main's build failing on what
 // the scenarios wrote is a one-way change, which is allowed: it is shown,
-// and listed in .drive.ignore/scenarios/one-way.txt, from which CI labels the
-// PR `state-format`.
+// and listed in .drive.ignore/scenarios/one-way.txt, which CI notes on the
+// commit in refs/notes/state-format, so dev/follow deploys it alone.
 //
 // Each step is named, timed and shown against its budget, and the steps run
 // side by side. A step with nothing to check in the change says so. Two
 // reports never fail: `weakened` lists what the change adds that loosens a
-// check, for the PR to justify, and `size` counts its changed lines. Each run
+// check, for its commit message to justify, and `size` counts its changed lines. Each run
 // appends a line to ~/.local/state/agent-harness/checks.jsonl: the commit,
 // whether the tree was dirty, the arguments, and each step's result and time.
 //
@@ -117,7 +117,7 @@ const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
 
 // Paths the plans name before they are built. The task that builds one
 // removes it here; `names` says when one exists.
-const PLANNED = ["demos/relaunch-midwork", "roles/reviewer.md"];
+const PLANNED = ["demos/relaunch-midwork"];
 
 // --- the edges: the command line, git, and the tools ---
 
@@ -456,8 +456,8 @@ const WEAKENING = [
   { test: (l) => l.file.endsWith(".rs") && /#\[\s*ignore\b/.test(l.text), what: "a test ignored" },
   { test: (l) => /(^|\/)Cargo\.toml$/.test(l.file) && /=\s*(\{[^}]*level\s*=\s*)?"(allow|warn)"/.test(l.text), what: "a lint level lowered" },
   { test: (l) => ["clippy.toml", "rustfmt.toml", "deno.json", "deny.toml", ".gitleaks.toml", ".gitleaksignore"].includes(l.file), what: "a checker's configuration changed" },
-  // A PR's run uses the PR's own workflows, so a change to them changes the gate it is judged by.
-  { test: (l) => l.file.startsWith(".github/"), what: "CI or main's protection changed" },
+  // A commit's run uses that commit's own workflows, so a change to them changes the check it is judged by.
+  { test: (l) => l.file.startsWith(".github/"), what: "CI changed" },
   { test: (l) => /deno-lint-ignore|eslint-disable/.test(l.text), what: "a JS lint ignored" },
   { test: (l) => /@ts-(ignore|expect-error|nocheck)/.test(l.text), what: "a type error ignored" },
   { test: (l) => /shellcheck\s+disable/.test(l.text), what: "a shellcheck rule disabled" },
@@ -714,7 +714,7 @@ const STEPS = {
     for (const c of parsed) if (c.code !== 0 && c.found.length === 0 && c.graph.length === 0) problems.push((c.err || c.out).trim());
     const lower = [...baseline].filter(([key, n]) => checkedFiles.has(key.split(" ")[0]) && (counts.get(key) ?? 0) < n);
     if (updateBaselines) {
-      // A count that grows shows under `weakened`, for the PR to justify.
+      // A count that grows shows under `weakened`, for its commit message to justify.
       const blocking = [...graph, ...ours.filter((e) => TYPES_NEVER.has(e.code)).map(where)];
       if (blocking.length > 0) return result(blocking, `${BASELINE} left as it was: fix these first`);
       writeFileSync(join(ROOT, BASELINE), formatBaseline(counts, version.out.split("\n")[0]));
@@ -790,7 +790,8 @@ const STEPS = {
   // The dependency tree against deny.toml, and dependencies no crate uses.
   // Only with --all: it fetches the advisory database, and an advisory
   // published today would fail a change that didn't touch a dependency.
-  // CI runs --all on every PR, so there such an advisory fails every PR
+  // CI runs --all on each push to main, so there such an advisory fails
+  // main's check, holding deploys, until a change bumps or ignores it
   // (docs/todo.md).
   async deps({ all }) {
     if (!all) return none("only with --all, which CI runs");
@@ -862,8 +863,8 @@ const STEPS = {
     }
     writeFileSync(join(logs, "budgets.jsonl"), kept.map((b) => JSON.stringify(b) + "\n").join(""));
     // Going back: main's build folds what this build wrote. One it can't is
-    // a one-way change, allowed, and declared by the PR's `state-format`
-    // label, which CI adds from one-way.txt.
+    // a one-way change, allowed, and declared by CI's note of one-way.txt
+    // in refs/notes/state-format.
     if (mainBuild !== undefined) {
       const refused = [];
       for (const db of existsSync(wrote) ? corpusDbs(wrote) : []) {
@@ -872,7 +873,7 @@ const STEPS = {
       }
       if (refused.length > 0) {
         writeFileSync(oneWay, refused.join("\n") + "\n");
-        lines.push(`one-way: main's build (${mainBuild}) can't fold what ${refused.length} scenario brain(s) wrote, so going back from this change loses state. Allowed: CI labels the PR state-format, and the PR says what going back costs.`, ...refused.map((r) => `  ${r.replaceAll("\n", "\n  ")}`));
+        lines.push(`one-way: main's build (${mainBuild}) can't fold what ${refused.length} scenario brain(s) wrote, so going back from this change loses state. Allowed: on main, CI notes it in refs/notes/state-format and it deploys alone; its merge commit says what going back costs.`, ...refused.map((r) => `  ${r.replaceAll("\n", "\n  ")}`));
       } else lines.push(`two-way: main's build folds what every scenario brain wrote`);
     }
     const on = build === undefined ? "this clone's build" : build;
@@ -883,7 +884,7 @@ const STEPS = {
   // Old state: the commit's build folds every database of the corpus, as a
   // relaunch onto it would fold Max's.
   async corpus({ corpus, build }) {
-    if (corpus === undefined) return none("only with --corpus, which CI gives from the base branch's newest run");
+    if (corpus === undefined) return none("only with --corpus, which CI gives from main's run before");
     if (!existsSync(join(build, "bin/harness-brain"))) return result([`--build ${build} has no bin/harness-brain: dev/build COMMIT prints a build's directory`]);
     const dbs = corpusDbs(corpus);
     const problems = [];
@@ -920,9 +921,9 @@ function report(change, args, results, weak, lines) {
     for (const l of r.lines ?? []) out.push(`         ${l}`);
     for (const p of r.problems) out.push(`         ${p.replaceAll("\n", "\n         ")}`);
   }
-  out.push(weak.length === 0 ? "weakened: nothing" : "weakened (the PR says why for each):");
+  out.push(weak.length === 0 ? "weakened: nothing" : "weakened (its commit message says why for each):");
   for (const w of weak) out.push(`  ${w}`);
-  out.push(`size: ${lines} changed lines${lines > 800 ? ", over 800: split the PR, or say in it why not" : ""}`);
+  out.push(`size: ${lines} changed lines${lines > 800 ? ", over 800: split the change, or say in its commit message why not" : ""}`);
   const failed = results.filter((r) => r.status === "fail").map((r) => r.name);
   out.push(failed.length === 0 ? "dev/check passed" : `dev/check failed: ${failed.join(", ")}`);
   return out.join("\n");
