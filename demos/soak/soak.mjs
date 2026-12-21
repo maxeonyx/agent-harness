@@ -621,7 +621,7 @@ async function quick(browser, t, probe, longest) {
   await evaluate(t.S, `location.hash = "#${probe}"`);
   await until(t.S, "!document.querySelector('#panel').hidden", 30);
   await reload(t);
-  await appends(browser, t);
+  await appends(browser);
 
   console.log("faults on the link, each through a turn:");
   /** @param {string} fault @param {() => Promise<void>} why @param {number | "-"} limit */
@@ -705,7 +705,7 @@ WebAssembly.instantiateStreaming = (...a) => compile(...a).then((x) => { __boot.
 // V4: an append carries to the page's thread what it moved. Three spawns by
 // the biggest project's root, on a page that has just drawn it from its
 // kept layout, so the first after an open is counted too.
-async function appends(browser, t) {
+async function appends(browser) {
   const root = chats[0];
   console.log("three spawns in the biggest project, after the reload:");
   const { events } = await traced(browser, async () => {
