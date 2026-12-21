@@ -558,7 +558,11 @@ impl Inner {
                 let mut cdp = lock(&self.cdp);
                 // A connection already replaced says nothing of the new one.
                 if cdp.as_ref().is_some_and(|(n, _)| *n == connection) {
-                    eprintln!("the browser `{}`: its connection closed", self.set);
+                    eprintln!(
+                        "the browser `{}`: its connection closed: {}",
+                        self.set,
+                        event.params["why"].as_str().unwrap_or("no reason given")
+                    );
                     *cdp = None;
                     lock(&self.targets).clear();
                     lock(&self.sessions).clear();

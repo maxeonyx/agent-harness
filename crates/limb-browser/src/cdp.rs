@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use harness_edge::{FRAME_END, Hello, PATIENCE, Unavailable, Welcome};
 use serde_json::{Value as Json, json};
-use tungstenite::protocol::Role;
+use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 /// One event: its method, its params, and the session it came from.
@@ -27,8 +27,15 @@ pub struct Event {
     pub session: Option<String>,
 }
 
-/// The commands sent and not yet answered, by id.
-type Waiting = Arc<Mutex<HashMap<u64, Sender<Result<Json, String>>>>>;
+/// The commands sent and not yet answered, by id, and once the connection
+/// has closed, why.
+#[derive(Default)]
+struct Waiting {
+    answers: HashMap<u64, Sender<Result<Json, String>>>,
+    closed: Option<String>,
+}
+
+type Shared = Arc<Mutex<Waiting>>;
 
 /// Where commands are written. Dropping it ends the connection, and with
 /// it the reader.
@@ -39,13 +46,14 @@ trait Link: Send {
 pub struct Cdp {
     link: Mutex<Box<dyn Link>>,
     next: AtomicU64,
-    pending: Waiting,
+    pending: Shared,
 }
 
 impl Cdp {
     /// Connect to the browser's websocket `url` (`ws://host:port/path`).
     /// Each event goes to `events`, on the reader's thread, until the
-    /// connection closes; then `events` is called once with [`CLOSED`].
+    /// connection closes; then `events` is called once with [`CLOSED`],
+    /// whose `why` says why.
     pub fn connect(url: &str, events: impl Fn(Event) + Send + 'static) -> Result<Cdp, String> {
         let rest = url
             .strip_prefix("ws://")
@@ -55,13 +63,20 @@ impl Cdp {
         let (socket, _) = tungstenite::client(url, stream.try_clone().map_err(|e| e.to_string())?)
             .map_err(|e| format!("{url}: {e}"))?;
         let reader_stream = stream.try_clone().map_err(|e| e.to_string())?;
-        let mut reader = WebSocket::from_raw_socket(reader_stream, Role::Client, None);
-        let pending: Waiting = Arc::default();
+        // The browser answers a command in one frame however big it is, and
+        // a long page's accessibility tree is tens of MB, past tungstenite's
+        // default limits (16 MiB a frame), which would end the connection.
+        let unlimited = WebSocketConfig::default()
+            .max_message_size(None)
+            .max_frame_size(None);
+        let mut reader = WebSocket::from_raw_socket(reader_stream, Role::Client, Some(unlimited));
+        let pending: Shared = Arc::default();
         let waiting = pending.clone();
         let frames = move || loop {
             match reader.read() {
-                Ok(Message::Text(text)) => return Some(text.to_string()),
-                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(Message::Text(text)) => return Ok(text.to_string()),
+                Ok(Message::Close(_)) => return Err("the browser closed it".to_string()),
+                Err(e) => return Err(e.to_string()),
                 Ok(_) => continue,
             }
         };
@@ -108,7 +123,7 @@ impl Cdp {
         let frame = serde_json::to_string(hello).map_err(|e| format!("the hello: {e}"))?;
         // A keeper that cannot be reached shows in its answer, not here.
         let _ = link.send(&frame);
-        let pending: Waiting = Arc::default();
+        let pending: Shared = Arc::default();
         let waiting = pending.clone();
         let (welcomed, welcome) = mpsc::channel();
         let mut stdout = BufReader::new(stdout);
@@ -116,13 +131,14 @@ impl Cdp {
             let mut frame = Vec::new();
             match stdout.read_until(FRAME_END, &mut frame) {
                 Ok(_) if frame.pop() == Some(FRAME_END) => {
-                    Some(String::from_utf8_lossy(&frame).into_owned())
+                    Ok(String::from_utf8_lossy(&frame).into_owned())
                 }
-                _ => None,
+                Ok(_) => Err("the Edge keeper's channel ended".to_string()),
+                Err(e) => Err(format!("the Edge keeper's channel: {e}")),
             }
         };
         thread::spawn(move || {
-            let first = frames();
+            let first = frames().ok();
             let ready = first
                 .as_deref()
                 .map(serde_json::from_str::<Welcome>)
@@ -191,19 +207,25 @@ impl Cdp {
     ) -> Result<Json, String> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (answer, answered) = mpsc::channel();
-        lock(&self.pending).insert(id, answer);
+        {
+            let mut waiting = lock(&self.pending);
+            if let Some(why) = &waiting.closed {
+                return Err(format!("the browser's connection closed: {why}"));
+            }
+            waiting.answers.insert(id, answer);
+        }
         let mut message = json!({ "id": id, "method": method, "params": params });
         if let Some(session) = session {
             message["sessionId"] = json!(session);
         }
         let sent = lock(&self.link).send(&message.to_string());
         if let Err(e) = sent {
-            lock(&self.pending).remove(&id);
+            lock(&self.pending).answers.remove(&id);
             return Err(format!("the browser's connection: {e}"));
         }
         let deadline = Instant::now() + within;
         let got = answered.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        lock(&self.pending).remove(&id);
+        lock(&self.pending).answers.remove(&id);
         match got {
             Ok(answer) => answer,
             Err(RecvTimeoutError::Timeout) => Err(format!(
@@ -282,9 +304,17 @@ impl Drop for Keeper {
 }
 
 /// Hand each frame `frames` reads to whoever waits on its id, or to
-/// `events`, until it reads none.
-fn read(mut frames: impl FnMut() -> Option<String>, pending: Waiting, events: impl Fn(Event)) {
-    while let Some(text) = frames() {
+/// `events`, until it fails to read one, saying why.
+fn read(
+    mut frames: impl FnMut() -> Result<String, String>,
+    pending: Shared,
+    events: impl Fn(Event),
+) {
+    let why = loop {
+        let text = match frames() {
+            Ok(text) => text,
+            Err(why) => break why,
+        };
         let Ok(mut message) = serde_json::from_str::<Json>(&text) else {
             continue;
         };
@@ -293,7 +323,7 @@ fn read(mut frames: impl FnMut() -> Option<String>, pending: Waiting, events: im
                 Some(error) => Err(error.to_string()),
                 None => Ok(message["result"].take()),
             };
-            if let Some(waiting) = lock(&pending).remove(&id) {
+            if let Some(waiting) = lock(&pending).answers.remove(&id) {
                 let _ = waiting.send(answer);
             }
         } else if let Some(method) = message["method"].as_str() {
@@ -303,17 +333,24 @@ fn read(mut frames: impl FnMut() -> Option<String>, pending: Waiting, events: im
                 session: message["sessionId"].as_str().map(str::to_string),
             });
         }
+    };
+    // Every command still waiting, and every one sent from now on, hears
+    // why the connection closed.
+    {
+        let mut waiting = lock(&pending);
+        for (_, answer) in waiting.answers.drain() {
+            let _ = answer.send(Err(format!("the browser's connection closed: {why}")));
+        }
+        waiting.closed = Some(why.clone());
     }
-    // Every command still waiting hears that the connection closed.
-    lock(&pending).clear();
     events(Event {
         method: CLOSED.into(),
-        params: Json::Null,
+        params: json!({ "why": why }),
         session: None,
     });
 }
 
-/// The event that says the connection closed.
+/// The event that says the connection closed, and in `why`, why.
 pub const CLOSED: &str = "harness.closed";
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

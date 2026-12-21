@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Value as Json, json};
-use tungstenite::protocol::Role;
+use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 /// How long the keeper waits for Edge to answer one of its own commands.
@@ -45,10 +45,16 @@ impl Browser {
         let stream = TcpStream::connect(host).map_err(|e| fail(&e))?;
         let (writer, _) = tungstenite::client(url, stream.try_clone().map_err(|e| fail(&e))?)
             .map_err(|e| fail(&e))?;
+        // Edge answers a command in one frame however big it is, and a long
+        // page's accessibility tree is tens of MB, past tungstenite's default
+        // limits (16 MiB a frame), which would end the connection.
+        let unlimited = WebSocketConfig::default()
+            .max_message_size(None)
+            .max_frame_size(None);
         let reader = WebSocket::from_raw_socket(
             stream.try_clone().map_err(|e| fail(&e))?,
             Role::Client,
-            None,
+            Some(unlimited),
         );
         let pending = Pending::default();
         Ok((
@@ -122,7 +128,11 @@ impl Reader {
         loop {
             let text = match self.socket.read() {
                 Ok(Message::Text(text)) => text,
-                Ok(Message::Close(_)) | Err(_) => break,
+                Ok(Message::Close(_)) => break,
+                Err(e) => {
+                    eprintln!("Edge's connection ended: {e}");
+                    break;
+                }
                 Ok(_) => continue,
             };
             let Ok(mut frame) = serde_json::from_str::<Json>(&text) else {
