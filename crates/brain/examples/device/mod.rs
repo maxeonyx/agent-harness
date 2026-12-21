@@ -240,6 +240,15 @@ impl Device {
             })
     }
 
+    /// Whether the brain has said its roles. It reads the role files once
+    /// it is serving, and says them all at once, so its first view may
+    /// hold none.
+    pub fn has_roles(&self) -> bool {
+        self.tab.view().is_some()
+            && matches!(self.row(FaceKey::Harness), Some(RowValue::Harness(row))
+                if row["roles"].as_array().is_some_and(|roles| !roles.is_empty()))
+    }
+
     /// The role a role file named `name` defines.
     pub fn role(&self, name: &str) -> Option<RoleId> {
         self.harness_id("roles", "name", name)
