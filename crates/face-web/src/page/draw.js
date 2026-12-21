@@ -333,13 +333,14 @@ function mask(id) {
 // with the gears they show (`drawn`). Its paths stack in their own order,
 // apart from other shares': no two projects overlap.
 // Its lines and gears are in its project's own frame. Its paths are in its
-// group `g`, moved `dx` from that frame, where the project sits, and its
-// masks too: the mask of dashes, over its dashed lines, and each sheet's.
+// group `g`, moved `dx` right and `y0` up from that frame, where the
+// project sits, and its masks too: the mask of dashes, over its dashed
+// lines, and each sheet's.
 // Its masks are its own, in its group, so nothing is moved inside a mask:
 // Chromium holds five times the tiles for a mask over moved paths.
-const share = (bent) => ({ i: made++, keys: [], routes: [], gears: [], bent, paths: new Map(), g: null, dashes: null, sheets: [], layer: null, drawn: null, dx: 0 });
+const share = (bent) => ({ i: made++, keys: [], routes: [], gears: [], bent, paths: new Map(), g: null, dashes: null, sheets: [], layer: null, drawn: null, dx: 0, y0: 0 });
 function frame(S) {
-  if (!S.g) { S.g = svgEl("g"); S.g.setAttribute("transform", `translate(${S.dx} 0)`); }
+  if (!S.g) { S.g = svgEl("g"); S.g.setAttribute("transform", `translate(${S.dx} ${-S.y0})`); }
   return S.g;
 }
 function dashesOf(S) {
@@ -484,16 +485,16 @@ export function drawEdges(ids) {
         part.push(j);
         // A gear in its piece, where it is laid out.
         const n = graph.nodes.get(id);
-        if (n?.kind === "chip" && !n.running && !s.card) gears.push([j, centre({ ...p, x: p.x - l.dx }), n]);
+        if (n?.kind === "chip" && !n.running && !s.card) gears.push([j, centre({ ...p, x: p.x - l.dx, y: p.y + l.y0 }), n]);
       }
       if (!w || w.lines !== l.lines || !sameList(w.part, part)) w = shareOut(l, part, at.length);
       w.boxes = l.boxes;
       w.at = at;
       split.set(l, w);
       for (const S of [...w.shares, w.bent]) {
-        if (S.dx === l.dx) continue;
-        S.dx = l.dx;
-        S.g?.setAttribute("transform", `translate(${S.dx} 0)`);
+        if (S.dx === l.dx && S.y0 === l.y0) continue;
+        S.dx = l.dx; S.y0 = l.y0;
+        S.g?.setAttribute("transform", `translate(${S.dx} ${-S.y0})`);
       }
       const was = w.shares.map((S) => S.gears);
       for (const S of w.shares) S.gears = [];

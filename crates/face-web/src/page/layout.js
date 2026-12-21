@@ -66,8 +66,8 @@ const BAG = 4;
 // The flattest a line between two rows runs on average, from upright.
 const FLAT = Math.PI / 3;
 
-// One project laid out: each node's centre, y = 0 on the present row, and
-// each edge's line. With the project's Composer from its last layout, only
+// One project laid out: each node's centre, y from the top row, the
+// present row's y (`y0`), and each edge's line. With the project's Composer from its last layout, only
 // what changed since is recomposed; the picture is the same either way.
 export function layOut(nodes, composer = new Composer()) {
   return composer.apply(nodes).laid();
@@ -81,6 +81,8 @@ export class Composer {
     this.V = new Map();       // id -> vertex
     this.blocks = new Map();  // life -> block
     this.serial = 0;
+    this.lines = new Lines();
+    this.drawn = new Map();   // edge key -> its line as `project` drew it last
   }
 
   apply(nodes) {
@@ -105,7 +107,8 @@ export class Composer {
     const V = this.V, order = [], seen = new Set();
     for (const [i, n] of nodes.entries()) {
       let v = V.get(n.id);
-      if (!v) V.set(n.id, (v = { id: n.id, x: 0, y: 0 }));
+      // Each with every field it gets, so all share one shape.
+      if (!v) V.set(n.id, (v = { id: n.id, n, i, x: 0, y: 0, deps: [], kids: [], life: null, band: false, b: 0, rank: 0, row: 0, late: 0, slack: false, t0: 0, t1: 0, mid: 0, at: null, dot: null, slices: [slice(), slice()], lines: new Map(), moved: false }));
       v.n = n; v.i = i;
       seen.add(n.id);
       order.push(v);
@@ -284,57 +287,13 @@ export class Composer {
     for (const k of this.roots) walk(k, at.get(k));
   }
 
-  // The layout as layout.js gives it: each node's centre, y = 0 on the
-  // present row, and each edge's line. A line runs through a point on each
-  // row it crosses: a life's own line straight down, any other line
-  // straight from end to end, so a change of column is spread over every
-  // gap the line crosses. Rows are today's heights: each as tall as its
-  // tallest node plus 17, and apart enough that no line between two rows
-  // runs flatter than FLAT.
+  // The layout: each node's centre, y from the top row, `y0` the present
+  // row's y, and each edge's line (`Lines`). `stats.lines` is its ms, and
+  // `stats.routed` how many lines it routed again.
   laid() {
-    const edges = this.ruler();
-    ports(edges);
-    for (const e of edges) route(e);
-    const cuts = crossings(edges);
-    const key = (e) => `${e.v.id}>${e.d.id}`;
-    const gaps = edges.map(() => []);
-    for (const c of cuts) if (c.angle >= STEEP) gaps[c.under].push({ over: key(edges[c.over]), ...near(edges[c.over], c) });
-    const sheet = sheets(edges, gaps);
-    return { misplaced: this.misplaced, at: new Map(this.order.map((v) => [v.id, { x: v.x, y: v.y }])), edges: edges.map((e, i) => ({ from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, sheet: sheet[i], gaps: gaps[i] })) };
-  }
-
-  // Each edge with its kind and its points on the rows it crosses, and
-  // every node's and point's y, from the rows' heights.
-  ruler() {
-    /** @type {any[]} */
-    const edges = [];
-    for (const v of this.order) for (const d of v.deps) edges.push({ v, d });
-    kinds(edges);
-    const tall = [], wide = [];
-    for (const v of this.order) tall[v.row] = Math.max(tall[v.row] ?? 0, v.n.along);
-    for (const e of edges) {
-      const { v, d } = e, n = v.row - d.row;
-      const x = e.kind === "life" ? () => v.x : (r) => d.x + ((v.x - d.x) * (r - d.row)) / n;
-      e.mid = [];
-      for (let r = d.row + 1; r < v.row; r++) e.mid.push({ x: x(r), row: r });
-      let px = d.x;
-      for (const [r, X] of [...e.mid.map((m) => [m.row, m.x]), [v.row, v.x]]) { wide[r - 1] = Math.max(wide[r - 1] ?? 0, Math.abs(X - px)); px = X; }
-    }
-    const rows = Math.max(0, ...this.order.map((v) => v.row)) + 1, ys = [0];
-    for (let r = 1; r < rows; r++) ys[r] = ys[r - 1] + Math.max((tall[r - 1] ?? 0) / 2 + (tall[r] ?? 0) / 2 + 17, (wide[r - 1] ?? 0) / Math.tan(FLAT));
-    const y0 = ys[Math.max(0, this.present)] ?? 0;
-    for (const v of this.order) v.y = ys[v.row] - y0;
-    // A line out of its own life's runs straight: each gap it crosses
-    // takes its share of the change of column by its height. Each was
-    // made tall enough for an equal share, so no share runs flatter.
-    for (const e of edges) {
-      const { v, d } = e, h = ys[v.row] - ys[d.row];
-      for (const m of e.mid) {
-        m.y = ys[m.row] - y0;
-        if (e.kind !== "life") m.x = d.x + ((v.x - d.x) * (ys[m.row] - ys[d.row])) / h;
-      }
-    }
-    return edges;
+    const t0 = performance.now(), l = this.lines.lay(this.order, this.present);
+    Object.assign(this.stats ?? (this.stats = {}), { lines: performance.now() - t0, routed: l.routed });
+    return { misplaced: this.misplaced, ...l };
   }
 }
 
@@ -480,39 +439,270 @@ function bag(life, i) {
   return sides;
 }
 // ─── Lines ─────────────────────────────────────────────────────────────────
+// An edge's line is a function of its ends' places and shapes, the rows it
+// crosses and its ports; its ports, of the lines that share its ends'
+// slices; its gaps, of the lines that cross it; and its sheet, of the lines
+// whose bands touch it, earlier in order. `Lines` keeps each and makes it
+// again only when what it is a function of changed, so a layout costs what
+// changed: one that moved a line moves its crossings and its sheet's
+// neighbours, and nothing else. Whatever depends on an order (a port's
+// ties, a crossing found twice, the gaps of a line, the sheets) takes the
+// edges' order or their names, never the order lines were made in, so a
+// kept layout is the same as a fresh one, byte for byte.
+//
+// A line: its edge (`key`, `v` below, `d` above, `kind`), what it is a
+// function of besides its ends' places and shapes (the dots' `at` and
+// `dot`): its kind as last laid (`was`), whose line it is (`own`), its
+// width (`w`), and the x and y of each row it crosses (`sk`); its ports
+// (`a`, `b`), its points and widths (`P`, `W`), their box and segments in
+// the grid, its crossings by
+// the line they are with (`cross`), its `gaps` and their boxes (`bands`,
+// `reach`), the lines it can't share a sheet with (`clash`), its `sheet`,
+// and the edge as laid out (`out`).
+class Lines {
+  constructor() {
+    this.E = [];
+    this.grid = new Map();  // cell -> the segments in it
+    this.placed = 0;        // how many segments the grid holds
+    this.gone = 0;          // how many of them are of lines taken out
+    this.stamp = 0;         // the last segment looked for crossings from
+    this.epoch = 0;
+  }
+
+  lay(order, present) {
+    const epoch = ++this.epoch, E = [];
+    for (const v of order) {
+      for (const d of v.deps) {
+        let e = v.lines.get(d.id);
+        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), segs: [], cross: new Map(), gaps: [], bands: [], reach: null, clash: new Set(), out: null, kind: "", top: 0, foot: 0, a: null, b: null, own: null, w: 0, was: "", moved: true, P: null, W: null, box: null, i: 0, epoch: 0, crossed: false, clashed: false, sheet: undefined }));
+        e.epoch = epoch; e.i = E.length;
+        E.push(e);
+      }
+    }
+    // Lines whose gaps are found again.
+    const regap = new Set();
+    for (const e of this.E) if (e.epoch !== epoch) this.drop(e, regap);
+    this.E = E;
+    kinds(E);
+    const ys = ruler(order, E);
+    // Which dots moved or changed shape, and their slices emptied.
+    for (const v of order) {
+      const n = v.n;
+      v.y = ys[v.row];
+      const was = v.dot;
+      v.moved = v.at?.x !== v.x || v.at.y !== v.y || was.r !== n.r || was.big !== n.big || was.top !== n.top || was.foot !== n.foot;
+      if (v.moved) { v.at = { x: v.x, y: v.y }; v.dot = { r: n.r, big: n.big, top: n.top, foot: n.foot }; }
+      for (const S of v.slices) S.n = S.l = 0, S.same = true;
+    }
+    // What each line is a function of, and its ends in its dots' slices.
+    for (const e of E) {
+      const { v, d } = e, n = v.row - d.row, h = ys[v.row] - ys[d.row];
+      // Whose line it is, by a name: a result's is the life that finished;
+      // a line out of a dot into another life's is its own.
+      const own = e.kind === "port" ? e.port : (e.kind === "fade" ? d : v).n.life, w = (e.kind === "fade" ? d : v).life.light ? TOOL : LIFE;
+      e.moved = !e.out || v.moved || d.moved || e.own !== own || e.w !== w || e.was !== e.kind;
+      e.own = own; e.w = w; e.was = e.kind;
+      if (e.sk.length !== 2 * Math.max(0, n - 1)) { e.sk = new Float64Array(2 * Math.max(0, n - 1)); e.moved = true; }
+      for (let r = d.row + 1, i = 0; r < v.row; r++, i += 2) {
+        const x = e.kind === "life" ? v.x : d.x + ((v.x - d.x) * (ys[r] - ys[d.row])) / h;
+        if (e.sk[i] !== x || e.sk[i + 1] !== ys[r]) { e.sk[i] = x; e.sk[i + 1] = ys[r]; e.moved = true; }
+      }
+      const below = e.sk.length ? e.sk[0] : v.x, above = e.sk.length ? e.sk[e.sk.length - 2] : d.x;
+      end(d.slices[0], e, e.top, below);
+      end(v.slices[1], e, e.foot, above);
+      if (e.top) e.a = null;
+      if (e.foot) e.b = null;
+    }
+    for (const v of order) for (const side of [1, -1]) ports(v, side);
+    let routed = 0;
+    const moved = E.filter((e) => e.moved);
+    for (const e of moved) {
+      this.unplace(e);
+      for (const [f, cs] of e.cross) { f.cross.delete(e); for (const c of cs) regap.add(c.under); }
+      e.cross.clear();
+      regap.add(e);
+    }
+    for (const e of moved) { route(e); this.place(e); routed++; }
+    this.sweep();
+    for (const e of moved) { this.crossings(e, regap); e.crossed = true; }
+    for (const e of moved) e.crossed = false;
+    // Each line whose gaps changed: its gaps, and whom it clashes with.
+    const again = [...regap].filter((e) => e.epoch === epoch);
+    for (const e of again) {
+      gaps(e);
+      for (const o of e.clash) o.clash.delete(e);
+      e.clash.clear();
+    }
+    const gapped = E.filter((e) => e.gaps.length);
+    for (const e of again) {
+      if (e.gaps.length) for (const g of gapped) if (g !== e && !g.clashed && (touches(e, g) || touches(g, e))) { e.clash.add(g); g.clash.add(e); }
+      e.clashed = true;
+    }
+    for (const e of again) e.clashed = false;
+    // Sheets, first fit in order: the first that no earlier line it clashes
+    // with is on.
+    for (const e of E) e.sheet = undefined;
+    for (const e of gapped) {
+      const taken = [];
+      for (const o of e.clash) if (o.i < e.i) taken[o.sheet] = true;
+      let s = 0;
+      while (taken[s]) s++;
+      e.sheet = s;
+    }
+    for (const e of E) {
+      const o = e.out;
+      if (!o || o.P !== e.P || o.W !== e.W || o.gaps !== e.gaps || o.sheet !== e.sheet || o.kind !== e.kind) e.out = { key: e.key, from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps };
+    }
+    return { y0: ys[Math.max(0, present)] ?? 0, at: new Map(order.map((v) => [v.id, v.at])), edges: E.map((e) => e.out), routed };
+  }
+
+  // A line gone: out of the grid, its crossings and clashes undone.
+  drop(e, regap) {
+    this.unplace(e);
+    for (const [f, cs] of e.cross) { f.cross.delete(e); for (const c of cs) regap.add(c.under); }
+    for (const o of e.clash) o.clash.delete(e);
+    if (e.v.lines.get(e.d.id) === e) e.v.lines.delete(e.d.id);
+  }
+
+  // A line's segments into every cell of 24 px their boxes touch, so a
+  // crossing is looked for only between segments sharing one. A line taken
+  // out leaves its segments where they are, marked gone, and a cell drops
+  // its gone ones once they are half of it.
+  place(e) {
+    e.segs = [];
+    for (let j = 1; j < e.P.length; j++) {
+      const s = { e, j, a: e.P[j - 1], b: e.P[j], gone: false, seen: 0, cells: 0 };
+      e.segs.push(s);
+      cells(s, (c) => { const g = this.grid.get(c); if (g) g.push(s); else this.grid.set(c, [s]); s.cells++; });
+      this.placed += s.cells;
+    }
+  }
+  unplace(e) {
+    for (const s of e.segs) { s.gone = true; this.gone += s.cells; }
+    e.segs = [];
+  }
+  // Each cell without its gone segments, once they are half of those
+  // placed.
+  sweep() {
+    if (this.gone * 2 < this.placed) return;
+    let placed = 0;
+    for (const [c, g] of this.grid) {
+      let n = 0;
+      for (const s of g) if (!s.gone) g[n++] = s;
+      if (n) { g.length = n; placed += n; } else this.grid.delete(c);
+    }
+    this.gone = 0;
+    this.placed = placed;
+  }
+
+  // Every place line e crosses a line of another life, away from a node
+  // both end at: the more upright one goes over, the other under; with a
+  // line also moved, once. Each as { over, under, at, seg, angle }: `seg`
+  // the over line's segment there, ending at P[seg], `angle` between the
+  // two there, from 0 to a right angle; only those at STEEP or more are
+  // kept, the ones with gaps. A pair's segments are taken in order, the
+  // line first by name first, so of two crossings 4 px apart (where a
+  // line's segments meet) the same one is kept however it was found.
+  crossings(e, regap) {
+    const by = new Map();
+    for (const s of e.segs) {
+      const stamp = ++this.stamp;
+      cells(s, (c) => {
+        for (const t of this.grid.get(c)) {
+          const f = t.e;
+          if (t.gone || t.seen === stamp || f === e || f.crossed || f.own === e.own) continue;
+          t.seen = stamp;
+          const pairs = by.get(f);
+          if (pairs) pairs.push(e.key < f.key ? [s, t] : [t, s]); else by.set(f, [e.key < f.key ? [s, t] : [t, s]]);
+        }
+      });
+    }
+    for (const [f, pairs] of by) {
+      pairs.sort((p, q) => p[0].j - q[0].j || p[1].j - q[1].j);
+      const seen = new Set(), cs = [];
+      for (const [A, B] of pairs) {
+        const p = meet(A.a, A.b, B.a, B.b);
+        if (!p) continue;
+        const ea = A.e, eb = B.e, shared = [ea.v, ea.d].filter((n) => n === eb.v || n === eb.d);
+        if (shared.some((n) => Math.hypot(p[0] - n.x, p[1] - n.y) < (n.n.big ? 24 : n.n.r + 10))) continue;
+        const key = `${Math.round(p[0] / 4)}:${Math.round(p[1] / 4)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const ang = angle(A, B);
+        if (ang < STEEP) continue;
+        const [o, u] = slope(A) <= slope(B) ? [A, B] : [B, A];
+        cs.push({ over: o.e, under: u.e, at: p, seg: o.j, angle: ang });
+      }
+      if (!cs.length) continue;
+      e.cross.set(f, cs); f.cross.set(e, cs);
+      for (const c of cs) regap.add(c.under);
+    }
+  }
+}
+
+// Rows' y from the top: each row as tall as its tallest node plus 17, and
+// apart enough that no line between two rows runs flatter than FLAT. A
+// line out of its own life's runs straight, each gap it crosses taking an
+// equal share of its change of column; a life's own line is upright.
+function ruler(order, E) {
+  let rows = 1;
+  for (const v of order) rows = Math.max(rows, v.row + 1);
+  const tall = new Float64Array(rows), wide = new Float64Array(rows), ys = new Float64Array(rows);
+  for (const v of order) tall[v.row] = Math.max(tall[v.row], v.n.along);
+  for (const e of E) {
+    if (e.kind === "life") continue;
+    const { v, d } = e, n = v.row - d.row;
+    let px = d.x;
+    for (let r = d.row + 1; r <= v.row; r++) {
+      const X = r < v.row ? d.x + ((v.x - d.x) * (r - d.row)) / n : v.x;
+      wide[r - 1] = Math.max(wide[r - 1], Math.abs(X - px));
+      px = X;
+    }
+  }
+  for (let r = 1; r < rows; r++) ys[r] = ys[r - 1] + Math.max(tall[r - 1] / 2 + tall[r] / 2 + 17, wide[r - 1] / Math.tan(FLAT));
+  return ys;
+}
+
 // Where a ray from node v's middle, along unit u, leaves it, plus gap.
 function edge(v, u, gap) {
   const n = v.n;
   const t = n.big ? 1 / Math.hypot(u[0] / BIG_HALF, u[1] / (u[1] < 0 ? n.top : n.foot)) : n.r;
   return [v.x + u[0] * (t + gap), v.y + u[1] * (t + gap)];
 }
+// A dot's slice, its bottom or its top: the ends of lines that take a port
+// there (`es`, the first `n` of them) and the next point along each (`xs`),
+// written over the last layout's, `same` while they match it; and its
+// middle `x`, set by the most own end there (`l`, a line's `top` or `foot`,
+// the first on a tie) from the next point along it, and the last `mid`.
+const slice = () => ({ es: [], xs: [], n: 0, same: true, l: 0, x: 0, mid: NaN });
+function end(S, e, l, next) {
+  if (!l) {
+    if (S.es[S.n] !== e || S.xs[S.n] !== next) { S.same = false; S.es[S.n] = e; S.xs[S.n] = next; }
+    S.n++;
+  } else if (l > S.l) { S.l = l; S.x = next; }
+}
 // Each end not its dot's own gets a port, `a` on its upper dot's bottom or
 // `b` on its lower dot's top: `p` where it leaves or arrives, `k` the slope
 // (dx/dy) it does so at. Each line goes to the side its next point lies
 // on, from the dot's own line's next point if it has one, or else from the
 // dot; each side's lines in the order of those points, nearest the middle
-// innermost, one step apart, the same step both sides.
-function ports(edges) {
-  const at = new Map(), own = new Map();
-  const mine = (key, l, x) => { if (l > (own.get(key)?.l ?? 0)) own.set(key, { l, x }); };
-  const add = (v, side, e, next) => {
-    const key = `${v.id}:${side}`;
-    (at.get(key) ?? at.set(key, { v, side, h: [] }).get(key)).h.push({ e, next });
-  };
-  for (const e of edges) {
-    const below = e.mid[0] ?? e.v, above = e.mid.at(-1) ?? e.d;
-    if (e.top) mine(`${e.d.id}:1`, e.top, below.x); else add(e.d, 1, e, below);
-    if (e.foot) mine(`${e.v.id}:-1`, e.foot, above.x); else add(e.v, -1, e, above);
-  }
-  for (const [key, { v, side, h }] of at) {
-    const mid = own.get(key)?.x ?? v.x;
-    const halves = [-1, 1].map((s) => h.filter((p) => (p.next.x < mid ? -1 : 1) === s).sort((a, b) => s * (a.next.x - b.next.x)));
-    const step = Math.min(STEP, WIDE / Math.max(...halves.map((h) => h.length)));
-    halves.forEach((h, j) => h.forEach(({ e }, i) => {
-      const s = j ? 1 : -1, g = step * (i + 1);
-      e[side > 0 ? "a" : "b"] = { p: edge(v, [s * Math.sin(g), side * Math.cos(g)], NGAP), k: s * side * Math.tan(g * LEAN) };
-    }));
-  }
+// innermost, one step apart, the same step both sides. A slice's ports are
+// made again only when its dot, its middle or its ends changed, and a line
+// whose port moved is routed again.
+function ports(v, side) {
+  const S = v.slices[side > 0 ? 0 : 1], mid = S.l ? S.x : v.x;
+  const same = !v.moved && mid === S.mid && S.same && S.es.length === S.n;
+  S.mid = mid;
+  if (S.es.length !== S.n) S.es.length = S.xs.length = S.n;
+  if (same || !S.n) return;
+  const h = S.es.map((e, i) => ({ e, next: S.xs[i] }));
+  const halves = [-1, 1].map((s) => h.filter((p) => (p.next < mid ? -1 : 1) === s).sort((a, b) => s * (a.next - b.next)));
+  const step = Math.min(STEP, WIDE / Math.max(...halves.map((h) => h.length)));
+  halves.forEach((h, j) => h.forEach(({ e }, i) => {
+    const s = j ? 1 : -1, g = step * (i + 1), at = side > 0 ? "a" : "b", was = e[at];
+    const p = { p: edge(v, [s * Math.sin(g), side * Math.cos(g)], NGAP), k: s * side * Math.tan(g * LEAN) };
+    if (!was || was.p[0] !== p.p[0] || was.p[1] !== p.p[1] || was.k !== p.k) { e[at] = p; e.moved = true; }
+  }));
 }
 
 const smooth = (s) => s * s * s * (10 + s * (6 * s - 15));
@@ -524,17 +714,20 @@ function taper(s, L, w) {
   const t = Math.min(1, s / POINT);
   return TIP * t * (2 - t) + (w - TIP) * smooth(Math.min(1, s / Math.min(L, TAPER)));
 }
-// An edge's points, and its widths if it tapers or is a tool's. A line runs
-// from its upper end through its hidden points to its lower end, which
-// keep lines side by side apart. Its x is a smooth function of its y
-// through those points that never swings past them (monotone cubic,
-// Fritsch-Butland). It leaves and arrives at its ports' slopes.
+// An edge's points, and its widths if it tapers or is a tool's, and its
+// box. A line runs from its upper end through its hidden points (one on
+// each row it crosses) to its lower end, which keep lines side by side
+// apart. Its x is a smooth function of its y through those points that
+// never swings past them (monotone cubic, Fritsch-Butland). It leaves and
+// arrives at its ports' slopes.
 function route(e) {
-  const { v, d } = e;
-  const P0 = e.a ? e.a.p : edge(d, [0, 1], TUCK);
-  const P1 = e.b ? e.b.p : edge(v, [0, -1], TUCK);
-  e.P = curve([P0, ...e.mid.map((u) => [u.x, u.y]), P1], e.a?.k ?? 0, e.b?.k ?? 0);
-  const w = (e.kind === "fade" ? d : v).life.light ? TOOL : LIFE;
+  const { v, d, sk } = e;
+  const p = [e.a ? e.a.p : edge(d, [0, 1], TUCK)];
+  for (let i = 0; i < sk.length; i += 2) p.push([sk[i], sk[i + 1]]);
+  p.push(e.b ? e.b.p : edge(v, [0, -1], TUCK));
+  e.P = curve(p, e.a?.k ?? 0, e.b?.k ?? 0);
+  e.box = box(e.P, LIFE);
+  const w = e.w;
   if (e.kind === "branch" || ((e.kind === "life" || (e.kind === "grow" && v.n.fork)) && w === LIFE)) { e.W = null; return; }
   if (e.kind === "life") { e.W = e.P.map(() => w); return; }
   const len = [0];
@@ -571,50 +764,14 @@ function curve(p, k0, k1) {
 }
 
 // ─── Crossings ─────────────────────────────────────────────────────────────
-// Every place two lines of different lives cross, away from a node both
-// end at: the more upright one goes over, the other under. Each as
-// { over, under, at, seg, angle }: `over` and `under` the indices of the
-// edges, `seg` the over one's segment there, ending at P[seg], `angle`
-// between the two there, from 0 to a right angle. A line out of a dot into
-// another life's counts as a life of its own. Segments are bucketed in a
-// grid, so this is near linear.
-function crossings(edges) {
-  const CELL = 24, grid = new Map(), out = [];
-  const segs = [];
-  edges.forEach((e, i) => {
-    for (let j = 1; j < e.P.length; j++) {
-      const a = e.P[j - 1], b = e.P[j], s = { i, j, a, b };
-      const k = segs.push(s) - 1;
-      for (let cx = Math.floor(Math.min(a[0], b[0]) / CELL); cx <= Math.floor(Math.max(a[0], b[0]) / CELL); cx++)
-        for (let cy = Math.floor(Math.min(a[1], b[1]) / CELL); cy <= Math.floor(Math.max(a[1], b[1]) / CELL); cy++) {
-          // One number a cell, exact within 786k px of the origin; past
-          // that, cells share a bucket, which costs only pairs to test.
-          const c = (cx + 32768) * 65536 + (cy + 32768);
-          (grid.get(c) ?? grid.set(c, []).get(c)).push(k);
-        }
-    }
-  });
-  const seen = new Set();
-  for (const cell of grid.values()) {
-    for (let x = 0; x < cell.length; x++) for (let y = x + 1; y < cell.length; y++) {
-      const A = segs[cell[x]], B = segs[cell[y]], ea = edges[A.i], eb = edges[B.i];
-      if (A.i === B.i || own(ea) === own(eb)) continue;
-      const p = meet(A.a, A.b, B.a, B.b);
-      if (!p) continue;
-      const shared = [ea.v, ea.d].filter((n) => n === eb.v || n === eb.d);
-      if (shared.some((n) => Math.hypot(p[0] - n.x, p[1] - n.y) < (n.n.big ? 24 : n.n.r + 10))) continue;
-      const key = `${Math.min(A.i, B.i)}:${Math.max(A.i, B.i)}:${Math.round(p[0] / 4)}:${Math.round(p[1] / 4)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const [o, u] = slope(A) <= slope(B) ? [A, B] : [B, A];
-      out.push({ over: o.i, under: u.i, at: p, seg: o.j, angle: angle(A, B) });
-    }
-  }
-  return out;
+// The cells of 24 px a segment's box touches, each as one number: exact
+// within 786k px of the origin; past that, cells share a number, which
+// costs only pairs to test.
+function cells({ a, b }, f) {
+  const CELL = 24;
+  for (let cx = Math.floor(Math.min(a[0], b[0]) / CELL); cx <= Math.floor(Math.max(a[0], b[0]) / CELL); cx++)
+    for (let cy = Math.floor(Math.min(a[1], b[1]) / CELL); cy <= Math.floor(Math.max(a[1], b[1]) / CELL); cy++) f((cx + 32768) * 65536 + (cy + 32768));
 }
-// Whose line it is, by a name: a result's is the life that finished; a
-// line out of a dot into another life's is its own.
-const own = (e) => (e.kind === "port" ? `${e.d.id}>${e.v.id}` : (e.kind === "fade" ? e.d : e.v).n.life);
 const slope = (s) => Math.abs((s.b[0] - s.a[0]) / (s.b[1] - s.a[1] || 1e-9));
 const angle = (s, t) => {
   const u = [s.b[0] - s.a[0], s.b[1] - s.a[1]], v = [t.b[0] - t.a[0], t.b[1] - t.a[1]];
@@ -628,6 +785,18 @@ function meet(p, q, r, s) {
   return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])] : null;
 }
 
+// A line's gaps: for each crossing it is under, the over line near there
+// (`near`), named; by the over line's name, then along the pair. Their
+// boxes (`bands`), and the box round them all (`reach`).
+function gaps(e) {
+  const under = [];
+  for (const [f, cs] of e.cross) for (const c of cs) if (c.under === e) under.push([f, c]);
+  if (!under.length && !e.gaps.length) return;
+  under.sort((p, q) => (p[0].key < q[0].key ? -1 : p[0].key > q[0].key ? 1 : 0));
+  e.gaps = under.map(([f, c]) => ({ over: f.key, ...near(f, c) }));
+  e.bands = e.gaps.map((g) => box(g.P, LIFE + 2 * GAP));
+  e.reach = e.bands.reduce((r, b) => [Math.min(r[0], b[0]), Math.min(r[1], b[1]), Math.max(r[2], b[2]), Math.max(r[3], b[3])], [Infinity, Infinity, -Infinity, -Infinity]);
+}
 // The over line of a crossing near where it crosses, as { P, W }: SPAN
 // along it each way. The page erases that band, GAP wider than it each
 // side, from the line under it, so the gap follows both lines and touches
@@ -652,22 +821,25 @@ function near(e, { at, seg }) {
   const Q = [...walk(seg - 1, -1).reverse(), mid, ...walk(seg, 1)];
   return { P: Q.map(([x, y]) => [x, y]), W: e.W && Q.map((q) => q[2]) };
 }
-// Each line under others on a sheet, the page's one mask for all of a
+// Each line under others is on a sheet, the page's one mask for all of a
 // sheet's bands: the first sheet where none of its bands touches another
 // line, and no other line's band touches it, so a band erases only the line
-// it was made for. Few sheets, so few masks. Each edge's sheet, or
-// undefined.
-function sheets(edges, gaps) {
-  const box = (P, r) => { const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]); return [Math.min(...xs) - r, Math.min(...ys) - r, Math.max(...xs) + r, Math.max(...ys) + r]; };
-  const lines = edges.map((e) => ({ P: e.P, box: box(e.P, LIFE) }));
-  const bands = gaps.map((G) => G.map((g) => ({ ...g, box: box(g.P, LIFE + 2 * GAP) })));
-  const apart = (a, b) => a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
-  const touches = (i, j) => bands[i].some((g) => {
-    if (apart(g.box, lines[j].box)) return false;
-    const P = lines[j].P;
+// it was made for. Few sheets, so few masks. Whether a band of line i
+// touches line j.
+const box = (P, r) => {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of P) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  return [x0 - r, y0 - r, x1 + r, y1 + r];
+};
+const apart = (a, b) => a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
+function touches(i, j) {
+  if (apart(i.reach, j.box)) return false;
+  return i.gaps.some((g, n) => {
+    if (apart(i.bands[n], j.box)) return false;
+    const P = j.P;
     for (let m = 1; m < P.length; m++) {
       const c = P[m - 1], q = P[m];
-      if (apart(g.box, [Math.min(c[0], q[0]), Math.min(c[1], q[1]), Math.max(c[0], q[0]), Math.max(c[1], q[1])])) continue;
+      if (apart(i.bands[n], [Math.min(c[0], q[0]), Math.min(c[1], q[1]), Math.max(c[0], q[0]), Math.max(c[1], q[1])])) continue;
       for (let k = 1; k < g.P.length; k++) {
         const a = g.P[k - 1], p = g.P[k], r = Math.max(g.W?.[k - 1] ?? LIFE, g.W?.[k] ?? LIFE) / 2 + GAP + LIFE / 2;
         if (meet(a, p, c, q) || close(c, q, a, r) || close(c, q, p, r) || close(a, p, c, r) || close(a, p, q, r)) return true;
@@ -675,15 +847,6 @@ function sheets(edges, gaps) {
     }
     return false;
   });
-  const on = [], out = [];
-  gaps.forEach((G, i) => {
-    if (!G.length) return;
-    let s = on.findIndex((S) => S.every((j) => !touches(i, j) && !touches(j, i)));
-    if (s < 0) s = on.push([]) - 1;
-    on[s].push(i);
-    out[i] = s;
-  });
-  return out;
 }
 // Whether point p is within r of the segment from a to b.
 function close(a, b, p, r) {
@@ -727,24 +890,31 @@ export function paths(r, at = null, ats = []) {
 // a result done or not. Solid, so nothing shows through anything.
 export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#e0975c", green: "#86ad87", red: "#cc7d74" };
 // A project's nodes laid out (by its `composer`, as `layOut`): where each
-// is (`at`), how far the project reaches, across from `x0` to `x1` and down
-// to `y1`, any dots it had to misplace (`misplaced`), and each edge's line
-// as drawn, keyed "from>to": its points and widths, sheet, gaps, colour,
-// whether it is dashed, and its `paths` as laid out. Dashed into what is
+// is (`at`), in the project's own frame, with y from its top row and the
+// present row at `y0`; how far it reaches, across from `x0` to `x1` and
+// down to `y1`; any dots it had to misplace (`misplaced`); and each edge's
+// line as drawn, keyed "from>to": its points and widths, sheet, gaps,
+// colour, whether it is dashed, and its `paths` as laid out, kept from the
+// composer's last project while those are the same. Dashed into what is
 // planned, but for a solid one's line from its own leg. A line takes its
 // life's colour and keeps it: a life's own line and its start the colour
 // into the dot it reaches, an old version's faint, a result how its life
 // ended.
 export function project(ns, composer = new Composer()) {
-  const { misplaced, at, edges } = layOut(ns, composer), by = new Map(ns.map((n) => [n.id, n]));
-  let x0 = Infinity, x1 = -Infinity, y1 = 0;
+  const { misplaced, at, y0, edges } = layOut(ns, composer), by = new Map(ns.map((n) => [n.id, n]));
+  let x0 = Infinity, x1 = -Infinity, y1 = y0;
   for (const n of ns) { const q = at.get(n.id); x0 = Math.min(x0, q.x - n.lo); x1 = Math.max(x1, q.x + n.hi); y1 = Math.max(y1, q.y + n.along / 2); }
   const planned = (id) => by.get(id).kind === "planned";
   const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
   const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
+  const was = composer.drawn, drawn = new Map();
   const lines = edges.map((e) => {
-    const r = { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
-    return [`${e.from}>${e.to}`, Object.assign(r, paths(r))];
+    const p = was.get(e.key), r = { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
+    const kept = p && p.P === r.P && p.W === r.W && p.gaps === r.gaps && p.dashed === r.dashed;
+    const line = kept && p.sheet === r.sheet && p.colour === r.colour ? p : Object.assign(r, kept ? { d: p.d, mid: p.mid, s: p.s, f: p.f } : paths(r));
+    drawn.set(e.key, line);
+    return [e.key, line];
   });
-  return { at, lines, x0, x1, y1, misplaced };
+  composer.drawn = drawn;
+  return { at, y0, lines, x0, x1, y1, misplaced };
 }
