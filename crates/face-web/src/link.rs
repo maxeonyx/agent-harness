@@ -24,7 +24,7 @@
 //! **Cost.** Each link's [`Cost`] is in `/view`: bytes and steps shipped,
 //! live bytes, rows held, and wants heard.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -86,6 +86,9 @@ struct Link {
     /// Whether it states what it shows: until it has, `focus` is `None` and
     /// nothing is shipped.
     states: bool,
+    /// Whether its rows are folded: a tab that states what it shows and
+    /// draws a folded root's summary (`&folds`).
+    folds: bool,
     focus: Option<Focus>,
     /// The want the next step answers.
     wanted: Option<u64>,
@@ -117,6 +120,7 @@ impl<S: Source> Face<S> {
         let reader = WebSocket::from_raw_socket(stream, Role::Server, None);
         let mut tab = WebSocket::from_raw_socket(writer, Role::Server, None);
         let states = request.query("focus").is_some();
+        let folds = states && request.query("folds").is_some();
         let cost = Arc::new(Cost {
             replica,
             focus: Mutex::new(None),
@@ -129,6 +133,7 @@ impl<S: Source> Face<S> {
         let mut link = Link {
             replica,
             states,
+            folds,
             focus: None,
             wanted: None,
             publisher: match (request.query("hold"), states) {
@@ -294,7 +299,13 @@ impl<S: Source> Face<S> {
             .as_ref()
             .is_some_and(|p| Arc::ptr_eq(p, &shown));
         if moved || link.wanted.is_some() {
-            let rows = cut(&shown.rows, link.focus.as_ref());
+            let rows = match &link.focus {
+                Some(focus) if link.folds => {
+                    let open = shown.folds.reopened(&self.read(), focus);
+                    folded(&shown, focus, &open)
+                }
+                focus => cut(&shown.rows, focus.as_ref()),
+            };
             link.cost.rows.store(rows.len() as u64, Ordering::Relaxed);
             let view = View {
                 as_of: shown.as_of,
@@ -402,6 +413,27 @@ fn cut(rows: &BTreeMap<FaceKey, FaceRow>, focus: Option<&Focus>) -> BTreeMap<Fac
             _ => true,
         })
         .map(|(key, row)| (*key, row.clone()))
+        .collect()
+}
+
+/// The rows a tab that folds is sent: [`cut`]'s, but for the rows of the
+/// tasks folded away and not `open` to it, and each folded root's summary
+/// in place of its own task row.
+fn folded(shown: &Shown, focus: &Focus, open: &BTreeSet<TaskId>) -> BTreeMap<FaceKey, FaceRow> {
+    let away = |task: &TaskId| shown.folds.of.get(task).filter(|root| !open.contains(*root));
+    (shown.rows.iter())
+        .filter_map(|(key, row)| match key {
+            FaceKey::Detail(task) if focus.task != Some(*task) => None,
+            FaceKey::Task(task) if away(task) == Some(task) => {
+                Some((*key, shown.summaries.get(key).unwrap_or(row).clone()))
+            }
+            FaceKey::Task(task) | FaceKey::Legs(task) | FaceKey::Detail(task)
+                if away(task).is_some() =>
+            {
+                None
+            }
+            _ => Some((*key, row.clone())),
+        })
         .collect()
 }
 

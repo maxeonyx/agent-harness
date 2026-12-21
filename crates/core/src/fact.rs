@@ -158,6 +158,13 @@ pub enum Fact {
     /// the rest of this record says. A face puts one in every record it acts
     /// in, so what he had seen is a fact, kept with the act.
     Seen(Time),
+    /// A finished task was on Max's screen while he was there: its node
+    /// drawn finished, legibly, in view of a face he was using, or its card
+    /// open. Said by a face, about the tasks its rows mark as not shown
+    /// yet; the brain keeps the earliest since the task last finished
+    /// ([`crate::state::State::shown`]), which decides when finished work
+    /// folds ([`crate::attention::Folds`]).
+    Shown(TaskId),
     /// Max's words before they are a delivery.
     Draft(DeliveryId, DraftEvent),
     /// A word earlier builds said, which this one reads and ignores.
@@ -281,7 +288,7 @@ impl Fact {
                 prepared: _,
             } => {}
             Fact::Reach { limb: _, reach: _ } => {}
-            Fact::Face(_) | Fact::Seen(_) => {}
+            Fact::Face(_) | Fact::Seen(_) | Fact::Shown(_) => {}
             Fact::Draft(_, event) => match event {
                 DraftEvent::Text(text) | DraftEvent::Send { text, .. } => values.push(*text),
                 DraftEvent::Opened { session: _, at: _ } | DraftEvent::Discarded => {}

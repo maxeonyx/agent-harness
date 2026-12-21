@@ -3,8 +3,9 @@
 //!
 //! Ids are sent as strings: JSON numbers cannot hold them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use harness_core::attention::Folds;
 use harness_core::call::{Caller, Outcome as CallOutcome, Owner};
 use harness_core::context::EntryId;
 use harness_core::context::{Began, Dep, Legs};
@@ -442,8 +443,62 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
             "output": u.output,
         })),
         "outcome": outcome,
+        // Finished, and not yet on Max's screen: the page says `Shown` of
+        // it once it is.
+        "unshown": t.outcome().is_some() && state.shown(t.id).is_none(),
         "waiting": state.waiting_on(t.id).map(|w| waiting(state, &w)),
     })
+}
+
+/// Each folded root's summary, for a tab whose rows are folded: its task
+/// row, and `fold`, what the fold stands for. `tasks`, how many it folds;
+/// `last`, when the last of them finished; `new`, folded unshown; `on`,
+/// the legs outside it that its legs depend on; and `ends`, its legs that
+/// legs outside it depend on, which the page draws as edges to it.
+pub fn summaries(
+    state: &State,
+    folds: &Folds,
+    rows: &BTreeMap<FaceKey, RowValue>,
+) -> BTreeMap<FaceKey, RowValue> {
+    let mut on: BTreeMap<TaskId, BTreeSet<String>> = BTreeMap::new();
+    let mut ends: BTreeMap<TaskId, BTreeSet<String>> = BTreeMap::new();
+    for t in state.tasks() {
+        let Some(legs) = state.legs(t.id) else {
+            continue;
+        };
+        let mine = folds.of.get(&t.id);
+        for l in &legs.legs {
+            for dep in &l.on {
+                let Dep::Leg { leg, .. } = dep else { continue };
+                let theirs = folds.of.get(&leg.task);
+                if mine == theirs {
+                    continue;
+                }
+                if let Some(root) = mine {
+                    on.entry(*root).or_default().insert(leg.to_string());
+                }
+                if let Some(root) = theirs {
+                    ends.entry(*root).or_default().insert(leg.to_string());
+                }
+            }
+        }
+    }
+    (folds.roots.iter())
+        .filter_map(|(root, fold)| {
+            let Some(RowValue::Task(row)) = rows.get(&FaceKey::Task(*root)) else {
+                return None;
+            };
+            let mut row = row.clone();
+            row["fold"] = json!({
+                "tasks": fold.tasks,
+                "last": fold.last.0,
+                "new": fold.new,
+                "on": on.remove(root).unwrap_or_default(),
+                "ends": ends.remove(root).unwrap_or_default(),
+            });
+            Some((FaceKey::Task(*root), RowValue::Task(row)))
+        })
+        .collect()
 }
 
 /// What only a task's card shows of it: its sheet, the replies Max's Stop
@@ -921,6 +976,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         },
         Fact::Person(p) => format!("{} is known by {} handles", p.name, p.handles.len()),
         Fact::Seen(at) => format!("as seen at {at}"),
+        Fact::Shown(task) => format!("{} was on Max's screen", name(*task)),
         Fact::Draft(id, event) => {
             use harness_core::draft::DraftEvent as E;
             match event {

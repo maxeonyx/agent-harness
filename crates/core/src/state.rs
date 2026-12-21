@@ -143,6 +143,10 @@ pub struct State {
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
     /// The replicas the brain accepted as Max's faces.
     faces: OrdSet<ReplicaId>,
+    /// When each finished task was first on Max's screen since it last
+    /// finished ([`Fact::Shown`]), and when a face first said any was.
+    shown: OrdMap<TaskId, Timestamp>,
+    showing: Option<Timestamp>,
     drafts: OrdMap<DeliveryId, Draft>,
     /// Every value a kept record carried, so a later fact may name it
     /// without carrying it again. A value only a collected record carried
@@ -1052,6 +1056,17 @@ impl State {
             }
             Fact::Seen(_) => {}
             Fact::Unknown(_) => self.unknown += 1,
+            Fact::Shown(task) => {
+                let t = self.tasks.get(task).ok_or(Rejected::Unknown)?;
+                // Said of a task that has since gone on again, it says
+                // nothing of how it ends next.
+                if matches!(t.life, Life::Done { .. })
+                    && self.shown.get(task).is_none_or(|at| *at < t.since)
+                {
+                    self.shown.insert(*task, record.at);
+                }
+                self.showing.get_or_insert(record.at);
+            }
             // A sign-in may be another account, whose limit is its own: if
             // it is limited too, its first refused request says so again.
             Fact::SignedIn => {
@@ -1152,6 +1167,7 @@ impl State {
                 )
                 | Fact::Focus(_)
                 | Fact::Seen(_)
+                | Fact::Shown(_)
                 | Fact::Draft(..)
                 | Fact::Described { .. }
                 | Fact::Workdir { .. } => false,
@@ -1241,7 +1257,7 @@ impl State {
                     matches!(call.caller, Caller::Max { .. })
                 }
                 Fact::Call(_, CallEvent::Abandon | CallEvent::Backgrounded) => true,
-                Fact::Focus(_) | Fact::Seen(_) | Fact::Draft(..) => true,
+                Fact::Focus(_) | Fact::Seen(_) | Fact::Shown(_) | Fact::Draft(..) => true,
                 Fact::Page(..) | Fact::Feedback(..) => false,
                 Fact::Role(_) | Fact::Limb(_) | Fact::Ranking(_) | Fact::Unknown(_) => true,
                 Fact::Launched(_)
@@ -3091,6 +3107,20 @@ impl State {
     /// Whether the brain accepted `replica` as one of Max's faces.
     pub fn is_face(&self, replica: ReplicaId) -> bool {
         self.faces.contains(&replica)
+    }
+
+    /// When a finished task counts as first shown to Max since it last
+    /// finished: the earliest [`Fact::Shown`] of it since then, or when it
+    /// finished, if that was before any face first said `Shown`, since
+    /// nothing could say so of it then. `None` while it runs, and while
+    /// it is not shown.
+    pub fn shown(&self, task: TaskId) -> Option<Timestamp> {
+        let t = self.tasks.get(&task)?;
+        if !matches!(t.life, Life::Done { .. }) {
+            return None;
+        }
+        (self.shown.get(&task).filter(|at| **at >= t.since).copied())
+            .or_else(|| self.showing.filter(|first| t.since < *first).map(|_| t.since))
     }
 
     /// The task whose page `task` works on: its nearest ancestor that is
