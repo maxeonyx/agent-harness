@@ -749,6 +749,13 @@ impl<S: Source> Face<S> {
                         None => http::not_found(&mut stream),
                     };
                 }
+                // A tab on a build before versions came inline reads them
+                // here on each head move: it is told none, rather than
+                // failing, until it reloads onto this build. Deleted once
+                // this build has been live through one relaunch.
+                if path.starts_with("/versions/") {
+                    return http::respond(&mut stream, "application/json", b"{}", Body::Output);
+                }
                 http::not_found(&mut stream)
             }
         }
