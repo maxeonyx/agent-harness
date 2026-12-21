@@ -110,8 +110,8 @@ const steps = [
   ["stopped: Max's turn", () => { chat.set("max"); chat.offer(["max"]); }],
   ["Interrupt on Max's turn", () => chat.offer(["max", "interrupt"])],
   ["dictating, voice swelling", async () => { chat.offer(["max"]); for (let k = 0; k < 40; k++) { chat.hear(.5 + .5 * Math.sin(k / 2)); await sleep(50); } chat.hear(null); }],
-  ["running again, docked small", async () => { chat.set("streaming"); chat.offer(["max", "stop"]); for (let k = 0; k <= 12; k++) { chat.scaled(1 - k / 12 * (1 - 72 / 128)); await sleep(60); } }],
-  ["undocked", async () => { for (let k = 12; k >= 0; k--) { chat.scaled(1 - k / 12 * (1 - 72 / 128)); await sleep(60); } }],
+  ["running again, docked small", async () => { chat.set("streaming"); chat.offer(["max", "stop"]); for (let k = 0; k <= 12; k++) { chat.scaled(1 - k / 12 * (1 - 96 / 128)); await sleep(60); } }],
+  ["undocked", async () => { for (let k = 12; k >= 0; k--) { chat.scaled(1 - k / 12 * (1 - 96 / 128)); await sleep(60); } }],
   ["map zoomed in and out", async () => { for (let k = 0; k <= 30; k++) { map.camera(170, 150, 1 + Math.sin(k / 30 * Math.PI) * 1.5); await sleep(40); } }],
 ];
 window.run = async () => {

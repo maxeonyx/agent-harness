@@ -121,7 +121,7 @@ async function dots(dev, code) {
   const t = await tab(dev, code, false, "?still");
   await wait(2500);
   const quiet = await evaluate(t.S, "__gl.clears = 0; new Promise((r) => setTimeout(() => r(__gl.clears), 1000))");
-  const after = await evaluate(t.S, `(() => { const s = sessions[0]; __gl.clears = 0; dress(s, s.letter, s.hollow, 4);
+  const after = await evaluate(t.S, `(() => { const s = sessions[0]; __gl.clears = 0; dress(s, s.mark ?? s.letter, s.hollow, 4);
     return new Promise((r) => setTimeout(() => r(__gl.clears), 500)); })()`);
   await send("Target.closeTarget", { targetId: t.targetId });
   return { quiet, after };
