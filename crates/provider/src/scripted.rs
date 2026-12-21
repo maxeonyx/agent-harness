@@ -24,6 +24,9 @@
 //! tool NAME [JSON]      a tool use, with that input (`{}` if none); more
 //!                       `tool NAME JSON` after it are in the same response
 //! long N                a reply of N lines
+//! markdown N            a reply of N blocks of Markdown, a line at a
+//!                       time: a heading, a paragraph, a list, code and a
+//!                       quote in turn
 //! vary TEXT             TEXT and which time this request was asked, so a
 //!                       retry gives other words; the turn ends
 //! error STATUS [TEXT]   the request is refused with that HTTP status
@@ -71,8 +74,8 @@ pub fn scripted() -> Model {
 }
 
 /// The verbs a script line may start with.
-const VERBS: [&str; 8] = [
-    "say", "tool", "long", "vary", "error", "limit", "fail", "drop",
+const VERBS: [&str; 9] = [
+    "say", "tool", "long", "markdown", "vary", "error", "limit", "fail", "drop",
 ];
 
 /// How much of each tool result a used-up script's reply quotes.
@@ -144,6 +147,19 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
                 .map(|i| format!("Line {i} of {n} of a long scripted reply.\n"))
                 .collect();
             events.text(&lines.concat(), "\n", "end_turn");
+        }
+        "markdown" => {
+            let n: usize = rest.parse().unwrap_or(20);
+            let blocks: Vec<String> = (1..=n)
+                .map(|i| match i % 5 {
+                    1 => format!("## Part {i} of {n}\n"),
+                    2 => format!("Block {i} of {n} is a paragraph,\nwritten over\nthree lines.\n"),
+                    3 => format!("- block {i}, a list\n- of three\n- items\n"),
+                    4 => format!("```\nblock {i}: code\nof three\nlines\n```\n"),
+                    _ => format!("> Block {i} of {n},\n> a quote.\n"),
+                })
+                .collect();
+            events.text(&blocks.join("\n"), "\n", "end_turn");
         }
         "error" => {
             let (status, text) = rest.split_once(' ').unwrap_or((rest, "scripted error"));

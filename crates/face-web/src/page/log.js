@@ -1,4 +1,4 @@
-import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
+import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
 import { byId, detailOf, glyph, isDone, look, mandateOf, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
@@ -8,6 +8,7 @@ import { layer, session } from "./blobs.js";
 import { controlsOf, halt } from "./actions.js";
 import { aim } from "./hints.js";
 import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
+import { streamed } from "./streamed.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
 // The open card's log, or null: what it has drawn, and everything it holds
@@ -30,15 +31,23 @@ export function openLog(id, at, exact = false) {
   const soon = new IntersectionObserver((seen) => {
     for (const s of seen) if (s.isIntersecting) { soon.unobserve(s.target); for (const img of s.target.waiting) img.src = img.dataset.src; s.target.waiting = []; }
   }, { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
+  // The log's live end: whether it is within a screen of the view (`near`:
+  // the reply being written is drawn), and whether it is in it (`seeing`:
+  // what lands is not counted as new).
+  const tail = el("div", "tail");
+  const nearEnd = watching(1, (_, near) => { if (logState?.tail !== tail) return; logState.near = near; if (near) logState.model?.redraw(); });
+  const atTail = watching(0, (_, on) => { if (logState?.tail !== tail) return; logState.seeing = on; if (on) unseen(logState, 0); });
   logState = {
     id, at, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
     pieces: same?.pieces ?? new Map(), whole: same?.whole ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
-    model: null, calls: new Set(), tail: undefined, abort, inSight, nearby, soon,
+    model: null, calls: new Set(), tail, near: true, seeing: true, unseen: 0, abort, inSight, nearby, soon, nearEnd, atTail,
     cuts: new ResizeObserver((seen) => {
       for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
     }),
   };
-  logEl.replaceChildren();
+  logEl.replaceChildren(tail);
+  nearEnd.observe(tail);
+  atTail.observe(tail);
   logEl.classList.toggle("exact", exact);
   return logState;
 }
@@ -57,10 +66,12 @@ export function closeLog(all = true) {
   if (!s) return;
   logState = null;
   s.abort.abort();
-  for (const o of [s.inSight, s.nearby, s.cuts, s.soon]) o.disconnect();
+  for (const o of [s.inSight, s.nearby, s.cuts, s.soon, s.nearEnd, s.atTail]) o.disconnect();
   clearTimeout(s.model?.timer);
   s.watchers.clear();
   if (all) s.pieces.clear();
+  news.hidden = true;
+  spoken.replaceChildren();
 }
 
 // ─── Pages: a context read and drawn a screenful at a time ───────────────
@@ -112,8 +123,7 @@ async function openLive(s, t, head) {
   if (from > 0) { const g = gap(of, 0, from, from * GUESS); of.parts.push(g); into.append(g.el); }
   of.parts.push(page);
   into.append(drawPage(page, t));
-  const tail = $(".tail", logEl);
-  stick(() => { if (tail) tail.before(into); else logEl.append(into); });
+  stick(() => s.tail.before(into));
   watchPage(page);
   s.live = of;
   drawCuts(s, t);
@@ -156,6 +166,7 @@ function appendLive(s, of, entries, t) {
     page.to++;
     const chunk = drawChunk(page, page.entries.length - 1, t);
     before.after(chunk);
+    if (!s.seeing && e.role === "assistant") unseen(s, s.unseen + 1);
   }
   watchPage(page);
   drawCuts(s, t);
@@ -361,9 +372,7 @@ export async function renderLog(t) {
   }
   stick(() => {
     try { renderTail(s, t); } catch (err) {
-      const tail = $(".tail", logEl);
-      s.tail = undefined;
-      tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err));
+      s.tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err));
     }
   });
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t);
@@ -603,10 +612,8 @@ function entry(s, into, e, _index, t, parent, only) {
         // own, one row like a tool call's, opened to all of it.
         const carried = text.match(/^What you carried:\n\n([\s\S]*)$/);
         if (!carried) { into.append(note(text)); return; }
-        const detail = el("div", "detail");
-        detail.append(markdown(carried[1]));
         const card = el("div", "fold one");
-        card.append(foldRow("Carried", firstLine(carried[1]), "", detail));
+        card.append(foldRow("Carried", firstLine(carried[1]), "", () => [markdown(carried[1])]));
         into.append(card);
       } else if (who.by === "brief" || who.by === "mandate") {
         if (!run) {
@@ -628,14 +635,10 @@ function entry(s, into, e, _index, t, parent, only) {
       (s.group ? s.group.el : into).append(d);
     } else if (b.type === "text") {
       closeGroup(s);
-      const p = markdown(b.text || "");
+      const p = cited(markdown(b.text || ""));
       p.classList.add("entry");
-      for (const a of p.querySelectorAll('a[title^="cite: "]')) { a.className = "cite"; a.title = a.title.slice(6); }
-      const shown = p.cloneNode(true);
-      $(".raw-toggle", shown).remove();
-      const html = shown.innerHTML;
       const copy = icon("copy", "copy", "Copy");
-      copy.onclick = () => copied(copy, b.text || "", html);
+      copy.onclick = () => copied(copy, b.text || "");
       p.append(copy);
       into.append(p);
     } else if (b.type === "tool_use" || b.type === "server_tool_use") {
@@ -682,10 +685,7 @@ function rootBody(d, text, tools) {
   }
   for (const { name, description = "", input_schema, ...rest } of tools) {
     const [first, ...more] = description.split("\n");
-    const detail = el("div", "detail");
-    if (more.join("").trim()) detail.append(markdown(more.join("\n")));
-    detail.append(params(input_schema || rest));
-    d.append(foldRow(name, first, "", detail));
+    d.append(foldRow(name, first, "", () => [...(more.join("").trim() ? [markdown(more.join("\n"))] : []), params(input_schema || rest)]));
   }
 }
 // A tool's parameters, each by its name and what it is for, a list of
@@ -714,12 +714,20 @@ function fold(...head) {
   d.append(h);
   return d;
 }
-function foldRow(name, summary, glimpse, detail) {
-  const row = el("div", "row"), line = el("div", "line");
+// A row of such a block: its name and summary, opened (`row.open(true)`)
+// to what `build` makes, which is made as it opens and let go as it closes,
+// so a chat costs what it shows; opened again while open, it is made anew.
+function foldRow(name, summary, glimpse, build) {
+  const row = el("div", "row"), line = el("div", "line"), detail = el("div", "detail");
   line.append(el("span", "tool", name));
   // The summary says what the call is for; its arguments are one click further.
   line.append(summary ? el("span", "sum", summary) : el("span", "gist", glimpse));
-  line.onclick = () => row.classList.toggle("expanded");
+  row.open = (on) => {
+    row.classList.toggle("expanded", on);
+    if (logState) unwatch(logState, detail);
+    detail.replaceChildren(...(on ? build() : []));
+  };
+  line.onclick = () => row.open(!row.classList.contains("expanded"));
   row.append(line, detail);
   return row;
 }
@@ -849,9 +857,19 @@ function quiet(text, plain) {
   });
   return q;
 }
+// A passage's citations as the links they are.
+function cited(root) {
+  for (const a of root.querySelectorAll('a[title^="cite: "]')) { a.className = "cite"; a.title = a.title.slice(6); }
+  return root;
+}
 // What Max copies: the Markdown as plain text, and as rich text where it
-// is pasted somewhere that takes it.
-async function copied(button, text, html) {
+// is pasted somewhere that takes it, the passage's HTML made from its
+// Markdown as he copies it.
+async function copied(button, text) {
+  const passage = document.createElement("template");
+  passage.innerHTML = proseHtml(text);
+  cited(passage.content);
+  const html = passage.innerHTML;
   const item = window.ClipboardItem && new ClipboardItem({
     "text/plain": new Blob([text], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }),
   });
@@ -899,9 +917,11 @@ function toolRow(s, b, t) {
   const name = b.name === "background" ? `${input.tool} ↷` : b.name;
   const said = input.summary ?? inner.summary;
   const summary = typeof said === "string" ? said : "";
-  const detail = el("div", "detail");
-  detail.append(readable(unsummarised(input, b.name === "background")));
-  const row = foldRow(name, summary, gist(inner), detail);
+  // Opened: its input, then what came of it as far as it has come.
+  const r = { b, inner, results: new Map(), open: new Set(), found: null, live: null, res: null, v: 0 };
+  const row = r.row = foldRow(name, summary, gist(inner), () => [
+    readable(unsummarised(input, b.name === "background")), ...(r.found ? [r.found()] : []), ...(r.live ? [r.live] : []), ...(r.res?.() ?? []),
+  ]);
   const line = $(".line", row);
   // A compaction call has no result: the context it would go to is gone.
   const compact = b.name.startsWith("compact");
@@ -922,7 +942,7 @@ function toolRow(s, b, t) {
     row.members = el("div", "members");
     row.append(row.members);
   }
-  s.rows.set(b.id, { row, b, inner, results: new Map(), open: new Set() });
+  s.rows.set(b.id, r);
   fillMembers(s, b.id);
   return row;
 }
@@ -940,14 +960,17 @@ function served(s, b) {
   st.className = `st${failed ? " bad" : ""}`;
   st.textContent = failed ? "Failed" : "✓";
   const found = Array.isArray(c) ? c.filter((x) => x.url) : c?.url ? [{ url: c.url, title: c.content?.title }] : [];
-  const out = el("div", "io found");
-  if (failed) out.textContent = c.error_code;
-  for (const x of found) {
-    const a = el("a", null, x.title || x.url);
-    a.href = x.url; a.target = "_blank"; a.rel = "noopener";
-    const li = el("div"); li.append(a, el("span", "host", ` ${new URL(x.url).host}${x.page_age ? `, ${x.page_age}` : ""}`)); out.append(li);
-  }
-  $(".detail", r.row).append(out);
+  r.found = () => {
+    const out = el("div", "io found");
+    if (failed) out.textContent = c.error_code;
+    for (const x of found) {
+      const a = el("a", null, x.title || x.url);
+      a.href = x.url; a.target = "_blank"; a.rel = "noopener";
+      const li = el("div"); li.append(a, el("span", "host", ` ${new URL(x.url).host}${x.page_age ? `, ${x.page_age}` : ""}`)); out.append(li);
+    }
+    return out;
+  };
+  if (r.row.classList.contains("expanded")) r.row.open(true);
 }
 // Consecutive text blocks read as one passage: a cited answer comes as
 // many small blocks, each cited one followed by links to its sources.
@@ -975,27 +998,50 @@ function fillMembers(s, toolUse, started = view.tasks.filter((x) => x.started_by
   if (!r?.row.members) return;
   const members = started.toSorted(order);
   const partOf = (m) => r.results.has(m.name) ? m.name : shortName(m);
-  const key = JSON.stringify([members.map((m) => [m.id, look(m).cls, glyph(m), shortName(m)]), [...r.results.keys()], [...r.open]]);
-  if (r.row.members.dataset.key === key) return;
-  r.row.members.dataset.key = key;
+  const drawn = (m) => [m.id, look(m).cls, glyph(m), shortName(m)];
   const working = members.filter((m) => !isDone(m) && !r.results.has(partOf(m)));
   const named = new Set(members.map(partOf));
-  const lines = [
-    ...members.filter((m) => !working.includes(m)).map((m) => memberLine(r, partOf(m), m)),
-    ...[...r.results.keys()].filter((n) => !named.has(n)).map((n) => memberLine(r, n, null)),
-  ];
-  const pills = el("div", "chips");
-  pills.append(...working.map(chip));
-  r.row.members.replaceChildren(...lines, ...(working.length > 0 ? [pills] : []));
+  // Each line by what it shows, so only what changed is drawn again.
+  const told = (name) => r.results.has(name) ? r.v : null;
+  reconcile(r.row.members, [
+    ...members.filter((m) => !working.includes(m)).map((m) => [JSON.stringify([drawn(m), partOf(m), told(partOf(m))]), () => memberLine(r, partOf(m), m)]),
+    ...[...r.results.keys()].filter((n) => !named.has(n)).map((n) => [JSON.stringify([n, told(n)]), () => memberLine(r, n, null)]),
+    ...(working.length > 0 ? [[JSON.stringify(working.map(drawn)), () => { const pills = el("div", "chips"); pills.append(...working.map(chip)); return pills; }]] : []),
+  ]);
+}
+// `into`'s children made those `want` names, in order, each `[key, make]`:
+// a child drawn under its key stays as it is, `make` draws one only for a
+// key not drawn, and a child whose key is gone goes.
+function reconcile(into, want) {
+  const had = new Map([...into.children].map((c) => [c.key, c])), times = new Map();
+  let at = into.firstElementChild;
+  for (const [named, make] of want) {
+    // The same key twice (the same words sent twice) is two children.
+    const n = times.get(named) ?? 0, key = `${named}#${n}`;
+    times.set(named, n + 1);
+    let c = had.get(key);
+    had.delete(key);
+    if (!c) { c = make(); c.key = key; }
+    if (c === at) at = at.nextElementSibling;
+    else into.insertBefore(c, at);
+  }
+  for (const c of had.values()) c.remove();
 }
 function memberLine(r, name, m) {
   const said = r.results.get(name);
   const d = el("div", `member${r.open.has(name) ? " open" : ""}${said === undefined ? "" : " has"}`);
   const line = el("div", "line");
   line.append(m ? chip(m) : el("span", "tool", name), el("span", "gist", said === undefined ? "" : firstLine(said)));
-  if (said !== undefined) line.onclick = (e) => { if (e.target.closest("a")) return; if (!r.open.delete(name)) r.open.add(name); d.classList.toggle("open"); };
   d.append(line);
-  if (said !== undefined) d.append(holes(markdown(said), r.entry));
+  if (said === undefined) return d;
+  // Its words are drawn as it opens, and let go as it closes.
+  const open = (on) => {
+    d.classList.toggle("open", on);
+    if (on) d.append(holes(markdown(said), r.entry));
+    else $(":scope > .prose", d)?.remove();
+  };
+  line.onclick = (e) => { if (e.target.closest("a")) return; if (!r.open.delete(name)) r.open.add(name); open(r.open.has(name)); };
+  if (r.open.has(name)) open(true);
   return d;
 }
 const firstLine = (text) => text.split("\n").map((l) => l.replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "")).find((l) => l.trim()) || "";
@@ -1102,17 +1148,15 @@ function ended(row, how) {
 function result(s, b, stopped, e) {
   const r = s.rows.get(b.tool_use_id);
   if (!r) return;
-  for (const old of r.row.querySelectorAll(".res")) old.remove();
+  // A result drawn again (a move back, Show all) replaces the one before.
+  $(":scope > .line > .res", r.row)?.remove();
   // A call watched live folds when it settles, so its output does not stay in the chat.
-  if (r.row.classList.contains("live") || r.row.classList.contains("watched")) r.row.classList.remove("live", "watched", "expanded");
+  const watched = r.row.classList.contains("live") || r.row.classList.contains("watched");
+  r.row.classList.remove("live", "watched");
+  r.live = null;
   const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.type === "text" ? x.text : `[${x.type}]`).join("\n");
   const failed = b.is_error && !stopped;
   ended(r.row, stopped ? "stopped" : failed ? "failed" : "completed");
-  const detail = $(".detail", r.row);
-  const fields = parse(text);
-  const out = holes(fields && typeof fields === "object" ? readable(fields) : el("div", "io", text), e);
-  out.classList.add("res");
-  if (failed) out.classList.add("err");
   const path = r.inner.path;
   if (r.b.name === "read" && path && /\.(md|markdown|svg|html?)$/i.test(path) && !b.is_error) {
     const raw = text.split("\n").map((l) => l.replace(/^\s*\d+[\t│|:] ?/, "")).join("\n");
@@ -1123,9 +1167,17 @@ function result(s, b, stopped, e) {
   // A spawn's result is its agents' parts, each in its agent's line, drawn
   // again with what this result holds.
   const byAgent = r.b.name === "spawn" && !failed ? parts(b.content, new Set(memberNames(r.inner))) : null;
-  if (byAgent) { r.results = byAgent; r.entry = e; r.row.members.dataset.key = ""; fillMembers(s, b.tool_use_id); return; }
-  for (const x of Array.isArray(b.content) ? b.content : []) if (x.type === "image") detail.append(image(x.source, "res", r.row));
-  detail.append(out);
+  if (byAgent) { r.results = byAgent; r.entry = e; r.v++; r.res = null; fillMembers(s, b.tool_use_id); }
+  else {
+    r.res = () => {
+      const fields = parse(text);
+      const out = holes(fields && typeof fields === "object" ? readable(fields) : el("div", "io", text), e);
+      out.classList.add("res");
+      if (failed) out.classList.add("err");
+      return [...(Array.isArray(b.content) ? b.content : []).filter((x) => x.type === "image").map((x) => image(x.source, "res")), out];
+    };
+  }
+  r.row.open(!watched && r.row.classList.contains("expanded"));
 }
 // The names of the members a spawn's input starts: its forks, resumes and
 // fresh agents by role, or, in a record from before, its one list of tasks.
@@ -1136,12 +1188,11 @@ function memberNames(input) {
 }
 // An image of the log, from where the face serves it, sized before it
 // comes so the log does not move when it does. It is fetched only once it
-// is about to be seen: once `near` (the image itself, or the folded tool
-// call it is in, one tap from showing it) is within `ahead` screens of the view.
-// One that fails keeps its room, and is fetched again once the device is
-// back online.
-// The open log's `soon` watches where each waits.
-function image(source, cls, near) {
+// is about to be seen, within `ahead` screens of the view (one in a tool's
+// result is drawn only once its row is opened). One that fails keeps its
+// room, and is fetched again once the device is back online.
+// The open log's `soon` watches each.
+function image(source, cls) {
   const img = el("img", cls);
   if (source?.width !== undefined) { img.width = source.width; img.height = source.height; img.style.aspectRatio = `${source.width} / ${source.height}`; }
   img.dataset.src = source?.url ?? "";
@@ -1149,9 +1200,8 @@ function image(source, cls, near) {
     fail("loading a picture the brain holds", `${img.dataset.src} did not load`);
     addEventListener("online", () => { img.src = img.dataset.src; }, { once: true });
   };
-  const at = near ?? img;
-  at.waiting = [...(at.waiting ?? []), img];
-  theLog().soon.observe(at);
+  img.waiting = [img];
+  theLog().soon.observe(img);
   return img;
 }
 // A tool's input, or a result that is data, as it reads: each field by its
@@ -1206,10 +1256,9 @@ function viewFile(path, content, e) {
 }
 
 // What is not in the context yet: what is streaming now, what Max sent that
-// the agent has not read, how it went wrong.
+// the agent has not read, how it went wrong. Each part is drawn once, by
+// what it shows (`reconcile`), so a part already drawn stays as it is.
 function renderTail(s, t) {
-  let tail = $(".tail", logEl);
-  if (!tail) { tail = el("div", "tail"); logEl.append(tail); }
   if (s.rows.size) {
     const by = new Map();
     for (const x of view.tasks) if (x.started_by != null) (by.get(x.started_by) ?? by.set(x.started_by, []).get(x.started_by)).push(x);
@@ -1220,7 +1269,7 @@ function renderTail(s, t) {
   for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
     if (c.children.length || c.use == null) continue;
     const r = s.rows.get(c.use);
-    if (r && c.status === "running") followCall(s, c, r.row);
+    if (r && c.status === "running") followCall(s, c, r);
   }
   const { pending, settled } = detailOf(t.id);
   // Settled, and not read yet: each row says how it ended at once.
@@ -1230,30 +1279,26 @@ function renderTail(s, t) {
   }
   drawCuts(s, t);
   const parts = [];
-  if (t.waiting?.kind === "model") parts.push(followModel(s, t.waiting.call));
+  if (t.waiting?.kind === "model") { const holder = followModel(s, t.waiting.call); parts.push([`model ${t.waiting.call}`, () => holder]); }
   else stopModel(s);
   showBlob(t);
   // Not read yet: dashed, until the request that reads it.
   for (const p of pending) {
-    const when = `${clock(p.at)}${p.from ? `, from ${p.from}` : ""}, not read yet`;
-    const words = p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words");
-    if (p.id) words.append(moves([["undo", "Take back", "Take these words back before it reads them: they go back into your draft", () => takeBack(t.id, p.id, p.content)]]));
-    parts.push(words);
+    parts.push([JSON.stringify(["pending", p]), () => {
+      const when = `${clock(p.at)}${p.from ? `, from ${p.from}` : ""}, not read yet`;
+      const words = p.prompt ? said(PROMPTS[p.prompt] || p.prompt, when, "queued-words prompt") : said(p.content, when, "queued-words");
+      if (p.id) words.append(moves([["undo", "Take back", "Take these words back before it reads them: they go back into your draft", () => takeBack(t.id, p.id, p.content)]]));
+      return words;
+    }]);
   }
   // Sent from this tab, and not yet taken by a brain.
-  const unsent = sending(t.id);
-  for (const p of unsent) parts.push(said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words"));
-  if (!t.head && !isDone(t)) parts.push(t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words"));
+  for (const p of sending(t.id)) parts.push([JSON.stringify(["unsent", p]), () => said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words")]);
+  if (!t.head && !isDone(t)) parts.push([`unread ${!!t.owner}`, () => t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words")]);
   const bad = trouble(t);
-  if (bad) parts.push(el("div", "entry card ended", bad));
+  if (bad) parts.push([`trouble ${bad}`, () => el("div", "entry card ended", bad)]);
   const o = t.outcome;
-  if (o?.kind === "failed") parts.push(el("div", "entry card ended", `Failed: ${o.reason}`));
-  const key = JSON.stringify([t.waiting?.kind, t.waiting?.call, pending, unsent, bad, o, t.head]);
-  // The live text's holder is the same while the same request streams.
-  if (s.tail !== key) {
-    s.tail = key;
-    tail.replaceChildren(...parts);
-  }
+  if (o?.kind === "failed") parts.push([`failed ${o.reason}`, () => el("div", "entry card ended", `Failed: ${o.reason}`)]);
+  reconcile(s.tail, parts);
 }
 
 // A reply Max's Stop cut, as far as it streamed, after the entry it was
@@ -1429,20 +1474,23 @@ export function liveArrived(l) {
   const { pieces, watchers } = logState;
   if (!l.stream) {
     const [kind] = Object.keys(l), key = `${kind}:${l[kind].call}`;
-    const text = (pieces.get(key)?.text || "") + l[kind].chunk;
-    pieces.set(key, { text });
-    watchers.get(key)?.(text);
+    let p = pieces.get(key);
+    if (!p) pieces.set(key, p = { text: "", earlier: 0 });
+    p.text += l[kind].chunk;
+    if (kind === "Call") screenful(p);
+    watchers.get(key)?.(p.text, p);
     return true;
   }
   const { stream, at, chunk } = l, [kind] = Object.keys(stream.running), key = `${kind}:${stream.running[kind]}`;
   let p = pieces.get(key);
-  if (p?.stream?.attempt !== stream.attempt) pieces.set(key, p = { stream, bytes: 0, text: "" }); // a new run starts afresh
+  if (p?.stream?.attempt !== stream.attempt) pieces.set(key, p = { stream, bytes: 0, text: "", earlier: 0 }); // a new run starts afresh
   if (at > p.bytes) return false;
   const bytes = utf8.encode(chunk);
   if (at + bytes.length <= p.bytes) return true;
   p.text += at === p.bytes ? chunk : text8.decode(bytes.subarray(p.bytes - at));
   p.bytes = at + bytes.length;
-  watchers.get(key)?.(p.text);
+  if (kind === "Call") screenful(p);
+  watchers.get(key)?.(p.text, p);
   return true;
 }
 // How much of each stream the tab holds: `[stream, bytes]`.
@@ -1453,47 +1501,101 @@ export const liveHeld = () => [...logState?.pieces.values() ?? []].filter((p) =>
 export function liveReset(all) {
   if (!logState) return;
   const { pieces, watchers } = logState;
-  for (const [key, p] of pieces) if (all || !p.stream) { pieces.delete(key); watchers.get(key)?.(""); }
+  for (const [key, p] of pieces) if (all || !p.stream) { pieces.delete(key); watchers.get(key)?.("", undefined); }
 }
-function watch(s, key, f) { s.watchers.set(key, f); f(s.pieces.get(key)?.text || ""); }
-// The request streaming into log `s`'s live end, drawn at most every 80 ms.
+// `f(text, piece)` as each piece of the stream `key` comes, and now.
+function watch(s, key, f) { s.watchers.set(key, f); const p = s.pieces.get(key); f(p?.text || "", p); }
+// The request streaming into log `s`'s live end, drawn at most every 80 ms,
+// a block at a time (`streamed`): each finished block once, announced once
+// to a screen reader, and the block being written again only while the
+// live end is within a screen of the view.
 function followModel(s, call) {
   if (s.model?.call === call) return s.model.holder;
   stopModel(s);
   const holder = el("div", "entry live-holder");
   const prose = el("div", "prose");
   holder.append(prose);
-  let text = "";
-  const m = s.model = { call, holder, timer: null };
-  watch(s, `Model:${call}`, (t) => {
+  const blocks = streamed(prose, announce);
+  let text = "", piece;
+  const m = s.model = { call, holder, timer: null, blocks, end: () => blocks.end(text), redraw: () => stick(() => blocks.draw(text, true)) };
+  watch(s, `Model:${call}`, (t, p) => {
+    // A new attempt, or the text let go on a relink, starts again.
+    if (p !== piece) { piece = p; clearTimeout(m.timer); m.timer = null; blocks.reset(); }
     text = t;
     blobSession.packet();
     if (m.timer) return;
     m.timer = setTimeout(() => {
       m.timer = null;
-      stick(() => { prose.innerHTML = proseHtml(text); });
+      stick(() => blocks.draw(text, s.near));
     }, 80);
   });
   return holder;
 }
+// The request no longer streaming: its last block is announced too.
 function stopModel(s) {
   if (!s.model) return;
   s.watchers.delete(`Model:${s.model.call}`);
   clearTimeout(s.model.timer);
+  s.model.end();
   s.model = null;
 }
-function followCall(s, c, row) {
+// A finished block of the reply streaming, said to a screen reader: the
+// last few kept in a live region, out of sight.
+const spoken = pane.appendChild(el("div", "spoken"));
+spoken.setAttribute("aria-live", "polite");
+function announce(nodes) {
+  const text = nodes.map((n) => n.textContent).join("").trim();
+  if (!text) return;
+  spoken.append(el("p", null, text));
+  while (spoken.childElementCount > 3) spoken.firstElementChild.remove();
+}
+// How many turns came at the live end while Max was not at it, on a
+// button that takes him there: to the end of the scroll, or with a page
+// below the chat, to the end of the chat.
+const news = pane.appendChild(el("button", "news"));
+news.type = "button";
+news.hidden = true;
+news.onclick = () => {
+  if (leafEl.hidden) toBottom();
+  else logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" });
+};
+function unseen(s, n) {
+  s.unseen = n;
+  news.hidden = n === 0;
+  news.textContent = `${n} new`;
+  news.title = `${n} ${n === 1 ? "turn" : "turns"} of the chat came while you were away from its end: go there`;
+}
+// A command printing, in its row, opened while it runs.
+function followCall(s, c, r) {
   if (s.calls.has(c.id)) return;
   // Shown while it runs, even in a folded block; its result replaces it.
-  const out = el("div", "io res");
-  $(".detail", row).append(out);
-  row.classList.add("expanded", "live");
+  const out = r.live = el("div", "io res");
+  r.row.classList.add("live");
+  r.row.open(true);
   s.calls.add(c.id);
-  watch(s, `Call:${c.id}`, (raw) => { blobSession.packet(); stick(() => { out.textContent = screen(raw); }); });
+  watch(s, `Call:${c.id}`, (raw, p) => { blobSession.packet(); stick(() => { out.textContent = screen(raw, p?.earlier ?? 0); }); });
 }
-// A command's output as a terminal would leave it: only the last screenful.
-function screen(raw) {
+// A command's output as a terminal would leave it: only the last
+// screenful, so only that is kept (`screenful`), with how many lines came
+// before it.
+const SCREEN = 12, SCREEN_CHARS = 16384;
+function screen(raw, earlier) {
   const lines = raw.replace(/\r\n/g, "\n").split("\n").map((l) => l.slice(l.lastIndexOf("\r") + 1));
-  return (lines.length > 12 ? [`[${lines.length - 12} earlier lines]`, ...lines.slice(-12)] : lines).join("\n");
+  return (earlier ? [`[${earlier} earlier lines]`, ...lines] : lines).join("\n");
 }
-
+// Piece `p` of a command's output cut to its last SCREEN lines, those
+// before counted in `earlier`; a line a carriage return wrote over
+// (a progress bar) keeps what it shows, and a line that never ends its
+// last SCREEN_CHARS.
+function screenful(p) {
+  let i = p.text.length, n = 0;
+  while (n < SCREEN && i > 0 && (i = p.text.lastIndexOf("\n", i - 1)) >= 0) n++;
+  if (n === SCREEN) {
+    const gone = p.text.slice(0, i + 1);
+    p.earlier += gone.length - gone.replaceAll("\n", "").length;
+    p.text = p.text.slice(i + 1);
+  }
+  const line = p.text.lastIndexOf("\n") + 1, cr = p.text.lastIndexOf("\r", p.text.length - 2);
+  if (cr >= line) p.text = p.text.slice(0, line) + p.text.slice(cr + 1);
+  if (p.text.length > SCREEN_CHARS) p.text = p.text.slice(-SCREEN_CHARS);
+}
