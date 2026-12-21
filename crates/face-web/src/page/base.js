@@ -41,9 +41,11 @@ export const fail = (doing, e) => reportError(Object.assign(new Error(e?.message
 // error of the page's, so not thrown.
 export const report = (doing, error) => dispatchEvent(new CustomEvent("report", { detail: { doing, error } }));
 // The JSON at `url`; `fallback` after reporting why not.
+// A read its reader gave up on (`init.signal` aborted) answers `fallback`
+// and is no failure.
 export const getJson = (url, doing, fallback, init) => fetch(url, init)
   .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-  .catch((e) => { fail(doing, e); return fallback; });
+  .catch((e) => { if (!init?.signal?.aborted) fail(doing, e); return fallback; });
 export const parse = (s) => { try { return JSON.parse(s); } catch { return undefined; } };
 export const phone = () => matchMedia("(max-width: 760px)").matches;
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;

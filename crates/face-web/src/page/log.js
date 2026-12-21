@@ -23,6 +23,7 @@ export let logState = null;
 export function openLog(id, at, exact = false) {
   const same = logState?.id === id ? logState : null;
   closeLog(!same);
+  const abort = new AbortController();
   const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting); },
     { root: scrollEl, rootMargin: `${screens * 100}% 0px` });
   const inSight = watching(NEAR, (p, near) => { if (near) p.draw(); });
@@ -37,7 +38,7 @@ export function openLog(id, at, exact = false) {
   logState = {
     id, at, exact, head: undefined, rendered: [], rows: new Map(), group: null, follow: true,
     contexts: same?.contexts ?? new Map(), pieces: same?.pieces ?? new Map(), watchers: new Map(),
-    model: null, calls: new Set(), tail: undefined, inSight, nearby, soon,
+    model: null, calls: new Set(), tail: undefined, abort, inSight, nearby, soon,
     cuts: new ResizeObserver((seen) => {
       for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
     }),
@@ -46,12 +47,21 @@ export function openLog(id, at, exact = false) {
   logEl.classList.toggle("exact", exact);
   return logState;
 }
-// The open log closed: its observers end, its streams stop, and unless it is
-// drawn again at once (`openLog`), what it read and streamed goes.
+// The open log, for what draws into it: everything drawn is drawn into the
+// open log, while it is open (a read that comes after it closed checks it is
+// still the one it was read for), so drawing with none open is a mistake.
+function theLog() {
+  if (!logState) throw new Error("something drew into the log with no card open");
+  return logState;
+}
+// The open log closed: its reads are given up, its observers end, its
+// streams stop, and unless it is drawn again at once (`openLog`), what it
+// read and streamed goes.
 export function closeLog(all = true) {
   const s = logState;
   if (!s) return;
   logState = null;
+  s.abort.abort();
   for (const o of [s.inSight, s.nearby, s.cuts, s.soon]) o.disconnect();
   clearTimeout(s.model?.timer);
   s.watchers.clear();
@@ -68,10 +78,11 @@ export function closeLog(all = true) {
 function contextOf(head, task) {
   const contexts = logState?.contexts;
   if (!contexts) return read(head);
+  const { signal } = logState.abort;
   let c = contexts.get(head);
   if (c === undefined) {
     const held = task === undefined ? undefined : [...contexts.values()].findLast((c) => c.task === task);
-    c = { task, chain: read(head, held?.chain) };
+    c = { task, chain: read(head, held?.chain, signal) };
     c.chain.then((chain) => { if (!chain) contexts.delete(head); });
     contexts.set(head, c);
   }
@@ -81,11 +92,11 @@ function contextOf(head, task) {
 export const chatContext = (t) => contextOf(t.head, t.id);
 // The context ending at `head`, joined onto `held` (a promise of the chain
 // of an earlier head) when it descends from it; null if it can't be read.
-async function read(head, held) {
+async function read(head, held, signal) {
   const earlier = await held;
   const last = earlier?.[earlier.length - 1].id;
   const doing = `loading the context ending at ${head}`;
-  const got = await getJson(`/context/${head}?after=${last ?? ""}`, doing, null, { cache: "no-store" });
+  const got = await getJson(`/context/${head}?after=${last ?? ""}`, doing, null, { cache: "no-store", signal });
   if (!got) return null;
   // A brain on a build before ranges answers any read with the whole
   // context, as an array.
@@ -575,21 +586,20 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
   }
 }
 // `placeholder` replaced by what `draw` makes, once it is in sight or
-// something calls its `draw`; and put back once he is far from
-// it, so the log holds only the history near him. The browser says which:
-// an earlier context is in sight within NEAR screens of the view, above or
-// below, so one a fling carried past is drawn as well as one he reaches,
-// one nested in another is drawn once the one holding it is, and one is
-// drawn before he reaches it though the browser says so a frame late and a
-// fling covers a screen in a few. One that could only be drawn after he
-// reached it (`late`: its context came after) is drawn if it lies within
-// FAR screens, and one FAR screens away goes back to its placeholder, as
-// tall as it was, so nothing moves: the browser's scroll anchoring does not
-// keep the view when one far above goes. What he sees stays put (`keep`).
-// Each log's observers (`openLog`) watch within these, in screens.
-const NEAR = 2, FAR = 3;
+// something calls its `draw`; and put back once he is far from it, so the
+// log holds only the history near him. The open log's observers say which
+// (`openLog`): a placeholder within NEAR screens of the view, above or
+// below, is drawn, so one a fling carried past is drawn as well as one he
+// reaches, one nested in another is drawn once the one holding it is, and
+// one is drawn before he reaches it though the browser says so a frame
+// late and a fling covers a screen in a few. One that could only be drawn
+// after he reached it (`late`: its context came after) is drawn if it lies
+// within FAR screens. What was drawn goes back to its placeholder, as tall
+// as it was, once it is FAR screens away, so nothing moves: the browser's
+// scroll anchoring does not keep the view when one far above goes. What he
+// sees stays put (`keep`).
 function onSight(placeholder, draw, late = false) {
-  const { inSight, nearby } = logState;
+  const { inSight, nearby } = theLog();
   placeholder.classList.add("ready");
   placeholder.draw = () => {
     if (!placeholder.isConnected) return;
@@ -657,7 +667,7 @@ function openable(node, cutShort) {
   node.addEventListener("click", (e) => {
     if (node.classList.contains("cut") && !e.target.closest("a, button") && !getSelection().toString()) node.classList.toggle("full");
   });
-  logState?.cuts.observe(node);
+  theLog().cuts.observe(node);
 }
 // The harness's words, one quiet line of Markdown. Max's words it hands
 // back are plain, as his bubbles are.
@@ -972,7 +982,7 @@ function image(source, cls, near) {
   };
   const at = near ?? img;
   at.waiting = [...(at.waiting ?? []), img];
-  logState?.soon.observe(at);
+  theLog().soon.observe(at);
   return img;
 }
 // A tool's input, or a result that is data, as it reads: each field by its
@@ -1238,7 +1248,9 @@ function stick(change) {
 // sends every stream's chunks, all of them again after a relink: appended.
 const utf8 = new TextEncoder(), text8 = new TextDecoder();
 // Takes in a piece; false if it starts past what is held, so text is missing.
-// With no card open, none is wanted, and none is held.
+// With no card open, none is wanted, and none is held: the face sends
+// pieces only for the open card (`Focus`), so those that come with none open
+// were sent in the round trip after it closed, and are dropped.
 export function liveArrived(l) {
   if (!logState) return true;
   const { pieces, watchers } = logState;
