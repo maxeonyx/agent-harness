@@ -11,33 +11,29 @@ import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
 // The open card's log, or null: what it has drawn, and everything it holds
-// while it is open, which closing it lets go (`closeLog`): the contexts it
-// read, the observers that draw and load what nears the view, and the live
-// text of its streams. So a card opened and closed leaves nothing behind,
-// and a chat opened again is read again.
+// while it is open, which closing it lets go (`closeLog`): its reads, the
+// observers that read and draw what nears the view, and the live text of
+// its streams. So a card opened and closed leaves nothing behind, and a
+// chat opened again is read again, a screenful.
 export let logState = null;
 // A log for chat `id`, opened at entry `at` (or its end), marked up or
 // exactly as sent (`exact`), in place of the open one. The same chat's log
-// drawn again (as sent, or marked up again) keeps what it read and the live
-// text it holds.
+// drawn again (as sent, or marked up again) keeps the live text it holds.
 export function openLog(id, at, exact = false) {
   const same = logState?.id === id ? logState : null;
   closeLog(!same);
+  const abort = new AbortController();
   const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting); },
     { root: scrollEl, rootMargin: `${screens * 100}% 0px` });
-  const inSight = watching(NEAR, (p, near) => { if (near) p.draw(); });
-  const nearby = watching(FAR, (b, near) => {
-    if (!b.draw) { if (!near) b.unload(); return; }
-    nearby.unobserve(b);
-    if (near) b.draw(); else inSight.observe(b);
-  });
+  const inSight = watching(NEAR, (g, near) => { if (near) fill(g.gap.of); });
+  const nearby = watching(FAR, (c, near) => { if (!near && c.page) drop(c.page); });
   const soon = new IntersectionObserver((seen) => {
     for (const s of seen) if (s.isIntersecting) { soon.unobserve(s.target); for (const img of s.target.waiting) img.src = img.dataset.src; s.target.waiting = []; }
   }, { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
   logState = {
-    id, at, exact, head: undefined, rendered: [], rows: new Map(), group: null, follow: true,
-    contexts: same?.contexts ?? new Map(), pieces: same?.pieces ?? new Map(), watchers: new Map(),
-    model: null, calls: new Set(), tail: undefined, inSight, nearby, soon,
+    id, at, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
+    pieces: same?.pieces ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
+    model: null, calls: new Set(), tail: undefined, abort, inSight, nearby, soon,
     cuts: new ResizeObserver((seen) => {
       for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
     }),
@@ -46,58 +42,281 @@ export function openLog(id, at, exact = false) {
   logEl.classList.toggle("exact", exact);
   return logState;
 }
-// The open log closed: its observers end, its streams stop, and unless it is
-// drawn again at once (`openLog`), what it read and streamed goes.
+// The open log, for what draws into it: everything drawn is drawn into the
+// open log, while it is open (a read that comes after it closed checks it is
+// still the one it was read for), so drawing with none open is a mistake.
+function theLog() {
+  if (!logState) throw new Error("something drew into the log with no card open");
+  return logState;
+}
+// The open log closed: its reads are given up, its observers end, its
+// streams stop, and unless it is drawn again at once (`openLog`), the live
+// text it streamed goes.
 export function closeLog(all = true) {
   const s = logState;
   if (!s) return;
   logState = null;
+  s.abort.abort();
   for (const o of [s.inSight, s.nearby, s.cuts, s.soon]) o.disconnect();
   clearTimeout(s.model?.timer);
   s.watchers.clear();
-  if (all) { s.contexts.clear(); s.pieces.clear(); }
+  if (all) s.pieces.clear();
 }
 
-// The contexts the open log has read, by head, in memory alone: agent output
-// never reaches a disk. Each is `{ task, chain }`, its chain a promise of its
-// entries, root first. A chat's context is read on from the last the log
-// read of that chat, so a new entry costs its own bytes, and comes whole
-// when it no longer descends from that (a compaction, a move to another
-// version: the face's reset). With no log open, a context is read and kept
-// by no one.
-function contextOf(head, task) {
-  const contexts = logState?.contexts;
-  if (!contexts) return read(head);
-  let c = contexts.get(head);
-  if (c === undefined) {
-    const held = task === undefined ? undefined : [...contexts.values()].findLast((c) => c.task === task);
-    c = { task, chain: read(head, held?.chain) };
-    c.chain.then((chain) => { if (!chain) contexts.delete(head); });
-    contexts.set(head, c);
-  }
-  return c.chain;
-}
-// The context a chat's card shows: its head's.
-export const chatContext = (t) => contextOf(t.head, t.id);
-// The context ending at `head`, joined onto `held` (a promise of the chain
-// of an earlier head) when it descends from it; null if it can't be read.
-async function read(head, held) {
-  const earlier = await held;
-  const last = earlier?.[earlier.length - 1].id;
+// ─── Pages: a context read and drawn a screenful at a time ───────────────
+// A context of any length is read and drawn in pages, each a run of whole
+// turns: it starts at one of the agent's requests, the root, or where the
+// page before it ends, so a page draws the same on its own as after the
+// rest (each request starts a new group of calls, and a result answers a
+// call of the request just before it). The face answers each read with at
+// most a page's bytes, each entry bounded (`range.rs`), so opening a chat of
+// any length costs a screenful. A page's entries are chunks in the log
+// itself, each a block of the window as before (card.css's veils,
+// ground.js). Between the pages drawn lie gaps, each as tall as what it
+// stands for (as drawn, once it was; guessed until then), so the scrollbar
+// stays true. A gap within NEAR screens of the view reads the page beside
+// it, nearest the view first; a page wholly FAR screens away goes back to a
+// gap and lets go of its entries, unless it holds the focus or the
+// selection, or is the live end. Whatever a page added or dropped moves,
+// the text at the top of the view stays where it was (`keep`).
+//
+// A context drawn (`of`): `head`, its last entry; `parts`, its pages and
+// gaps in order, covering its entries `lo` to `hi`; `end`, the entry after
+// `hi` (none: the context's end); `d`, what its entries draw with (the log,
+// or a context a compaction replaced); `only(i)`, the part of entry `i` it
+// draws. A page is `{ of, from, to, entries, chunks }`, a gap `{ of, from,
+// to, px, el }`.
+const NEAR = 2, FAR = 4, PAGE = 40, GUESS = 120;
+const starts = (e, i) => i === 0 || e.role === "assistant";
+
+// Entries of the context ending at `head` as the query `q` names them
+// (`range.rs`), or null if they can't be read.
+async function readRange(s, head, q) {
   const doing = `loading the context ending at ${head}`;
-  const got = await getJson(`/context/${head}?after=${last ?? ""}`, doing, null, { cache: "no-store" });
+  const got = await getJson(`/context/${head}?${q}`, doing, null, { cache: "no-store", signal: s.abort.signal });
   if (!got) return null;
   // A brain on a build before ranges answers any read with the whole
   // context, as an array.
-  if (Array.isArray(got)) return got;
-  const whole = last === undefined || got.reset;
-  const at = whole ? 0 : earlier.length;
-  if (got.at !== at || got.at + got.entries.length !== got.length) {
-    fail(doing, new Error(`the face sent entries ${got.at} to ${got.at + got.entries.length} of ${got.length}, where the page wanted from ${at} to the end`));
-    return null;
-  }
-  return whole ? got.entries : earlier.concat(got.entries);
+  if (Array.isArray(got)) return { at: 0, length: got.length, reset: false, entries: got };
+  return got;
 }
+
+// The chat's own context, opened at its tail: a gap for what comes before
+// the tail's first whole turn, then the tail, which follows the chat.
+async function openLive(s, t, head) {
+  const got = await readRange(s, head, `limit=${PAGE}`);
+  if (!got || logState !== s) return !!got;
+  const of = { head, lo: 0, hi: got.length, end: null, d: s, only: () => undefined, parts: [] };
+  let k = got.entries.findIndex((e, i) => starts(e, got.at + i));
+  if (k < 0) k = 0;
+  const from = got.at + k, page = { of, from, to: got.length, entries: got.entries.slice(k), chunks: [] };
+  const into = new DocumentFragment();
+  if (from > 0) { const g = gap(of, 0, from, from * GUESS); of.parts.push(g); into.append(g.el); }
+  of.parts.push(page);
+  into.append(drawPage(page, t));
+  const tail = $(".tail", logEl);
+  stick(() => { if (tail) tail.before(into); else logEl.append(into); });
+  watchPage(page);
+  s.live = of;
+  drawCuts(s, t);
+  return true;
+}
+// The chat read on from the last entry its log holds, after its head moved:
+// a new entry costs its own bytes. One that no longer descends from it (a
+// compaction, a move to another version: the face's reset) draws afresh.
+async function followLive(s, t, head) {
+  const of = s.live;
+  for (;;) {
+    const page = of.parts[of.parts.length - 1], last = page.entries[page.entries.length - 1];
+    const got = await readRange(s, head, `after=${last.id}&limit=${PAGE}`);
+    if (!got || logState !== s || s.live !== of) return !!got;
+    if (got.reset) { forget(of); s.live = null; s.rows.clear(); s.group = null; return openLive(s, t, head); }
+    if (got.at !== page.to) {
+      fail(`loading the context ending at ${head}`, new Error(`the face sent entries from ${got.at}, where the log wanted from ${page.to}`));
+      return false;
+    }
+    of.head = head;
+    of.hi = got.length;
+    if (got.entries.length) stick(() => appendLive(s, of, got.entries, t));
+    if (got.at + got.entries.length >= got.length) return true;
+  }
+}
+// New entries at the live end, into its last page, or a new page once that
+// holds a page's worth and a turn starts.
+function appendLive(s, of, entries, t) {
+  let page = of.parts[of.parts.length - 1];
+  s.nearby.unobserve(page.chunks[page.chunks.length - 1]);
+  for (const e of entries) {
+    const i = page.to;
+    if (page.entries.length >= PAGE && starts(e, i)) {
+      watchPage(page);
+      page = { of, from: i, to: i, entries: [], chunks: [] };
+      of.parts.push(page);
+    }
+    const before = page.chunks[page.chunks.length - 1] ?? of.parts[of.parts.length - 2].chunks.at(-1);
+    page.entries.push(e);
+    page.to++;
+    const chunk = drawChunk(page, page.entries.length - 1, t);
+    before.after(chunk);
+  }
+  watchPage(page);
+  drawCuts(s, t);
+}
+// A context's parts gone from the log, and whatever watched them.
+function forget(of) {
+  const s = theLog();
+  for (const p of of.parts) {
+    if (p.el) { s.inSight.unobserve(p.el); p.el.remove(); } else for (const c of p.chunks) { unwatch(s, c); c.remove(); }
+  }
+  of.parts = [];
+}
+
+// A gap standing for entries `from` to `to`, `px` tall; it reads what it
+// stands for once it nears the view.
+function gap(of, from, to, px) {
+  const g = { of, from, to, px, el: el("div", "gap") };
+  g.el.gap = g;
+  g.el.style.height = `${Math.round(px)}px`;
+  theLog().inSight.observe(g.el);
+  return g;
+}
+// The gap of context `of` nearest the view, within NEAR screens; none if
+// none is.
+function nearestGap(of) {
+  const v = scrollEl.getBoundingClientRect();
+  let best = null, least = NEAR * v.height;
+  for (const p of of.parts) {
+    if (!p.el) continue;
+    const r = p.el.getBoundingClientRect(), far = Math.max(0, r.top - v.bottom, v.top - r.bottom);
+    if (far <= least) { best = p; least = far; }
+  }
+  return best;
+}
+// Context `of`'s gaps near the view read, one page at a time, nearest
+// first, until none is near.
+async function fill(of) {
+  const s = theLog();
+  if (of.busy) return;
+  of.busy = true;
+  try {
+    for (let g; logState === s && (g = nearestGap(of)); ) if (!(await readInto(s, g))) break;
+  } finally { of.busy = false; }
+}
+// The page beside gap `g` that is nearest the view: after the page above
+// it, if the gap's top is nearer the middle of the view, else before what
+// follows it. False if it can't be read.
+async function readInto(s, g) {
+  const of = g.of, i = of.parts.indexOf(g), above = of.parts[i - 1], below = of.parts[i + 1];
+  const v = scrollEl.getBoundingClientRect(), r = g.el.getBoundingClientRect(), mid = (v.top + v.bottom) / 2;
+  const down = !!above && Math.abs(r.top - mid) < Math.abs(r.bottom - mid);
+  const limit = Math.min(PAGE, g.to - g.from);
+  const next = below ? below.entries[0].id : of.end;
+  const q = down ? `after=${above.entries[above.entries.length - 1].id}&limit=${limit}`
+    : next === null ? `limit=${limit}` : `before=${next}&limit=${limit}`;
+  const got = await readRange(s, of.head, q);
+  if (!got || logState !== s || !of.parts.includes(g)) return false;
+  // What it answered, within the gap, cut to whole turns: from the gap's
+  // start or a turn's, up to the gap's end or a turn's.
+  const a = Math.max(got.at, g.from), b = Math.min(got.at + got.entries.length, g.to);
+  if (b <= a) { fail(`loading the context ending at ${of.head}`, new Error(`the face sent entries ${got.at} to ${got.at + got.entries.length}, none of ${g.from} to ${g.to}`)); return false; }
+  const at = (j) => got.entries[j - got.at];
+  let from = a, to = b;
+  if (down) { for (let j = b - 1; j > a; j--) if (starts(at(j), j)) { if (b < g.to) to = j; break; } }
+  else if (a > g.from) { for (let j = a; j < b; j++) if (starts(at(j), j)) { from = j; break; } }
+  place(g, { of, from, to, entries: got.entries.slice(from - got.at, to - got.at), chunks: [] });
+  return true;
+}
+// Page `page` drawn in gap `g`, which keeps what it doesn't cover, above it
+// and below it, as tall as its share of the gap.
+function place(g, page) {
+  const of = g.of, per = g.px / (g.to - g.from), t = byId[theLog().id];
+  const above = page.from > g.from ? gap(of, g.from, page.from, per * (page.from - g.from)) : null;
+  const below = page.to < g.to ? gap(of, page.to, g.to, per * (g.to - page.to)) : null;
+  const into = new DocumentFragment();
+  if (above) into.append(above.el);
+  into.append(drawPage(page, t));
+  if (below) into.append(below.el);
+  keep(() => {
+    theLog().inSight.unobserve(g.el);
+    g.el.replaceWith(into);
+    of.parts.splice(of.parts.indexOf(g), 1, ...[above, page, below].filter(Boolean));
+  });
+  watchPage(page);
+  if (of.d === theLog()) drawCuts(of.d, t);
+}
+// A page's edges watched, so it goes once it is far (`drop`).
+function watchPage(page) {
+  const { nearby } = theLog();
+  nearby.observe(page.chunks[0]);
+  nearby.observe(page.chunks[page.chunks.length - 1]);
+}
+// A page back to a gap as tall as it was, once it is wholly FAR screens
+// from the view, joining the gaps beside it.
+function drop(page) {
+  const s = theLog(), of = page.of, i = of.parts.indexOf(page);
+  if (i < 0 || (of === s.live && i === of.parts.length - 1)) return;
+  const first = page.chunks[0], last = page.chunks[page.chunks.length - 1];
+  const v = scrollEl.getBoundingClientRect(), top = first.getBoundingClientRect().top, bottom = last.getBoundingClientRect().bottom;
+  if (bottom > v.top - FAR * v.height && top < v.bottom + FAR * v.height) return;
+  const sel = getSelection();
+  if (page.chunks.some((c) => c.contains(document.activeElement) || (sel.rangeCount && sel.containsNode(c, true)))) return;
+  // Its layout height: the camera's scale skews the rect while a card flies.
+  const px = last.offsetTop + last.offsetHeight - first.offsetTop;
+  const before = of.parts[i - 1]?.el ? of.parts[i - 1] : null, after = of.parts[i + 1]?.el ? of.parts[i + 1] : null;
+  const g = gap(of, before?.from ?? page.from, after?.to ?? page.to, px + (before?.px ?? 0) + (after?.px ?? 0));
+  keep(() => {
+    first.before(g.el);
+    for (const c of page.chunks) { unwatch(s, c); c.remove(); }
+    for (const x of [before, after]) if (x) { s.inSight.unobserve(x.el); x.el.remove(); }
+    of.parts.splice(before ? i - 1 : i, 1 + (before ? 1 : 0) + (after ? 1 : 0), g);
+  });
+  for (const [use, r] of of.d.rows) if (!r.row.isConnected) of.d.rows.delete(use);
+}
+// What watched anything in chunk `c` stops.
+function unwatch(s, c) {
+  s.nearby.unobserve(c);
+  for (const n of [c, ...c.querySelectorAll("*")]) {
+    if (n.cutShort) s.cuts.unobserve(n);
+    if (n.waiting) s.soon.unobserve(n);
+  }
+}
+// The chunks of `page`'s entries, drawn as a page on its own: the calls it
+// makes group among themselves, not with those of the page drawn before.
+function drawPage(page, t) {
+  const d = page.of.d, group = d.group, into = new DocumentFragment();
+  d.group = null;
+  for (let k = 0; k < page.entries.length; k++) into.append(drawChunk(page, k, t));
+  d.group = group;
+  return into;
+}
+// Entry `k` of `page`, as its chunk.
+function drawChunk(page, k, t) {
+  const e = page.entries[k], chunk = el("div", "chunk");
+  chunk.dataset.entry = e.id;
+  chunk.dataset.role = e.role;
+  chunk.page = page;
+  drawEntry(page.of.d, chunk, page.entries, k, t, page.of.only(page.from + k));
+  page.chunks[k] = chunk;
+  if (page.of.d === theLog()) markVersions(page.of.d, chunk);
+  return chunk;
+}
+
+// The whole context ending at `head`, read a page at a time: what the
+// context's mix weighs. Null if it can't be read.
+export async function wholeContext(head) {
+  const all = [];
+  for (;;) {
+    const doing = `loading the context ending at ${head}`;
+    const got = await getJson(`/context/${head}?after=${all.length ? all[all.length - 1].id : ""}`, doing, null, { cache: "no-store" });
+    if (!got) return null;
+    if (Array.isArray(got)) return got;
+    all.push(...got.entries);
+    if (got.at + got.entries.length >= got.length) return all;
+  }
+}
+// The root entry of the context ending at `head`.
+export const rootOf = (head) => getJson(`/context/${head}?after=&limit=1`, `loading the root of the context ending at ${head}`, null, { cache: "no-store" })
+  .then((got) => (Array.isArray(got) ? got : got?.entries)?.[0]);
 
 // Where the task's context has other versions, read again with each head
 // and each request that ends, since any request can add one.
@@ -118,11 +337,14 @@ export async function renderLog(t) {
   if (s.seen !== seen) {
     s.seen = seen;
     const head = t.head, moved = s.head !== head;
-    if (moved && head && s.rendered.length === 0 && !s.contexts.has(head)) load(t);
-    const versions = versionsOf(t.id), chain = moved && head ? await chatContext(t) : [];
+    if (moved && head && !s.live) load(t);
+    const versions = versionsOf(t.id);
+    // One read of the chat at a time, each from where the last left it.
+    const next = () => (s.live ? followLive : openLive)(s, t, head);
+    const ok = await (moved && head ? (s.following = s.following.then(next, next)) : true);
     if (logState !== s || s.seen !== seen) return;
-    if (!chain) { s.seen = undefined; return; }
-    if (moved) { s.head = head; stick(() => appendChain(s, chain, t)); }
+    if (!ok) { s.seen = undefined; return; }
+    if (moved) s.head = head;
     // Its versions mark it when they come: a context the page holds draws at once.
     versions.then((v) => { if (logState === s && s.seen === seen) { s.versions = v; stick(() => markVersions(s)); } });
   }
@@ -154,143 +376,48 @@ function land(s, t) {
   return landAt(s);
 }
 
-// Opened at an entry (`#TASK@ENTRY`, card.js): the log scrolls to it and
-// marks it, drawing the earlier contexts it lies in as scrolling up would.
-// An entry the log does not hold (one of a version Max moved away from)
-// lands just after the latest of its ancestors the log does hold: where
-// the log's own version diverged, its arrows leading to the other.
+// Opened at an entry (`#TASK@ENTRY`, card.js): the log reads the page
+// around it, scrolls to it and marks it. An entry drawn into the block of
+// an earlier one (a tool call's result, a turn of only tools) is marked as
+// that block. One the chat's context doesn't hold (of a version Max moved
+// away from, or of a context a compaction replaced) lands where the two
+// contexts part.
 async function landAt(s) {
   const id = s.at;
   s.at = null;
   s.follow = false;
-  const chain = await contextOf(id);
-  for (const want of chain ? chain.map((e) => e.id).reverse() : [id]) {
-    const found = await drawn(s, want);
-    if (logState !== s) return;
-    if (!found) continue;
-    // An entry drawn into the block of an earlier one (a tool call's
-    // result, a turn of only tools) is marked as that block. A chunk holds
-    // the earlier context of a compaction before its own entry, so what
-    // came before an entry precedes it without holding it, and what came
-    // after it follows it and is not in it.
-    const chunks = [...logEl.querySelectorAll(".chunk")].filter((c) => c.offsetHeight);
-    const before = chunks.filter((c) => c === found || (!c.contains(found) && c.compareDocumentPosition(found) & Node.DOCUMENT_POSITION_FOLLOWING));
-    const after = chunks.find((c) => !found.contains(c) && found.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
-    const at = want === id ? before.pop() : after || before.pop();
-    if (!at) return;
-    // The earlier contexts near it draw first, as they would once he is
-    // there, so they do not push it from under him.
-    const near = (p) => p.draw && Math.abs(p.getBoundingClientRect().top - at.getBoundingClientRect().top) < FAR * scrollEl.clientHeight;
-    for (let p; (p = [...logEl.querySelectorAll(".earlier")].filter(near).pop()); ) p.draw();
-    scrollEl.scrollTop = scrollEl.scrollTop + at.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - (scrollEl.clientHeight - at.offsetHeight) / 2;
-    at.classList.remove("revealed"); void at.offsetWidth; at.classList.add("revealed");
-    at.addEventListener("animationend", () => at.classList.remove("revealed"), { once: true });
-    return;
+  const land = chunkOf(id) ? id : await readAround(s, id);
+  const found = land && chunkOf(land);
+  if (logState !== s || !found) return;
+  let at = found;
+  while (at && !at.offsetHeight) at = at.previousElementSibling;
+  at = at?.classList.contains("chunk") ? at : found;
+  scrollEl.scrollTop = scrollEl.scrollTop + at.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - (scrollEl.clientHeight - at.offsetHeight) / 2;
+  at.classList.remove("revealed"); void at.offsetWidth; at.classList.add("revealed");
+  at.addEventListener("animationend", () => at.classList.remove("revealed"), { once: true });
+}
+const chunkOf = (id) => $(`:scope > .chunk[data-entry="${id}"]`, logEl);
+// The entry of the chat's context to land on for entry `id`: `id`, or for
+// one the context doesn't hold, the first after where their contexts part
+// (the face reads around that). The page around it is drawn in the gap
+// that stands for it, from the turn holding it to the next turn's start.
+// None if it can't be read.
+async function readAround(s, id) {
+  const of = s.live;
+  if (!of) return null;
+  const got = await readRange(s, of.head, `around=${id}&limit=${PAGE}`);
+  if (!got || got.around === undefined || logState !== s || s.live !== of) return null;
+  const at = (j) => got.entries[j - got.at], end = got.at + got.entries.length;
+  const k = at(got.around).id === id ? got.around : Math.min(got.around + 1, end - 1);
+  const g = of.parts.find((p) => p.el && p.from <= k && k < p.to);
+  if (g) {
+    const a = Math.max(got.at, g.from), b = Math.min(end, g.to);
+    let from = a, to = b;
+    for (let j = k; j > a; j--) if (starts(at(j), j)) { from = j; break; }
+    if (b < g.to) for (let j = k + 1; j < b; j++) if (starts(at(j), j)) { to = j; break; }
+    place(g, { of, from, to, entries: got.entries.slice(from - got.at, to - got.at), chunks: [] });
   }
-}
-// The chunk that draws entry `id`, once the earliest context holding it is
-// drawn (contexts compacted afresh share their first entries, and A's start
-// is the first one's); none if no context of the log holds it. One that
-// shows nothing of its own (a request of only results) is drawn with the
-// context that holds the calls they answer. One the drawn log does not
-// reach draws the history not drawn yet a turn at a time, down to the one
-// holding it or holding the earlier context it lies in.
-async function drawn(s, id) {
-  for (;;) {
-    let opened = false;
-    for (const p of [...logEl.querySelectorAll(".earlier")].reverse()) {
-      // compaction() reads the same context first, and sets `holds`.
-      if (p.dataset.from) await contextOf(p.dataset.from);
-      if (logState !== s) return null;
-      if (p.isConnected && p.holds?.has(id)) { reach(p); opened = true; break; }
-    }
-    if (opened) continue;
-    const all = [...logEl.querySelectorAll(`[data-entry="${id}"]`)];
-    const found = all.filter((c) => c.offsetHeight).pop() || all.pop();
-    const history = $(":scope > .earlier", logEl);
-    if (found || !history) return found || null;
-    reach(history);
-  }
-}
-// A placeholder drawn as scrolling up to it would, so it stays drawn rather
-// than going back to its placeholder as far away (`onSight`).
-function reach(p) {
-  scrollEl.scrollTop = scrollEl.scrollTop + p.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
-  p.draw();
-}
-
-// New entries append; entries no longer in the chain (Max moved it back, to
-// another version, or a compaction replaced them) go, and the chain is drawn
-// on from where the two share their prefix. A log drawn afresh draws its
-// live end, and the history before it as Max nears it (`history`), so a long
-// chat opens at the cost of what shows. `s.rendered` holds every entry of
-// the chain, its `el` once drawn; the first `s.from` are not drawn yet.
-function appendChain(s, chain, t) {
-  const ids = chain.map((e) => e.id);
-  let keep = s.rendered.findIndex((r, i) => r.id !== ids[i]);
-  if (keep === -1) keep = Math.min(s.rendered.length, ids.length);
-  // A change in the history not drawn yet draws the log afresh.
-  if (keep < s.from) { keep = 0; $(":scope > .earlier", logEl)?.remove(); }
-  if (keep < s.rendered.length) {
-    for (const r of s.rendered.splice(keep)) r.el?.remove();
-    s.group = null;
-  }
-  s.chain = chain;
-  if (s.rendered.length || !chain.length) { drawEntries(s, s.rendered.length, chain.length, t); return; }
-  s.rendered = chain.map((e) => ({ id: e.id, el: null }));
-  s.from = chain.length;
-  drawEntries(s, turnStart(chain, s.from), s.from, t);
-  if (s.from) s.rendered[s.from].el.before(history(s, s.from));
-}
-// The first `to` entries of the chain, not drawn yet: an empty placeholder
-// that draws their last turns once it is in sight (`onSight`), after a
-// placeholder for the rest. Each draw takes whole turns, at least BATCH
-// entries, so a screen of short turns costs a draw and a layout, not one
-// for each turn, and no draw grows with the history; the new placeholder
-// draws another while it is still in sight.
-const BATCH = 16;
-function history(s, to) {
-  const p = el("div", "earlier");
-  p.holds = new Set(s.rendered.slice(0, to).map((r) => r.id));
-  onSight(p, () => {
-    let from = to;
-    do from = turnStart(s.chain, from); while (from && to - from < BATCH);
-    const turns = new DocumentFragment();
-    if (from) turns.append(history(s, from));
-    drawEntries(s, from, to, byId[s.id], turns);
-    return turns;
-  });
-  return p;
-}
-// Where the turn ending before entry `to` starts: the agent's
-// last request before it, or the chain's start. From one of the agent's
-// requests on, the log draws the same on its own as after the rest: each
-// request starts a new group of calls, and a result answers a call of the
-// request just before it.
-function turnStart(chain, to) {
-  let i = to - 1;
-  while (i > 0 && chain[i].role !== "assistant") i--;
-  return i;
-}
-// Entries `from` to `to` of `s.chain`, and the replies Max's Stop cut
-// after them: into `into`, or before the drawn entry after them, or at the
-// live end.
-function drawEntries(s, from, to, t, into) {
-  const chain = s.chain, next = s.rendered[to]?.el ?? $(".tail", logEl), group = s.group;
-  if (to < chain.length) s.group = null;
-  for (let i = from; i < to; i++) {
-    const e = chain[i];
-    const chunk = el("div", "chunk");
-    chunk.dataset.entry = e.id;
-    drawEntry(s, chunk, chain, i, t);
-    chunk.dataset.role = e.role;
-    s.rendered[i] = { id: e.id, el: chunk };
-    markVersions(s, s.rendered[i]);
-    if (into) into.append(chunk); else if (next) next.before(chunk); else logEl.append(chunk);
-  }
-  drawCuts(s, t, from, to);
-  if (to < chain.length) s.group = group;
-  if (from < s.from) s.from = from;
+  return at(k).id;
 }
 
 // Entry `i` of `chain` into `into`, after the compaction it carries. Each
@@ -527,99 +654,68 @@ const isCarry = (e) => e?.by?.some((w) => w?.by === "compacted");
 // root, one onto a checkpoint before itself.
 function carryBefore(chain, i) {
   if (chain[i].role === "root") return isCarry(chain[i + 1]) ? { carry: chain[i + 1] } : null;
-  return i > 1 && isCarry(chain[i]) ? { carry: chain[i], onto: chain[i - 1].id } : null;
+  return chain[i - 1] && chain[i - 1].role !== "root" && isCarry(chain[i]) ? { carry: chain[i], onto: chain[i - 1].id } : null;
 }
 function compaction({ carry, onto }, t) {
   const from = carry.by.find((w) => w?.by === "compacted").from;
   const box = el("div", "compaction");
   const earlier = el("div", "earlier", "Earlier context"), last = el("div"), line = el("div", "divider");
-  earlier.dataset.from = from;
   line.append(el("span", null, onto ? "Compacted back to a checkpoint" : "Compacted into a new context"));
   box.append(earlier, last, line);
-  const s = logState;
-  contextOf(from).then((old) => {
-    if (!old || logState !== s) return;
-    const start = onto ? old.findIndex((e) => e.id === onto) + 1 : 0;
-    const end = old.length - 1;
-    const call = old[end].role === "assistant" && blocksOf(old[end]).some((b) => b.type === "tool_use" && b.name.startsWith("compact"));
+  const s = theLog();
+  // Its last two entries (the compaction call, and the message it answered)
+  // and where the checkpoint it went back to lies in it.
+  Promise.all([readRange(s, from, "limit=2"), onto ? readRange(s, from, `around=${onto}&limit=1`) : null]).then(([tail, back]) => {
+    if (!tail || logState !== s || (onto && !back)) return;
+    const end = tail.length - 1, at = (i) => tail.entries[i - tail.at];
+    const start = onto ? back.at + 1 : 0;
+    const call = at(end).role === "assistant" && blocksOf(at(end)).some((b) => b.type === "tool_use" && b.name.startsWith("compact"));
     // The message the call answered: its words show with the call, its
     // results with the calls above that they answer.
-    const said = call && end - 1 >= start && old[end - 1].role === "user" ? end - 1 : -1;
-    const only = (i) => i === said ? "results" : undefined;
+    const said = call && end - 1 >= start && at(end - 1)?.role === "user" ? end - 1 : -1;
     if (call) {
-      line.lastChild.textContent += ` at ${clock(old[end].response?.ended)}`;
-      keep(last, () => {
-        const s = { rows: new Map(), group: null, past: true };
-        if (said >= 0) drawPast(s, last, old, said, said + 1, t, () => "words");
-        drawPast(s, last, old, end, end + 1, t);
+      line.lastChild.textContent += ` at ${clock(at(end).response?.ended)}`;
+      keep(() => {
+        const d = { rows: new Map(), group: null, past: true };
+        if (said >= 0) drawPast(d, last, tail.entries, said - tail.at, t, "words");
+        drawPast(d, last, tail.entries, end - tail.at, t);
       });
     } else line.lastChild.textContent = "Full: the harness started the context again";
     const to = call ? end : end + 1;
     if (start >= to) { earlier.remove(); return; }
-    earlier.holds = new Set(old.slice(start, to).map((e) => e.id));
-    onSight(earlier, () => {
-      const body = el("div", "replaced");
-      drawPast({ rows: new Map(), group: null, past: true }, body, old, start, to, t, only);
-      return body;
-    }, true);
+    // What it replaced, read as pages as he nears it: a gap for all of it.
+    const of = { head: from, lo: start, hi: to, end: call ? at(end).id : null, d: { rows: new Map(), group: null, past: true },
+      only: (i) => i === said ? "results" : undefined, parts: [] };
+    const body = el("div", "replaced"), g = gap(of, start, to, (to - start) * GUESS);
+    of.parts.push(g);
+    body.append(g.el);
+    keep(() => earlier.after(body));
   });
   return box;
 }
-// Entries `from` to `to` of a context that is no longer the task's.
-function drawPast(s, into, chain, from, to, t, only = () => undefined) {
-  for (let i = from; i < to; i++) {
-    const chunk = el("div", "chunk");
-    chunk.dataset.entry = chain[i].id;
-    drawEntry(s, chunk, chain, i, t, only(i));
-    into.append(chunk);
+// Entry `i` of `entries`, a context that is no longer the task's, into
+// `into`, or the part of it `only` names.
+function drawPast(d, into, entries, i, t, only) {
+  const chunk = el("div", "chunk");
+  chunk.dataset.entry = entries[i].id;
+  drawEntry(d, chunk, entries, i, t, only);
+  into.append(chunk);
+}
+// A change that leaves what Max sees where it was: the block at the top of
+// the view (the innermost, where a context a compaction replaced is drawn
+// inside one) is read before the change and put back in the same frame, so
+// whatever the change adds or takes away above it, the text under his eyes
+// does not move.
+function keep(change) {
+  const top = scrollEl.getBoundingClientRect().top;
+  let at = null;
+  for (const c of logEl.querySelectorAll(".chunk")) {
+    if (at && !at.contains(c)) break;
+    if (c.getBoundingClientRect().bottom > top) at = c;
   }
-}
-// `placeholder` replaced by what `draw` makes, once it is in sight or
-// something calls its `draw`; and put back once he is far from
-// it, so the log holds only the history near him. The browser says which:
-// an earlier context is in sight within NEAR screens of the view, above or
-// below, so one a fling carried past is drawn as well as one he reaches,
-// one nested in another is drawn once the one holding it is, and one is
-// drawn before he reaches it though the browser says so a frame late and a
-// fling covers a screen in a few. One that could only be drawn after he
-// reached it (`late`: its context came after) is drawn if it lies within
-// FAR screens, and one FAR screens away goes back to its placeholder, as
-// tall as it was, so nothing moves: the browser's scroll anchoring does not
-// keep the view when one far above goes. What he sees stays put (`keep`).
-// Each log's observers (`openLog`) watch within these, in screens.
-const NEAR = 2, FAR = 3;
-function onSight(placeholder, draw, late = false) {
-  const { inSight, nearby } = logState;
-  placeholder.classList.add("ready");
-  placeholder.draw = () => {
-    if (!placeholder.isConnected) return;
-    inSight.unobserve(placeholder);
-    nearby.unobserve(placeholder);
-    const body = draw();
-    // A turn of the live context, drawn into the log itself, stays.
-    if (body.nodeType === Node.ELEMENT_NODE) {
-      // Its layout height: the camera's scale skews the rect while a card flies.
-      body.unload = () => { nearby.unobserve(body); placeholder.style.height = `${body.offsetHeight}px`; body.replaceWith(placeholder); inSight.observe(placeholder); };
-      nearby.observe(body);
-    }
-    keep(placeholder, () => placeholder.replaceWith(body));
-    placeholder.style.height = "";
-  };
-  (late ? nearby : inSight).observe(placeholder);
-}
-// A change at `at` that leaves what Max sees where it was. The browser keeps
-// his view on the first thing he sees (scroll anchoring) everywhere but
-// with the log at its very top; there, a change at the log's start keeps
-// what follows it where it was, as it would if he had scrolled up to it,
-// and one further down keeps what is above it, as anchoring does.
-function keep(at, change) {
-  const after = at.nextElementSibling;
-  let first = true;
-  for (let n = at; first && n !== logEl; n = n.parentElement) first = !n.previousElementSibling;
-  if (scrollEl.scrollTop > 0 || !after || !first) return change();
-  const y = after.getBoundingClientRect().top;
+  const y = at?.getBoundingClientRect().top;
   change();
-  scrollEl.scrollTop += after.getBoundingClientRect().top - y;
+  if (at?.isConnected) scrollEl.scrollTop += at.getBoundingClientRect().top - y;
 }
 
 // Words in a bubble on the right: Max's, or what his user is to an agent.
@@ -657,7 +753,7 @@ function openable(node, cutShort) {
   node.addEventListener("click", (e) => {
     if (node.classList.contains("cut") && !e.target.closest("a, button") && !getSelection().toString()) node.classList.toggle("full");
   });
-  logState?.cuts.observe(node);
+  theLog().cuts.observe(node);
 }
 // The harness's words, one quiet line of Markdown. Max's words it hands
 // back are plain, as his bubbles are.
@@ -862,11 +958,10 @@ function moves(list) {
 // Each drawn entry's versions, drawn anew: the arrows between its siblings,
 // and how many times the model gave it, when more than once.
 function markVersions(s, ...only) {
-  for (const r of only.length ? only : s.rendered) {
-    if (!r.el) continue;
-    $(".versions", r.el)?.remove();
-    const v = s.versions?.[r.id];
-    if (v) r.el.prepend(versionArrows(v, r.el.dataset.role));
+  for (const c of only.length ? only : logEl.querySelectorAll(":scope > .chunk")) {
+    $(":scope > .versions", c)?.remove();
+    const v = s.versions?.[c.dataset.entry];
+    if (v) c.prepend(versionArrows(v, c.dataset.role));
   }
 }
 function versionArrows(v, role) {
@@ -972,7 +1067,7 @@ function image(source, cls, near) {
   };
   const at = near ?? img;
   at.waiting = [...(at.waiting ?? []), img];
-  logState?.soon.observe(at);
+  theLog().soon.observe(at);
   return img;
 }
 // A tool's input, or a result that is data, as it reads: each field by its
@@ -1045,7 +1140,7 @@ function renderTail(s, t) {
     const r = s.rows.get(c.use);
     if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
   }
-  drawCuts(s, t, 0, s.rendered.length);
+  drawCuts(s, t);
   const parts = [];
   if (t.waiting?.kind === "model") parts.push(followModel(s, t.waiting.call));
   else stopModel(s);
@@ -1074,11 +1169,11 @@ function renderTail(s, t) {
 }
 
 // A reply Max's Stop cut, as far as it streamed, after the entry it was
-// sent from, marked quietly as stopped: for drawn entries `from` to `to`.
-function drawCuts(s, t, from, to) {
+// sent from, marked quietly as stopped, where that entry is drawn.
+function drawCuts(s, t) {
   for (const c of detailOf(t.id).cuts) {
-    const i = s.rendered.findIndex((r) => r.id === c.after), at = s.rendered[i]?.el;
-    if (i < from || i >= to || !at || $(".cut > .stopped", at)) continue;
+    const at = chunkOf(c.after);
+    if (!at || $(".cut > .stopped", at)) continue;
     const p = markdown(c.text);
     p.classList.add("entry", "cut");
     p.append(el("span", "stopped", "Stopped"));
@@ -1238,7 +1333,9 @@ function stick(change) {
 // sends every stream's chunks, all of them again after a relink: appended.
 const utf8 = new TextEncoder(), text8 = new TextDecoder();
 // Takes in a piece; false if it starts past what is held, so text is missing.
-// With no card open, none is wanted, and none is held.
+// With no card open, none is wanted, and none is held: the face sends
+// pieces only for the open card (`Focus`), so those that come with none open
+// were sent in the round trip after it closed, and are dropped.
 export function liveArrived(l) {
   if (!logState) return true;
   const { pieces, watchers } = logState;

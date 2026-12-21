@@ -48,7 +48,7 @@
   import { closeNode, go, NEW, rename } from "./card.js";
   import { dot } from "./draw.js";
   import { hoverable } from "./hover.js";
-  import { blocksOf, chatContext } from "./log.js";
+  import { blocksOf, wholeContext } from "./log.js";
   import { shown } from "./shown.svelte.js";
 
   // `onExact(on)` draws the log as sent, or marked up again.
@@ -60,8 +60,13 @@
   let mini, title, editing = $state(false), mixOpen = $state(false), exact = $state(false);
   onMount(() => hoverable(mini, () => id));
   $effect(() => dot(mini, t));
-  // Set here, not as markup, so what Max types while renaming is his alone.
-  $effect(() => { if (!editing) title.textContent = id === NEW ? "New chat" : t?.name ?? ""; });
+  // Set here, not as markup, so what Max types while renaming is his alone;
+  // written only when it differs, so a row that changes something else
+  // leaves the name, and a selection in it, alone.
+  $effect(() => {
+    const name = id === NEW ? "New chat" : t?.name ?? "";
+    if (!editing && title.textContent !== name) title.textContent = name;
+  });
 
   function startRename() {
     if (!t) return;
@@ -98,7 +103,7 @@
     chain = null;
     if (!mixOpen || !head) return;
     let gone = false;
-    chatContext({ id, head }).then((c) => { if (!gone) chain = c; });
+    wholeContext(head).then((c) => { if (!gone) chain = c; });
     return () => { gone = true; };
   });
   const mix = $derived(chain && mixOf(chain));
@@ -113,8 +118,9 @@
 </script>
 
 <div class="bar">
-  <span class="mini" bind:this={mini} onclick={refocus} role="presentation"></span>
-  <span class="title" bind:this={title} title={t ? "Double-click to rename" : ""} ondblclick={startRename} onkeydown={renameKeys} onblur={() => { if (editing) endRename(true); }} role="presentation"></span>
+  <button class="mini" type="button" bind:this={mini} onclick={refocus} aria-label="Show it on the map"></button>
+  <!-- svelte-ignore a11y_no_static_element_interactions: the name is text, renamed by a double-click as a shortcut; it is a control only while being renamed, when it is contenteditable and takes the keys -->
+  <span class="title" bind:this={title} title={t ? "Double-click to rename" : ""} ondblclick={startRename} onkeydown={renameKeys} onblur={() => { if (editing) endRename(true); }}></span>
   {#if parent}
     <button class="up" type="button" title="Open {parent.name}" onclick={() => go(parent.id)}>↑ {parent.name}</button>
   {/if}

@@ -51,7 +51,7 @@ async function heap(S) {
   return { heap: m.JSHeapUsedSize, nodes: m.Nodes };
 }
 
-const OPEN = "!document.querySelector('#panel').hidden && document.querySelector('#panel .log .chunk, #panel .log .tail > *')";
+const OPEN = "!document.querySelector('#panel').hidden && !!document.querySelector('#panel .log .chunk, #panel .log .tail > *')";
 const CLOSED = "document.querySelector('#panel').hidden";
 
 // Escape, until the card has closed; what the tab says of itself if it doesn't.

@@ -42,6 +42,17 @@
 //                          (cards-nodes-left); the painter's workers alive
 //                          once they closed (cards-painter-idle, 0); from
 //                          click to log drawn, p95, reported (cards-open-ms)
+//   chat-open-bytes        a long chat (longchat.mjs: about 2100 entries
+//                          and 5 MB since its compaction, built before the
+//                          streamers start) opened from the map: its
+//                          `/context/` bytes (200 KB); then scrolled up
+//                          1.8 screens at a time to its top and
+//                          back, the most the entry at the view's top moved
+//                          as pages came and went (chat-page-shift, 1 px),
+//                          the focus and selection lost from a page left
+//                          behind (chat-kept-lost, 0), and reported: the
+//                          reads, the most entries drawn at once, and the
+//                          heap it grew by
 //   idle-live-bytes        live progress in the idle window, no card open
 //                          while ten agents stream (0)
 //   response-no-card-bytes what a 40-line response costs the link with
@@ -159,6 +170,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { connect, DESKTOP, kb, launch, PHONE, tabIn, traced, wait } from "../app-perf/chromium.mjs";
 import { cards, workers } from "./cards.mjs";
+import { contextBytes, longChat, screenful } from "./longchat.mjs";
 import { DELAY_MS, Mirror, proxy } from "./faults.mjs";
 
 const repo = path.resolve(import.meta.dirname, "../..");
@@ -498,6 +510,12 @@ async function soak() {
   try {
     await brain();
     await grow(work);
+    let longest = null;
+    if (!long) {
+      const t0 = Date.now();
+      longest = await longChat(drive, path.join(at, "long"));
+      console.log(`a long chat, built in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+    }
     for (let i = 0; i < STREAMERS; i++) await streamer();
     const probe = await chat("Probe.\nsay ready");
     await settle(probe, 120);
@@ -505,7 +523,7 @@ async function soak() {
     const t = await open(browser, long ? PHONE : DESKTOP, long ? LONGTASKS : "");
     errors.push(...t.errors);
     if (long) await longRun(browser, t);
-    else await quick(browser, t, probe);
+    else await quick(browser, t, probe, longest);
     errors.push(...t.errors.filter((e) => !errors.includes(e)), ...t.l.unread);
   } finally {
     browser?.close();
@@ -521,7 +539,7 @@ async function soak() {
   else if (!process.exitCode) console.log("within every budget");
 }
 
-async function quick(browser, t, probe) {
+async function quick(browser, t, probe, longest) {
   const prefix = page();
   console.log("idle, panned off every node, ten agents streaming:");
   await panAway(t.S);
@@ -556,6 +574,8 @@ async function quick(browser, t, probe) {
   // Before the stages that open a card and leave it open.
   console.log("cards opened and closed:");
   await cards(t.S, await workers(browser, t.S, t.s), [probe, ...chats.filter((c) => c !== probe).slice(-5)], 50, budget);
+  console.log("a long chat opened and scrolled through:");
+  await screenful(t.S, contextBytes(browser, t.s), longest, budget);
   await shown(browser, t, probe);
   await folding(t, probe);
   // The probe's card open through the reload and the faults, for escape.

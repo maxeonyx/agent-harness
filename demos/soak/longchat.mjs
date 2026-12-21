@@ -1,0 +1,226 @@
+// The soak's long chat (docs/fast-page.md, V5 and T11), and its stage:
+// the chat opened and scrolled through. Black-box: the chat is built
+// through `drive.mjs` on the scripted model, and the page is read through
+// DevTools, never through its own variables.
+//
+// The chat has the shape of a long working chat of Max's: one compaction
+// early, then `turns` of his messages, each answered by `calls` tool calls
+// (a line of prose and a `read` of a file in its directory, mostly 0.2-3 kB,
+// one in 32 20-60 kB) and a closing reply, two of them long replies over
+// 64 kB. About 2 + 2 × `calls` entries a turn: the defaults make about 2100
+// entries and about 5 MB of context since the compaction, as served: a
+// chat near the end of a 1M-token context.
+import fs from "node:fs";
+import path from "node:path";
+import { wait } from "../app-perf/chromium.mjs";
+
+const MB = 2 ** 20;
+
+// Files of the sizes the reads return, in `dir`, as lines of text.
+function files(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const sizes = [];
+  for (let i = 0; i < 64; i++) sizes.push(i % 32 === 31 ? 20000 + ((i * 7919) % 40000) : 200 + ((i * 3571) % 2800));
+  sizes.forEach((size, i) => {
+    let text = "";
+    for (let n = 0; text.length < size; n++) text += `Line ${n} of file ${i}: some words a tool printed, of the kind a build or a grep prints.\n`;
+    fs.writeFileSync(path.join(dir, `f${i}.txt`), text.slice(0, size));
+  });
+  return sizes.length;
+}
+
+// One of Max's messages as the scripted model's script: `calls` tool calls,
+// each said with a line of prose, then `end` (a reply).
+function turn(k, calls, count, end) {
+  const lines = [];
+  for (let c = 0; c < calls; c++) {
+    const f = (k * calls + c) % count;
+    lines.push(`text "Turn ${k}, step ${c}: reading f${f}.txt to see what it says about the problem at hand." tool read ${JSON.stringify({ path: `f${f}.txt`, summary: `Read f${f}` })}`);
+  }
+  lines.push(end);
+  return `Turn ${k}.\n${lines.join("\n")}`;
+}
+
+// Builds the long chat on the brain `drive` drives (soak.mjs's `drive`:
+// drive.mjs's arguments, its stdout back), working in `dir`, and returns
+// its id. Each turn is settled before the next is said.
+export async function longChat(drive, dir, { turns = 42, calls = 24 } = {}) {
+  const count = files(dir);
+  const compact = `tool compact_and_report ${JSON.stringify({ carry: "The first turn read a few files.", report: "Compacted.", summary: "Compact" })}`;
+  const id = await drive("chat", "chat", dir, turn(0, 3, count, compact));
+  await drive("settle", id, "--timeout", "300");
+  for (let k = 1; k <= turns; k++) {
+    const end = k === Math.floor(turns / 3) ? "long 2000" : k === Math.floor((2 * turns) / 3) ? "long 3000" : `say Turn ${k} is done: the files say what they say.`;
+    await drive("say", id, turn(k, calls, count, end));
+    await drive("settle", id, "--timeout", "600");
+  }
+  return id;
+}
+
+async function evaluate(S, expression) {
+  const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+}
+async function until(S, expression, s) {
+  for (const end = Date.now() + s * 1000; !(await evaluate(S, expression));) {
+    if (Date.now() > end) throw new Error(`waited ${s} s for ${expression}`);
+    await wait(20);
+  }
+}
+async function heap(S) {
+  await S("HeapProfiler.collectGarbage");
+  await S("HeapProfiler.collectGarbage");
+  const m = Object.fromEntries((await S("Performance.getMetrics")).metrics.map((x) => [x.name, x.value]));
+  return m.JSHeapUsedSize;
+}
+
+const OPEN = "!document.querySelector('#panel').hidden && !!document.querySelector('#panel .log .chunk, #panel .log .tail > *')";
+const CLOSED = "document.querySelector('#panel').hidden";
+
+// The bytes the tab fetches from `/context/`, as the browser counts them on
+// the wire, from when `start` is called. Needs Network.enable on `S`.
+export function contextBytes(browser, s) {
+  let bytes = 0, requests = 0;
+  const urls = new Map();
+  browser.listeners.add((m) => {
+    if (m.sessionId !== s) return;
+    if (m.method === "Network.requestWillBeSent" && m.params.request.url.includes("/context/")) urls.set(m.params.requestId, m.params.request.url);
+    if (m.method === "Network.loadingFinished" && urls.has(m.params.requestId)) { bytes += m.params.encodedDataLength; requests++; urls.delete(m.params.requestId); }
+  });
+  return { start: () => { bytes = 0; requests = 0; }, read: () => ({ bytes, requests, pending: urls.size }) };
+}
+
+// Opens chat `id` as Max does: a click on its node when on screen, else its
+// link. Resolves with the ms from the click to its log drawn.
+export async function openCard(S, id) {
+  const at = await evaluate(S, `(() => { const r = document.querySelector('#nodes .node[href="#${id}"]')?.getBoundingClientRect(); return r && r.width > 4 && r.height > 4 && r.left > 0 && r.top > 0 && r.right < innerWidth && r.bottom < innerHeight ? [r.left + r.width / 2, r.top + r.height / 2] : null; })()`);
+  const mouse = (type) => S("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+  const t0 = performance.now();
+  if (at) { await mouse("mousePressed"); await mouse("mouseReleased"); }
+  else await evaluate(S, `location.hash = "#${id}"`);
+  await until(S, OPEN, 60);
+  return performance.now() - t0;
+}
+export async function closeCard(S) {
+  for (const type of ["keyDown", "keyUp"]) await S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await until(S, CLOSED, 30);
+}
+
+// The stage: the long chat opened from the map, scrolled up 1.8 screens at
+// a time (pages within two are read) to its top, about 50 pages, with
+// focus and a selection put on a page a few screens up, then scrolled back
+// to its end. Each step waits until the page has read what is near.
+//   chat-open-bytes    the `/context/` bytes opening it, until none is in
+//                      flight for a second (200 KB, V5)
+//   chat-page-shift    the most the entry at the view's top moved while
+//                      pages were added and dropped after a scroll (1 px,
+//                      V5); one that left the view's top blank, or left
+//                      the document, is Infinity
+//   chat-kept-lost     the focus and the selection put on that page, lost
+//                      once scrolled back (0)
+//   chat-reads-up      the reads scrolling up to the top (reported; at
+//                      least 20, or the chat is too short to test)
+//   chat-pages-read    the reads scrolling up and back (reported)
+//   chat-entries-most  the most entries drawn at once (reported: what the
+//                      window keeps, whatever the chat's length)
+//   chat-heap-scrolled the JS heap after GC back at the end, less the same
+//                      once opened (reported; V5's long run's is 10 MB)
+export async function screenful(S, net, id, budget) {
+  if (!(await evaluate(S, CLOSED))) await closeCard(S);
+  await wait(1000);
+  net.start();
+  await openCard(S, id);
+  await quiet(net, 1000);
+  budget("chat-open-bytes", net.read().bytes, "bytes", 200_000);
+  const opened = await heap(S);
+  await evaluate(S, `(() => {
+    const sc = document.querySelector('#panel .scroll');
+    // The entry at the view's top, a little below its edge (the first
+    // point that lands on one), and where it is.
+    window.__eye = () => {
+      const box = sc.getBoundingClientRect();
+      for (const dy of [2, 8, 16, 32, 64]) {
+        const e = document.elementFromPoint(box.left + box.width / 2, box.top + dy)?.closest('.chunk');
+        if (e) return e;
+      }
+      return null;
+    };
+    window.__step = (up) => {
+      sc.scrollTop += (up ? -1.8 : 1.8) * sc.clientHeight;
+      window.__at = window.__eye();
+      return window.__at?.getBoundingClientRect().top ?? null;
+    };
+  })()`);
+  const entries = "document.querySelectorAll('#panel .log .chunk').length";
+  const top = "document.querySelector('#panel .scroll').scrollTop";
+  const atEnd = "(() => { const sc = document.querySelector('#panel .scroll'); return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 1; })()";
+  let shift = 0, most = await evaluate(S, entries), reads = 0;
+  const step = async (up) => {
+    const before = await evaluate(S, `__step(${up})`);
+    net.start();
+    await settled(S, net);
+    reads += net.read().requests;
+    const [after, drawn] = await evaluate(S, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r([__at?.isConnected ? __at.getBoundingClientRect().top : null, ${entries}]))))`);
+    shift = Math.max(shift, before === null || after === null ? Infinity : Math.abs(after - before));
+    most = Math.max(most, drawn);
+  };
+  for (let i = 0; i < 6; i++) await step(true);
+  // Focus on a control and a selection over text in the first entry at or
+  // below the view's top with both.
+  const put = await evaluate(S, `(() => {
+    const top = __eye().getBoundingClientRect().top;
+    for (const e of document.querySelectorAll('#panel .log .chunk')) {
+      const control = e.querySelector('button'), text = [...e.querySelectorAll('p, pre')].find((p) => p.textContent.trim());
+      if (e.getBoundingClientRect().top < top || !control || !text) continue;
+      control.focus({ preventScroll: true });
+      const r = document.createRange();
+      r.selectNodeContents(text);
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+      window.__kept = { control, text: getSelection().toString() };
+      return document.activeElement === control && window.__kept.text.length > 0;
+    }
+    return false;
+  })()`);
+  if (!put) throw new Error("no control or text to put focus and a selection on");
+  for (let i = 0; !(await evaluate(S, `${top} === 0`)); i++) {
+    if (i > 4000) throw new Error("scrolled up 4000 screens without reaching the top");
+    await step(true);
+  }
+  // Pages wholly four screens away drop, so 20 reads up has dropped many.
+  if (reads < 20) throw new Error(`scrolled to the top after ${reads} reads: the chat is too short to show pages dropping`);
+  const up = reads;
+  for (let i = 0; !(await evaluate(S, atEnd)); i++) {
+    if (i > 4000) throw new Error("scrolled down 4000 screens without reaching the end");
+    await step(false);
+  }
+  const lost = await evaluate(S, "(document.activeElement === __kept.control && __kept.control.isConnected ? 0 : 1) + (getSelection().toString() === __kept.text ? 0 : 1)");
+  const back = await heap(S);
+  budget("chat-page-shift", shift === Infinity ? shift : +shift.toFixed(2), "px", 1);
+  budget("chat-kept-lost", lost, "kept", 0);
+  budget("chat-reads-up", up, "reads");
+  budget("chat-pages-read", reads, "reads");
+  budget("chat-entries-most", most, "entries");
+  budget("chat-heap-scrolled", +((back - opened) / MB).toFixed(2), "MB");
+  await evaluate(S, "delete window.__eye, delete window.__step, delete window.__at, delete window.__kept");
+  await closeCard(S);
+}
+// Until no `/context/` read has been in flight for `ms`.
+async function quiet(net, ms) {
+  for (let still = 0; still < ms;) { await wait(50); still = net.read().pending ? 0 : still + 50; }
+}
+// Until no read is in flight and no gap is within 1.5 screens of the view
+// (the page reads every gap within 2), as a reader pausing on each screen
+// would find it; on a loaded machine the page may start a read only after
+// a quiet spell, so quiet alone would let the steps outrun it.
+async function settled(S, net) {
+  const near = `(() => { const v = document.querySelector('#panel .scroll').getBoundingClientRect();
+    return [...document.querySelectorAll('#panel .log .gap')].some((g) => { const r = g.getBoundingClientRect();
+      return Math.max(0, r.top - v.bottom, v.top - r.bottom) < 1.5 * v.height; }); })()`;
+  for (const t0 = Date.now(); ;) {
+    await quiet(net, 100);
+    if (!(await evaluate(S, near))) return;
+    if (Date.now() - t0 > 20_000) throw new Error("a gap near the view stayed unread for 20 s");
+  }
+}

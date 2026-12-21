@@ -131,6 +131,7 @@ function vacate() {
   v.hidden = true;
   v.replaceChildren();
   if (bar) { unmount(bar); bar = null; }
+  shown.open = shown.openParent = null;
 }
 // What an open card holds that closing it lets go.
 function leave() {
