@@ -221,12 +221,12 @@ note() { # commit lines
     return 1
 }
 
-# The end of a run, however it ends: the slot's holder cleared and the
-# outcome posted. Each step may fail without stopping the next: a stop
+# The end of a run, however it ends: the slot's holder cleared, if it
+# held the slot, and the outcome posted. Each step may fail without stopping the next: a stop
 # signals the sampler too.
 finish() {
     [[ -z $sampler ]] || kill "$sampler" 2>/dev/null || true
-    : >"$slot/holder" || true
+    ((holding == 0)) || : >"$slot/holder" || true
     status "$sha" "$outcome" "$why" || true
 }
 
@@ -238,17 +238,17 @@ run() { # NAME COMMIT DURATION DRY -- COMMAND...
     local log=$state/$name.log samples=$state/$name.pressure src=$slot/source
     mkdir -p "$state"
 
+    # Global, for the EXIT trap, which runs after run() returns.
+    outcome=error why="stopped while it waited for the slot" sampler="" holding=0
+    trap finish EXIT
+    trap 'exit 143' TERM INT
     exec {lock}>>"$slot/lock"
     if ! flock -n "$lock"; then
         say "waiting for the long-run slot: $(cat "$slot/holder" 2>/dev/null || echo "its holder is not recorded")"
         flock "$lock"
     fi
+    holding=1 why="stopped before it finished"
     echo "$name on ${sha:0:12} since $(TZ=Pacific/Auckland date '+%F %T %Z') (harness-long-$name)" >"$slot/holder"
-
-    # Global, for the EXIT trap, which runs after run() returns.
-    outcome=error why="stopped before it finished" sampler=""
-    trap finish EXIT
-    trap 'exit 143' TERM INT
     status "$sha" pending "running since $(TZ=Pacific/Auckland date '+%H:%M %Z')" || true
 
     if [[ ! -d $src/.git ]]; then
