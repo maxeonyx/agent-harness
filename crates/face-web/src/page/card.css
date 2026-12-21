@@ -77,16 +77,22 @@
      and nothing between it and a veil may start another. */
   #panel > .body { isolation: isolate; background: no-repeat 0 0; }
   .lane { overflow-x: clip; }
-  /* A chat's page ends its chat in a scroll of its own, a view tall at
-     most (sheet.js): the body is its size container. While the chat's
-     scroll is anywhere but its bottom, the page's is shut, so a gesture
-     over the part of it in view moves the chat, down onto the page. */
-  #panel > .body { container-type: size; }
-  .leaf { max-height: 100cqh; overflow-y: auto; scroll-timeline: --page y; }
-  @supports (animation-timeline: scroll()) {
-    .leaf { animation: shut linear; animation-timeline: --chat; animation-range: 0% calc(100% - 1px); }
-  }
-  @keyframes shut { from, to { overflow-y: hidden; } }
+  /* A chat's page ends its chat, in the same scroll (sheet.js), and its
+     top is a stop going up: the leaf holding it is a snap area that the
+     browser must stop on, but only while its top is at or above the
+     view's, so a fling up the page ends on its top, and one that begins
+     there or above it, or goes down, passes freely, with no pull toward
+     the stop from above. Below its top the leaf is taller than the view,
+     so anywhere on it is a place to rest, out to the chat's end, which its
+     margin reaches. The browser snaps a finger's fling, a key and a
+     script's scroll, but a wheel's run only at its end, and over a snap
+     area it scrolls each wheel click twice as far (Chromium 153), so the
+     snap is a touch screen's alone, and sheet.js holds a wheel. */
+  @media (pointer: coarse) { @supports (animation-timeline: view()) {
+    .pane > .scroll { scroll-snap-type: y proximity; }
+    .leaf { scroll-margin-bottom: 100vh; animation: stop linear; animation-timeline: view(); animation-range: contain 0% cover 100%; }
+  } }
+  @keyframes stop { from, to { scroll-snap-align: start; scroll-snap-stop: always; } }
   /* Each block of text in the window, whatever it is (a turn of the chat, a
      part of a page), stands on a veil over the painting (theme.js
      `pageVeil`): a lighten or darken with a colour that keeps every ink the
@@ -321,12 +327,9 @@
      The canvas draws the blob once, at 128 px, with its centre 52 px above
      the line; docked it is 96 px with its centre 10 px above it (its
      controls kept legible, so the dock has room round it), and a
-     log that does not scroll leaves it big. A page that scrolls ends the
-     chat in its own scroll (sheet.js), and the end with it: the blob is big
-     only with both scrolls at their ends, the smaller of the two. Nothing
-     here takes a tap: a tap on the blob is its ball's (`log.js`), and the
-     pointer shows it. */
-  #panel { timeline-scope: --chat, --page; }
+     log that does not scroll leaves it big. Nothing here takes a tap: a
+     tap on the blob is its ball's (`log.js`), and the pointer shows it. */
+  #panel { timeline-scope: --chat; }
   .pane > .scroll { scroll-timeline: --chat y; }
   .end { height: 72px; }
   .pane:not(:has(> .dock[hidden])) .log { padding-bottom: 0; }
@@ -347,15 +350,12 @@
   .pane:not(:has(> .dock[hidden])) > .keys button:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   @supports (animation-timeline: scroll()) {
     .pane > .dock {
-      animation: chat-end linear both, page-end linear both; animation-timeline: --chat, --page; animation-range: calc(100% - 72px) 100%;
-      --big: min(var(--chat-end), var(--page-end));
-      transform: translateY(calc(50% - 10px - 42px * var(--big))) scale(calc((96 + 32 * var(--big)) / 128));
+      animation: chat-end linear both; animation-timeline: --chat; animation-range: calc(100% - 72px) 100%;
+      transform: translateY(calc(50% - 10px - 42px * var(--chat-end))) scale(calc((96 + 32 * var(--chat-end)) / 128));
     }
   }
   @property --chat-end { syntax: "<number>"; inherits: false; initial-value: 1; }
-  @property --page-end { syntax: "<number>"; inherits: false; initial-value: 1; }
   @keyframes chat-end { from { --chat-end: 0; } to { --chat-end: 1; } }
-  @keyframes page-end { from { --page-end: 0; } to { --page-end: 1; } }
   .exact-entry { margin: 0 0 1em; }
   .exact-entry .who { font: 600 12px var(--sans); color: var(--muted); }
   .exact-entry.assistant .who { color: var(--maroon); }

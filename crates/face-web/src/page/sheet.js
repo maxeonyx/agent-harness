@@ -10,16 +10,17 @@ import { detailOf } from "./map.js";
 // default).
 //
 // A chat with a page shows it at the very bottom of its chat, below the
-// history, which grows above it. The page scrolls on its own, in a leaf a
-// view tall (card.css), and the chat's scroll is on the page exactly when
-// it is at its bottom. So the browser's own scrolling keeps the edge: a
-// gesture moves the one scroll it began on, so a fling up the page, by
-// wheel, trackpad or finger, ends at the page's top, and only a new one,
-// begun there, carries on into the history. The card opens at the page's
-// top until this tab has landed on that version, then at the live end, the
-// page's end. A change to the page leaves Max where he is on it, and tints
-// for a moment what it changed (`flash`).
-const sheetEl = $(".sheet", panel), endEl = $(".end", panel);
+// history, which grows above it. The history and the page are one scroll,
+// with a stop at the page's top that holds only going up: a fling up the
+// page ends there, the next carries on into the history, and nothing holds
+// a scroll down. On a touch screen the browser makes the stop for a
+// finger, the keyboard and a script (card.css), and this file makes it for
+// a wheel, below.
+// The card opens at the page's top until this tab has landed on that
+// version, then at the live end, the page's end. A change to the page
+// leaves Max where he is on it, and tints for a moment what it changed
+// (`flash`).
+const sheetEl = $(".sheet", panel);
 // The versions this tab has landed on, one key each (`shown`).
 const landed = new Set();
 
@@ -28,9 +29,6 @@ const landed = new Set();
 export function renderSheet(t) {
   const p = detailOf(t.id).page;
   leafEl.hidden = !p;
-  // The scroll that ends the chat holds its end, where the blob docks.
-  const last = p ? leafEl : scrollEl;
-  if (endEl.parentNode !== last) last.append(endEl);
   if (!p) { sheetEl.drawn = null; sheetEl.task = null; return false; }
   const key = JSON.stringify([t.id, p, t.look]);
   if (sheetEl.drawn !== key) {
@@ -38,15 +36,15 @@ export function renderSheet(t) {
     const list = p.body?.blocks ?? [], was = sheetEl.task === t.id ? sheetEl.blocks : null;
     sheetEl.task = t.id;
     sheetEl.blocks = list.map((b) => JSON.stringify(b));
-    // Where he is on the page is where its scroll is: it stays there,
+    // Where he is on the page is where the scroll is: it stays there,
     // whatever the browser anchors to.
-    const top = leafEl.scrollTop;
+    const top = scrollEl.scrollTop;
     try { sheetEl.replaceChildren(...blocks(list)); }
     catch (e) {
       sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
       fail(`drawing ${t.name}'s page`, e);
     }
-    if (leafEl.scrollTop !== top) leafEl.scrollTop = top;
+    if (scrollEl.scrollTop !== top) scrollEl.scrollTop = top;
     if (was) flash(was);
   }
   return !landed.has(shown(t));
@@ -74,10 +72,80 @@ export const sheetUnseen = (t) => !!t && detailOf(t.id).page !== null && !landed
 // Takes the chat to its page, at its top or its end; false when it has none.
 export function toSheet(end) {
   if (leafEl.hidden) return false;
-  scrollEl.scrollTop = scrollEl.scrollHeight;
-  leafEl.scrollTop = end ? leafEl.scrollHeight : 0;
+  scrollEl.scrollTop = end ? scrollEl.scrollHeight : scrollEl.scrollTop - below();
   return true;
 }
+// How far the view's top is below the page's: negative in the history.
+const below = () => scrollEl.getBoundingClientRect().top - sheetEl.getBoundingClientRect().top;
+
+// The page's top holding a wheel going up. The browser's snap cannot
+// (card.css): it snaps a wheel only once its run of ticks ends, long after
+// a spinning wheel has carried the view past the stop. A run is the
+// browser's scroll sequence, ended by half a second without a tick; a
+// script may cancel only its first tick, and the rest only if it cancelled
+// that one (Chromium 153, by real wheel clicks: demos/one-scroll). So the
+// first tick of a run up
+// begun on the page is cancelled and scrolled here instead, at once, which
+// keeps the run cancellable. The tick that would pass the stop is
+// cancelled, and every tick up after it, and the view goes the rest of the
+// way, less than a tick (`land`). A flick while it holds, its ticks coming
+// twice as fast as the slowest since it held (over 250 ms, so an uneven
+// wheel is not one), lets the run go on into the history, as a new run does
+// from the stop. It writes nothing in the document: it reads where the page
+// is as a run up the page begins, once it holds and as the run's scrolls
+// end, and scrolls.
+const RUN = 500, OVER = 250, GOES = { goes: true };
+let run = null, lastTick = -Infinity;
+scrollEl.addEventListener("wheel", (e) => {
+  if (e.timeStamp - lastTick > RUN) run = null;
+  lastTick = e.timeStamp;
+  if (run === GOES || !e.cancelable || e.ctrlKey || e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || !e.deltaY || panel.classList.contains("asleep")) return;
+  let first = false;
+  if (!run) {
+    // How far the run may go up before the stop.
+    const left = e.deltaY < 0 && !leafEl.hidden ? below() : 0;
+    if (left < 1) { run = GOES; return; }
+    run = { left, held: false, ticks: [], top: 0, low: Infinity };
+    first = true;
+    e.preventDefault();
+  }
+  // Its speed: how far its ticks went since the last one at least OVER ms
+  // ago (or its first), over the time since that one, so a run the browser
+  // held back and handed over as one tick goes no faster for it. Its first
+  // tick has none.
+  run.ticks.push([e.timeStamp, Math.abs(e.deltaY)]);
+  while (run.ticks.length > 2 && run.ticks[1][0] <= e.timeStamp - OVER) run.ticks.shift();
+  const span = e.timeStamp - run.ticks[0][0];
+  const speed = span > 0 ? run.ticks.slice(1).reduce((sum, [, d]) => sum + d, 0) / span : null;
+  if (e.deltaY > 0) { run.left += e.deltaY; run.held = false; return; }
+  if (run.held) {
+    if (speed === null) { e.preventDefault(); return; }
+    if (speed > 2 * run.low) { run = GOES; return; }
+    if (speed >= run.top) run.top = run.low = speed;
+    else run.low = Math.min(run.low, speed);
+    e.preventDefault();
+    return;
+  }
+  if (run.left + e.deltaY > -1) {
+    run.left += e.deltaY;
+    if (first) scrollEl.scrollBy({ top: e.deltaY, behavior: "instant" });
+    return;
+  }
+  e.preventDefault();
+  run.held = true;
+  if (speed !== null) run.top = run.low = speed;
+  land(first ? "instant" : "smooth");
+}, { passive: false });
+// The rest of the way onto the stop, to where the page's top is in the
+// scroll, so a view the browser has moved since it last drew lands there
+// too. The browser undoes it during its own glide to the last tick it took,
+// so it goes again once a scroll of the run's has ended; a scroll ending
+// later is another's.
+const land = (behavior) => {
+  const by = below();
+  if (Math.abs(by) >= 1) scrollEl.scrollTo({ top: scrollEl.scrollTop - by, behavior });
+};
+scrollEl.addEventListener("scrollend", (e) => { if (run?.held && e.timeStamp - lastTick < RUN) land("smooth"); });
 
 // ─── The body language, as harness-body parses it ──────────────────────────
 function blocks(list) { return list.map(block); }
