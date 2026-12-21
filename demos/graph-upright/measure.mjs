@@ -60,10 +60,16 @@ for (const f of LAYOUTS) layOuts.push((await import(pathToFileURL(f).href)).layO
 for (const layOut of layOuts) for (const { ns } of areas) layOut(ns);
 const outs = layOuts.map((layOut) => areas.map(({ name, ns }) => ({ ...measure(ns, layOut), ...moved(earlier.get(name), ns, layOut) })));
 
+// A layout with each line's points as [x, y] pairs, from a layout that
+// gives them as x and y in turn.
+function points(l) {
+  return { ...l, edges: l.edges.map((e) => (Array.isArray(e.P) ? e : { ...e, P: Array.from({ length: e.P.length / 2 }, (_, i) => [e.P[2 * i], e.P[2 * i + 1]]) })) };
+}
 function measure(ns, layOut) {
   // The fastest of three, so a busy machine counts less.
   let l, ms = Infinity;
   for (let i = 0; i < 3; i++) { const t0 = performance.now(); l = layOut(ns); ms = Math.min(ms, performance.now() - t0); }
+  l = points(l);
   // Width, band by band, from the present up.
   const pts = [];
   for (const n of ns) { const p = l.at.get(n.id); pts.push([p.y, p.x - n.lo, p.x + n.lo]); }

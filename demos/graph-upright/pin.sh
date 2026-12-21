@@ -72,7 +72,8 @@ until grep -q "^gate: passed" "$out/gate.log"; do
   kill -0 $brain 2>/dev/null || { cat "$out/gate.log" >&2; exit 1; }
   sleep 2
 done
-curl -sf "http://127.0.0.1:$port/view" -o "$out/view.json"
+# The gate passes before the face has its first view, which is null till then.
+until curl -sf "http://127.0.0.1:$port/view" -o "$out/view.json" && [ "$(head -c 4 "$out/view.json")" != null ]; do sleep 2; done
 node "$here/capture.mjs" "$out/view.json" "$clock" "$out/areas.json" "$port"
 # Today's layout leans (measure.mjs's verdict), which is part of the look.
 node "$here/measure.mjs" "$out/areas.json" "$repo/crates/face-web/src/page/layout.js" | tee "$out/measures.txt" || true

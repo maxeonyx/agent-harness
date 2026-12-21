@@ -293,7 +293,7 @@ function bend(key) {
   const move = (id) => { const p = positions.get(id), s = shown.get(id); return s && p ? [s.x - p.x, s.y - p.y] : [0, 0]; };
   const m0 = move(from), m1 = move(to);
   if (!m0[0] && !m0[1] && !m1[0] && !m1[1]) return null;
-  const y0 = r.P[0][1], y1 = r.P.at(-1)[1];
+  const y0 = r.P[1], y1 = r.P[r.P.length - 1];
   return ([x, y]) => {
     const u = y1 === y0 ? 0 : Math.max(0, Math.min(1, (y - y0) / (y1 - y0)));
     return [x + m0[0] + (m1[0] - m0[0]) * u, y + m0[1] + (m1[1] - m0[1]) * u];
