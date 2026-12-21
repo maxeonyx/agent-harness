@@ -32,7 +32,7 @@ export function openLog(id, at, exact = false) {
   }, { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
   logState = {
     id, at, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
-    pieces: same?.pieces ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
+    pieces: same?.pieces ?? new Map(), whole: same?.whole ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
     model: null, calls: new Set(), tail: undefined, abort, inSight, nearby, soon,
     cuts: new ResizeObserver((seen) => {
       for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
@@ -90,10 +90,13 @@ const NEAR = 2, FAR = 4, PAGE = 40, GUESS = 120;
 const starts = (e, i) => i === 0 || e.role === "assistant";
 
 // Entries of the context ending at `head` as the query `q` names them
-// (`range.rs`), or null if they can't be read.
+// (`range.rs`), each Max asked to see all of whole (`showAll`), or null if
+// they can't be read.
 async function readRange(s, head, q) {
   const doing = `loading the context ending at ${head}`;
-  return getJson(`/context/${head}?${q}`, doing, null, { cache: "no-store", signal: s.abort.signal });
+  const got = await getJson(`/context/${head}?${q}`, doing, null, { cache: "no-store", signal: s.abort.signal });
+  if (got) got.entries = got.entries.map((e) => s.whole.has(e.id) ? whole(e, s.whole.get(e.id)) : e);
+  return got;
 }
 
 // The chat's own context, opened at its tail: a gap for what comes before
@@ -459,8 +462,10 @@ function holes(node, e, plain) {
   }
   return node;
 }
+// Bracketed, so text copied across it says what it lacks; its button isn't
+// copied (card.css).
 function hole(e, bytes, plain) {
-  const h = el("span", "hole", `${size(bytes)} not shown`);
+  const h = el("span", "hole", `[… ${size(bytes)} not shown …]`);
   h.title = "Left out of what the tool returned, so the chat opens fast";
   if (plain) return h;
   const b = el("button", "btn", "Show all");
@@ -471,7 +476,10 @@ function hole(e, bytes, plain) {
   return h;
 }
 const size = (bytes) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-// Entry `id` read whole (`/entry/ENTRY`) and drawn again in its place.
+// Entry `e` with `content`, its whole, in place of its cut one.
+const whole = ({ cut: _cut, ...e }, content) => ({ ...e, content });
+// Entry `id` read whole (`/entry/ENTRY`) and drawn again in its place, and
+// whole each time it is read again while the log is open.
 async function showAll(id, button) {
   const s = theLog(), chunk = $(`.chunk[data-entry="${id}"]`, logEl), page = chunk?.page;
   if (!page) { fail(`showing all of entry ${id}`, new Error("it is not on a page of the log")); return; }
@@ -481,8 +489,8 @@ async function showAll(id, button) {
     .catch((err) => { if (!s.abort.signal.aborted) fail(`loading all of entry ${id}`, err); return null; });
   if (content === null || logState !== s || !chunk.isConnected) { button.disabled = false; return; }
   const k = page.chunks.indexOf(chunk), d = page.of.d, group = d.group;
-  const { cut: _cut, ...whole } = page.entries[k];
-  page.entries[k] = { ...whole, content };
+  s.whole.set(id, content);
+  page.entries[k] = whole(page.entries[k], content);
   keep(() => {
     unwatch(s, chunk);
     d.group = null;

@@ -291,7 +291,7 @@
   .io.err { border-color: var(--red); }
   /* What a read left out of a tool's result (log.js `holes`): the page's own, not the tool's text. */
   .hole { display: block; width: fit-content; margin: .4em 0; padding: .2em .6em; border: 1px dashed var(--muted); border-radius: 6px; font: 12px/1.6 var(--sans); color: var(--muted); white-space: normal; }
-  .hole .btn { margin-left: .6em; font-size: 12px; padding: .05em .6em; }
+  .hole .btn { margin-left: .6em; font-size: 12px; padding: .05em .6em; user-select: none; }
   /* A call's fields, or a result that is data: each by its name. */
   .args { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25em .8em; font-size: 13px; margin: .3em 0; }
   .arg { display: contents; }
