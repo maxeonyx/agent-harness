@@ -45,8 +45,8 @@
 //   chat-open-bytes        a long chat (longchat.mjs: about 2100 entries
 //                          and 5 MB since its compaction, built before the
 //                          streamers start) opened from the map: its
-//                          `/context/` bytes (200 KB); then scrolled up a
-//                          screen and a half at a time through 50 pages and
+//                          `/context/` bytes (200 KB); then scrolled up
+//                          1.8 screens at a time to its top and
 //                          back, the most the entry at the view's top moved
 //                          as pages came and went (chat-page-shift, 1 px),
 //                          the focus and selection lost from a page left

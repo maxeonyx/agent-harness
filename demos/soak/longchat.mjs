@@ -107,10 +107,10 @@ export async function closeCard(S) {
   await until(S, CLOSED, 30);
 }
 
-// The stage: the long chat opened from the map, scrolled up a screen and a
-// half at a time until 50 pages were
-// read, with focus and a selection put on a page a few screens up, then
-// scrolled back to its end. Each step waits until no read is in flight.
+// The stage: the long chat opened from the map, scrolled up 1.8 screens at
+// a time (pages within two are read) to its top, about 50 pages, with
+// focus and a selection put on a page a few screens up, then scrolled back
+// to its end. Each step waits until the page has read what is near.
 //   chat-open-bytes    the `/context/` bytes opening it, until none is in
 //                      flight for a second (200 KB, V5)
 //   chat-page-shift    the most the entry at the view's top moved while
@@ -119,6 +119,8 @@ export async function closeCard(S) {
 //                      the document, is Infinity
 //   chat-kept-lost     the focus and the selection put on that page, lost
 //                      once scrolled back (0)
+//   chat-reads-up      the reads scrolling up to the top (reported; at
+//                      least 20, or the chat is too short to test)
 //   chat-pages-read    the reads scrolling up and back (reported)
 //   chat-entries-most  the most entries drawn at once (reported: what the
 //                      window keeps, whatever the chat's length)
@@ -145,7 +147,7 @@ export async function screenful(S, net, id, budget) {
       return null;
     };
     window.__step = (up) => {
-      sc.scrollTop += (up ? -1.5 : 1.5) * sc.clientHeight;
+      sc.scrollTop += (up ? -1.8 : 1.8) * sc.clientHeight;
       window.__at = window.__eye();
       return window.__at?.getBoundingClientRect().top ?? null;
     };
@@ -157,11 +159,11 @@ export async function screenful(S, net, id, budget) {
   const step = async (up) => {
     const before = await evaluate(S, `__step(${up})`);
     net.start();
-    await quiet(net, 100);
+    await settled(S, net);
     reads += net.read().requests;
-    const after = await evaluate(S, "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(__at?.isConnected ? __at.getBoundingClientRect().top : null))))");
+    const [after, drawn] = await evaluate(S, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r([__at?.isConnected ? __at.getBoundingClientRect().top : null, ${entries}]))))`);
     shift = Math.max(shift, before === null || after === null ? Infinity : Math.abs(after - before));
-    most = Math.max(most, await evaluate(S, entries));
+    most = Math.max(most, drawn);
   };
   for (let i = 0; i < 6; i++) await step(true);
   // Focus on a control and a selection over text in the first entry at or
@@ -182,10 +184,13 @@ export async function screenful(S, net, id, budget) {
     return false;
   })()`);
   if (!put) throw new Error("no control or text to put focus and a selection on");
-  for (let i = 0; reads < 50; i++) {
-    if (i > 2000 || (await evaluate(S, `${top} === 0`))) throw new Error(`scrolled to the top after ${reads} reads: the chat is too short for 50 pages`);
+  for (let i = 0; !(await evaluate(S, `${top} === 0`)); i++) {
+    if (i > 4000) throw new Error("scrolled up 4000 screens without reaching the top");
     await step(true);
   }
+  // Pages wholly four screens away drop, so 20 reads up has dropped many.
+  if (reads < 20) throw new Error(`scrolled to the top after ${reads} reads: the chat is too short to show pages dropping`);
+  const up = reads;
   for (let i = 0; !(await evaluate(S, atEnd)); i++) {
     if (i > 4000) throw new Error("scrolled down 4000 screens without reaching the end");
     await step(false);
@@ -194,6 +199,7 @@ export async function screenful(S, net, id, budget) {
   const back = await heap(S);
   budget("chat-page-shift", shift === Infinity ? shift : +shift.toFixed(2), "px", 1);
   budget("chat-kept-lost", lost, "kept", 0);
+  budget("chat-reads-up", up, "reads");
   budget("chat-pages-read", reads, "reads");
   budget("chat-entries-most", most, "entries");
   budget("chat-heap-scrolled", +((back - opened) / MB).toFixed(2), "MB");
@@ -203,4 +209,18 @@ export async function screenful(S, net, id, budget) {
 // Until no `/context/` read has been in flight for `ms`.
 async function quiet(net, ms) {
   for (let still = 0; still < ms;) { await wait(50); still = net.read().pending ? 0 : still + 50; }
+}
+// Until no read is in flight and no gap is within 1.5 screens of the view
+// (the page reads every gap within 2), as a reader pausing on each screen
+// would find it; on a loaded machine the page may start a read only after
+// a quiet spell, so quiet alone would let the steps outrun it.
+async function settled(S, net) {
+  const near = `(() => { const v = document.querySelector('#panel .scroll').getBoundingClientRect();
+    return [...document.querySelectorAll('#panel .log .gap')].some((g) => { const r = g.getBoundingClientRect();
+      return Math.max(0, r.top - v.bottom, v.top - r.bottom) < 1.5 * v.height; }); })()`;
+  for (const t0 = Date.now(); ;) {
+    await quiet(net, 100);
+    if (!(await evaluate(S, near))) return;
+    if (Date.now() - t0 > 20_000) throw new Error("a gap near the view stayed unread for 20 s");
+  }
 }
