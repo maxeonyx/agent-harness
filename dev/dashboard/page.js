@@ -221,7 +221,6 @@ function header() {
   const brains = live?.brains ?? [];
   const waiting = brains.flatMap((b) => b.waiting ?? []);
   const behind = brains.filter((b) => (b.behind ?? 0) > 0).length;
-  const open = live?.prs.open ?? [];
   const needs = m.questions.length;
   const changed = changes === null ? null : changes.unknown ? "baseline not in this clone" : `${plural(changes.commits.length, "commit")} since ${when(seen.baseAt)}`;
   el.replaceChildren(
@@ -232,7 +231,6 @@ function header() {
       h("a.stat.needs", { href: "#/#needs", title: "What only Max can do: his open questions" }, `Needs you ${needs}`, waiting.length > 0 ? ` · ${plural(waiting.length, "chat")} waiting` : ""),
       live === null ? h("span.stat.muted", {}, "Reading what's in flight…") : [
         h("a.stat", { href: "#/inflight#brains", title: brains.map((b) => `${b.name} :${b.port} ${b.commit?.slice(0, 7) ?? "?"}${b.behind ? `, ${b.behind} behind main` : ""}`).join("\n") }, `${unread("brains") ? "Brains unknown" : plural(brains.length, "brain")}${behind > 0 ? ` · ${behind} behind main` : ""}`),
-        h("a.stat", { href: "#/inflight#prs" }, unread("GitHub") ? "PRs unknown" : plural(open.length, "open PR")),
         live.errors.length > 0 ? h("a.stat.bad", { href: "#/inflight", title: live.errors.map((e) => `${e.source}: ${e.message}`).join("\n") }, `${plural(live.errors.length, "source")} failed`) : null,
       ],
       changed === null ? null : h("span.stat.rev-key", { title: "Marked in the page with a bar like this one. The baseline is kept in this browser." },
@@ -313,11 +311,12 @@ const todoOf = (s) => m.todoGroups.find((g) => g.n === s.n);
 const changedCrate = (c) => Object.keys(changes?.files ?? {}).some((p) => p.startsWith(`${c.dir}/`));
 // A crate's gaps as sections to render. Those under a heading are linkable as #<crate>-<title> on the crate's own page; a labelled paragraph has no heading.
 const gapSecs = (c, depth) => Object.assign(c.gaps.map((g) => ({ depth: g.labelled ? 0 : depth, title: g.title, slug: `${c.short}-${slug(g.title)}`, start: g.blocks[0].start, blocks: g.blocks })), { links: c.secs.links });
-// A title is text from outside the repo: only its `code` spans are marked up, never HTML.
-const prTitle = (p) => {
-  const parts = p.title.split("`");
-  return parts.length % 2 === 0 ? p.title : parts.map((t, i) => (i % 2 === 1 ? h("code", {}, t) : t));
+// A commit's subject: only its `code` spans are marked up, never HTML.
+const subject = (c) => {
+  const parts = c.subject.split("`");
+  return parts.length % 2 === 0 ? c.subject : parts.map((t, i) => (i % 2 === 1 ? h("code", {}, t) : t));
 };
+const commitLink = (c) => h("a", { href: `https://github.com/${repo.github}/commit/${c.sha}`, target: "_blank" }, h("code", {}, c.sha.slice(0, 7)));
 // A source that failed was read as empty: say so rather than show zero.
 const unread = (source) => live.errors.some((e) => e.source === source || e.source === "dashboard server");
 const buildLink = (b, none) => (b.commit === null ? none : h("a", { href: `https://github.com/${repo.github}/commit/${b.commit}`, target: "_blank" }, b.commit.slice(0, 7)));
@@ -358,7 +357,7 @@ function overview() {
       h("div.card.needs", { id: "needs" }, h("h3", {}, "Needs you"), livePart(needsYou)),
       card("Milestones", "named by what Max can do when each lands", milestoneTrack()),
       card("What is next", null, md(docSecs(m.plan, (s) => s.title === "What is next").map((s) => ({ ...s, depth: 0 })), { path: "docs/plan.md" })),
-      card("In flight", "from GitHub and the running brains, now", livePart(flightSummary)),
+      card("In flight", "from main, the running brains and the clones, now", livePart(flightSummary)),
     ),
   );
 }
@@ -429,16 +428,15 @@ function needsYou(el) {
 }
 
 function flightSummary(el) {
-  if (live === null) return el.replaceChildren(h("p.muted", {}, "Reading GitHub, the brains and the clones…"));
-  const merged = live.prs.merged.filter((p) => isNew(Date.parse(p.mergedAt)));
-  const github = unread("GitHub");
+  if (live === null) return el.replaceChildren(h("p.muted", {}, "Reading main, the brains and the clones…"));
+  const merged = live.merges.filter((c) => isNew(c.time));
   el.replaceChildren(
-    h("h4", {}, h("a", { href: "#/inflight#prs" }, github ? "Open pull requests not read" : plural(live.prs.open.length, "open pull request"))),
-    github ? null : h("ul.compact", {}, live.prs.open.map((p) => h("li", {}, h("a", { href: p.url, target: "_blank" }, `#${p.number}`), " ", prTitle(p), p.isDraft ? h("span.tag", {}, "draft") : null, " ", touched(p.files)))),
+    h("h4", {}, h("a", { href: "#/inflight#clones" }, unread("clones") ? "Clones not read" : plural(live.clones.length, "clone") + " with work on them")),
+    h("ul.compact", {}, live.clones.map((c) => h("li", {}, h("code", {}, c.branch ?? c.dir), " ", touched(c.files)))),
     h("h4", {}, h("a", { href: "#/inflight#brains" }, unread("brains") ? "Brains not read" : plural(live.brains.length, "brain"))),
     h("ul.compact", {}, live.brains.map(brainLine)),
-    h("h4", {}, h("a", { href: "#/inflight#merged" }, github ? "Merged pull requests not read" : `${plural(merged.length, "PR")} merged since you last looked`)),
-    github ? null : h("ul.compact", {}, merged.slice(0, 6).map((p) => h("li.rev", {}, h("a", { href: p.url, target: "_blank" }, `#${p.number}`), " ", prTitle(p)))),
+    h("h4", {}, h("a", { href: "#/inflight#merged" }, unread("main") ? "Main's merges not read" : `${plural(merged.length, "change")} merged since you last looked`)),
+    h("ul.compact", {}, merged.slice(0, 6).map((c) => h("li.rev", {}, commitLink(c), " ", subject(c)))),
     errorsOf(),
   );
 }
@@ -467,7 +465,7 @@ function docView(path) {
 function docHead(path) {
   return h("div.dochead", {}, h("code", {}, path), h("span.spacer"),
     h("a", { href: github(path), target: "_blank" }, "On GitHub"),
-    h("a", { href: editUrl(path), target: "_blank", title: "Opens GitHub's editor on main: saving it makes a commit or a branch for a PR" }, "Edit"));
+    h("a", { href: editUrl(path), target: "_blank", title: "Opens GitHub's editor on main: saving it commits to main" }, "Edit"));
 }
 
 function toc(secs, path) {
@@ -639,25 +637,19 @@ function process() {
 
 function inflight() {
   return h("div.page", {}, h("h1", {}, "In flight"), livePart((el) => {
-    if (live === null) return el.replaceChildren(h("p.muted", {}, "Reading GitHub, the brains and the clones…"));
-    const prFor = (branch) => live.prs.open.find((p) => p.headRefName === branch);
+    if (live === null) return el.replaceChildren(h("p.muted", {}, "Reading main, the brains and the clones…"));
     const notRead = () => h("p.muted", {}, "Not read; the error above says why.");
     el.replaceChildren(
-      h("p.lead", {}, `Read ${ago(live.at)} (${when(live.at)}) from GitHub, every running brain's /view and the clones beside the dashboard's; never stored. Agents running in Claude Code aren't shown.`),
+      h("p.lead", {}, `Read ${ago(live.at)} (${when(live.at)}) from main's history, every running brain's /view and the clones beside the dashboard's; never stored. Agents running in Claude Code aren't shown.`),
       errorsOf(),
-      h("h2", { id: "prs" }, "Open pull requests"),
-      unread("GitHub") ? notRead() : table(["PR", "Title", "Branch", "Touches", "Updated"], live.prs.open.map((p) => [
-        h("a", { href: p.url, target: "_blank" }, `#${p.number}`), [prTitle(p), p.isDraft ? h("span.tag", {}, "draft") : null], h("code", {}, p.headRefName), touched(p.files), ago(Date.parse(p.updatedAt))])),
       h("h2", { id: "brains" }, "Brains"),
       unread("brains") ? notRead() : h("div.cards", {}, live.brains.map(brainCard)),
       h("h2", { id: "merged" }, "Merged recently"),
-      unread("GitHub") ? notRead() : table(["PR", "Title", "Touches", "Merged"], live.prs.merged.map((p) => Object.assign([
-        h("a", { href: p.url, target: "_blank" }, `#${p.number}`), prTitle(p), touched(p.files), when(Date.parse(p.mergedAt))], { rev: isNew(Date.parse(p.mergedAt)) }))),
+      unread("main") ? notRead() : table(["Commit", "Subject", "Touches", "Merged"], live.merges.map((c) => Object.assign([
+        commitLink(c), subject(c), touched(c.files), when(c.time)], { rev: isNew(c.time) }))),
       h("h2", { id: "clones" }, "Clones with work on them"),
-      unread("clones") ? notRead() : table(["Clone", "Branch", "Ahead, behind", "Uncommitted", "Last commit", "PR"], live.clones.map((c) => {
-        const pr = prFor(c.branch);
-        return [h("code", {}, c.dir), h("code", {}, c.branch ?? "detached"), `${c.ahead ?? "?"} ahead, ${c.behind ?? "?"} behind`, c.dirty === 0 ? "" : plural(c.dirty, "file"), ago(c.last), pr === undefined ? "" : h("a", { href: pr.url, target: "_blank" }, `#${pr.number}`)];
-      })));
+      unread("clones") ? notRead() : table(["Clone", "Branch", "Ahead, behind", "Uncommitted", "Last commit", "Touches"], live.clones.map((c) =>
+        [h("code", {}, c.dir), h("code", {}, c.branch ?? "detached"), `${c.ahead ?? "?"} ahead, ${c.behind ?? "?"} behind`, c.dirty === 0 ? "" : plural(c.dirty, "file"), ago(c.last), touched(c.files)])));
   }));
 }
 
@@ -686,7 +678,7 @@ function structureView(arg) {
   const todo = todoOf(s);
   const crates = builtBy(s);
   const episodes = m.episodes.filter((e) => e.structures.includes(s.n));
-  const touching = () => live.prs.open.filter((p) => p.files.some((f) => crates.some((c) => f.startsWith(`${c.dir}/`))));
+  const touching = () => live.clones.filter((cl) => cl.files.some((f) => crates.some((c) => f.startsWith(`${c.dir}/`))));
   return h("div.page", {},
     h("div.shead", { class: `s${s.n}` }, h("h1", {}, h("span.chip", { class: `s${s.n}` }, `S${s.n}`), " ", s.short, s.sub === undefined ? null : h("small", {}, `: ${s.sub}`)), h("p", {}, inline(s.want ?? ""))),
     h("div.split", {},
@@ -703,8 +695,8 @@ function structureView(arg) {
         card("Episodes that show it's right", h("a", { href: "#/vision#how-to-tell-a-design-is-it" }, "vision.md"), episodes.length === 0 ? h("p.muted", {}, `No episode in the vision names S${s.n}.`) : episodes.map((e) => [h("h4", {}, e.title, " ", chips(e.structures)), h("ol.compact", {}, e.items.map((x) => h("li", { value: x.n }, inline(x.text))))])),
         card("In flight", null, livePart((el) => {
           if (live === null) return el.replaceChildren(h("p.muted", {}, "Reading…"));
-          const prs = touching();
-          el.replaceChildren(unread("GitHub") ? h("p.muted", {}, "Not read: GitHub couldn't be reached.") : prs.length === 0 ? h("p.muted", {}, "No open PR touches its crates.") : h("ul.compact", {}, prs.map((p) => h("li", {}, h("a", { href: p.url, target: "_blank" }, `#${p.number}`), " ", prTitle(p)))));
+          const clones = touching();
+          el.replaceChildren(unread("clones") ? h("p.muted", {}, "Not read: the clones couldn't be read.") : clones.length === 0 ? h("p.muted", {}, "No clone's branch touches its crates.") : h("ul.compact", {}, clones.map((c) => h("li", {}, h("code", {}, c.branch ?? "detached"), " in ", h("code", {}, c.dir)))));
         })),
       )));
 }
@@ -745,7 +737,7 @@ async function refreshLive() {
   try {
     live = await get("/live.json");
   } catch (e) {
-    live = { at: Date.now(), main: repo.commit, prs: { open: [], merged: [] }, brains: [], clones: [], errors: [{ source: "dashboard server", message: e.message }] };
+    live = { at: Date.now(), main: repo.commit, merges: [], brains: [], clones: [], errors: [{ source: "dashboard server", message: e.message }] };
   }
   if (live.main !== repo.commit) {
     await load();

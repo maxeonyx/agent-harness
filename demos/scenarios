@@ -1,12 +1,12 @@
 # The scenarios `dev/check --scenarios` runs on a commit's build, on the
-# scripted model: CI's `check` on every PR, and every line on each push to
-# main (`--scenarios=all`). A line each:
+# scripted model: a branch's selection below, and every line in CI's `check`
+# on each push to main (`--scenarios=all`). A line each:
 #
 #   NAME [ARG...] [PATH...] [timeout MINUTES]
 #
 # NAME is a demo, run as demos/NAME/run.sh, or demos/NAME/NAME.mjs with
 # node, given each ARG (a word starting with -). A line with no PATH is in
-# the smoke set and runs on every PR; one with paths runs when the change
+# the smoke set and runs on every branch; one with paths runs when the change
 # touches one of them (a path ending in / is a directory). Every free,
 # scripted demo the change adds or changes runs too. Each has 10 minutes
 # unless it says otherwise. A demo is listed only once it has been seen to

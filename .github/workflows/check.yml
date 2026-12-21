@@ -1,30 +1,27 @@
-# The gate off Max's machine: the release build relaunch makes, then dev/check
-# --all with the scenarios on that build, on every pull request's head commit
-# and every push to main, with old state folded both ways: this build folds
-# the base branch's corpus, and the base's build folds what this one's
-# scenarios wrote, a PR it can't being labelled state-format. On main, the
-# scenarios' budgets go into the commit's note. Branch protection on main
-# requires check and build, and main-green (main-green.yml).
+# The check off Max's machine, on each push to main: the release build
+# relaunch makes, then dev/check --all with every listed scenario on that
+# build, with old state folded both ways: this build folds the corpus of
+# main's run before it, and that run's build folds what this one's
+# scenarios wrote. The notes job adds the scenarios' budgets to the commit's
+# note in refs/notes/budgets, and notes a commit the older build can't fold
+# in refs/notes/state-format, which dev/follow reads to deploy it alone.
+# Main takes pushes unchecked: dev/follow deploys only a commit whose run
+# here passed, so this decides what goes live, not what lands.
 name: check
 
 on:
-  pull_request:
   push:
     branches: [main]
 
-# A newer push to a PR cancels its older run. Each push to main runs to the
-# end, since main-green reads main's newest finished run.
+# Each push to main runs to the end: dev/follow reads each commit's run.
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: check-${{ github.sha }}
 
 permissions:
   contents: read
 
 env:
-  # The commit checked: a PR's head, not the merge GitHub makes of it, so the
-  # result and the build belong to a commit that exists on the branch.
-  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  COMMIT: ${{ github.sha }}
   CARGO_TERM_COLOR: never
 
 jobs:
@@ -36,13 +33,10 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    outputs:
-      # Whether the base's build failed to fold what the scenarios wrote.
-      one_way: ${{ steps.check.outputs.one_way }}
     permissions:
       contents: read
-      # The run's start, for its wall time in the summary, and the base
-      # branch's runs' build and corpus.
+      # The run's start, for its wall time in the summary, and the build
+      # and corpus of main's runs before it.
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,8 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: check
-          # Keyed on Cargo.lock and the toolchain; main writes it, PRs read it.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Keyed on Cargo.lock and the toolchain.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.build.outputs.name != ''
         with:
@@ -106,16 +99,16 @@ jobs:
           git config --global user.email "ci@harness.invalid"
           # Main's budgets, to show each beside; absent until main's first note.
           git fetch --quiet origin refs/notes/budgets:refs/notes/budgets || echo "no budgets noted on main yet"
-      - name: The base branch's build, and its corpus of old state
+      - name: The build and corpus of old state of main's runs before this one
         id: base
         if: needs.build.outputs.name != ''
         env:
-          BASE: ${{ github.event.pull_request.base.ref || 'main' }}
+          BASE: main
           GH_TOKEN: ${{ github.token }}
         run: |
-          # From the base branch's newest runs of this workflow (on main, the
-          # commit before): the newest build, to fold what this one writes,
-          # and the newest scenarios' databases, for this build to fold.
+          # From main's newest finished runs of this workflow: the newest
+          # build, to fold what this one writes, and the newest scenarios'
+          # databases, for this build to fold.
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=$BASE&status=completed&per_page=30" \
             --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id")
           for run in $runs; do
@@ -152,16 +145,15 @@ jobs:
           CORPUS: ${{ steps.base.outputs.corpus }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The scenarios run on the commit's build; a docs-only change has
-          # none, and runs none. On main, every scenario listed.
+          # Every listed scenario, on the commit's build.
           args=(--all)
           shown=--all
           if [ -n "$BUILD" ]; then
-            if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--scenarios=all); else args+=(--scenarios); fi
+            args+=(--scenarios=all)
             shown="${args[*]} --build (the build job's)"
             args+=(--build "$BUILD")
-            if [ -n "$BASE_BUILD" ]; then shown+=" --main-build (the base's)"; args+=(--main-build "$BASE_BUILD"); fi
-            if [ -n "$CORPUS" ]; then shown+=" --corpus (the base's)"; args+=(--corpus "$CORPUS"); fi
+            if [ -n "$BASE_BUILD" ]; then shown+=" --main-build (the run before's)"; args+=(--main-build "$BASE_BUILD"); fi
+            if [ -n "$CORPUS" ]; then shown+=" --corpus (the run before's)"; args+=(--corpus "$CORPUS"); fi
           elif [ "${{ needs.build.result }}" != success ]; then
             echo "::error::no scenarios: the build job ${{ needs.build.result }}"
           fi
@@ -171,7 +163,6 @@ jobs:
           dev/check "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/check.out"
           status=${PIPESTATUS[0]}
           [ "${{ needs.build.result }}" = success ] || status=1
-          if [ -s .drive.ignore/scenarios/one-way.txt ]; then echo "one_way=true" >> "$GITHUB_OUTPUT"; fi
           began=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
           {
             echo "### dev/check $shown on ${COMMIT:0:12}: $(( $(date +%s) - start )) s; the run's wall time $(( $(date +%s) - $(date -d "$began" +%s) )) s"
@@ -194,30 +185,14 @@ jobs:
           # .drive.ignore is a dot directory, which upload-artifact leaves out unless told.
           include-hidden-files: true
 
-  # A PR whose state the base's build can't fold is labelled state-format,
-  # which declares the one-way change to dev/follow: a job of its own, so
-  # only it holds a token that can label.
-  state-format:
+  # The commit's notes: the scenarios' budgets in refs/notes/budgets, and,
+  # when the build before it can't fold what its scenarios wrote, the
+  # refused databases in refs/notes/state-format, which declares the
+  # one-way change to dev/follow. A job of its own, so only it holds a token
+  # that can push. dev/follow waits for the whole run, this job included.
+  notes:
     needs: check
-    if: github.event_name == 'pull_request' && needs.check.outputs.one_way == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      pull-requests: write
-    steps:
-      - name: Label the PR state-format
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label state-format
-          echo "### One-way: labelled state-format. The PR says what going back from it costs." >> "$GITHUB_STEP_SUMMARY"
-
-  # Main's scenario budgets, added to its commit's note in refs/notes/budgets:
-  # a job of its own, so only it holds a token that can push.
-  budgets:
-    needs: check
-    if: github.event_name == 'push' && needs.check.result == 'success'
+    if: ${{ !cancelled() && needs.check.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -230,67 +205,57 @@ jobs:
         with:
           name: scenarios-${{ env.COMMIT }}
           path: ${{ runner.temp }}/scenarios
-      - name: Add the budgets to the commit's note
+        # A run whose build failed ran no scenarios, and has nothing to note.
+        continue-on-error: true
+      - name: Add the commit's notes
+        env:
+          PASSED: ${{ needs.check.result == 'success' }}
         run: |
-          budgets=$RUNNER_TEMP/scenarios/scenarios/budgets.jsonl
-          [ -s "$budgets" ] || { echo "no budgets: no scenario printed one"; exit 0; }
+          scenarios=$RUNNER_TEMP/scenarios/scenarios
           git config user.name "harness CI"
           git config user.email "ci@harness.invalid"
-          # Another push to main may add its note between our fetch and push:
-          # fetch again and append again, a few times.
-          for attempt in 1 2 3 4 5; do
-            git fetch --quiet origin "+refs/notes/budgets:refs/notes/budgets" || true
-            git notes --ref=budgets append -F "$budgets" "$COMMIT"
-            if git push --quiet origin refs/notes/budgets; then
-              { echo "### Budgets noted on ${COMMIT:0:12}"; echo '```'; cat "$budgets"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            git notes --ref=budgets remove "$COMMIT" || true
-            sleep $(( attempt * 3 ))
-          done
-          echo "::error::could not push refs/notes/budgets"
-          exit 1
+          # Append $2 to the commit's note in refs/notes/$1. Another push to
+          # main may add its note between our fetch and push: fetch again
+          # and append again, a few times.
+          note() {
+            [ -s "$2" ] || { echo "nothing for refs/notes/$1"; return 0; }
+            for attempt in 1 2 3 4 5; do
+              git fetch --quiet origin "+refs/notes/$1:refs/notes/$1" || true
+              git notes --ref="$1" append -F "$2" "$COMMIT"
+              if git push --quiet origin "refs/notes/$1"; then
+                { echo "### refs/notes/$1 on ${COMMIT:0:12}"; echo '```'; cat "$2"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+                return 0
+              fi
+              git notes --ref="$1" remove "$COMMIT" || true
+              sleep $(( attempt * 3 ))
+            done
+            echo "::error::could not push refs/notes/$1"
+            return 1
+          }
+          # Budgets only from a run that passed; a one-way change whatever
+          # else failed, since a later fix's run compares with this build.
+          if [ "$PASSED" = true ]; then note budgets "$scenarios/budgets.jsonl"; fi
+          note state-format "$scenarios/one-way.txt"
 
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
-      # The artifact's name; empty when the change is docs only.
+      # The artifact's name; empty when the build failed.
       name: ${{ steps.build.outputs.name }}
+    # Every commit of main, docs only or not: dev/build takes this artifact,
+    # so no deploy of any commit compiles on Max's machine.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.COMMIT }}
-          fetch-depth: 0
-      - name: Is the change docs only?
-        id: scope
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base=$(git merge-base origin/main HEAD); else base=$BEFORE; fi
-          # A base that can't be read fails here, rather than reading as no change.
-          changed=$(git diff --name-only "$base" HEAD)
-          # Docs nothing is built from: docs/, the root's Markdown, the demos' list.
-          # grep exits 1 when every line is docs; any other failure fails the step.
-          code=$(grep -vE '^(docs/|[^/]+\.md$|demos/README\.md$)' <<< "$changed") || [ $? -eq 1 ]
-          if [ -n "$code" ]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-            echo "### No build: the change since ${base:0:12} is docs only" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "$code"
       - name: Install the toolchain rust-toolchain.toml pins
-        if: steps.scope.outputs.docs_only == 'false'
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.scope.outputs.docs_only == 'false'
         with:
           shared-key: build
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the release, as relaunch does
         id: build
-        if: steps.scope.outputs.docs_only == 'false'
         run: |
           start=$(date +%s)
           # The command dev/build runs, so features never differ.
@@ -318,7 +283,6 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.scope.outputs.docs_only == 'false'
         with:
           name: ${{ steps.build.outputs.name }}
           path: ${{ runner.temp }}/${{ steps.build.outputs.name }}.tar.gz

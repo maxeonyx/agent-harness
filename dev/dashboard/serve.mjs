@@ -9,7 +9,7 @@
 // clone is on. The docs are sent as they are and rendered by the page;
 // the code layout, the crates and the Rust items crate docs link to are
 // derived from the same tree. What is in flight is read when asked and
-// never stored: pull requests from `gh`, every running brain's /view, and
+// never stored: main's recent merges, every running brain's /view, and
 // the clones beside this one that are on a branch or hold unpushed work.
 // The workspace is the directory this clone sits in.
 //
@@ -317,15 +317,15 @@ async function changes(since, commit) {
 
 // --- what is in flight ----------------------------------------------------------
 
-async function prs() {
-  const list = async (state, fields, limit) =>
-    JSON.parse((await run("gh", ["pr", "list", "-R", github, "--state", state, "--limit", String(limit), "--json", fields], { timeout: 20_000 })).stdout);
-  const [open, merged] = await Promise.all([
-    list("open", "number,title,url,isDraft,headRefName,createdAt,updatedAt,files", 50),
-    list("merged", "number,title,url,mergedAt,headRefName,files", 25),
-  ]);
-  const slim = (p) => ({ ...p, files: p.files.map((f) => f.path) });
-  return { open: open.map(slim), merged: merged.map(slim) };
+// Main's newest changes: its first parents, each a merge or a commit pushed
+// alone, with the files it changed against the parent before it.
+async function merges(main) {
+  const log = await git("log", "--first-parent", "-m", "-n", "25", "--name-only", "--format=%x00%H%x09%ct%x09%s", main);
+  return log.split("\0").filter(Boolean).map((r) => {
+    const [line, ...files] = r.split("\n");
+    const [sha, t, subject] = line.split("\t");
+    return { sha, time: Number(t) * 1000, subject, files: files.filter(Boolean) };
+  });
 }
 
 function view(port) {
@@ -391,7 +391,9 @@ async function clones() {
     const ahead = ab === null ? null : Number(ab[1]);
     const last = Number((await g("log", "-1", "--format=%ct")).trim()) * 1000;
     if (branch === "main" && dirty === 0 && (ahead ?? 0) === 0) return null;
-    return { dir: basename(dir), branch, ahead, behind: ab === null ? null : Number(ab[2]), dirty, last };
+    // What the branch's commits change since it left main.
+    const files = (await g("diff", "--name-only", "origin/main...HEAD").catch(() => "")).split("\n").filter(Boolean);
+    return { dir: basename(dir), branch, ahead, behind: ab === null ? null : Number(ab[2]), dirty, last, files };
   }));
   return out.filter((c) => c !== null);
 }
@@ -411,12 +413,12 @@ async function gather() {
   const main = await head();
   const errors = [];
   const settle = (source, p, empty) => p.catch((e) => { errors.push({ source, message: e.message }); return empty; });
-  const [pr, br, cl] = await Promise.all([
-    settle("GitHub", prs(), { open: [], merged: [] }),
+  const [mg, br, cl] = await Promise.all([
+    settle("main", merges(main), []),
     settle("brains", brains(main), []),
     settle("clones", clones(), []),
   ]);
-  return { at: Date.now(), main, prs: pr, brains: br, clones: cl, errors };
+  return { at: Date.now(), main, merges: mg, brains: br, clones: cl, errors };
 }
 
 // --- serving -----------------------------------------------------------------

@@ -25,6 +25,7 @@ import { open, playwright } from "./face.mjs";
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
 const AT = opt("--at"), NOW = opt("--now"), WITH = opt("--with"), SIZE = opt("--size");
+const [LEFT, RIGHT] = (opt("--labels") ?? "Now,With change").split(",");
 const FOLDED = args.includes("--folded");
 if (FOLDED) args.splice(args.indexOf("--folded"), 1);
 const [VIEW, CLOCK, PORT, OUT, ...named] = args;
@@ -79,7 +80,7 @@ try {
         const pt = size === "phone" ? 40 : 28;
         const label = (half, text, ...more) => ["(", half, "-gravity", "north", "-background", "white", "-splice", `0x${pt * 2}`, "-pointsize", `${pt}`, "-annotate", "+0+10", text, ...more, ")"];
         // A grey bar down the right half's left edge parts the two.
-        execFileSync("magick", [...label(halves[0], "Now"), ...label(halves[1], "With change", "-gravity", "west", "-background", "#888", "-splice", "8x0"), "+append", out]);
+        execFileSync("magick", [...label(halves[0], LEFT), ...label(halves[1], RIGHT, "-gravity", "west", "-background", "#888", "-splice", "8x0"), "+append", out]);
         for (const half of halves) fs.rmSync(half);
       }
       console.log("wrote", out, "at scale", k.toFixed(3));

@@ -62,10 +62,11 @@
 //! rows the tab already has (`page/map.js`): every live task is a big node
 //! in the present row, its past rises above it as small dots, and what it
 //! waits on hangs below.
-//! Rows and order across are a layered graph's, as Graphviz `dot` lays one
-//! out: each life's own line runs as straight as the room allows, and a
-//! line spanning rows keeps its own x through them, so lines side by side
-//! stay apart. A start grows out of its maker in a taper, and a result
+//! The layout is composed: each life is a block, its dots on one upright
+//! line and the blocks of the lives it started packed beside that line,
+//! row by row, so a new dot changes its block and those above it, and the
+//! rest at most slide. Rows are a layered graph's, the live work on one
+//! band below the past. A start grows out of its maker in a taper, and a result
 //! thins into its reader, each at a port on the dot's top or bottom, spread
 //! evenly either side of the dot's own line (`page/layout.js`). The
 //! nodes are drawn on one WebGL canvas (`page/blobs.js`) under the camera
@@ -78,7 +79,7 @@
 //! ---
 //! flowchart LR
 //!   view["/view rows<br/>task, legs"] --> derive["map.js derive<br/>nodes, edges, projects"]
-//!   derive --> layout["layout.js layOut<br/>rows, order, ports, lines"]
+//!   derive --> layout["layout.js layOut<br/>rows, blocks, ports, lines"]
 //!   layout --> draw["draw.js<br/>labels, tapered lines"]
 //!   layout --> blobs["blobs.js<br/>blobs and dots, one canvas"]
 //!   camera["camera.js<br/>one camera per frame"] --> draw

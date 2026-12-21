@@ -5,7 +5,6 @@
 # executables) and roles/, read-only and never overwritten.
 #
 #   dev/build COMMIT       puts COMMIT's build in the store; prints its directory
-#   dev/build --pr N       the same, for PR N's head commit
 #   dev/build --here       builds the clone it runs in, uncommitted work and all,
 #                          in its own target directory; prints that directory
 #                          (harness-brain, examples/act)
@@ -253,15 +252,6 @@ case ${1:-} in
     exes=$(cargo_build "$clone") || die "$clone does not build"
     dirname "$(grep -m1 '/harness-brain$' <<<"$exes")"
     ;;
---pr)
-    [[ $# -eq 2 ]] || die "usage: dev/build --pr N"
-    sha=$(net 60 gh pr view "$2" --repo "$repo" --json headRefOid --jq .headRefOid)
-    git -C "$builder" cat-file -e "$sha^{commit}" 2>/dev/null || {
-        fetch >/dev/null
-        net 120 git -C "$builder" fetch -q origin "pull/$2/head"
-    }
-    store "$sha"
-    ;;
 fetch)
     [[ $# -le 3 ]] || die "usage: dev/build fetch [NAME [COMMIT]]"
     # A relaunch onto a stored build never waits on GitHub.
@@ -272,7 +262,7 @@ fetch)
     fi
     echo "$builder"
     ;;
-"" | -*) die "usage: dev/build COMMIT | --pr N | --here | fetch [NAME [COMMIT]]" ;;
+"" | -*) die "usage: dev/build COMMIT | --here | fetch [NAME [COMMIT]]" ;;
 *)
     [[ $# -eq 1 ]] || die "usage: dev/build COMMIT"
     store "$(resolve "$1")"

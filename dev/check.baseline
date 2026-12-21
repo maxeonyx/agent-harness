@@ -15,8 +15,6 @@ crates/face-web/src/page/ground.js TS2345 2
 crates/face-web/src/page/hints.js TS2322 1
 crates/face-web/src/page/hints.js TS2339 1
 crates/face-web/src/page/hover.js TS2322 2
-crates/face-web/src/page/layout.js TS2322 2
-crates/face-web/src/page/layout.js TS2339 3
 crates/face-web/src/page/log.js TS2339 3
 crates/face-web/src/page/log.js TS2345 1
 crates/face-web/src/page/log.js TS2554 1

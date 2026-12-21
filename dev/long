@@ -36,8 +36,8 @@
 #
 # `--at WHEN` (a systemd calendar time, e.g. `01:00`) starts the same thing
 # from a one-off timer, harness-long-NAME-at.timer, taking main's newest
-# commit when it fires: how a run is started on main once a version's PRs
-# are in, at night. dev/long runs copies of itself and of dev/build, put in
+# commit when it fires: how a run is started on main once a version's
+# changes are in, at night. dev/long runs copies of itself and of dev/build, put in
 # ~/.local/share/agent-harness/long/ by each call, so neither the unit nor
 # the timer runs a clone that may change or go.
 #

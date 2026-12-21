@@ -74,7 +74,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Home brain | The long-lived brain Max uses every day, on an installed build. | A `dev/serve` unit |
 | Dogfood brain | A long-lived brain this project's own agents work on, so the harness is used to build itself. | `dev/serve dogfood 4327` |
 | Test brain | A throwaway brain, on the scripted model unless told, for trying a change. | `dev/drive.mjs` |
-| Round | One batch of feature work run on the dogfood brain by an orchestrator there, ending in merged PRs and a report. | |
+| Round | One batch of feature work run on the dogfood brain by an orchestrator there, ending in changes merged into main and a report. | |
 | Mandate | The first message a task starts with: what it is for. | |
 | `act` | A command that does what Max does at a tab (start a chat, Done, stop, abandon), for scripts and demos. | `crates/brain/examples/act.rs` |
 | Relaunch | Replacing a running brain with a new build: drain, start the new build on the same database, roll back if it fails. | `crates/limb-builds/src/relaunch.rs` |
