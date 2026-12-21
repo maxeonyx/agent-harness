@@ -255,7 +255,7 @@ const SOURCE: &str = env!("HARNESS_SOURCE");
 /// [`harness_provider::SCRIPTED`].
 const USAGE: &str = "\
 usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [--roles DIR] [--browser SET=REACH]... [--offer SET=CONFIG]... [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
-       harness-brain --check DB [--serve] [--login DB] [--roles DIR] [--port PORT] [--cap FIVE_HOUR/WEEK]
+       harness-brain --check DB [--pathways LIST] [--serve] [--login DB] [--roles DIR] [--port PORT] [--cap FIVE_HOUR/WEEK]
        harness-brain --version
 
   --db DB          the database; a new one is made if none is there
@@ -307,13 +307,19 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    beside DB) at this build, and launch; otherwise exit 1
   --check DB       run the gate on DB, a copy of a brain's database: fold
                    it from scratch and from a seed and compare, decide
-                   without acting, have the provider count each
+                   without acting (loading the role files and the skills
+                   they offer, each refusal naming its file and line), have
+                   the provider count each
                    live session's next request, stream one short response
                    using a tool, bind the port (any, unless named) and serve
                    the face read-only; print `signed in: yes` or `no` as it
                    reads the login, each pathway that passed, and fail with a
                    line for each that did not (a few real tokens); exit 0
                    once it passes
+  --pathways LIST  with --check, run only these of the gate's pathways,
+                   comma-separated: fold and decide, and any of serve,
+                   requests and response. Without requests and response it
+                   asks the provider nothing, so it needs no network
   --serve          with --check, once it passes, keep serving read-only
                    until SIGTERM, saying `gate: passed; serving`
   --version        print the commit it was built from
@@ -362,6 +368,38 @@ impl From<Vec<gate::Failure>> for Failed {
     }
 }
 
+/// The gate's pathways `names` lists, comma-separated: fold and decide
+/// among them, which every check runs.
+fn gate_pathways(names: &str) -> Result<Vec<Pathway>, String> {
+    let named = |name: &str| {
+        (Pathway::GATE.into_iter())
+            .find(|p| p.to_string() == name)
+            .ok_or(format!(
+                "--pathways: no pathway `{name}` of the gate's {}",
+                gate_names()
+            ))
+    };
+    let pathways: Vec<Pathway> = names
+        .split(',')
+        .map(|n| named(n.trim()))
+        .collect::<Result<_, _>>()?;
+    match [Pathway::Fold, Pathway::Decide]
+        .iter()
+        .all(|p| pathways.contains(p))
+    {
+        true => Ok(pathways),
+        false => {
+            Err("--pathways: every check folds and decides, so it lists fold and decide".into())
+        }
+    }
+}
+
+/// The gate's pathways, as `--pathways` names them.
+fn gate_names() -> String {
+    let names: Vec<String> = Pathway::GATE.iter().map(ToString::to_string).collect();
+    names.join(", ")
+}
+
 /// Say that a pathway of the gate passed, and how long it took.
 fn passed(pathway: Pathway, took: Duration) {
     outln!("gate: {pathway}: passed in {:.1}s", took.as_secs_f64());
@@ -396,6 +434,7 @@ fn run() -> Result<(), Failed> {
     let (mut db, mut port, mut roles, mut sample, mut model) = (None, None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
     let mut keep_serving = false;
+    let mut pathways = None;
     let mut how = Open::Seeded;
     let mut sets = Vec::new();
     let mut cap = Cap::default();
@@ -426,6 +465,7 @@ fn run() -> Result<(), Failed> {
             "--login" => login = Some(Login::at(PathBuf::from(value()?))),
             "--check" => check = Some(PathBuf::from(value()?)),
             "--serve" => keep_serving = true,
+            "--pathways" => pathways = Some(gate_pathways(&value()?)?),
             "--refold" => how = Open::Refold,
             "--limbs" => {
                 let _ = process::LIMBS.set(PathBuf::from(value()?));
@@ -461,6 +501,16 @@ fn run() -> Result<(), Failed> {
             },
         ),
     };
+    if pathways.is_some() && check.is_none() {
+        return Err("--pathways goes with --check".into());
+    }
+    let pathways = pathways.unwrap_or(Pathway::GATE.to_vec());
+    // A check that sends nothing asks the provider nothing, so it runs
+    // with no network.
+    let asks = check.is_none()
+        || pathways
+            .iter()
+            .any(|p| matches!(p, Pathway::Requests | Pathway::Response));
     let db = match (&check, db) {
         (Some(copy), _) => copy.clone(),
         (None, db) => db.ok_or("--db is required")?,
@@ -475,7 +525,11 @@ fn run() -> Result<(), Failed> {
     } else {
         outln!("harness-brain {SOURCE}");
     }
-    let offered = client.models(&Cancel::new()).unwrap_or_else(|e| {
+    let offered = match asks {
+        true => client.models(&Cancel::new()),
+        false => Ok(vec![harness_provider::scripted()]),
+    };
+    let offered = offered.unwrap_or_else(|e| {
         // A brain on the scripted model asks the provider nothing else, so
         // a signed-out login is no news there.
         if every.as_deref() != Some(SCRIPTED) {
@@ -554,6 +608,7 @@ fn run() -> Result<(), Failed> {
     if check.is_some() {
         gate::gate(
             &db,
+            &pathways,
             Open::Refold,
             &client,
             roles.as_deref(),
@@ -595,6 +650,7 @@ fn run() -> Result<(), Failed> {
         None => {
             let gate::Passed { decider, opening } = gate::gate(
                 &db,
+                &Pathway::GATE,
                 how,
                 &client,
                 roles.as_deref(),
@@ -634,6 +690,9 @@ fn run() -> Result<(), Failed> {
         feed,
     );
     let ran = panic::catch_unwind(AssertUnwindSafe(|| brain.run()));
+    if ran.is_ok() && !brain.handing_over() {
+        brain.seed();
+    }
     let handed = ran.is_ok()
         && brain.handing_over()
         && listening.get().is_some_and(|listener| {

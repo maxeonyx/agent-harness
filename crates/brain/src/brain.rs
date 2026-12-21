@@ -156,6 +156,8 @@ pub struct Brain {
     /// When the loop last looked for a wake: a time after which what the
     /// brain shows changes with no new fact.
     woke: Timestamp,
+    /// When each pending `wake` falls due, read from its input once.
+    due: HashMap<CallId, Timestamp>,
     /// When the brain last asked for the plan's usage itself, while the
     /// account's limit held every task.
     checked: Option<Instant>,
@@ -239,6 +241,11 @@ impl Opening {
         })
     }
 
+    /// The role files the launch reads.
+    pub fn roles(&self) -> Option<&Path> {
+        self.roles.as_deref()
+    }
+
     /// `state` once this is said at `at`, or why the state refuses it.
     pub fn said(&self, state: &State, at: Time) -> Result<State, Refusal> {
         let mut state = state.clone();
@@ -291,6 +298,7 @@ impl Brain {
             links: HashMap::new(),
             attached: 1,
             woke: now(),
+            due: HashMap::new(),
             checked: None,
             cold: HashMap::new(),
             requests: HashMap::new(),
@@ -320,19 +328,22 @@ impl Brain {
     }
 
     /// Bring the roles up to the role files as they read now. A reading
-    /// the state refuses changes nothing, and says why.
+    /// refused, by the loader or the state, changes nothing, and says why:
+    /// the brain runs on with the roles it had.
     fn roles(&mut self, read: Result<Vec<roles::File>, String>) {
-        let batch = read.and_then(|files| {
-            let current: Vec<&harness_core::role::Role> = self.state().roles().collect();
+        let batch = read.map_err(|why| vec![why]).and_then(|files| {
+            let state = self.state();
+            let current: Vec<&harness_core::role::Role> = state.roles().collect();
+            let offered = state.limbs().flat_map(|l| &l.offers);
             let at = self.decider.next();
-            roles::batch(&files, &current, &self.models, self.brain, at)
+            roles::batch(&files, &current, offered, &self.models, self.brain, at)
         });
         let refused = match batch {
             Ok(batch) if batch.facts.is_empty() => return,
-            Ok(batch) => self.say(batch).map_err(|why| format!("{why:?}")),
-            Err(why) => Err(why),
+            Ok(batch) => self.say(batch).map_err(|why| vec![format!("{why:?}")]),
+            Err(whys) => Err(whys),
         };
-        if let Err(why) = refused {
+        for why in refused.err().into_iter().flatten() {
             errln!("harness-brain: the role files: {why}");
         }
     }
@@ -346,6 +357,7 @@ impl Brain {
             }
             self.reap();
             self.work();
+            self.ring();
             self.wake();
             self.check_limit();
             self.report();
@@ -501,6 +513,26 @@ impl Brain {
     /// Whether its shutdown hands over to the next build.
     pub fn handing_over(&self) -> bool {
         self.handing_over
+    }
+
+    /// Keep a seed of its state, so the next start of this build folds
+    /// nothing: for a brain that has shut down and will not hand over. A
+    /// handover writes none: the next build cannot open from it, a way back
+    /// opens from the one this build writes every
+    /// [`harness_substrate::SEED_EVERY`] records, and encoding a large
+    /// state takes minutes on a loaded machine, with every agent waiting.
+    pub fn seed(&mut self) {
+        let started = Instant::now();
+        match self.decider.seed() {
+            Ok(()) => errln!(
+                "harness-brain: kept a seed of its state in {:.1}s",
+                started.elapsed().as_secs_f64()
+            ),
+            Err(why) => errln!(
+                "harness-brain: kept no seed of its state ({why}), so its next start folds the \
+                 records since its last one"
+            ),
+        }
     }
 
     /// End its links to limbs, which run on, with their calls, for the
@@ -879,7 +911,7 @@ impl Brain {
             words: &words,
             ..carry
         };
-        let turn = render::carry(self.state(), &|v| self.value(v), task, &carry);
+        let turn = render::carry(self.state(), &|v| self.value(v), &local, task, &carry);
         let content = render::blocks(&turn.blocks);
         let compaction = Compaction {
             by,
@@ -1164,11 +1196,99 @@ impl Brain {
                 web::USAGE => self.read_usage(id, &call),
                 history::FIND | history::CONTEXT => self.history(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
+                meta::WAKE => self.set_wake(id, &call),
                 _ => self.spawn(id, &call),
             };
         }
         // The limb runs it from its row.
         self.fact(Fact::Call(id, CallEvent::Dispatched));
+    }
+
+    /// An agent's `wake`: dispatched and, as a call of its round, moved to
+    /// the background in one batch, or failed saying why. It settles when
+    /// it is due ([`Brain::ring`]).
+    fn set_wake(&mut self, id: CallId, call: &Call) {
+        let task = match call.caller {
+            Caller::Agent { task, .. } | Caller::Background { task, .. } => task,
+            _ => {
+                return self.fail_call(id, "Only an agent can set a wake.");
+            }
+        };
+        if self.state().task(task).is_some_and(Task::ends) {
+            return self.fail_call(id, "No wake set: you are being stopped.");
+        }
+        let set = self.state().call(id).expect("a call to dispatch").made.at;
+        match meta::wake(&self.value(call.input), set) {
+            Ok(wake) => {
+                self.due.insert(id, wake.due);
+                let mut facts = vec![Fact::Call(id, CallEvent::Dispatched)];
+                if matches!(call.caller, Caller::Agent { .. }) {
+                    facts.push(Fact::Call(id, CallEvent::Backgrounded));
+                }
+                let batch = Batch {
+                    values: Vec::new(),
+                    facts,
+                };
+                self.answer(id, batch);
+            }
+            Err(why) => self.fail_call(id, &format!("No wake set: {why}.")),
+        }
+    }
+
+    /// Settle every `wake` that has fallen due, saying why it was set, and
+    /// every one its owner stopped or that is stopping with its owner. One
+    /// that fell due while no brain ran settles at the first look after.
+    fn ring(&mut self) {
+        let now = now();
+        let state = self.state();
+        let wakes: Vec<(CallId, ValueId, Timestamp, bool)> = (state.open_calls())
+            .filter(|(_, r)| r.call.tool == meta::WAKE && r.dispatched.is_some())
+            .filter(|(_, r)| r.limb.and_then(|l| state.resolve(l)) == Some(self.brain))
+            .map(|(id, r)| {
+                let owner = state.call_owner(id).and_then(|t| state.task(t));
+                let stopped = r.abandoned || owner.is_some_and(Task::ends);
+                (id, r.call.input, r.made.at, stopped)
+            })
+            .collect();
+        for (id, input, set, stopped) in wakes {
+            if stopped {
+                self.due.remove(&id);
+                let outcome = Outcome::Interrupted { partial: None };
+                self.fact(Fact::Call(id, CallEvent::Settled(outcome)));
+                continue;
+            }
+            if self.due.get(&id).is_some_and(|due| *due > now) {
+                continue;
+            }
+            // Its input was checked when it was set, by this build or one
+            // before, so a wake that cannot be read is reported, not panicked.
+            let said = meta::wake(&self.value(input), set).map(|wake| {
+                let due = match now.0 - wake.due.0 > 10_000 {
+                    true => format!("fell due at {}", local(wake.due)),
+                    false => "is due".to_owned(),
+                };
+                let said = format!(
+                    "[harness] Your wake set at {} {due}: {}",
+                    local(set),
+                    wake.why
+                );
+                (wake.due, said)
+            });
+            match said {
+                Ok((due, _)) if due > now => {
+                    self.due.insert(id, due);
+                }
+                said => {
+                    self.due.remove(&id);
+                    let said = said
+                        .map(|(_, said)| words(&said))
+                        .map_err(|why| format!("This wake cannot be read: {why}."));
+                    let mut batch = Batch::default();
+                    settle(id, said, &mut batch);
+                    self.append(batch);
+                }
+            }
+        }
     }
 
     /// Run Max's call to the provider off the loop's thread, the way a
@@ -1939,6 +2059,8 @@ comes to you as a message. `stop` it to close it.",
                 // Only the current link speaks for its limb.
                 Up::Record(record) => self.heard(conn, record),
                 Up::Live(live) => self.feed.push(live.live),
+                // A limb states no want.
+                Up::Want(want) => match want.want {},
             },
             Event::Link(conn, link::Said::Left) => self.left(conn),
         }
@@ -2252,6 +2374,7 @@ pub fn next(
         &render::Now {
             time: &time,
             window,
+            local: &local,
         },
     );
     if !turn.blocks.is_empty() {

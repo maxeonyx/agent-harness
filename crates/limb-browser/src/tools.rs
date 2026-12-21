@@ -79,12 +79,16 @@ Max opened himself is his, named by its id in `tabs()`; work in it only when you
 - `tab(name)`: a tab, with\n\
   - `.goto(url)`: navigate and wait for the page to load.\n\
   - `.eval(fn, ...args)`: run `fn` in the page (a function or an expression string) and return its JSON result.\n\
-  - `.click(selector)`: a real mouse click at the element's centre, scrolled into view.\n\
+  - `.click(selector)`: a real mouse click at the element's centre, scrolled into view; it fails if something else covers that point.\n\
+  - `.click(x, y)`: a real mouse click at a point of the viewport, in CSS pixels: for what no selector reaches, like a checkbox in another site's frame.\n\
+  - `.type(text)`: real typing into whatever has focus, in any frame.\n\
   - `.fill(selector, text)`: replace a field's value as if typed; a `<select>` is set by value or label, and a date (`2026-10-02`) or the like by value.\n\
   - `.press(key)`: a key such as `Enter`, `Tab`, `Escape`, `ArrowDown`, `Backspace`, or one character.\n\
   - `.waitFor(selectorOrFn, ms = 10000)`: until the selector matches or the function returns truthy.\n\
+  - `.front()`: show the tab in its window and bring the window forward, for Max to look at it.\n\
   - `.url()`, `.title()`, `.text(selector?)`: the URL, the title, an element's (or the page's) text.\n\
-Each call returns when it is done, so `await` is optional. A script may run for 2 minutes.\n"
+Each call returns when it is done, so `await` is optional. A script may run for 2 minutes. \
+Click and type with these, not in `.eval`: a site can tell `el.click()` or a dispatched event from a person's, and many ignore it.\n"
     )
 }
 
@@ -99,7 +103,9 @@ function tab(name) {
     name: t,
     goto: (url) => __goto(t, String(url)),
     eval: (f, ...args) => __eval(t, expr(f, args)),
-    click: (selector) => __click(t, String(selector)),
+    click: (what, y) => typeof what === 'number' ? __click(t, what, Number(y)) : __click(t, String(what)),
+    type: (text) => __type(t, String(text)),
+    front: () => __front(t),
     fill: (selector, text) => __fill(t, String(selector), String(text)),
     press: (key) => __press(t, String(key)),
     waitFor: (what, ms) => __wait(t, typeof what === 'function' ? expr(what, []) :
@@ -149,7 +155,7 @@ pub fn fill_script(selector: &str, text: &str) -> String {
 }
 
 /// The page-side half of `click`: the centre of the element, in the
-/// viewport, after scrolling it into view.
+/// viewport, after scrolling it into view, or what covers it there.
 pub fn centre_script(selector: &str) -> String {
     format!(
         r#"(() => {{
@@ -158,7 +164,14 @@ pub fn centre_script(selector: &str) -> String {
   el.scrollIntoView({{block: 'center', inline: 'center'}});
   const r = el.getBoundingClientRect();
   if (r.width === 0 && r.height === 0) throw new Error({selector} + ' is not visible');
-  return {{x: r.x + r.width / 2, y: r.y + r.height / 2}};
+  const x = r.x + r.width / 2, y = r.y + r.height / 2;
+  const top = document.elementFromPoint(x, y);
+  if (top && top !== el && !el.contains(top) && !top.contains(el)) {{
+    const name = top.tagName.toLowerCase() + (top.id ? '#' + top.id : '') +
+      [...top.classList].map(c => '.' + c).join('');
+    throw new Error({selector} + ' is covered by ' + name + ' at its centre (' + Math.round(x) + ', ' + Math.round(y) + ')');
+  }}
+  return {{x, y}};
 }})()"#,
         selector = json!(selector),
     )

@@ -4,11 +4,11 @@
 //! **Each tab is a replica.** The page runs `harness-face-tab` as wasm: the
 //! tab's own log, kept in IndexedDB, and its replica of the rows this face
 //! derives for it. One WebSocket per tab, `/link?replica=<id>`, carries the
-//! substrate's [`Up`] and [`Down`] as JSON. What Max does is a record at his
-//! tab: every [`Up::Record`] goes to the brain ([`Face::open`]), which
-//! answers only with what it folds. So a refusal is in band, in the tab's
-//! standing, beside the view that shows what he acted on; there is no reply
-//! to a request, because there is no request.
+//! substrate's `Up` and `Down` as JSON ([`link`]). What Max does is a
+//! record at his tab: every `Up::Record` goes to the brain ([`Face::open`]),
+//! which answers only with what it folds. So a refusal is in band, in the
+//! tab's standing, beside the view that shows what he acted on; there is no
+//! reply to a request, because there is no request.
 //!
 //! **Read-only until a brain opens.** A face serves before its brain opens
 //! the database: while a build is checked (`harness-brain --check`, or a
@@ -22,22 +22,17 @@
 //! **Rows.** After every fold the brain hands the face a [`Folded`]: the
 //! state, the brain time it is as of, and every replica's standing. The face
 //! derives the rows once ([`view::rows`]: each task, what its card alone
-//! shows, the queue, the harness, Max's drafts), and each link's [`Publisher`] ships its tab
-//! what changed, then steps. Nothing about a tab is kept here while it is
-//! away: a tab whose link says `&hold` (`/wiring` says `hold`) first says
-//! which rows it holds, by digest ([`Hold`]), and gets a step of what
-//! differs, from this process or a restarted one; a tab that says nothing
-//! gets a whole [`View`]. Either way it then ships what the standing does
-//! not include.
+//! shows, the queue, the harness, Max's drafts), and each link ships its tab
+//! what changed of the rows it shows, then steps ([`link`]). Nothing about a
+//! tab is kept here while it is away: a tab whose link says `&hold`
+//! (`/wiring` says `hold`) first says which rows it holds, by digest, and
+//! gets a step of what differs, from this process or a restarted one; a tab
+//! that says nothing gets a whole view. Either way it then ships what the
+//! standing does not include.
 //!
 //! **Live progress.** A running request's streamed text and a running
 //! command's output are not facts; the brain puts them in a [`Feed`], and
-//! each link forwards what its tab has not had as [`Down::Live`], all of it
-//! again after a reconnect.
-//!
-//! **Keepalive.** A link that has shipped nothing for [`KEEPALIVE`] ships an
-//! empty text message, so a quiet link still shows its tab it is alive, and
-//! a tab that hears nothing for longer knows its link is not.
+//! each link forwards the pieces its tab shows and does not hold.
 //!
 //! **A context is read by entry range.** `/context/<entry>` is the context
 //! ending at that entry, read off the fold ([`State::context`]) with the
@@ -178,6 +173,7 @@
 mod dictation;
 mod find;
 mod http;
+mod link;
 mod live;
 mod range;
 mod sheet;
@@ -187,7 +183,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io::{self, ErrorKind, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
@@ -201,12 +197,12 @@ use harness_core::fact::Refusal;
 use harness_core::id::{ReplicaId, TaskId, Time, Timestamp, ValueId};
 use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
-use harness_face_tab::{Down, FaceKey, FaceRow, Up, View};
+use harness_face_tab::{FaceKey, FaceRow};
 use harness_provider::image;
-use harness_substrate::{Hold, Live, Publisher, Standing};
+use harness_substrate::Standing;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tungstenite::{Message, WebSocket};
+use tungstenite::WebSocket;
 
 pub use dictation::Dictation;
 use dictation::Socket;
@@ -310,6 +306,21 @@ pub struct Face<S> {
     closed: AtomicBool,
     /// The dictations being relayed.
     dictating: AtomicUsize,
+    /// Rung when the rows move on, and when the face opens or closes.
+    bell: live::Bell,
+    /// What each open link has cost.
+    costs: link::Costs,
+    /// What deriving the rows has cost, fold by fold.
+    derived: Mutex<Derived>,
+}
+
+/// What deriving the rows has cost: the last fold's and every fold's, in
+/// microseconds.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+struct Derived {
+    folds: u64,
+    last_us: u64,
+    total_us: u64,
 }
 
 /// Where a tab's records go: the brain, which states that the tab is Max's
@@ -325,19 +336,9 @@ struct Shown {
     standing: BTreeMap<ReplicaId, Standing<Refusal>>,
 }
 
-/// How long a link waits for its tab before looking for something to
-/// ship it. A WebSocket is read and written through one `&mut`, so a link
-/// takes turns.
-const TURN: Duration = Duration::from_millis(20);
 /// How long a link stays quiet before it ships a keepalive: an empty text
 /// message, which the page reads as proof the link is alive.
 pub const KEEPALIVE: Duration = Duration::from_secs(4);
-/// How long a resuming link waits for its [`Hold`] before it ends: a tab
-/// that dropped after the handshake sends nothing more, and nothing else
-/// would end the link. Twice [`KEEPALIVE`], room for a big Hold on a weak
-/// network (132 kB took about 2 s measured).
-const HOLD_WAIT: Duration = Duration::from_secs(8);
-
 impl<S: Source> Face<S> {
     /// A face that dictates and shows live progress as `wiring` allows,
     /// read-only until [`Face::open`].
@@ -350,6 +351,9 @@ impl<S: Source> Face<S> {
             include: OnceLock::new(),
             closed: AtomicBool::new(false),
             dictating: AtomicUsize::new(0),
+            bell: live::Bell::default(),
+            costs: link::Costs::default(),
+            derived: Mutex::new(Derived::default()),
         })
     }
 
@@ -358,6 +362,7 @@ impl<S: Source> Face<S> {
     /// being relayed runs on to its end.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.bell.ring(|| live::Wake::Shown);
     }
 
     /// How many dictations are being relayed.
@@ -369,6 +374,7 @@ impl<S: Source> Face<S> {
     /// on, and each link opened before ends, so its tab ships what it held.
     pub fn open(&self, include: Include) {
         let _ = self.include.set(include);
+        self.bell.ring(|| live::Wake::Shown);
     }
 
     /// Follow the brain's folds until it stops sending them. Folds that
@@ -379,6 +385,7 @@ impl<S: Source> Face<S> {
                 folded = last;
             }
             let value = |id| self.source.value(id);
+            let deriving = Instant::now();
             let derived = view::rows(
                 &folded.state,
                 &value,
@@ -402,6 +409,14 @@ impl<S: Source> Face<S> {
                 rows,
                 standing: folded.standing,
             }));
+            let took = u64::try_from(deriving.elapsed().as_micros()).unwrap_or(u64::MAX);
+            {
+                let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
+                derived.folds += 1;
+                derived.last_us = took;
+                derived.total_us = derived.total_us.saturating_add(took);
+            }
+            self.bell.ring(|| live::Wake::Shown);
         }
     }
 
@@ -465,7 +480,7 @@ impl<S: Source> Face<S> {
     }
 
     /// Serve one connection: read its request, answer it.
-    fn handle(&self, stream: impl Socket) -> io::Result<()> {
+    fn handle(&self, stream: TcpStream) -> io::Result<()> {
         let (request, mut stream) = http::read_request(stream)?;
         if request.sent_by_another_site() {
             return http::refuse(
@@ -510,6 +525,7 @@ impl<S: Source> Face<S> {
                 let can = json!({
                     "build": self.build().ok(),
                     "hold": true,
+                    "focus": true,
                     "checking": checking,
                     "dictation": dictation.is_some(),
                     "sample": dictation.is_some_and(Dictation::has_sample),
@@ -708,139 +724,23 @@ impl<S: Source> Face<S> {
         }
     }
 
-    /// A tab's link: `?replica=<id>`, and `&hold` from a tab that resumes:
-    /// its first frame is then the [`Hold`] of the rows it holds, and the
-    /// view comes back as a step of what differs from them. Its records go
-    /// to the brain; its view, and live progress, come back.
-    fn link(&self, mut stream: impl Socket, request: &http::Request) -> io::Result<()> {
-        let replica = request
-            .query("replica")
-            .and_then(|p| p.parse::<ReplicaId>().ok());
-        let (Some(replica), Some(key)) = (replica, &request.websocket_key) else {
-            return http::refuse(&mut stream, "400 Bad Request", "expected ?replica=<id>");
-        };
-        http::accept_websocket(&mut stream, key)?;
-        stream.set_read_timeout(Some(TURN))?;
-        let mut tab = WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Server, None);
-        let mut publisher = match request.query("hold") {
-            None => Publisher::default(),
-            Some(_) => match self.held(&mut tab)? {
-                Some(hold) => Publisher::resume(hold),
-                None => return Ok(()),
-            },
-        };
-        let mut published: Option<Arc<Shown>> = None;
-        let mut live = HashMap::new();
-        let mut shipped = Instant::now();
-        let read_only = self.include.get().is_none();
-        loop {
-            if read_only && self.include.get().is_some() || self.closed.load(Ordering::SeqCst) {
-                return Ok(());
-            }
-            match tab.read() {
-                Ok(Message::Text(text)) => match serde_json::from_str::<Up>(&text) {
-                    // Read-only, it goes nowhere, and stays pending in the tab.
-                    Ok(Up::Record(record)) if record.at.replica == replica => {
-                        if let Some(include) = self.include.get() {
-                            include(record);
-                        }
-                    }
-                    // A link speaks for its own replica, in the schema's words.
-                    _ => return Ok(()),
-                },
-                Ok(Message::Close(_)) => return Ok(()),
-                Ok(_) => {}
-                Err(e) if dictation::would_block(&e) => {}
-                Err(_) => return Ok(()),
-            }
-            let shown = self.show().clone();
-            if let Some(shown) =
-                shown.filter(|s| !published.as_ref().is_some_and(|p| Arc::ptr_eq(p, s)))
-            {
-                let view = View {
-                    as_of: shown.as_of,
-                    standing: shown.standing.get(&replica).cloned().unwrap_or_default(),
-                    rows: shown.rows.clone(),
-                };
-                if let Some(down) = publisher.publish(view) {
-                    send(&mut tab, &down)?;
-                    shipped = Instant::now();
-                }
-                published = Some(shown);
-            }
-            if let Some(shown) = &published {
-                for piece in self.wiring.feed.since(&mut live) {
-                    let down = Down::Live(Live {
-                        after: shown.as_of,
-                        live: piece,
-                    });
-                    send(&mut tab, &down)?;
-                    shipped = Instant::now();
-                }
-            }
-            if shipped.elapsed() > KEEPALIVE {
-                shipped = Instant::now();
-                tab.send(Message::text("")).map_err(io::Error::other)?;
-            }
-        }
-    }
-
-    /// A resuming link's first frame, the rows its tab holds; `None` if the
-    /// link ended first, the frame was not a hold or did not come in
-    /// [`HOLD_WAIT`], which the log names.
-    fn held<T: Socket>(&self, tab: &mut WebSocket<T>) -> io::Result<Option<Hold<FaceKey>>> {
-        let linked = Instant::now();
-        loop {
-            if self.closed.load(Ordering::SeqCst) {
-                return Ok(None);
-            }
-            if linked.elapsed() > HOLD_WAIT {
-                let _ = writeln!(
-                    io::stderr(),
-                    "a resuming link sent no rows its tab holds in {HOLD_WAIT:?}: the link ends"
-                );
-                return Ok(None);
-            }
-            let text = match tab.read() {
-                Ok(Message::Text(text)) => text,
-                Ok(Message::Close(_)) => return Ok(None),
-                Ok(Message::Ping(_) | Message::Pong(_)) => continue,
-                Ok(other) => {
-                    let _ = writeln!(
-                        io::stderr(),
-                        "a resuming link's first frame is {} bytes of binary, not the rows its tab holds: the link ends",
-                        other.len()
-                    );
-                    return Ok(None);
-                }
-                Err(e) if dictation::would_block(&e) => continue,
-                Err(_) => return Ok(None),
-            };
-            return Ok(match serde_json::from_str(&text) {
-                Ok(hold) => Some(hold),
-                Err(e) => {
-                    let start: String = text.chars().take(80).collect();
-                    let _ = writeln!(
-                        io::stderr(),
-                        "a resuming link's first frame is not the rows its tab holds ({e}): {start:?}: the link ends"
-                    );
-                    None
-                }
-            });
-        }
-    }
-
-    /// The rows as of the last fold, by key, for a script that only looks.
+    /// The rows as of the last fold, by key, for a script that only looks,
+    /// with what deriving them costs and what each link costs.
     fn view(&self, stream: &mut impl Write) -> io::Result<()> {
         #[derive(serde::Serialize)]
         struct Rows<'a> {
             as_of: Time,
             rows: &'a BTreeMap<FaceKey, FaceRow>,
+            derived: Derived,
+            links: Vec<Value>,
         }
         let shown = self.show().clone();
+        let derived = *self.derived.lock().unwrap_or_else(|e| e.into_inner());
         let view = shown.as_deref().map(|s| Rows {
             as_of: s.as_of,
             rows: &s.rows,
+            derived,
+            links: self.costs.json(),
         });
         let body = serde_json::to_vec(&view).expect("rows and times serialise");
         http::respond(stream, "application/json", &body, Body::Now)
@@ -1046,11 +946,6 @@ fn by_reference(entry: EntryId, content: Vec<u8>) -> String {
         n += 1;
     });
     blocks.to_string()
-}
-
-fn send<S: Socket>(tab: &mut WebSocket<S>, down: &Down) -> io::Result<()> {
-    let text = serde_json::to_string(down).expect("a view serialises");
-    tab.send(Message::text(text)).map_err(io::Error::other)
 }
 
 /// Who wrote a run of blocks the harness sent.

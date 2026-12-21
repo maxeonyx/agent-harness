@@ -407,6 +407,7 @@ dependencies = [
  "harness-core",
  "harness-face-tab",
  "harness-face-web",
+ "harness-limb-workspace",
  "harness-program",
  "harness-provider",
  "harness-runtime",

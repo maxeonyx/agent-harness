@@ -244,6 +244,8 @@ impl ToolSet for Workspace {
             sight: Default::default(),
             name: WORKSPACE.into(),
             instructions: vec![Instruction {
+                with: None,
+                fault: false,
                 observes: Observation {
                     resource: self.inner.key(INSTRUCTIONS, WORKSPACE),
                     version: Version::Is(Digest::of(text.as_bytes())),
@@ -715,6 +717,8 @@ fn dir_instructions(inner: &Inner, root: &Path, branch: Option<&Branch>) -> Vec<
     let text = tools::instructions(root, branch);
     let name = root.to_string_lossy();
     let mut instructions = vec![Instruction {
+        with: None,
+        fault: false,
         observes: Observation {
             resource: inner.key(INSTRUCTIONS, &name),
             version: Version::Is(Digest::of(text.as_bytes())),
@@ -724,6 +728,8 @@ fn dir_instructions(inner: &Inner, root: &Path, branch: Option<&Branch>) -> Vec<
     let agents = root.join("AGENTS.md");
     if let Ok(text) = fs::read_to_string(&agents) {
         instructions.push(Instruction {
+            with: None,
+            fault: false,
             observes: Observation {
                 resource: inner.key(INSTRUCTIONS, &agents.to_string_lossy()),
                 version: Version::Is(Digest::of(text.as_bytes())),

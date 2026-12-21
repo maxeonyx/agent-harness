@@ -21,7 +21,7 @@ use harness_core::task::{
     Abandoner, Created, Drain, Mandate, Mode, Move, Origin, Scope, TaskEvent,
 };
 use harness_core::value::Bytes;
-use harness_face_tab::{Down, FaceKey, FaceRow, RowValue, Tab, Up};
+use harness_face_tab::{Down, FaceKey, FaceRow, Progress, RowValue, Tab, Up};
 use harness_substrate::Status;
 use serde_json::json;
 use tungstenite::{Message, WebSocket};
@@ -386,7 +386,12 @@ impl Device {
                 // An empty message is the link's keepalive.
                 Ok(Message::Text(text)) if !text.is_empty() => {
                     let down: Down = serde_json::from_str(&text).expect("the brain's rows");
-                    self.tab.down(down);
+                    self.tab.down(down).unwrap_or_else(|missed| {
+                        panic!(
+                            "{}: one socket carries every step in order, yet {missed}",
+                            self.name
+                        )
+                    });
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
@@ -405,7 +410,21 @@ impl Device {
             match self.socket.read() {
                 Ok(Message::Text(text)) if !text.is_empty() => {
                     let down: Down = serde_json::from_str(&text).expect("the brain's rows");
-                    live.extend(self.tab.down(down).map(|l| l.live));
+                    let progress = self.tab.down(down).unwrap_or_else(|missed| {
+                        panic!(
+                            "{}: one socket carries every step in order, yet {missed}",
+                            self.name
+                        )
+                    });
+                    live.extend(progress.map(|progress| match progress {
+                        Progress::Chunk(chunk) => chunk,
+                        Progress::Piece(_) => {
+                            panic!(
+                                "{}: a link that states nothing it shows was sent a piece",
+                                self.name
+                            )
+                        }
+                    }));
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))

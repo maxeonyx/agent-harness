@@ -504,6 +504,17 @@ pub type LimbUp = harness_substrate::Up<crate::schema::Harness, crate::live::Liv
 pub struct Instruction {
     pub text: String,
     pub observes: Observation,
+    /// A tool set the root must also hold for this piece to be in it:
+    /// Max's instructions for talking with him go only to a task that
+    /// holds [`MAX`]. In every root of its set's when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    /// It says what the set cannot do here (it could not open, a skill it
+    /// offers is missing on this machine): an agent reads it at its start
+    /// like any other, and Max sees it among the harness's faults in the
+    /// face's view, so it is never a silent skip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fault: bool,
 }
 
 /// One tool of a tool set.

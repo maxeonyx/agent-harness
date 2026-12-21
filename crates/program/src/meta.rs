@@ -17,7 +17,9 @@
 //! `message` tells one of the caller's kin something, in the batch that
 //! settles it ([`harness_core::message::Message`]). `stop`
 //! abandons one of those calls, and `pass` hands one up the tree
-//! ([`harness_core::call::Owner`]). Their effects (the members' `Created`
+//! ([`harness_core::call::Owner`]). `wake` is background work that the
+//! brain settles once it is due ([`wake`]), so it wakes its owner as any
+//! landed result does. Their effects (the members' `Created`
 //! facts), and those of the [`crate::max`] set's `open_chat`, are appended
 //! in the same batch as the `Dispatched`, so a crash leaves both or
 //! neither, and a restart never spawns twice.
@@ -25,7 +27,7 @@
 use harness_core::call::{Call, Caller, Owner, Until, Wait};
 use harness_core::context::Rendered;
 use harness_core::delivery::Content;
-use harness_core::id::{CallId, Digest, LimbId, TaskId, ValueId};
+use harness_core::id::{CallId, Digest, LimbId, TaskId, Timestamp, ValueId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
@@ -51,6 +53,7 @@ pub const WAIT: &str = "wait";
 pub const STOP: &str = "stop";
 pub const PASS: &str = "pass";
 pub const ATTACH: &str = "attach";
+pub const WAKE: &str = "wake";
 
 /// The most of one attached call's text that is shown: about what a cut
 /// tool output shows.
@@ -160,7 +163,10 @@ still runs.\n\n\
 End your turn when your work is done, with your result. You cannot finish while background work you own still \
 runs: `wait` for it, and when words end a wait, answer them and wait again. `stop` background work when you no longer need it, \
 or `pass` it to the agent that started you (to Max, if he started you), who owns it from then on: do that only for \
-what someone will still use after you finish, such as a dev server or a browser tab, and say why.",
+what someone will still use after you finish, such as a dev server or a browser tab, and say why.\n\n\
+To be woken later (to check on something, or to carry on once a time comes), call `wake`: it runs in the background \
+until it is due, then wakes you with its `why`, even after your turn has ended or the harness has restarted. It is \
+background work like any other: `wait` on it, `stop` it to cancel it, and you cannot finish while it is pending.",
     );
     if member {
         said.push_str(
@@ -271,6 +277,19 @@ and returns at once: the agent that started you gets their results with yours.",
             "required": ["call", "why"]
         }
     });
+    let wake = json!({
+        "name": WAKE,
+        "description": "Be woken later: at a time, or after a while. It runs in the background until it is due, then wakes you with a message saying `why`, whether you are working, waiting or have ended your turn, and across restarts of the harness.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "at": { "type": "string", "description": "When, with its offset from UTC: `2026-12-18T15:00+13:00`." },
+                "after": { "type": "string", "description": "How long from now: `45s`, `90m`, `2h30m`, `1d`." },
+                "why": { "type": "string", "description": "What to do when it wakes you: it is what the message says." }
+            },
+            "required": ["why"]
+        }
+    });
     let mut tools = vec![
         tool(SPAWN, spawn),
         tool(COMPACT_AND_CONTINUE, compact_and_continue),
@@ -281,6 +300,7 @@ and returns at once: the agent that started you gets their results with yours.",
         tool(MESSAGE, message),
         tool(STOP, stop),
         tool(PASS, pass),
+        tool(WAKE, wake),
     ];
     if member {
         let sibling = json!({
@@ -294,6 +314,8 @@ and returns at once: the agent that started you gets their results with yours.",
         sight: Default::default(),
         name: SET.into(),
         instructions: vec![Instruction {
+            with: None,
+            fault: false,
             observes: Observation {
                 resource: ResourceKey::Limb {
                     limb,
@@ -416,6 +438,112 @@ fn tool(name: &str, definition: Value) -> Tool {
         audience: Audience::Agent,
         held: false,
     }
+}
+
+/// What a `wake` asks for.
+pub struct Wake {
+    pub due: Timestamp,
+    pub why: String,
+}
+
+/// What a `wake` set at `set` asks for. Its due time is a function of its
+/// input and when it was set alone, so every brain finds the same one.
+pub fn wake(input: &[u8], set: Timestamp) -> Result<Wake, String> {
+    let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
+    let why = (value["why"].as_str())
+        .filter(|w| !w.trim().is_empty())
+        .ok_or("`why` must say what to do when it wakes you")?
+        .to_owned();
+    let due = match (value["at"].as_str(), value["after"].as_str()) {
+        (Some(at), None) => instant(at)?,
+        (None, Some(after)) => Timestamp(set.0 + span(after)?),
+        _ => return Err("give one of `at` and `after`".into()),
+    };
+    if due.0 <= set.0 {
+        return Err(format!(
+            "`{}` has already passed",
+            value["at"].as_str().unwrap_or_default()
+        ));
+    }
+    Ok(Wake { due, why })
+}
+
+/// A duration such as `2h30m`, in milliseconds.
+fn span(text: &str) -> Result<i64, String> {
+    let bad = || format!("`after` must be a duration such as `90m`, `2h30m` or `1d`, not `{text}`");
+    let (mut ms, mut n) = (0i64, None::<i64>);
+    for c in text.chars().filter(|c| !c.is_whitespace()) {
+        if let Some(d) = c.to_digit(10) {
+            let more = n
+                .unwrap_or(0)
+                .checked_mul(10)
+                .and_then(|n| n.checked_add(d.into()));
+            n = Some(more.ok_or_else(bad)?);
+            continue;
+        }
+        let unit = match c {
+            's' => 1_000,
+            'm' => 60_000,
+            'h' => 3_600_000,
+            'd' => 86_400_000,
+            _ => return Err(bad()),
+        };
+        let add = n.take().ok_or_else(bad)?.checked_mul(unit);
+        ms = add.and_then(|a| ms.checked_add(a)).ok_or_else(bad)?;
+    }
+    match (n, ms) {
+        (None, 1..) => Ok(ms),
+        _ => Err(bad()),
+    }
+}
+
+/// An RFC 3339 time, such as `2026-12-18T15:00:00+13:00`; seconds may be
+/// left out, and a space may stand for the `T`.
+fn instant(text: &str) -> Result<Timestamp, String> {
+    let bad = || {
+        format!(
+            "`at` must be a time with its offset, such as `2026-12-18T15:00+13:00`, not `{text}`"
+        )
+    };
+    let num = |s: &str| s.parse::<i64>().ok();
+    let (date, rest) = text.trim().split_once(['T', 't', ' ']).ok_or_else(bad)?;
+    let (clock, east) = match rest.strip_suffix(['Z', 'z']) {
+        Some(clock) => (clock, 0),
+        None => {
+            let (clock, offset) = rest.split_at(rest.rfind(['+', '-']).ok_or_else(bad)?);
+            let sign = if offset.starts_with('-') { -1 } else { 1 };
+            let (h, m) = match offset[1..].split_once(':') {
+                Some((h, m)) => (num(h), num(m)),
+                None if offset.len() == 5 => (num(&offset[1..3]), num(&offset[3..])),
+                None => (num(&offset[1..]), Some(0)),
+            };
+            (clock, sign * (h.ok_or_else(bad)? * 60 + m.ok_or_else(bad)?))
+        }
+    };
+    let date: Option<Vec<i64>> = date.split('-').map(num).collect();
+    let clock: Option<Vec<i64>> = (clock.split(':'))
+        .map(|s| num(s.split('.').next().unwrap_or(s)))
+        .collect();
+    let (Some(&[y, mo, d]), Some(clock)) = (date.as_deref(), clock) else {
+        return Err(bad());
+    };
+    let (h, mi, s) = match clock[..] {
+        [h, mi] => (h, mi, 0),
+        [h, mi, s] => (h, mi, s),
+        _ => return Err(bad()),
+    };
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return Err(bad());
+    }
+    // Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+    // `days_from_civil`).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let of_era = y - era * 400;
+    let of_year = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    let minutes = days * 1440 + h * 60 + mi - east;
+    Ok(Timestamp((minutes * 60 + s) * 1000))
 }
 
 /// What a compaction call asks for.

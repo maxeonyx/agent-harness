@@ -42,17 +42,19 @@ use std::time::{Duration, Instant};
 use harness_core::build::{Pathway, blames_build};
 use harness_core::fact::Refusal;
 use harness_core::id::ValueId;
-use harness_core::limb::Offer;
+use harness_core::limb::{Host, Offer};
 use harness_core::model_call::{Cap, Ending, Stop};
 use harness_core::schema;
 use harness_core::state::State;
 use harness_core::task::Task;
+use harness_limb_workspace::config;
 use harness_provider::{Client, Counted, Error, PING, SCRIPTED, tool_uses};
 use harness_runtime::Cancel;
 use harness_store::Store;
 use harness_substrate::{Diverged, Open, Opened};
 
 use crate::brain::{Next, Opening, next, now, own_build};
+use crate::roles;
 
 /// How long provider trouble that is not the build's is tried again for.
 const RETRY: Duration = Duration::from_secs(60);
@@ -81,12 +83,14 @@ impl fmt::Display for Failure {
 /// the role files in `roles`, launching `signed_out` under `cap`
 /// ([`Opening::of`]) and listening as `listen` says, with `client`. Once
 /// it has decided, the fold and the port go to `face`, which serves the
-/// fold read-only. Each pathway that passes is handed to `passed` with how long
-/// it took; every one that fails is returned. A pathway that cannot run
-/// without one before it is not run.
+/// fold read-only. Of `pathways`, which always hold Fold and Decide, each
+/// that passes is handed to `passed` with how long it took; every one that
+/// fails is returned. A pathway that cannot run without one before it is
+/// not run.
 #[expect(clippy::too_many_arguments)]
 pub fn gate(
     db: &Path,
+    pathways: &[Pathway],
     how: Open,
     client: &Client,
     roles: Option<&Path>,
@@ -115,29 +119,27 @@ pub fn gate(
 
     let started = Instant::now();
     let opening = decide(&decider, roles, offered, signed_out, cap);
-    let decided = opening
-        .as_ref()
-        .map(|_| ())
-        .map_err(|why| vec![why.clone()]);
+    let decided = opening.as_ref().map(|_| ()).map_err(Clone::clone);
     check(Pathway::Decide, decided, started);
 
     // The face's view is derived as Decide derived it: if that panicked,
     // so would the face.
-    if opening.is_ok() {
+    if opening.is_ok() && pathways.contains(&Pathway::Serve) {
         let started = Instant::now();
         let served = serve(listen).map(|listener| face(&decider, listener));
         check(Pathway::Serve, served.map_err(|why| vec![why]), started);
     }
 
-    let started = Instant::now();
-    check(Pathway::Requests, requests(&decider, client), started);
+    if pathways.contains(&Pathway::Requests) {
+        let started = Instant::now();
+        check(Pathway::Requests, requests(&decider, client), started);
+    }
 
-    let started = Instant::now();
-    check(
-        Pathway::Response,
-        response(client).map_err(|why| vec![why]),
-        started,
-    );
+    if pathways.contains(&Pathway::Response) {
+        let started = Instant::now();
+        let responded = response(client).map_err(|why| vec![why]);
+        check(Pathway::Response, responded, started);
+    }
 
     match opening {
         Ok(opening) if failures.is_empty() => Ok(Passed { decider, opening }),
@@ -199,25 +201,88 @@ pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Ref
 }
 
 /// What a launch would say first, said only to a copy of the state, and on
-/// that state the to-do list and the face's view.
+/// that state the to-do list, the face's view, and what it would load
+/// ([`loaded`]).
 fn decide(
     decider: &schema::Brain<Store>,
     roles: Option<&Path>,
     offered: &[Offer],
     signed_out: bool,
     cap: Cap,
-) -> Result<Opening, String> {
+) -> Result<Opening, Vec<String>> {
     caught(|| {
         let at = decider.next();
-        let opening = Opening::of(decider.state(), at, roles, offered, signed_out, cap)?;
+        let opening = Opening::of(decider.state(), at, roles, offered, signed_out, cap)
+            .map_err(|why| vec![why])?;
         let state = (opening.said(decider.state(), at))
-            .map_err(|why| format!("the state refuses its launch: {why:?}"))?;
+            .map_err(|why| vec![format!("the state refuses its launch: {why:?}")])?;
         state.todo(now());
         let value = |id| decider.storage().value(id).ok().flatten();
         harness_face_web::rows(&state, &value, &[], crate::SOURCE);
-        Ok(opening)
+        let whys = loaded(&state, opening.roles());
+        match whys.is_empty() {
+            true => Ok(opening),
+            false => Err(whys),
+        }
     })
+    .map_err(|why| vec![why])
     .and_then(|decided| decided)
+}
+
+/// Why what the launch would load cannot be loaded, a line each naming the
+/// file and line: the role files in `roles` ([`roles::refused`]), and the
+/// skills the `config` set of the limb on this machine offers, each of
+/// which this machine must have unless the skills file marks it as only on
+/// some machines (`name?`); one so marked and missing here is only said.
+/// A machine with no skills directory at all (a CI runner, a demo's
+/// scratch home) has none of Max's skills, so it checks only the skills
+/// file's form, and says so.
+fn loaded(state: &State, roles: Option<&Path>) -> Vec<String> {
+    let mut whys = Vec::new();
+    if let Some(dir) = roles {
+        match roles::read(dir) {
+            Ok(files) => whys.extend(roles::refused(
+                &files,
+                state.limbs().flat_map(|l| &l.offers),
+            )),
+            Err(why) => whys.push(why),
+        }
+    }
+    let local = state.limbs().find(|l| l.host == Host::Local);
+    let Some(offer) = local.and_then(|l| l.offer(config::SET)) else {
+        return whys;
+    };
+    let settings = match config::Settings::parse(&offer.config) {
+        Ok(settings) => settings,
+        Err(why) => {
+            whys.push(format!("the `{}` set's settings: {why}", config::SET));
+            return whys;
+        }
+    };
+    let skills = config::skills(&settings);
+    whys.extend(skills.unreadable);
+    let here = settings.dir.join("skills");
+    if !here.is_dir() {
+        if !skills.missing.is_empty() {
+            outln!(
+                "decide: no skills directory at {}, so the {} skills the skills file names are not checked here",
+                here.display(),
+                skills.missing.len()
+            );
+        }
+        return whys;
+    }
+    for listed in skills.missing {
+        let (at, name) = (&listed.at, &listed.name);
+        match listed.somewhere {
+            false => whys.push(format!("{at}: no skill `{name}` in {}", here.display())),
+            true => outln!(
+                "decide: {at}: `{name}` is not in {}, and is marked as only on some machines",
+                here.display()
+            ),
+        }
+    }
+    whys
 }
 
 /// Each live session's next request, rendered and, signed in, counted.
