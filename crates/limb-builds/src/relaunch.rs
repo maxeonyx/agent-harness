@@ -676,14 +676,11 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
             }
         }
     };
-    // A command that failed is a machine too loaded to answer or a page
-    // holding its thread, and a false refusal blamed on the page holds
-    // deploys as surely as a true one, so it is the machine's.
-    let failed = |at: &str, why: String| {
-        format!(
-            "{at}, the browser stopped answering: {why} (a loaded machine, or a page holding its thread)"
-        )
-    };
+    // A command that failed says why: one not answered in time is a machine
+    // too loaded to answer or a page holding its thread, and a connection
+    // closed is a browser that ended. A false refusal blamed on the page
+    // holds deploys as surely as a true one, so it is the machine's.
+    let failed = |at: &str, why: String| format!("{at}, the browser stopped answering: {why}");
     let map = page
         .open(&format!("{url}/"))
         .map_err(|why| failed("at its map", why))?;
