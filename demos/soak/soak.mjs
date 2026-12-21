@@ -116,9 +116,9 @@
 //                          probe's open card, at its end and then with Max
 //                          scrolled up (stream.mjs): the blocks drawn
 //                          again per draw (2) and the nodes written per
-//                          piece (20), announcements per block (0 extra,
+//                          piece (10), announcements per block (0 extra,
 //                          0 missing), and scrolled up: blocks drawn again
-//                          (0), the view moved (1 px), the count of what
+//                          (1), the view moved (1 px), the count of what
 //                          is new off the turns that landed (0) and
 //                          still shown once clicked (0)
 //   escape-unclosed        whether the probe's card, opened before the

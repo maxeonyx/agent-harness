@@ -11,15 +11,16 @@
 //   stream-nodes-per-piece the DOM nodes written into the live text,
 //                          descendants counted, per streamed piece (a
 //                          line): the last block and each finished block
-//                          once (20)
+//                          once (10; about 2)
 //   stream-announce-extra  announcements (what is added to a live region)
 //                          beyond one per block of the reply: it is
 //                          announced per block, not per piece (0)
 //   stream-unannounced     the reply's blocks not announced (0)
 //   stream-away-redrawn    with Max scrolled up, more than a screen above
 //                          the live end, the blocks taken out of the live
-//                          text while a second reply streams (0: the block
-//                          being written is drawn once he comes near)
+//                          text while a second reply streams (1: the block
+//                          being written as he left goes once finished,
+//                          and the next is drawn once he comes near)
 //   stream-away-moved      how far the entry at the top of his view moved
 //                          meanwhile (1 px)
 //   stream-new-uncounted   how far the count of what is new, once that
@@ -89,7 +90,7 @@ export async function streaming(S, { id, dir, say, settle, pieces, context }, bu
   console.log(`  a reply of ${blocks} blocks in ${streamed} pieces: ${at.added} nodes written, ${at.removed} blocks taken out (${at.most} at most at once), ${at.announced} announced`);
   if (blocks < 60 || streamed < 100) throw new Error(`the reply drew ${blocks} blocks from ${streamed} pieces, so the streaming stage would prove nothing`);
   budget("stream-blocks-redrawn", at.most, "blocks", 2);
-  budget("stream-nodes-per-piece", +(at.added / streamed).toFixed(2), "nodes", 20);
+  budget("stream-nodes-per-piece", +(at.added / streamed).toFixed(2), "nodes", 10);
   budget("stream-announce-extra", Math.max(0, at.announced - blocks), "announcements", 0);
   budget("stream-unannounced", Math.max(0, blocks - at.announced), "blocks", 0);
 
@@ -116,7 +117,7 @@ export async function streaming(S, { id, dir, say, settle, pieces, context }, bu
   const landed = (await context(`after=${head}`)).entries.filter((e) => e.role === "assistant").length;
   const shown = await evaluate(S, COUNT);
   console.log(`  scrolled up ${far.toFixed(1)} screens above the live end: ${pieces(t0).length} pieces, ${away.removed} blocks taken out, ${landed} turns landed, the count says "${shown}"`);
-  budget("stream-away-redrawn", away.removed, "blocks", 0);
+  budget("stream-away-redrawn", away.removed, "blocks", 1);
   budget("stream-away-moved", moved === Infinity ? moved : +moved.toFixed(2), "px", 1);
   budget("stream-new-uncounted", Math.abs((parseInt(shown, 10) || 0) - landed), "turns", 0);
   if (shown) await evaluate(S, "document.querySelector('#panel .news').click()");

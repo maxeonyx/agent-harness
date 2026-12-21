@@ -353,6 +353,13 @@
   /* The blob's actions as buttons (`log.js`), for a keyboard and a screen
      reader: out of sight until one has the keyboard's focus, then a pill
      above where the blob docks; always in sight with no blob. */
+  /* How many turns came at the live end while Max was away from it, a
+     pill that takes him there (`log.js`). */
+  .pane > .news { position: absolute; right: 1em; bottom: 1em; z-index: 4; font: 600 13px var(--sans); padding: .3em .8em; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink); cursor: pointer; }
+  .pane > .news[hidden] { display: none; }
+  /* What a screen reader is told of a reply as it streams, a block at a
+     time (`log.js`): out of sight. */
+  .pane > .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .pane > .keys { position: absolute; left: 50%; bottom: 48px; z-index: 4; display: flex; gap: .4em; translate: -50% 0; }
   .pane > .keys button { font: 600 13px var(--sans); padding: .3em .8em; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink); }
   .pane:not(:has(> .dock[hidden])) > .keys button:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
