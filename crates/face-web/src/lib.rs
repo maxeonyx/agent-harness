@@ -40,7 +40,11 @@
 //! sent and ended and the context it was sent with. A query names which of
 //! its entries (`range`): a tab asks for those after the start (`?after=`)
 //! when it holds none, then for those after the last it holds, so a new entry costs its own bytes, and a compaction that
-//! leaves that entry behind answers with the tail, marked as a reset. The
+//! leaves that entry behind answers with the tail, marked as a reset. An
+//! answer is bounded ([`bound`]): a string over 64 KiB in an entry comes as
+//! its ends and a marker naming the middle's offsets, and an answer stops
+//! once its entries pass 96 KiB, so a reader that wants more reads on from
+//! the last entry it got. The
 //! root's system prompt and tools, drawn only when opened, come by
 //! reference, fetched from `/value/<value>`. A task's context as it is now
 //! is `/context/<task>`. Its mandate is `/mandate/<task>/<value>`, as
@@ -170,6 +174,7 @@
 //!   page->>brain: the text is saved as a draft, 600 ms after the last change<br/>Draft Text record: compose.js edit, save. A chat not yet started keeps it in the tab instead
 //! ```
 
+mod bound;
 mod dictation;
 mod find;
 mod http;
@@ -845,33 +850,67 @@ impl<S: Source> Face<S> {
     }
 
     /// The entries of the context ending at `head` that `range` names,
-    /// root first, with the bytes they name as text, but for the root's
+    /// root first, with the bytes they name as text, each bounded and as
+    /// many as one answer's budget allows ([`bound`]), but for the root's
     /// system prompt and tools, which the log draws only when opened, and
     /// which come by reference ([`reference`]).
     fn context(&self, stream: &mut impl Write, head: EntryId, range: &Range) -> io::Result<()> {
-        // What each response cost and when it came, and who wrote each
-        // block of what the harness sent, read with the chain so the store
-        // is read with no lock held.
-        let (span, chain, sent) = {
+        let (span, held) = {
             let state = self.read();
             let whole = state.context(head);
             let ids: Vec<EntryId> = whole.iter().map(|(id, _)| *id).collect();
             let span = range.span(&ids);
-            let chain: Vec<(EntryId, Entry, (Value, Option<ValueId>))> = whole
-                [span.entries.clone()]
-            .iter()
-            .map(|(id, entry)| (*id, (*entry).clone(), response(&state, *id)))
-            .collect();
-            let sent = sent(&state, &chain);
-            (span, chain, sent)
+            let held: Vec<(EntryId, Entry)> = whole[span.entries.clone()]
+                .iter()
+                .map(|(id, entry)| (*id, (*entry).clone()))
+                .collect();
+            (span, held)
         };
         if span.length == 0 {
             return http::not_found(stream);
         }
+        // Each message's content as served, read from the store with no
+        // lock held, as the budget takes the entries nearest where the
+        // range counts from. The old shape (no range) reads them whole.
+        let first = span.entries.start;
+        let served = |id: EntryId, content: ValueId| {
+            let content = self.source.value(content).map(|c| by_reference(id, c));
+            match range.none() {
+                true => content,
+                false => content.map(bound::content),
+            }
+        };
+        let mut contents: Vec<Option<Option<String>>> = vec![None; held.len()];
+        let span = match range.none() {
+            true => span,
+            false => span.within(bound::PAGE, |i| {
+                let content = match &held[i - first] {
+                    (id, Entry::Message { message, .. }) => served(*id, message.content),
+                    (_, Entry::Root(_)) => None,
+                };
+                // The rest of an entry (its response, its authors) is small.
+                let size = content.as_deref().map_or(0, json_size) + 512;
+                contents[i - first] = Some(content);
+                size
+            }),
+        };
+        let kept = span.entries.start - first..span.entries.end - first;
+        // What each response cost and when it came, and who wrote each
+        // block of what the harness sent.
+        let (chain, sent) = {
+            let state = self.read();
+            let chain: Vec<(EntryId, Entry, (Value, Option<ValueId>))> = held[kept.clone()]
+                .iter()
+                .map(|(id, entry)| (*id, entry.clone(), response(&state, *id)))
+                .collect();
+            let sent = sent(&state, &chain);
+            (chain, sent)
+        };
         let mut by = authors(sent, &|id| self.source.value(id));
         let entries: Vec<Value> = chain
             .into_iter()
-            .map(|(id, entry, (mut response, params))| match entry {
+            .zip(contents.drain(kept))
+            .map(|((id, entry, (mut response, params)), content)| match entry {
                 Entry::Root(root) if range.none() => {
                     let text = |v| {
                         (self.source.value(v)).map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -906,7 +945,7 @@ impl<S: Source> Face<S> {
                     json!({
                         "id": id.to_string(),
                         "role": message.role.as_str(),
-                        "content": self.source.value(message.content).map(|c| by_reference(id, c)),
+                        "content": content.unwrap_or_else(|| served(id, message.content)),
                         "response": response,
                         "by": by.remove(&id),
                     })
@@ -996,6 +1035,24 @@ fn nth_image(stream: &mut impl Write, mut blocks: Value, n: usize) -> io::Result
 /// (`url`, `/image/ENTRY/N`), and its `width` and `height`, so the log
 /// keeps an image's room before it comes. An image is most of the bytes of
 /// the context it is in, and every context it is carried into.
+/// The bytes `text` takes serialised as a JSON string, counted without
+/// writing it.
+fn json_size(text: &str) -> usize {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, text).expect("a count of bytes takes every write");
+    count.0
+}
+
 fn by_reference(entry: EntryId, content: Vec<u8>) -> String {
     let blocks = content
         .windows(7)

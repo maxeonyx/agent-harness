@@ -7,6 +7,10 @@
 //! moved the chat to another version, has no place to count from: the
 //! answer is then the context's tail, up to the limit, marked as a reset,
 //! and the page draws it afresh rather than joining it to what it held.
+//!
+//! An answer is also bounded in bytes ([`Span::within`]): it keeps the
+//! entries nearest where it was counted from, and a reader that wants more
+//! reads again from the last entry it got.
 
 use std::ops;
 
@@ -40,6 +44,57 @@ pub struct Span {
     /// Whether the entry the range was counted from is not in the context,
     /// so the answer is its tail instead.
     pub reset: bool,
+    /// Where it was counted from, which a budget keeps nearest.
+    from: From,
+}
+
+/// Where a span was counted from.
+#[derive(Clone, Copy)]
+enum From {
+    /// Its first entry: a read after an entry, or from the start.
+    Start,
+    /// Its last: a read before an entry, or of the tail.
+    End,
+    /// The entry at this place: a read around it.
+    Entry(usize),
+}
+
+impl Span {
+    /// The span cut to the entries nearest where it was counted from (after
+    /// an entry: the earliest; before one or the tail: the latest; around
+    /// one: it, then those on each side in turn) whose sizes, taken in that
+    /// order, first reach `budget`, and at least one. `size` is asked for
+    /// each entry it takes, by its place in the context.
+    pub fn within(self, budget: usize, mut size: impl FnMut(usize) -> usize) -> Span {
+        let ops::Range { start, end } = self.entries;
+        if start == end {
+            return self;
+        }
+        let (mut low, mut high) = match self.from {
+            From::Start => (start, start),
+            From::End => (end, end),
+            From::Entry(at) => (at, at),
+        };
+        let mut spent = 0;
+        let mut before = matches!(self.from, From::End);
+        while spent < budget && high - low < end - start {
+            // Around an entry, the side not taken last, while it has any.
+            let take_before = (before && low > start) || high == end;
+            let i = if take_before { low - 1 } else { high };
+            match take_before {
+                true => low -= 1,
+                false => high += 1,
+            }
+            spent += size(i);
+            if let From::Entry(_) = self.from {
+                before = !take_before;
+            }
+        }
+        Span {
+            entries: low..high,
+            ..self
+        }
+    }
 }
 
 impl Range {
@@ -101,34 +156,32 @@ impl Range {
     pub fn span(&self, ids: &[EntryId]) -> Span {
         let length = ids.len();
         let limit = self.limit.unwrap_or(length).min(length);
-        let span = |entries, reset| Span {
+        let span = |entries, reset, from| Span {
             entries,
             length,
             reset,
+            from,
         };
         let tail = length - limit..length;
         let Some((side, entry)) = self.from else {
-            return span(tail, false);
+            return span(tail, false, From::End);
         };
         let Some(entry) = entry else {
             // `?after=` alone: after the start, so from the root on.
-            return span(0..limit, false);
+            return span(0..limit, false, From::Start);
         };
         let Some(at) = ids.iter().position(|id| *id == entry) else {
-            return span(tail, true);
+            return span(tail, true, From::End);
         };
-        span(
-            match side {
-                Side::After => at + 1..(at + 1 + limit).min(length),
-                Side::Before => at.saturating_sub(limit)..at,
-                // As many before it as after it, unless the context ends
-                // first; `at` is always in it, once the limit allows one.
-                Side::Around => {
-                    let start = (at.saturating_sub(limit / 2)).min(length - limit);
-                    start..start + limit
-                }
-            },
-            false,
-        )
+        match side {
+            Side::After => span(at + 1..(at + 1 + limit).min(length), false, From::Start),
+            Side::Before => span(at.saturating_sub(limit)..at, false, From::End),
+            // As many before it as after it, unless the context ends
+            // first; `at` is always in it, once the limit allows one.
+            Side::Around => {
+                let start = (at.saturating_sub(limit / 2)).min(length - limit);
+                span(start..start + limit, false, From::Entry(at))
+            }
+        }
     }
 }
