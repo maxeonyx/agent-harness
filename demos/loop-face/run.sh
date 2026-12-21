@@ -65,7 +65,7 @@ echo "== Stop, while a reply streams"
 s=$(drive chat chat "$PWD/$at/work" "slow 200 long 900")
 sleep 10
 probe=$(probe phone "$s" "$shots/stop-probe-phone.png")
-check "the spinner's balls" "$(balls)" "centre max model stop tools"
+check "the spinner's tap areas" "$(balls)" "centre max stop"
 check "the old action row" "$(jq .row <<<"$probe")" false
 check "a Done button" "$(jq .done <<<"$probe")" false
 for b in stop max; do echo "      $b's tap area: $(across $b)"; done
@@ -82,11 +82,11 @@ echo "== Interrupt, while a reply streams and Max's words wait"
 i=$(drive chat chat "$PWD/$at/work" "slow 200 long 900")
 sleep 10
 probe=$(probe phone "$i" "$shots/no-interrupt-probe-phone.png")
-check "with nothing of his unread, the balls" "$(balls)" "centre max model stop tools"
+check "with nothing of his unread, the tap areas" "$(balls)" "centre max stop"
 act say "$i" "say Heard at once." >/dev/null
 sleep 1
 probe=$(probe phone "$i" "$shots/interrupt-probe-phone.png")
-check "with his words unread, the balls" "$(balls)" "centre interrupt max model stop tools"
+check "with his words unread, the tap areas" "$(balls)" "centre interrupt max stop"
 echo "      interrupt's tap area: $(across interrupt)"
 tap "$i" interrupt out >/dev/null
 check "after a tap 4 px outside Interrupt, his unread words" "$(unread "$i")" 1

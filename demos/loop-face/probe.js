@@ -36,7 +36,7 @@
   }
   delete panel.dataset.ball;
   {
-    const COL = { stop: "#d62728", interrupt: "#ff7f0e", max: "#2ca02c", centre: "#9467bd", model: "#8c564b", tools: "#17becf" };
+    const COL = { stop: "#d62728", interrupt: "#ff7f0e", max: "#2ca02c", centre: "#9467bd" };
     const c = document.createElement("canvas");
     c.width = innerWidth; c.height = innerHeight;
     c.style.cssText = "position: fixed; inset: 0; z-index: 99; pointer-events: none; opacity: .45";
