@@ -48,7 +48,9 @@ hour=3600
 
 install() {
   mkdir -p "$(dirname "$installed")" "$units"
-  cp "$0" "$installed"
+  # install unlinks the old copy before writing, so a run still reading it
+  # (bash reads a script as it goes) keeps the old bytes; cp overwrote them.
+  install -m 755 "$0" "$installed"
   cat >"$units/harness-reclaim.service" <<EOF
 [Unit]
 Description=Free the build output of finished agents' clones

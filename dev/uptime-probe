@@ -246,8 +246,10 @@ outages() {
 
 install() {
   mkdir -p "$installed" "$units"
-  cp "$0" "$installed/uptime-probe"
-  cp "$here/signals" "$here/log-lines.mjs" "$installed/"
+  # install unlinks the old copy before writing, so a run still reading it
+  # (bash reads a script as it goes) keeps the old bytes; cp overwrote them.
+  install -m 755 "$0" "$installed/uptime-probe"
+  install -m 755 -t "$installed" "$here/signals" "$here/log-lines.mjs"
   cat >"$units/harness-uptime.service" <<EOF
 [Unit]
 Description=Probe whether the harness is up, into $log
