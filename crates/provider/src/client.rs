@@ -172,6 +172,28 @@ impl Client {
             .collect())
     }
 
+    /// Whether the provider answers on the login: it counts the tokens of a
+    /// one-word request to its newest Haiku, generating nothing. Why not.
+    pub fn answers(&self, cancel: &Cancel) -> Result<(), String> {
+        let offered = self.models(cancel)?;
+        let model = crate::resolve("haiku", offered.iter().map(|m| m.id.as_str()))
+            .ok_or("the provider offers no Haiku to count with")?;
+        let body = serde_json::json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "ok"}],
+        });
+        let body = serde_json::to_vec(&body).expect("JSON serialises");
+        let mut response = self
+            .exchange("POST", COUNT, &body, cancel)
+            .map_err(|e| e.to_string())?;
+        let mut text = String::new();
+        (response.body.read_to_string(&mut text)).map_err(|e| e.to_string())?;
+        match response.status {
+            200 => Ok(()),
+            status => Err(format!("{status}: {}", message(&text))),
+        }
+    }
+
     /// Has the provider count the input tokens of `call`, as [`Client::send`]
     /// would send it, generating nothing: whether it accepts the request's
     /// shape, and if not, why. The [scripted](crate::SCRIPTED) model is

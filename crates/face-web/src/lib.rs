@@ -175,6 +175,7 @@ mod find;
 mod http;
 mod link;
 mod live;
+mod pause;
 mod range;
 mod sheet;
 mod view;
@@ -197,7 +198,7 @@ use harness_core::fact::Refusal;
 use harness_core::id::{ReplicaId, TaskId, Time, Timestamp, ValueId};
 use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
-use harness_face_tab::{FaceKey, FaceRow};
+use harness_face_tab::{FaceKey, FaceRow, RowValue};
 use harness_provider::image;
 use harness_substrate::Standing;
 use serde::de::IgnoredAny;
@@ -306,6 +307,8 @@ pub struct Face<S> {
     closed: AtomicBool,
     /// The dictations being relayed.
     dictating: AtomicUsize,
+    /// Max's pause, and the build waiting for it ([`pause`]).
+    pause: pause::Pause,
     /// Rung when the rows move on, and when the face opens or closes.
     bell: live::Bell,
     /// What each open link has cost.
@@ -334,6 +337,9 @@ struct Shown {
     as_of: Time,
     rows: BTreeMap<FaceKey, FaceRow>,
     standing: BTreeMap<ReplicaId, Standing<Refusal>>,
+    /// The harness's row as the fold derived it, which its row in `rows`
+    /// is with the build waiting for Max's pause added ([`Face::harness`]).
+    harness: Value,
 }
 
 /// How long a link stays quiet before it ships a keepalive: an empty text
@@ -351,6 +357,7 @@ impl<S: Source> Face<S> {
             include: OnceLock::new(),
             closed: AtomicBool::new(false),
             dictating: AtomicUsize::new(0),
+            pause: pause::Pause::default(),
             bell: live::Bell::default(),
             costs: link::Costs::default(),
             derived: Mutex::new(Derived::default()),
@@ -370,6 +377,48 @@ impl<S: Source> Face<S> {
         self.dictating.load(Ordering::SeqCst)
     }
 
+    /// The harness's row as a fold derived it, `harness`, with the build
+    /// waiting for Max's pause.
+    fn harness(&self, harness: &Value) -> FaceRow {
+        let mut harness = harness.clone();
+        if let Some(row) = harness.as_object_mut() {
+            row.insert("waiting".into(), self.pause.shown());
+        }
+        FaceRow::new(&RowValue::Harness(harness))
+    }
+
+    /// Show the rows again with the build waiting for Max's pause as it is
+    /// now.
+    fn rewait(&self) {
+        {
+            let mut show = self.show();
+            let Some(shown) = show.as_ref() else {
+                return;
+            };
+            let mut rows = shown.rows.clone();
+            rows.insert(FaceKey::Harness, self.harness(&shown.harness));
+            *show = Some(Arc::new(Shown {
+                as_of: shown.as_of,
+                rows,
+                standing: shown.standing.clone(),
+                harness: shown.harness.clone(),
+            }));
+        }
+        self.bell.ring(|| live::Wake::Shown);
+    }
+
+    /// Max acted on the page: a record from his tab, or a dictation.
+    fn acted(&self) {
+        self.pause.acted();
+    }
+
+    /// Forget a waiting build whose relaunch stopped asking about it.
+    fn lapse(&self) {
+        if self.pause.lapse() {
+            self.rewait();
+        }
+    }
+
     /// The brain has opened: each tab's records go to `include` from now
     /// on, and each link opened before ends, so its tab ships what it held.
     pub fn open(&self, include: Include) {
@@ -386,16 +435,20 @@ impl<S: Source> Face<S> {
             }
             let value = |id| self.source.value(id);
             let deriving = Instant::now();
-            let derived = view::rows(
+            let mut derived = view::rows(
                 &folded.state,
                 &value,
                 &self.wiring.models,
                 &self.wiring.source,
             );
+            let harness = match derived.remove(&FaceKey::Harness) {
+                Some(RowValue::Harness(harness)) => harness,
+                _ => Value::Null,
+            };
             // A row the last fold showed, unchanged, is shared rather than
             // held twice.
             let last = self.show().clone();
-            let rows = derived
+            let mut rows: BTreeMap<FaceKey, FaceRow> = derived
                 .into_iter()
                 .map(|(key, row)| {
                     let row = FaceRow::new(&row);
@@ -404,11 +457,18 @@ impl<S: Source> Face<S> {
                 })
                 .collect();
             *self.state.write().unwrap_or_else(|e| e.into_inner()) = folded.state;
-            *self.show() = Some(Arc::new(Shown {
-                as_of: folded.as_of,
-                rows,
-                standing: folded.standing,
-            }));
+            {
+                // Under the lock, so a build that starts or stops waiting
+                // meanwhile is in these rows or reshown after them.
+                let mut show = self.show();
+                rows.insert(FaceKey::Harness, self.harness(&harness));
+                *show = Some(Arc::new(Shown {
+                    as_of: folded.as_of,
+                    rows,
+                    standing: folded.standing,
+                    harness,
+                }));
+            }
             let took = u64::try_from(deriving.elapsed().as_micros()).unwrap_or(u64::MAX);
             {
                 let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
@@ -702,6 +762,30 @@ impl<S: Source> Face<S> {
                 });
                 http::respond(stream, "text/plain", b"", Body::Now)
             }
+            // A relaunch's ask while its build waits for Max's pause
+            // ([`pause`]): `?waiting=COMMIT`, or nothing once it waits no
+            // longer.
+            "/pause" => {
+                let waiting = request.query("waiting").map(find::decode);
+                let (answer, changed) = self.pause.ask(waiting.as_deref(), self.dictating());
+                if changed {
+                    self.rewait();
+                }
+                http::respond(
+                    stream,
+                    "application/json",
+                    answer.to_string().as_bytes(),
+                    Body::Now,
+                )
+            }
+            // Max's click on the build waiting: switch to it now.
+            "/switch" => {
+                if !self.pause.switch() {
+                    return http::refuse(stream, "409 Conflict", "no build is waiting to switch to");
+                }
+                self.rewait();
+                http::respond(stream, "text/plain", b"", Body::Now)
+            }
             // A sign-in: posted from a tab of its own, `/login` begins one
             // and sends the tab on to claude.ai; then `?code=CODE` finishes
             // it with what claude.ai showed. Only Max reaches the face.
@@ -759,7 +843,9 @@ impl<S: Source> Face<S> {
         let mut page =
             WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Server, None);
         self.dictating.fetch_add(1, Ordering::SeqCst);
+        self.acted();
         dictation.relay(&mut page, rate, request.query("sample").is_some());
+        self.acted();
         self.dictating.fetch_sub(1, Ordering::SeqCst);
         Ok(())
     }

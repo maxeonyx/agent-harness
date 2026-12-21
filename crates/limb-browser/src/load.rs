@@ -12,7 +12,7 @@
 //! thread, which look alike from here.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -69,13 +69,20 @@ struct Seen {
 }
 
 impl Page {
+    /// The headless shell a page runs in, or why there is none, with the
+    /// command that installs it.
+    pub fn shell() -> Result<PathBuf, String> {
+        chrome::playwright().ok_or_else(|| {
+            "Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright: \
+             `npx playwright install chromium-headless-shell` installs it"
+                .into()
+        })
+    }
+
     /// A blank page in a browser started on the profile `profile`, made
     /// anew; or why this machine can't run one now.
     pub fn launch(profile: &Path) -> Result<Page, String> {
-        let program = chrome::playwright().ok_or(
-            "Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright: \
-             `npx playwright install chromium-headless-shell` installs it",
-        )?;
+        let program = Page::shell()?;
         let _ = std::fs::remove_dir_all(profile);
         std::fs::create_dir_all(profile).map_err(|e| format!("{}: {e}", profile.display()))?;
         let browser = Browser(

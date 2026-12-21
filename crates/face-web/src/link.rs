@@ -170,6 +170,9 @@ impl<S: Source> Face<S> {
             if read_only && self.include.get().is_some() || self.closed.load(Ordering::SeqCst) {
                 return Ok(());
             }
+            // Each link wakes at least every keepalive, so a build whose
+            // relaunch ended stops showing as waiting within that.
+            self.lapse();
             let first = link.publisher.is_none() || link.states && link.focus.is_none();
             let until = if first {
                 linked + FIRST_WAIT
@@ -243,6 +246,7 @@ impl<S: Source> Face<S> {
         Ok(match serde_json::from_str::<Up>(&text) {
             // Read-only, it goes nowhere, and stays pending in the tab.
             Ok(Up::Record(record)) if record.at.replica == link.replica => {
+                self.acted();
                 if let Some(include) = self.include.get() {
                     include(record);
                 }

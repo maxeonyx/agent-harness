@@ -39,6 +39,7 @@
   #corner .build > .now { margin-left: .7em; }
   #corner .build.back > .now { color: var(--maroon); }
   #corner .build .pop { white-space: normal; }
+  #corner .switch { margin-left: .7em; white-space: nowrap; }
   #corner .build .pop td:first-child { white-space: nowrap; }
   #corner .build .pop td:last-child { color: var(--ink); overflow-wrap: break-word; }
   /* Signing in: the bar's button, and the box the code is pasted into. */

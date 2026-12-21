@@ -173,6 +173,7 @@ impl Builds {
             target: request.target,
             one_way: request.one_way,
             args: None,
+            now: request.now,
         };
         let ended = relaunch::relaunch(&unit, &asked, Some(running.id), &say);
         let said = format!("{}: {}", ended.stage(), ended.words());
@@ -183,7 +184,11 @@ impl Builds {
                     relaunch::Running::of(&unit).map_or_else(|_| String::new(), |r| r.commit);
                 report.completed(&said, vec![observe(&self.voice, &unit, &commit)])
             }
-            Ended::Refused(_) | Ended::Failed(_) | Ended::WentBack(_) => report.failed(&said),
+            Ended::Held(_)
+            | Ended::Refused(_)
+            | Ended::Unchecked(_)
+            | Ended::Failed(_)
+            | Ended::WentBack(_) => report.failed(&said),
         }
     }
 }
@@ -207,6 +212,8 @@ struct Request {
     target: String,
     #[serde(default)]
     one_way: bool,
+    #[serde(default)]
+    now: bool,
 }
 
 fn tool() -> Tool {
@@ -222,6 +229,9 @@ fn tool() -> Tool {
             "one_way": { "type": "boolean", "description": "Go ahead with a one-way relaunch, one the running build \
     cannot read back. Only when one-way cannot be avoided: a relaunch refused as one-way is a sign to change the \
     design instead." },
+            "now": { "type": "boolean", "description": "Take over as soon as the new build is ready. Without it, \
+    the takeover waits until Max has made no input for a while, or clicks to switch on his page. Say it to go back, \
+    or when testing relaunch on a brain of your own." },
         }, "required": ["target"] },
     });
     Tool {

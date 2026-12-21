@@ -3,12 +3,13 @@
 //!
 //!   harness-limb attach [--existing] LIMB   reach the limb, starting it (harness_limb)
 //!   harness-limb serve LIMB                 the limb itself, as attach starts it
-//!   harness-limb relaunch UNIT TARGET [--one-way] [-- HARNESS-BRAIN-ARG...]
+//!   harness-limb relaunch UNIT TARGET [--one-way] [--now] [-- HARNESS-BRAIN-ARG...]
 //!   harness-limb start UNIT HARNESS-BRAIN ARG...   durably, see relaunch::start
 //!
 //! `relaunch` runs as the `relaunch` tool does, saying each step on stderr,
 //! and exits 0 once the new build has opened and outlived its window, 1
-//! otherwise. After `--`, the new build's command line, as
+//! otherwise. `--now` takes over once the build is ready, rather than
+//! waiting for Max's pause. After `--`, the new build's command line, as
 //! `relaunch::Asked::args` takes it; without, the running brain's.
 use std::process::ExitCode;
 
@@ -50,7 +51,7 @@ const SETS: &[Kind] = &[
 ];
 
 const USAGE: &str =
-    "usage: harness-limb relaunch UNIT TARGET [--one-way] [-- ARG...] | start UNIT ARGV...";
+    "usage: harness-limb relaunch UNIT TARGET [--one-way] [--now] [-- ARG...] | start UNIT ARGV...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,7 +59,7 @@ fn main() -> ExitCode {
     let say = |line: &str| eprintln!("{line}");
     let done = match args.as_slice() {
         ["relaunch", unit, target, rest @ ..] => {
-            let Some((one_way, brain_args)) = relaunch_options(rest) else {
+            let Some((one_way, now, brain_args)) = relaunch_options(rest) else {
                 eprintln!("{USAGE}");
                 return ExitCode::FAILURE;
             };
@@ -66,12 +67,17 @@ fn main() -> ExitCode {
                 target: target.to_string(),
                 one_way,
                 args: brain_args.map(|a| a.iter().map(|s| s.to_string()).collect()),
+                now,
             };
             let ended = relaunch::relaunch(unit, &asked, None, &say);
             say(&format!("{}: {}", ended.stage(), ended.words()));
             Ok(match ended {
                 Ended::Opened(_) => ExitCode::SUCCESS,
-                Ended::Refused(_) | Ended::Failed(_) | Ended::WentBack(_) => ExitCode::FAILURE,
+                Ended::Held(_)
+                | Ended::Refused(_)
+                | Ended::Unchecked(_)
+                | Ended::Failed(_)
+                | Ended::WentBack(_) => ExitCode::FAILURE,
             })
         }
         ["start", unit, argv @ ..] if !argv.is_empty() => {
@@ -87,16 +93,19 @@ fn main() -> ExitCode {
     })
 }
 
-/// `[--one-way] [-- ARG...]`: whether it is one-way, and the new build's
-/// command line if one follows `--`.
-fn relaunch_options<'a>(rest: &'a [&'a str]) -> Option<(bool, Option<&'a [&'a str]>)> {
-    let (one_way, rest) = match rest.split_first() {
-        Some((&"--one-way", rest)) => (true, rest),
-        _ => (false, rest),
-    };
-    match rest.split_first() {
-        None => Some((one_way, None)),
-        Some((&"--", args)) => Some((one_way, Some(args))),
-        Some(_) => None,
+/// `[--one-way] [--now] [-- ARG...]`: whether it is one-way, whether it
+/// takes over at once, and the new build's command line if one follows
+/// `--`.
+fn relaunch_options<'a>(mut rest: &'a [&'a str]) -> Option<(bool, bool, Option<&'a [&'a str]>)> {
+    let (mut one_way, mut now) = (false, false);
+    loop {
+        match rest.split_first() {
+            Some((&"--one-way", _)) if !one_way => one_way = true,
+            Some((&"--now", _)) if !now => now = true,
+            None => return Some((one_way, now, None)),
+            Some((&"--", args)) => return Some((one_way, now, Some(args))),
+            Some(_) => return None,
+        }
+        rest = &rest[1..];
     }
 }

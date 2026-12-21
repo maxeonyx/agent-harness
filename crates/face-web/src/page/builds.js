@@ -5,16 +5,31 @@ import { can } from "./tab.js";
 // ─── Which build runs ──────────────────────────────────────────────────────
 // A quiet line beside the usage: the commit the brain runs, and while a
 // relaunch is in play, how it stands: a build checking its gate, with
-// the face read-only, then under way, or how it ended: opened, refused at
-// rehearsal, failed its gate, or went back, and why. Limbs still on the
+// the face read-only, then under way, or how it ended: opened, held, refused
+// at rehearsal, not checked, failed its gate, or went back, and why. Limbs still on the
 // build before say so until they move. Hovering it shows all of that as a
-// table.
+// table. A build that waits for Max's pause before it switches shows as a
+// button beside it: a click switches to it now.
 const badge = el("span", "build"), commitEl = el("span"), nowEl = el("span", "now"), card = el("div", "pop");
 badge.tabIndex = 0;
 badge.append(commitEl, nowEl, card);
-$("#corner").append(badge);
+const switchEl = el("button", "switch");
+switchEl.hidden = true;
+switchEl.title = "It switches once you have paused; switch now";
+switchEl.onclick = async () => {
+  switchEl.disabled = true;
+  const r = await fetch("/switch", { method: "POST" }).catch((e) => e);
+  if (!r.ok) { switchEl.disabled = false; switchEl.title = `Couldn't switch: ${r.status ? await r.text() : r.message}`; }
+};
+$("#corner").append(badge, switchEl);
 export function renderBuilds() {
   const r = view.relaunch;
+  const waiting = view.waiting;
+  switchEl.hidden = !waiting;
+  if (waiting) {
+    switchEl.disabled = waiting.switching;
+    switchEl.textContent = waiting.switching ? "Switching…" : `Switch to ${waiting.commit.slice(0, 7)}`;
+  }
   const old = view.superseded || [];
   const rows = [["Build", view.source || "Unknown"]];
   let now = "";

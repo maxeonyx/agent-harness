@@ -10,6 +10,7 @@ harness-core = { path = "../core" }
 harness-limb = { path = "../limb" }
 harness-limb-browser = { path = "../limb-browser" }
 harness-provider = { path = "../provider" }
+harness-runtime = { path = "../runtime" }
 harness-store = { path = "../store" }
 harness-substrate = { version = "0.0.0", path = "../substrate" }
 libc = "0.2"

@@ -96,6 +96,27 @@ const ROUND_TRIP: Duration = Duration::from_secs(90);
 const PAGE: Duration = Duration::from_secs(3 * 60);
 /// The most of what is wrong with a page that a refusal lists.
 const LISTED: usize = 20;
+/// How long Max has made no input on the page, and dictated nothing,
+/// before a ready build takes over: 10 minutes while the takeover folds the
+/// whole database (up to 390 s on the work brain), 2 once a standby has
+/// folded it beforehand (docs/dev-loop.md 3.5).
+const PAUSE: Duration = Duration::from_secs(10 * 60);
+/// How long a ready build waits for that pause. After it, it takes the
+/// first [`BREATH`] with no input and no dictation open, so a busy Max
+/// delays a deploy but never blocks it.
+const PATIENCE: Duration = Duration::from_secs(60 * 60);
+const BREATH: Duration = Duration::from_secs(30);
+/// How often a waiting relaunch asks the running brain's face about Max's
+/// input, so his click to switch now takes about this long.
+const ASK: Duration = Duration::from_secs(1);
+/// How long the running brain's face may not answer before a waiting
+/// relaunch switches without knowing Max's input.
+const UNANSWERED: Duration = Duration::from_secs(30);
+/// The room a rehearsal needs on the disk beyond a copy of the database:
+/// its scratch brains, the checking brain's log, and a margin.
+const MARGIN: u64 = 1 << 30;
+/// The room a build in the store needs, with a margin.
+const BUILD_ROOM: u64 = 2 << 30;
 /// How often a stage looks at the unit.
 const EVERY: Duration = Duration::from_millis(500);
 
@@ -215,13 +236,26 @@ pub struct Asked {
     /// running brain's, a path under `NAME/build` naming the new build;
     /// or the running brain's.
     pub args: Option<Vec<String>>,
+    /// Take over as soon as the build is ready, rather than waiting for
+    /// Max's pause ([`pause`]): for going back, and for testing relaunch.
+    pub now: bool,
 }
 
 /// How a relaunch ended: the stage it reached, in words.
 #[derive(Debug)]
 pub enum Ended {
-    /// Refused before the running build was stopped: nothing changed.
+    /// This machine can't rehearse a build now, before anything was built
+    /// or copied, with the fix: nothing changed, and the build is not
+    /// judged.
+    Held(String),
+    /// Refused before the running build was stopped, for what the build
+    /// did in its rehearsal (its gate on the copy failed, its page is bad,
+    /// what it wrote does not read back) or what was asked: nothing
+    /// changed.
     Refused(String),
+    /// This machine couldn't finish checking the build, which is not
+    /// judged: nothing changed, and trying again later may pass.
+    Unchecked(String),
     /// The candidate did not open on the live database, and wrote nothing:
     /// the unit runs the build before again, on the bytes it left.
     Failed(String),
@@ -237,7 +271,9 @@ impl Ended {
     /// relaunch reads these words (`face-web`'s `view.rs`).
     pub fn stage(&self) -> &'static str {
         match self {
+            Ended::Held(_) => "held",
             Ended::Refused(_) => "refused at rehearsal",
+            Ended::Unchecked(_) => "not checked",
             Ended::Failed(_) => "failed its gate",
             Ended::Opened(_) => "opened",
             Ended::WentBack(_) => "went back",
@@ -246,7 +282,12 @@ impl Ended {
 
     pub fn words(&self) -> &str {
         match self {
-            Ended::Refused(w) | Ended::Failed(w) | Ended::Opened(w) | Ended::WentBack(w) => w,
+            Ended::Held(w)
+            | Ended::Refused(w)
+            | Ended::Unchecked(w)
+            | Ended::Failed(w)
+            | Ended::Opened(w)
+            | Ended::WentBack(w) => w,
         }
     }
 }
@@ -259,12 +300,13 @@ impl Ended {
 pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str)) -> Ended {
     let (_lock, old, next, one_way) = match prepare(unit, asked, say) {
         Ok(prepared) => prepared,
-        Err(why) => {
-            return Ended::Refused(format!("{why}\nNothing changed: {unit} was never stopped."));
-        }
+        Err(stopped) => return stopped.ended(unit),
     };
     let build = build_of(&next);
     let commit = name(&build);
+    if !asked.now {
+        pause(&old, &commit, say);
+    }
     let since = SystemTime::now();
     let link = old.data().join("build");
     let before = std::fs::symlink_metadata(&link).ok().map(|m| m.ino());
@@ -344,18 +386,46 @@ fn build_of(argv: &[String]) -> PathBuf {
         .to_path_buf()
 }
 
+/// Why a relaunch stopped before the running brain was touched, as the
+/// stage it ends at: by default a refusal of the build or of what was
+/// asked.
+enum Stopped {
+    Held(String),
+    Refused(String),
+    Unchecked(String),
+}
+
+impl From<String> for Stopped {
+    fn from(why: String) -> Stopped {
+        Stopped::Refused(why)
+    }
+}
+
+impl Stopped {
+    fn ended(self, unit: &str) -> Ended {
+        let unchanged = format!("\nNothing changed: {unit} was never stopped.");
+        match self {
+            Stopped::Held(why) => Ended::Held(why + &unchanged),
+            Stopped::Refused(why) => Ended::Refused(why + &unchanged),
+            Stopped::Unchecked(why) => Ended::Unchecked(why + &unchanged),
+        }
+    }
+}
+
 /// Everything before the running brain is stopped: the refusals, the
-/// build and the rehearsal. The lock held until the relaunch ends, the
-/// running brain, the new build's command line, and what the result says
-/// of a one-way relaunch it was asked to make.
+/// preflight, the build and the rehearsal. The lock held until the
+/// relaunch ends, the running brain, the new build's command line, and
+/// what the result says of a one-way relaunch it was asked to make.
 fn prepare(
     unit: &str,
     asked: &Asked,
     say: &dyn Fn(&str),
-) -> Result<(File, Running, Vec<String>, String), String> {
+) -> Result<(File, Running, Vec<String>, String), Stopped> {
     let old = Running::of(unit)?;
     let lock = lock(&old.data().join("relaunch.lock"))?
         .ok_or_else(|| format!("a relaunch of {unit} is under way; wait for it to end"))?;
+    let login = flag(asked.args.as_deref().unwrap_or(&old.argv), "--login");
+    preflight(&old, login, say).map_err(Stopped::Held)?;
     let build = target(&old, &asked.target, say)?;
     let next = old.command(asked.args.as_deref(), &build)?;
     let commit = name(&build);
@@ -364,7 +434,8 @@ fn prepare(
         return Err(format!(
             "{commit}'s harness-brain does not know `{}`, so it would open with no gate",
             Start::FLAG
-        ));
+        )
+        .into());
     }
     let skipped = rehearse(&next, &help, &old, say)?;
     let one_way = match skipped.split_first() {
@@ -375,14 +446,14 @@ fn prepare(
                 more => format!("the record at {first}, and {more} more"),
             };
             if !asked.one_way {
-                return Err(format!(
+                return Err(Stopped::Refused(format!(
                     "this relaunch would be one-way: {} could not read what {commit} wrote in the \
                      rehearsal ({unread}), so going back after {commit} opens would skip those \
                      records and may run a call a second time. That is risky: don't deploy it. Go \
                      back to the design and make the change one {} can read back. Only if one-way \
                      cannot be avoided, call `relaunch` again with `one_way: true`",
                     old.commit, old.commit
-                ));
+                )));
             }
             format!(
                 " It is one-way, as asked: {} could not read what {commit} wrote in the \
@@ -393,6 +464,208 @@ fn prepare(
         }
     };
     Ok((lock, old, next, one_way))
+}
+
+/// What this machine needs to rehearse a build and judge it, checked before
+/// anything is built or copied: the headless shell its page opens in, room
+/// on the disk for a copy of the database and a build, and, signed in to
+/// the login at `login` (the shared one if `None`), a provider that
+/// answers. Why not, with the fix.
+fn preflight(old: &Running, login: Option<&str>, say: &dyn Fn(&str)) -> Result<(), String> {
+    harness_limb_browser::Page::shell()?;
+    room(old)?;
+    let asked = answers(login)?;
+    say(&format!(
+        "preflight: the headless shell is installed, the disk has room, and {asked}"
+    ));
+    Ok(())
+}
+
+/// Room on the disk for a rehearsal of `old`'s next build: a copy of its
+/// database and [`MARGIN`] beside it, and [`BUILD_ROOM`] in the build store.
+fn room(old: &Running) -> Result<(), String> {
+    let db = std::fs::metadata(&old.db)
+        .map_err(|e| format!("{}: {e}", old.db.display()))?
+        .len();
+    let (data, store) = (old.data(), home());
+    let device = |dir: &Path| {
+        std::fs::metadata(dir)
+            .map(|m| m.dev())
+            .map_err(|e| format!("{}: {e}", dir.display()))
+    };
+    let needs = match device(&data)? == device(&store)? {
+        true => vec![(data, db + MARGIN + BUILD_ROOM)],
+        false => vec![(data, db + MARGIN), (store, BUILD_ROOM)],
+    };
+    for (dir, need) in needs {
+        let free = free(&dir)?;
+        if free < need {
+            return Err(format!(
+                "the disk holding {} has {} free, and a rehearsal needs {}: a copy of the \
+                 database ({}), a build, and a margin. Free some space on it: the build store \
+                 prunes itself, so look at what else fills it (`df -h {}`)",
+                dir.display(),
+                gib(free),
+                gib(need),
+                gib(db),
+                dir.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The bytes free to this user on the disk holding `dir`.
+fn free(dir: &Path) -> Result<u64, String> {
+    let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes())
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    // SAFETY: statvfs writes only into the struct it is given, which is
+    // plain integers, so zeroed is a valid value of it.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path and a struct this function owns.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(format!(
+            "{}: {}",
+            dir.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30))
+}
+
+/// Whether the provider answers a token count on the login at `login`
+/// (the shared one if `None`), tried three times 5 s apart: what was asked,
+/// or why it doesn't, with the fix. Signed out, it is not asked, as the
+/// gate asks it nothing.
+fn answers(login: Option<&str>) -> Result<&'static str, String> {
+    let login = match login {
+        Some(db) => Ok(Login::at(PathBuf::from(db))),
+        None => Login::shared(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME")),
+    }
+    .map_err(|e| format!("the login: {e}"))?;
+    if !login.signed_in().map_err(|e| format!("the login: {e}"))? {
+        return Ok("the login is signed out, so the provider was not asked");
+    }
+    let client = harness_provider::Client::new(login).map_err(|e| format!("TLS: {e}"))?;
+    let cancel = harness_runtime::Cancel::new();
+    let mut tries = 0;
+    loop {
+        match client.answers(&cancel) {
+            Ok(()) => return Ok("the provider answers a token count"),
+            Err(_) if tries < 2 => {
+                tries += 1;
+                thread::sleep(Duration::from_secs(5));
+            }
+            Err(why) => {
+                return Err(format!(
+                    "the provider did not answer a token count on the login, tried 3 times: \
+                     {why}. Signed out or revoked, sign in again from the page; otherwise it is \
+                     the provider's or the network's trouble, which passes"
+                ));
+            }
+        }
+    }
+}
+
+/// Wait for Max's pause before `commit`, ready, takes over from `old`: until
+/// he has made no input on the page and dictated nothing for [`PAUSE`], or
+/// clicked to switch now; after [`PATIENCE`], until the first [`BREATH`]
+/// with neither. The running brain's face says how long he has been quiet
+/// and shows the waiting build (face-web's `pause`). A running build
+/// without that, or a face that stops answering, can't say, so the build
+/// takes over at once.
+fn pause(old: &Running, commit: &str, say: &dyn Fn(&str)) {
+    let Some(port) = flag(&old.argv, "--port") else {
+        say(&format!(
+            "switching to {commit} now: {}'s command line names no port to ask about Max's input",
+            old.unit
+        ));
+        return;
+    };
+    say(&format!(
+        "waiting for a pause: {commit} is ready, and takes over once Max has made no input on \
+         the page and dictated nothing for {} min, or when he clicks it there; after {} min \
+         waiting, in the first {} s with neither",
+        PAUSE.as_secs() / 60,
+        PATIENCE.as_secs() / 60,
+        BREATH.as_secs()
+    ));
+    let waiting = format!("/pause?waiting={commit}");
+    let began = Instant::now();
+    let mut unanswered: Option<Instant> = None;
+    let why = loop {
+        match post(port, &waiting) {
+            Ok((200, answer)) => {
+                unanswered = None;
+                let answer: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
+                let quiet = answer["quiet"].as_u64().map(Duration::from_secs);
+                let dictating = answer["dictating"].as_u64().unwrap_or(0) > 0;
+                let quiet_for = |long: Duration| !dictating && quiet.is_none_or(|q| q >= long);
+                let input = match quiet {
+                    Some(q) => format!("Max has made no input for {} s", q.as_secs()),
+                    None => format!("Max has made no input since {} started", old.commit),
+                };
+                if answer["switch"].as_bool() == Some(true) {
+                    break "Max clicked to switch now".to_string();
+                }
+                if quiet_for(PAUSE) {
+                    break format!("{input}, and dictates nothing");
+                }
+                if began.elapsed() >= PATIENCE && quiet_for(BREATH) {
+                    break format!(
+                        "it has waited {} min, and {input}, and dictates nothing",
+                        began.elapsed().as_secs() / 60
+                    );
+                }
+            }
+            Ok((404, _)) => {
+                break format!("{} predates the pause, so it can't say whether Max is busy", old.commit);
+            }
+            Ok((status, said)) | Err((status, said)) => {
+                let since = *unanswered.get_or_insert_with(Instant::now);
+                if since.elapsed() > UNANSWERED {
+                    break format!(
+                        "{}'s face has not answered about Max's input for {} s ({status}: {said})",
+                        old.unit,
+                        UNANSWERED.as_secs()
+                    );
+                }
+            }
+        }
+        thread::sleep(ASK);
+    };
+    // It waits no longer, so the page stops showing it.
+    let _ = post(port, "/pause");
+    say(&format!("switching to {commit}: {why}"));
+}
+
+/// POST `path` to the face on 127.0.0.1:`port`, which answers each request
+/// on its own connection and closes it: its status and body, or why there
+/// is none, as status 0.
+fn post(port: &str, path: &str) -> Result<(u16, String), (u16, String)> {
+    use std::io::{Read, Write};
+    let failed = |e: std::io::Error| (0, e.to_string());
+    let addr = format!("127.0.0.1:{port}");
+    let mut tcp = std::net::TcpStream::connect(&addr).map_err(failed)?;
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).map_err(failed)?;
+    tcp.set_write_timeout(Some(Duration::from_secs(10))).map_err(failed)?;
+    write!(
+        tcp,
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(failed)?;
+    let mut response = String::new();
+    tcp.read_to_string(&mut response).map_err(failed)?;
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok());
+    match status {
+        Some(status) => Ok((status, body.to_string())),
+        None => Err((0, format!("not HTTP: {head:.80}"))),
+    }
 }
 
 /// Prove the new build's command line `next` beside the running brain
@@ -408,7 +681,7 @@ fn rehearse(
     help: &str,
     running: &Running,
     say: &dyn Fn(&str),
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Stopped> {
     let build = &build_of(next);
     let dir = running.data().join("rehearsal");
     remove(&dir);
@@ -461,7 +734,7 @@ fn rehearse_in(
     checks: &dyn Fn(Pathway) -> bool,
     moves: bool,
     say: &dyn Fn(&str),
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Stopped> {
     let build = &build_of(next);
     let commit = name(build);
     let next_login = flag(next, "--login");
@@ -470,7 +743,7 @@ fn rehearse_in(
     let copy = dir.join("copy.sqlite");
     Store::open(&running.db)
         .and_then(|store| store.copy_to(&copy))
-        .map_err(|e| format!("copying {}: {e}", running.db.display()))?;
+        .map_err(|e| Stopped::Unchecked(format!("copying {}: {e}", running.db.display())))?;
     let said = check(dir, next, &copy, checks(Pathway::Page), say)?;
     // Both builds read the new build's login alike.
     if checks(Pathway::SignIn) {
@@ -489,14 +762,14 @@ fn rehearse_in(
             )
         })?;
         if theirs != Some(ours) {
-            return Err(format!(
+            return Err(Stopped::Refused(format!(
                 "{}: {} reads the login as signed in: {ours}, and {commit} as {}",
                 Pathway::SignIn,
                 running.commit,
                 theirs.map_or("nothing: it printed no `signed in:` line".into(), |t| {
                     format!("signed in: {t}")
                 })
-            ));
+            )));
         }
     }
     // A round trip through each build's limb, and the readback of what
@@ -535,7 +808,7 @@ fn check(
     copy: &Path,
     page: bool,
     say: &dyn Fn(&str),
-) -> Result<String, String> {
+) -> Result<String, Stopped> {
     let commit = name(&build_of(next));
     let mut flags = Vec::new();
     let mut args = next.iter().skip(1);
@@ -583,10 +856,10 @@ fn check(
     if !passed {
         let _ = child.wait();
         let why = std::fs::read_to_string(&errors).unwrap_or_default();
-        return Err(format!(
+        return Err(Stopped::Refused(format!(
             "{commit} failed its gate on a copy of the database:\n{}",
             why.trim()
-        ));
+        )));
     }
     if !page {
         if serving {
@@ -601,9 +874,12 @@ fn check(
     let looked = look(url, &dir.join("chrome"), say);
     stop(&mut child);
     let pathway = Pathway::Page;
-    let mut looked = looked.map_err(|why| {
-        format!("{pathway}: this machine can't check {commit}'s page now, so the build is not judged: {why}")
-    })?;
+    let unchecked = |why: String| {
+        Stopped::Unchecked(format!(
+            "{pathway}: this machine can't check {commit}'s page now, so the build is not judged: {why}"
+        ))
+    };
+    let mut looked = looked.map_err(unchecked)?;
     // What the page reported to its brain, as `dev/drive.mjs` fails a demo
     // on: the line face-web's `PageReport` writes, which
     // `dev/log-lines.mjs` classifies as a page error.
@@ -617,15 +893,18 @@ fn check(
         "opened at its map and {} of its {} live chats{}",
         looked.opened,
         looked.live,
-        match looked.live - looked.opened {
-            0 => String::new(),
-            unopened => format!(
+        match (looked.live - looked.opened, &looked.stopped) {
+            (0, _) | (_, Some(_)) => String::new(),
+            (unopened, None) => format!(
                 " (the {unopened} least recently active were not opened in the {}s it gets)",
                 PAGE.as_secs()
             ),
         }
     );
     if looked.wrong.is_empty() {
+        if let Some(why) = looked.stopped {
+            return Err(unchecked(format!("it {opened}, finding nothing wrong, then {why}")));
+        }
         say(&format!(
             "{pathway}: {commit}'s page {opened}: no exception, page error or control without a name"
         ));
@@ -636,18 +915,26 @@ fn check(
     if more > 0 {
         looked.wrong.push(format!("and {more} more"));
     }
-    Err(format!(
-        "{pathway}: {commit}'s page is bad: {opened}, served read-only on a copy of the database, and:\n  {}",
+    // What it found is the build's, even when the browser then stopped
+    // answering: a page bug that then holds the page's thread is still bad.
+    let stopped = (looked.stopped)
+        .map(|why| format!("\nThen {why}."))
+        .unwrap_or_default();
+    Err(Stopped::Refused(format!(
+        "{pathway}: {commit}'s page is bad: {opened}, served read-only on a copy of the database, and:\n  {}{stopped}",
         looked.wrong.join("\n  ")
-    ))
+    )))
 }
 
-/// What the rehearsal's page showed: what is wrong, each with where, and
-/// how many live chats it opened of how many.
+/// What the rehearsal's page showed: what is wrong, each with where, how
+/// many live chats it opened of how many, and why the browser stopped
+/// answering, if it did, before it opened all it had time for.
+#[derive(Default)]
 struct Looked {
     wrong: Vec<String>,
     opened: usize,
     live: usize,
+    stopped: Option<String>,
 }
 
 /// The live chats of the page's own view (`/view`): each task row with no
@@ -661,15 +948,29 @@ const LIVE: &str = r#"fetch("/view")
 
 /// Open the page at `url` in headless Chrome, at its map and then at each
 /// live chat, most recently active first, for as long as [`PAGE`] allows:
-/// what is wrong there, each thing once, with where it was first seen. Or
-/// why this machine can't run the browser now, or a command to it failed,
-/// which says nothing sure of the build.
+/// what is wrong there, each thing once, with where it was first seen, and
+/// why the browser stopped answering if it did. Or why this machine can't
+/// run the browser now, which says nothing of the build.
 fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String> {
     let page = harness_limb_browser::Page::launch(profile)?;
+    let mut looked = Looked::default();
+    if let Err(why) = walk(&page, url, &mut looked, say) {
+        looked.stopped = Some(why);
+    }
+    Ok(looked)
+}
+
+/// [`look`]'s walk through the page, into `looked`: why a command to the
+/// browser failed, if one did.
+fn walk(
+    page: &harness_limb_browser::Page,
+    url: &str,
+    looked: &mut Looked,
+    say: &dyn Fn(&str),
+) -> Result<(), String> {
     let started = Instant::now();
-    let mut wrong: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut note = |at: &str, found: Vec<String>| {
+    let mut note = |wrong: &mut Vec<String>, at: &str, found: Vec<String>| {
         for found in found {
             if seen.insert(found.clone()) {
                 wrong.push(format!("{at}: {found}"));
@@ -677,8 +978,7 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
         }
     };
     // A command that failed is a machine too loaded to answer or a page
-    // holding its thread, and a false refusal blamed on the page holds
-    // deploys as surely as a true one, so it is the machine's.
+    // holding its thread: alone, it says nothing sure of the build.
     let failed = |at: &str, why: String| {
         format!(
             "{at}, the browser stopped answering: {why} (a loaded machine, or a page holding its thread)"
@@ -687,7 +987,7 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
     let map = page
         .open(&format!("{url}/"))
         .map_err(|why| failed("at its map", why))?;
-    note("at its map", map);
+    note(&mut looked.wrong, "at its map", map);
     let listed = page
         .eval(LIVE)
         .map_err(|why| failed("listing its live chats", why))?;
@@ -696,16 +996,16 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
     }) {
         Ok(live) => live,
         Err(why) => {
-            note("listing its live chats", vec![why]);
+            note(&mut looked.wrong, "listing its live chats", vec![why]);
             Vec::new()
         }
     };
+    looked.live = live.len();
     say(&format!(
         "{}: opening each of its {} live chats in the page",
         Pathway::Page,
         live.len()
     ));
-    let mut opened = 0;
     for (id, name) in &live {
         if started.elapsed() > PAGE {
             break;
@@ -717,14 +1017,10 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
         let found = page
             .open(&format!("{url}/#{id}"))
             .map_err(|why| failed(&at, why))?;
-        note(&at, found);
-        opened += 1;
+        note(&mut looked.wrong, &at, found);
+        looked.opened += 1;
     }
-    Ok(Looked {
-        wrong,
-        opened,
-        live: live.len(),
-    })
+    Ok(())
 }
 
 /// What this build, the running one, could not read of the database at
@@ -1222,12 +1518,13 @@ fn flag<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
 /// latest commit of its `main` ([`source`]); `previous`, the build it ran
 /// before this one; or a commit of any branch of the builder clone that
 /// [`allowed`] takes, as a hash or anything else `git rev-parse` reads.
-fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
+fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, Stopped> {
     if target == "previous" {
         return std::fs::canonicalize(old.data().join("previous"))
-            .map_err(|_| format!("{} has run no build before {}", old.unit, old.commit));
+            .map_err(|_| format!("{} has run no build before {}", old.unit, old.commit).into());
     }
-    let (builder, main) = source(old, (target != "main").then_some(target), say)?;
+    let (builder, main) = source(old, (target != "main").then_some(target), say)
+        .map_err(Stopped::Unchecked)?;
     let main = git(&builder, &["rev-parse", "--short=12", &main])?;
     let commit = match target {
         "main" => main.clone(),
@@ -1250,7 +1547,9 @@ fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, St
     };
     allowed(&builder, &main, old, &commit)?;
     let full = git(&builder, &["rev-parse", &commit])?;
-    build(&[&full], say)
+    // A commit of main passed CI, so a build of it that fails here is this
+    // machine's trouble: fetching CI's artifact, or building.
+    build(&[&full], say).map_err(Stopped::Unchecked)
 }
 
 /// Whether a relaunch of `old` may take `commit`, with `main` at `main`:
