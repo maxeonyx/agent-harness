@@ -591,6 +591,7 @@ impl Instance {
             name: name.into(),
             instructions: vec![Instruction {
                 with: None,
+                fault: true,
                 observes: Observation {
                     resource: ResourceKey::Limb {
                         limb: self.voice.limb(),

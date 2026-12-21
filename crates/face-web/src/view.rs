@@ -169,6 +169,15 @@ pub fn rows(
             .filter(|l| state.superseded(l.id).is_some())
             .map(|l| l.name.as_str())
             .collect::<Vec<_>>(),
+        // What each limb's tool sets cannot do there, as they last said.
+        "faults": state
+            .limbs()
+            .filter_map(|l| Some((l, state.described(l.id)?)))
+            .flat_map(|(l, d)| d.description.sets.iter().map(move |s| (l, s)))
+            .flat_map(|(l, s)| (s.instructions.iter().filter(|i| i.fault)).map(move |i| {
+                json!({"limb": l.name, "set": s.name, "text": i.text})
+            }))
+            .collect::<Vec<_>>(),
         "brain": brain.map(|l| l.to_string()),
     });
     rows.insert(FaceKey::Harness, RowValue::Harness(harness));

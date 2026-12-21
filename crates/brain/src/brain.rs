@@ -241,6 +241,11 @@ impl Opening {
         })
     }
 
+    /// The role files the launch reads.
+    pub fn roles(&self) -> Option<&Path> {
+        self.roles.as_deref()
+    }
+
     /// `state` once this is said at `at`, or why the state refuses it.
     pub fn said(&self, state: &State, at: Time) -> Result<State, Refusal> {
         let mut state = state.clone();
@@ -323,19 +328,22 @@ impl Brain {
     }
 
     /// Bring the roles up to the role files as they read now. A reading
-    /// the state refuses changes nothing, and says why.
+    /// refused, by the loader or the state, changes nothing, and says why:
+    /// the brain runs on with the roles it had.
     fn roles(&mut self, read: Result<Vec<roles::File>, String>) {
-        let batch = read.and_then(|files| {
-            let current: Vec<&harness_core::role::Role> = self.state().roles().collect();
+        let batch = read.map_err(|why| vec![why]).and_then(|files| {
+            let state = self.state();
+            let current: Vec<&harness_core::role::Role> = state.roles().collect();
+            let offered = state.limbs().flat_map(|l| &l.offers);
             let at = self.decider.next();
-            roles::batch(&files, &current, &self.models, self.brain, at)
+            roles::batch(&files, &current, offered, &self.models, self.brain, at)
         });
         let refused = match batch {
             Ok(batch) if batch.facts.is_empty() => return,
-            Ok(batch) => self.say(batch).map_err(|why| format!("{why:?}")),
-            Err(why) => Err(why),
+            Ok(batch) => self.say(batch).map_err(|why| vec![format!("{why:?}")]),
+            Err(whys) => Err(whys),
         };
-        if let Err(why) = refused {
+        for why in refused.err().into_iter().flatten() {
             errln!("harness-brain: the role files: {why}");
         }
     }
