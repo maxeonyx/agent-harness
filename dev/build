@@ -9,7 +9,9 @@
 #   dev/build --here       builds the clone it runs in, uncommitted work and all,
 #                          in its own target directory; prints that directory
 #                          (harness-brain, examples/act)
-#   dev/build fetch [NAME] fetches the builder clone; prints its path
+#   dev/build fetch [NAME [COMMIT]]
+#                          fetches the builder clone, unless COMMIT is a hash
+#                          stored that the builder has; prints its path
 #
 # COMMIT is anything `git rev-parse` reads, in the clone it runs in, or in
 # the builder clone. A build comes from, in order:
@@ -31,15 +33,21 @@
 # for. Inner-loop clippy and dev builds don't take it.
 #
 # A relaunch (crates/limb-builds) runs the copy of this script built into
-# the running build: `fetch NAME` fetches origin, and the remote NAME too
-# when the builder has one (a demo adds one for its brain, pointing at its
-# scratch upstream, so that brain's `main` is the scratch one's); then
-# `dev/build COMMIT` for the commit it takes.
+# the running build: `fetch NAME COMMIT` fetches origin, and the remote
+# NAME too when the builder has one (a demo adds one for its brain,
+# pointing at its scratch upstream, so that brain's `main` is the scratch
+# one's); then `dev/build COMMIT` for the commit it takes.
+#
+# Every call to GitHub has a deadline, and one that passes it fails like
+# any other, so a stalled connection never holds a lock: a fetch that
+# fails leaves the builder building from what it has.
 #
 # After adding a build it prunes the store, keeping what a brain runs
 # (/proc/*/exe) or links to (NAME/build, NAME/previous), the three newest
 # builds of origin's main, and anything used in the last day (each use
-# touches its directory).
+# touches its directory). A prune holds builds/.lock exclusively, and
+# taking a build holds it shared, so a prune never deletes a build as it
+# is taken.
 set -euo pipefail
 
 home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
@@ -50,6 +58,17 @@ repo=maxeonyx/agent-harness
 
 say() { echo "dev/build: $*" >&2; }
 die() { say "$*"; exit 1; }
+
+# Run a command that reaches the network, given $1 seconds; past them it
+# is stopped and fails, saying so.
+net() { # seconds command...
+    local seconds=$1
+    shift
+    timeout "$seconds" "$@" && return
+    local status=$?
+    ((status != 124)) || echo "$1 timed out after $seconds s" >&2
+    return "$status"
+}
 
 # The machine-wide build lock, held until the script exits. Close its
 # descriptor in what runs under it ({lock}>&-), so nothing that outlives
@@ -82,12 +101,12 @@ fetch() { # [remote]
     flock "$git"
     if [[ ! -d $builder/.git ]]; then
         say "cloning $upstream into $builder"
-        git clone -q --filter=blob:none --no-checkout "$upstream" "$builder" {git}>&-
+        net 600 git clone -q --filter=blob:none --no-checkout "$upstream" "$builder" {git}>&-
     fi
     local remote
     for remote in origin ${1:+"$1"}; do
         git -C "$builder" remote get-url "$remote" >/dev/null 2>&1 || continue
-        git -C "$builder" fetch -q --prune "$remote" {git}>&- ||
+        net 120 git -C "$builder" fetch -q --prune "$remote" {git}>&- ||
             say "could not fetch $remote into $builder; it builds from what it has"
     done
     exec {git}>&-
@@ -123,14 +142,14 @@ whole() { # dir short
 artifact() { # sha staging
     local short=${1:0:12} found id digest zip=$2/artifact.zip
     command -v gh >/dev/null || { say "no gh, so no CI artifact"; return 1; }
-    found=$(timeout 60 gh api "repos/$repo/actions/artifacts?name=harness-$short&per_page=100" \
-        --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_sha == \"$1\")][0] | \"\(.id) \(.digest)\"" 2>&1) ||
-        { say "could not ask GitHub for CI's artifact of $short: $found"; return 1; }
+    found=$(net 60 gh api "repos/$repo/actions/artifacts?name=harness-$short&per_page=100" \
+        --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_sha == \"$1\")][0] | \"\(.id) \(.digest)\"") ||
+        { say "could not ask GitHub for CI's artifact of $short"; return 1; }
     read -r id digest <<<"$found"
     [[ $id =~ ^[0-9]+$ ]] || { say "CI has no artifact of $short"; return 1; }
     say "downloading CI's artifact of $short ($id)"
     mkdir -p "$2"
-    timeout 600 gh api "repos/$repo/actions/artifacts/$id/zip" >"$zip" ||
+    net 600 gh api "repos/$repo/actions/artifacts/$id/zip" >"$zip" ||
         { say "could not download artifact $id"; return 1; }
     [[ "sha256:$(sha256sum "$zip" | cut -d' ' -f1)" == "$digest" ]] ||
         { say "artifact $id's zip is not the one GitHub recorded ($digest)"; return 1; }
@@ -160,7 +179,9 @@ local_build() { # sha staging
 
 # Delete the builds nothing needs, and stagings whose process has ended.
 prune() {
-    local keep=() link pid dir sha n=0
+    local keep=() link pid dir sha n=0 lock
+    exec {lock}>>"$builds/.lock"
+    flock "$lock"
     for link in "$home"/*/build "$home"/*/previous; do
         [[ -L $link ]] && keep+=("$(readlink -f "$link")")
     done
@@ -181,32 +202,46 @@ prune() {
         chmod -R u+w "$dir" && rm -rf "$dir"
         say "pruned ${dir##*/}"
     done
+    exec {lock}>&-
+}
+
+# Take the build $1, first moving the staged build $2 there if there is
+# one and $1 isn't: true when $1 is there, and then touched, so a prune
+# keeps it a day.
+take() { # build staging
+    local lock taken=0
+    exec {lock}>>"$builds/.lock"
+    flock -s "$lock"
+    if [[ -d $2 ]]; then
+        chmod -R a-w "$2"
+        # The first one made stands.
+        mv -T "$2" "$1" 2>/dev/null || { chmod -R u+w "$2"; rm -rf "$2"; }
+    fi
+    if [[ -d $1 ]]; then touch -c "$1"; else taken=1; fi
+    exec {lock}>&-
+    return "$taken"
 }
 
 # Commit $1's build in the store, made if it isn't there.
 store() { # sha
     local short=${1:0:12}
-    local build=$builds/$short
-    if [[ ! -d $build ]]; then
-        local staging=$builds/.$short.$$
-        mkdir -p "$builds"
-        if ! { artifact "$1" "$staging" && whole "$staging" "$short"; }; then
-            chmod -R u+w "$staging" 2>/dev/null || true
-            rm -rf "$staging"
-            build_lock "a build of $short in $builder"
-            if [[ ! -d $build ]]; then # another dev/build may have made it meanwhile
-                local_build "$1" "$staging"
-                whole "$staging" "$short" || die "the build of $short is not whole; nothing was stored"
-            fi
-        fi
-        if [[ -d $staging ]]; then
-            chmod -R a-w "$staging"
-            # The first one made stands.
-            mv -T "$staging" "$build" 2>/dev/null || { chmod -R u+w "$staging"; rm -rf "$staging"; }
-        fi
-        prune
+    local build=$builds/$short staging=$builds/.$short.$$
+    mkdir -p "$builds"
+    if take "$build" "$staging"; then
+        echo "$build"
+        return
     fi
-    touch "$build"
+    if ! { artifact "$1" "$staging" && whole "$staging" "$short"; }; then
+        chmod -R u+w "$staging" 2>/dev/null || true
+        rm -rf "$staging"
+        build_lock "a build of $short in $builder"
+        if ! take "$build" "$staging"; then # another dev/build may have made it meanwhile
+            local_build "$1" "$staging"
+            whole "$staging" "$short" || die "the build of $short is not whole; nothing was stored"
+        fi
+    fi
+    take "$build" "$staging" || die "$build is not there after moving its build in"
+    prune
     echo "$build"
 }
 
@@ -220,19 +255,24 @@ case ${1:-} in
     ;;
 --pr)
     [[ $# -eq 2 ]] || die "usage: dev/build --pr N"
-    sha=$(gh pr view "$2" --repo "$repo" --json headRefOid --jq .headRefOid)
+    sha=$(net 60 gh pr view "$2" --repo "$repo" --json headRefOid --jq .headRefOid)
     git -C "$builder" cat-file -e "$sha^{commit}" 2>/dev/null || {
         fetch >/dev/null
-        git -C "$builder" fetch -q origin "pull/$2/head"
+        net 120 git -C "$builder" fetch -q origin "pull/$2/head"
     }
     store "$sha"
     ;;
 fetch)
-    [[ $# -le 2 ]] || die "usage: dev/build fetch [NAME]"
-    fetch "${2:-}"
+    [[ $# -le 3 ]] || die "usage: dev/build fetch [NAME [COMMIT]]"
+    # A relaunch onto a stored build never waits on GitHub.
+    if [[ ${3:-} =~ ^[0-9a-f]{12,40}$ && -d $builds/${3:0:12} ]] && git -C "$builder" cat-file -e "$3^{commit}" 2>/dev/null; then
+        say "${3:0:12} is in the store, so the builder is not fetched"
+    else
+        fetch "${2:-}"
+    fi
     echo "$builder"
     ;;
-"" | -*) die "usage: dev/build COMMIT | --pr N | --here | fetch [NAME]" ;;
+"" | -*) die "usage: dev/build COMMIT | --pr N | --here | fetch [NAME [COMMIT]]" ;;
 *)
     [[ $# -eq 1 ]] || die "usage: dev/build COMMIT"
     store "$(resolve "$1")"

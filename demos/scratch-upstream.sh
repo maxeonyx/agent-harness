@@ -6,7 +6,7 @@
 # HEAD, and $work/clone, a clone of it to commit to, and makes it the
 # brain's `main`: the machine's builder clone (dev/build) gets a remote
 # named for the brain, which relaunch fetches and reads the brain's main
-# from. scratch_end removes the remote.
+# from. scratch_end, which a demo runs on EXIT, removes the remote.
 #
 # Commits made here have a fixed author and dates, so each run of a demo
 # makes the same commits, and a run after the first finds their builds in

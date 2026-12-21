@@ -45,6 +45,7 @@ systemctl --user -q is-active "$unit" && systemctl --user stop "$unit"
 rm -rf "$work" "$home/$name"
 mkdir -p "$work/ws"
 scratch_upstream
+trap scratch_end EXIT
 
 # Commit on top of $1 the change the sed script $3 makes to the file $2
 # (none if it is empty), with the message $4, and push it to a branch of
@@ -142,6 +143,5 @@ step "end: retire the brain's unit; dev/build prunes its builds after a day"
 systemctl --user disable --now --quiet "$unit"
 rm "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
 systemctl --user daemon-reload
-scratch_end
 rm -rf "$home/$name"
 echo "its limbs end themselves 15 minutes after their brain"

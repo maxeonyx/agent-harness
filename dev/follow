@@ -48,9 +48,9 @@
 set -euo pipefail
 
 repo=maxeonyx/agent-harness
-# The ladder's Deploy budget (docs/dev-loop.md) can't hold before 2.4
-# (no build on the VM) and 3.5 (a fold under 2 minutes): a relaunch today
-# builds for about 3 minutes and folds for 50 to 390 s, twice.
+# The ladder's Deploy budget (docs/dev-loop.md) can't hold before 3.5 (a
+# fold under 2 minutes): a relaunch today folds for 50 to 390 s, twice,
+# and builds for about 8 minutes when CI has no artifact of its commit.
 STAGE_BUDGET=600
 # One relaunch an hour, until 3.5 makes a fold cheap.
 SPACING=3600

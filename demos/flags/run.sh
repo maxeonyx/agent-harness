@@ -51,6 +51,7 @@ systemctl --user -q is-active "$unit" && systemctl --user stop "$unit"
 rm -rf "$work" "$home/$name"
 mkdir -p "$work"
 scratch_upstream
+trap scratch_end EXIT
 
 base=$(git -C "$work/clone" rev-parse --short=12 HEAD)
 step "serve $base"
@@ -85,5 +86,4 @@ step "end: retire the brain's unit; dev/build prunes its builds after a day"
 systemctl --user disable --now --quiet "$unit"
 rm "$file"
 systemctl --user daemon-reload
-scratch_end
 rm -rf "$home/$name"

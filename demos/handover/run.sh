@@ -29,6 +29,7 @@ mkdir -p "$work"
 # An upstream of its own, the brain's main: relaunch takes only a commit
 # on a branch that contains main.
 scratch_upstream
+trap scratch_end EXIT
 
 base=$(git -C "$work/clone" rev-parse --short=12 HEAD)
 step "serve $base"
@@ -62,5 +63,4 @@ step "end: retire the brain's unit; dev/build prunes its builds after a day"
 systemctl --user disable --now --quiet "$unit"
 rm "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
 systemctl --user daemon-reload
-scratch_end
 rm -rf "$home/$name"

@@ -18,7 +18,8 @@
 //! the running brain's flags unless asked for others, as any target does.
 //!
 //! A target is `main`, `previous` or a commit ([`target`]), resolved in
-//! the machine's builder clone after fetching every branch ([`source`]),
+//! the machine's builder clone after fetching every branch, unless the
+//! target is a hash already stored that the clone has ([`source`]),
 //! and its build is taken from the store, which takes CI's artifact or
 //! builds it in the builder clone ([`build`], the `dev/build` this build
 //! was made with). A commit is
@@ -1099,7 +1100,7 @@ fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, St
         return std::fs::canonicalize(old.data().join("previous"))
             .map_err(|_| format!("{} has run no build before {}", old.unit, old.commit));
     }
-    let (builder, main) = source(old, say)?;
+    let (builder, main) = source(old, (target != "main").then_some(target), say)?;
     let main = git(&builder, &["rev-parse", "--short=12", &main])?;
     let commit = match target {
         "main" => main.clone(),
@@ -1159,12 +1160,20 @@ fn allowed(source: &Path, main: &str, old: &Running, commit: &str) -> Result<(),
     })
 }
 
-/// The machine's builder clone, fetched, and the ref of the brain's `main`
-/// in it: the remote named for the brain's directory, when the builder has
-/// one (a demo's scratch upstream), else `origin`, GitHub's repository.
-fn source(old: &Running, say: &dyn Fn(&str)) -> Result<(PathBuf, String), String> {
+/// The machine's builder clone, fetched unless `commit` is a hash whose
+/// build is stored and which the clone has, and the ref of the brain's
+/// `main` in it: the remote named for the brain's directory, when the
+/// builder has one (a demo's scratch upstream), else `origin`, GitHub's
+/// repository.
+fn source(
+    old: &Running,
+    commit: Option<&str>,
+    say: &dyn Fn(&str),
+) -> Result<(PathBuf, String), String> {
     let remote = name(&old.data());
-    let builder = build(&["fetch", &remote], say)?;
+    let mut args = vec!["fetch", remote.as_str()];
+    args.extend(commit);
+    let builder = build(&args, say)?;
     let own = format!("refs/remotes/{remote}/main");
     let main = match git(&builder, &["rev-parse", "--verify", "--quiet", &own]) {
         Ok(_) => own,
