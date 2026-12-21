@@ -51,8 +51,10 @@
 //                          as pages came and went (chat-page-shift, 1 px),
 //                          the focus and selection lost from a page left
 //                          behind (chat-kept-lost, 0), the most entries
-//                          drawn at once (chat-entries-most, 300), and
-//                          reported: the reads and the heap it grew by
+//                          drawn at once (chat-entries-most, 300),
+//                          reported: the reads and the heap it grew by;
+//                          and a hole's Show all clicked, what is wrong
+//                          with the entry it brings whole (chat-show-all, 0)
 //   idle-live-bytes        live progress in the idle window, no card open
 //                          while ten agents stream (0)
 //   response-no-card-bytes what a 40-line response costs the link with
