@@ -63,7 +63,7 @@ use serde_json::Value;
 
 use crate::calls::Moving;
 use crate::set::Kind;
-use crate::voice::Carrying;
+use crate::voice::{Carrying, Unapplied};
 use crate::{ABSENT, Instance, SHUTDOWN, State};
 
 /// One connection, numbered by the limb.
@@ -282,6 +282,12 @@ pub fn run(
                         for record in unsent {
                             ship(&mut conns, link, &Up::<Harness, Live>::Record(record));
                         }
+                    }
+                    Applied::Missed => {
+                        if let Some(old) = link.take().and_then(|l| conns.remove(&l)) {
+                            let _ = old.shutdown(Shutdown::Both);
+                        }
+                        alone_since = Instant::now();
                     }
                     Applied::Fresh => {
                         replica = served.instance.replica();
@@ -502,6 +508,9 @@ enum Applied {
     Ship(Vec<harness_core::schema::Record>),
     /// The state was lost: the limb is a new replica now.
     Fresh,
+    /// A step was missed: the link ends, and the next begins with a whole
+    /// view.
+    Missed,
 }
 
 impl Served {
@@ -514,7 +523,11 @@ impl Served {
     fn apply(&mut self, down: LimbDown) -> Result<Applied, String> {
         let restored = match self.instance.apply(down) {
             Ok(unsent) => return Ok(Applied::Ship(unsent)),
-            Err(restored) => restored,
+            Err(Unapplied::Missed(missed)) => {
+                eprintln!("{missed}: this link ends, and the next starts from a whole view");
+                return Ok(Applied::Missed);
+            }
+            Err(Unapplied::Restored(restored)) => restored,
         };
         eprintln!(
             "the brain holds this limb's records up to {}, past its state's {}: \
