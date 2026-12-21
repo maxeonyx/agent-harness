@@ -3,7 +3,8 @@
 // last (layout.js's `toldInput`; `whole` when the page holds nothing of it
 // here), and each answer, in the order they came, is that project laid out
 // and its lines drawn (layout.js's `project`), as sent since the last
-// (`sentLayout`). Each project's Composer is kept between its layouts, so a
+// (`sentLayout`), or `{quiet: true}` when asked `quiet` (the page holds the
+// layout already). Each project's Composer is kept between its layouts, so a
 // change recomposes only what it touches, until a message `{keep: ids}`
 // names the projects the map still shows, unanswered. Its layout is kept on
 // the device (kept.js) for the next open, at most once every KEEP_EVERY ms
@@ -30,8 +31,9 @@ onmessage = (e) => {
   h.told = heardInput(h.told, e.data);
   const laid = project(h.told, h.composer);
   if (laid.misplaced.length) postMessage({ toldMisplaced: `${laid.misplaced.length} dots, the first ${laid.misplaced[0]}` });
-  postMessage(sentLayout(h.sent, laid));
+  postMessage(e.data.quiet ? { quiet: true } : sentLayout(h.sent, laid));
   h.sent = laid;
+  if (e.data.quiet) return;
   unkept.add(id);
   keeping ??= setTimeout(keepAll, KEEP_EVERY);
 };

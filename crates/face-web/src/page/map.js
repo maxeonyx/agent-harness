@@ -632,14 +632,17 @@ function versioned(id, ns) {
 }
 // Its layout, laid by its worker from what changed since it told it last.
 // Each landing is measured (`layout ROOT: N of M dots and lines posted`).
-function lay(id, r) {
+// `quiet` when the page already holds it (`r.l`, a layout kept), laid so
+// the worker holds it too, and answered with nothing.
+function lay(id, r, quiet = false) {
   if (r.asked === r.v) return r.landing;
   for (let i = 0; i < POOL; i++) workers[i] ??= worker(i);
   const size = r.ns.length, s = r.s && workers.includes(r.s) ? r.s : workers.reduce((a, b) => (b.size < a.size ? b : a));
   const whole = s !== r.s || !r.told, v = r.v, t0 = performance.now();
-  const told = whole ? { whole, ...toldInput(null, r.ns) } : (r.d ?? toldInput(r.told, r.ns));
+  const told = whole ? { whole, quiet, ...toldInput(null, r.ns) } : (r.d ?? toldInput(r.told, r.ns));
   Object.assign(r, { s, told: r.ns, d: null, asked: v });
   r.landing = new Promise((ok, no) => s.jobs.push({ size, no, ok: (d) => {
+    if (quiet) return ok(r.l);
     r.l = heardLayout(r.l, d);
     performance.measure(`layout ${id}: ${carried(d)} of ${r.l.at.size + r.l.lines.length} dots and lines posted`, { start: t0 });
     ok(r.l);
@@ -673,19 +676,26 @@ export function layout() {
   });
   const sigs = [...parts.map((p) => p.sig), windowSize.w > 760];
   if (sigs.length === shape.length && sigs.every((s, i) => s === shape[i])) return null;
-  const was = new Map(laid), landed = new Map();
+  const was = new Map(laid), landed = new Map(), kept = [];
   if (laidBefore.size) for (const p of parts) if (!p.c.folded && !was.has(p.sig)) {
     const l = laidBefore.get(JSON.stringify(p.ns));
-    if (l) was.set(p.sig, l);
+    if (!l) continue;
+    was.set(p.sig, l);
+    p.r.l = l;
+    kept.push([p.c.rootId, p.r, p.r.v]);
   }
   const missing = parts.filter((p) => !p.c.folded && !was.has(p.sig)).sort((a, b) => b.ns.length - a.ns.length);
   const ready = Promise.all(missing.map(async (p) => landed.set(p.sig, await lay(p.c.rootId, p.r))));
-  return { waits: missing.length > 0, ready, place: () => gen === asked && place(parts, sigs, was, landed) };
+  return { waits: missing.length > 0, ready, place: () => gen === asked && place(parts, sigs, was, landed, kept) };
 }
-function place(parts, sigs, was, landed) {
+function place(parts, sigs, was, landed, kept) {
   shape = sigs;
   keepOnly(parts.filter((p) => !p.c.folded).map((p) => p.c.rootId));
   laidBefore.clear();
+  // Once these are drawn, their workers lay them too, so the first change to each crosses as what it changed.
+  if (kept.length) setTimeout(() => {
+    for (const [id, r, v] of kept) if (r.v === v && projects.get(id) === r) lay(id, r, true).catch((e) => fail("laying out again a project drawn from its kept layout", e));
+  });
   laid.clear();
   positions = new Map();
   routes = new Map();
