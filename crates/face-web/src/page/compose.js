@@ -358,7 +358,10 @@ export function buildCompose(id) {
   box = el("textarea");
   box.rows = id === NEW ? 2 : 1;
   box.dataset.key = id;
-  box.spellcheck = true;
+  // On a phone, spelling is the keyboard's job: Chromium's own menu for a
+  // marked word takes the window's focus, so the keyboard goes away, and
+  // each key press sends it away again until a suggestion is picked.
+  box.spellcheck = !matchMedia("(pointer: coarse)").matches;
   box.value = prev = drafts.get(id);
   // Beside the box, what Max presses most: attach, dictate and send. A
   // chat's dictation is its blob's microphone (`log.js`); only a new chat,
