@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
-# A long-lived brain on an installed build of a commit.
+# A long-lived brain on a stored build of a commit.
 #
 #   dev/serve NAME PORT [HARNESS-BRAIN FLAG...]
 #   dev/serve NAME PORT --follow CHAT [HARNESS-BRAIN FLAG...]
 #
-# Runs this clone's HEAD (a tree with uncommitted changes is refused) as
-# the durable user unit harness-NAME.service on
-# ~/.local/share/agent-harness/NAME/brain.sqlite. The `builds` tool set does
-# the work (crates/limb-builds), so there is one way to install and relaunch:
+# Runs this clone's HEAD commit (not its uncommitted changes) as the
+# durable user unit harness-NAME.service on
+# ~/.local/share/agent-harness/NAME/brain.sqlite. The build store
+# (dev/build) and the `builds` tool set (crates/limb-builds) do the work,
+# so there is one way to build and relaunch:
 #
-# - If the unit does not run, it installs the commit (`harness-limb
-#   install`: its executables and roles/ into
-#   ~/.local/share/agent-harness/builds/COMMIT/, once, read-only, deleting
-#   the builds nothing runs or links to but the three newest) and starts
-#   it with that build's roles and any further flags (`--model scripted`,
+# - If the unit does not run, it takes the commit's build from the store
+#   (dev/build HEAD: CI's, or built in the machine's builder clone) and
+#   starts it with that build's roles and any further flags (`--model scripted`,
 #   `--sample WAV`). It prints the commit and the URL once the brain serves
 #   its face.
 # - If it runs, it relaunches it onto this clone's HEAD, as the `relaunch`
 #   tool does, with the running build's own `builds` set: HEAD must be
-#   pushed and contain all of main, since it is built in the brain's own
-#   source clone, ~/.local/share/agent-harness/NAME/source (made from
-#   GitHub on the first relaunch, then fetched). It rehearses the new build on a
+#   pushed and contain all of main, since it is resolved in the machine's
+#   builder clone, ~/.local/share/agent-harness/source, after a fetch, and
+#   its build taken from the store. It rehearses the new build on a
 #   copy, the brain drains (its requests in flight get up to five
 #   minutes), the new build starts as a candidate on the same database
 #   with the same flags, and it waits until the build has opened and run
@@ -121,7 +120,7 @@ if systemctl --user -q is-active "$unit"; then
         --db "$data/brain.sqlite" --port "$port" --roles "$data/build/roles" "$@"
 fi
 
-build=$(cargo run --locked -q --release -p harness-limb-machine -- install "$repo")
+build=$(cd "$repo" && dev/build HEAD)
 commit=${build##*/}
 data=$home/$name
 mkdir -p "$data"

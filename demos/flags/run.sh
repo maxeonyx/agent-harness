@@ -3,7 +3,7 @@
 #
 # A throwaway long-lived brain (`dev/serve`, unit harness-flags-demo, port
 # 4394, the scripted model) runs this clone's HEAD, from a scratch clone of
-# it. Then, onto an empty commit on top:
+# it (demos/scratch-upstream.sh). Then, onto an empty commit on top:
 #
 # 1. `dev/serve NAME PORT --model scripted --no-such-flag`: the new build's
 #    gate on a copy refuses the flag, so the relaunch is refused and the
@@ -16,8 +16,8 @@
 # 4. The brain is killed -9: the unit's restart runs it with `--cap 90/90`.
 #
 # The rehearsal and each gate stream one short real response: a few real
-# requests. About 10 minutes, most of it a release build and two 3-minute
-# watches.
+# requests. About 10 minutes, most of it two 3-minute watches, and a
+# release build unless the store (dev/build) has the commits.
 set -euo pipefail
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 name=${NAME:-flags-demo} port=${PORT:-4394}
@@ -26,6 +26,7 @@ home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
 work=$repo/.demo-flags.ignore
 file=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit
 step() { printf '\n== %s\n' "$*"; }
+source "$repo/demos/scratch-upstream.sh"
 brain() {
     local pid
     pid=$(systemctl --user show -p MainPID --value "$unit")
@@ -49,16 +50,10 @@ relaunch_asking() {
 systemctl --user -q is-active "$unit" && systemctl --user stop "$unit"
 rm -rf "$work" "$home/$name"
 mkdir -p "$work"
-git init -q --bare "$work/upstream.git"
-git -C "$repo" push -q "$work/upstream.git" HEAD:refs/heads/main
-git clone -q "$work/upstream.git" "$work/clone"
-git clone -q "$work/upstream.git" "$home/$name/source"
-export CARGO_TARGET_DIR=$repo/.demo-flags-target.ignore
-git -C "$work/clone" config user.name demo
-git -C "$work/clone" config user.email demo@localhost
+scratch_upstream
+trap scratch_end EXIT
 
 base=$(git -C "$work/clone" rev-parse --short=12 HEAD)
-[[ -d $home/builds/$base ]] && installed="" || installed=$base
 step "serve $base"
 "$work/clone/dev/serve" "$name" "$port" --model scripted
 brain
@@ -87,11 +82,8 @@ for _ in $(seq 60); do
 done
 brain
 
-step "end: retire the brain's unit and delete the demo's builds"
+step "end: retire the brain's unit; dev/build prunes its builds after a day"
 systemctl --user disable --now --quiet "$unit"
 rm "$file"
 systemctl --user daemon-reload
-for build in $installed "$next"; do
-    [[ -d $home/builds/$build ]] && chmod -R u+w "$home/builds/$build" && rm -rf "$home/builds/$build"
-done
 rm -rf "$home/$name"

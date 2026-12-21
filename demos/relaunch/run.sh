@@ -4,8 +4,8 @@
 #
 # A throwaway long-lived brain (`dev/serve`, unit harness-relaunch-demo,
 # port 4392, the scripted model) runs this clone's HEAD, from a scratch
-# clone of a scratch upstream whose main is that commit; the brain's source
-# clone is a clone of the upstream too. A session calls the builds limb's
+# clone of a scratch upstream whose main is that commit, the brain's main
+# (demos/scratch-upstream.sh); builds come from the store (dev/build). A session calls the builds limb's
 # `relaunch` onto targets, each a commit pushed to its own branch on top
 # of main unless it says otherwise, and each call's result is printed once
 # it settles:
@@ -34,6 +34,7 @@ home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
 db=$home/$name/brain.sqlite
 work=$repo/.demo-relaunch.ignore
 step() { printf '\n== %s\n' "$*"; }
+source "$repo/demos/scratch-upstream.sh"
 runs() {
     local exe
     exe=$(readlink -f "/proc/$(systemctl --user show -p MainPID --value "$unit")/exe")
@@ -43,24 +44,8 @@ runs() {
 systemctl --user -q is-active "$unit" && systemctl --user stop "$unit"
 rm -rf "$work" "$home/$name"
 mkdir -p "$work/ws"
-git init -q --bare "$work/upstream.git"
-git -C "$repo" push -q "$work/upstream.git" HEAD:refs/heads/main
-git clone -q "$work/upstream.git" "$work/clone"
-git clone -q "$work/upstream.git" "$home/$name/source"
-# A target directory of its own for each, kept between runs so
-# dependencies stay built. Never shared: cargo would take one clone's build
-# as fresh for the other, and this clone's binaries would be the demo's
-# commits. Set in each clone's parent, since cargo merges it with the
-# repository's own .cargo/config.toml, which a change in the clone would
-# make dirty.
-for dir in clone source; do
-    to=$work
-    [[ $dir == clone ]] || to=$home/$name
-    mkdir "$to/.cargo"
-    printf '[build]\ntarget-dir = "%s/.demo-relaunch-%s-target.ignore"\n' "$repo" "$dir" > "$to/.cargo/config.toml"
-done
-git -C "$work/clone" config user.name demo
-git -C "$work/clone" config user.email demo@localhost
+scratch_upstream
+trap scratch_end EXIT
 
 # Commit on top of $1 the change the sed script $3 makes to the file $2
 # (none if it is empty), with the message $4, and push it to a branch of
@@ -92,8 +77,6 @@ relaunch() {
 }
 
 base=$(git -C "$work/clone" rev-parse --short=12 HEAD)
-# A build of HEAD installed before the demo may be another brain's: keep it.
-[[ -d $home/builds/$base ]] && installed="" || installed=$base
 step "serve $base"
 "$work/clone/dev/serve" "$name" "$port" --model scripted
 cp "$home/$name/build/bin/act" "$work/act"
@@ -156,11 +139,9 @@ step "7. back to previous after a one-way relaunch: refused"
 relaunch previous "" "$base failed its gate"
 runs
 
-step "end: retire the brain's unit and delete the demo's builds"
+step "end: retire the brain's unit; dev/build prunes its builds after a day"
 systemctl --user disable --now --quiet "$unit"
 rm "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
 systemctl --user daemon-reload
-for build in $installed "$good" "$check" "$page" "$live" "$dies" "$oneway"; do
-    [[ -d $home/builds/$build ]] && chmod -R u+w "$home/builds/$build" && rm -rf "$home/builds/$build"
-done
+rm -rf "$home/$name"
 echo "its limbs end themselves 15 minutes after their brain"
