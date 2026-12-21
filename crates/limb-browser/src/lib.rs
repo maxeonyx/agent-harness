@@ -61,7 +61,7 @@ use harness_runtime::{Cancel, Group};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-pub use crate::load::Page;
+pub use crate::load::{Opened, Page};
 use crate::tools::{BROWSER, PAGE, SCREENSHOT, TAB};
 
 /// The tool set's kind.
