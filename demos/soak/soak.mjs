@@ -131,11 +131,9 @@
 //                          still shown once clicked (0)
 //   append-carried-least   the dots and lines a layout's landing carries to
 //                          the page's thread (`layout ROOT: N of M`, the
-//                          page's own measure of it), over three spawns in
+//                          page's own measure of it), over two spawned in
 //                          the biggest project just drawn from its kept
-//                          layout: the fewest of any (20: a layout that
-//                          moves nothing else carries the new node and its
-//                          lines, 5)
+//                          layout: the fewest of any, the first's end (20)
 //   append-carried-most    the most, as a share of all the layout holds
 //                          (75%: a spawn by this project's root moves the
 //                          rows below it, 61%; whole is 100%)
@@ -702,25 +700,25 @@ IDBObjectStore.prototype.getAll = function (...a) {
 const compile = WebAssembly.instantiateStreaming;
 WebAssembly.instantiateStreaming = (...a) => compile(...a).then((x) => { __boot.wasm ??= performance.now(); return x; });`;
 
-// V4: an append carries to the page's thread what it moved. Three spawns by
-// the biggest project's root, on a page that has just drawn it from its
-// kept layout, so the first after an open is counted too.
+// V4: an append carries to the page's thread what it moved. The biggest
+// project's root spawns two, on a page that has just drawn the project from
+// its kept layout, so the first change after an open is counted too. The
+// first ends 15 s before the second, so its end lands alone: it moves
+// nothing else. The spawn, and the root going on, move the rows below it.
 async function appends(browser) {
   const root = chats[0];
-  console.log("three spawns in the biggest project, after the reload:");
+  const member = (name, secs) => ({ name, mandate: `tool bash ${JSON.stringify({ command: `sleep ${secs}` })}\nsay done` });
   const { events } = await traced(browser, async () => {
-    for (let i = 0; i < 3; i++) {
-      await drive("say", root, `Append ${i}.\ntool spawn ${JSON.stringify({ fork: [{ name: `a${i}`, mandate: "say done" }] })}\nsay appended`);
-      await settle(root, 120);
-      await wait(3000);
-    }
+    await drive("say", root, `Append.\ntool spawn ${JSON.stringify({ fork: [member("first", 5), member("second", 20)] })}\nsay appended`);
+    await settle(root, 180);
+    await wait(3000);
   }, ["blink.user_timing"]);
   const { pid } = counted(events, page());
   const landed = events.filter((e) => e.pid === pid && e.ph === "b").flatMap((e) => {
     const [, id, n, of] = e.name.match(/^layout (\S+): (\d+) of (\d+) /) ?? [];
     return id === root ? [{ n: Number(n), of: Number(of) }] : [];
   });
-  console.log(`  each layout's dots and lines carried, of all it holds: ${landed.map((l) => `${l.n}/${l.of}`).join(", ")}`);
+  console.log(`two spawned in the biggest project after the reload, each layout's dots and lines carried, of all it holds: ${landed.map((l) => `${l.n}/${l.of}`).join(", ")}`);
   if (landed.length === 0) throw new Error("the page landed no layout of the biggest project, so append-carried would prove nothing");
   budget("append-carried-least", Math.min(...landed.map((l) => l.n)), "carried", 20);
   budget("append-carried-most", Math.round(100 * Math.max(...landed.map((l) => l.n / l.of))), "percent", 75);
