@@ -93,13 +93,15 @@
 // The quick and long runs run capped, as Max's machine needs: the run, its
 // Chromium and its brain (`drive.mjs up --slice`) together in
 // harness-soak.slice, at one core (CPUQuota=100%), the lowest IO weight,
-// idle IO priority and nice 19. Only the build before it runs outside the
+// idle IO priority and nice 19, with no session bus, over which Chromium
+// would move itself out to app.slice. Only the build before it runs outside the
 // cap, as any `drive.mjs up` builds. Run where something already caps it at
 // a core or less, as the long-run slot does (`dev/long soak -- node
 // demos/soak/soak.mjs --long`), it runs there as it is, its brain in the
 // slice it runs in, on the build `drive.mjs up` takes (dev/long's
-// HARNESS_BUILD). The agents' tool calls run in their
-// limb's slices, but the soak's agents call no tool except spawn. `--tab`
+// HARNESS_BUILD). The agents' tool calls would run in their own
+// slices in harness.slice, outside the cap, but the soak's agents call no
+// tool except spawn. `--tab`
 // runs no brain or browser, so it runs as it is started.
 //
 // Each version's PR adds its budgets here.
@@ -168,7 +170,8 @@ function capped() {
   const set = spawnSync("systemctl", ["--user", "set-property", "--runtime", SLICE, "CPUQuota=100%", "IOWeight=1"], { encoding: "utf8" });
   if (set.status !== 0) die(`the soak runs capped, in ${SLICE}, and systemd said: ${(set.error?.message ?? set.stderr).trim()}`);
   const run = spawnSync("systemd-run", ["--user", "--quiet", "--scope", "--collect", `--slice=${SLICE}`, "--",
-    "ionice", "-c3", "nice", "-n19", process.execPath, ...process.argv.slice(1)], { stdio: "inherit" });
+    "ionice", "-c3", "nice", "-n19", process.execPath, ...process.argv.slice(1)],
+    { stdio: "inherit", env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: "disabled" } });
   process.exit(run.status ?? 1);
 }
 

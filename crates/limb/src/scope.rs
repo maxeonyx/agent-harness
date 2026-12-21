@@ -7,7 +7,9 @@
 //! is `harness-call-<call>.scope` in its agent's `harness-<task>.slice`, a
 //! browser the limb launches is a scope of its own, and the limb itself is
 //! `harness-limb-<limb>.scope`, so it stays a few MiB in `systemd-cgtop`
-//! however much its agents run.
+//! however much its agents run. A scope given no slice is made in the slice
+//! this process runs in, so whatever caps a brain (a long run's slice)
+//! caps its limb and the browsers the limb launches.
 //!
 //! `systemd-run --scope` makes the scope and then becomes the process, so
 //! the process is still the limb's child, with the limb's descriptors.
@@ -35,10 +37,24 @@ const WRAPPER: &str = "printf '%s\\n' harness-scope-started >&2; exec \"$@\" >&3
 pub struct Scope {
     /// Its unit's name, without `.scope`.
     pub unit: String,
-    /// The slice it is in, with `.slice`; the user manager's own when none.
+    /// The slice it is in, with `.slice`; [`own_slice`] when none.
     pub slice: Option<String>,
     /// What `systemctl` and `systemd-cgtop` show it as.
     pub description: String,
+}
+
+/// The slice this process runs in under the user manager, with `.slice`,
+/// as its cgroup has it; none outside the user manager's tree.
+pub fn own_slice() -> Option<String> {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let (_, under) = path
+        .split_once(".service/")
+        .filter(|(manager, _)| manager.contains("/user@"))?;
+    under
+        .rsplit('/')
+        .find(|part| part.ends_with(".slice"))
+        .map(str::to_string)
 }
 
 /// Whether a systemd user manager runs this user's units.
@@ -97,7 +113,7 @@ pub fn command(
         .arg("--expand-environment=no")
         .arg(format!("--unit={}", scope.unit))
         .arg(format!("--description={}", scope.description));
-    if let Some(slice) = &scope.slice {
+    if let Some(slice) = scope.slice.clone().or_else(own_slice) {
         command.arg(format!("--slice={slice}"));
     }
     command

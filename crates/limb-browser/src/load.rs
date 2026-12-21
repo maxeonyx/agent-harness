@@ -33,6 +33,9 @@ pub fn uncaught(url: &str, profile: &Path, settle: Duration) -> Result<Vec<Strin
             // Without it the browser waits on the system keyring, and the
             // page never loads.
             .arg("--password-store=basic")
+            // With a session bus, it moves itself into a scope of its own
+            // in app.slice, out of any cap on the limb.
+            .env("DBUS_SESSION_BUS_ADDRESS", "disabled")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

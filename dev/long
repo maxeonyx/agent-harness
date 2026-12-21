@@ -18,13 +18,20 @@
 # (~/.local/share/agent-harness/long/lock), so a second run waits for the
 # first, saying whose it waits for; flock isn't fair, so of several
 # waiting, any may go next. It runs in harness-long.slice, inside
-# harness.slice: the slice holds the run and every unit the run starts in
-# it (`drive.mjs up --slice`, which the soak passes the slice it is in) at
-# one core (CPUQuota=100%), the lowest IO weight, a memory ceiling of
-# $MEMORY with no swap, and the run itself at idle IO priority and nice
-# 19. It reads the cap back from the kernel before running COMMAND. The
-# command is stopped after DURATION (default 12h, as `timeout` reads it),
-# which is a failure, so a run that hangs can't hold the slot for good.
+# harness.slice, at one core (CPUQuota=100%), the lowest IO weight and a
+# memory ceiling of $MEMORY with no swap, the run itself at idle IO
+# priority and nice 19. The cap is on the slice, so it holds the units
+# the run starts in it too (`drive.mjs up --slice`, which the soak passes
+# the slice it is in, and the brain's limb, which goes in its brain's
+# slice). Everything the run starts carries its mark, HARNESS_LONG=NAME
+# (drive.mjs passes it to the brain's unit), and has no session bus, over
+# which Chromium would move itself out to app.slice. Every 10 s the run
+# checks that each process carrying its mark is in the slice; one that
+# isn't is killed and the run stopped, as a failure naming it. It reads
+# the cap back from the kernel before running COMMAND, and at its end
+# stops whatever carrying its mark is left outside its unit. The command
+# is stopped after DURATION (default 12h, as `timeout` reads it), which
+# is a failure, so a run that hangs can't hold the slot for good.
 #
 # `--at WHEN` (a systemd calendar time, e.g. `01:00`) starts the same thing
 # from a one-off timer, harness-long-NAME-at.timer, taking main's newest
@@ -43,7 +50,8 @@
 #   mean and peak of avg60 sampled each minute during it), appended to the
 #   commit's note in refs/notes/budgets on GitHub, one JSON line each:
 #   {"scenario":NAME,"name":..,"value":..,"unit":..,"limit":..|null,"where":"long, HOST"}
-# - on a failure, the loop's holder woken through the machine's installed
+# - on a failure (the note not pushed included), the loop's holder woken,
+#   as harness-uptime.service names it, through the slot's copy of
 #   dev/uptime-probe (`say`), with the line to add to docs/todo.md;
 # - its output in the journal and in ~/.local/state/agent-harness/long/NAME.log,
 #   the latest run of NAME.
@@ -93,31 +101,33 @@ status() { # commit state description
         { say "could not post long/$name $2 on $1"; return 1; }
 }
 
-# Wake the loop's holder with $1 through the machine's installed probe, as
-# its timer's unit names the holder, or print it when dry or when there is
+# Wake the loop's holder with $1, as the machine's probe unit names it
+# (harness-uptime.service's UPTIME_BRAIN and UPTIME_WAKE), through the
+# slot's copy of dev/uptime-probe, or print it when dry or when there is
 # none.
 wake() { # text
-    local probe=$data/uptime-probe vars
+    local vars
     read -ra vars <<<"$(systemctl --user show -p Environment --value harness-uptime.service 2>/dev/null || true)"
     if [[ $dry == 1 ]]; then
         echo "would wake the holder with: $1"
-    elif [[ ! -x $probe || " ${vars[*]} " != *" UPTIME_WAKE="?* ]]; then
-        say "no holder to wake (dev/uptime-probe is not installed with one on this machine); would say: $1"
+    elif [[ " ${vars[*]} " != *" UPTIME_WAKE="?* ]]; then
+        say "no holder to wake (no harness-uptime.service names one on this machine); would say: $1"
     else
-        env "${vars[@]}" "$probe" say "dev/long $name" "$1" ||
-            say "could not wake the holder (the probe's \`say\` failed; install it again if it predates \`say\`): $1"
+        env "${vars[@]}" "$slot/uptime-probe" say "dev/long $name" "$1" ||
+            say "could not wake the holder (dev/uptime-probe say failed: is its brain up?): $1"
     fi
 }
 
-# Copy this script and dev/build into the slot, each replaced whole, so a
-# run reading the old copy keeps reading it.
+# Copy this script, dev/build and dev/uptime-probe into the slot, each
+# replaced whole, so a run reading the old copy keeps reading it.
 copies() {
-    local here
+    local here f
     here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     mkdir -p "$slot" "$state"
     [[ $here == "$slot" ]] && return
-    cp "$here/long" "$slot/long.new" && mv "$slot/long.new" "$slot/long"
-    cp "$here/build" "$slot/build.new" && mv "$slot/build.new" "$slot/build"
+    for f in long build uptime-probe; do
+        cp "$here/$f" "$slot/$f.new" && mv "$slot/$f.new" "$slot/$f"
+    done
 }
 
 start() { # NAME [options] -- COMMAND...
@@ -170,6 +180,7 @@ start() { # NAME [options] -- COMMAND...
         --description="dev/long $name on ${sha:0:12}" \
         -p Nice=19 -p IOSchedulingClass=idle -p TimeoutStopSec=60 \
         --setenv=PATH="$PATH" --setenv=HARNESS_BUILD="$build" \
+        --setenv=HARNESS_LONG="$name" --setenv=DBUS_SESSION_BUS_ADDRESS=disabled \
         -- "$slot/long" run "$name" "$sha" "$within" "$dry" -- "$@" || {
         status "$sha" error "the user manager would not start it" || true
         die "the user manager would not start harness-long-$name (one run of a name at a time)"
@@ -192,6 +203,16 @@ cap() {
         dir=${dir%/*}
     done
     echo "cores=${cpu:-none} io.weight=${io:-none} memory.max=${mem:-none} nice=$(ps -o ni= -p $$ | tr -d ' ') ionice=$(ionice -p $$)"
+}
+
+# Every process carrying this run's mark (HARNESS_LONG=NAME), as
+# `PID CGROUP COMM`.
+marked() {
+    local p cg
+    grep -lzx "HARNESS_LONG=$name" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | while read -r p; do
+        cg=$(cut -d: -f3- "/proc/$p/cgroup" 2>/dev/null) && echo "$p $cg $(cat "/proc/$p/comm" 2>/dev/null)"
+    done
+    true
 }
 
 # The host's pressure: KIND's `some` avg$1 for cpu, io and memory.
@@ -226,6 +247,11 @@ note() { # commit lines
 # signals the sampler too.
 finish() {
     [[ -z $sampler ]] || kill "$sampler" 2>/dev/null || true
+    # What the unit's own stop won't reach: the units it started, and
+    # anything that left them.
+    local left
+    mapfile -t left < <(marked | awk -v u="$unit_cg" '$2 != u && index($2, u "/") != 1 { print $1 }')
+    ((${#left[@]} == 0)) || { say "stopping what it left: ${left[*]}"; kill "${left[@]}" 2>/dev/null || true; }
     ((holding == 0)) || : >"$slot/holder" || true
     status "$sha" "$outcome" "$why" || true
 }
@@ -236,10 +262,12 @@ run() { # NAME COMMIT DURATION DRY -- COMMAND...
     dry=$4
     shift 5
     local log=$state/$name.log samples=$state/$name.pressure src=$slot/source
+    local escaped=$state/$name.escaped pidfile=$state/$name.pid
     mkdir -p "$state"
 
     # Global, for the EXIT trap, which runs after run() returns.
     outcome=error why="stopped while it waited for the slot" sampler="" holding=0
+    unit_cg=$(cut -d: -f3- /proc/self/cgroup)
     trap finish EXIT
     trap 'exit 143' TERM INT
     exec {lock}>>"$slot/lock"
@@ -257,15 +285,32 @@ run() { # NAME COMMIT DURATION DRY -- COMMAND...
     net 300 git -C "$src" fetch -q origin "$sha" || { why="could not fetch $sha from GitHub"; outcome=failure; say "$why"; exit 1; }
     git -C "$src" -c advice.detachedHead=false checkout -q --force --detach "$sha"
 
-    echo "dev/long: $name on $sha, build $HARNESS_BUILD, capped at $(cap); stopped after $within"
+    echo "dev/long: $name on $sha, build $HARNESS_BUILD, this unit capped at $(cap); stopped after $within"
+    echo "dev/long: each process carrying HARNESS_LONG=$name is checked every 10 s to be in ${unit_cg%/*}"
     local before
     before=$(pressure 300)
     : >"$samples"
-    (while sleep 60; do pressure 60 >>"$samples"; done) &
+    : >"$escaped"
+    # Each 10 s, any process of the run outside the slice; each minute, the
+    # host's pressure.
+    (
+        n=0
+        while sleep 10; do
+            out=$(marked | awk -v s="${unit_cg%/*}/" 'index($2, s) != 1')
+            if [[ -n $out ]]; then
+                echo "$out" >"$escaped"
+                mapfile -t pids < <(cut -d' ' -f1 <<<"$out")
+                kill -KILL "${pids[@]}" 2>/dev/null || true
+                kill -TERM "$(cat "$pidfile")" 2>/dev/null || true
+                exit
+            fi
+            ((++n % 6)) || pressure 60 >>"$samples"
+        done
+    ) &
     sampler=$!
 
     local code=0
-    (cd "$src" && timeout --kill-after=60 "$within" "$@" {lock}>&-) 2>&1 | tee "$log" || code=${PIPESTATUS[0]}
+    (cd "$src" && echo "$BASHPID" >"$pidfile" && exec timeout --kill-after=60 "$within" "$@" {lock}>&-) 2>&1 | tee "$log" || code=${PIPESTATUS[0]}
     kill "$sampler" 2>/dev/null || true
     sampler=""
 
@@ -286,18 +331,9 @@ run() { # NAME COMMIT DURATION DRY -- COMMAND...
                   | "\(.name) \(.value) > \(.limit)"' <<<"$lines" | paste -sd, | sed 's/,/, /g')
     count=$(grep -c . <<<"$lines" || true)
 
-    local posted=0
-    if [[ $dry == 1 ]]; then
-        echo "would add to the note on $sha in refs/notes/budgets:"
-        echo "$lines"
-    elif note "$sha" "$lines"; then
-        echo "dev/long: $count budget lines added to the note on ${sha:0:12} in refs/notes/budgets"
-    else
-        say "could not push the note on $sha; its lines are in $log"
-        posted=1
-    fi
-
-    if ((code == 0)) && [[ -z $over ]]; then
+    if [[ -s $escaped ]]; then
+        outcome=failure why="stopped: $(grep -c . "$escaped") of its processes were outside $SLICE, and killed; the first: $(awk 'NR == 1 { n = split($2, c, "/"); print $3 " (" $1 ") in " c[n] }' "$escaped")"
+    elif ((code == 0)) && [[ -z $over ]]; then
         outcome=success why="$count budgets, none over"
     else
         outcome=failure
@@ -305,10 +341,22 @@ run() { # NAME COMMIT DURATION DRY -- COMMAND...
         elif [[ -n $over ]]; then why="over budget: $over"
         else why="exited $code"
         fi
+    fi
+
+    if [[ $dry == 1 ]]; then
+        echo "would add to the note on $sha in refs/notes/budgets:"
+        echo "$lines"
+    elif note "$sha" "$lines"; then
+        echo "dev/long: $count budget lines added to the note on ${sha:0:12} in refs/notes/budgets"
+    else
+        outcome=failure why="$why; its note did not push, its lines are in $log"
+    fi
+
+    if [[ $outcome == failure ]]; then
         wake "The long run $name on $sha failed: $why. Its output is $log on $(uname -n). Find the cause, and add a line to docs/todo.md under the version that set the budget, as: \"- The long run $name on ${sha:0:12} ($(TZ=Pacific/Auckland date '+%-d %b %Y')): $why.\" Then stop."
     fi
     echo "dev/long: $name on ${sha:0:12}: $outcome, $why"
-    [[ $outcome == success && $posted == 0 ]]
+    [[ $outcome == success ]]
 }
 
 case ${1:-} in
