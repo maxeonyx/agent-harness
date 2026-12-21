@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# The long-run slot (docs/dev-loop.md, 4.3): one long run at a time on the
+# machine, on a commit's stored build, capped so Max's machine stays
+# responsive while it runs for hours.
+#
+#   dev/long NAME [--commit C] [--at WHEN] [--within DURATION] [--dry] -- COMMAND...
+#
+# NAME names the run (lowercase letters, digits and dashes, not `run`): its unit is
+# harness-long-NAME.service, and its GitHub status `long/NAME`. COMMAND
+# runs in a checkout of the commit, C or by default main's newest commit
+# on GitHub, with HARNESS_BUILD set to that commit's stored build
+# (dev/build COMMIT, run before the run and outside its cap), which
+# `dev/drive.mjs up` takes as its --build. So the 8-hour soak is:
+#   dev/long soak -- node demos/soak/soak.mjs --long
+#
+# dev/long gets the build, then hands the run to the user manager as a
+# transient unit and returns. The unit waits for the slot's lock
+# (~/.local/share/agent-harness/long/lock), so a second run waits for the
+# first, saying whose it waits for; flock isn't fair, so of several
+# waiting, any may go next. It runs in harness-long.slice, inside
+# harness.slice: the slice holds the run and every unit the run starts in
+# it (`drive.mjs up --slice`, which the soak passes the slice it is in) at
+# one core (CPUQuota=100%), the lowest IO weight, a memory ceiling of
+# $MEMORY with no swap, and the run itself at idle IO priority and nice
+# 19. It reads the cap back from the kernel before running COMMAND. The
+# command is stopped after DURATION (default 12h, as `timeout` reads it),
+# which is a failure, so a run that hangs can't hold the slot for good.
+#
+# `--at WHEN` (a systemd calendar time, e.g. `01:00`) starts the same thing
+# from a one-off timer, harness-long-NAME-at.timer, taking main's newest
+# commit when it fires: how a run is started on main once a version's PRs
+# are in, at night. dev/long runs copies of itself and of dev/build, put in
+# ~/.local/share/agent-harness/long/ by each call, so neither the unit nor
+# the timer runs a clone that may change or go.
+#
+# What a run leaves:
+# - a `long/NAME` status on the commit: pending while it waits and runs,
+#   then success, or failure saying why (exited, ran past DURATION, or
+#   which budgets went over), or error if it was stopped;
+# - each line COMMAND prints as `budget NAME VALUE UNIT LIMIT` (LIMIT `-`
+#   for none), and the host's CPU, IO and memory pressure (each `some`,
+#   in %: avg300 before the run as `host-KIND-pressure-before`, and the
+#   mean and peak of avg60 sampled each minute during it), appended to the
+#   commit's note in refs/notes/budgets on GitHub, one JSON line each:
+#   {"scenario":NAME,"name":..,"value":..,"unit":..,"limit":..|null,"where":"long, HOST"}
+# - on a failure, the loop's holder woken through the machine's installed
+#   dev/uptime-probe (`say`), with the line to add to docs/todo.md;
+# - its output in the journal and in ~/.local/state/agent-harness/long/NAME.log,
+#   the latest run of NAME.
+# `--dry` posts nothing to GitHub and wakes no one: it prints the status,
+# the note's lines and the wake instead, for demos and trials.
+#
+# Read a run with:
+#   systemctl --user status harness-long-NAME     (running, or waiting)
+#   journalctl --user -u harness-long-NAME
+#   cat ~/.local/share/agent-harness/long/holder  (the run holding the slot)
+#   git fetch origin refs/notes/budgets:refs/notes/budgets && git notes --ref=budgets show COMMIT
+# Stop one with `systemctl --user stop harness-long-NAME` (its status goes
+# to error), and a pending timer with `systemctl --user stop harness-long-NAME-at.timer`.
+#
+#   dev/long run NAME COMMIT DURATION DRY -- COMMAND...
+# is what the unit runs.
+set -euo pipefail
+
+MEMORY=6G
+SLICE=harness-long.slice
+repo=maxeonyx/agent-harness
+upstream=https://github.com/$repo
+data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
+slot=$data/long
+state=${XDG_STATE_HOME:-$HOME/.local/state}/agent-harness/long
+
+say() { echo "dev/long: $*" >&2; }
+die() { say "$*"; exit 1; }
+need() { command -v "$1" >/dev/null || die "needs $1: nix profile install nixpkgs#$1"; }
+
+# Run $2... with a deadline of $1 seconds.
+net() { # seconds command...
+    local seconds=$1
+    shift
+    timeout "$seconds" "$@"
+}
+
+# Post the `long/NAME` status $2 ($3 its description) on commit $1, or
+# print it when dry. A post that fails is said, and returns false.
+status() { # commit state description
+    if [[ $dry == 1 ]]; then
+        echo "would post long/$name $2 on $1: $3"
+        return
+    fi
+    net 30 gh api -X POST "repos/$repo/statuses/$1" -f state="$2" -f context="long/$name" \
+        -f description="${3:0:140}" >/dev/null ||
+        { say "could not post long/$name $2 on $1"; return 1; }
+}
+
+# Wake the loop's holder with $1 through the machine's installed probe, as
+# its timer's unit names the holder, or print it when dry or when there is
+# none.
+wake() { # text
+    local probe=$data/uptime-probe vars
+    read -ra vars <<<"$(systemctl --user show -p Environment --value harness-uptime.service 2>/dev/null || true)"
+    if [[ $dry == 1 ]]; then
+        echo "would wake the holder with: $1"
+    elif [[ ! -x $probe || " ${vars[*]} " != *" UPTIME_WAKE="?* ]]; then
+        say "no holder to wake (dev/uptime-probe is not installed with one on this machine); would say: $1"
+    else
+        env "${vars[@]}" "$probe" say "dev/long $name" "$1" ||
+            say "could not wake the holder (the probe's \`say\` failed; install it again if it predates \`say\`): $1"
+    fi
+}
+
+# Copy this script and dev/build into the slot, each replaced whole, so a
+# run reading the old copy keeps reading it.
+copies() {
+    local here
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    mkdir -p "$slot" "$state"
+    [[ $here == "$slot" ]] && return
+    cp "$here/long" "$slot/long.new" && mv "$slot/long.new" "$slot/long"
+    cp "$here/build" "$slot/build.new" && mv "$slot/build.new" "$slot/build"
+}
+
+start() { # NAME [options] -- COMMAND...
+    name=$1
+    shift
+    [[ $name =~ ^[a-z0-9][a-z0-9-]*$ && $name != run ]] || die "NAME is lowercase letters, digits and dashes, other than run: $name"
+    local commit="" at="" within=12h
+    dry=0
+    while (($#)); do
+        case $1 in
+        --commit) commit=${2:?--commit needs a commit}; shift 2 ;;
+        --at) at=${2:?--at needs a calendar time}; shift 2 ;;
+        --within) within=${2:?--within needs a duration}; shift 2 ;;
+        --dry) dry=1; shift ;;
+        --) shift; break ;;
+        *) die "unknown option $1; usage: dev/long NAME [--commit C] [--at WHEN] [--within DURATION] [--dry] -- COMMAND..." ;;
+        esac
+    done
+    (($#)) || die "no COMMAND: dev/long NAME [options] -- COMMAND..."
+    need git
+    need jq
+    [[ $dry == 1 ]] || need gh
+    copies
+
+    if [[ -n $at ]]; then
+        local again=("$name" --within "$within")
+        [[ -n $commit ]] && again+=(--commit "$(git rev-parse --verify "$commit^{commit}")")
+        [[ $dry == 1 ]] && again+=(--dry)
+        systemd-run --user --quiet --collect --unit="harness-long-$name-at" --on-calendar="$at" \
+            --timer-property=AccuracySec=1min --setenv=PATH="$PATH" \
+            --description="dev/long $name at $at" -- "$slot/long" "${again[@]}" -- "$@"
+        say "harness-long-$name-at.timer starts it at $at: $(systemctl --user show -p NextElapseUSecRealtime --value "harness-long-$name-at.timer")"
+        return
+    fi
+
+    local sha
+    if [[ -n $commit ]]; then
+        sha=$(git rev-parse --verify "$commit^{commit}") || die "no commit $commit in $(pwd)"
+    else
+        sha=$(net 60 git ls-remote "$upstream" refs/heads/main | cut -f1)
+        [[ -n $sha ]] || die "could not read main's newest commit from $upstream"
+    fi
+    local build
+    build=$("$slot/build" "$sha") || die "no build of $sha: dev/build said why above"
+
+    systemctl --user set-property --runtime "$SLICE" CPUQuota=100% IOWeight=1 \
+        MemoryMax="$MEMORY" MemorySwapMax=0
+    status "$sha" pending "waits for the long-run slot" || true
+    systemd-run --user --quiet --collect --unit="harness-long-$name" --slice="$SLICE" \
+        --description="dev/long $name on ${sha:0:12}" \
+        -p Nice=19 -p IOSchedulingClass=idle -p TimeoutStopSec=60 \
+        --setenv=PATH="$PATH" --setenv=HARNESS_BUILD="$build" \
+        -- "$slot/long" run "$name" "$sha" "$within" "$dry" -- "$@" || {
+        status "$sha" error "the user manager would not start it" || true
+        die "the user manager would not start harness-long-$name (one run of a name at a time)"
+    }
+    say "harness-long-$name runs $* on ${sha:0:12} ($build) once the slot is free; follow it with: journalctl --user -u harness-long-$name -f"
+}
+
+# The cap in effect on this process, from its cgroup and the cgroups
+# above it: CPU as cores, IO weight, memory ceiling.
+cap() {
+    local cg dir cpu="" io="" mem=""
+    cg=$(cut -d: -f3- /proc/self/cgroup)
+    dir=/sys/fs/cgroup$cg
+    while [[ $dir == /sys/fs/cgroup/* ]]; do
+        if [[ -z $cpu && -r $dir/cpu.max ]] && read -r quota period <"$dir/cpu.max" && [[ $quota != max ]]; then
+            cpu=$(awk -v q="$quota" -v p="$period" 'BEGIN { printf "%.2f", q / p }')
+        fi
+        [[ -z $io && -r $dir/io.weight ]] && io=$(awk '$1 == "default" { print $2 }' "$dir/io.weight")
+        [[ -z $mem && -r $dir/memory.max ]] && [[ $(<"$dir/memory.max") != max ]] && mem=$(<"$dir/memory.max")
+        dir=${dir%/*}
+    done
+    echo "cores=${cpu:-none} io.weight=${io:-none} memory.max=${mem:-none} nice=$(ps -o ni= -p $$ | tr -d ' ') ionice=$(ionice -p $$)"
+}
+
+# The host's pressure: KIND's `some` avg$1 for cpu, io and memory.
+pressure() { # window
+    local kind
+    for kind in cpu io memory; do
+        awk -v w="avg$1=" '$1 == "some" { for (i = 2; i <= NF; i++) if (index($i, w) == 1) print substr($i, length(w) + 1) }' "/proc/pressure/$kind"
+    done | paste -sd' '
+}
+
+# Fetch the budgets notes into the slot's clone, add $2 (JSON lines) to
+# commit $1's note, and push, again from GitHub's notes if another writer
+# pushed between.
+note() { # commit lines
+    local src=$slot/source tries
+    for tries in 1 2 3; do
+        if net 60 git -C "$src" ls-remote --exit-code origin refs/notes/budgets >/dev/null; then
+            net 120 git -C "$src" fetch -q origin +refs/notes/budgets:refs/notes/budgets || continue
+        else
+            git -C "$src" update-ref -d refs/notes/budgets 2>/dev/null || true
+        fi
+        git -C "$src" notes --ref=budgets append --no-separator -m "$2" "$1"
+        net 120 git -C "$src" -c credential.helper= -c credential.helper='!gh auth git-credential' \
+            push -q "$upstream" refs/notes/budgets:refs/notes/budgets && return
+        say "pushing the note was refused (try $tries of 3)"
+    done
+    return 1
+}
+
+# The end of a run, however it ends: the slot's holder cleared and the
+# outcome posted. Each step may fail without stopping the next: a stop
+# signals the sampler too.
+finish() {
+    [[ -z $sampler ]] || kill "$sampler" 2>/dev/null || true
+    : >"$slot/holder" || true
+    status "$sha" "$outcome" "$why" || true
+}
+
+run() { # NAME COMMIT DURATION DRY -- COMMAND...
+    name=$1 sha=$2
+    local within=$3
+    dry=$4
+    shift 5
+    local log=$state/$name.log samples=$state/$name.pressure src=$slot/source
+    mkdir -p "$state"
+
+    exec {lock}>>"$slot/lock"
+    if ! flock -n "$lock"; then
+        say "waiting for the long-run slot: $(cat "$slot/holder" 2>/dev/null || echo "its holder is not recorded")"
+        flock "$lock"
+    fi
+    echo "$name on ${sha:0:12} since $(TZ=Pacific/Auckland date '+%F %T %Z') (harness-long-$name)" >"$slot/holder"
+
+    # Global, for the EXIT trap, which runs after run() returns.
+    outcome=error why="stopped before it finished" sampler=""
+    trap finish EXIT
+    trap 'exit 143' TERM INT
+    status "$sha" pending "running since $(TZ=Pacific/Auckland date '+%H:%M %Z')" || true
+
+    if [[ ! -d $src/.git ]]; then
+        net 600 git clone -q --filter=blob:none --no-checkout "$upstream" "$src"
+    fi
+    net 300 git -C "$src" fetch -q origin "$sha" || { why="could not fetch $sha from GitHub"; outcome=failure; say "$why"; exit 1; }
+    git -C "$src" -c advice.detachedHead=false checkout -q --force --detach "$sha"
+
+    echo "dev/long: $name on $sha, build $HARNESS_BUILD, capped at $(cap); stopped after $within"
+    local before
+    before=$(pressure 300)
+    : >"$samples"
+    (while sleep 60; do pressure 60 >>"$samples"; done) &
+    sampler=$!
+
+    local code=0
+    (cd "$src" && timeout --kill-after=60 "$within" "$@" {lock}>&-) 2>&1 | tee "$log" || code=${PIPESTATUS[0]}
+    kill "$sampler" 2>/dev/null || true
+    sampler=""
+
+    # The host's pressure over the run, as budget lines like the command's.
+    awk -v before="$before" '
+        BEGIN { split(before, b, " "); split("cpu io memory", k, " ") }
+        { for (i = 1; i <= 3; i++) { sum[i] += $i; if ($i > peak[i]) peak[i] = $i }; n++ }
+        END { for (i = 1; i <= 3; i++) {
+            printf "budget host-%s-pressure-before %s %% -\n", k[i], b[i]
+            if (n) printf "budget host-%s-pressure-mean %.2f %% -\nbudget host-%s-pressure-peak %.2f %% -\n", k[i], sum[i] / n, k[i], peak[i]
+        } }' "$samples" | tee -a "$log"
+
+    local lines over count
+    lines=$({ grep -E '^budget [^ ]+ ' "$log" || true; } | jq -cR --arg s "$name" --arg w "long, $(uname -n)" '
+        split(" ") | { scenario: $s, name: .[1], value: (.[2] | tonumber? // .), unit: .[3],
+                       limit: (if .[4] == "-" or .[4] == null then null else (.[4] | tonumber? // .) end), where: $w }')
+    over=$(jq -r 'select(.limit != null and (.value | type) == "number" and (.limit | type) == "number" and .value > .limit)
+                  | "\(.name) \(.value) > \(.limit)"' <<<"$lines" | paste -sd, | sed 's/,/, /g')
+    count=$(grep -c . <<<"$lines" || true)
+
+    local posted=0
+    if [[ $dry == 1 ]]; then
+        echo "would add to the note on $sha in refs/notes/budgets:"
+        echo "$lines"
+    elif note "$sha" "$lines"; then
+        echo "dev/long: $count budget lines added to the note on ${sha:0:12} in refs/notes/budgets"
+    else
+        say "could not push the note on $sha; its lines are in $log"
+        posted=1
+    fi
+
+    if ((code == 0)) && [[ -z $over ]]; then
+        outcome=success why="$count budgets, none over"
+    else
+        outcome=failure
+        if ((code == 124 || code == 137)) && [[ -z $over ]]; then why="ran past $within"
+        elif [[ -n $over ]]; then why="over budget: $over"
+        else why="exited $code"
+        fi
+        wake "The long run $name on $sha failed: $why. Its output is $log on $(uname -n). Find the cause, and add a line to docs/todo.md under the version that set the budget, as: \"- The long run $name on ${sha:0:12} ($(TZ=Pacific/Auckland date '+%-d %b %Y')): $why.\" Then stop."
+    fi
+    echo "dev/long: $name on ${sha:0:12}: $outcome, $why"
+    [[ $outcome == success && $posted == 0 ]]
+}
+
+case ${1:-} in
+"" | -*) die "usage: dev/long NAME [--commit C] [--at WHEN] [--within DURATION] [--dry] -- COMMAND..." ;;
+run) shift; run "$@" ;;
+*) start "$@" ;;
+esac
