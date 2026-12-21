@@ -3,7 +3,7 @@ import { now, past, waker } from "./clock.js";
 import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
 import { NEW, resume } from "./card.js";
-import { chatContext, hear, renderLog, showKeys, unmovable, working } from "./log.js";
+import { hear, renderLog, rootOf, showKeys, unmovable, working } from "./log.js";
 import { halt } from "./actions.js";
 import { newRole, startNew } from "./newchat.js";
 
@@ -595,7 +595,7 @@ async function submit() {
   if (continues && !text.trim()) return say("Write something to go with what is attached", true);
   // An edit of the first message gives the chat a new mandate, which is text.
   const at = view.drafts.find((d) => d.id === draftOf(key))?.at ?? editing.get(draftOf(key));
-  const mandate = !!at && (await chatContext(t))?.[0]?.id === at;
+  const mandate = !!at && !!t.head && (await rootOf(t.head))?.id === at;
   if (mandate && files.length) return say("Not sent: the first message takes words, not attachments", true);
   let draft = takeWords(key);
   // Words to a task Max paused carry it on.

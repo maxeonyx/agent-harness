@@ -48,7 +48,7 @@
   import { closeNode, go, NEW, rename } from "./card.js";
   import { dot } from "./draw.js";
   import { hoverable } from "./hover.js";
-  import { blocksOf, chatContext } from "./log.js";
+  import { blocksOf, wholeContext } from "./log.js";
   import { shown } from "./shown.svelte.js";
 
   // `onExact(on)` draws the log as sent, or marked up again.
@@ -103,7 +103,7 @@
     chain = null;
     if (!mixOpen || !head) return;
     let gone = false;
-    chatContext({ id, head }).then((c) => { if (!gone) chain = c; });
+    wholeContext(head).then((c) => { if (!gone) chain = c; });
     return () => { gone = true; };
   });
   const mix = $derived(chain && mixOf(chain));
