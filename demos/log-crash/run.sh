@@ -53,5 +53,7 @@ echo "== the brain's log, its page errors:"
 grep -F 'page error' .drive.ignore/log-crash/brain.log || { echo "none"; failed=1; }
 echo "== where the injected error was thrown, in the brain's log:"
 grep -F 'injected: drawing these words fails' .drive.ignore/log-crash/brain.log | grep -o ' at .*log\.js:[0-9:]*.*' || { echo "no log.js frame"; failed=1; }
+echo "== any trouble in the brain's log but the injected error:"
+drive log "$read" --allow 'injected: drawing these words fails' >/dev/null && echo "none" || failed=1
 echo "end it with: node dev/drive.mjs down --brain log-crash"
 exit "$failed"
