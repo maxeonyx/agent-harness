@@ -10,6 +10,11 @@ use crate::time::{ReplicaId, Time, Timestamp};
 /// what was said since its build last stopped, the most a reopening folds.
 pub const SEED_EVERY: u64 = 5_000;
 
+/// How many records a reopening folds between the copies of its working
+/// state it goes back to when this build refuses a record: the most it
+/// folds again for one refusal, and the most records it holds in memory.
+const GO_BACK_EVERY: usize = 4_096;
+
 /// The replica that decides: it folds its own records and its followers'
 /// into one state, in one order of its own, and records that order.
 ///
@@ -212,32 +217,19 @@ fn unread<R>(at: Time, why: &str) -> Divergence<R> {
     }
 }
 
-/// What a follower's record says, or what this build cannot read of it.
-fn said<S: Schema>(what: &What<S>) -> Option<Result<&S::Said, &Unread>> {
-    match what {
-        What::Said(said) => Some(Ok(said)),
-        What::Unread(unread) if unread.of.is_none() => Some(Err(unread)),
-        What::Included(_) | What::Unread(_) => None,
-    }
-}
-
-/// `records`, as the decider at `here`'s own by `n`, and those it holds of
-/// others by time.
-#[allow(clippy::type_complexity)]
-fn split<S: Schema>(
-    here: ReplicaId,
-    records: Vec<Record<S>>,
-) -> (BTreeMap<u64, Record<S>>, BTreeMap<Time, Record<S>>) {
-    let mut held = BTreeMap::new();
-    let mut own = BTreeMap::new();
-    for record in records {
-        if record.at.replica == here {
-            own.insert(record.at.n, record);
-        } else {
-            held.insert(record.at, record);
+/// The divergence a decider's own `record` is, with `of` the record it
+/// includes, if this build cannot read what one of them says.
+fn unreadable<S: Schema>(
+    record: &Record<S>,
+    of: Option<&Record<S>>,
+) -> Option<Divergence<S::Refusal>> {
+    match (&record.what, of.map(|of| (of.at, &of.what))) {
+        (What::Unread(u), _) => Some(unread(record.at, &u.why)),
+        (What::Included(_), Some((at, What::Unread(u)))) if u.of.is_none() => {
+            Some(unread(at, &u.why))
         }
+        _ => None,
     }
-    (own, held)
 }
 
 fn encode<S: Schema>(working: &Working<S>) -> Result<Vec<u8>, String> {
@@ -269,97 +261,75 @@ impl<S: Schema> Default for Working<S> {
 }
 
 impl<S: Schema> Working<S> {
-    /// Fold the decider at `here`'s own records, `own`, in order, with the
-    /// records of others it holds, `held`: following the verdicts it
-    /// recorded, and pushing each record it skips to `divergences`. With
-    /// a `cut`, also what it was as of its record `cut`.
-    fn fold<'a>(
+    /// Fold `record`, the decider at `here`'s own, in place, with `of` the
+    /// record it includes, if that is held: following the verdict recorded,
+    /// or, to `skip` it, folding nothing it says. If this build refuses what
+    /// the verdict accepted, that is the error, and the state is part way
+    /// through the record.
+    fn step(
         &mut self,
         here: ReplicaId,
-        own: impl Iterator<Item = &'a Record<S>>,
-        held: &BTreeMap<Time, Record<S>>,
-        divergences: &mut Vec<Divergence<S::Refusal>>,
-        mut cut: Option<u64>,
-    ) -> Option<Working<S>> {
-        let mut taken = None;
-        for record in own {
-            if cut.is_some_and(|cut| record.at.n > cut) {
-                taken = Some(self.clone());
-                cut = None;
-            }
-            // A receipt this build cannot read still includes its record,
-            // as accepted: the verdict it holds is not this build's to know.
-            let read;
-            let (at, said_clock, what, included) = match &record.what {
-                What::Said(said) => (record.at, record.clock, Some(Ok(said)), None),
-                What::Unread(u) if u.of.is_none() => (record.at, record.clock, Some(Err(u)), None),
-                What::Included(included) => {
-                    let held = held.get(&included.of);
-                    let what = held.map(|r| &r.what);
-                    let said_clock = held.map_or(record.clock, |r| r.clock);
-                    (included.of, said_clock, what.and_then(said), Some(included))
-                }
-                What::Unread(u) => {
-                    divergences.push(unread(record.at, &u.why));
-                    let of = u.of.expect("a receipt names what it includes");
-                    read = Included { of, refused: None };
-                    (of, record.clock, None, Some(&read))
-                }
-            };
-            let said = match what {
-                Some(Ok(said)) => Some(said),
-                Some(Err(u)) => {
-                    divergences.push(unread(at, &u.why));
-                    None
-                }
-                None => None,
-            };
-            let mut durability = None;
-            if let Some(said) = said {
-                let folding = Folding {
-                    here: record.at,
-                    clock: record.clock,
-                    at,
+        record: &Record<S>,
+        of: Option<&Record<S>>,
+        skip: bool,
+    ) -> Result<(), S::Refusal> {
+        // A receipt this build cannot read still includes its record,
+        // as accepted: the verdict it holds is not this build's to know.
+        let read;
+        let (at, said_clock, what, included) = match &record.what {
+            What::Included(included) => {
+                let said_clock = of.map_or(record.clock, |of| of.clock);
+                (
+                    included.of,
                     said_clock,
-                    said,
-                };
-                match included.and_then(|i| i.refused.as_ref()) {
-                    // The recorded verdict stands.
-                    Some(why) => S::refused(&mut self.state, folding, why),
-                    None => {
-                        let mut state = self.state.clone();
-                        match S::fold(&mut state, folding) {
-                            Ok(()) => {
-                                self.state = state;
-                                durability = Some(S::durability(at, said));
-                            }
-                            Err(why) => {
-                                divergences.push(Divergence {
-                                    at,
-                                    why: Diverged::Refused(why),
-                                });
-                            }
-                        }
-                    }
-                }
+                    of.map(|of| &of.what),
+                    Some(included),
+                )
             }
-            let holder = Holder {
+            What::Unread(Unread { of: Some(of), .. }) => {
+                read = Included {
+                    of: *of,
+                    refused: None,
+                };
+                (*of, record.clock, None, Some(&read))
+            }
+            what => (record.at, record.clock, Some(what), None),
+        };
+        let mut durability = None;
+        if let Some(What::Said(said)) = what {
+            let folding = Folding {
+                here: record.at,
+                clock: record.clock,
                 at,
-                included: included.map(|_| record.at.n),
+                said_clock,
+                said,
             };
-            let include = included.map(|i| (i.of.replica, i.refused.is_some()));
-            let plan = self.plan(here, durability, holder, include);
-            self.settle(plan);
-            if let Some(included) = included {
-                self.stand(included);
-                if !held.contains_key(&included.of)
-                    && let Some(last) = self.last.get_mut(&included.of.replica)
-                {
-                    last.held = false;
+            match included.and_then(|i| i.refused.as_ref()) {
+                // The recorded verdict stands.
+                Some(why) => S::refused(&mut self.state, folding, why),
+                None if skip => {}
+                None => {
+                    S::fold(&mut self.state, folding)?;
+                    durability = Some(S::durability(at, said));
                 }
             }
         }
-        taken.or_else(|| cut.map(|_| self.clone()))
+        let holder = Holder {
+            at,
+            included: included.map(|_| record.at.n),
+        };
+        let include = included.map(|i| (i.of.replica, i.refused.is_some()));
+        let plan = self.plan(here, durability, holder, include);
+        self.settle(plan);
+        if let Some(included) = included {
+            self.stand(included);
+            if of.is_none()
+                && let Some(last) = self.last.get_mut(&included.of.replica)
+            {
+                last.held = false;
+            }
+        }
+        Ok(())
     }
 
     /// The first part of `self` that `other` does not equal.
@@ -450,6 +420,80 @@ impl<S: Schema> Working<S> {
     }
 }
 
+/// What folding a decider's records again gave ([`replay`]).
+struct Replayed<S: Schema> {
+    working: Working<S>,
+    /// The state as of the record asked for.
+    cut: Option<Working<S>>,
+    /// The number of the decider's next record.
+    next: u64,
+    /// How many of its own records it folded.
+    folded: usize,
+    /// Each record it skipped.
+    skipped: Vec<Divergence<S::Refusal>>,
+}
+
+/// Fold what `storage` holds of the decider at `here` after its record `n`
+/// into `working`, its state as of `n`, following the verdicts it recorded.
+/// With a `cut`, also what it was as of its record `cut`.
+///
+/// A recorded verdict almost always holds, so each record folds in place,
+/// with no copy of the state to throw away, and is let go once a copy of the
+/// state has it. When this build refuses a record the verdict accepted, the
+/// state is part way through it: it goes back to the last copy, folds what
+/// followed again up to the record, and skips it.
+fn replay<S: Schema, St: Seeds<S>>(
+    here: ReplicaId,
+    storage: &St,
+    n: u64,
+    mut working: Working<S>,
+    mut cut: Option<u64>,
+) -> Result<Replayed<S>, St::Error> {
+    let mut taken = None;
+    let mut last = n;
+    let mut folded = 0;
+    let mut skipped = Vec::new();
+    let mut back = working.clone();
+    let mut since = Vec::new();
+    storage.after(Time { replica: here, n }, &mut |record, of| {
+        if cut.is_some_and(|cut| record.at.n > cut) {
+            taken = Some(working.clone());
+            cut = None;
+        }
+        skipped.extend(unreadable(&record, of.as_ref()));
+        let refused = working.step(here, &record, of.as_ref(), false).err();
+        last = record.at.n;
+        folded += 1;
+        since.push((record, of));
+        if let Some(why) = &refused {
+            working = std::mem::take(&mut back);
+            for (i, (record, of)) in since.iter().enumerate() {
+                let skip = i + 1 == since.len();
+                working.step(here, record, of.as_ref(), skip).expect(
+                    "the fold depends on the state and the record alone, and from this state \
+                     each record before the refused one folded",
+                );
+            }
+            let (record, of) = since.last().expect("the refused record was pushed");
+            skipped.push(Divergence {
+                at: of.as_ref().map_or(record.at, |of| of.at),
+                why: Diverged::Refused(why.clone()),
+            });
+        }
+        if refused.is_some() || since.len() == GO_BACK_EVERY {
+            back = working.clone();
+            since.clear();
+        }
+    })?;
+    Ok(Replayed {
+        cut: taken.or_else(|| cut.map(|_| working.clone())),
+        working,
+        next: last + 1,
+        folded,
+        skipped,
+    })
+}
+
 impl<S: Schema, St: Seeds<S>> Decider<S, St> {
     /// The decider at `here` for `build`, opening from what `storage`
     /// holds as `how` says. A record this build cannot read, or folds
@@ -482,50 +526,54 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
             }
         });
         let from_seed = match seed {
-            Some((n, mut working)) => {
-                let (own, held) = split(here, storage.after(Time { replica: here, n })?);
-                let mut skipped = Vec::new();
-                working.fold(here, own.values(), &held, &mut skipped, None);
-                let next = own.keys().next_back().map_or(n, |m| n.max(*m)) + 1;
-                Some((n, next, working, own.len(), skipped))
-            }
+            Some((n, working)) => Some((n, replay(here, &storage, n, working, None)?)),
             None => None,
         };
         if how == Open::Seeded
-            && let Some((n, next, working, folded, skipped)) = from_seed
+            && let Some((n, replayed)) = from_seed
         {
-            divergences.extend(skipped);
+            divergences.extend(replayed.skipped);
             let opened = Opened {
                 divergences,
                 seed: Some(n),
-                folded,
+                folded: replayed.folded,
             };
             let build = build.to_owned();
             let decider = Decider {
                 here,
-                next,
-                working,
+                next: replayed.next,
+                working: replayed.working,
                 build,
                 storage,
             };
             return Ok((decider, opened));
         }
-        let (own, held) = split(here, storage.load()?);
-        let next = own.keys().next_back().map_or(1, |n| n + 1);
         // With no seed of its own to check, one taken halfway through the
         // records, and read back as a stored one is.
-        let cut = (how == Open::Refold && from_seed.is_none()).then_some((next - 1) / 2);
-        let mut working = Working::default();
-        let taken = working.fold(here, own.values(), &held, &mut divergences, cut);
+        let cut = match how {
+            Open::Refold if from_seed.is_none() => Some(storage.head(here)? / 2),
+            _ => None,
+        };
+        let Replayed {
+            working,
+            cut: taken,
+            next,
+            folded,
+            skipped,
+        } = replay(here, &storage, 0, Working::default(), cut)?;
+        divergences.extend(skipped);
         let check = match (from_seed, cut, taken) {
-            (Some((n, next, working, _, _)), _, _) => Some((n, Ok((next, working)))),
+            (Some((n, seeded)), _, _) => Some((n, Ok((seeded.next, seeded.working)))),
             (None, Some(cut), Some(taken)) => {
                 let read = encode(&taken).and_then(|bytes| decode::<S>(&bytes));
-                let tail = read.map(|mut read| {
-                    let tail = own.range(cut + 1..).map(|(_, r)| r);
-                    read.fold(here, tail, &held, &mut Vec::new(), None);
-                    (next, read)
-                });
+                drop(taken);
+                let tail = match read {
+                    Ok(read) => {
+                        let tail = replay(here, &storage, cut, read, None)?;
+                        Ok((tail.next, tail.working))
+                    }
+                    Err(why) => Err(why),
+                };
                 Some((cut, tail))
             }
             _ => None,
@@ -547,7 +595,7 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
         let opened = Opened {
             divergences,
             seed,
-            folded: own.len(),
+            folded,
         };
         let build = build.to_owned();
         let decider = Decider {
