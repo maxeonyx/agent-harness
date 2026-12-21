@@ -1,5 +1,5 @@
 import { $, el, set, svgEl, when, windowSize } from "./base.js";
-import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
+import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, ROLE, session, STATES } from "./blobs.js";
 import { GAP, LIFE, LINE, paths } from "./layout.js";
@@ -9,7 +9,6 @@ import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { drawing, past, waker } from "./clock.js";
 import { staged } from "./health.js";
-import { focusMoved } from "./tab.js";
 import { finding, found } from "./newchat.js";
 import { watch } from "./onscreen.js";
 
@@ -129,27 +128,23 @@ function dressNodes() {
     if (kind === "card") {
       const fc = folded.get(id), t = byId[id];
       if (!fc || !t) continue;
-      set(a, "className", `node archived${faded}`);
+      set(a, "className", `node archived${n?.fold?.new ? " new" : ""}${faded}`);
       if (a.style.getPropertyValue("--st") !== colours(t).fill) a.style.setProperty("--st", colours(t).fill);
       set(a.style, "width", `${positions.get(id).w}px`);
       set($(".name", a), "textContent", shortName(t));
-      let more = $(".more", a);
-      if (fc.size > 1) {
-        if (!more) { a.append(more = el("button", "more", "⌄")); more.title = "Unfold the project"; more.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); unfoldAll(id); }); }
-      } else more?.remove();
+      if (n?.fold) set(a, "ariaLabel", foldName(n));
     } else {
       set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${id === openId ? " selected" : ""}${faded}`);
       set($(".name", a), "textContent", label(n));
+      if (n.fold) set(a, "ariaLabel", foldName(n));
     }
   }
   if (dressMarks()) blobs?.marks(marks, nmarks);
   if (tipFor) fillTip();
 }
-// Every fold in the archive card `id`'s project opened: the brain sends their rows.
-function unfoldAll(id) {
-  for (const n of graph.comps.find((c) => c.rootId === id)?.nodes ?? []) unfolded.add(n.task);
-  focusMoved();
-}
+// What a fold says to a screen reader: what it holds, and whether Max has
+// seen it.
+const foldName = (n) => `${shortName(n.t)}: ${n.fold.tasks} finished ${n.fold.tasks === 1 ? "task" : "tasks"}, folded${n.fold.new ? ", not yet seen" : ""}`;
 // Which element a node has: a card, a big node's, a fold's (its name), a
 // running chip's (`work`: card.css styles `.chip`), or none.
 function elOf(id) {

@@ -9,9 +9,11 @@ import { act, can } from "./tab.js";
 // A finished task was on Max's screen once its own node (a dot, a fold, an
 // archive card) sat in view, big enough to read and not under the open
 // card, for DWELL ms on end, while the page showed and he had used it in
-// the last IDLE ms; or once he opened its card. The tab then says `Shown`
-// of it, once (core's `Fact::Shown`), and the brain folds it 30 min later
-// (core's `attention::Folds`). Only a brain that folds takes it.
+// the last IDLE ms; or once he opened its card. One of his own chats only
+// by its card: its node says it finished, not what it last said. The tab
+// then says `Shown` of it, once (core's `Fact::Shown`), and again if the
+// brain refused that, and the brain folds it 30 min later (core's
+// `attention::Folds`). Only a brain that folds takes it.
 //
 // It looks again as the map is drawn, as the camera moves, and as Max uses
 // the page, and wakes only for a dwell that is under way: with nothing
@@ -53,7 +55,7 @@ export function watch() {
   for (const id of candidates()) {
     const s = shown.get(id);
     if (watching && id === openId) { seen.push(id); continue; }
-    if (!watching || !s || !inView(id, s)) { since.delete(id); continue; }
+    if (!watching || !s || !byId[id].owner || !inView(id, s)) { since.delete(id); continue; }
     const from = since.get(id) ?? since.set(id, t).get(id);
     if (t - from >= DWELL) seen.push(id);
     else next = Math.min(next, from + DWELL);
@@ -62,5 +64,11 @@ export function watch() {
   dwelt.set(next);
   if (!seen.length) return;
   for (const id of seen) { said.add(id); since.delete(id); }
-  act(seen.map((id) => ({ Shown: id }))).then((why) => { if (why) fail("saying which finished work Max saw", why); });
+  pending = pending.filter((id) => !said.has(id));
+  of.said = said.size;
+  act(seen.map((id) => ({ Shown: id }))).then((why) => {
+    if (!why) return;
+    for (const id of seen) said.delete(id);
+    fail("saying which finished work Max saw", why);
+  });
 }

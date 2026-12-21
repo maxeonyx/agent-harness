@@ -57,9 +57,10 @@ pub struct Focus {
     /// The task whose card is open over the map. Its detail and its live
     /// progress are sent to the faces that have it open, and no others.
     pub task: Option<TaskId>,
-    /// The folded roots Max opened anyway. The page owns this set: what he
-    /// opened, restated on each link. The brain folds by it
-    /// ([`Folds::reopened`]) and never keeps it.
+    /// The folded roots Max opened anyway, restated on each link; the
+    /// brain folds by it ([`Folds::reopened`]) and never keeps it. The page
+    /// states none: opening a card reopens its fold, and closing it folds it
+    /// back. Kept on the wire while a build before that runs.
     pub unfolded: BTreeSet<TaskId>,
 }
 
@@ -105,18 +106,18 @@ pub const FOLD_UNSHOWN: i64 = 24 * 60 * 60 * 1000;
 /// otherwise. It folds once every task in it is done and none of its
 /// background work runs, at the earliest of
 ///
-/// - 30 minutes after it finished and its root was first shown to him
-///   finished ([`State::shown`]),
-/// - a day after it finished, shown or not: then it is `new` to him until
-///   its root is shown,
+/// - 30 minutes after it finished and he has seen it: its root was shown
+///   to him finished ([`State::shown`]), and so was each task in it that
+///   failed or finished after its root was first shown,
+/// - a day after it finished, seen or not: then it is `new` to him,
 /// - at once, if he abandoned its root,
 ///
-/// and never while a task in it is in his queue or has a draft of his that
-/// can still be sent, nor while its root's result is still due to its
-/// owner, a failure included. Folds are maximal: a folded root's owner is
-/// not folded. A face showing [`Focus`] sees a root open anyway while its
-/// card is open on a task in it, or Max unfolded it or a task above it
-/// ([`Folds::reopened`]).
+/// and never while a task in it has a draft of his that can still be sent,
+/// nor while its root's result is still due to its owner, a failure
+/// included. (A task in his queue is live, so no finished work holds one.)
+/// Folds are maximal: a folded root's owner is not folded. A face showing
+/// [`Focus`] sees a root open anyway while its card is open on a task in
+/// it, or Max unfolded it or a task above it ([`Folds::reopened`]).
 ///
 /// A function of the state and the instant, so every face agrees, and a
 /// relaunch keeps what was shown. `next` is when the next fold falls due,
@@ -140,17 +141,24 @@ pub struct Fold {
     pub tasks: usize,
     /// When the last of them finished.
     pub last: Timestamp,
-    /// Folded a day after it finished, its root not shown to Max.
+    /// Folded a day after it finished, not seen by Max.
     pub new: bool,
 }
 
 /// What a subtree is, read once: whether all of it is done with no work
-/// running, whether any of it needs Max, and when its last task finished.
+/// running, whether any of it holds a draft of Max's, when its last task
+/// finished, and what of it was shown to him.
 #[derive(Clone, Copy)]
 struct Subtree {
     done: bool,
-    needs_him: bool,
+    drafted: bool,
     last: Timestamp,
+    /// When the last of its tasks shown to Max was first shown.
+    shown: Option<Timestamp>,
+    /// When the last of its tasks not shown to him finished.
+    unshown: Option<Timestamp>,
+    /// Whether a task in it failed and was not shown to him.
+    failed_unshown: bool,
 }
 
 impl Folds {
@@ -164,21 +172,17 @@ impl Folds {
                 None => tops.push(t.id),
             }
         }
-        let queued: BTreeSet<TaskId> = state.queue().iter().map(|q| q.task).collect();
         let drafted: BTreeSet<TaskId> = (state.drafts())
             .filter(|d| d.sent.is_none() && !d.discarded && d.text.is_some())
             .map(|d| d.session)
             .collect();
-        let mut subtrees = BTreeMap::new();
-        for top in &tops {
-            Self::read(state, &members, &queued, &drafted, *top, &mut subtrees);
-        }
+        let subtrees = Self::read(state, &members, &drafted, &tops);
         let mut folds = Folds::default();
         let mut stack = tops;
         while let Some(root) = stack.pop() {
             let s = subtrees[&root];
             let due = Self::due(state, root, s);
-            if s.done && !s.needs_him && !Self::owed(state, root) {
+            if s.done && !s.drafted && !Self::owed(state, root) {
                 if due <= now {
                     let mut tasks = vec![root];
                     let mut i = 0;
@@ -189,7 +193,7 @@ impl Folds {
                     for t in &tasks {
                         folds.of.insert(*t, root);
                     }
-                    let new = state.shown(root).is_none() && !Self::abandoned(state, root);
+                    let new = Self::seen(state, root, s).is_none() && !Self::abandoned(state, root);
                     let fold = Fold {
                         tasks: tasks.len(),
                         last: s.last,
@@ -226,38 +230,63 @@ impl Folds {
         open
     }
 
+    /// Every subtree under `tops`, each read after its members.
     fn read(
         state: &State,
         members: &BTreeMap<TaskId, Vec<TaskId>>,
-        queued: &BTreeSet<TaskId>,
         drafted: &BTreeSet<TaskId>,
-        task: TaskId,
-        out: &mut BTreeMap<TaskId, Subtree>,
-    ) -> Subtree {
-        let t = state
-            .task(task)
-            .expect("a member the state names is one of its tasks");
-        let finished = t.outcome().is_some();
-        let running = state.legs(task).is_some_and(|l| {
-            l.work.iter().any(|w| {
-                state
-                    .call(w.call)
-                    .is_some_and(|r| r.settled.is_none() && r.call.tool != "ask")
-            })
-        });
-        let mut s = Subtree {
-            done: finished && !running,
-            needs_him: queued.contains(&task) || drafted.contains(&task),
-            last: t.since,
-        };
-        for m in members.get(&task).into_iter().flatten() {
-            let m = Self::read(state, members, queued, drafted, *m, out);
-            s.done &= m.done;
-            s.needs_him |= m.needs_him;
-            s.last = s.last.max(m.last);
+        tops: &[TaskId],
+    ) -> BTreeMap<TaskId, Subtree> {
+        let mut out: BTreeMap<TaskId, Subtree> = BTreeMap::new();
+        let mut stack: Vec<(TaskId, bool)> = tops.iter().map(|t| (*t, false)).collect();
+        while let Some((task, members_read)) = stack.pop() {
+            let under = members.get(&task).into_iter().flatten();
+            if !members_read {
+                stack.push((task, true));
+                stack.extend(under.map(|m| (*m, false)));
+                continue;
+            }
+            let t = state
+                .task(task)
+                .expect("a member the state names is one of its tasks");
+            let outcome = t.outcome();
+            let running = state.legs(task).is_some_and(|l| {
+                l.work.iter().any(|w| {
+                    state
+                        .call(w.call)
+                        .is_some_and(|r| r.settled.is_none() && r.call.tool != "ask")
+                })
+            });
+            let shown = state.shown(task);
+            let mut s = Subtree {
+                done: outcome.is_some() && !running,
+                drafted: drafted.contains(&task),
+                last: t.since,
+                shown,
+                unshown: shown.is_none().then_some(t.since),
+                failed_unshown: shown.is_none() && matches!(outcome, Some(Outcome::Failed { .. })),
+            };
+            for m in under {
+                let m = out[m];
+                s.done &= m.done;
+                s.drafted |= m.drafted;
+                s.last = s.last.max(m.last);
+                s.shown = s.shown.max(m.shown);
+                s.unshown = s.unshown.max(m.unshown);
+                s.failed_unshown |= m.failed_unshown;
+            }
+            out.insert(task, s);
         }
-        out.insert(task, s);
-        s
+        out
+    }
+
+    /// When Max had seen a finished subtree: its root shown to him, and
+    /// each task in it that failed or finished after that shown too, by the
+    /// last of those showings. `None` while he hasn't.
+    fn seen(state: &State, root: TaskId, s: Subtree) -> Option<Timestamp> {
+        let root_shown = state.shown(root)?;
+        let later = s.unshown.is_some_and(|u| u > root_shown);
+        (!s.failed_unshown && !later).then(|| s.shown.map_or(root_shown, |at| at.max(root_shown)))
     }
 
     /// When a finished subtree folds, needs aside.
@@ -265,10 +294,10 @@ impl Folds {
         if Self::abandoned(state, root) {
             return s.last;
         }
-        let unshown = Timestamp(s.last.0 + FOLD_UNSHOWN);
-        match state.shown(root) {
-            Some(shown) => Timestamp(shown.max(s.last).0 + FOLD_AFTER_SHOWN).min(unshown),
-            None => unshown,
+        let unseen = Timestamp(s.last.0 + FOLD_UNSHOWN);
+        match Self::seen(state, root, s) {
+            Some(seen) => Timestamp(seen.max(s.last).0 + FOLD_AFTER_SHOWN).min(unseen),
+            None => unseen,
         }
     }
 

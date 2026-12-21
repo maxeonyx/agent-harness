@@ -2,7 +2,6 @@ import { fail } from "./base.js";
 import { render } from "./draw.js";
 import { liveArrived, liveHeld, liveReset } from "./log.js";
 import { wanted } from "./card.js";
-import { unfolded } from "./map.js";
 import { holding, restoreLocal } from "./compose.js";
 import { viewArrived } from "./main.js";
 import * as liveness from "./liveness.js";
@@ -317,7 +316,7 @@ class Replica {
     if (this.ws?.readyState !== WebSocket.OPEN || !this.focusing) return;
     const main = this === tab, visible = main && !document.hidden;
     const focus = main
-      ? { visible, task: wanted(), unfolded: [...unfolded] }
+      ? { visible, task: wanted(), unfolded: [] }
       : { visible: false, task: null, unfolded: [] };
     const n = ++this.stated;
     this.send({ Want: { n, want: { focus, held: main ? liveHeld() : [] } } });
@@ -431,7 +430,7 @@ addEventListener("visibilitychange", () => {
   } else if (tab?.ws && now() - hiddenAt > 30_000) { count("reconnects: sleep"); tab.relink(); return; }
   tab?.state();
 });
-// What this tab shows changed: a card opened or closed, a project unfolded.
+// What this tab shows changed: a card opened or closed.
 export function focusMoved() { tab?.state(); }
 // A closed tab's replica, whose lock is free: ship what it had not, then
 // forget it, so nothing typed in a tab that was closed offline is lost.

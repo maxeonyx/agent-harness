@@ -503,12 +503,9 @@ function projectsOf(tasks) {
       last: Math.max(0, ...ts.map((s) => s.ended ?? 0)), size: ts.reduce((k, s) => k + (s.fold?.tasks ?? 1), 0), folded: c.nodes.every((n) => n.fold) });
   });
 }
-// A fold's name: its root's, and how many tasks it folds when that is more.
-const foldLabel = (t, get) => (t.fold.tasks > 1 ? `${shortName(t, get)} · ${t.fold.tasks}` : shortName(t, get));
-
-// The folded roots Max opened anyway, which the tab states in its Focus
-// (core's `Focus::unfolded`), so the brain sends their rows.
-export const unfolded = new Set();
+// A fold's name: its root's, how many tasks it folds when that is more,
+// and `new` while Max hasn't seen it.
+const foldLabel = (t, get) => `${shortName(t, get)}${t.fold.tasks > 1 ? ` · ${t.fold.tasks}` : ""}${t.fold.new ? " · new" : ""}`;
 export const cardStatus = (c) => `Finished ${ago(c.last)} ago`;
 
 // ─── Layout: laid out again only where the shape changes ──────────────────
