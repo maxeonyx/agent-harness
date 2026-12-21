@@ -4,10 +4,10 @@
 # compress), one tool call to a turn. The demo prints how big the chat's
 # `/context` is next to its images' bytes, then opens the chat in a
 # headless Chromium and prints how many of the log's images it has fetched:
-# at the bottom, only those within a screen of view (or of a folded tool
-# call holding one); after scrolling to the top, the ones near there too.
-# Each image's room is kept before it comes: it has its width and height
-# from the start. Last, `/image` serves an entry's image, and refuses an
+# none while every call is folded, since a call's result is built only when
+# its row opens; then the last call opened, then the first, after scrolling
+# to the top. Each image's room is kept before it comes: it has its width
+# and height from the start. Last, `/image` serves an entry's image, and refuses an
 # image the entry does not have and an id that is not an entry's. The
 # brain stays up: open the chat's link on a phone or the desktop and
 # scroll. On the scripted model: free, about a minute.
@@ -43,7 +43,8 @@ port=$(cat .drive.ignore/chat-images/port)
 echo "== /context/$chat: $(curl -s "http://127.0.0.1:$port/context/$chat?after=" | wc -c) bytes, for $(cat "$dir"/art*.png | wc -c) bytes of images"
 count='(() => { const i = [...document.querySelectorAll(".log img")]; return `${i.filter((x) => x.getAttribute("src")).length} of ${i.length} images fetched; every one ${i.every((x) => x.getAttribute("width") === "800" && x.getAttribute("height") === "800") ? "is" : "is not"} 800x800 from the start`; })()'
 drive page open "$chat" text "Line 40 of 40" sleep 1500 eval "$count" \
-  eval 'document.querySelector(".scroll").scrollTop = 0' sleep 1500 eval "$count" 2>&1 | grep '^"'
+  click ".log .row .line @last" sleep 1500 eval "$count" \
+  eval 'document.querySelector(".scroll").scrollTop = 0' sleep 1500 click ".log .row .line" sleep 1500 eval "$count" 2>&1 | grep '^"'
 entry=$(curl -s "http://127.0.0.1:$port/context/$chat?after=" | python3 -c 'import json,sys; print(next(e["id"] for e in json.load(sys.stdin)["entries"] if "/image/" in (e.get("content") or "")))')
 for at in "$entry/0" "$entry/1" "nonsense/0"; do
   echo "== /image/${at:0:8}…${at: -2}: $(curl -s -o /dev/null -w '%{http_code} %{content_type}, %{size_download} bytes' "http://127.0.0.1:$port/image/$at")"
