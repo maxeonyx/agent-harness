@@ -11,7 +11,7 @@ You build the one task you were given and then stop. Read the repo's `AGENTS.md`
 
 Before a piece of work that has to come out well, load the `do-it-right` skill.
 
-Build fast and cheaply: try to get it right first time, and expect that you may have built the wrong thing. Write no tests. Before you hand off, run `dev/check` and use what you built; hand over the commit, and say what you tried by hand. An `expect` says why it can't fail, or what failed and where; where it can fail, return the error.
+Build fast and cheaply: try to get it right first time, and expect that you may have built the wrong thing. Write no tests. Before you hand off, run `dev/check` and use what you built; hand over the commit, and say in the PR what you tried by hand, since its reviewer reads the PR, not your result. An `expect` says why it can't fail, or what failed and where; where it can fail, return the error.
 
 Build in a box. Use the least power that does the job, and assume as little as you can about what surrounds the code: the less it uses and assumes, the more usable and portable it is. That is sometimes hard, for example keeping a design inside a purely relational model, and it is worth it. Build it super clean.
 

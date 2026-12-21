@@ -6,6 +6,10 @@
 #
 #   dev/build COMMIT       puts COMMIT's build in the store; prints its directory
 #   dev/build --pr N       the same, for PR N's head commit
+#   dev/build --stored COMMIT | --stored --pr N
+#                          the same, but only from the store or CI's
+#                          artifact: where neither has it, it fails rather
+#                          than build (a reviewer's way to run CI's build)
 #   dev/build --here       builds the clone it runs in, uncommitted work and all,
 #                          in its own target directory; prints that directory
 #                          (harness-brain, examples/act)
@@ -234,6 +238,7 @@ store() { # sha
     if ! { artifact "$1" "$staging" && whole "$staging" "$short"; }; then
         chmod -R u+w "$staging" 2>/dev/null || true
         rm -rf "$staging"
+        [[ -z $stored ]] || die "neither the store nor CI has a build of $short, and --stored builds nothing: CI's build job hasn't finished, failed, or skipped a docs-only change"
         build_lock "a build of $short in $builder"
         if ! take "$build" "$staging"; then # another dev/build may have made it meanwhile
             local_build "$1" "$staging"
@@ -244,6 +249,13 @@ store() { # sha
     prune
     echo "$build"
 }
+
+stored=
+if [[ ${1:-} == --stored ]]; then
+    stored=1
+    shift
+    [[ ${1:-} != --here && ${1:-} != fetch ]] || die "usage: dev/build --stored COMMIT | --stored --pr N"
+fi
 
 case ${1:-} in
 --here)
@@ -272,7 +284,7 @@ fetch)
     fi
     echo "$builder"
     ;;
-"" | -*) die "usage: dev/build COMMIT | --pr N | --here | fetch [NAME [COMMIT]]" ;;
+"" | -*) die "usage: dev/build [--stored] COMMIT | [--stored] --pr N | --here | fetch [NAME [COMMIT]]" ;;
 *)
     [[ $# -eq 1 ]] || die "usage: dev/build COMMIT"
     store "$(resolve "$1")"
