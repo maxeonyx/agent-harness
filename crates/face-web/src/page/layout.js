@@ -441,12 +441,11 @@ function bag(life, i) {
 // ─── Lines ─────────────────────────────────────────────────────────────────
 // An edge's line is a function of its ends' places and shapes, the rows it
 // crosses and its ports; its ports, of the lines that share its ends'
-// slices; its gaps, of the lines that cross it; and its sheet, of the lines
-// whose bands touch it, earlier in order. `Lines` keeps each and makes it
-// again only when what it is a function of changed, so a layout costs what
-// changed: one that moved a line moves its crossings and its sheet's
-// neighbours, and nothing else. Whatever depends on an order (a port's
-// ties, a crossing found twice, the gaps of a line, the sheets) takes the
+// slices; and its gaps, of the lines that cross it. `Lines` keeps each and
+// makes it again only when what it is a function of changed, so a layout
+// costs what changed: one that moved a line moves its crossings, and
+// nothing else. Whatever depends on an order (a port's ties, a crossing
+// found twice, the gaps of a line) takes the
 // edges' order or their names, never the order lines were made in, so a
 // kept layout is the same as a fresh one, byte for byte.
 //
@@ -455,9 +454,8 @@ function bag(life, i) {
 // `dot`): its kind as last laid (`was`), whose line it is (`own`), its
 // width (`w`), and the x and y of each row it crosses (`sk`); its ports
 // (`a`, `b`), its points (`P`, x and y in turn) and widths (`W`), their
-// box and runs in the grid, its crossings by the line they are with (`cross`), its `gaps` and their boxes (`bands`,
-// `reach`), the lines it can't share a sheet with (`clash`), its `sheet`,
-// and the edge as laid out (`out`).
+// box and runs in the grid, its crossings by the line they are with
+// (`cross`), its `gaps`, and the edge as laid out (`out`).
 class Lines {
   constructor() {
     this.E = [];
@@ -484,7 +482,7 @@ class Lines {
     for (const v of order) {
       for (const d of v.deps) {
         let e = v.lines.get(d.id);
-        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), runs: NONE, cross: new Map(), gaps: [], bands: [], reach: null, clash: new Set(), out: null, kind: "", top: 0, foot: 0, a: null, b: null, own: null, w: 0, was: "", moved: true, P: null, W: null, box: null, i: 0, epoch: 0, crossed: false, clashed: false, sheet: undefined }));
+        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), runs: NONE, cross: new Map(), gaps: [], out: null, kind: "", top: 0, foot: 0, a: null, b: null, own: null, w: 0, was: "", moved: true, P: null, W: null, box: null, i: 0, epoch: 0, crossed: false }));
         e.epoch = epoch; e.i = E.length;
         E.push(e);
       }
@@ -536,41 +534,18 @@ class Lines {
     this.sweep();
     for (const e of moved) { this.crossings(e, regap); e.crossed = true; }
     for (const e of moved) e.crossed = false;
-    // Each line whose gaps changed: its gaps, and whom it clashes with.
-    const again = [...regap].filter((e) => e.epoch === epoch);
-    for (const e of again) {
-      gaps(e);
-      for (const o of e.clash) o.clash.delete(e);
-      e.clash.clear();
-    }
-    const gapped = E.filter((e) => e.gaps.length);
-    for (const e of again) {
-      if (e.gaps.length) for (const g of gapped) if (g !== e && !g.clashed && (touches(e, g) || touches(g, e))) { e.clash.add(g); g.clash.add(e); }
-      e.clashed = true;
-    }
-    for (const e of again) e.clashed = false;
-    // Sheets, first fit in order: the first that no earlier line it clashes
-    // with is on.
-    for (const e of E) e.sheet = undefined;
-    for (const e of gapped) {
-      const taken = [];
-      for (const o of e.clash) if (o.i < e.i) taken[o.sheet] = true;
-      let s = 0;
-      while (taken[s]) s++;
-      e.sheet = s;
-    }
+    for (const e of regap) if (e.epoch === epoch) gaps(e);
     for (const e of E) {
       const o = e.out;
-      if (!o || o.P !== e.P || o.W !== e.W || o.gaps !== e.gaps || o.sheet !== e.sheet || o.kind !== e.kind) e.out = { key: e.key, from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps };
+      if (!o || o.P !== e.P || o.W !== e.W || o.gaps !== e.gaps || o.kind !== e.kind) e.out = { key: e.key, from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, gaps: e.gaps };
     }
     return { y0: ys[Math.max(0, present)] ?? 0, at: new Map(order.map((v) => [v.id, v.at])), edges: E.map((e) => e.out), routed };
   }
 
-  // A line gone: out of the grid, its crossings and clashes undone.
+  // A line gone: out of the grid, its crossings undone.
   drop(e, regap) {
     this.unplace(e);
     for (const [f, cs] of e.cross) { f.cross.delete(e); for (const c of cs) regap.add(c.under); }
-    for (const o of e.clash) o.clash.delete(e);
     if (e.v.lines.get(e.d.id) === e) e.v.lines.delete(e.d.id);
   }
 
@@ -852,21 +827,17 @@ function meets(px, py, qx, qy, rx, ry, sx, sy) {
 }
 
 // A line's gaps: for each crossing it is under, the over line near there
-// (`near`), named; by the over line's name, then along the pair. Their
-// boxes (`bands`), and the box round them all (`reach`).
+// (`near`), named; by the over line's name, then along the pair.
 function gaps(e) {
   const under = [];
   for (const [f, cs] of e.cross) for (const c of cs) if (c.under === e) under.push([f, c]);
   if (!under.length && !e.gaps.length) return;
   under.sort((p, q) => (p[0].key < q[0].key ? -1 : p[0].key > q[0].key ? 1 : 0));
   e.gaps = under.map(([f, c]) => ({ over: f.key, ...near(f, c) }));
-  e.bands = e.gaps.map((g) => box(g.P, LIFE + 2 * GAP));
-  e.reach = e.bands.reduce((r, b) => [Math.min(r[0], b[0]), Math.min(r[1], b[1]), Math.max(r[2], b[2]), Math.max(r[3], b[3])], [Infinity, Infinity, -Infinity, -Infinity]);
 }
 // The over line of a crossing near where it crosses, as { P, W }: SPAN
-// along it each way. The page erases that band, GAP wider than it each
-// side, from the line under it, so the gap follows both lines and touches
-// nothing else. Two lines LIFE wide clear each other's gap once LIFE + GAP
+// along it each way. The line under it is drawn without that band, GAP
+// wider than it each side (`outlines`), so the gap follows both lines. Two lines LIFE wide clear each other's gap once LIFE + GAP
 // apart, within (LIFE + GAP) / sin(STEEP) of a crossing at STEEP, the
 // shallowest that has a gap; SPAN is twice that, room for them to bend.
 const SPAN = 2 * (LIFE + GAP) / Math.sin(STEEP);
@@ -888,39 +859,11 @@ function near(e, { at, seg }) {
   Q.forEach((q, i) => { QP[2 * i] = q[0]; QP[2 * i + 1] = q[1]; });
   return { P: QP, W: e.W && Float64Array.from(Q, (q) => q[2]) };
 }
-// Each line under others is on a sheet, the page's one mask for all of a
-// sheet's bands: the first sheet where none of its bands touches another
-// line, and no other line's band touches it, so a band erases only the line
-// it was made for. Few sheets, so few masks. Whether a band of line i
-// touches line j.
 const box = (P, r) => {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let i = 0; i < P.length; i += 2) { x0 = Math.min(x0, P[i]); y0 = Math.min(y0, P[i + 1]); x1 = Math.max(x1, P[i]); y1 = Math.max(y1, P[i + 1]); }
   return [x0 - r, y0 - r, x1 + r, y1 + r];
 };
-const apart = (a, b) => a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
-function touches(i, j) {
-  if (apart(i.reach, j.box)) return false;
-  const P = j.P;
-  for (let n = 0; n < i.gaps.length; n++) {
-    const g = i.gaps[n], B = i.bands[n], Q = g.P, W = g.W;
-    if (apart(B, j.box)) continue;
-    for (let m = 2; m < P.length; m += 2) {
-      const cx = P[m - 2], cy = P[m - 1], qx = P[m], qy = P[m + 1];
-      if (B[2] < Math.min(cx, qx) || Math.max(cx, qx) < B[0] || B[3] < Math.min(cy, qy) || Math.max(cy, qy) < B[1]) continue;
-      for (let k = 2; k < Q.length; k += 2) {
-        const ax = Q[k - 2], ay = Q[k - 1], px = Q[k], py = Q[k + 1], r = Math.max(W ? W[k / 2 - 1] : LIFE, W ? W[k / 2] : LIFE) / 2 + GAP + LIFE / 2;
-        if (meets(ax, ay, px, py, cx, cy, qx, qy) || close(cx, cy, qx, qy, ax, ay, r) || close(cx, cy, qx, qy, px, py, r) || close(ax, ay, px, py, cx, cy, r) || close(ax, ay, px, py, qx, qy, r)) return true;
-      }
-    }
-  }
-  return false;
-}
-// Whether point p is within r of the segment from a to b.
-function close(ax, ay, bx, by, px, py, r) {
-  const vx = bx - ax, vy = by - ay, t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy || 1)));
-  return Math.hypot(ax + t * vx - px, ay + t * vy - py) < r;
-}
 
 // ─── Drawing a line ────────────────────────────────────────────────────────
 // A number to a tenth, as the shortest text that reads back as it: the
@@ -937,20 +880,86 @@ export function polyline(P) {
   for (let i = 2; i < P.length; i += 2) s += "L" + f1(P[i]) + "," + f1(P[i + 1]);
   return s;
 }
-// A taper, as a filled outline: out along its left, back along its right,
-// so every outline winds the same way and many in one path fill as their
-// union.
-export function outline(P, W) {
-  const n = P.length / 2;
-  let s = "M";
-  const side = (i, k) => {
+// A line's two edges, its left and its right, `W` wide at each point: their
+// points, as `P`'s.
+function edges(P, W) {
+  const n = P.length / 2, L = new Float64Array(2 * n), R = new Float64Array(2 * n);
+  for (let i = 0; i < n; i++) {
     const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
-    const tx = P[2 * b] - P[2 * a], ty = P[2 * b + 1] - P[2 * a + 1], m = Math.hypot(tx, ty) || 1, h = W[i] / 2;
-    return k > 0 ? f1(P[2 * i] - (ty / m) * h) + "," + f1(P[2 * i + 1] + (tx / m) * h) : f1(P[2 * i] + (ty / m) * h) + "," + f1(P[2 * i + 1] - (tx / m) * h);
+    const tx = P[2 * b] - P[2 * a], ty = P[2 * b + 1] - P[2 * a + 1], m = Math.hypot(tx, ty) || 1, h = (W ? W[i] : LIFE) / 2;
+    L[2 * i] = P[2 * i] - (ty / m) * h; L[2 * i + 1] = P[2 * i + 1] + (tx / m) * h;
+    R[2 * i] = P[2 * i] + (ty / m) * h; R[2 * i + 1] = P[2 * i + 1] - (tx / m) * h;
+  }
+  return [L, R];
+}
+// Where an edge meets a band, the polygon between the edges `L` and `R` of
+// the line over it: the first and last places along the edge that do, as
+// a point's number and the fraction to the next, or null if none does.
+function within(E, L, R) {
+  let first = Infinity, last = -Infinity;
+  const n = L.length;
+  const side = (ax, ay, bx, by) => {
+    for (let i = 2; i < E.length; i += 2) {
+      const px = E[i - 2], py = E[i - 1], rx = E[i] - px, ry = E[i + 1] - py, sx = bx - ax, sy = by - ay, d = rx * sy - ry * sx;
+      if (d === 0) continue;
+      const t = ((ax - px) * sy - (ay - py) * sx) / d, u = ((ax - px) * ry - (ay - py) * rx) / d;
+      if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+      const at = i / 2 - 1 + t;
+      if (at < first) first = at;
+      if (at > last) last = at;
+    }
   };
-  for (let i = 0; i < n; i++) s += (i ? "L" : "") + side(i, 1);
-  for (let i = n - 1; i >= 0; i--) s += "L" + side(i, -1);
-  return s + "Z";
+  for (let i = 2; i < n; i += 2) { side(L[i - 2], L[i - 1], L[i], L[i + 1]); side(R[i - 2], R[i - 1], R[i], R[i + 1]); }
+  side(L[0], L[1], R[0], R[1]); side(L[n - 2], L[n - 1], R[n - 2], R[n - 1]);
+  return first > last ? null : [first, last];
+}
+// A line of more than a stroke, as filled outlines: each out along its left
+// and back along its right, so all wind the same way and many in one path
+// fill as their union. One for a taper; one for each dash of a dashed one;
+// and none of it within the bands of the lines over it (`over`: each its
+// points and widths), whose edges cut its two edges each where it meets
+// them, so a gap is parallel to the line over it.
+export function outlines(P, W, dashed, over) {
+  const [L, R] = edges(P, W), n = P.length / 2;
+  // What is drawn: from a place on the left and one on the right, to another
+  // of each.
+  let drawn = dashed ? dashes(P).map(([a, b]) => [a, a, b, b]) : [[0, 0, n - 1, n - 1]];
+  for (const g of over) {
+    const [gl, gr] = edges(g.P, g.W ? g.W.map((w) => w + 2 * GAP) : new Float64Array(g.P.length / 2).fill(LIFE + 2 * GAP));
+    const l = within(L, gl, gr), r = within(R, gl, gr) ?? l;
+    if (!r) continue;
+    const [la, lb] = l ?? r, [ra, rb] = r;
+    drawn = drawn.flatMap(([a, b, c, d]) => [[a, b, Math.min(c, la), Math.min(d, ra)], [Math.max(a, lb), Math.max(b, rb), c, d]].filter(([a, b, c, d]) => c > a && d > b));
+  }
+  let s = "";
+  const point = (E, at) => {
+    const i = Math.min(n - 2, Math.floor(at)), u = at - i;
+    return f1(E[2 * i] + (E[2 * i + 2] - E[2 * i]) * u) + "," + f1(E[2 * i + 1] + (E[2 * i + 3] - E[2 * i + 1]) * u);
+  };
+  for (const [a, b, c, d] of drawn) {
+    s += "M" + point(L, a);
+    for (let i = Math.floor(a) + 1; i < c; i++) s += "L" + f1(L[2 * i]) + "," + f1(L[2 * i + 1]);
+    s += "L" + point(L, c) + "L" + point(R, d);
+    for (let i = Math.ceil(d) - 1; i > b; i--) s += "L" + f1(R[2 * i]) + "," + f1(R[2 * i + 1]);
+    s += "L" + point(R, b) + "Z";
+  }
+  return s;
+}
+// A line's dashes, DASH drawn and DASH_GAP not: where each starts and ends.
+const DASH = 3.5, DASH_GAP = 3;
+function dashes(P) {
+  const out = [];
+  let next = 0, len = 0, a = null;  // the length at which the next dash starts or ends
+  for (let i = 2; i < P.length; i += 2) {
+    const d = Math.hypot(P[i] - P[i - 2], P[i + 1] - P[i - 1]);
+    while (next <= len + d && d > 0) {
+      const at = i / 2 - 1 + (next - len) / d;
+      if (a === null) { a = at; next += DASH; } else { out.push([a, at]); a = null; next += DASH_GAP; }
+    }
+    len += d;
+  }
+  if (a !== null) out.push([a, P.length / 2 - 1]);
+  return out;
 }
 // Points moved by `at`, which takes and gives an [x, y].
 function moved(P, at) {
@@ -958,18 +967,14 @@ function moved(P, at) {
   for (let i = 0; i < P.length; i += 2) { const [x, y] = at([P[i], P[i + 1]]); out[i] = x; out[i + 1] = y; }
   return out;
 }
-// A line's paths, as laid out, or with its points moved by `at` and those
-// of the lines over it by `ats`: its taper's outline or its stroke (`d`),
-// its centre if it is dashed (`mid`), and the bands its sheet's mask erases
-// round the lines over it, stroked (`s`) and filled (`f`).
-export function paths(r, at = null, ats = []) {
-  const P = at ? moved(r.P, at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
-  r.gaps.forEach((g, i) => {
-    const Q = ats[i] ? moved(g.P, ats[i]) : g.P;
-    if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP));
-    else out.s += polyline(Q);
-  });
-  return out;
+// Whether a line is filled outlines, or a stroke: one width all along, with
+// no dash or gap.
+export const filled = (r) => !!r.W || r.dashed || r.gaps.length > 0;
+// A line's path, as laid out, or with its points moved by `at` and those of
+// the lines over it by `ats`.
+export function path(r, at = null, ats = []) {
+  const P = at ? moved(r.P, at) : r.P;
+  return filled(r) ? outlines(P, r.W, r.dashed, r.gaps.map((g, i) => (ats[i] ? { P: moved(g.P, ats[i]), W: g.W } : g))) : polyline(P);
 }
 
 // ─── A project, laid out and its lines drawn ───────────────────────────────
@@ -980,8 +985,8 @@ export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#
 // is (`at`), in the project's own frame, with y from its top row and the
 // present row at `y0`; how far it reaches, across from `x0` to `x1` and
 // down to `y1`; any dots it had to misplace (`misplaced`); and each edge's
-// line as drawn, keyed "from>to": its points and widths, sheet, gaps,
-// colour, whether it is dashed, and its `paths` as laid out, kept from the
+// line as drawn, keyed "from>to": its points and widths, gaps,
+// colour, whether it is dashed, and its path as laid out (`d`), kept from the
 // composer's last project while those are the same. Dashed into what is
 // planned, but for a solid one's line from its own leg. A line takes its
 // life's colour and keeps it: a life's own line and its start the colour
@@ -997,9 +1002,9 @@ export function project(ns, composer = new Composer()) {
   const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
   const was = composer.drawn, drawn = new Map();
   const lines = edges.map((e) => {
-    const p = was.get(e.key), r = { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
+    const p = was.get(e.key), r = { P: e.P, W: e.W, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
     const kept = p && p.P === r.P && p.W === r.W && p.gaps === r.gaps && p.dashed === r.dashed;
-    const line = kept && p.sheet === r.sheet && p.colour === r.colour ? p : Object.assign(r, kept ? { d: p.d, mid: p.mid, s: p.s, f: p.f } : paths(r), { mark: lineMark(e.key, r) });
+    const line = kept && p.colour === r.colour ? p : Object.assign(r, { d: kept ? p.d : path(r), mark: lineMark(e.key, r) });
     drawn.set(e.key, line);
     return [e.key, line];
   });
@@ -1013,9 +1018,9 @@ export function project(ns, composer = new Composer()) {
 const mixed = (h, v) => Math.imul(h ^ Math.round(v * 1000), 16777619);
 const list = (h, vs) => { h = mixed(h, vs?.length ?? -1); for (const v of vs ?? []) h = mixed(h, v); return h; };
 const text = (h, s) => { h = mixed(h, s.length); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h; };
-// A line's `d`, `mid`, `s` and `f` follow from the rest (`paths`).
-function lineMark(key, { P, W, sheet, gaps, dashed, colour }) {
-  let h = text(mixed(mixed(text(0, key), sheet), dashed ? 1 : 0), colour);
+// A line's `d` follows from the rest (`path`).
+function lineMark(key, { P, W, gaps, dashed, colour }) {
+  let h = text(mixed(text(0, key), dashed ? 1 : 0), colour);
   h = list(list(h, P), W);
   for (const g of gaps ?? []) h = list(list(text(h, g.over), g.P), g.W);
   return h;

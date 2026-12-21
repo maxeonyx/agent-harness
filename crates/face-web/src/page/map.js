@@ -573,7 +573,7 @@ function extent(n) {
 
 export let positions = new Map();   // id -> {x, y, w, h, top}: its box laid out; its centre is (x + w / 2, y + top)
 export const shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tweened)
-export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits and `y0` below), with its sheet and the pieces of the lines over it where they cross
+export let routes = new Map();      // "from>to" -> {P, W, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits and `y0` below), with the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
 let shape = [];
 export const laid = new Map();      // a project's input's version -> it laid out (layout.js's `project`), with its `boxes` where it sits
