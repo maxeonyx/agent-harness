@@ -84,6 +84,7 @@ export class Composer {
 
   apply(nodes) {
     const t0 = performance.now();
+    this.misplaced = [];
     this.structure(nodes);
     const t1 = performance.now();
     this.rank();
@@ -223,13 +224,27 @@ export class Composer {
   // the line by more than MIN_DX, or else the side its dot's bag deals it
   // (a dot's children in turn). Its contour, and each child's offset
   // across.
+  // Where a vertex sits in a block whose top is `top`: past rows from the
+  // top, band rows from the band's. A dot of the past above its block's top
+  // can't be, since a dot sits below what it depends on and a block's dots
+  // follow the dot it grew from; if one is, it is drawn on the top row and
+  // named in `misplaced`, so the map still draws and the page says so.
+  slot(v, top) {
+    if (v.band) return { band: true, r: v.b };
+    if (top === BAND || v.rank < top) {
+      this.misplaced.push(`${v.id} on past row ${v.rank}, above its block's top (${top === BAND ? "the band" : top})`);
+      return top === BAND ? { band: true, r: 0 } : { band: false, r: 0 };
+    }
+    return { band: false, r: v.rank - top };
+  }
+
   arrange(k) {
     const A = new Contour();
     for (const v of k.own) {
-      const s = slotOf(v, k.top);
+      const s = this.slot(v, k.top);
       A.put(s, -(v.n.lo + PAD), v.n.hi + PAD);
     }
-    const start = k.parent ? (k.top === BAND ? { band: true, r: 0 } : { band: false, r: 0 }) : slotOf(k.first, k.top);
+    const start = k.parent ? (k.top === BAND ? { band: true, r: 0 } : { band: false, r: 0 }) : this.slot(k.first, k.top);
     A.span(start, this.end(k), -LINE_HALF, LINE_HALF);
     const pos = new Map(k.own.map((v, i) => [v, i])), turn = new Map(), deal = new Map();
     for (const c of k.kids) {
@@ -283,7 +298,7 @@ export class Composer {
     const key = (e) => `${e.v.id}>${e.d.id}`;
     const gaps = edges.map((_e, i) => cuts.filter((c) => c.under === i && c.angle >= STEEP).map((c) => ({ over: key(edges[c.over]), ...near(edges[c.over], c) })));
     const sheet = sheets(edges, gaps);
-    return { at: new Map(this.order.map((v) => [v.id, { x: v.x, y: v.y }])), edges: edges.map((e, i) => ({ from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, sheet: sheet[i], gaps: gaps[i] })) };
+    return { misplaced: this.misplaced, at: new Map(this.order.map((v) => [v.id, { x: v.x, y: v.y }])), edges: edges.map((e, i) => ({ from: e.v.id, to: e.d.id, kind: e.kind, P: e.P, W: e.W, sheet: sheet[i], gaps: gaps[i] })) };
   }
 
   // Each edge with its kind and its points on the rows it crosses, and
@@ -328,13 +343,6 @@ const BAND = -1;
 // stands at least MIN_DX from its parent's.
 const PAD = 4, LINE_HALF = 3, MIN_DX = 14;
 
-// Where a vertex sits in a block whose top is `top`: past rows from the
-// top, band rows from the band's.
-function slotOf(v, top) {
-  if (v.band) return { band: true, r: v.b };
-  if (top === BAND || v.rank < top) throw new Error(`composed layout: ${v.id} sits on past row ${v.rank}, above its block's top (${top === BAND ? "the band" : top})`);
-  return { band: false, r: v.rank - top };
-}
 const later = (a, b) => (a.band !== b.band ? a.band : a.r > b.r);
 function same(a, b) {
   if (a.length !== b.length) return false;
@@ -720,7 +728,7 @@ export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#
 // into the dot it reaches, an old version's faint, a result how its life
 // ended.
 export function project(ns) {
-  const { at, edges } = layOut(ns), by = new Map(ns.map((n) => [n.id, n]));
+  const { misplaced, at, edges } = layOut(ns), by = new Map(ns.map((n) => [n.id, n]));
   let x0 = Infinity, x1 = -Infinity, y1 = 0;
   for (const n of ns) { const q = at.get(n.id); x0 = Math.min(x0, q.x - n.lo); x1 = Math.max(x1, q.x + n.hi); y1 = Math.max(y1, q.y + n.along / 2); }
   const planned = (id) => by.get(id).kind === "planned";
@@ -730,5 +738,5 @@ export function project(ns) {
     const r = { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
     return [`${e.from}>${e.to}`, Object.assign(r, paths(r))];
   });
-  return { at, lines, x0, x1, y1 };
+  return { at, lines, x0, x1, y1, misplaced };
 }
