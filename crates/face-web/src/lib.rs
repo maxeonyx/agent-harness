@@ -859,7 +859,8 @@ impl<S: Source> Face<S> {
             let state = self.read();
             let whole = state.context(head);
             let ids: Vec<EntryId> = whole.iter().map(|(id, _)| *id).collect();
-            let span = range.span(&ids);
+            let theirs = |other| state.context(other).iter().map(|(id, _)| *id).collect();
+            let span = range.span(&ids, theirs);
             let held: Vec<(EntryId, Entry)> = whole[span.entries.clone()]
                 .iter()
                 .map(|(id, entry)| (*id, (*entry).clone()))
@@ -961,12 +962,15 @@ impl<S: Source> Face<S> {
             let body = serde_json::to_vec(&entries).expect("a JSON value serialises");
             return http::respond(stream, "application/json", &body, Body::Output);
         }
-        let body = json!({
+        let mut body = json!({
             "at": span.entries.start,
             "length": span.length,
             "reset": span.reset,
             "entries": entries,
         });
+        if let Some(at) = span.around() {
+            body["around"] = at.into();
+        }
         let body = serde_json::to_vec(&body).expect("a JSON value serialises");
         http::respond(stream, "application/json", &body, Body::Output)
     }

@@ -6,7 +6,9 @@
 //! An entry the context does not hold, after a compaction or after Max
 //! moved the chat to another version, has no place to count from: the
 //! answer is then the context's tail, up to the limit, marked as a reset,
-//! and the page draws it afresh rather than joining it to what it held.
+//! and the page draws it afresh rather than joining it to what it held. A
+//! read around such an entry (a link to another version's entry) is read
+//! around where the two contexts part instead: the last entry they share.
 //!
 //! An answer is also bounded in bytes ([`Span::within`]): it keeps the
 //! entries nearest where it was counted from, and a reader that wants more
@@ -60,6 +62,15 @@ enum From {
 }
 
 impl Span {
+    /// The place of the entry a read around one was read around: the
+    /// entry named, or where its context parts from this one.
+    pub fn around(&self) -> Option<usize> {
+        match self.from {
+            From::Entry(at) => Some(at),
+            From::Start | From::End => None,
+        }
+    }
+
     /// The span cut to the entries nearest where it was counted from (after
     /// an entry: the earliest; before one or the tail: the latest; around
     /// one: it, then those on each side in turn) whose sizes, taken in that
@@ -152,8 +163,9 @@ impl Range {
     }
 
     /// Where the range lies in the context whose entries are `ids`, root
-    /// first.
-    pub fn span(&self, ids: &[EntryId]) -> Span {
+    /// first. `theirs` is the context ending at an entry, root first, asked
+    /// for only to read around an entry `ids` doesn't hold.
+    pub fn span(&self, ids: &[EntryId], theirs: impl FnOnce(EntryId) -> Vec<EntryId>) -> Span {
         let length = ids.len();
         let limit = self.limit.unwrap_or(length).min(length);
         let span = |entries, reset, from| Span {
@@ -170,7 +182,19 @@ impl Range {
             // `?after=` alone: after the start, so from the root on.
             return span(0..limit, false, From::Start);
         };
-        let Some(at) = ids.iter().position(|id| *id == entry) else {
+        let held = ids.iter().position(|id| *id == entry);
+        // Both contexts run from the root, so what they share is where they
+        // start alike.
+        let parted = || match ids
+            .iter()
+            .zip(theirs(entry))
+            .take_while(|(a, b)| **a == *b)
+            .count()
+        {
+            0 => None,
+            shared => Some(shared - 1),
+        };
+        let Some(at) = held.or_else(|| matches!(side, Side::Around).then(parted).flatten()) else {
             return span(tail, true, From::End);
         };
         match side {
