@@ -54,9 +54,13 @@ async function heap(S) {
 const OPEN = "!document.querySelector('#panel').hidden && !!document.querySelector('#panel .log .chunk, #panel .log .tail > *')";
 const CLOSED = "document.querySelector('#panel').hidden";
 
-// Escape, until the card has closed; what the tab says of itself if it doesn't.
+// Escape, and the wait until the card has closed; what the tab says of itself
+// if it doesn't. A hover's tip, where the mouse rests on a node, takes the
+// first Escape for itself, so with one shown it is pressed again.
+const TIP = "!document.querySelector('#tip').hidden";
 const close = async (S) => {
-  for (const type of ["keyDown", "keyUp"]) await S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  const presses = (await evaluate(S, TIP)) ? 2 : 1;
+  for (let i = 0; i < presses; i++) for (const type of ["keyDown", "keyUp"]) await S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await until(S, CLOSED, 30).catch(async (e) => {
     throw new Error(`${e.message}: ${await evaluate(S, "JSON.stringify({ hash: location.hash, state: history.state, visibility: document.visibilityState, focus: document.activeElement?.tagName + '.' + document.activeElement?.className, log: document.querySelector('#panel .log').childElementCount })")}`);
   });

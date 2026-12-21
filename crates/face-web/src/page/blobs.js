@@ -26,8 +26,11 @@
 // frame. Only the compaction dots and the dashes need the CPU: marching
 // squares traces the track or the outline, and a draw each puts a dot or a
 // dash's segment per quad. A blob
-// off its canvas is neither animated nor drawn, and while every blob shown
-// is still and its springs at rest, nothing runs at all.
+// off its canvas is neither animated nor drawn; while every spring in view
+// is at rest, the blobs are drawn only as often as their liveness moves a
+// css px (a streaming 64 px blob about 7 times a second, at most 20); and
+// while every blob shown is still and its springs at rest, nothing runs at
+// all.
 //
 // A layer draws again only once what it shows has changed by more than
 // the eye can see: a ball, a turn or the box moved STEP device px, a colour
@@ -105,21 +108,27 @@ const IDLE = { r: .17, g: 0 }, ACTIVE = { r: .42, g: -.05 };
 
 // A state: which ball is active, the centre's radius, the idle satellites'
 // gap if not IDLE's, and its colours. A `still` state waits on something
-// outside the agent: its blob does not wobble, and settles. A `bare` one
+// outside the agent: its blob does not wobble, and settles. Any other has
+// a `pace`: how fast its liveness moves, in blob units a second, which
+// sets how often it is drawn (PACE_PX): the tips of the model's mark as it
+// spins (streaming), of the gear's teeth on average (tools), the first
+// token's swell, or the balls budding or circling; a blob that only wobbles
+// (.036 a second at most) takes .15, so its sub-pixel wobble is still drawn
+// in quarter-pixel steps. A `bare` one
 // shows no idle icons. Paused, a task rests in the brain: the brain's
 // shape, grey, still and bare. Loading, the page has yet to read what a
 // chat holds: grey and bare, its balls circling the centre.
 export const STATES = {
-  first:     { active: "model", centre: .3, col: [C.working, C.working, C.paper] },
-  streaming: { active: "model", centre: .3, col: [C.working, C.working, C.paper] },
-  brain:     { active: "centre", centre: .54, gap: -.15, col: [C.working, C.working, C.paper] },
-  tools:     { active: "tools", centre: .3, col: [C.working, C.working, C.paper] },
-  listening: { active: "tools", centre: .34, size: .32, col: [C.working, C.working, C.paper] },
-  children:  { active: "tools", centre: .34, size: .32, col: [C.others, C.others, C.paper] },
+  first:     { active: "model", centre: .3, pace: .3, col: [C.working, C.working, C.paper] },
+  streaming: { active: "model", centre: .3, pace: .34, col: [C.working, C.working, C.paper] },
+  brain:     { active: "centre", centre: .54, gap: -.15, pace: .15, col: [C.working, C.working, C.paper] },
+  tools:     { active: "tools", centre: .3, pace: .42, col: [C.working, C.working, C.paper] },
+  listening: { active: "tools", centre: .34, size: .32, pace: .15, col: [C.working, C.working, C.paper] },
+  children:  { active: "tools", centre: .34, size: .32, pace: .15, col: [C.others, C.others, C.paper] },
   max:       { active: "max", centre: .3, still: true, col: [C.yours, C.yours, C.paper] },
   held:      { active: "model", centre: .32, size: .36, still: true, col: [tint(C.red, .12), C.red, C.red] },
-  starting:  { active: null, centre: .4, col: [C.working, C.working, C.paper] },
-  loading:   { active: null, centre: .4, bare: true, col: [C.faint, C.faint, C.paper] },
+  starting:  { active: null, centre: .4, pace: 1, col: [C.working, C.working, C.paper] },
+  loading:   { active: null, centre: .4, bare: true, pace: 1.3, col: [C.faint, C.faint, C.paper] },
   paused:    { active: "centre", centre: .54, gap: -.15, still: true, bare: true, col: [[233, 229, 217], C.faint, C.muted] },
   done:      { active: null, centre: .48, merged: true, still: true, col: [C.green, C.green, C.paper] },
   failed:    { active: null, centre: .48, merged: true, still: true, col: [C.red, C.red, C.paper] },
@@ -153,7 +162,7 @@ for (const [name, st] of Object.entries(STATES)) {
 // dictating), since `heard`. `offers` holds the controls it shows, and
 // `scale` what its host's transform shrinks it by, so they stay legible.
 export function session(state = "starting") {
-  return { state, since: performance.now(), via: 0, pips: 0, mark: "?", hollow: false, lastPacket: 0, voice: null, heard: 0, offers: new Set(), scale: 1,
+  return { state, since: performance.now(), via: 0, pips: 0, mark: "?", hollow: false, lastPacket: 0, woke: -Infinity, voice: null, heard: 0, offers: new Set(), scale: 1,
     scaled(k) { if (k !== this.scale) { this.scale = k; wake(this); } },
     offer(controls) {
       if (controls.length === this.offers.size && controls.every((c) => this.offers.has(c))) return;
@@ -175,9 +184,20 @@ export function session(state = "starting") {
       if (this.voice === null) this.heard = performance.now();
       this.voice = level; wake(this);
     },
-    packet() { this.lastPacket = performance.now(); wake(this); },
-    // Whether its blob moves even once its springs are at rest.
-    moving(now) { return !STATES[this.state].still || this.voice !== null || now - this.lastPacket < DISK_MS; } };
+    // Packets can come faster than frames: one wakes the loop only as
+    // often as a disk may start, and the loop runs while a disk is out.
+    packet() {
+      const now = this.lastPacket = performance.now();
+      if (now - this.woke >= DISK_GAP) { this.woke = now; wake(this); }
+    },
+    // How fast its blob moves once its springs are at rest, in blob units
+    // a second: its state's pace, a disk's, or, while Max dictates, every
+    // frame (Infinity); 0 while it is still.
+    pace(now) {
+      if (this.voice !== null) return Infinity;
+      const p = STATES[this.state].pace ?? 0;
+      return now - this.lastPacket < DISK_MS ? Math.max(p, DISK_PACE) : p;
+    } };
 }
 
 // Icons, 24x24, as Path2D. The Claude mark is Anthropic's (via Simple Icons);
@@ -210,6 +230,14 @@ export const ROLE = {
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const K = .22; // the smooth minimum's reach: balls closer than this melt together
 const DISKS = 8, DISK_MS = 1400, DISK_GAP = 200; // at most one disk per 0.2 s
+const DISK_PACE = .73; // a disk's edge as it leaves its ball, in blob units a second
+// How far, in css px, the fastest motion in view goes between the frames
+// of blobs whose springs are at rest: less smooth than every frame, for a
+// fraction of the frames. And the fewest ms between those frames: at most
+// 20 a second, where a card's 128 px spinner, by the pixel, takes 32 while
+// it sends out disks. The springs of a starting or a loading blob chase a
+// moving goal, so those two still draw every frame.
+const PACE_PX = 1, PACE_MS = 50;
 const INST = 56; // floats per blob instance: 14 vec4
 // What change in an instance's float is drawn: in device px, any above
 // STEP (the box's place and size, and in blob units the balls, the mark
@@ -718,15 +746,18 @@ function program(gl, vs, fs) {
 }
 
 // ─── The frame loop, shared by every layer ─────────────────────────────────
-// It runs while some layer shows a blob that moves, and stops when none does.
-// A session that changes wakes it only where one of its blobs is in view: a
-// blob off its canvas is drawn afresh as it comes into view, which moving
-// the camera or the box wakes the loop for.
+// It runs every frame while a spring moves or a step runs; while only
+// liveness moves (a spin, a wobble, a disk), it sleeps between frames as
+// long as the fastest of it in view takes to move PACE_PX; and it stops
+// when nothing in view moves. A session that changes wakes it at once, but
+// only where one of its blobs is in view: a blob off its canvas is drawn
+// afresh as it comes into view, which moving the camera or the box wakes
+// the loop for. A hidden page runs no frames, so the loop waits there.
 const layers = [], steps = new Set();
-let running = false, last = 0;
+let running = false, last = 0, nap = null; // nap: the timer to the next frame
 function wake(s) {
-  if (running || (s !== undefined && !layers.some((l) => l.shows(s)))) return;
-  running = true; last = performance.now();
+  if ((running && !nap) || (s !== undefined && !layers.some((l) => l.shows(s)))) return;
+  if (nap) { clearTimeout(nap); nap = null; } else { running = true; last = performance.now(); }
   requestAnimationFrame(frame);
 }
 function frame(now) {
@@ -734,16 +765,16 @@ function frame(now) {
   // the task that woke the loop ran: never a step back, which flings the springs.
   const dt = clamp((now - last) / 1000, 0, 1 / 30);
   last = now;
-  let moving = false;
+  let next = Infinity; // ms until a frame is needed
   try {
     for (const s of steps) if (!s(now)) steps.delete(s);
-    let more = steps.size > 0;
-    for (const l of layers) more = l.draw(now, dt) || more;
-    moving = more;
+    if (steps.size > 0) next = 0;
+    for (const l of layers) next = Math.min(next, l.draw(now, dt));
   } finally {
     // A step or layer that throws stops the loop, rather than leaving it
     // running with no frame asked for, which no wake would start again.
-    if (moving) requestAnimationFrame(frame);
+    if (next < 1000 / 30) requestAnimationFrame(frame);
+    else if (next < Infinity) nap = setTimeout(() => { nap = null; requestAnimationFrame(frame); }, next - 500 / 60); // half a frame early, for the frame nearest
     else running = false;
   }
 }
@@ -814,7 +845,7 @@ export function layer(host) {
   const a = {};
   const FIELDS = [["SIZE", Float32Array, 1], ["DOCX", Float32Array, 1], ["DOCY", Float32Array, 1],
     ["R", Float32Array, 1 + NS], ["RV", Float32Array, 1 + NS], ["G", Float32Array, NS], ["GV", Float32Array, NS],
-    ["X", Float32Array, NS], ["Y", Float32Array, NS], ["COL", Float32Array, 9], ["SPIN", Float32Array, 1], ["GEAR", Float32Array, 1],
+    ["X", Float32Array, NS], ["Y", Float32Array, NS], ["COL", Float32Array, 9], ["SPIN", Float32Array, 1], ["TICK", Float64Array, 1], ["PULSE", Float32Array, 1], ["PULSEV", Float32Array, 1], ["PULSED", Float32Array, 1], ["GEAR", Float32Array, 1],
     ["DISK", Float64Array, DISKS], ["DISKAT", Uint8Array, 1], ["LASTDISK", Float64Array, 1], ["SEEN", Float64Array, 1],
     ["BASE", Float32Array, 1], ["WX", Float32Array, 1], ["WY", Float32Array, 1], ["WORLD", Uint8Array, 1],
     ["MID", Float32Array, 2], ["MIDV", Float32Array, 2], ["TRACED", Float32Array, 3 * (1 + NS)], ["NPTS", Uint16Array, 1],
@@ -883,7 +914,7 @@ export function layer(host) {
   // A new blob: its balls idle, in its state's colours and place.
   const start = (i, s) => {
     const st = STATES[s.state];
-    a.LASTDISK[i] = -1e9; a.SEEN[i] = s.lastPacket; a.R[(1 + NS) * i] = .4;
+    a.LASTDISK[i] = -1e9; a.SEEN[i] = s.lastPacket; a.TICK[i] = performance.now(); a.PULSE[i] = a.PULSEV[i] = a.PULSED[i] = 0; a.R[(1 + NS) * i] = .4;
     for (let k = 0; k < NS; k++) { a.R[(1 + NS) * i + 1 + k] = k < SAT_KEYS.length ? IDLE.r : 0; a.G[NS * i + k] = k < SAT_KEYS.length ? IDLE.g : CONTROL.g; }
     a.COL.set((s.hollow ? st.hollowCol : st.col).flat(), 9 * i);
     a.MID.set(st.mid, 2 * i);
@@ -996,28 +1027,31 @@ export function layer(host) {
       // queue (seconds on SwiftShader).
       if (W === 0 || H === 0) {
         if (shown !== null) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); shown = null; }
-        return false;
+        return Infinity;
       }
-      let drawn = 0, moving = false, changed = false;
+      // ms until this layer next needs a frame: PACE_PX css px at the
+      // fastest pace in view, or the next frame while a spring moves.
+      let drawn = 0, next = Infinity, changed = false;
       const kc = 1 - Math.exp(-dt / .18);
       for (let i = 0; i < count; i++) {
         if (!placed(i, dpr)) continue;
         const x = xy[0], y = xy[1], size = a.SIZE[i] * dpr;
         if (!inView(x, y, size, W, H, dpr)) continue;
-        if (sessions[i].moving(now)) moving = true;
+        const pace = sessions[i].pace(now) * a.SIZE[i] / (2 * SPAN);
+        if (pace > 0) next = Math.min(next, pace === Infinity ? 0 : Math.max(PACE_MS, 1000 * PACE_PX / pace));
         const o = drawn++;
-        if (this.blob(i, o, now, dt, kc, x, y, size)) moving = true;
+        if (this.blob(i, o, now, dt, kc, x, y, size)) next = 0;
         if (order[o] !== i) { order[o] = i; changed = true; }
         if (!changed && this.changed(i, o)) changed = true;
       }
       const scene = `${W} ${H} ${cam.x} ${cam.y} ${cam.k} ${marksVersion} ${atlasVersion} ${drawn}`;
-      if (!changed && shown === scene) return moving;
+      if (!changed && shown === scene) return next;
       shown = scene;
       // With nothing in view, the drawing buffer is a pixel, cleared: its
       // memory follows what is shown.
       const empty = drawn === 0 && !marksShown();
       if (cv.width !== (empty ? 1 : W) || cv.height !== (empty ? 1 : H)) { cv.width = empty ? 1 : W; cv.height = empty ? 1 : H; }
-      if (empty) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); return moving; }
+      if (empty) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); return next; }
       let ndots = 0, nsegs = 0, walled = false;
       for (let o = 0; o < drawn; o++) {
         const i = order[o], b = INST * o;
@@ -1073,9 +1107,9 @@ export function layer(host) {
         gl.bindVertexArray(segVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nsegs);
       }
-      return moving;
+      return next;
     },
-    // Blob i, animated a step and written as instance `o`, its box at x, y:
+    // Blob i, animated to `now` and written as instance `o`, its box at x, y:
     // centred in it, unless it is in the world; returns whether its springs
     // or colours are still moving.
     blob(i, o, now, dt, kc, x, y, size) {
@@ -1091,7 +1125,7 @@ export function layer(host) {
       for (let k = 0; k < 2; k++) if (pull(MID, MIDV, 2 * i + k, st.mid[k], dt, 26)) stirring = true;
       for (let k = 0; k < 3; k++) {
         let gr = satR(st, k), gg = satG(st, k);
-        if (name === "first" && k === 0) gr = .36 + .06 * Math.sin(t * 5); // swelling, in time
+        if (name === "first" && k === 0) gr = .36; // and swelling, in time (below)
         if (name === "starting") { // budding out of the centre in turn, and off it
           const ph = (t * .9 - k / 3) % 1;
           gr = .2 * Math.sin(Math.PI * ph); gg = .25 + .5 * ph - st.centre - gr;
@@ -1101,7 +1135,16 @@ export function layer(host) {
         if (k === MIC && s.offers.has("max")) gr = Math.max(gr, CONTROL.mic, least);
         if (heard) gr += VOICE * s.voice;
         if (on === k) gr += swell;
+        // The first token's swell rides on the model's spring, not in it, on
+        // an amplitude that springs in and out with the state: a goal that
+        // moved every frame would keep the spring, and the loop, at work.
+        // It keeps the clock's phase, so it doesn't jump as the state goes.
+        if (k === 0) R[r] -= a.PULSED[i];
         if (heard ? pull(R, RV, r, gr, dt, 28, 400) : pull(R, RV, r, gr, dt, 17)) stirring = true;
+        if (k === 0) {
+          if (pull(a.PULSE, a.PULSEV, i, name === "first" ? .06 : 0, dt, 17)) stirring = true;
+          a.PULSED[i] = a.PULSE[i] * Math.sin(now / 200); R[r] += a.PULSED[i];
+        }
         if (pull(G, GV, g, gg, dt, 26)) stirring = true;
         if (R[r] < 0) R[r] = 0;
         const d = c0 + R[r] + G[g] + (st.still ? 0 : WOB * Math.sin(now / 700 + an * 3));
@@ -1120,7 +1163,10 @@ export function layer(host) {
         COL[9 * i + k] += off * kc;
         if (Math.abs(off) > .5) stirring = true;
       }
-      if (name === "streaming") SPIN[i] += dt * 1.4;
+      // The spin follows the clock, not the frames, which come further apart
+      // while nothing else moves.
+      if (name === "streaming") SPIN[i] = (SPIN[i] + Math.min(now - a.TICK[i], 1000) / 1000 * 1.4) % (2 * Math.PI);
+      a.TICK[i] = now;
       if (name === "tools" || name === "listening" || name === "children") {
         const period = name === "tools" ? .6 : 2, n = Math.floor(t / period), f = Math.min(1, (t / period - n) * 3);
         GEAR[i] = (n + 1 - Math.pow(1 - f, 3)) * Math.PI / 3; // a tooth a step: the gear has six

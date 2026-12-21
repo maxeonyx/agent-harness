@@ -67,7 +67,7 @@ fn main() {
     let n = if let [_, chat, role, dir, text] = &args[..]
         && chat == "chat"
     {
-        tab.pump_until(|d| d.tab.view().is_some());
+        tab.pump_until(Device::has_roles);
         let Some(role) = tab.role(role) else {
             println!("refused: no role {role}");
             exit(1)
@@ -78,7 +78,7 @@ fn main() {
     } else if let [_, standing, role, text] = &args[..]
         && standing == "standing"
     {
-        tab.pump_until(|d| d.tab.view().is_some());
+        tab.pump_until(Device::has_roles);
         let Some(role) = tab.role(role) else {
             println!("refused: no role {role}");
             exit(1)
