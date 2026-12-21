@@ -632,14 +632,15 @@ function lay(id, sig, size) {
 // biggest first, `ready` once they have landed, and then `place()` puts
 // everything where it goes, unless a later call has been made since: the
 // map never shows a layout older than one it showed.
-const PROJECT = 56, CARD_H = 34;
+const PROJECT = 56, CARD_H = 34, NEW_ROOM = 26;
 let asked = 0;
 export function layout() {
   const gen = ++asked;
   widths = fresh; fresh = new Map();
   const parts = graph.comps.map((c) => {
     if (c.folded) {
-      const w = Math.min(240, Math.max(120, measure(c.name, `500 13px ${SERIF}`) + 34 + (c.size > 1 ? 14 : 0)));
+      // A card Max hasn't seen keeps NEW_ROOM px clear for its `new` (map.css).
+      const w = Math.min(240, Math.max(120, measure(c.name, `500 13px ${SERIF}`) + 34)) + (graph.nodes.get(c.rootId)?.fold?.new ? NEW_ROOM : 0);
       return { c, sig: `card ${c.rootId} ${Math.round(w)}`, w };
     }
     return { c, ...input(c) };

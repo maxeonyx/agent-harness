@@ -38,7 +38,9 @@
 // corpus main's next run folds. A database is folded by `harness-brain --check
 // DB --pathways fold,decide,serve`. The commit's build failing on the corpus,
 // or reading a fact in it as a word it lacks (core's `Fact::Unknown`), fails
-// `corpus`: it would refuse old state, or lose it. Main's build failing on what
+// `corpus`: it would refuse old state, or lose it. A branch behind a main
+// that added a fact fails it falsely on main's corpus: rebase it onto main.
+// Main's build failing on what
 // the scenarios wrote is a one-way change, which is allowed: it is shown,
 // and listed in .drive.ignore/scenarios/one-way.txt, which CI notes on the
 // commit in refs/notes/state-format, so dev/follow deploys it alone.
