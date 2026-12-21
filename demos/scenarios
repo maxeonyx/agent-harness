@@ -19,8 +19,8 @@ scripted
 interrupt
 # A page error reaches the brain's log, and the log draws past it (#360).
 log-crash
-# A chat's turns with background work, waits, and Max writing mid-wait.
-chat-turns
+# What a Stop leaves on the page: a cut reply, a stopped call, Edit.
+stop-marks
 # The composer's box, model pill and menus.
 composer
 # The face answers only its own page.
