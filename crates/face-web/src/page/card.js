@@ -1,9 +1,9 @@
 import { mount, unmount } from "svelte";
 import { $, fail, leafEl, logEl, panel, scrollEl } from "./base.js";
-import { act, digest, focusMoved } from "./tab.js";
-import { byId, graph, parentOf, unfolded, view } from "./map.js";
+import { act, can, digest, focusMoved } from "./tab.js";
+import { byId, parentOf, view } from "./map.js";
 import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
-import { nodeEls, rebuild, render } from "./draw.js";
+import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
 import { dressWindow } from "./ground.js";
@@ -53,17 +53,25 @@ export function closeNode() {
 // A new hash fires popstate, then hashchange: routing on both opened it twice.
 addEventListener("popstate", route);
 
+// A task the tab doesn't hold may be folded away: a brain that folds
+// (`can.folds`) sends its rows once the tab's Focus names it.
 export function route() {
   const { task: id, at } = hashed();
   const known = id && (byId[id] || (id === NEW && view));
+  const folded = id && can.folds === true && TASK.test(id);
   // One that fails is reported, and the next still runs.
-  moving = moving.then(() => transition(known ? id : id && !view ? id : null, at)).catch((e) => fail("opening a card", e));
+  moving = moving.then(() => transition(known || folded ? id : id && !view ? id : null, at)).catch((e) => fail("opening a card", e));
 }
+// How a task id is written: core's event id, `{replica}.{n}.{i}`.
+const TASK = /^[0-9a-f]{16}\.\d+\.\d+$/;
+// The task this tab shows or is waiting to show, which its Focus names.
+export const wanted = () => (openId && openId !== NEW ? openId : TASK.test(pendingOpen?.id) ? pendingOpen.id : null);
 
 async function transition(to, entry) {
+  if (pendingOpen && pendingOpen.id !== to) { pendingOpen = null; focusMoved(); }
   // Already open: to that entry, or to its end.
   if (to === openId) { if (to && logState) { if (entry) logState.at = entry; else logState.follow = true; renderPanel(); } return; }
-  if (to && (!view || (!byId[to] && to !== NEW))) { pendingOpen = { id: to, at: entry }; return; }
+  if (to && (!view || (!byId[to] && to !== NEW))) { pendingOpen = { id: to, at: entry }; focusMoved(); return; }
   const from = openId;
   if (from) leave();
   hideTip();
@@ -80,9 +88,6 @@ async function transition(to, entry) {
     render();
     return;
   }
-  // Unfold a finished project to reach a node in it.
-  const comp = graph.comps.find((c) => c.tasks.some((t) => t.id === to));
-  if (comp?.folded && comp.root.id !== to) { unfolded.add(comp.root.id); focusMoved(); await rebuild(); }
   if (!saved) saved = { cam: { ...cam }, framed };
   const was = cardShown, keep = stay && was;
   stay = false;

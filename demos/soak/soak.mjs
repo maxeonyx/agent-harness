@@ -267,9 +267,10 @@ async function brain() {
 // anyway, and its time is one more difference.
 async function rowsOff(tab, s = 10) {
   const fresh = new Mirror();
-  // The same `Focus` as the tab, as the brain heard it (`/view`'s links).
-  const focus = (await view()).links.findLast((l) => l.replica === tab.replica && l.focus !== null)?.focus ?? null;
-  const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}${focus ? "&focus" : ""}`;
+  // The same `Focus` as the tab, and folds if it does, as the brain heard it (`/view`'s links).
+  const heard = (await view()).links.findLast((l) => l.replica === tab.replica && l.focus !== null);
+  const focus = heard?.focus ?? null;
+  const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}${focus ? "&focus" : ""}${heard?.folds ? "&folds" : ""}`;
   const ws = new WebSocket(url);
   if (focus) ws.onopen = () => ws.send(JSON.stringify({ Want: { n: 1, want: { focus, held: [] } } }));
   ws.onmessage = (m) => { if (m.data.length > 0) fresh.apply(m.data); };

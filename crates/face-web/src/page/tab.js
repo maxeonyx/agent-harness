@@ -1,7 +1,7 @@
 import { fail } from "./base.js";
 import { render } from "./draw.js";
 import { liveArrived, liveHeld, liveReset } from "./log.js";
-import { NEW, openId } from "./card.js";
+import { wanted } from "./card.js";
 import { unfolded } from "./map.js";
 import { holding, restoreLocal } from "./compose.js";
 import { viewArrived } from "./main.js";
@@ -44,7 +44,9 @@ function reloadIfIdle() {
 // made before it was heard, or to a brain rolled back, gets a whole view. A
 // brain that cuts what it sends to what the tab shows (`focus`) is told that
 // as the tab links and as it changes; one that does not sends everything.
-export let can = { dictation: false, sample: false, checking: null, build: null, hold: false, focus: false };
+// One that folds finished work (`folds`) sends a folded root's summary in
+// place of its rows to a tab that links with `&folds`, and takes `Shown`.
+export let can = { dictation: false, sample: false, checking: null, build: null, hold: false, focus: false, folds: false };
 const wire = () => fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).then((c) => {
   can = c;
   if (c.build && c.build !== build) { stale = true; reloadIfIdle(); }
@@ -207,8 +209,8 @@ class Replica {
   // next animation frame are applied together, then (`apply`); at once while
   // the page is hidden, when none comes.
   connect() {
-    const hold = can.hold === true, focus = can.focus === true;
-    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}${hold ? "&hold" : ""}${focus ? "&focus" : ""}`);
+    const hold = can.hold === true, focus = can.focus === true, folds = focus && can.folds === true;
+    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}${hold ? "&hold" : ""}${focus ? "&focus" : ""}${folds ? "&folds" : ""}`);
     this.frames = [];
     this.focusing = focus;
     this.answered = false;
@@ -315,7 +317,7 @@ class Replica {
     if (this.ws?.readyState !== WebSocket.OPEN || !this.focusing) return;
     const main = this === tab, visible = main && !document.hidden;
     const focus = main
-      ? { visible, task: openId && openId !== NEW ? openId : null, unfolded: [...unfolded] }
+      ? { visible, task: wanted(), unfolded: [...unfolded] }
       : { visible: false, task: null, unfolded: [] };
     const n = ++this.stated;
     this.send({ Want: { n, want: { focus, held: main ? liveHeld() : [] } } });

@@ -5,6 +5,7 @@ import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
 import { closeNode, go, NEW, openId, saved } from "./card.js";
 import { glideCut, glideNote } from "./glidelog.js";
+import { watch } from "./onscreen.js";
 
 // ─── The camera ────────────────────────────────────────────────────────────
 const map = $("#map"), world = $("#world"), under = $("#under"), grid = $("#grid");
@@ -47,6 +48,7 @@ function applyCamera() {
   placeMarks();
   coverCheck();
   sleepCheck();
+  watch();
 }
 function paintGrid() {
   gridAt = cam.k;

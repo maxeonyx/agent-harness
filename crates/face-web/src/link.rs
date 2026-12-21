@@ -58,6 +58,7 @@ const FIRST_WAIT: Duration = Duration::from_secs(8);
 pub(crate) struct Cost {
     replica: ReplicaId,
     focus: Mutex<Option<Focus>>,
+    folds: bool,
     bytes: AtomicU64,
     steps: AtomicU64,
     live: AtomicU64,
@@ -71,6 +72,7 @@ impl Cost {
         json!({
             "replica": self.replica,
             "focus": *self.focus.lock().unwrap_or_else(|e| e.into_inner()),
+            "folds": self.folds,
             "bytes": n(&self.bytes),
             "steps": n(&self.steps),
             "live_bytes": n(&self.live),
@@ -124,6 +126,7 @@ impl<S: Source> Face<S> {
         let cost = Arc::new(Cost {
             replica,
             focus: Mutex::new(None),
+            folds,
             bytes: AtomicU64::new(0),
             steps: AtomicU64::new(0),
             live: AtomicU64::new(0),

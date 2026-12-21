@@ -102,7 +102,7 @@ function drawTip() {
   } else {
     t = byId[id];
     if (!t) return hideTip();
-    const fc = graph.comps.find((c) => c.folded && c.root.id === id);
+    const fc = t.fold;
     lines.push(el("b", null, t.name), el("div", "now", fc ? cardStatus(fc) : trouble(t) || look(t).text));
     // What it is, each fact a word or two of its own; where it works, as a path.
     const place = t.workdir;
@@ -111,7 +111,7 @@ function drawTip() {
     const legs = legsOf(t.id)?.legs ?? [];
     const n = legs.filter((l) => l.began === "carry").length;
     const facts = [what && what[0].toUpperCase() + what.slice(1), t.origin === "fork" && "Forked", n && `Compacted ${n === 1 ? "once" : `${n} times`}`,
-      fc && fc.tasks.length > 1 && `${fc.tasks.length} tasks`, t.tokens && !isDone(t) && `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context`].filter(Boolean);
+      fc && fc.tasks > 1 && `${fc.tasks} tasks`, t.tokens && !isDone(t) && `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context`].filter(Boolean);
     if (facts.length) { const f = el("div", "facts"); f.append(...facts.map((x) => el("span", null, x))); lines.push(f); }
     if (place) { const d = el("div", "place"); d.append(el("code", null, homePath(place))); lines.push(d); }
     // Its mandate, read when it is first shown.
