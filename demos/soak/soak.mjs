@@ -17,7 +17,7 @@
 // work costs it the square of its size: X = 1 takes about two minutes at
 // one core, and X = 10 hours.
 //
-// `--quick` (the default) is the per-PR check, minutes, on a desktop-sized
+// `--quick` (the default) is the check of each change, minutes, on a desktop-sized
 // tab, asserting the budgets that are counts, which load can't move:
 //   idle-animation-frames  the map panned off every node while the
 //                          streamers stream: animation frame callbacks
@@ -83,7 +83,7 @@
 // rows (its parent, state, outcome, end and closing). A layout is a
 // call into layout-worker.js on a worker, as the trace shows it.
 //
-// `--long` (hours, default 8) is the run after a version's PRs are in, on
+// `--long` (hours, default 8) is the run after a version's changes are in, on
 // the phone profile (390x844, DPR 2, CPU 4x slower): the work grows from X
 // (default 1) to 10x through the run, the streamers stream throughout,
 // and each minute a sample of the tab's JS heap, DOM nodes, and the
@@ -124,7 +124,7 @@
 // tool except spawn. `--tab`
 // runs no brain or browser, so it runs as it is started.
 //
-// Each version's PR adds its budgets here.
+// Each version's change adds its budgets here.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";

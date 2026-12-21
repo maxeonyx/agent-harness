@@ -4,11 +4,11 @@
 #
 #   dev/follow NAME PORT
 #
-# The brain is harness-NAME.service, serving on PORT. Once the `check` run
-# on main of main's newest commit has finished, a tick relaunches the
-# brain onto the newest commit of main whose `check` passed, when the
-# running build (/view's source) doesn't contain it and no relaunch of NAME
-# is under way. It relaunches as dev/serve does, with the running build's
+# The brain is harness-NAME.service, serving on PORT. A tick relaunches
+# the brain onto the newest commit of main before the first whose `check`
+# run on main hasn't passed (running, failed or missing), so every commit
+# it brings passed, when the running build (/view's source) doesn't
+# contain it and no relaunch of NAME is under way. It relaunches as dev/serve does, with the running build's
 # harness-limb and the brain's own flags, so the judge of the new build
 # never runs its code; merges that land meanwhile go in the next. Until
 # docs/dev-loop.md 3.5 lands, each relaunch folds the whole database
@@ -18,15 +18,14 @@
 # alone. A commit CI noted in refs/notes/state-format (its build before
 # couldn't fold what its scenarios wrote) is a one-way change, which
 # deploys alone, with relaunch's --one-way: the tick moves first to the
-# newest passed commit before it, and once it runs that, onto it.
+# commit before it, and once it runs that, onto it.
 # Relaunch takes any commit of main that descends from the running build,
 # so stopping short of main's newest commit undoes nothing.
 #
 # It holds, and says why, when:
-# - main's newest commit failed `check`: it still moves to the newest
-#   commit that passed, when it doesn't run that already;
-# - a one-way commit can't deploy alone, since it failed `check`, or no
-#   commit between the running build and it passed;
+# - a commit of main after the running build failed `check`: it still
+#   moves up to the commit before it, and no further until that commit's
+#   merge is reverted;
 # - the commit it would move to is marked bad (builds/COMMIT/bad);
 # - its last relaunch onto that commit failed its gate or went back;
 # - the relaunch would be one-way and CI noted none of the commits it
@@ -131,17 +130,9 @@ tick() {
     tip=${main:0:12}
 
     # The newest check run on main of each commit, by its full hash.
-    local runs run
+    local runs
     runs=$(gh run list -R "$repo" --workflow check.yml --event push --branch main --limit 100 \
         --json headSha,status,conclusion,url --jq 'reduce .[] as $r ({}; .[$r.headSha] //= $r)')
-    run=$(jq -c --arg sha "$main" '.[$sha] // empty' <<<"$runs")
-    if [[ -z $run || $(jq -r .status <<<"$run") != completed ]]; then
-        echo "main is at $tip, whose check on main hasn't finished"
-        return 0
-    fi
-    if [[ $(jq -r .conclusion <<<"$run") != success ]]; then
-        hold "red $tip" "main's newest commit $tip failed check ($(jq -r .url <<<"$run")), so $name goes no further than main's newest commit that passed. Revert the change that turned main red first (git revert -m 1 on its merge), and fix it after."
-    fi
 
     # The commits CI noted one-way, by full hash: the paths of the notes
     # ref's tree, each its commit's hash, split into directories once
@@ -175,32 +166,25 @@ tick() {
         | [$tip | recurse($by[.].parent; $by[.] != null)] | reverse
         | map($by[.] | {sha: .sha[0:12], merged, run: $runs[.sha], one_way: (.sha | IN($noted[]))})' <<<"$compared")
 
-    # Where to move: the newest passed commit, short of the first one-way
-    # commit unless that is the first it would bring.
+    # Where to move: the newest commit before the first whose check hasn't
+    # passed, so every commit it brings passed, and short of the first
+    # one-way commit unless that is the first it would bring.
     local picked
     picked=$(jq -c '
-        map(.passed = (.run.conclusion == "success")) as $c
-        | ([range($c | length) | select($c[.].one_way)] | first) as $k
-        | (if $k == null then $c
-           elif $k > 0 then $c[:$k]
-           else $c[:1] end) as $upto
-        | ([range($upto | length) | select($upto[.].passed)] | last) as $t
-        | if $t != null then
-            {commit: $upto[$t].sha, merged: $upto[$t].merged, one_way: ($t == $k)}
-          elif $k == null then {wait: "no commit of main after it has passed check"}
-          elif $k == 0 and $c[0].run.status != "completed" then
-            {wait: "the check of the one-way commit \($c[0].sha), which deploys alone, has not finished"}
-          elif $k == 0 then
-            {hold: "alone \($c[0].sha)", reason: "the one-way commit \($c[0].sha) failed check (\($c[0].run.url // "no run"))"}
-          else
-            {hold: "alone \($c[$k].sha)", reason: "no commit of main between it and the one-way commit \($c[$k].sha) passed check"}
-          end' <<<"$chain")
-    if jq -e 'has("wait")' <<<"$picked" >/dev/null; then
-        echo "main is at $tip; $name stays on $running: $(jq -r .wait <<<"$picked")"
-        return 0
+        (([range(length) as $i | select(.[$i].run.conclusion != "success") | $i] | first) // length) as $f
+        | .[$f] as $stop
+        | .[:$f] as $passed
+        | ([range($passed | length) | select($passed[.].one_way)] | first) as $k
+        | (if $k == null then $passed[-1:] elif $k > 0 then $passed[$k - 1:$k] else $passed[:1] end)[0] as $to
+        | {stop: $stop, red: ($stop != null and $stop.run.status == "completed")}
+          + if $to != null then {commit: $to.sha, merged: $to.merged, one_way: ($k == 0)} else {} end' <<<"$chain")
+    if jq -e .red <<<"$picked" >/dev/null; then
+        local red
+        red=$(jq -r .stop.sha <<<"$picked")
+        hold "red $red" "main's commit $red failed check ($(jq -r .stop.run.url <<<"$picked")), so $name goes no further than the commit before it. Revert the change that turned main red first (git revert -m 1 on its merge), and fix it after."
     fi
-    if jq -e 'has("hold")' <<<"$picked" >/dev/null; then
-        hold "$(jq -r .hold <<<"$picked")" "$name stays on $running, since a one-way commit deploys alone and $(jq -r .reason <<<"$picked"). Fix main, or relaunch by hand with --one-way onto a commit that passed, bringing the commits before it too."
+    if ! jq -e 'has("commit")' <<<"$picked" >/dev/null; then
+        echo "main is at $tip; $name stays on $running: no commit of main after it has passed check yet"
         return 0
     fi
     local commit merged one_way=()
