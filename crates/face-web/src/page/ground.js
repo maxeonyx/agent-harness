@@ -77,7 +77,7 @@ async function dress(t) {
       await new Promise((ok) => requestAnimationFrame(() => setTimeout(ok)));
       // The text column: the log's, whatever is in it.
       const s = getComputedStyle(logEl), pl = parseFloat(s.paddingLeft), pr = parseFloat(s.paddingRight);
-      const column = { x: logEl.getBoundingClientRect().left - winEl.getBoundingClientRect().left + pl, w: logEl.clientWidth - pl - pr };
+      const column = { x: leftIn(logEl, winEl) + pl, w: logEl.clientWidth - pl - pr };
       const t0 = performance.now(), { theme: name, ...who } = t.look;
       const r = await paint({ theme: name, who, w: W, h: V, dpr, column, derive: "veil" });
       const yours = getComputedStyle(document.documentElement).getPropertyValue("--yours").trim();
@@ -101,6 +101,12 @@ async function dress(t) {
   winEl.style.backgroundImage = `url(${g.url})`;
   winEl.style.backgroundSize = `${W}px ${V}px`;
   panel.classList.add("painted");
+}
+// How far right of `outer` its descendant `inner` lies, as laid out: a card
+// in flight is scaled, and what a box measures with it.
+function leftIn(inner, outer) {
+  const wide = outer.getBoundingClientRect().width / outer.offsetWidth;
+  return (inner.getBoundingClientRect().left - outer.getBoundingClientRect().left) / wide;
 }
 function setVar(k, v) {
   panel.style.setProperty(k, v);

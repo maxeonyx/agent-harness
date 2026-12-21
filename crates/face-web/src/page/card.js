@@ -1,8 +1,8 @@
 import { mount, unmount } from "svelte";
-import { $, fail, leafEl, logEl, panel, scrollEl } from "./base.js";
+import { $, fail, leafEl, logEl, nextFrame, panel, scrollEl } from "./base.js";
 import { act, can, digest, focusMoved } from "./tab.js";
 import { byId, parentOf, view } from "./map.js";
-import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
+import { cam, camFor, cardRect, cardShown, closing, coverCheck, cutFlight, dotRect, fly, framed, framing, heldAt, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
@@ -21,7 +21,10 @@ import { drawing, waker } from "./clock.js";
 // `#TASK@ENTRY` opens it at that entry of its log, and `#TASK@CALL` at the
 // entry that made that call (`land`, log.js).
 export let openId = null, saved = null, moving = Promise.resolve();
-let stay = false;
+// Whether the next routed takes the open card's place (`goStaying`); where
+// the last routed goes, which is the `asked`th; and the card a cut flight
+// left half closed.
+let stay = false, going = null, asked = 0, halfClosed = null;
 // The card's id for a chat not started yet.
 export const NEW = "new";
 
@@ -59,19 +62,29 @@ export function route() {
   const { task: id, at } = hashed();
   const known = id && (byId[id] || (id === NEW && view));
   const folded = id && can.folds === true && TASK.test(id);
-  // One that fails is reported, and the next still runs.
-  moving = moving.then(() => transition(known || folded ? id : id && !view ? id : null, at)).catch((e) => fail("opening a card", e));
+  const to = known || folded || (id && !view) ? id : null;
+  // Going elsewhere mid-flight turns it round where it is.
+  if (to !== going) cutFlight();
+  going = to;
+  const n = ++asked, keep = stay;
+  stay = false;
+  // One he has already gone on from is passed over. One that fails is
+  // reported, and the next still runs.
+  moving = moving.then(() => n === asked && transition(to, at, keep)).catch((e) => fail("opening a card", e));
 }
 // How a task id is written: core's event id, `{replica}.{n}.{i}`.
 const TASK = /^[0-9a-f]{16}\.\d+\.\d+$/;
 // The task this tab shows or is waiting to show, which its Focus names.
 export const wanted = () => (openId && openId !== NEW ? openId : TASK.test(pendingOpen?.id) ? pendingOpen.id : null);
 
-async function transition(to, entry) {
+async function transition(to, entry, stays) {
+  // One he turned back to opens again from where it got to.
+  if (halfClosed && halfClosed !== to) shut();
+  halfClosed = null;
   if (pendingOpen && pendingOpen.id !== to) { pendingOpen = null; focusMoved(); }
   // Already open: to that entry, or to its end.
   if (to === openId) { if (to && logState) { if (entry) logState.at = entry; else logState.follow = true; renderPanel(); } return; }
-  if (to && (!view || (!byId[to] && to !== NEW))) { pendingOpen = { id: to, at: entry }; focusMoved(); return; }
+  if (to && (!view || (!byId[to] && to !== NEW))) { pendingOpen = { id: to, at: entry, stays }; if (!openId) saved = null; focusMoved(); return; }
   const from = openId;
   if (from) leave();
   hideTip();
@@ -79,23 +92,26 @@ async function transition(to, entry) {
     // Back to the map as it was: framing all of it, or where Max left it.
     const back = saved?.framed ? framing() : saved?.cam;
     setFramed(!!saved?.framed);
-    const card = cardShown, dot = dotRect(from);
-    openId = null; setSeam(null); saved = null;
+    // A node no longer on the map leaves the card to shrink where it is.
+    const card = cardShown, dot = dotRect(from) ?? { x: card.x + card.w / 2 - 10, y: card.y, w: 20, h: 20 };
+    openId = null; setSeam(null);
     focusMoved();
-    await fly(back || null, { T: 200, cardFrom: card, cardTo: card && dot, box: card });
-    if (!openId) { panel.hidden = true; panel.style.clipPath = ""; panel.style.transform = ""; setCardShown(null); coverCheck(); vacate(); }
+    const landed = await fly(back || null, { T: 200, cardFrom: card, cardTo: dot });
     nodeEls.get(from)?.classList.remove("selected");
+    if (landed) { saved = null; shut(); } else halfClosed = from;
     render();
     return;
   }
   if (!saved) saved = { cam: { ...cam }, framed };
-  const was = cardShown, keep = stay && was;
-  stay = false;
+  const was = cardShown, keep = stays && was;
   openId = to;
   focusMoved();
-  // Built before it is sized: a new chat's card is as tall as what it holds.
+  // The click's own task only starts the flight, with the card's paper: what
+  // it holds is built a piece a frame as it flies, and its log drawn once it
+  // has landed. A new chat's is built first: it is as tall as what it holds.
   panel.hidden = false;
-  buildPanel(to, entry);
+  clearPanel(to, entry);
+  if (to === NEW) fillPanel(to);
   setSeam(seamFor(to));
   if (!seam) { openId = null; focusMoved(); panel.hidden = true; return; }
   const r = cardRect(seam);
@@ -108,23 +124,39 @@ async function transition(to, entry) {
   $("#empty").hidden = true;
   if (from) nodeEls.get(from)?.classList.remove("selected");
   nodeEls.get(to)?.classList.add("selected");
-  await fly(camFor(r, at), { T: 260, cardFrom: from && was ? { ...was } : dotRect(to), cardTo: r, box: r });
-  if (openId === to) { panel.style.clipPath = ""; panel.style.transform = ""; }
+  const flown = fly(camFor(r, at), { T: 260, cardFrom: was ?? dotRect(to), cardTo: r });
+  const log = logState;
+  log.landing = flown.then(nextFrame).then(() => { log.landing = null; });
+  if (to !== NEW) {
+    let up = true;
+    flown.then((landed) => { up = landed; });
+    // A card turned round stops being built.
+    for (const step of [() => mountBar(to), () => { buildCompose(to); panel.classList.remove("building"); coverCheck(); }, () => { built = true; renderPanel(); }]) {
+      await nextFrame();
+      if (!up) return;
+      step();
+    }
+  }
+  if (!await flown) return;
   if (!matchMedia("(pointer: coarse)").matches) $(".compose textarea", panel)?.focus({ preventScroll: true });
 }
 let pendingOpen = null;
 // Open the node a route asked for before the view knew it, once it does.
 export function openPending() {
   if (!pendingOpen || !byId[pendingOpen.id]) return false;
-  const { id, at } = pendingOpen;
+  const { id, at, stays } = pendingOpen;
   pendingOpen = null;
+  stay = !!stays;
   show(id, at);
   return true;
 }
 // Go to a task made from the open card, the card keeping its place.
 export function goStaying(id) { stay = true; go(id); }
-// What a hidden card still shows goes once it has flown back to its node.
-function vacate() {
+// The card hidden, and what it still shows gone, once it is back in its node.
+function shut() {
+  panel.hidden = true;
+  setCardShown(null);
+  coverCheck();
   logEl.replaceChildren();
   clearSheet();
   const v = $(".viewer", panel);
@@ -142,9 +174,12 @@ function leave() {
 // ─── The card: who, how full, what it says, what Max writes ───────────────
 // Its head (`Bar.svelte`), mounted for each card it opens.
 let bar = null;
+// Whether the open card holds its own bar and reply box yet.
+let built = false;
 // Closes the open card's mix; false if it was not open.
 export const closeMix = () => !!bar?.closeMix();
-function buildPanel(id, at) {
+function clearPanel(id, at) {
+  built = false;
   openLog(id, at);
   leafEl.hidden = true;
   $(".viewer", panel).hidden = true;
@@ -152,12 +187,19 @@ function buildPanel(id, at) {
   panel.classList.toggle("fresh", id === NEW);
   shown.open = byId[id] ?? null;
   shown.openParent = byId[parentOf(byId[id] || {})] ?? null;
-  if (bar) unmount(bar);
+  if (bar) { unmount(bar); bar = null; }
+  panel.classList.add("building");
+}
+function mountBar(id) {
   bar = mount(Bar, { target: panel, anchor: $(".body", panel), props: { id, onExact: (on) => { openLog(id, null, on); renderPanel(); } } });
+}
+function fillPanel(id) {
+  mountBar(id);
   buildCompose(id);
+  panel.classList.remove("building");
   coverCheck();
-  if (id === NEW) buildNew();
-  else renderPanel();
+  buildNew();
+  built = true;
 }
 // Renames task `t`; `undo` puts its name back if the brain refuses.
 export async function rename(t, name, undo) {
@@ -170,7 +212,7 @@ const panelAgain = waker(renderPanel);
 export function renderPanel() { drawing(panelAgain, drawPanel); }
 function drawPanel() {
   const t = byId[openId];
-  if (!t) return;
+  if (!t || !built) return;
   shown.open = t;
   shown.openParent = byId[parentOf(t)] ?? null;
   dressWindow(t);
@@ -195,7 +237,7 @@ export async function start(h, text, files, after = []) {
     if (words) out.push({ Delivery: { id: next(), to: id, content: { Words: digest(words) } } });
     return [...out, ...after];
   }, words ? [text, words] : [text]);
-  if (!why) { pendingOpen = { id }; stay = true; }
+  if (!why) pendingOpen = { id, stays: true };
   return why;
 }
 export const resume = (t, text, files, after) => start({ name: t.name, scope: "Max", origin: { Resume: { from: t.id } } }, text, files, after);

@@ -12,6 +12,13 @@
 //                          the same 0 the heap's 2 MB holds)
 //   cards-painter-idle     painter's workers alive 5 s after the last
 //                          card closed, with no painting asked for (0)
+//   cards-flight-entries   the log's entries drawn while a card flew, its
+//                          motion the browser's own (0: a chat is drawn
+//                          once its card has landed)
+//   cards-flight-moves     times the page itself moved a card in flight (0)
+//   cards-flight-lines     the most of the map's line paths written in one
+//                          frame of a flight (60: a share-out's; a frame
+//                          after it writes only the lines it bends)
 //   cards-open-ms          from the click to the card's log drawn, p95
 //                          (reported; the V3 input budget, 100 ms, is a
 //                          time, so the long run's)
@@ -66,14 +73,36 @@ const close = async (S) => {
   });
 };
 
-// Opens and closes `n` cards, the chats `ids` in turn, and reports. A
+// Counts, in the page, what is written while a card flies: from the frame
+// the browser starts moving it to the one it stops.
+const WATCH = `window.flights ??= (() => {
+  const panel = document.querySelector("#panel"), sum = { flights: 0, entries: 0, moves: 0, lines: 0 };
+  const flying = () => panel.getAnimations().find((a) => a.playState === "running");
+  let last = null, frame = 0, lines = 0;
+  new MutationObserver((records) => {
+    const now = flying();
+    if (!now) return;
+    if (now !== last) { last = now; sum.flights++; }
+    if (document.timeline.currentTime !== frame) { frame = document.timeline.currentTime; lines = 0; }
+    for (const m of records) {
+      if (m.type === "childList") sum.entries += [...m.addedNodes].filter((e) => e.classList?.contains("chunk")).length;
+      else if (m.attributeName === "d") lines++;
+      else if (m.target === panel && m.oldValue !== null && /transform: ([^;]*)/.exec(m.oldValue)?.[1] !== panel.style.transform) sum.moves++;
+    }
+    sum.lines = Math.max(sum.lines, lines);
+  }).observe(document.querySelector("#map"), { subtree: true, childList: true, attributes: true, attributeFilter: ["d", "style"], attributeOldValue: true });
+  return sum;
+})()`;
+
+// Opens and closes `n` cards, the chats `ids` in turn, every fifth by way
+// of another opened from it, and reports. A
 // chat whose node is on screen opens by a click on it; one whose node is
 // not (off screen, or too small to hit at the zoom the map is at) by its
 // link, as the find and a notification open it.
 export async function cards(S, live, ids, n, budget) {
   // From the map: a card left open (a reload on one) closes first.
   if (!(await evaluate(S, CLOSED))) await close(S);
-  const click = async (id) => {
+  const click = async (id, next) => {
     const at = await evaluate(S, `(() => { const r = document.querySelector('#nodes .node[href="#${id}"]')?.getBoundingClientRect(); return r && r.width > 4 && r.height > 4 && r.left > 0 && r.top > 0 && r.right < innerWidth && r.bottom < innerHeight ? [r.left + r.width / 2, r.top + r.height / 2] : null; })()`);
     const mouse = (type) => S("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
     const t0 = performance.now();
@@ -82,15 +111,18 @@ export async function cards(S, live, ids, n, budget) {
     await until(S, OPEN, 30);
     const ms = performance.now() - t0;
     await wait(500);
+    if (next) { await evaluate(S, `location.hash = "#${next}"`); await wait(1000); }
     await close(S);
     await wait(400);
     return ms;
   };
   for (let i = 0; i < 2; i++) await click(ids[i % ids.length]);
   await wait(2000);
+  await evaluate(S, WATCH);
   const before = await heap(S);
   const times = [];
-  for (let i = 0; i < n; i++) times.push(await click(ids[i % ids.length]));
+  for (let i = 0; i < n; i++) times.push(await click(ids[i % ids.length], i % 5 === 4 ? ids[(i + 1) % ids.length] : null));
+  const flown = await evaluate(S, "flights");
   await wait(5000);
   const after = await heap(S);
   const painters = [...live.values()].filter((u) => u.endsWith("/paint-worker.js")).length;
@@ -98,5 +130,9 @@ export async function cards(S, live, ids, n, budget) {
   budget("cards-heap-left", +((after.heap - before.heap) / MB).toFixed(2), "MB", 2);
   budget("cards-nodes-left", after.nodes - before.nodes, "nodes");
   budget("cards-painter-idle", painters, "workers", 0);
+  if (flown.flights < n) throw new Error(`${n} cards opened and closed, and only ${flown.flights} flights seen: this no longer counts what a flight writes`);
+  budget("cards-flight-entries", flown.entries, "entries", 0);
+  budget("cards-flight-moves", flown.moves, "writes", 0);
+  budget("cards-flight-lines", flown.lines, "paths", 60);
   budget("cards-open-ms", Math.round(quantile(times, 0.95)), "ms");
 }

@@ -41,6 +41,9 @@ export function openLog(id, at, exact = false) {
     id, at, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
     pieces: same?.pieces ?? new Map(), whole: same?.whole ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
     model: null, calls: new Set(), tail, near: true, seeing: true, unseen: 0, abort, inSight, nearby, soon, nearEnd, atTail,
+    // Settles once the card has landed (card.js), null from then on: its log
+    // is read while it flies, and drawn after.
+    landing: same?.landing ?? null,
     cuts: new ResizeObserver((seen) => {
       for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
     }),
@@ -114,6 +117,7 @@ async function readRange(s, head, q) {
 // the tail's first whole turn, then the tail, which follows the chat.
 async function openLive(s, t, head) {
   const got = await readRange(s, head, `limit=${PAGE}`);
+  if (s.landing) await s.landing;
   if (!got || logState !== s) return !!got;
   const of = { head, lo: 0, hi: got.length, end: null, d: s, only: () => undefined, parts: [] };
   let k = got.entries.findIndex((e, i) => starts(e, got.at + i));
@@ -363,6 +367,7 @@ export async function renderLog(t) {
     if (!ok) { s.seen = undefined; return; }
     if (moved) s.head = head;
   }
+  if (s.landing) { await s.landing; if (logState !== s || s.seen !== seen) return; }
   stick(() => {
     try { renderTail(s, t); } catch (err) {
       s.tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err));
