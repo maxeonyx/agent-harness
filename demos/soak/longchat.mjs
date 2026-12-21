@@ -3,13 +3,18 @@
 // through `drive.mjs` on the scripted model, and the page is read through
 // DevTools, never through its own variables.
 //
-// The chat has the shape of a long working chat of Max's: one compaction
-// early, then `turns` of his messages, each answered by `calls` tool calls
-// (a line of prose and a `read` of a file in its directory, mostly 0.2-3 kB,
-// one in 32 20-60 kB) and a closing reply, two of them long replies over
-// 64 kB. About 2 + 2 × `calls` entries a turn: the defaults make about 2100
-// entries and about 5 MB of context since the compaction, as served: a
-// chat near the end of a 1M-token context.
+// The chat has the shape a page reads of a long working chat of Max's: one
+// compaction early, then `turns` runs of `calls` tool calls (a line of
+// prose and a `read` of a file in its directory, mostly 0.2-3 kB, one in 32
+// 20-60 kB), said as three of his messages, each ending in a reply: a long
+// one over 64 kB, a longer one, then a short one. The page cuts its pages
+// at each of the agent's requests, not at his messages, so three messages
+// read as many turns do, and each costs one wait for the chat to settle.
+// About 2 × `calls` entries a turn: the defaults make about 1150 entries,
+// about 26 pages (the stage needs 20), and over a megabyte of context
+// since the compaction, as served: as long as the stage's budgets need, and
+// no longer, since the scripted model's work grows with the square of a
+// context's length.
 import fs from "node:fs";
 import path from "node:path";
 import { wait } from "../app-perf/chromium.mjs";
@@ -29,29 +34,30 @@ function files(dir) {
   return sizes.length;
 }
 
-// One of Max's messages as the scripted model's script: `calls` tool calls,
-// each said with a line of prose, then `end` (a reply).
-function turn(k, calls, count, end) {
+// Turn `k` as lines of the scripted model's script: `calls` tool calls,
+// each said with a line of prose.
+function steps(k, calls, count) {
   const lines = [];
   for (let c = 0; c < calls; c++) {
     const f = (k * calls + c) % count;
     lines.push(`text "Turn ${k}, step ${c}: reading f${f}.txt to see what it says about the problem at hand." tool read ${JSON.stringify({ path: `f${f}.txt`, summary: `Read f${f}` })}`);
   }
-  lines.push(end);
-  return `Turn ${k}.\n${lines.join("\n")}`;
+  return lines;
 }
 
 // Builds the long chat on the brain `drive` drives (soak.mjs's `drive`:
 // drive.mjs's arguments, its stdout back), working in `dir`, and returns
-// its id. Each turn is settled before the next is said.
-export async function longChat(drive, dir, { turns = 42, calls = 24 } = {}) {
+// its id. Each message is settled before the next is said.
+export async function longChat(drive, dir, { turns = 24, calls = 24 } = {}) {
   const count = files(dir);
   const compact = `tool compact_and_report ${JSON.stringify({ carry: "The first turn read a few files.", report: "Compacted.", summary: "Compact" })}`;
-  const id = await drive("chat", "chat", dir, turn(0, 3, count, compact));
+  const id = await drive("chat", "chat", dir, `Turn 0.\n${steps(0, 3, count).join("\n")}\n${compact}`);
   await drive("settle", id, "--timeout", "300");
-  for (let k = 1; k <= turns; k++) {
-    const end = k === Math.floor(turns / 3) ? "long 2000" : k === Math.floor((2 * turns) / 3) ? "long 3000" : `say Turn ${k} is done: the files say what they say.`;
-    await drive("say", id, turn(k, calls, count, end));
+  const ends = ["long 2000", "long 3000", "say Done: the files say what they say."];
+  for (let m = 0; m < ends.length; m++) {
+    const lines = [];
+    for (let k = 1 + Math.round((m * turns) / 3); k <= Math.round(((m + 1) * turns) / 3); k++) lines.push(...steps(k, calls, count));
+    await drive("say", id, `Part ${m + 1}.\n${lines.join("\n")}\n${ends[m]}`);
     await drive("settle", id, "--timeout", "600");
   }
   return id;
@@ -108,7 +114,7 @@ export async function closeCard(S) {
 }
 
 // The stage: the long chat opened from the map, scrolled up 1.8 screens at
-// a time (pages within two are read) to its top, about 50 pages, with
+// a time (pages within two are read) to its top, about 26 pages, with
 // focus and a selection put on a page a few screens up, then scrolled back
 // to its end. Each step waits until the page has read what is near.
 //   chat-open-bytes    the `/context/` bytes opening it, until none is in
@@ -122,10 +128,18 @@ export async function closeCard(S) {
 //   chat-reads-up      the reads scrolling up to the top (reported; at
 //                      least 20, or the chat is too short to test)
 //   chat-pages-read    the reads scrolling up and back (reported)
-//   chat-entries-most  the most entries drawn at once (reported: what the
-//                      window keeps, whatever the chat's length)
+//   chat-entries-most  the most entries drawn at once: what the window
+//                      keeps, whatever the chat's length (300, about seven
+//                      pages)
 //   chat-heap-scrolled the JS heap after GC back at the end, less the same
 //                      once opened (reported; V5's long run's is 10 MB)
+//   chat-show-all      then, at the last hole drawn (what a read left
+//                      out of a result over the entry's share), what is
+//                      wrong once its Show all is clicked (0): no hole
+//                      drawn as the page's own element, or with no button
+//                      to click; the hole's mark in the text; the entry
+//                      still holding a hole, or grown by less than the
+//                      hole said it lacked
 export async function screenful(S, net, id, budget) {
   if (!(await evaluate(S, CLOSED))) await closeCard(S);
   await wait(1000);
@@ -157,11 +171,13 @@ export async function screenful(S, net, id, budget) {
   const atEnd = "(() => { const sc = document.querySelector('#panel .scroll'); return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 1; })()";
   let shift = 0, most = await evaluate(S, entries), reads = 0;
   const step = async (up) => {
-    const before = await evaluate(S, `__step(${up})`);
+    const [before, under] = await evaluate(S, `[__step(${up}), __at ? null : document.elementFromPoint(...(({ left, width, top }) => [left + width / 2, top + 2])(document.querySelector('#panel .scroll').getBoundingClientRect()))?.className]`);
     net.start();
     await settled(S, net);
     reads += net.read().requests;
     const [after, drawn] = await evaluate(S, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r([__at?.isConnected ? __at.getBoundingClientRect().top : null, ${entries}]))))`);
+    if (before === null) console.log(`  chat-page-shift: scrolled ${up ? "up" : "down"}, the view's top was no entry but ${under ? `.${under}` : "nothing"}`);
+    else if (after === null) console.log(`  chat-page-shift: scrolled ${up ? "up" : "down"}, the entry at the view's top left the document`);
     shift = Math.max(shift, before === null || after === null ? Infinity : Math.abs(after - before));
     most = Math.max(most, drawn);
   };
@@ -201,23 +217,65 @@ export async function screenful(S, net, id, budget) {
   budget("chat-kept-lost", lost, "kept", 0);
   budget("chat-reads-up", up, "reads");
   budget("chat-pages-read", reads, "reads");
-  budget("chat-entries-most", most, "entries");
+  budget("chat-entries-most", most, "entries", 300);
   budget("chat-heap-scrolled", +((back - opened) / MB).toFixed(2), "MB");
+  budget("chat-show-all", await showAll(S, step), "wrong", 0);
   await evaluate(S, "delete window.__eye, delete window.__step, delete window.__at, delete window.__kept");
   await closeCard(S);
+}
+// What is wrong with the last hole drawn, after scrolling up with `step`
+// until one is, once its Show all is clicked, its round of calls (unless
+// it is one call) and its call opened first as Max opens them; each wrong
+// thing is said.
+async function showAll(S, step) {
+  const wrong = (why) => { console.log(`  chat-show-all: ${why}`); return 1; };
+  const find = `(() => { window.__hole = [...document.querySelectorAll('#panel .log .chunk .hole')].at(-1); if (!__hole) return null;
+    const c = __hole.closest('.chunk'), m = /([\\d.]+) (B|KB|MB) not shown/.exec(__hole.textContent);
+    return { entry: c.dataset.entry, length: c.textContent.length, button: !!__hole.querySelector('button'),
+      lacks: m ? Math.round(+m[1] * { B: 1, KB: 1024, MB: 1024 ** 2 }[m[2]]) : 0, marked: /[\\uE000-\\uF8FF]/u.test(c.textContent) }; })()`;
+  let h = await evaluate(S, find);
+  for (let i = 0; !h && i < 40; i++) { await step(true); h = await evaluate(S, find); }
+  if (!h) return wrong("no hole drawn as its own element within 40 steps up");
+  if (!h.button) return wrong("a hole with no button");
+  // A click on what `pick` (of the hole) names, once scrolled into view,
+  // unless `done`; a description of what covers it if something does.
+  const click = async (pick, done) => {
+    if (await evaluate(S, `(() => { const h = __hole; return ${done}; })()`)) return null;
+    const at = await evaluate(S, `new Promise((ok) => { const n = (() => { const h = __hole; return ${pick}; })(); n.scrollIntoView({ block: 'center' });
+      requestAnimationFrame(() => requestAnimationFrame(() => { const r = n.getBoundingClientRect(), x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
+        const top = document.elementFromPoint(x, y); ok(n.contains(top) ? [x, y] : top?.outerHTML.slice(0, 200) ?? 'nothing'); })); })`);
+    if (typeof at === "string") return at;
+    for (const type of ["mousePressed", "mouseReleased"]) await S("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+    return null;
+  };
+  for (const [what, pick, done] of [
+    ["its round of calls", "h.closest('.fold').querySelector(':scope > .line')", "!h.closest('.fold.folded:not(.one)')"],
+    ["its call", "h.closest('.row').querySelector(':scope > .line')", "!!h.closest('.row.expanded')"],
+    ["Show all", "h.querySelector('button')", "false"],
+  ]) {
+    const on = await click(pick, done);
+    if (on) return wrong(`${what} is under ${on}`);
+  }
+  const chunk = `document.querySelector('#panel .log .chunk[data-entry="${h.entry}"]')`;
+  await until(S, `!${chunk}?.querySelector('.hole')`, 30);
+  const grown = await evaluate(S, `(delete window.__hole, ${chunk}.textContent.length)`) - h.length;
+  // Bytes of `read`'s lines are characters here: the files are ASCII.
+  return (h.marked ? wrong("the hole's mark is in the entry's text") : 0)
+    + (grown < h.lacks * 0.95 ? wrong(`the entry grew ${grown} characters, where the hole lacked ${h.lacks} bytes`) : 0);
 }
 // Until no `/context/` read has been in flight for `ms`.
 async function quiet(net, ms) {
   for (let still = 0; still < ms;) { await wait(50); still = net.read().pending ? 0 : still + 50; }
 }
-// Until no read is in flight and no gap is within 1.5 screens of the view
-// (the page reads every gap within 2), as a reader pausing on each screen
-// would find it; on a loaded machine the page may start a read only after
-// a quiet spell, so quiet alone would let the steps outrun it.
+// Until no read is in flight and no gap is within 1.95 screens of the view
+// (the page reads every gap within 2, and a step moves 1.8), as a reader
+// pausing on each screen would find it; on a loaded machine the page may
+// start a read only after a quiet spell, so quiet alone would let the steps
+// outrun it and land the view's top on a gap.
 async function settled(S, net) {
   const near = `(() => { const v = document.querySelector('#panel .scroll').getBoundingClientRect();
     return [...document.querySelectorAll('#panel .log .gap')].some((g) => { const r = g.getBoundingClientRect();
-      return Math.max(0, r.top - v.bottom, v.top - r.bottom) < 1.5 * v.height; }); })()`;
+      return Math.max(0, r.top - v.bottom, v.top - r.bottom) < 1.95 * v.height; }); })()`;
   for (const t0 = Date.now(); ;) {
     await quiet(net, 100);
     if (!(await evaluate(S, near))) return;

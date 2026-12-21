@@ -41,10 +41,10 @@
 //! its entries (`range`): a tab asks for those after the start (`?after=`)
 //! when it holds none, then for those after the last it holds, so a new entry costs its own bytes, and a compaction that
 //! leaves that entry behind answers with the tail, marked as a reset. An
-//! answer is bounded ([`bound`]): a string over 64 KiB in an entry comes as
-//! its ends and a marker naming the middle's offsets, and an answer stops
-//! once its entries pass 96 KiB, so a reader that wants more reads on from
-//! the last entry it got. The
+//! answer is bounded ([`bound`]): an entry's tool results past 32 KiB come
+//! as their ends and a hole naming what was left out, whole from
+//! `/entry/<entry>`, and an answer stops once its entries pass 96 KiB, so a
+//! reader that wants more reads on from the last entry it got. The
 //! root's system prompt and tools, drawn only when opened, come by
 //! reference, fetched from `/value/<value>`. A task's context as it is now
 //! is `/context/<task>`. Its mandate is `/mandate/<task>/<value>`, as
@@ -197,7 +197,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use harness_core::attention::Folds;
-use harness_core::context::{Entry, EntryId, Note, Rendered};
+use harness_core::context::{Entry, EntryId, Note, Rendered, Role};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::Refusal;
 use harness_core::id::{ReplicaId, TaskId, Time, Timestamp, ValueId};
@@ -318,6 +318,8 @@ pub struct Face<S> {
     costs: link::Costs,
     /// What deriving the rows has cost, fold by fold.
     derived: Mutex<Derived>,
+    /// What reads found of the big entries they served most recently.
+    cut: bound::Recent,
 }
 
 /// What deriving the rows has cost: the last fold's and every fold's, in
@@ -365,6 +367,7 @@ impl<S: Source> Face<S> {
             bell: live::Bell::default(),
             costs: link::Costs::default(),
             derived: Mutex::new(Derived::default()),
+            cut: bound::Recent::default(),
         })
     }
 
@@ -686,6 +689,9 @@ impl<S: Source> Face<S> {
                         None => http::not_found(&mut stream),
                     };
                 }
+                if let Some(at) = path.strip_prefix("/entry/") {
+                    return self.entry(&mut stream, at);
+                }
                 if let Some(at) = path.strip_prefix("/value/") {
                     return match at.parse().ok().and_then(|id| self.source.value(id)) {
                         Some(bytes) => http::respond(
@@ -872,29 +878,24 @@ impl<S: Source> Face<S> {
         }
         // Each message's content as served, read from the store with no
         // lock held, as the budget takes the entries nearest where the
-        // range counts from. The old shape (no range) reads them whole.
+        // range counts from.
         let first = span.entries.start;
-        let served = |id: EntryId, content: ValueId| {
-            let content = self.source.value(content).map(|c| by_reference(id, c));
-            match range.none() {
-                true => content,
-                false => content.map(bound::content),
-            }
+        let served = |id: EntryId, role: Role, content: ValueId| {
+            (self.cut).served(id, role, || {
+                Some(by_reference(id, self.source.value(content)?))
+            })
         };
-        let mut contents: Vec<Option<Option<String>>> = vec![None; held.len()];
-        let span = match range.none() {
-            true => span,
-            false => span.within(bound::PAGE, |i| {
-                let content = match &held[i - first] {
-                    (id, Entry::Message { message, .. }) => served(*id, message.content),
-                    (_, Entry::Root(_)) => None,
-                };
-                // The rest of an entry (its response, its authors) is small.
-                let size = content.as_deref().map_or(0, json_size) + 512;
-                contents[i - first] = Some(content);
-                size
-            }),
-        };
+        let mut contents: Vec<Option<Option<bound::Served>>> = vec![None; held.len()];
+        let span = span.within(bound::PAGE, |i| {
+            let content = match &held[i - first] {
+                (id, Entry::Message { message, .. }) => served(*id, message.role, message.content),
+                (_, Entry::Root(_)) => None,
+            };
+            // The rest of an entry (its response, its authors) is small.
+            let size = content.as_ref().map_or(0, |s| json_size(&s.content)) + 512;
+            contents[i - first] = Some(content);
+            size
+        });
         let kept = span.entries.start - first..span.entries.end - first;
         // What each response cost and when it came, and who wrote each
         // block of what the harness sent.
@@ -912,18 +913,6 @@ impl<S: Source> Face<S> {
             .into_iter()
             .zip(contents.drain(kept))
             .map(|((id, entry, (mut response, params)), content)| match entry {
-                Entry::Root(root) if range.none() => {
-                    let text = |v| {
-                        (self.source.value(v)).map(|b| String::from_utf8_lossy(&b).into_owned())
-                    };
-                    json!({
-                        "id": id.to_string(),
-                        "role": "root",
-                        "model": root.model,
-                        "system": text(root.system),
-                        "tools": text(root.tools),
-                    })
-                }
                 Entry::Root(root) => {
                     let tools = self.source.value(root.tools);
                     let count = (tools.as_deref())
@@ -943,25 +932,23 @@ impl<S: Source> Face<S> {
                     if let Some(params) = params.and_then(|p| self.source.value(p)) {
                         response["effort"] = json!(harness_provider::effort(&params));
                     }
-                    json!({
+                    // Each was asked its size, and so served, as the budget
+                    // took it.
+                    let served = content.flatten();
+                    let mut entry = json!({
                         "id": id.to_string(),
                         "role": message.role.as_str(),
-                        "content": content.unwrap_or_else(|| served(id, message.content)),
+                        "content": served.as_ref().map(|s| &s.content),
                         "response": response,
                         "by": by.remove(&id),
-                    })
+                    });
+                    if let Some(mark) = served.and_then(|s| s.mark) {
+                        entry["cut"] = mark.to_string().into();
+                    }
+                    entry
                 }
             })
             .collect();
-        // A request naming no range comes from a tab on a build before
-        // ranges, still open across the relaunch onto this one: it reads the
-        // whole context as a bare array, the root's values inline. Delete
-        // this, and `Range::none`, in the first PR after this shape has been
-        // live through one relaunch of `home`, by when no such tab is left.
-        if range.none() {
-            let body = serde_json::to_vec(&entries).expect("a JSON value serialises");
-            return http::respond(stream, "application/json", &body, Body::Output);
-        }
         let mut body = json!({
             "at": span.entries.start,
             "length": span.length,
@@ -973,6 +960,28 @@ impl<S: Source> Face<S> {
         }
         let body = serde_json::to_vec(&body).expect("a JSON value serialises");
         http::respond(stream, "application/json", &body, Body::Output)
+    }
+
+    /// `/entry/ENTRY`: a message's whole content, as the page reads it
+    /// ([`by_reference`]) but uncut: what a context read cut, shown whole
+    /// when Max asks ([`bound`]).
+    fn entry(&self, stream: &mut impl Write, at: &str) -> io::Result<()> {
+        let Ok(id) = at.parse::<EntryId>() else {
+            return http::not_found(stream);
+        };
+        let content = match self.read().entry(id) {
+            Some(Entry::Message { message, .. }) => message.content,
+            _ => return http::not_found(stream),
+        };
+        match self.source.value(content) {
+            Some(bytes) => http::respond(
+                stream,
+                "text/plain; charset=utf-8",
+                by_reference(id, bytes).as_bytes(),
+                Body::Output,
+            ),
+            None => http::not_found(stream),
+        }
     }
 
     /// `/picture/VALUE`: a page's picture ([`harness_core::body::Image`]),
@@ -1034,11 +1043,6 @@ fn nth_image(stream: &mut impl Write, mut blocks: Value, n: usize) -> io::Result
     }
 }
 
-/// A message's content as the page reads it: its JSON blocks as text, with
-/// each base64 image's data left out for where the page fetches it
-/// (`url`, `/image/ENTRY/N`), and its `width` and `height`, so the log
-/// keeps an image's room before it comes. An image is most of the bytes of
-/// the context it is in, and every context it is carried into.
 /// The bytes `text` takes serialised as a JSON string, counted without
 /// writing it.
 fn json_size(text: &str) -> usize {
@@ -1057,6 +1061,11 @@ fn json_size(text: &str) -> usize {
     count.0
 }
 
+/// A message's content as the page reads it: its JSON blocks as text, with
+/// each base64 image's data left out for where the page fetches it
+/// (`url`, `/image/ENTRY/N`), and its `width` and `height`, so the log
+/// keeps an image's room before it comes. An image is most of the bytes of
+/// the context it is in, and every context it is carried into.
 fn by_reference(entry: EntryId, content: Vec<u8>) -> String {
     let blocks = content
         .windows(7)

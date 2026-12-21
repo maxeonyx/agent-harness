@@ -42,17 +42,19 @@
 //                          (cards-nodes-left); the painter's workers alive
 //                          once they closed (cards-painter-idle, 0); from
 //                          click to log drawn, p95, reported (cards-open-ms)
-//   chat-open-bytes        a long chat (longchat.mjs: about 2100 entries
-//                          and 5 MB since its compaction, built before the
+//   chat-open-bytes        a long chat (longchat.mjs: about 1150 entries
+//                          since its compaction, built before the
 //                          streamers start) opened from the map: its
 //                          `/context/` bytes (200 KB); then scrolled up
 //                          1.8 screens at a time to its top and
 //                          back, the most the entry at the view's top moved
 //                          as pages came and went (chat-page-shift, 1 px),
 //                          the focus and selection lost from a page left
-//                          behind (chat-kept-lost, 0), and reported: the
-//                          reads, the most entries drawn at once, and the
-//                          heap it grew by
+//                          behind (chat-kept-lost, 0), the most entries
+//                          drawn at once (chat-entries-most, 300),
+//                          reported: the reads and the heap it grew by;
+//                          and a hole's Show all clicked, what is wrong
+//                          with the entry it brings whole (chat-show-all, 0)
 //   idle-live-bytes        live progress in the idle window, no card open
 //                          while ten agents stream (0)
 //   response-no-card-bytes what a 40-line response costs the link with
@@ -765,8 +767,8 @@ async function shown(browser, t, probe) {
     arrived.push([when, held.length]);
   }
   budget("relink-resent-bytes", resent, "bytes", 0);
-  const context = await (await fetch(`http://127.0.0.1:${port()}/context/${probe}`)).json();
-  const reply = JSON.parse(context.findLast((e) => e.role === "assistant").content).filter((b) => b.type === "text").map((b) => b.text).join("");
+  const { entries } = await (await fetch(`http://127.0.0.1:${port()}/context/${probe}?limit=4`)).json();
+  const reply = JSON.parse(entries.findLast((e) => e.role === "assistant").content).filter((b) => b.type === "text").map((b) => b.text).join("");
   console.log(`  ${pieces.length} pieces, ${kb(held.length)} streamed, the record ${kb(Buffer.byteLength(reply))}`);
   budget("relink-text-differs", held.toString() === reply ? 0 : 1, "", 0);
 }
