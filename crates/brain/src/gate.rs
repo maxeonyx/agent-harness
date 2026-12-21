@@ -188,15 +188,15 @@ pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Ref
         (Open::Seeded, Some(n)) => outln!(
             "fold: opened from fold {fold}'s seed at {n}, folding {folded} records after it, in {took:.1}s"
         ),
-        (Open::Seeded, None) => outln!(
-            "fold: folded all {folded} records, with no seed of fold {fold}, in {took:.1}s"
-        ),
+        (Open::Seeded, None) => {
+            outln!("fold: folded all {folded} records, with no seed of fold {fold}, in {took:.1}s")
+        }
         (Open::Refold, Some(n)) => outln!(
             "fold: folded all {folded} records, and from fold {fold}'s seed at {n}, in {took:.1}s"
         ),
-        (Open::Refold, None) => outln!(
-            "fold: folded all {folded} records, with no seed of fold {fold}, in {took:.1}s"
-        ),
+        (Open::Refold, None) => {
+            outln!("fold: folded all {folded} records, with no seed of fold {fold}, in {took:.1}s")
+        }
     }
     Ok((decider, opened))
 }

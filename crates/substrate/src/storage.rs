@@ -109,9 +109,7 @@ impl<S: Schema> Storage<S> for Memory<S> {
 
 impl<S: Schema> Seeds<S> for Memory<S> {
     fn newest(&self, fold: &str) -> Result<Option<Seed>, Infallible> {
-        Ok((self.seeds.iter().rev())
-            .find(|s| s.fold == fold)
-            .cloned())
+        Ok((self.seeds.iter().rev()).find(|s| s.fold == fold).cloned())
     }
 
     fn after(&self, after: Time) -> Result<Vec<Record<S>>, Infallible> {

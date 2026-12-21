@@ -34,15 +34,23 @@ use serde_json::Value;
 /// build script calling it. It prints the `cargo::rerun-if-changed` lines
 /// that run the script again when one of those files changes.
 pub fn digest(packages: &[&str]) -> Result<String, String> {
-    let var = |name: &str| env::var(name).map_err(|_| format!("cargo sets no {name}: not run from a build script"));
+    let var = |name: &str| {
+        env::var(name).map_err(|_| format!("cargo sets no {name}: not run from a build script"))
+    };
     let manifest = var("CARGO_MANIFEST_DIR")?;
     let target = var("TARGET")?;
-    let metadata = run(
-        Command::new(var("CARGO")?)
-            .args(["metadata", "--format-version", "1", "--locked", "--filter-platform", &target])
-            .current_dir(&manifest),
-    )?;
-    let metadata: Value = serde_json::from_slice(&metadata).map_err(|e| format!("`cargo metadata` printed what isn't JSON: {e}"))?;
+    let metadata = run(Command::new(var("CARGO")?)
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--filter-platform",
+            &target,
+        ])
+        .current_dir(&manifest))?;
+    let metadata: Value = serde_json::from_slice(&metadata)
+        .map_err(|e| format!("`cargo metadata` printed what isn't JSON: {e}"))?;
     let root = PathBuf::from(text(&metadata["workspace_root"])?);
 
     let mut hasher = blake3::Hasher::new();
@@ -54,11 +62,22 @@ pub fn digest(packages: &[&str]) -> Result<String, String> {
     for package in packages {
         put(package.as_bytes());
     }
-    for name in ["TARGET", "PROFILE", "OPT_LEVEL", "DEBUG", "CARGO_ENCODED_RUSTFLAGS"] {
+    for name in [
+        "TARGET",
+        "PROFILE",
+        "OPT_LEVEL",
+        "DEBUG",
+        "CARGO_ENCODED_RUSTFLAGS",
+    ] {
         put(env::var(name).unwrap_or_default().as_bytes());
     }
     put(&run(Command::new(var("RUSTC")?).arg("-vV"))?);
-    for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"] {
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+    ] {
         put(file.as_bytes());
         let path = root.join(file);
         match fs::read(&path) {
@@ -86,22 +105,22 @@ pub fn digest(packages: &[&str]) -> Result<String, String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-/// Each package `packages` are compiled from, by its key (a path package's
-/// directory from `root`, another's id), with a path package's directory
-/// and the features cargo resolved for it.
-#[allow(clippy::type_complexity)]
-fn closure(
-    metadata: &Value,
-    root: &Path,
-    packages: &[&str],
-) -> Result<BTreeMap<String, (Option<PathBuf>, BTreeSet<String>)>, String> {
+/// Each package some are compiled from, by its key (a path package's
+/// directory from the workspace root, another's id), with a path package's
+/// directory and the features cargo resolved for it.
+type Closure = BTreeMap<String, (Option<PathBuf>, BTreeSet<String>)>;
+
+/// The [`Closure`] of `packages`, in the workspace at `root`.
+fn closure(metadata: &Value, root: &Path, packages: &[&str]) -> Result<Closure, String> {
     let nodes: BTreeMap<&str, &Value> = (array(&metadata["resolve"]["nodes"])?.iter())
         .map(|n| Ok((text(&n["id"])?, n)))
         .collect::<Result<_, String>>()?;
     let all = array(&metadata["packages"])?;
     let mut todo = Vec::new();
     for name in packages {
-        let found = all.iter().find(|p| p["name"] == *name && p["source"].is_null());
+        let found = all
+            .iter()
+            .find(|p| p["name"] == *name && p["source"].is_null());
         let found = found.ok_or_else(|| format!("the workspace has no package {name}"))?;
         todo.push(text(&found["id"])?);
     }
@@ -111,22 +130,30 @@ fn closure(
         if !seen.insert(id) {
             continue;
         }
-        let node = nodes.get(id).ok_or_else(|| format!("`cargo metadata` resolved no {id}"))?;
-        let package = (all.iter().find(|p| p["id"] == id)).ok_or_else(|| format!("`cargo metadata` describes no {id}"))?;
+        let node = nodes
+            .get(id)
+            .ok_or_else(|| format!("`cargo metadata` resolved no {id}"))?;
+        let package = (all.iter().find(|p| p["id"] == id))
+            .ok_or_else(|| format!("`cargo metadata` describes no {id}"))?;
         let (key, dir) = if package["source"].is_null() {
             let dir = Path::new(text(&package["manifest_path"])?)
                 .parent()
                 .ok_or_else(|| format!("{id}'s manifest is in no directory"))?
                 .to_owned();
-            let relative = dir.strip_prefix(root).map_err(|_| format!("{id} is outside the workspace at {}", root.display()))?;
+            let relative = dir
+                .strip_prefix(root)
+                .map_err(|_| format!("{id} is outside the workspace at {}", root.display()))?;
             (relative.display().to_string(), Some(dir))
         } else {
             (id.to_owned(), None)
         };
-        let features = (array(&node["features"])?.iter()).map(|f| text(f).map(str::to_owned)).collect::<Result<_, _>>()?;
+        let features = (array(&node["features"])?.iter())
+            .map(|f| text(f).map(str::to_owned))
+            .collect::<Result<_, _>>()?;
         closure.insert(key, (dir, features));
         for dep in array(&node["deps"])? {
-            let compiled = (array(&dep["dep_kinds"])?.iter()).any(|k| k["kind"].is_null() || k["kind"] == "build");
+            let compiled = (array(&dep["dep_kinds"])?.iter())
+                .any(|k| k["kind"].is_null() || k["kind"] == "build");
             if compiled {
                 todo.push(text(&dep["pkg"])?);
             }
@@ -161,15 +188,23 @@ fn run(command: &mut Command) -> Result<Vec<u8>, String> {
     let out = command.output().map_err(|e| format!("{shown}: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("{shown} failed ({}): {}", out.status, stderr.trim()));
+        return Err(format!(
+            "{shown} failed ({}): {}",
+            out.status,
+            stderr.trim()
+        ));
     }
     Ok(out.stdout)
 }
 
 fn text(value: &Value) -> Result<&str, String> {
-    value.as_str().ok_or_else(|| format!("`cargo metadata` printed {value} where a string goes"))
+    value
+        .as_str()
+        .ok_or_else(|| format!("`cargo metadata` printed {value} where a string goes"))
 }
 
 fn array(value: &Value) -> Result<&Vec<Value>, String> {
-    value.as_array().ok_or_else(|| format!("`cargo metadata` printed {value} where a list goes"))
+    value
+        .as_array()
+        .ok_or_else(|| format!("`cargo metadata` printed {value} where a list goes"))
 }
