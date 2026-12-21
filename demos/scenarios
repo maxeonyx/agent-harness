@@ -27,4 +27,4 @@ composer
 face-refuses
 
 # Declared: the fast page's quick soak, for a change to the page.
-soak --quick crates/face-web/src/page/ timeout 25
+soak --quick crates/face-web/src/page/ timeout 15

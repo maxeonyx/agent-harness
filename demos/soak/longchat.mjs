@@ -10,10 +10,11 @@
 // one over 64 kB, a longer one, then a short one. The page cuts its pages
 // at each of the agent's requests, not at his messages, so three messages
 // read as many turns do, and each costs one wait for the chat to settle.
-// About 2 × `calls` entries a turn: the defaults make about 1000 entries,
-// about 25 pages, and over a megabyte of context since the compaction, as
-// served: as long as the stage's budgets need, and no longer, since the
-// scripted model's work grows with the square of a context's length.
+// About 2 × `calls` entries a turn: the defaults make about 1150 entries,
+// about 26 pages (the stage needs 20), and over a megabyte of context
+// since the compaction, as served: as long as the stage's budgets need, and
+// no longer, since the scripted model's work grows with the square of a
+// context's length.
 import fs from "node:fs";
 import path from "node:path";
 import { wait } from "../app-perf/chromium.mjs";
@@ -47,7 +48,7 @@ function steps(k, calls, count) {
 // Builds the long chat on the brain `drive` drives (soak.mjs's `drive`:
 // drive.mjs's arguments, its stdout back), working in `dir`, and returns
 // its id. Each message is settled before the next is said.
-export async function longChat(drive, dir, { turns = 21, calls = 24 } = {}) {
+export async function longChat(drive, dir, { turns = 24, calls = 24 } = {}) {
   const count = files(dir);
   const compact = `tool compact_and_report ${JSON.stringify({ carry: "The first turn read a few files.", report: "Compacted.", summary: "Compact" })}`;
   const id = await drive("chat", "chat", dir, `Turn 0.\n${steps(0, 3, count).join("\n")}\n${compact}`);
@@ -113,7 +114,7 @@ export async function closeCard(S) {
 }
 
 // The stage: the long chat opened from the map, scrolled up 1.8 screens at
-// a time (pages within two are read) to its top, about 25 pages, with
+// a time (pages within two are read) to its top, about 26 pages, with
 // focus and a selection put on a page a few screens up, then scrolled back
 // to its end. Each step waits until the page has read what is near.
 //   chat-open-bytes    the `/context/` bytes opening it, until none is in

@@ -42,7 +42,7 @@
 //                          (cards-nodes-left); the painter's workers alive
 //                          once they closed (cards-painter-idle, 0); from
 //                          click to log drawn, p95, reported (cards-open-ms)
-//   chat-open-bytes        a long chat (longchat.mjs: about 1000 entries
+//   chat-open-bytes        a long chat (longchat.mjs: about 1150 entries
 //                          since its compaction, built before the
 //                          streamers start) opened from the map: its
 //                          `/context/` bytes (200 KB); then scrolled up
@@ -765,8 +765,8 @@ async function shown(browser, t, probe) {
     arrived.push([when, held.length]);
   }
   budget("relink-resent-bytes", resent, "bytes", 0);
-  const context = await (await fetch(`http://127.0.0.1:${port()}/context/${probe}`)).json();
-  const reply = JSON.parse(context.findLast((e) => e.role === "assistant").content).filter((b) => b.type === "text").map((b) => b.text).join("");
+  const { entries } = await (await fetch(`http://127.0.0.1:${port()}/context/${probe}?limit=4`)).json();
+  const reply = JSON.parse(entries.findLast((e) => e.role === "assistant").content).filter((b) => b.type === "text").map((b) => b.text).join("");
   console.log(`  ${pieces.length} pieces, ${kb(held.length)} streamed, the record ${kb(Buffer.byteLength(reply))}`);
   budget("relink-text-differs", held.toString() === reply ? 0 : 1, "", 0);
 }
