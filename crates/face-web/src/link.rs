@@ -423,7 +423,13 @@ fn cut(rows: &BTreeMap<FaceKey, FaceRow>, focus: Option<&Focus>) -> BTreeMap<Fac
 /// tasks folded away and not `open` to it, and each folded root's summary
 /// in place of its own task row.
 fn folded(shown: &Shown, focus: &Focus, open: &BTreeSet<TaskId>) -> BTreeMap<FaceKey, FaceRow> {
-    let away = |task: &TaskId| shown.folds.of.get(task).filter(|root| !open.contains(*root));
+    let away = |task: &TaskId| {
+        shown
+            .folds
+            .of
+            .get(task)
+            .filter(|root| !open.contains(*root))
+    };
     (shown.rows.iter())
         .filter_map(|(key, row)| match key {
             FaceKey::Detail(task) if focus.task != Some(*task) => None,

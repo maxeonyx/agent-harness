@@ -440,7 +440,12 @@ impl<S: Source> Face<S> {
             held.filter(|h| **h == row).cloned().unwrap_or(row)
         };
         let rows = (derived.into_iter())
-            .map(|(key, row)| (key, share(last.as_ref().and_then(|s| s.rows.get(&key)), row)))
+            .map(|(key, row)| {
+                (
+                    key,
+                    share(last.as_ref().and_then(|s| s.rows.get(&key)), row),
+                )
+            })
             .collect();
         let summaries = (summaries.into_iter())
             .map(|(key, row)| {

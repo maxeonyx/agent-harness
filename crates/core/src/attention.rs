@@ -234,7 +234,9 @@ impl Folds {
         task: TaskId,
         out: &mut BTreeMap<TaskId, Subtree>,
     ) -> Subtree {
-        let t = state.task(task).expect("a member the state names is one of its tasks");
+        let t = state
+            .task(task)
+            .expect("a member the state names is one of its tasks");
         let finished = t.outcome().is_some();
         let running = state.legs(task).is_some_and(|l| {
             l.work.iter().any(|w| {
