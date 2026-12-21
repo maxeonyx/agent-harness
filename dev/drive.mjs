@@ -525,8 +525,7 @@ class Browser {
       ...(mic ? [`--use-file-for-fake-audio-capture=${mic}%noloop`] : []),
       `--window-size=${size.width},${size.height}`, "about:blank",
     ], { stdio: "ignore", env: { ...process.env, [brain.mark]: "1" } });
-    const b = new Browser(proc, profile, size, log);
-    b.brain = brain;
+    const b = new Browser(proc, profile, size, log, brain);
     for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
       process.on(signal, () => { b.close(); process.exit(128 + { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal]); });
     }
@@ -552,8 +551,8 @@ class Browser {
     return b;
   }
 
-  constructor(proc, profile, size, log) {
-    Object.assign(this, { proc, profile, size, log, next: 0, waiting: new Map(), errors: [], console: [], started: Date.now() });
+  constructor(proc, profile, size, log, brain) {
+    Object.assign(this, { proc, profile, size, log, brain, next: 0, waiting: new Map(), errors: [], console: [], started: Date.now() });
     fs.writeFileSync(log, "");
   }
 

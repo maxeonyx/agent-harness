@@ -28,8 +28,16 @@ const MANY_IMAGES_EDGE: u32 = 3000;
 /// The API's words for the first rule `request` (a request's JSON body)
 /// breaks, or none.
 pub fn refusal(request: &Value) -> Option<String> {
-    let messages = request["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let blocks = |i: usize| messages[i]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let messages = request["messages"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let blocks = |i: usize| {
+        messages[i]["content"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
     let kind = |b: &Value| b["type"].as_str().unwrap_or_default().to_string();
 
     for i in 0..messages.len() {
@@ -67,7 +75,11 @@ pub fn refusal(request: &Value) -> Option<String> {
     };
     for i in 0..messages.len() {
         let results = ids(i, "tool_result", "tool_use_id");
-        let asked = if i == 0 { Vec::new() } else { ids(i - 1, "tool_use", "id") };
+        let asked = if i == 0 {
+            Vec::new()
+        } else {
+            ids(i - 1, "tool_use", "id")
+        };
         if let Some(stray) = results.iter().find(|id| !asked.contains(id)) {
             return Some(format!(
                 "messages.{i}.content: unexpected `tool_use_id` found in `tool_result` blocks: {stray}. \
@@ -100,8 +112,8 @@ pub fn refusal(request: &Value) -> Option<String> {
             .filter(|b| kind(b).ends_with("_tool_result"))
             .filter_map(|b| b["tool_use_id"].as_str())
             .collect();
-        let answered_next = i + 2 == messages.len()
-            && blocks(i + 1).iter().all(|b| kind(b) == "tool_result");
+        let answered_next =
+            i + 2 == messages.len() && blocks(i + 1).iter().all(|b| kind(b) == "tool_result");
         for block in blocks(i).iter().filter(|b| kind(b) == "server_tool_use") {
             let id = block["id"].as_str().unwrap_or_default();
             if !results.contains(&id) && !answered_next {
@@ -116,7 +128,11 @@ pub fn refusal(request: &Value) -> Option<String> {
     let mut edges = Vec::new();
     let mut all = Value::Array(messages.to_vec());
     each_image(&mut all, &mut |source| {
-        edges.push(decoded(source).and_then(|b| dimensions(&b)).map_or(0, |(w, h)| w.max(h)));
+        edges.push(
+            decoded(source)
+                .and_then(|b| dimensions(&b))
+                .map_or(0, |(w, h)| w.max(h)),
+        );
     });
     if edges.len() > MANY_IMAGES
         && let Some(edge) = edges.iter().find(|e| **e > MANY_IMAGES_EDGE)
