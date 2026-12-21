@@ -514,6 +514,9 @@ class Browser {
       "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
       // Without it Chromium waits on the system keyring, and may never start.
       "--password-store=basic",
+      // WebGL2 drawn on the CPU where there is no GPU, as on a VM: without
+      // it the page has no blobs, and shows their balls as plain buttons.
+      "--enable-unsafe-swiftshader",
       // A microphone that plays a tone, granted without asking, so a page can dictate.
       "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
       ...(mic ? [`--use-file-for-fake-audio-capture=${mic}%noloop`] : []),
