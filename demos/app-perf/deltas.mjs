@@ -336,8 +336,13 @@ function synthetic() {
   step("a finished task turns out failed: its node's mark goes red", "appearance", [put(t)]);
   t = task(F); t.waiting = { kind: "done", since: clock }; t.outcome = { kind: "result" };
   step("a small family's last live task finishes", "structural-small", [put(t)]);
-  clock += 31 * 60_000;
-  steps.push({ desc: "31 minutes on, no Step: the finished family folds", cls: "clock", clock, check: true, msg: null, expect: (r) => (r.model.folded.includes(rootOf(byId.get(F))) || r.model.folded.some((root) => r.model.compTasks[root]?.includes(F)) ? null : `${F}'s project did not fold`) });
+  // The brain folds it (core's attention::Folds): its root's summary in
+  // place of every row of the family.
+  const fr = task(rootOf(byId.get(F)));
+  fr.fold = { tasks: tsF.length, last: clock, new: false, on: [], ends: [] };
+  step("the finished family folds: its root's summary in place of its rows", "structural-small", [put(fr)],
+    tsF.flatMap((x) => [x.id !== fr.id && `task:${x.id}`, `legs:${x.id}`, `detail:${x.id}`].filter((k) => k && cur.has(k))),
+    { advance: 31 * 60_000, expect: (r) => (r.model.folded.includes(fr.id) ? null : `${fr.id}'s project did not fold`) });
   steps.push({ desc: `${S1}'s card opened`, cls: "open", clock, check: true, msg: null, open: S1 });
   t = task(S1); t.name = `${t.name} renamed`;
   step("a parent renamed: its members' labels change", "structural-small", [put(t)]);
