@@ -67,8 +67,10 @@
 //                          every message from the brain (0); the rows the
 //                          brain's answer then sets, reported
 //                          (reload-answer-rows: what the kept rows lacked);
-//                          then the rows off a fresh tab's (reload-rows-off,
-//                          0)
+//                          of those, the rows it set to what the tab held
+//                          as it reloaded, which the page had not kept
+//                          (reload-kept-behind, 0); then the rows off a
+//                          fresh tab's (reload-rows-off, 0)
 // The page reaches its brain only through faults.mjs's proxy, which passes
 // everything through until a fault is set.
 // A change to a project is a Step that sets one of its `legs:` rows to new
@@ -483,6 +485,7 @@ async function quick(browser, t, probe) {
   console.log(`  a turn moved ${kb(plain)} of other rows, and ${kb(used)} when its response reported usage`);
   budget("usage-tick-bytes", Math.max(0, used - plain), "bytes", 1000);
   await shown(browser, t, probe);
+  await reload(t);
 
   console.log("faults on the link, each through a turn:");
   /** @param {string} fault @param {() => Promise<void>} why @param {number | "-"} limit */
@@ -516,7 +519,6 @@ async function quick(browser, t, probe) {
   await through("drop", async () => { link0.set("drop"); await wait(5000); });
   await through("cut", async () => { await link0.cut(); await wait(3000); });
   console.log(`  the proxy: ${JSON.stringify(link0.counts)}`);
-  await reload(t);
 }
 
 // Hides the tab as a phone or another window does, and shows it again:
@@ -589,8 +591,13 @@ async function shown(browser, t, probe) {
 
 // A reload draws the map from the rows the page kept, before the brain
 // answers: the proxy holds back every message from the brain until it has.
+// The page is shown from its first script, as Max's is when he reloads it:
+// a reloaded tab in a headless browser is hidden, and the brain answers a
+// hidden tab's rows with nothing.
 async function reload(t) {
   console.log("a reload with the brain's messages held back:");
+  const { identifier } = await t.S("Page.addScriptToEvaluateOnNewDocument", { source: visibility(false) });
+  const held = new Map(link0.tab().rows); // what the tab held as it reloaded
   link0.set("hold");
   const t0 = Date.now();
   await t.S("Page.reload");
@@ -600,11 +607,19 @@ async function reload(t) {
   }
   const before = t.l.since(t0).filter((f) => f.kind === "View" || f.kind === "Step").length;
   budget("reload-undrawn", drawn && before === 0 ? 0 : 1, "", 0);
+  await t.S("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   link0.set(null);
   await wait(3000);
   const answer = t.l.since(t0).find((f) => f.kind === "View" || f.kind === "Step");
   console.log(`  the answer set ${answer?.sizes?.map(([k]) => k).join(", ") || "nothing"}`);
   budget("reload-answer-rows", answer?.sizes?.length ?? Infinity, "rows");
+  // A row the answer set to what the tab held as it reloaded was one the
+  // page had not kept. A row that changed again since reads as kept, so
+  // this can miss one, never count one too many.
+  const now = link0.tab().rows;
+  const behind = (answer?.sizes ?? []).map(([k]) => k).filter((k) => !k.startsWith("detail:") && held.has(k) && held.get(k) === now.get(k));
+  if (behind.length > 0) console.log(`  not kept: ${behind.slice(0, 5).join(", ")}`);
+  budget("reload-kept-behind", behind.length, "rows", 0);
   const off = await rowsOff(link0.tab());
   if (off.length > 0) console.log(`  ${off.length} rows off: ${off.slice(0, 5).join(", ")}`);
   budget("reload-rows-off", off.length, "rows", 0);
