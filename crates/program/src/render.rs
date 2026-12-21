@@ -172,16 +172,16 @@ pub fn arguments(input: &[u8]) -> Vec<u8> {
 /// What every fresh member of a spawn shares, as its first message: the
 /// brief, then Max's quoted words verbatim, each under its label. The same
 /// bytes for every member, so the same entry and one cache prefix.
-pub fn brief(said: Option<&str>, quotes: &[(ValueId, Vec<String>)]) -> Vec<String> {
+pub fn brief(said: Option<&str>, quotes: &[(ValueId, String, Vec<String>)]) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(said) = said {
         out.push(text(&format!(
             "[harness] The brief every agent started with you was given:\n\n{said}"
         )));
     }
-    for (id, words) in quotes {
+    for (id, on, words) in quotes {
         out.push(text(&format!(
-            "[harness] Max's own words, quoted verbatim (`{}`):",
+            "[harness] Max's own words, quoted verbatim, which he wrote{on} (`{}`):",
             label(*id)
         )));
         out.extend(words.iter().cloned());
@@ -488,7 +488,7 @@ its prompt and tools take effect when you next compact.",
     if first {
         texts.push(
             Rendered::Note(Note::Mandate),
-            mandated(state, values, task, false),
+            mandated(state, values, task, None),
         );
     }
 
@@ -569,12 +569,20 @@ fn tokens(n: u64) -> String {
 
 /// The task's mandate as its first request says it, or as a carry onto a
 /// fresh root says it again (`carried`).
-fn mandated(state: &State, values: Values, task: &Task, carried: bool) -> Vec<String> {
+fn mandated(state: &State, values: Values, task: &Task, carried: Option<Local>) -> Vec<String> {
     // Max's words are a block of their own after the harness's framing,
-    // so a face shows them as he wrote them.
+    // so a face shows them as he wrote them. Carried, they are history,
+    // dated as he wrote them ([`written`]).
+    let on = carried.map_or(String::new(), |local| {
+        written(local, state.said(task.mandate.text))
+    });
     let framing = match (task.origin.clone(), task.scope) {
         (Origin::Resume { .. }, Scope::Max) if task.by.is_none() => Some(format!(
-            "[harness] Max has reopened this chat after it finished. He wrote (`{}` quotes it in a brief):",
+            "[harness] Max reopened this chat after it finished, and wrote this{on} (`{}` quotes it in a brief):",
+            label(task.mandate.text)
+        )),
+        (_, Scope::Max) if carried.is_some() => Some(format!(
+            "[harness] Max wrote this{on}, as this chat's first message (`{}` quotes it in a brief):",
             label(task.mandate.text)
         )),
         (_, Scope::Max) => Some(format!(
@@ -585,8 +593,17 @@ fn mandated(state: &State, values: Values, task: &Task, carried: bool) -> Vec<St
     };
     match framing {
         Some(framing) => vec![text(&framing), text(&said(values, task.mandate.text))],
-        None => vec![text(&mandate(state, values, task, carried))],
+        None => vec![text(&mandate(state, values, task, carried.is_some()))],
     }
+}
+
+/// When replayed words were written, ` on Sun 18 Oct 2026 10:42 NZDT`:
+/// every word a context replays from before it began (its mandate, a
+/// brief's quotes, what a compaction carries) says when it was written,
+/// so an agent cannot take it for words just sent, which come after the
+/// time and carry no date.
+fn written(local: Local, at: Option<Timestamp>) -> String {
+    at.map_or(String::new(), |at| format!(" on {}", local(at)))
 }
 
 /// What a compaction carries forward, and why.
@@ -637,8 +654,8 @@ pub enum Why {
 pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &Carry) -> Turn {
     let mut turn = Turn::default();
     if carry.why != Why::Checkpoint {
-        let said = mandated(state, values, task, true);
-        if let Some(brief) = briefing(values, task) {
+        let said = mandated(state, values, task, Some(local));
+        if let Some(brief) = briefing(state, values, local, task) {
             turn.push(Rendered::Note(Note::Brief), brief);
         }
         turn.push(Rendered::Note(Note::Mandate), said);
@@ -665,9 +682,13 @@ mandate. Your instructions show what you watch as it is now, with what you did b
         )),
         None => {}
     }
+    if carry.why != Why::Checkpoint {
+        framing.push_str(" Your mandate above is replayed from when it was written.");
+    }
     if !carry.words.is_empty() {
         framing.push_str(
-            " Max's words and your owner's messages from that work follow, as they were written.",
+            " Max's words and your owner's messages from that work follow, as they were written and dated \
+when: they are history, already part of the work you carried, not new.",
         );
     }
     if !carry.calls.is_empty() {
@@ -697,7 +718,8 @@ mandate. Your instructions show what you watch as it is now, with what you did b
         match *kept {
             Kept::Words(words) => {
                 let mut said = vec![text(&format!(
-                    "[harness] Max wrote this (`{}` quotes it in a brief):",
+                    "[harness] Earlier, Max wrote this{} (`{}` quotes it in a brief):",
+                    written(local, state.said(words)),
                     label(words)
                 ))];
                 said.extend(self::words(&values(words)));
@@ -710,7 +732,8 @@ mandate. Your instructions show what you watch as it is now, with what you did b
                 let Content::Message(message) = &delivered.delivery.content else {
                     continue;
                 };
-                let mut said = vec![text(&told(state, delivered, ""))];
+                let on = written(local, Some(delivered.at.at));
+                let mut said = vec![text(&told(state, delivered, &on))];
                 said.extend(told_words(values, message));
                 turn.push(Rendered::Delivery(id), said);
             }
@@ -736,7 +759,7 @@ mandate. Your instructions show what you watch as it is now, with what you did b
 
 /// The brief and Max's quoted words a fresh agent or a resume starts with,
 /// if its spawner gave any: a resume has quotes of its own, and no brief.
-pub fn briefing(values: Values, task: &Task) -> Option<Vec<String>> {
+pub fn briefing(state: &State, values: Values, local: Local, task: &Task) -> Option<Vec<String>> {
     if !matches!(task.origin, Origin::Fresh { .. } | Origin::Resume { .. })
         || (task.mandate.brief.is_none() && task.mandate.quotes.is_empty())
     {
@@ -750,7 +773,7 @@ pub fn briefing(values: Values, task: &Task) -> Option<Vec<String>> {
         .mandate
         .quotes
         .iter()
-        .map(|q| (*q, words(&values(*q))))
+        .map(|q| (*q, written(local, state.said(*q)), words(&values(*q))))
         .collect();
     Some(brief(said.as_deref(), &quotes))
 }

@@ -2348,7 +2348,7 @@ pub fn next(
     let mut values = Vec::new();
     let mut appends = Vec::new();
     let mut renders = Vec::new();
-    if first && let Some(brief) = render::briefing(value, task) {
+    if first && let Some(brief) = render::briefing(state, value, &local, task) {
         appends.push(user(render::blocks(&brief), &mut values));
         renders.push(Span {
             from: Rendered::Note(Note::Brief),
