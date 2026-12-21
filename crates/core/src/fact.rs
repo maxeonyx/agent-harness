@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::build::Launched;
 use crate::call::CallEvent;
@@ -211,6 +212,11 @@ pub enum Fact {
     Person(Person),
     /// Whose a session's sends, or one send's, are. Stated by Max.
     Attributed(Attributed),
+    /// A fact a later build said in a word this one lacks: kept as it was
+    /// written, stated by anyone and folded as nothing, so this build reads
+    /// a database a later one wrote ([`Batch`] says how one is told apart).
+    #[serde(skip)]
+    Unknown(Unknown),
 }
 
 impl Fact {
@@ -322,6 +328,7 @@ impl Fact {
                 name: _,
                 handles: _,
             }) => {}
+            Fact::Unknown(_) => {}
         }
         values
     }
@@ -341,10 +348,63 @@ pub struct Ignored {}
 /// changes the call made. Values travel with the facts that name them, from
 /// whoever produced the bytes (the provider's response, a remote limb's
 /// command output, Max's pasted image), into the one value store.
+///
+/// A fact that uses a word this build lacks, an enum variant a later build
+/// added at any depth, reads as [`Fact::Unknown`] and is written back as it
+/// was read, so going back a build keeps the record and folds the rest of
+/// it. A fact in words this build has that does not parse still fails the
+/// record ([`harness_substrate::Unread`]): a schema only adds words.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Batch {
     pub values: Vec<Bytes>,
+    #[serde(with = "facts")]
     pub facts: Vec<Fact>,
+}
+
+/// A fact as a later build wrote it, in a word this build lacks.
+#[derive(Clone, Debug)]
+pub struct Unknown(pub Box<RawValue>);
+
+impl PartialEq for Unknown {
+    fn eq(&self, other: &Unknown) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
+/// How a [`Batch`]'s facts read and write, each one this build lacks a
+/// word for as [`Fact::Unknown`].
+mod facts {
+    use serde::de::Error as _;
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use serde_json::value::RawValue;
+
+    use super::{Fact, Unknown};
+
+    pub fn serialize<S: Serializer>(facts: &[Fact], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(facts.len()))?;
+        for fact in facts {
+            match fact {
+                Fact::Unknown(Unknown(raw)) => seq.serialize_element(raw)?,
+                fact => seq.serialize_element(fact)?,
+            }
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Fact>, D::Error> {
+        let raws = Vec::<Box<RawValue>>::deserialize(deserializer)?;
+        (raws.into_iter())
+            .map(|raw| match serde_json::from_str(raw.get()) {
+                Ok(fact) => Ok(fact),
+                // How serde names a variant its enum lacks, at any depth.
+                Err(why) if why.to_string().starts_with("unknown variant") => {
+                    Ok(Fact::Unknown(Unknown(raw)))
+                }
+                Err(why) => Err(D::Error::custom(why)),
+            })
+            .collect()
+    }
 }
 
 /// Why the brain refuses a fact, because accepting it would break the model:

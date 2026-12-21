@@ -109,6 +109,9 @@ pub use reading::Refused;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     last: Option<Seq>,
+    /// How many facts a later build said in words this build lacks, kept
+    /// and folded as nothing ([`Fact::Unknown`]).
+    unknown: u64,
     launch: Option<(Mark, Launched)>,
     /// When the current launch must have exited, once it is shutting down.
     shutdown: Option<Timestamp>,
@@ -1048,6 +1051,7 @@ impl State {
                 self.faces.insert(*replica);
             }
             Fact::Seen(_) => {}
+            Fact::Unknown(_) => self.unknown += 1,
             // A sign-in may be another account, whose limit is its own: if
             // it is limited too, its first refused request says so again.
             Fact::SignedIn => {
@@ -1108,6 +1112,10 @@ impl State {
     /// own scope, his presence, and the
     /// definitions of roles and limbs; never what a model or a limb did.
     fn authorised(&self, by: &Author, fact: &Fact) -> bool {
+        // Who may say it is the later build's rule, which this one lacks.
+        if let Fact::Unknown(_) = fact {
+            return true;
+        }
         let brains = |limb: LimbId| self.runs(limb) == Some(Runs::Brain);
         if let Fact::Reading(_)
         | Fact::Sweep(_)
@@ -1235,7 +1243,7 @@ impl State {
                 Fact::Call(_, CallEvent::Abandon | CallEvent::Backgrounded) => true,
                 Fact::Focus(_) | Fact::Seen(_) | Fact::Draft(..) => true,
                 Fact::Page(..) | Fact::Feedback(..) => false,
-                Fact::Role(_) | Fact::Limb(_) | Fact::Ranking(_) => true,
+                Fact::Role(_) | Fact::Limb(_) | Fact::Ranking(_) | Fact::Unknown(_) => true,
                 Fact::Launched(_)
                 | Fact::Shutdown { .. }
                 | Fact::SignedIn
@@ -2596,6 +2604,12 @@ impl State {
     /// The last position folded.
     pub fn last(&self) -> Option<Seq> {
         self.last
+    }
+
+    /// How many facts folded as nothing because a later build said them in
+    /// words this build lacks ([`Fact::Unknown`]).
+    pub fn unknown(&self) -> u64 {
+        self.unknown
     }
 
     /// The brain process writing now, and where it began.
