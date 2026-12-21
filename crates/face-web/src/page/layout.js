@@ -1022,72 +1022,68 @@ const alike = (a, b) => {
   return true;
 };
 
-// The list `now` as it crosses after `was` (the list that crossed last,
-// or null for none), each item known by its `key`: `{put, gone}`, the items
-// new or `changed` from the one of their key as `[i, item]`, `i` the item's
-// index in `now`, and the keys of those gone; or, when the items that
-// stayed changed order, every key in order (`keys`) in place of `gone`.
-// Nothing changed when `put` and `gone` are empty and `keys` undefined.
+// The list `now` as it crosses after `was` (the list that crossed last),
+// each item known by its `key`: `{put, gone}`, the items new or `changed`
+// from the one of their key as `[i, item]`, `i` the item's index in `now`,
+// and the keys of those gone; or, when the items that stayed changed order,
+// every key in order (`keys`) in place of `gone`. Nothing changed when
+// `put` and `gone` are empty and there are no `keys`.
 function listed(was, now, key, changed) {
-  const all = (by) => ({ put: [...now.entries()].filter(([, n]) => changed(n, was?.[by?.get(key(n))])), gone: [], keys: now.map(key) });
-  if (!was) return all(null);
   const put = [];
   let by = null, kept = null, j = 0;
   for (let i = 0; i < now.length; i++) {
     const n = now[i], k = key(n);
-    if (!was[j] || key(was[j]) !== k) {
+    if (j === was.length || key(was[j]) !== k) {
       // An item came or left: index both, and pass over those gone.
-      by ??= new Map(was.map((v, at) => [key(v), at]));
+      by ??= new Map(was.map((w) => [key(w), w]));
       kept ??= new Set(now.map(key));
       while (j < was.length && !kept.has(key(was[j]))) j++;
     }
-    const w = was[j] && key(was[j]) === k ? was[j++] : null;
-    if (!w && by.has(k)) return all(by);
-    if (changed(n, w)) put.push([i, n]);
+    const w = j < was.length && key(was[j]) === k ? was[j++] : null;
+    if (!w && by.has(k)) return { put: [...now.entries()].filter(([, n]) => !by.has(key(n)) || changed(n, by.get(key(n)))), gone: [], keys: now.map(key) };
+    if (!w || changed(n, w)) put.push([i, n]);
   }
-  return { put, gone: (kept ? was.filter((v) => !kept.has(key(v))) : was.slice(j)).map(key), keys: undefined };
+  return { put, gone: (kept ? was.filter((w) => !kept.has(key(w))) : was.slice(j)).map(key) };
 }
 
 // The list heard from `listed`, after `was` (the list heard last).
 function relisted(was, { put, gone, keys }, key) {
-  const at = new Map(put);
   if (keys) {
-    const old = new Map(was?.map((w) => [key(w), w])), by = new Map(put.map(([, n]) => [key(n), n]));
-    return keys.map((k) => by.get(k) ?? old.get(k));
+    const by = new Map([...was, ...put.map(([, n]) => n)].map((n) => [key(n), n]));
+    return keys.map((k) => by.get(k));
   }
-  const left = new Set(gone), stay = was.filter((w) => !left.has(key(w))), now = [];
+  const at = new Map(put), left = new Set(gone), stay = was.filter((w) => !left.has(key(w))), now = [];
   for (let i = 0, j = 0; j < stay.length || at.has(i); i++) {
     const n = at.get(i);
-    if (!n) now.push(stay[j++]);
-    else { if (stay[j] && key(stay[j]) === key(n)) j++; now.push(n); }
+    if (n && !(j < stay.length && key(stay[j]) === key(n))) now.push(n);
+    else { now.push(n ?? stay[j]); j++; }
   }
   return now;
 }
 
 // A project's nodes as told to its worker after those told last (`was`), and
 // heard there.
-const id = (n) => n.id, first = (p) => p[0];
-export const toldInput = (was, ns) => listed(was, ns, id, (n, w) => !w || (w !== n && !alike(n, w)));
-export const heardInput = (was, told) => relisted(was, told, id);
+const byId = (n) => n.id, byKey = (p) => p[0];
+export const toldInput = (was, ns) => listed(was, ns, byId, (n, w) => n !== w && !alike(n, w));
+export const heardInput = (was, told) => relisted(was, told, byId);
 
 // The layout `l` (`project`'s) as sent after `was` (the one sent last, or
 // null for none, and then `whole`): its extent, the dots whose place is a
 // new object (`project` keeps a dot's while it stays) and those gone, and
 // its lines as `listed`, a line changed when it is a new object.
 export function sentLayout(was, l) {
-  const { x0, x1, y0, y1 } = l, at = [], gone = [];
-  for (const [id, q] of l.at) if (was?.at.get(id) !== q) at.push([id, q]);
-  if (was) for (const id of was.at.keys()) if (!l.at.has(id)) gone.push(id);
-  return { whole: !was, x0, x1, y0, y1, at, gone, lines: listed(was?.lines, l.lines, first, (p, w) => !w || p[1] !== w[1]) };
+  const { x0, x1, y0, y1 } = l, at = [...l.at].filter(([id, q]) => was?.at.get(id) !== q);
+  const gone = was ? [...was.at.keys()].filter((id) => !l.at.has(id)) : [];
+  return { whole: !was, x0, x1, y0, y1, at, gone, lines: listed(was?.lines ?? [], l.lines, byKey, (p, w) => p[1] !== w[1]) };
 }
 
-// The layout heard from `sentLayout`, after `was` (the one heard last): a
-// new object, `was` as it was.
-export function heardLayout(was, d) {
-  const base = d.whole ? null : was, at = new Map(base?.at);
-  for (const id of d.gone) at.delete(id);
-  for (const [id, q] of d.at) at.set(id, q);
-  return { at, y0: d.y0, lines: relisted(base?.lines, d.lines, first), x0: d.x0, x1: d.x1, y1: d.y1 };
+// The layout heard from `sentLayout`, after `was` (the one heard last,
+// which stays as it was).
+export function heardLayout(was, { whole, x0, x1, y0, y1, at, gone, lines }) {
+  const places = new Map(whole ? [] : was.at);
+  for (const id of gone) places.delete(id);
+  for (const [id, q] of at) places.set(id, q);
+  return { at: places, y0, lines: relisted(whole ? [] : was.lines, lines, byKey), x0, x1, y1 };
 }
 
 // How many of a layout's dots and lines `sentLayout`'s `d` carried.

@@ -25,9 +25,9 @@ onmessage = (e) => {
     return;
   }
   const { id, whole } = e.data;
-  if (!held.has(id)) held.set(id, { composer: new Composer(), told: null, sent: null });
+  if (!held.has(id)) held.set(id, { composer: new Composer(), told: [], sent: null });
   const h = held.get(id);
-  if (whole) h.told = h.sent = null;
+  if (whole) Object.assign(h, { told: [], sent: null });
   h.told = heardInput(h.told, e.data);
   const laid = project(h.told, h.composer);
   if (laid.misplaced.length) postMessage({ toldMisplaced: `${laid.misplaced.length} dots, the first ${laid.misplaced[0]}` });

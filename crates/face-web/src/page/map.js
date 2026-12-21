@@ -652,7 +652,7 @@ function lay(id, r, quiet = false) {
   for (let i = 0; i < POOL; i++) workers[i] ??= worker(i);
   const size = r.ns.length, s = r.s && workers.includes(r.s) ? r.s : workers.reduce((a, b) => (b.size < a.size ? b : a));
   const whole = s !== r.s || !r.told, v = r.v, t0 = performance.now();
-  const told = whole ? { whole, quiet, ...toldInput(null, r.ns) } : (r.d ?? toldInput(r.told, r.ns));
+  const told = whole ? { whole, quiet, ...toldInput([], r.ns) } : (r.d ?? toldInput(r.told, r.ns));
   Object.assign(r, { s, told: r.ns, d: null, asked: v });
   r.landing = new Promise((ok, no) => s.jobs.push({ size, no, ok: (d) => {
     if (quiet) return ok(r.l);
