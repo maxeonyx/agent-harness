@@ -651,7 +651,7 @@ async function folding(t, probe) {
   await press("Shift", 16);
   await wait(3000);
   budget("card-shown", (await row(hidden.id)).unshown ? 1 : 0, "tasks", 0);
-  const took = await promisify(execFile)(await drive("bin", "act"), [port(), "shown", "0123456789abcdef.1.0"]).then((r) => r.stdout.trim(), (e) => `${e.stdout ?? ""}${e.stderr ?? ""}`.trim());
+  const took = await promisify(execFile)(await drive("bin", "act"), [port(), "shown", "0123456789abcdef.1.0"]).then((r) => r.stdout.trim().split("\n").pop(), (e) => `${e.stdout ?? ""}${e.stderr ?? ""}`.trim());
   if (took !== "included") console.log(`  a Shown of a task the brain doesn't hold: ${took}`);
   budget("shown-unknown", took === "included" ? 0 : 1, "records", 0);
 
