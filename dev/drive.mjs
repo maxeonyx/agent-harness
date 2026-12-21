@@ -354,14 +354,17 @@ function detached([program, ...args], env, log) {
 
 // The brain and everything of its ended. It fails, naming each, on a
 // defunct child of any of its processes, a process that had to be killed
-// for not ending when asked, and trouble in its log.
+// for not ending when asked, and trouble in its log. With `--wipe` it
+// prints the log's trouble rather than failing on it: a demo wipes the
+// brain an earlier run left, whose trouble is that run's, not this one's.
 async function down(brain, wipe) {
   const wrong = await defunct(brain);
   systemctl("stop", brain.unit);
   wrong.push(...end(brain).map((line) => `left behind: ${line}`));
   const found = trouble(brain);
+  if (found.length > 0 && wipe) console.error(`brain ${brain.name}, wiped: ${saidInLog(brain, found)}`);
+  else if (found.length > 0) wrong.push(saidInLog(brain, found));
   if (wipe) fs.rmSync(brain.dir, { recursive: true, force: true });
-  if (found.length > 0) wrong.push(saidInLog(brain, found));
   if (wrong.length > 0) fail(`brain ${brain.name} went down, but:\n${wrong.join("\n")}`);
 }
 
