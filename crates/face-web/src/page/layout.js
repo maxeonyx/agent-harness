@@ -454,19 +454,29 @@ function bag(life, i) {
 // function of besides its ends' places and shapes (the dots' `at` and
 // `dot`): its kind as last laid (`was`), whose line it is (`own`), its
 // width (`w`), and the x and y of each row it crosses (`sk`); its ports
-// (`a`, `b`), its points and widths (`P`, `W`), their box and segments in
-// the grid, its crossings by
-// the line they are with (`cross`), its `gaps` and their boxes (`bands`,
+// (`a`, `b`), its points (`P`, x and y in turn) and widths (`W`), their
+// box and runs in the grid, its crossings by the line they are with (`cross`), its `gaps` and their boxes (`bands`,
 // `reach`), the lines it can't share a sheet with (`clash`), its `sheet`,
 // and the edge as laid out (`out`).
 class Lines {
   constructor() {
     this.E = [];
-    this.grid = new Map();  // cell -> the segments in it
-    this.placed = 0;        // how many segments the grid holds
+    this.grid = new Map();  // cell -> the runs in it, by number
+    this.placed = 0;        // how many runs the grid holds
     this.gone = 0;          // how many of them are of lines taken out
-    this.stamp = 0;         // the last segment looked for crossings from
     this.epoch = 0;
+    // The runs, by number: a run is the segments of one line (`line`,
+    // from its point `j0` to `j1`) that touch one cell (`at`), with the box
+    // round them (`box`, 4 each) and whether its line is gone (`out`); the
+    // numbers free to take again, and those to free once no cell holds them.
+    this.line = [];
+    this.j0 = new Int32Array(1024);
+    this.j1 = new Int32Array(1024);
+    this.at = new Float64Array(1024);
+    this.box = new Float64Array(4096);
+    this.out = new Uint8Array(1024);
+    this.free = [];
+    this.freed = [];
   }
 
   lay(order, present) {
@@ -474,7 +484,7 @@ class Lines {
     for (const v of order) {
       for (const d of v.deps) {
         let e = v.lines.get(d.id);
-        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), segs: [], cross: new Map(), gaps: [], bands: [], reach: null, clash: new Set(), out: null, kind: "", top: 0, foot: 0, a: null, b: null, own: null, w: 0, was: "", moved: true, P: null, W: null, box: null, i: 0, epoch: 0, crossed: false, clashed: false, sheet: undefined }));
+        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), runs: NONE, cross: new Map(), gaps: [], bands: [], reach: null, clash: new Set(), out: null, kind: "", top: 0, foot: 0, a: null, b: null, own: null, w: 0, was: "", moved: true, P: null, W: null, box: null, i: 0, epoch: 0, crossed: false, clashed: false, sheet: undefined }));
         e.epoch = epoch; e.i = E.length;
         E.push(e);
       }
@@ -564,33 +574,65 @@ class Lines {
     if (e.v.lines.get(e.d.id) === e) e.v.lines.delete(e.d.id);
   }
 
-  // A line's segments into every cell of 24 px their boxes touch, so a
-  // crossing is looked for only between segments sharing one. A line taken
-  // out leaves its segments where they are, marked gone, and a cell drops
-  // its gone ones once they are half of it.
+  // A line into every cell of 24 px its segments' boxes touch, as a run
+  // per cell, so a crossing is looked for only between segments sharing
+  // one. A line taken out leaves its runs where they are, marked gone, and
+  // the cells drop gone ones once they are half of them.
   place(e) {
-    e.segs = [];
-    for (let j = 1; j < e.P.length; j++) {
-      const s = { e, j, a: e.P[j - 1], b: e.P[j], gone: false, seen: 0, cells: 0 };
-      e.segs.push(s);
-      cells(s, (c) => { const g = this.grid.get(c); if (g) g.push(s); else this.grid.set(c, [s]); s.cells++; });
-      this.placed += s.cells;
+    const P = e.P, n = P.length / 2 - 1, grid = this.grid, mine = new Map();
+    for (let j = 1; j <= n; j++) {
+      const ax = P[2 * j - 2], ay = P[2 * j - 1], bx = P[2 * j], by = P[2 * j + 1];
+      const x0 = Math.min(ax, bx), y0 = Math.min(ay, by), x1 = Math.max(ax, bx), y1 = Math.max(ay, by);
+      const cx1 = Math.floor(x1 / CELL), cy1 = Math.floor(y1 / CELL), cy0 = Math.floor(y0 / CELL);
+      for (let cx = Math.floor(x0 / CELL); cx <= cx1; cx++)
+        for (let cy = cy0; cy <= cy1; cy++) {
+          const c = cell(cx, cy);
+          let r = mine.get(c);
+          if (r === undefined) {
+            r = this.take();
+            mine.set(c, r);
+            this.line[r] = e; this.j0[r] = j; this.at[r] = c; this.out[r] = 0;
+            this.box[4 * r] = x0; this.box[4 * r + 1] = y0; this.box[4 * r + 2] = x1; this.box[4 * r + 3] = y1;
+            const g = grid.get(c);
+            if (g) g.push(r); else grid.set(c, [r]);
+          } else {
+            const B = this.box;
+            B[4 * r] = Math.min(B[4 * r], x0); B[4 * r + 1] = Math.min(B[4 * r + 1], y0); B[4 * r + 2] = Math.max(B[4 * r + 2], x1); B[4 * r + 3] = Math.max(B[4 * r + 3], y1);
+          }
+          this.j1[r] = j;
+        }
     }
+    e.runs = Int32Array.from(mine.values());
+    this.placed += e.runs.length;
+  }
+  // A run's number: a free one, or a new one, the tables grown to hold it.
+  take() {
+    if (this.free.length) return this.free.pop();
+    const r = this.line.length;
+    if (r === this.j0.length) {
+      const grow = (a) => { const b = new a.constructor(2 * a.length); b.set(a); return b; };
+      this.j0 = grow(this.j0); this.j1 = grow(this.j1); this.at = grow(this.at); this.box = grow(this.box); this.out = grow(this.out);
+    }
+    this.line.push(null);
+    return r;
   }
   unplace(e) {
-    for (const s of e.segs) { s.gone = true; this.gone += s.cells; }
-    e.segs = [];
+    for (const r of e.runs) { this.out[r] = 1; this.line[r] = null; this.freed.push(r); }
+    this.gone += e.runs.length;
+    e.runs = NONE;
   }
-  // Each cell without its gone segments, once they are half of those
-  // placed.
+  // Each cell without its gone runs, once they are half of those placed;
+  // their numbers then free.
   sweep() {
     if (this.gone * 2 < this.placed) return;
     let placed = 0;
     for (const [c, g] of this.grid) {
       let n = 0;
-      for (const s of g) if (!s.gone) g[n++] = s;
+      for (const s of g) if (!this.out[s]) g[n++] = s;
       if (n) { g.length = n; placed += n; } else this.grid.delete(c);
     }
+    for (const s of this.freed) this.free.push(s);
+    this.freed.length = 0;
     this.gone = 0;
     this.placed = placed;
   }
@@ -604,34 +646,58 @@ class Lines {
   // line first by name first, so of two crossings 4 px apart (where a
   // line's segments meet) the same one is kept however it was found.
   crossings(e, regap) {
-    const by = new Map();
-    for (const s of e.segs) {
-      const stamp = ++this.stamp;
-      cells(s, (c) => {
-        for (const t of this.grid.get(c)) {
-          const f = t.e;
-          if (t.gone || t.seen === stamp || f === e || f.crossed || f.own === e.own) continue;
-          t.seen = stamp;
-          const pairs = by.get(f);
-          if (pairs) pairs.push(e.key < f.key ? [s, t] : [t, s]); else by.set(f, [e.key < f.key ? [s, t] : [t, s]]);
+    const by = new Map(), { grid, line, out, j0, j1, box } = this, P = e.P;
+    for (const R of e.runs) {
+      const c = this.at[R], rx0 = box[4 * R], ry0 = box[4 * R + 1], rx1 = box[4 * R + 2], ry1 = box[4 * R + 3];
+      for (const Q of grid.get(c)) {
+        if (out[Q]) continue;
+        const f = line[Q];
+        if (f === e || f.crossed || f.own === e.own) continue;
+        if (rx1 < box[4 * Q] || box[4 * Q + 2] < rx0 || ry1 < box[4 * Q + 1] || box[4 * Q + 3] < ry0) continue;
+        const F = f.P, first = e.key < f.key;
+        let pairs = by.get(f);
+        for (let s = j0[R]; s <= j1[R]; s++) {
+          const ax = P[2 * s - 2], ay = P[2 * s - 1], bx = P[2 * s], by_ = P[2 * s + 1];
+          const sx0 = Math.min(ax, bx), sy0 = Math.min(ay, by_), sx1 = Math.max(ax, bx), sy1 = Math.max(ay, by_);
+          for (let t = j0[Q]; t <= j1[Q]; t++) {
+            const cx = F[2 * t - 2], cy = F[2 * t - 1], dx = F[2 * t], dy = F[2 * t + 1];
+            const tx0 = Math.min(cx, dx), ty0 = Math.min(cy, dy), tx1 = Math.max(cx, dx), ty1 = Math.max(cy, dy);
+            if (sx1 < tx0 || tx1 < sx0 || sy1 < ty0 || ty1 < sy0) continue;
+            // Each pair once: in the cell where their boxes' overlap starts.
+            if (cell(Math.floor(Math.max(sx0, tx0) / CELL), Math.floor(Math.max(sy0, ty0) / CELL)) !== c) continue;
+            if (!pairs) by.set(f, (pairs = []));
+            if (first) pairs.push(s, t); else pairs.push(t, s);
+          }
         }
-      });
+      }
     }
     for (const [f, pairs] of by) {
-      pairs.sort((p, q) => p[0].j - q[0].j || p[1].j - q[1].j);
-      const seen = new Set(), cs = [];
-      for (const [A, B] of pairs) {
-        const p = meet(A.a, A.b, B.a, B.b);
-        if (!p) continue;
-        const ea = A.e, eb = B.e, shared = [ea.v, ea.d].filter((n) => n === eb.v || n === eb.d);
-        if (shared.some((n) => Math.hypot(p[0] - n.x, p[1] - n.y) < (n.n.big ? 24 : n.n.r + 10))) continue;
-        const key = `${Math.round(p[0] / 4)}:${Math.round(p[1] / 4)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const ang = angle(A, B);
+      // The pairs in order along the first line, then the second.
+      const [ea, eb] = e.key < f.key ? [e, f] : [f, e], PA = ea.P, PB = eb.P, n = pairs.length / 2, order = new Array(n);
+      for (let i = 0; i < n; i++) order[i] = i;
+      order.sort((p, q) => pairs[2 * p] - pairs[2 * q] || pairs[2 * p + 1] - pairs[2 * q + 1]);
+      const near = [], cs = [];
+      for (const i of order) {
+        const A = pairs[2 * i], B = pairs[2 * i + 1];
+        const px = PA[2 * A - 2], py = PA[2 * A - 1], qx = PA[2 * A], qy = PA[2 * A + 1];
+        const rx = PB[2 * B - 2], ry = PB[2 * B - 1], sx = PB[2 * B], sy = PB[2 * B + 1];
+        const d = (qx - px) * (sy - ry) - (qy - py) * (sx - rx);
+        if (!d) continue;
+        const t = ((rx - px) * (sy - ry) - (ry - py) * (sx - rx)) / d, u = ((rx - px) * (qy - py) - (ry - py) * (qx - px)) / d;
+        if (!(t >= 0 && t <= 1 && u >= 0 && u <= 1)) continue;
+        const x = px + t * (qx - px), y = py + t * (qy - py);
+        if ((ea.v === eb.v || ea.v === eb.d) && apex(ea.v, x, y)) continue;
+        if ((ea.d === eb.v || ea.d === eb.d) && apex(ea.d, x, y)) continue;
+        const kx = Math.round(x / 4), ky = Math.round(y / 4);
+        let again = false;
+        for (let k = 0; k < near.length; k += 2) if (near[k] === kx && near[k + 1] === ky) again = true;
+        if (again) continue;
+        near.push(kx, ky);
+        const ux = qx - px, uy = qy - py, vx = sx - rx, vy = sy - ry;
+        const ang = Math.atan2(Math.abs(ux * vy - uy * vx), Math.abs(ux * vx + uy * vy));
         if (ang < STEEP) continue;
-        const [o, u] = slope(A) <= slope(B) ? [A, B] : [B, A];
-        cs.push({ over: o.e, under: u.e, at: p, seg: o.j, angle: ang });
+        const first = Math.abs(ux / (uy || 1e-9)) <= Math.abs(vx / (vy || 1e-9));
+        cs.push({ over: first ? ea : eb, under: first ? eb : ea, at: [x, y], seg: first ? A : B, angle: ang });
       }
       if (!cs.length) continue;
       e.cross.set(f, cs); f.cross.set(e, cs);
@@ -639,6 +705,8 @@ class Lines {
     }
   }
 }
+// Whether a crossing at x, y is too near a node both its lines end at.
+const apex = (n, x, y) => Math.hypot(x - n.x, y - n.y) < (n.n.big ? 24 : n.n.r + 10);
 
 // Rows' y from the top: each row as tall as its tallest node plus 17, and
 // apart enough that no line between two rows runs flatter than FLAT. A
@@ -721,19 +789,18 @@ function taper(s, L, w) {
 // never swings past them (monotone cubic, Fritsch-Butland). It leaves and
 // arrives at its ports' slopes.
 function route(e) {
-  const { v, d, sk } = e;
-  const p = [e.a ? e.a.p : edge(d, [0, 1], TUCK)];
-  for (let i = 0; i < sk.length; i += 2) p.push([sk[i], sk[i + 1]]);
-  p.push(e.b ? e.b.p : edge(v, [0, -1], TUCK));
-  e.P = curve(p, e.a?.k ?? 0, e.b?.k ?? 0);
-  e.box = box(e.P, LIFE);
+  const { v, d, sk } = e, n = sk.length / 2 + 2, p = new Float64Array(2 * n);
+  const a = e.a ? e.a.p : edge(d, [0, 1], TUCK), b = e.b ? e.b.p : edge(v, [0, -1], TUCK);
+  p[0] = a[0]; p[1] = a[1]; p.set(sk, 2); p[2 * n - 2] = b[0]; p[2 * n - 1] = b[1];
+  const P = (e.P = curve(p, e.a?.k ?? 0, e.b?.k ?? 0)), m = P.length / 2;
+  e.box = box(P, LIFE);
   const w = e.w;
   if (e.kind === "branch" || ((e.kind === "life" || (e.kind === "grow" && v.n.fork)) && w === LIFE)) { e.W = null; return; }
-  if (e.kind === "life") { e.W = e.P.map(() => w); return; }
-  const len = [0];
-  for (let i = 1; i < e.P.length; i++) len[i] = len[i - 1] + Math.hypot(e.P[i][0] - e.P[i - 1][0], e.P[i][1] - e.P[i - 1][1]);
-  const Lt = len.at(-1) || 1;
-  e.W = len.map((s) => (e.kind === "grow" ? taper(s, Lt, w) : taper(Lt - s, Lt, w)));
+  if (e.kind === "life") { e.W = new Float64Array(m).fill(w); return; }
+  const W = (e.W = new Float64Array(m));
+  for (let i = 1; i < m; i++) W[i] = W[i - 1] + Math.hypot(P[2 * i] - P[2 * i - 2], P[2 * i + 1] - P[2 * i - 1]);
+  const Lt = W[m - 1] || 1, grow = e.kind === "grow";
+  for (let i = 0; i < m; i++) W[i] = grow ? taper(W[i], Lt, w) : taper(Lt - W[i], Lt, w);
 }
 // x of y through points p, top down, leaving at slope k0 and arriving at
 // k1, sampled each 6 px or so; a straight stretch stays two points. Inside,
@@ -742,47 +809,46 @@ function route(e) {
 // never overshoots; an end's slope is its port's, but at most three times
 // its stretch's where they lean the same way.
 function curve(p, k0, k1) {
-  const n = p.length - 1, h = [], m = [];
-  for (let i = 0; i < n; i++) { h[i] = Math.max(p[i + 1][1] - p[i][1], 1e-6); m[i] = (p[i + 1][0] - p[i][0]) / h[i]; }
+  const n = p.length / 2 - 1, h = new Float64Array(n), m = new Float64Array(n), t = new Float64Array(n + 1), S = new Int32Array(n);
+  for (let i = 0; i < n; i++) { h[i] = Math.max(p[2 * i + 3] - p[2 * i + 1], 1e-6); m[i] = (p[2 * i + 2] - p[2 * i]) / h[i]; }
   const end = (k, s) => (k * s > 0 && Math.abs(k) > 3 * Math.abs(s) ? 3 * s : k);
-  const t = p.map((_, i) => {
-    if (i === 0) return end(k0, m[0]);
-    if (i === n) return end(k1, m[n - 1]);
-    const [a, b] = [m[i - 1], m[i]];
-    return a * b <= 0 ? 0 : (3 * (h[i - 1] + h[i])) / ((2 * h[i] + h[i - 1]) / a + (h[i] + 2 * h[i - 1]) / b);
-  });
-  const P = [p[0]];
+  for (let i = 0; i <= n; i++) {
+    if (i === 0) t[i] = end(k0, m[0]);
+    else if (i === n) t[i] = end(k1, m[n - 1]);
+    else { const a = m[i - 1], b = m[i]; t[i] = a * b <= 0 ? 0 : (3 * (h[i - 1] + h[i])) / ((2 * h[i] + h[i - 1]) / a + (h[i] + 2 * h[i - 1]) / b); }
+  }
+  let points = 1;
   for (let i = 0; i < n; i++) {
-    const [x0, y0] = p[i], [x1, y1] = p[i + 1];
-    const S = Math.abs(t[i] - m[i]) + Math.abs(t[i + 1] - m[i]) < 1e-9 ? 1 : Math.max(2, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 6));
-    for (let j = 1; j <= S; j++) {
-      const s = j / S, s2 = s * s, s3 = s2 * s;
-      P.push([(2 * s3 - 3 * s2 + 1) * x0 + (s3 - 2 * s2 + s) * h[i] * t[i] + (3 * s2 - 2 * s3) * x1 + (s3 - s2) * h[i] * t[i + 1], y0 + (y1 - y0) * s]);
+    S[i] = Math.abs(t[i] - m[i]) + Math.abs(t[i + 1] - m[i]) < 1e-9 ? 1 : Math.max(2, Math.ceil(Math.hypot(p[2 * i + 2] - p[2 * i], p[2 * i + 3] - p[2 * i + 1]) / 6));
+    points += S[i];
+  }
+  const P = new Float64Array(2 * points);
+  P[0] = p[0]; P[1] = p[1];
+  for (let i = 0, k = 2; i < n; i++) {
+    const x0 = p[2 * i], y0 = p[2 * i + 1], x1 = p[2 * i + 2], y1 = p[2 * i + 3];
+    for (let j = 1; j <= S[i]; j++, k += 2) {
+      const s = j / S[i], s2 = s * s, s3 = s2 * s;
+      P[k] = (2 * s3 - 3 * s2 + 1) * x0 + (s3 - 2 * s2 + s) * h[i] * t[i] + (3 * s2 - 2 * s3) * x1 + (s3 - s2) * h[i] * t[i + 1];
+      P[k + 1] = y0 + (y1 - y0) * s;
     }
   }
   return P;
 }
 
 // ─── Crossings ─────────────────────────────────────────────────────────────
-// The cells of 24 px a segment's box touches, each as one number: exact
-// within 786k px of the origin; past that, cells share a number, which
-// costs only pairs to test.
-function cells({ a, b }, f) {
-  const CELL = 24;
-  for (let cx = Math.floor(Math.min(a[0], b[0]) / CELL); cx <= Math.floor(Math.max(a[0], b[0]) / CELL); cx++)
-    for (let cy = Math.floor(Math.min(a[1], b[1]) / CELL); cy <= Math.floor(Math.max(a[1], b[1]) / CELL); cy++) f((cx + 32768) * 65536 + (cy + 32768));
-}
-const slope = (s) => Math.abs((s.b[0] - s.a[0]) / (s.b[1] - s.a[1] || 1e-9));
-const angle = (s, t) => {
-  const u = [s.b[0] - s.a[0], s.b[1] - s.a[1]], v = [t.b[0] - t.a[0], t.b[1] - t.a[1]];
-  return Math.atan2(Math.abs(u[0] * v[1] - u[1] * v[0]), Math.abs(u[0] * v[0] + u[1] * v[1]));
-};
-function meet(p, q, r, s) {
-  const d = (q[0] - p[0]) * (s[1] - r[1]) - (q[1] - p[1]) * (s[0] - r[0]);
-  if (!d) return null;
-  const t = ((r[0] - p[0]) * (s[1] - r[1]) - (r[1] - p[1]) * (s[0] - r[0])) / d;
-  const u = ((r[0] - p[0]) * (q[1] - p[1]) - (r[1] - p[1]) * (q[0] - p[0])) / d;
-  return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])] : null;
+// The grid's cells, 24 px square, each as one number: exact within 786k px
+// of the origin; past that, cells share a number, which costs only pairs
+// to test.
+const CELL = 24;
+const cell = (cx, cy) => (cx + 32768) * 65536 + (cy + 32768);
+const NONE = new Int32Array(0);
+// Whether segment pq meets segment rs, each given by its ends' x and y.
+function meets(px, py, qx, qy, rx, ry, sx, sy) {
+  const d = (qx - px) * (sy - ry) - (qy - py) * (sx - rx);
+  if (!d) return false;
+  const t = ((rx - px) * (sy - ry) - (ry - py) * (sx - rx)) / d;
+  const u = ((rx - px) * (qy - py) - (ry - py) * (qx - px)) / d;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
 }
 
 // A line's gaps: for each crossing it is under, the over line near there
@@ -805,21 +871,22 @@ function gaps(e) {
 // shallowest that has a gap; SPAN is twice that, room for them to bend.
 const SPAN = 2 * (LIFE + GAP) / Math.sin(STEEP);
 function near(e, { at, seg }) {
-  const w = (i) => e.W?.[i] ?? LIFE, [a, b] = [e.P[seg - 1], e.P[seg]];
-  const t = Math.hypot(at[0] - a[0], at[1] - a[1]) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
-  const mid = [...at, w(seg - 1) + t * (w(seg) - w(seg - 1))];
+  const P = e.P, n = P.length / 2, w = (i) => (e.W ? e.W[i] : LIFE);
+  const t = Math.hypot(at[0] - P[2 * seg - 2], at[1] - P[2 * seg - 1]) / (Math.hypot(P[2 * seg] - P[2 * seg - 2], P[2 * seg + 1] - P[2 * seg - 1]) || 1);
+  const mid = [at[0], at[1], w(seg - 1) + t * (w(seg) - w(seg - 1))];
   const walk = (i, step) => {
     const out = [];
     let p = mid, s = 0;
-    for (; i >= 0 && i < e.P.length; i += step) {
-      const q = [...e.P[i], w(i)], d = Math.hypot(q[0] - p[0], q[1] - p[1]);
-      if (s + d >= SPAN) return [...out, p.map((v, k) => v + ((SPAN - s) / d) * (q[k] - v))];
+    for (; i >= 0 && i < n; i += step) {
+      const q = [P[2 * i], P[2 * i + 1], w(i)], d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (s + d >= SPAN) { out.push(p.map((v, k) => v + ((SPAN - s) / d) * (q[k] - v))); return out; }
       out.push(q); s += d; p = q;
     }
     return out;
   };
-  const Q = [...walk(seg - 1, -1).reverse(), mid, ...walk(seg, 1)];
-  return { P: Q.map(([x, y]) => [x, y]), W: e.W && Q.map((q) => q[2]) };
+  const Q = [...walk(seg - 1, -1).reverse(), mid, ...walk(seg, 1)], QP = new Float64Array(2 * Q.length);
+  Q.forEach((q, i) => { QP[2 * i] = q[0]; QP[2 * i + 1] = q[1]; });
+  return { P: QP, W: e.W && Float64Array.from(Q, (q) => q[2]) };
 }
 // Each line under others is on a sheet, the page's one mask for all of a
 // sheet's bands: the first sheet where none of its bands touches another
@@ -828,57 +895,77 @@ function near(e, { at, seg }) {
 // touches line j.
 const box = (P, r) => {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const [x, y] of P) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  for (let i = 0; i < P.length; i += 2) { x0 = Math.min(x0, P[i]); y0 = Math.min(y0, P[i + 1]); x1 = Math.max(x1, P[i]); y1 = Math.max(y1, P[i + 1]); }
   return [x0 - r, y0 - r, x1 + r, y1 + r];
 };
 const apart = (a, b) => a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
 function touches(i, j) {
   if (apart(i.reach, j.box)) return false;
-  return i.gaps.some((g, n) => {
-    if (apart(i.bands[n], j.box)) return false;
-    const P = j.P;
-    for (let m = 1; m < P.length; m++) {
-      const c = P[m - 1], q = P[m];
-      if (apart(i.bands[n], [Math.min(c[0], q[0]), Math.min(c[1], q[1]), Math.max(c[0], q[0]), Math.max(c[1], q[1])])) continue;
-      for (let k = 1; k < g.P.length; k++) {
-        const a = g.P[k - 1], p = g.P[k], r = Math.max(g.W?.[k - 1] ?? LIFE, g.W?.[k] ?? LIFE) / 2 + GAP + LIFE / 2;
-        if (meet(a, p, c, q) || close(c, q, a, r) || close(c, q, p, r) || close(a, p, c, r) || close(a, p, q, r)) return true;
+  const P = j.P;
+  for (let n = 0; n < i.gaps.length; n++) {
+    const g = i.gaps[n], B = i.bands[n], Q = g.P, W = g.W;
+    if (apart(B, j.box)) continue;
+    for (let m = 2; m < P.length; m += 2) {
+      const cx = P[m - 2], cy = P[m - 1], qx = P[m], qy = P[m + 1];
+      if (B[2] < Math.min(cx, qx) || Math.max(cx, qx) < B[0] || B[3] < Math.min(cy, qy) || Math.max(cy, qy) < B[1]) continue;
+      for (let k = 2; k < Q.length; k += 2) {
+        const ax = Q[k - 2], ay = Q[k - 1], px = Q[k], py = Q[k + 1], r = Math.max(W ? W[k / 2 - 1] : LIFE, W ? W[k / 2] : LIFE) / 2 + GAP + LIFE / 2;
+        if (meets(ax, ay, px, py, cx, cy, qx, qy) || close(cx, cy, qx, qy, ax, ay, r) || close(cx, cy, qx, qy, px, py, r) || close(ax, ay, px, py, cx, cy, r) || close(ax, ay, px, py, qx, qy, r)) return true;
       }
     }
-    return false;
-  });
+  }
+  return false;
 }
 // Whether point p is within r of the segment from a to b.
-function close(a, b, p, r) {
-  const vx = b[0] - a[0], vy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / (vx * vx + vy * vy || 1)));
-  return Math.hypot(a[0] + t * vx - p[0], a[1] + t * vy - p[1]) < r;
+function close(ax, ay, bx, by, px, py, r) {
+  const vx = bx - ax, vy = by - ay, t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy || 1)));
+  return Math.hypot(ax + t * vx - px, ay + t * vy - py) < r;
 }
 
 // ─── Drawing a line ────────────────────────────────────────────────────────
-const f1 = (v) => (Math.round(v * 10) / 10).toString();
-// A line of one width, as a stroke's path.
-export const polyline = (P) => `M${P.map((p) => `${f1(p[0])},${f1(p[1])}`).join("L")}`;
+// A number to a tenth, as the shortest text that reads back as it: the
+// tenths' digits, so no float is printed.
+const f1 = (v) => {
+  const k = Math.round(v * 10);
+  if (k === 0) return "0";
+  const a = k < 0 ? -k : k, q = Math.floor(a / 10), r = a - 10 * q;
+  return (k < 0 ? "-" : "") + (r ? q + "." + r : "" + q);
+};
+// A line's points (x and y in turn), as a stroke's path.
+export function polyline(P) {
+  let s = "M" + f1(P[0]) + "," + f1(P[1]);
+  for (let i = 2; i < P.length; i += 2) s += "L" + f1(P[i]) + "," + f1(P[i + 1]);
+  return s;
+}
 // A taper, as a filled outline: out along its left, back along its right,
 // so every outline winds the same way and many in one path fill as their
 // union.
 export function outline(P, W) {
-  const left = [], right = [];
-  P.forEach((p, i) => {
-    const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)];
-    const tx = b[0] - a[0], ty = b[1] - a[1], m = Math.hypot(tx, ty) || 1, h = W[i] / 2;
-    left.push(`${f1(p[0] - (ty / m) * h)},${f1(p[1] + (tx / m) * h)}`);
-    right.push(`${f1(p[0] + (ty / m) * h)},${f1(p[1] - (tx / m) * h)}`);
-  });
-  return `M${left.join("L")}L${right.reverse().join("L")}Z`;
+  const n = P.length / 2;
+  let s = "M";
+  const side = (i, k) => {
+    const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
+    const tx = P[2 * b] - P[2 * a], ty = P[2 * b + 1] - P[2 * a + 1], m = Math.hypot(tx, ty) || 1, h = W[i] / 2;
+    return k > 0 ? f1(P[2 * i] - (ty / m) * h) + "," + f1(P[2 * i + 1] + (tx / m) * h) : f1(P[2 * i] + (ty / m) * h) + "," + f1(P[2 * i + 1] - (tx / m) * h);
+  };
+  for (let i = 0; i < n; i++) s += (i ? "L" : "") + side(i, 1);
+  for (let i = n - 1; i >= 0; i--) s += "L" + side(i, -1);
+  return s + "Z";
+}
+// Points moved by `at`, which takes and gives an [x, y].
+function moved(P, at) {
+  const out = new Float64Array(P.length);
+  for (let i = 0; i < P.length; i += 2) { const [x, y] = at([P[i], P[i + 1]]); out[i] = x; out[i + 1] = y; }
+  return out;
 }
 // A line's paths, as laid out, or with its points moved by `at` and those
 // of the lines over it by `ats`: its taper's outline or its stroke (`d`),
 // its centre if it is dashed (`mid`), and the bands its sheet's mask erases
 // round the lines over it, stroked (`s`) and filled (`f`).
 export function paths(r, at = null, ats = []) {
-  const P = at ? r.P.map(at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
+  const P = at ? moved(r.P, at) : r.P, out = { d: r.W ? outline(P, r.W) : polyline(P), mid: r.dashed ? polyline(P) : "", s: "", f: "" };
   r.gaps.forEach((g, i) => {
-    const Q = ats[i] ? g.P.map(ats[i]) : g.P;
+    const Q = ats[i] ? moved(g.P, ats[i]) : g.P;
     if (g.W) out.f += outline(Q, g.W.map((w) => w + 2 * GAP));
     else out.s += polyline(Q);
   });
