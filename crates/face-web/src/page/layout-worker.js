@@ -4,7 +4,7 @@
 // each answer, in the order they came, is that project laid out and its
 // lines drawn (layout.js's `project`). Each layout is kept on the device
 // (kept.js) for the next open; the first store failure is said as
-// `{unkept: why}`, and dots the layout had to misplace as `{misplaced}`,
+// `{unkept: why}`, and dots the layout had to misplace as `{toldMisplaced: why}`,
 // each out of that order. Each project's Composer is kept between its
 // layouts, so a change recomposes only what it touches, until a message
 // `{keep: ids}` names the projects the map still shows, unanswered.
@@ -22,7 +22,7 @@ onmessage = (e) => {
   const { id, sig } = e.data;
   if (!composers.has(id)) composers.set(id, new Composer());
   const laid = project(JSON.parse(sig), composers.get(id));
-  if (laid.misplaced.length) postMessage({ misplaced: `${laid.misplaced.length} dots, the first ${laid.misplaced[0]}` });
+  if (laid.misplaced.length) postMessage({ toldMisplaced: `${laid.misplaced.length} dots, the first ${laid.misplaced[0]}` });
   postMessage(laid);
   keepLayout(id, sig, laid).catch((why) => { if (!told) postMessage({ unkept: String(why) }); told = true; });
 };

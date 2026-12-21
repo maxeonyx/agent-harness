@@ -592,7 +592,7 @@ function worker(i) {
   const s = { w, jobs: [], size: 0 };
   w.onmessage = (e) => {
     if (e.data.unkept) return fail("keeping a layout for the next open", e.data.unkept);
-    if (e.data.misplaced) return fail("laying out the map, which drew some dots on their block's top row", e.data.misplaced);
+    if (e.data.toldMisplaced) return fail("laying out the map, which drew some dots on their block's top row", e.data.toldMisplaced);
     const j = s.jobs.shift();
     s.size -= j.size;
     j.ok(e.data);
