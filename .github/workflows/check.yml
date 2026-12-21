@@ -87,8 +87,14 @@ jobs:
           [ -S "/run/user/$uid/bus" ] || { echo "::error::no user manager came up for $USER"; exit 1; }
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
-          # The runner's Chrome, for dev/drive.mjs's pages.
-          echo "CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          # Playwright's Chromium and headless shell, where dev/drive.mjs and
+          # the demos look for them, as on Max's machines. Not the runner's
+          # Chrome, whose crash handler outlives it and writes into a profile
+          # a demo is deleting.
+          npx --yes playwright@1.66.1 install chromium chromium-headless-shell
+          # Ubuntu 24.04 keeps unprivileged user namespaces from all but the
+          # programs AppArmor names, and Chromium's sandbox needs one.
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           # Demos commit in scratch repositories.
           git config --global user.name "harness CI"
           git config --global user.email "ci@harness.invalid"

@@ -568,7 +568,7 @@ class Browser {
       process.on(signal, () => { b.close(); process.exit(128 + { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal]); });
     }
     const portFile = path.join(profile, "DevToolsActivePort");
-    for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
+    for (let i = 0; i < 300 && !fs.existsSync(portFile); i++) await sleep(100);
     if (!fs.existsSync(portFile)) { b.close(); fail("Chromium did not start"); }
     const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
     // Its port is written before its first tab is listed, under load.
