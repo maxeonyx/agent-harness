@@ -62,11 +62,24 @@ impl Assembly {
         Ok(())
     }
 
-    /// The `content` array of the assistant message: the first and only
-    /// time these bytes are written.
-    pub(crate) fn content(&self) -> Result<Vec<u8>, String> {
-        let blocks: Result<Vec<_>, _> = self.blocks.iter().map(Block::render).collect();
-        Ok(format!("[{}]", blocks?.join(",")).into_bytes())
+    /// The `content` array of the assistant message, the first and only
+    /// time these bytes are written, and the name of the tool use the
+    /// output limit cut partway through its input, which it leaves out
+    /// ([`harness_core::model_call::Ending::Responded`]). `Err` is a
+    /// response this build cannot read.
+    pub(crate) fn content(&self) -> Result<(Vec<u8>, Option<String>), String> {
+        let mut blocks = self.blocks.as_slice();
+        let mut dropped = None;
+        if self.stop == Some(Stop::MaxTokens)
+            && let Some((last, before)) = blocks.split_last()
+            && (last.input.as_deref()).is_some_and(|i| serde_json::from_str::<Value>(i).is_err())
+        {
+            let name = last.fields.get("name").and_then(Value::as_str);
+            dropped = Some(name.unwrap_or("?").to_owned());
+            blocks = before;
+        }
+        let blocks: Result<Vec<_>, _> = blocks.iter().map(Block::render).collect();
+        Ok((format!("[{}]", blocks?.join(",")).into_bytes(), dropped))
     }
 
     /// The visible text so far, as a `content` array, if there is any.
