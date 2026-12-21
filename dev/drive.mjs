@@ -123,7 +123,8 @@ function brainOf(name) {
   const read = (f) => fs.existsSync(file(f)) ? fs.readFileSync(file(f), "utf8").trim() : undefined;
   return {
     name, dir, file, read,
-    mark: `HARNESS_OWNER_drive_${name}_${clone}`,
+    // An environment variable, so only word characters: a brain may be named `log-crash`.
+    mark: `HARNESS_OWNER_drive_${name}_${clone}`.replace(/\W/g, "_"),
     unit: `harness-drive-${name}-${clone}.service`,
     recorded: () => read("port") === undefined ? undefined : Number(read("port")),
     get port() {

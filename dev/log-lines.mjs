@@ -6,9 +6,9 @@
 export const wanted = String.raw`^(harness-brain|thread '|limb \S+: |\S+\.service: (Failed|Main process exited|Killing)|\s*[0-9.]+s \S+ {2}.*( request failed| failing: | is past its deadline))`;
 
 // Lines the brain and its limbs write in the ordinary course of things,
-// not errors: shutting down, handing over, a tab's health report, a limb's
+// not errors: shutting down, handing over, keeping a seed, a tab's health report, a limb's
 // link ending with its brain, a limb moving onto a new build.
-const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|page health in tab )|limb \S+: (its link ended$|harness-limb: superseded by build ))/;
+const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|kept a seed of its state in |page health in tab )|limb \S+: (its link ended$|harness-limb: superseded by build ))/;
 
 // Where a panic was, from its line; undefined for any other line.
 export function panic(text) {
