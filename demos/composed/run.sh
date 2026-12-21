@@ -15,6 +15,9 @@
 #   map-*.png      every area, today's (left) beside composed (right), on a
 #                  desktop and a phone, whole, at its top and at its bottom
 #                  (graph-upright's shots.mjs, drawn by this clone's page)
+#   flip-*.png     not made here: one append's motion, before and after,
+#                  from `replay.mjs ... --draw STEP AREA` and magick (STEP
+#                  picked from replay-AREA.json)
 #
 # The pictures need a face serving this clone's page at PORT (default
 # 4473): any harness-brain started with `--page crates/face-web/src/page`
