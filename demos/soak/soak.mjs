@@ -113,9 +113,15 @@
 // The quick and long runs run capped, as Max's machine needs: the run, its
 // Chromium and its brain (`drive.mjs up --slice`) together in
 // harness-soak.slice, at one core (CPUQuota=100%), the lowest IO weight,
-// idle IO priority and nice 19. Only the build before it runs outside the
-// cap, as any `drive.mjs up` builds. The agents' tool calls run in their
-// limb's slices, but the soak's agents call no tool except spawn. `--tab`
+// idle IO priority and nice 19, with no session bus, over which Chromium
+// would move itself out to app.slice. Only the build before it runs outside the
+// cap, as any `drive.mjs up` builds. Run where something already caps it at
+// a core or less, as the long-run slot does (`dev/long soak -- node
+// demos/soak/soak.mjs --long`), it runs there as it is, its brain in the
+// slice it runs in, on the build `drive.mjs up` takes (dev/long's
+// HARNESS_BUILD). The agents' tool calls would run in their own
+// slices in harness.slice, outside the cap, but the soak's agents call no
+// tool except spawn. `--tab`
 // runs no brain or browser, so it runs as it is started.
 //
 // Each version's PR adds its budgets here.
@@ -158,13 +164,34 @@ function budget(what, value, unit, limit = "-") {
 }
 const breached = () => budgets.filter((b) => b.limit !== "-" && b.value > b.limit);
 
+// The slice this process runs in, when its cgroup or one above it caps it
+// at a core or less (as the kernel has it, not as asked): harness-soak.slice
+// once capped() runs it there, or the long-run slot's. Null otherwise.
+function cappedSlice() {
+  const parts = fs.readFileSync("/proc/self/cgroup", "utf8").trim().split(":").slice(2).join(":").split("/");
+  const capped = parts.some((_, i) => {
+    let max;
+    try {
+      max = fs.readFileSync(`/sys/fs/cgroup${parts.slice(0, i + 1).join("/")}/cpu.max`, "utf8");
+    } catch (e) {
+      if (e.code === "ENOENT") return false; // the root and a cgroup without the cpu controller cap nothing
+      throw e;
+    }
+    const [quota, period] = max.split(" ");
+    return quota !== "max" && Number(quota) <= Number(period);
+  });
+  return capped ? parts.findLast((p) => p.endsWith(".slice")) ?? null : null;
+}
+const slice = tab ? null : cappedSlice();
+
 // Builds, then runs this same command again in the soak's slice.
 function capped() {
   execFileSync("cargo", ["build", "--locked", "-q", "--release", "--bins", "--example", "act"], { cwd: repo, stdio: "inherit" });
   const set = spawnSync("systemctl", ["--user", "set-property", "--runtime", SLICE, "CPUQuota=100%", "IOWeight=1"], { encoding: "utf8" });
   if (set.status !== 0) die(`the soak runs capped, in ${SLICE}, and systemd said: ${(set.error?.message ?? set.stderr).trim()}`);
   const run = spawnSync("systemd-run", ["--user", "--quiet", "--scope", "--collect", `--slice=${SLICE}`, "--",
-    "ionice", "-c3", "nice", "-n19", process.execPath, ...process.argv.slice(1)], { stdio: "inherit" });
+    "ionice", "-c3", "nice", "-n19", process.execPath, ...process.argv.slice(1)],
+    { stdio: "inherit", env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: "disabled" } });
   process.exit(run.status ?? 1);
 }
 
@@ -217,7 +244,7 @@ async function brain() {
     });
   }
   fs.mkdirSync(path.join(at, "work"), { recursive: true });
-  await drive("up", "scripted", "--slice", SLICE);
+  await drive("up", "scripted", "--slice", slice);
   link0 = await proxy(port);
 }
 
@@ -722,5 +749,5 @@ async function readTab() {
 }
 
 if (tab) await readTab();
-else if (!fs.readFileSync("/proc/self/cgroup", "utf8").includes(`/${SLICE}/`)) capped();
+else if (!slice) capped();
 else await soak();

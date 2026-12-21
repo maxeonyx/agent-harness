@@ -17,7 +17,8 @@
 //! Where there is a systemd user manager, the limb runs in a scope of its
 //! own (`harness-limb-<limb>.scope`), so it is no part of the brain's
 //! service: restarting the service leaves it running, and
-//! `systemctl --user stop` stops it like any unit.
+//! `systemctl --user stop` stops it like any unit. The scope is in the
+//! brain's slice, so what caps the brain caps the limb.
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 use harness_core::id::LimbId;
 
 use crate::State;
-use crate::scope::user_manager;
+use crate::scope::{own_slice, user_manager};
 
 /// How long a starting limb gets to listen.
 const START: Duration = Duration::from_secs(30);
@@ -78,9 +79,11 @@ fn start(limb: LimbId, state: &State, from: u64) -> Result<UnixStream, String> {
     let mut command = if user_manager() {
         let mut c = Command::new("systemd-run");
         c.args(["--user", "--scope", "--quiet", "--collect"])
-            .arg(format!("--unit=harness-limb-{limb}"))
-            .arg("--")
-            .arg(&exe);
+            .arg(format!("--unit=harness-limb-{limb}"));
+        if let Some(slice) = own_slice() {
+            c.arg(format!("--slice={slice}"));
+        }
+        c.arg("--").arg(&exe);
         c
     } else {
         Command::new(&exe)

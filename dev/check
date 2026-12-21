@@ -117,7 +117,7 @@ const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
 
 // Paths the plans name before they are built. The task that builds one
 // removes it here; `names` says when one exists.
-const PLANNED = ["dev/long", "demos/relaunch-midwork", "roles/reviewer.md"];
+const PLANNED = ["demos/relaunch-midwork", "roles/reviewer.md"];
 
 // --- the edges: the command line, git, and the tools ---
 
@@ -830,7 +830,7 @@ const STEPS = {
     for (const s of chosen) {
       const log = join(logs, `${s.name}.log`);
       const start = Date.now();
-      const code = await runDemo([...demoCommand(s.name), ...s.args], log, s.minutes, build === undefined ? {} : { DRIVE_BUILD: build });
+      const code = await runDemo([...demoCommand(s.name), ...s.args], log, s.minutes, build === undefined ? {} : { HARNESS_BUILD: build });
       const failed = [];
       if (code === undefined) failed.push(`ran past its ${s.minutes} minutes and was ended`);
       else if (code !== 0) failed.push(`exited ${code}`);
