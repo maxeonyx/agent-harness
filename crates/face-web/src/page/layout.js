@@ -338,10 +338,13 @@ export class Composer {
 
 // A block in the band from its top.
 const BAND = -1;
-// A dot reaches PAD past its own reach, a line LINE_HALF either side of its
-// middle, so dots keep 8 px apart, lines 6 (today's `sep`). A child's line
-// stands at least MIN_DX from its parent's.
-const PAD = 4, LINE_HALF = 3, MIN_DX = 14;
+// A dot reaches PAD past its own reach (`lo` and `hi`, which already keep 3
+// px), a line LINE_HALF either side of its middle: a dot and a line keep 5
+// px apart, two dots 6, two lines 4. A child's line stands at least MIN_DX
+// from its parent's. Blocks are rigid, so every pixel here is paid on every
+// row a block shares with its neighbours: on Max's biggest project, dots 8
+// px apart and lines 6 made it 1.35× wider and 1.14× taller than this.
+const PAD = 3, LINE_HALF = 2, MIN_DX = 8;
 
 const later = (a, b) => (a.band !== b.band ? a.band : a.r > b.r);
 function same(a, b) {
