@@ -99,7 +99,9 @@ const STEPPED = `(() => {
   window.requestAnimationFrame = (cb) => raf(() => { if (window.__frames < window.__run) { t += 1000 / 60; window.__frames++; } cb(t); });
 })()`;
 const COUNT = `(() => {
-  window.__gl = { clears: 0 };
+  window.__gl = { clears: 0, frames: 0 };
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (cb) => raf((t) => { window.__gl.frames++; cb(t); });
   const G = WebGL2RenderingContext.prototype, clear = G.clear;
   G.clear = function (b) { window.__gl.clears++; return clear.call(this, b); };
 })()`;
@@ -126,15 +128,15 @@ async function tab(dev, code, stepped, query = "") {
 async function idle(dev, code, query = "") {
   const t = await tab(dev, code, false, query);
   await wait(2000);
-  const t0 = await evaluate(t.S, "__gl.clears = 0; performance.now()");
+  const t0 = await evaluate(t.S, "__gl.clears = __gl.frames = 0; performance.now()");
   const { events } = await traced(browser, () => wait(8000));
-  const { clears, t1 } = await evaluate(t.S, "({ clears: __gl.clears, t1: performance.now() })");
+  const { clears, frames, t1 } = await evaluate(t.S, "({ clears: __gl.clears, frames: __gl.frames, t1: performance.now() })");
   const secs = (t1 - t0) / 1000, { xs, tops } = mainThread(events);
   const self = (n) => xs.filter((e) => e.name === n).reduce((a, e) => a + (e.tdur ?? e.dur) / 1000, 0) / secs;
   for (const e of t.errors) console.log(`    page error: ${e}`);
   await send("Target.closeTarget", { targetId: t.targetId });
   const n = xs.filter((e) => e.name === "Commit").length, main = tops.reduce((a, x) => a + x.cpu, 0) / secs;
-  return { redraws: clears / secs, main, fps: xs.filter((e) => e.name === "FireAnimationFrame").length / secs, frames: self("FireAnimationFrame"), commits: self("Commit"), commit: n ? self("Commit") * secs / n : 0, frame: n ? main * secs / n : 0 };
+  return { redraws: clears / secs, main, fps: frames / secs, frames: self("FireAnimationFrame"), commits: self("Commit"), commit: n ? self("Commit") * secs / n : 0, frame: n ? main * secs / n : 0 };
 }
 
 // Still blobs only, at rest: redraws in a second with nothing changing,

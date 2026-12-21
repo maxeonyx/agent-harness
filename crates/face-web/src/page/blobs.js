@@ -754,10 +754,10 @@ function program(gl, vs, fs) {
 // afresh as it comes into view, which moving the camera or the box wakes
 // the loop for. A hidden page runs no frames, so the loop waits there.
 const layers = [], steps = new Set();
-let running = false, last = 0, nap = 0;
+let running = false, last = 0, nap = null; // nap: the timer to the next frame
 function wake(s) {
   if ((running && !nap) || (s !== undefined && !layers.some((l) => l.shows(s)))) return;
-  if (nap) { clearTimeout(nap); nap = 0; } else { running = true; last = performance.now(); }
+  if (nap) { clearTimeout(nap); nap = null; } else { running = true; last = performance.now(); }
   requestAnimationFrame(frame);
 }
 function frame(now) {
@@ -774,7 +774,7 @@ function frame(now) {
     // A step or layer that throws stops the loop, rather than leaving it
     // running with no frame asked for, which no wake would start again.
     if (next < 1000 / 30) requestAnimationFrame(frame);
-    else if (next < Infinity) nap = setTimeout(() => { nap = 0; requestAnimationFrame(frame); }, next - 500 / 60); // half a frame early, for the frame nearest
+    else if (next < Infinity) nap = setTimeout(() => { nap = null; requestAnimationFrame(frame); }, next - 500 / 60); // half a frame early, for the frame nearest
     else running = false;
   }
 }
