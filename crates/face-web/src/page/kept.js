@@ -1,20 +1,23 @@
 // ─── What the page keeps across opens ───────────────────────────────────────
 // On this device, for a warm open to draw the map at once.
 //
-// The tab's rows (tab.js): the one string of the brain's bytes the wasm
-// wrote, the newest only, with the build that kept them. Rows from any build
-// make what the tab says it holds as it links, since they are the brain's
-// bytes; only the build that kept them draws them before the brain answers,
-// so new scripts never read rows old ones held. Kept when the page is
-// hidden, never while Max looks at it, by a worker (kept-worker.js) the
-// bytes are handed to, so the page's thread does not copy them again.
+// The tab's rows (tab.js): each row the brain's bytes, by its key's JSON,
+// and the time they are as of with the build that kept them, written in one
+// transaction as rows change, at most every few seconds, so the store
+// always holds one time's rows and hiding the page writes nothing. Every row but a card's detail,
+// which is agent output. Rows from any build make what the tab says it
+// holds as it links, since they are the brain's bytes; only the build that
+// kept them draws them before the brain answers, so new scripts never read
+// rows old ones held. Two tabs keep into one store, so it may hold rows of
+// either's time: each says what it holds by digest as it links, and is
+// sent every row that differs.
 //
 // The projects' layouts (map.js): each project's newest, under its build
 // and the project's root, with the input it was laid from. Kept as it is
 // laid, by the worker that laid it, so the page's thread never copies a
 // layout to keep it, and read back by that build alone, since a layout from
-// other layout code is never shown. As the page is hidden, the layouts of
-// projects it no longer shows are dropped, and every other build's.
+// other layout code is never shown. As the map stops showing a project,
+// its layout is dropped, and every other build's.
 //
 // Each call settles, failed or not: an open never waits on a store that does
 // not answer, and the caller reports what failed. No page imports here, so
@@ -24,11 +27,11 @@ const asked = (req) => new Promise((ok, no) => { req.onsuccess = () => ok(req.re
 const done = (tx) => new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => no(tx.error); });
 // The store `name`'s connection, opened on first use, and again on the use
 // after it closed or failed to open.
-const connection = (name, store, key) => {
+const connection = (name, stores) => {
   let db = null;
   const opened = () => new Promise((ok, no) => {
     const open = indexedDB.open(name, 1);
-    open.onupgradeneeded = () => open.result.createObjectStore(store, { keyPath: key });
+    open.onupgradeneeded = () => stores(open.result);
     // Another tab holds an older version open: this one keeps nothing.
     open.onblocked = () => no(new Error(`another tab holds an older ${name} open`));
     open.onsuccess = () => {
@@ -40,21 +43,29 @@ const connection = (name, store, key) => {
   });
   return () => (db ??= opened().catch((why) => { db = null; throw why; }));
 };
-// Opened by the rows' worker as it starts, so a tab hidden and closed at
-// once has only the rows' write left to land.
-export const rows = connection("harness-kept", "kept", "name");
-const layouts = connection("harness-layouts", "laid", ["build", "id"]);
+// `rows`: each row's bytes (a Uint8Array) by its key's JSON; `at`: `{ as_of, build }`.
+const rows = connection("harness-rows", (d) => { d.createObjectStore("rows"); d.createObjectStore("at"); });
+const layouts = connection("harness-layouts", (d) => d.createObjectStore("laid", { keyPath: ["build", "id"] }));
 
-// The rows kept: `{ bytes, ours }`, `ours` when this build kept them, or null.
-export const keptRows = () => rows().then((d) => asked(d.transaction("kept").objectStore("kept").get("rows")))
-  .then((k) => (k ? { bytes: k.value, ours: k.build === build } : null));
+// The rows kept: `{ as_of, keys, rows, ours }`, `keys[i]` the JSON of
+// `rows[i]`'s key, `ours` when this build kept them; or null.
+export async function keptRows() {
+  const tx = (await rows()).transaction(["rows", "at"]);
+  const [at, keys, values] = await Promise.all([
+    asked(tx.objectStore("at").get("at")), asked(tx.objectStore("rows").getAllKeys()), asked(tx.objectStore("rows").getAll()),
+  ]);
+  return at ? { as_of: at.as_of, keys, rows: values, ours: at.build === build } : null;
+}
 
-// Keep `bytes` as the rows, and nothing else: the store holds the newest.
-export async function keepRows(bytes) {
-  const tx = (await rows()).transaction("kept", "readwrite");
-  const store = tx.objectStore("kept");
-  store.clear();
-  store.put({ name: "rows", build, value: bytes });
+// Keep what changed (`ToKeep` in harness-face-tab): `set` as `[key, row]`
+// strings, `gone` keys; with `fresh`, in place of everything kept.
+export async function keepRows({ as_of, fresh, set, gone }) {
+  const tx = (await rows()).transaction(["rows", "at"], "readwrite");
+  const store = tx.objectStore("rows"), at = tx.objectStore("at");
+  if (fresh) store.clear();
+  for (const k of gone) store.delete(k);
+  for (const [k, row] of set) store.put(row, k);
+  at.put({ as_of, build }, "at");
   tx.commit();
   await done(tx);
 }

@@ -55,7 +55,7 @@ export async function proxy(target) {
 
   // A link's downward messages, queued in order, each due at `at`.
   function link(client, server, replica) {
-    const mirror = mirrors.get(replica) ?? mirrors.set(replica, new Mirror()).get(replica);
+    const mirror = mirrors.get(replica) ?? mirrors.set(replica, Object.assign(new Mirror(), { replica })).get(replica);
     const queue = [];
     let timer = null;
     const self = { client, server, queue, pump };

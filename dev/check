@@ -76,7 +76,7 @@ const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
 
 // Paths the plans name before they are built. The task that builds one
 // removes it here; `names` says when one exists.
-const PLANNED = ["dev/long", "demos/relaunch-midwork", "demos/scenarios"];
+const PLANNED = ["demos/relaunch-midwork", "demos/scenarios"];
 
 // --- the edges: the command line, git, and the tools ---
 
@@ -328,6 +328,9 @@ const WEAKENING = [
   { test: (l) => l.file === "dev/check" && /\bwhy:/.test(l.text), what: "a literal exception", own: true },
   { test: (l) => l.file === "dev/check" && /^\s*("?[\w-]+"?): \d+,$/.test(l.text), what: "a step's budget", own: true },
   { test: (l) => l.file.startsWith("demos/") && /\|\|\s*true\b/.test(l.text), what: "a demo ignoring a failure" },
+  { test: (l) => l.file.startsWith("demos/") && /--allow\b/.test(l.text), what: "a demo allowing trouble in its brain's log" },
+  { test: (l) => l.file === "dev/drive.mjs" && /^const allowed\b/.test(l.text), what: "trouble every demo allows" },
+  { test: (l) => l.file === "dev/log-lines.mjs" && /^const ordinary\b/.test(l.text), what: "log lines no reader counts" },
   { test: (l) => l.file === "dev/check" && /^const PLANNED\b/.test(l.text), what: "the paths names lets be missing", own: true },
 ];
 
@@ -348,6 +351,9 @@ function weakened(change, baseBaseline, baseline) {
   for (const l of lines.filter((l) => !l.added && l.file === "demos/README.md")) {
     const name = demoRowName(l.text);
     if (name !== undefined && !rowsNow.has(name)) found.push(`demos/README.md: a demo's row removed: ${name}`);
+  }
+  for (const l of lines.filter((l) => !l.added && l.file === "dev/controls.txt" && /^\w/.test(l.text))) {
+    found.push(`dev/controls.txt:${l.line}: a role no longer checked for a name: ${l.text.trim()}`);
   }
   for (const l of lines.filter((l) => !l.added && l.file === "demos/scenarios")) {
     found.push(`demos/scenarios:${l.line}: a scenario removed: ${l.text.trim()}`);

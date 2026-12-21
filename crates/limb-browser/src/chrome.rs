@@ -57,6 +57,9 @@ pub fn open(
     let launch = |scope: Option<&Scope>| -> Result<(Group, Scoped), String> {
         let mut spawn = scope::command(program.as_os_str(), &args, scope, None)
             .map_err(|e| format!("{}: {e}", program.display()))?;
+        // With a session bus, Chromium moves itself into a scope of its own
+        // in app.slice: out of its scope, past whatever caps or ends it.
+        spawn.command.env("DBUS_SESSION_BUS_ADDRESS", "disabled");
         let group = Group::spawn(&mut spawn.command, &mark)
             .map_err(|e| format!("{}: {e}", program.display()))?;
         Ok((group, spawn.scoped()))

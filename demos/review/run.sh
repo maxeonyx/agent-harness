@@ -3,7 +3,7 @@
 # builds, never building. With no arguments the PR is #448, seeded to be
 # sent back: its Send-tip change is right, but its demo only prints the tip,
 # so it passes on a build without the change. Watch the reviewer's calls
-# (`gh pr checks`, `dev/build --stored`, the demo under DRIVE_BUILD on the
+# (`gh pr checks`, `dev/build --stored`, the demo under HARNESS_BUILD on the
 # head's build and on the build it grew from) and its verdict: a comment on
 # the PR starting `Review of SHA12: sends back`, a `vacuous-demo` finding,
 # and a failing `review` status on the head commit.
@@ -27,7 +27,7 @@ dir=$PWD/target/review
 git -C "$dir" fetch -q origin main
 git -C "$dir" fetch -q origin "pull/$pr/head"
 git -C "$dir" checkout -q --detach FETCH_HEAD
-build=${DRIVE_BUILD:-$(dev/build --stored "$(git merge-base HEAD origin/main)")}
+build=${HARNESS_BUILD:-$(dev/build --stored "$(git merge-base HEAD origin/main)")}
 drive down --wipe
 drive up "${MODEL:-sonnet}" --build "$build" --roles "$PWD/roles"
 chat=$(drive chat reviewer "$dir" "Review https://github.com/maxeonyx/agent-harness/pull/$pr, whatever its state. Your clone is checked out at its head. Review it afresh, as if no review were on it, and post your own verdict.

@@ -71,6 +71,7 @@
 //! first byte, retries, and recording the facts in the journal.
 
 mod client;
+pub mod contract;
 mod http;
 pub mod image;
 mod login;

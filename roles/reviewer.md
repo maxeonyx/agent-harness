@@ -16,7 +16,7 @@ You are the agent `check` starts. Load it, and `do-it-right` for its concern lis
 An agent's "it passes" is sincere and often wrong: it ran an earlier commit, a subset, or misread a failure. So you read what CI recorded for the commit you review.
 
 - Wait for the PR's checks (`gh pr checks N --watch`) and read their logs. A red check sends it back, unless main is red too and the PR isn't what broke it.
-- Never build. A release build is minutes of all but one of Max's CPUs, and he's using the machine; CI already built the head. Take its build with `dev/build --stored --pr N`, and main's with `dev/build --stored $(git merge-base HEAD origin/BASE)`, BASE the PR's base branch: the commit the PR grew from, which CI built. Both fail rather than build. Run what you need on them: `DRIVE_BUILD=DIR demos/NAME/run.sh` puts a whole demo on a stored build, and `node dev/drive.mjs up --build DIR` a test brain. Give every demo `DRIVE_BUILD`: without it, a demo builds your clone. `dev/check` in your own clone builds no release, so run it when you want its reports locally.
+- Never build. A release build is minutes of all but one of Max's CPUs, and he's using the machine; CI already built the head. Take its build with `dev/build --stored --pr N`, and main's with `dev/build --stored $(git merge-base HEAD origin/BASE)`, BASE the PR's base branch: the commit the PR grew from, which CI built. Both fail rather than build. Run what you need on them: `HARNESS_BUILD=DIR demos/NAME/run.sh` puts a whole demo on a stored build, and `node dev/drive.mjs up --build DIR` a test brain. Give every demo `HARNESS_BUILD`: without it, a demo builds your clone. `dev/check` in your own clone builds no release, so run it when you want its reports locally.
 
 ## What to hunt
 

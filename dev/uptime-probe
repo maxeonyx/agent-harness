@@ -13,6 +13,10 @@
 #   dev/uptime-probe press     dictate one press now, printing how it went
 #   dev/uptime-probe signals   read the brain's signals now, waking CHAT
 #                              (or printing what it would say) on new ones
+#   dev/uptime-probe say FROM TEXT
+#                              say TEXT to CHAT, as from FROM (dev/long's
+#                              wake), with UPTIME_BRAIN and UPTIME_WAKE set
+#                              as the timer's unit sets them
 #
 # The brain is UPTIME_BRAIN (default home): a long-lived brain's name or a
 # test brain's unit, as dev/signals takes it; its port is the one its unit
@@ -115,11 +119,12 @@ probe() {
   fi
 }
 
-# Say $1 to the holder; fails if there is none or the brain doesn't take
-# it. The timeout keeps a stalled brain from holding up the next probes.
+# Say $1 to the holder, as from $2 (default this probe); fails if there is
+# none or the brain doesn't take it. The timeout keeps a stalled brain from
+# holding up the next probes.
 say() {
   [ -n "${UPTIME_WAKE:-}" ] || return 1
-  timeout 10 "$(act)" "$(port)" say "$UPTIME_WAKE" "From dev/uptime-probe, not Max: $1" >/dev/null 2>&1
+  timeout 10 "$(act)" "$(port)" say "$UPTIME_WAKE" "From ${2:-dev/uptime-probe}, not Max: $1" >/dev/null 2>&1
 }
 
 # Wake the holder with the failing run, unless it was woken in the last 24 h.
@@ -247,8 +252,10 @@ outages() {
 
 install() {
   mkdir -p "$installed" "$units"
-  cp "$0" "$installed/uptime-probe"
-  cp "$here/signals" "$installed/signals"
+  # install unlinks the old copy before writing, so a run still reading it
+  # (bash reads a script as it goes) keeps the old bytes; cp overwrote them.
+  install -m 755 "$0" "$installed/uptime-probe"
+  install -m 755 -t "$installed" "$here/signals" "$here/log-lines.mjs"
   cat >"$units/harness-uptime.service" <<EOF
 [Unit]
 Description=Probe whether the harness is up, into $log
@@ -280,6 +287,7 @@ case ${1:-probe} in
   outages) outages ;;
   press) press ;;
   signals) signals ;;
+  say) [ -n "${3:-}" ] || { echo "usage: $0 say FROM TEXT" >&2; exit 2; }; say "$3" "$2" ;;
   install) [ -n "${2:-}" ] || { echo "usage: $0 install BRAIN [CHAT]" >&2; exit 2; }; install "$2" "${3:-}" ;;
-  *) echo "usage: $0 [install BRAIN [CHAT]|outages|press|signals]" >&2; exit 2 ;;
+  *) echo "usage: $0 [install BRAIN [CHAT]|outages|press|signals|say FROM TEXT]" >&2; exit 2 ;;
 esac

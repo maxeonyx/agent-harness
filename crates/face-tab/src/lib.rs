@@ -312,18 +312,29 @@ pub struct Changed<'a> {
     pub gone: Vec<FaceKey>,
 }
 
-/// The rows a tab held as of `as_of`, for the page to keep on the device
-/// and open with again.
+/// The rows the page kept on the device, as of `as_of`, to open with again.
 ///
 /// **Concept.** The rows alone, without the standing, which is the brain's
 /// to say: the Step that answers the tab's [`Hold`] always brings it. The
 /// rows are the brain's bytes, so a page of any build can hold them, and
-/// a row whose bytes differ from the brain's is sent again.
-/// The tab writes it from the rows it holds, borrowed (`Kept<&_>`).
-#[derive(Serialize, Deserialize)]
-pub struct Kept<Rows = BTreeMap<FaceKey, FaceRow>> {
+/// a row whose bytes differ from the brain's is sent again. The page keeps
+/// them a row at a time, as they change ([`Tab::to_keep`]), and every row
+/// but a detail row: a detail row is one card's, and agent output, which
+/// never reaches a disk.
+#[derive(Deserialize)]
+pub struct Kept {
     pub as_of: Time,
-    pub rows: Rows,
+    pub rows: BTreeMap<FaceKey, FaceRow>,
+}
+
+/// The rows to keep on the device since the page last asked: each row's
+/// current value, or that it is gone, as of `as_of`. With `fresh`, the tab
+/// did not open on what the device keeps, so this replaces all of it.
+pub struct ToKeep<'a> {
+    pub as_of: Time,
+    pub fresh: bool,
+    pub set: Vec<(&'a FaceKey, &'a FaceRow)>,
+    pub gone: Vec<FaceKey>,
 }
 
 /// One tab: its log, its replica of the brain's rows, and which of those
@@ -332,6 +343,10 @@ pub struct Tab {
     log: Log<Harness, TabStore>,
     mirror: Mirror<FaceKey, FaceRow, Refusal>,
     unseen: BTreeSet<FaceKey>,
+    /// The rows to keep that changed since the page last asked.
+    unkept: BTreeSet<FaceKey>,
+    /// Whether what the device keeps is other than what this tab opened on.
+    fresh: bool,
     writes: Rc<RefCell<Vec<Write>>>,
 }
 
@@ -344,6 +359,7 @@ impl Tab {
         let writes = Rc::clone(&storage.writes);
         let Ok(log) = Log::open(here, storage);
         let mut mirror = Mirror::default();
+        let fresh = kept.is_none();
         let unseen = kept.map_or_else(BTreeSet::new, |Kept { as_of, rows }| {
             let view = View {
                 as_of,
@@ -360,18 +376,10 @@ impl Tab {
             log,
             mirror,
             unseen,
+            unkept: BTreeSet::new(),
+            fresh,
             writes,
         }
-    }
-
-    /// The rows held, for the embedding to keep and open with again. `None`
-    /// until a view has arrived.
-    pub fn kept(&self) -> Option<Kept<&BTreeMap<FaceKey, FaceRow>>> {
-        let view = self.mirror.view()?;
-        Some(Kept {
-            as_of: view.as_of,
-            rows: &view.rows,
-        })
     }
 
     pub fn here(&self) -> ReplicaId {
@@ -408,7 +416,10 @@ impl Tab {
         if let harness_substrate::Down::Live(live) = down {
             return Ok(Some(live.live));
         }
-        self.unseen.extend(self.mirror.apply::<Progress>(down)?);
+        let changed = self.mirror.apply::<Progress>(down)?;
+        let kept = changed.iter().filter(|k| !matches!(k, FaceKey::Detail(_)));
+        self.unkept.extend(kept.copied());
+        self.unseen.extend(changed);
         if let Some(view) = self.mirror.view() {
             let standing = view.standing.clone();
             let Ok(()) = self.log.cover(&standing);
@@ -455,15 +466,25 @@ impl Tab {
     /// row that changes again is handed out again, with its newest value.
     pub fn changed(&mut self) -> Option<Changed<'_>> {
         let view = self.mirror.view()?;
-        let (mut set, mut gone) = (Vec::new(), Vec::new());
-        for key in std::mem::take(&mut self.unseen) {
-            match view.rows.get_key_value(&key) {
-                Some(row) => set.push(row),
-                None => gone.push(key),
-            }
-        }
+        let (set, gone) = rows_of(view, std::mem::take(&mut self.unseen));
         Some(Changed {
             as_of: view.as_of,
+            set,
+            gone,
+        })
+    }
+
+    /// The rows to keep on the device that changed since the last call:
+    /// `None` while there are none. Taking them empties the set.
+    pub fn to_keep(&mut self) -> Option<ToKeep<'_>> {
+        let view = self.mirror.view()?;
+        if self.unkept.is_empty() && !self.fresh {
+            return None;
+        }
+        let (set, gone) = rows_of(view, std::mem::take(&mut self.unkept));
+        Some(ToKeep {
+            as_of: view.as_of,
+            fresh: std::mem::take(&mut self.fresh),
             set,
             gone,
         })
@@ -481,6 +502,18 @@ impl Tab {
         let newest = self.next().n - 1;
         matches!(self.mirror.view(), Some(v) if v.standing.upto >= newest)
     }
+}
+
+/// Each of `keys`' row in `view`, or that it is gone.
+fn rows_of(view: &View, keys: BTreeSet<FaceKey>) -> (Vec<(&FaceKey, &FaceRow)>, Vec<FaceKey>) {
+    let (mut set, mut gone) = (Vec::new(), Vec::new());
+    for key in keys {
+        match view.rows.get_key_value(&key) {
+            Some(row) => set.push(row),
+            None => gone.push(key),
+        }
+    }
+    (set, gone)
 }
 
 impl fmt::Display for FaceKey {

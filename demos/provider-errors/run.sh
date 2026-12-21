@@ -8,16 +8,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 brain=provider-errors
-node dev/drive.mjs down --brain $brain --wipe
-node dev/drive.mjs up --brain $brain
+# The refusals it scripts are the trouble it shows, not trouble in the run.
+allow=(--allow 'request failed, 40[03]: ')
+node dev/drive.mjs down --brain $brain "${allow[@]}" --wipe
+node dev/drive.mjs up --brain $brain "${allow[@]}"
 dir=$PWD/.drive.ignore/$brain/dir
 mkdir -p "$dir"
-rejected=$(node dev/drive.mjs chat --brain $brain chat "$dir" \
+rejected=$(node dev/drive.mjs chat --brain $brain "${allow[@]}" chat "$dir" \
   'error 400 messages.5: `web_fetch` tool use with id `srvtoolu_x` was found without a corresponding `web_fetch_tool_result` block')
-forbidden=$(node dev/drive.mjs chat --brain $brain chat "$dir" \
+forbidden=$(node dev/drive.mjs chat --brain $brain "${allow[@]}" chat "$dir" \
   'error 403 OAuth authentication is currently not allowed for this organization.')
-overloaded=$(node dev/drive.mjs chat --brain $brain chat "$dir" 'error 529 Overloaded')
-node dev/drive.mjs page --brain $brain \
+overloaded=$(node dev/drive.mjs chat --brain $brain "${allow[@]}" chat "$dir" 'error 529 Overloaded')
+node dev/drive.mjs page --brain $brain "${allow[@]}" \
   open "$rejected" text "rejected the request" shot ".drive.ignore/$brain/rejected.png" \
   open "$forbidden" text "rejected the request" shot ".drive.ignore/$brain/forbidden.png" \
   open "$overloaded" text "5 times in a row" --timeout 90 shot ".drive.ignore/$brain/overloaded.png"

@@ -4,6 +4,7 @@ use harness_core::context::{Entry, EntryId, Root};
 use harness_core::id::ValueId;
 use harness_core::model_call::ModelCall;
 
+use crate::contract::{MAX_BREAKPOINTS, UNMARKABLE};
 use crate::image::shrunk;
 use crate::server_tool::answerable;
 use serde_json::Value;
@@ -12,9 +13,6 @@ use serde_json::value::RawValue;
 /// The identity string the subscription requires as `system[0]`. Without it
 /// Opus refuses with a 429 that pretends to be a rate limit.
 pub const IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
-
-/// The provider's limit on `cache_control` markers per request.
-const MAX_BREAKPOINTS: usize = 4;
 
 /// Why a request could not be built. Nothing was sent.
 #[derive(Debug)]
@@ -212,10 +210,6 @@ fn members(params: &[u8]) -> Result<&[u8], RequestError> {
 /// How long a breakpoint's cache entry lives after its last read: the
 /// `ttl` [`splice`] asks for.
 pub const CACHED_FOR_MS: i64 = 60 * 60 * 1000;
-
-/// The blocks the provider refuses a `cache_control` on (400, "Extra inputs
-/// are not permitted").
-const UNMARKABLE: [&str; 2] = ["thinking", "redacted_thinking"];
 
 /// Where in `blocks` (a JSON array of objects) a breakpoint's mark goes: the
 /// offset of the closing brace of its last block that takes one, or `None`

@@ -77,7 +77,8 @@ home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
 follow() {
     local units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
     mkdir -p "$units"
-    cp dev/follow "$home/$name/follow"
+    # install, not cp: a running follower keeps reading the old copy.
+    install -m 755 dev/follow "$home/$name/follow"
     cat >"$units/harness-$name-follow.service" <<EOF
 [Unit]
 Description=Relaunch the brain $name onto green main (dev/follow)

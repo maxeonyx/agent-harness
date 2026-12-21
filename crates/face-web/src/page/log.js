@@ -1066,12 +1066,31 @@ function settle(t) {
 function showBlob(t) {
   if (blobs === undefined) blobs = layer(dock);
   dock.hidden = !blobs;
+  controls = readOnly(t) ? [] : controlsOf(t);
+  showKeys();
   if (!blobs) return;
   if (!blobBox) dock.append(blobBox = blobs.add(128, blobSession));
   dress(blobSession, t, blobTask !== t.id, pane.classList.contains("loading") ? "loading" : undefined);
-  controls = readOnly(t) ? [] : controlsOf(t);
   blobSession.offer([...(can.dictation && !readOnly(t) ? ["max"] : []), ...controls.map((c) => c.ball)]);
   blobTask = t.id;
+}
+// The controls as buttons too, for a keyboard and a screen reader, which
+// see nothing of a ball (`card.css` shows one only while it has the
+// keyboard's focus, or always with no blob to draw). Made again only when
+// the controls change, so one with focus keeps it while the chat moves on.
+const keys = pane.appendChild(el("div", "keys"));
+function showKeys() {
+  const labels = controls.map((c) => c.label);
+  if (labels.join() === [...keys.children].map((b) => b.textContent).join()) return;
+  keys.replaceChildren(...labels.map((label) => {
+    const b = el("button", "", label);
+    b.onclick = async () => {
+      const control = controls.find((c) => c.label === label);
+      const why = control ? await act(control.facts) : "it is not there now";
+      if (why) say(`${label}: ${why}`, true);
+    };
+    return b;
+  }));
 }
 // Its layer (a GL context) costs ~20 ms on a phone slowed 4x: made while the page idles
 // (Safari has no requestIdleCallback: soon after it starts), not on the first tap.
