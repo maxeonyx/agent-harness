@@ -19,6 +19,8 @@
 //               faster again in the same stream (a flick of the spinning
 //               wheel) carry on: CDP cannot spin a real wheel, so this is
 //               approximate;
+//   slow-up     (wheel) slow ticks up land the view on the top, and a scroll
+//               down after it stays where it went;
 //   gesture     (wheel) one smooth wheel gesture up from 1200 px stops at the
 //               top, and a second one carries on;
 //   down        a fling down from 1500 px up the history carries past the
@@ -246,6 +248,18 @@ if (!phone) {
     await wheels(20, 16, -120);
     return { held };
   }, (m) => [near(m.held, 0) && m.to < -300, `held at ${m.held} while the wheel spun, then carried on`]);
+  // Ticks up a third of a second apart, each glide over before the next:
+  // the tick that would pass is held and the view goes the rest of the way,
+  // and a scroll down a second later is not pulled back.
+  await scene("slow-up", async () => {
+    await at(550); await js(`window.track = []`);
+    await wheels(8, 330, -100);
+    await sleep(1000);
+    const held = await rel();
+    await js(`document.querySelector(".pane > .scroll").scrollBy({ top: 400, behavior: "instant" })`);
+    await sleep(1500);
+    return { held, after: await rel() };
+  }, (m) => [near(m.held, 0) && near(m.after, m.held + 400), `held at ${m.held}, and a scroll 400 px down after it rests at ${m.after}`]);
   if (!clicks) await scene("gesture", async () => {
     await at(1200); await js(`window.track = []`);
     await gesture(3000, 4000);

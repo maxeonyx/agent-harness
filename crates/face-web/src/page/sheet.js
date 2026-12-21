@@ -80,39 +80,39 @@ const below = () => scrollEl.getBoundingClientRect().top - sheetEl.getBoundingCl
 // by real wheel clicks: demos/one-scroll). So the first tick of a run up
 // begun on the page is cancelled and scrolled here instead, at once, which
 // keeps the run cancellable. The tick that would pass the stop is
-// cancelled, and every tick up after it; once the browser's glide to where
-// the last tick it took ends is over (it undoes a script's scroll during
-// it), the view goes the rest of the way, less than a tick. A flick while it
-// holds, its ticks coming twice as fast as the slowest since it held (over
-// 250 ms, so an uneven wheel is not one), lets the run go on into the
-// history, as a new run does from the stop. It writes nothing in the
-// document: it reads where the page is as a run up the page begins and once
-// it holds, and scrolls.
+// cancelled, and every tick up after it, and the view goes the rest of the
+// way, less than a tick (`land`). A flick while it holds, its ticks coming
+// twice as fast as the slowest since it held (over 250 ms, so an uneven
+// wheel is not one), lets the run go on into the history, as a new run does
+// from the stop. It writes nothing in the document: it reads where the page
+// is as a run up the page begins, once it holds and as the run's scrolls
+// end, and scrolls.
 const RUN = 500, OVER = 250, GOES = { goes: true };
 let run = null, lastTick = -Infinity;
 scrollEl.addEventListener("wheel", (e) => {
-  const gap = e.timeStamp - lastTick;
+  if (e.timeStamp - lastTick > RUN) run = null;
   lastTick = e.timeStamp;
-  if (gap > RUN) run = null;
   if (run === GOES || !e.cancelable || e.ctrlKey || e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || !e.deltaY || panel.classList.contains("asleep")) return;
   let first = false;
   if (!run) {
     // How far the run may go up before the stop.
     const left = e.deltaY < 0 && !leafEl.hidden ? below() : 0;
     if (left < 1) { run = GOES; return; }
-    run = { left, held: false, ticks: [], span: 0, top: 0, low: 0 };
+    run = { left, held: false, ticks: [], top: 0, low: Infinity };
     first = true;
     e.preventDefault();
   }
-  // Its speed over the last OVER ms, each tick spread over the time since
-  // the one before, so a run the browser held back and handed over as one
-  // tick goes no faster for it.
-  run.ticks.push([Math.min(gap, OVER), Math.abs(e.deltaY)]);
-  run.span += run.ticks.at(-1)[0];
-  while (run.span - run.ticks[0][0] >= OVER) run.span -= run.ticks.shift()[0];
-  const speed = run.ticks.reduce((sum, [, d]) => sum + d, 0) / run.span;
+  // Its speed: how far its ticks went since the last one at least OVER ms
+  // ago (or its first), over the time since that one, so a run the browser
+  // held back and handed over as one tick goes no faster for it. Its first
+  // tick has none.
+  run.ticks.push([e.timeStamp, Math.abs(e.deltaY)]);
+  while (run.ticks.length > 2 && run.ticks[1][0] <= e.timeStamp - OVER) run.ticks.shift();
+  const span = e.timeStamp - run.ticks[0][0];
+  const speed = span > 0 ? run.ticks.slice(1).reduce((sum, [, d]) => sum + d, 0) / span : null;
   if (e.deltaY > 0) { run.left += e.deltaY; run.held = false; return; }
   if (run.held) {
+    if (speed === null) { e.preventDefault(); return; }
     if (speed > 2 * run.low) { run = GOES; return; }
     if (speed >= run.top) run.top = run.low = speed;
     else run.low = Math.min(run.low, speed);
@@ -126,13 +126,19 @@ scrollEl.addEventListener("wheel", (e) => {
   }
   e.preventDefault();
   run.held = true;
-  run.top = run.low = speed;
-  if (first) scrollEl.scrollBy({ top: -run.left, behavior: "instant" });
+  if (speed !== null) run.top = run.low = speed;
+  land(first ? "instant" : "smooth");
 }, { passive: false });
-// Short of the stop once the browser's glide has ended: the rest of the way.
-scrollEl.addEventListener("scrollend", () => {
-  if (run?.held && !run.landed) { run.landed = true; scrollEl.scrollBy({ top: -below(), behavior: "smooth" }); }
-});
+// The rest of the way onto the stop, to where the page's top is in the
+// scroll, so a view the browser has moved since it last drew lands there
+// too. The browser undoes it during its own glide to the last tick it took,
+// so it goes again once a scroll of the run's has ended; a scroll ending
+// later is another's.
+const land = (behavior) => {
+  const by = below();
+  if (Math.abs(by) >= 1) scrollEl.scrollTo({ top: scrollEl.scrollTop - by, behavior });
+};
+scrollEl.addEventListener("scrollend", (e) => { if (run?.held && e.timeStamp - lastTick < RUN) land("smooth"); });
 
 // ─── The body language, as harness-body parses it ──────────────────────────
 function blocks(list) { return list.map(block); }
