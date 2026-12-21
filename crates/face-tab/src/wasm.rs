@@ -69,18 +69,21 @@ fn with_tab(handle: u32, f: impl FnOnce(&mut Tab) -> Value) {
     }
 }
 
-/// Open a tab from `{"replica", "records", "kept"}`: its replica id, what its
-/// storage holds, and the rows it [`kept`] or null. Returns its handle, or
-/// `u32::MAX` with the error.
+/// Open a tab from the input's first `len` bytes, `{"replica", "records",
+/// "kept"}`: its replica id, what its storage holds, and the rows the page
+/// kept ([`crate::Kept`]) or null. Returns its handle, or `u32::MAX` with
+/// the error.
 #[unsafe(no_mangle)]
-pub extern "C" fn open() -> u32 {
+pub extern "C" fn open(len: usize) -> u32 {
     #[derive(serde::Deserialize)]
     struct Opening {
         replica: ReplicaId,
         records: Vec<harness_core::schema::Record>,
         kept: Option<crate::Kept>,
     }
-    match serde_json::from_slice::<Opening>(&input()) {
+    let mut text = input();
+    text.truncate(len);
+    match serde_json::from_slice::<Opening>(&text) {
         Ok(o) => TABS.with_borrow_mut(|tabs| {
             tabs.push(Some(Tab::open(o.replica, o.records, o.kept)));
             output(Value::Null);
@@ -231,23 +234,42 @@ pub extern "C" fn changed(handle: u32) {
     }
 }
 
-/// The rows held, to open with again (`kept` above): `{"as_of", "rows"}`,
-/// or null before a view has arrived.
+/// The rows to keep on the device since the last call ([`Tab::to_keep`]),
+/// nothing if none, as fields split by U+001E, which JSON text never holds
+/// raw: first `{"as_of", "fresh"}`, then each row's key as JSON and its
+/// bytes as the brain wrote them, or nothing for a row gone. So the page
+/// stores each row as a string, parsing none.
 #[unsafe(no_mangle)]
-pub extern "C" fn kept(handle: u32) {
-    let out = TABS.with_borrow(|tabs| {
-        let tab = tabs.get(handle as usize).and_then(Option::as_ref)?;
-        let kept = tab.kept();
-        // Room for every row's bytes and its key, so the bytes are copied once.
-        let room = kept.as_ref().map_or(4, |k| {
-            k.rows.values().map(|r| r.json().len() + 48).sum::<usize>() + 64
-        });
-        let mut bytes = Vec::with_capacity(room);
-        Some(serde_json::to_writer(&mut bytes, &kept).map(|()| bytes))
+pub extern "C" fn keep(handle: u32) {
+    let out = TABS.with_borrow_mut(|tabs| {
+        let tab = tabs.get_mut(handle as usize).and_then(Option::as_mut)?;
+        let Some(keep) = tab.to_keep() else {
+            return Some(Vec::new());
+        };
+        let room = keep
+            .set
+            .iter()
+            .map(|(_, r)| r.json().len() + 48)
+            .sum::<usize>();
+        let mut bytes = Vec::with_capacity(room + 64 * (keep.gone.len() + 1));
+        let head = json!({ "as_of": keep.as_of, "fresh": keep.fresh });
+        bytes.extend_from_slice(head.to_string().as_bytes());
+        let mut field = |key: &crate::FaceKey, row: &str| {
+            bytes.push(0x1e);
+            bytes.extend_from_slice(json!(key).to_string().as_bytes());
+            bytes.push(0x1e);
+            bytes.extend_from_slice(row.as_bytes());
+        };
+        for (key, row) in &keep.set {
+            field(key, row.json());
+        }
+        for key in &keep.gone {
+            field(key, "");
+        }
+        Some(bytes)
     });
     match out {
-        Some(Ok(bytes)) => IO.set(bytes),
-        Some(Err(e)) => error(e),
+        Some(bytes) => IO.set(bytes),
         None => error("no such tab"),
     }
 }

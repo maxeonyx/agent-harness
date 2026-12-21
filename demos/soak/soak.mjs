@@ -26,6 +26,7 @@
 //                          4 s (1: the keepalive). What the link delivers
 //                          is idle-link-messages, reported: until V2 the
 //                          link sends every tab every agent's stream.
+//                          The workers that ran, reported (idle-workers).
 //   idle-layouts           projects laid out in that window beyond the
 //                          link's changes to them (0: none from time)
 //   spawn-layouts          the same over three spawns, one at a time (0)
@@ -41,6 +42,11 @@
 //   hidden-bytes           what reaches a hidden tab over a turn of
 //                          another chat, after the step answering its
 //                          hiding (0; pings are not messages)
+//   hidden-store-writes    the page's writes to its stores (IndexedDB),
+//                          from hiding it through that turn (0): it keeps
+//                          each row as it changes, and the run fails if it
+//                          kept none (`harness-rows`) over the turn
+//                          before, while visible
 //   shown-steps            the messages a tab shown again takes to hold
 //                          what changed while it was hidden, a tenth more
 //                          work among it (1); its longest task, reported
@@ -56,6 +62,13 @@
 //                          sleep (0), drop (0: the next Step names the
 //                          time it follows, so the tab sees the gap and
 //                          relinks), cut (0)
+//   reload-undrawn         whether a reload failed to draw the map from the
+//                          rows the page kept while the proxy held back
+//                          every message from the brain (0); the rows the
+//                          brain's answer then sets, reported
+//                          (reload-answer-rows: what the kept rows lacked);
+//                          then the rows off a fresh tab's (reload-rows-off,
+//                          0)
 // The page reaches its brain only through faults.mjs's proxy, which passes
 // everything through until a fault is set.
 // A change to a project is a Step that sets one of its `legs:` rows to new
@@ -204,7 +217,7 @@ async function brain() {
 // ─── A tab's rows against a fresh tab's ──────────────────────────────────
 // The rows `tab` holds that a fresh tab doesn't, or holds otherwise, as
 // `KEY: why`: a new link straight to the brain is the fresh tab, stating
-// the tab's `Focus` if it states one, and the
+// the `Focus` of the tab's replica's newest link if it states one, and the
 // two are compared at the first time both hold rows as of the same time.
 // A tab that holds none in `s` seconds is behind for good, since a fresh
 // link answers at once: then its rows are compared with the fresh tab's
@@ -212,7 +225,7 @@ async function brain() {
 async function rowsOff(tab, s = 10) {
   const fresh = new Mirror();
   // The same `Focus` as the tab, as the brain heard it (`/view`'s links).
-  const focus = (await view()).links.find((l) => l.focus !== null)?.focus ?? null;
+  const focus = (await view()).links.findLast((l) => l.replica === tab.replica && l.focus !== null)?.focus ?? null;
   const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}${focus ? "&focus" : ""}`;
   const ws = new WebSocket(url);
   if (focus) ws.onopen = () => ws.send(JSON.stringify({ Want: { n: 1, want: { focus, held: [] } } }));
@@ -273,7 +286,9 @@ function link(browser, session) {
     return touched;
   };
   const opened = new Map(); // each link's socket, by when it opened
+  const stored = []; // each change to an IndexedDB store, as DevTools hears of it
   browser.listeners.add((m) => {
+    if (m.sessionId === session && m.method === "Storage.indexedDBContentUpdated") stored.push({ at: Date.now(), db: m.params.databaseName, store: m.params.objectStoreName });
     if (m.sessionId === session && m.method === "Network.webSocketCreated") opened.set(m.params.requestId, Date.now());
     if (m.sessionId !== session || m.method !== "Network.webSocketFrameReceived" || m.params.response.opcode !== 1) return;
     const text = m.params.response.payloadData, f = { at: Date.now(), bytes: Buffer.byteLength(text), kind: text.slice(2, text.indexOf('"', 2)), opened: opened.get(m.params.requestId) };
@@ -291,7 +306,13 @@ function link(browser, session) {
     frames.push(f);
   });
   const since = (t) => frames.filter((f) => f.at >= t);
-  return { frames, unread, since, changes: (t) => since(t).reduce((n, f) => n + (f.changes ?? 0), 0) };
+  return {
+    frames, unread, since, changes: (t) => since(t).reduce((n, f) => n + (f.changes ?? 0), 0),
+    // The changes to every store the page keeps since `t`, and to the rows
+    // it keeps alone: a transaction of those writes both its stores.
+    stored: (t) => stored.filter((w) => w.at >= t).length,
+    kept: (t) => stored.filter((w) => w.at >= t && w.db === "harness-rows" && w.store === "at").length,
+  };
 }
 
 // ─── What the trace says ──────────────────────────────────────────────────
@@ -308,6 +329,7 @@ function counted(events, prefix) {
   const tasks = on.filter((e) => e.tid === main && e.ph === "X" && (e.name === "ThreadControllerImpl::RunTask" || e.name === "RunTask"));
   return {
     pid, frames: mainly("FireAnimationFrame"), timers: mainly("TimerFire"), commits: mainly("Commit"),
+    workers: [...names.values()].filter((n) => n === "DedicatedWorker thread").length,
     layouts: on.filter((e) => e.tid !== main && e.name === "FunctionCall" && e.args.data?.url?.endsWith("/layout-worker.js")).length,
     longest: Math.max(0, ...tasks.map((t) => t.dur / 1000)),
   };
@@ -349,7 +371,8 @@ async function idle(browser, l, prefix, s, limits) {
   budget("idle-link-messages", frames.length, "messages");
   budget("idle-link-bytes", frames.reduce((n, f) => n + f.bytes, 0), "bytes");
   budget("idle-live-bytes", frames.filter((f) => f.kind === "Live").reduce((n, f) => n + f.bytes, 0), "bytes", limits ? 0 : "-");
-  console.log(`  in ${s} s: ${c.frames} animation frames, ${c.timers} timers, ${c.commits} commits, ${c.layouts} layouts for ${l.changes(from)} changes to projects, ${frames.length} link messages (${kb(frames.reduce((n, f) => n + f.bytes, 0))}), longest task ${c.longest.toFixed(0)} ms`);
+  budget("idle-workers", c.workers, "workers");
+  console.log(`  in ${s} s: ${c.frames} animation frames, ${c.timers} timers, ${c.commits} commits, ${c.workers} workers, ${c.layouts} layouts for ${l.changes(from)} changes to projects, ${frames.length} link messages (${kb(frames.reduce((n, f) => n + f.bytes, 0))}), longest task ${c.longest.toFixed(0)} ms`);
   return c;
 }
 
@@ -360,6 +383,7 @@ async function open(browser, dev, init = "") {
   const t = await tabIn(browser, browserContextId, dev, init);
   await t.S("Network.enable");
   await t.S("Performance.enable");
+  await t.S("Storage.trackIndexedDBForOrigin", { origin: new URL(page()).origin });
   const l = link(browser, t.s);
   await t.S("Page.navigate", { url: page() });
   await until(t.S, "document.querySelectorAll('#nodes .node').length > 0", 120);
@@ -492,6 +516,7 @@ async function quick(browser, t, probe) {
   await through("drop", async () => { link0.set("drop"); await wait(5000); });
   await through("cut", async () => { await link0.cut(); await wait(3000); });
   console.log(`  the proxy: ${JSON.stringify(link0.counts)}`);
+  await reload(t);
 }
 
 // Hides the tab as a phone or another window does, and shows it again:
@@ -513,7 +538,10 @@ async function shown(browser, t, probe) {
   const turn = t.l.since(t0), live = bytesOf(turn.filter((f) => f.kind === "Live"));
   const own = turn.flatMap((f) => f.sizes ?? []).filter(([k]) => k.endsWith(probe)).reduce((n, [, b]) => n + b, 0);
   budget("response-no-card-bytes", own + live, "bytes", 5000);
+  const keptVisible = t.l.kept(t0);
+  if (keptVisible === 0) throw new Error("the page kept none of the rows a turn changed while it was visible, so hidden-store-writes would prove nothing");
 
+  const hid = Date.now();
   await evaluate(t.S, visibility(true));
   await wait(1000);
   t0 = Date.now();
@@ -522,6 +550,8 @@ async function shown(browser, t, probe) {
   await grow(work / 10); // a tenth more work while away, as a night's would
   await wait(3000);
   budget("hidden-bytes", bytesOf(t.l.since(t0)), "bytes", 0);
+  console.log(`  the page kept rows ${keptVisible} times over the turn while visible`);
+  budget("hidden-store-writes", t.l.stored(hid), "writes", 0);
   t0 = Date.now();
   const { events } = await traced(browser, async () => { await evaluate(t.S, visibility(false)); await wait(3000); });
   const after = t.l.since(t0), caught = after.findIndex((f) => f.sizes?.some(([k]) => k === `task:${probe}`));
@@ -555,6 +585,29 @@ async function shown(browser, t, probe) {
   const reply = JSON.parse(context.findLast((e) => e.role === "assistant").content).filter((b) => b.type === "text").map((b) => b.text).join("");
   console.log(`  ${pieces.length} pieces, ${kb(held.length)} streamed, the record ${kb(Buffer.byteLength(reply))}`);
   budget("relink-text-differs", held.toString() === reply ? 0 : 1, "", 0);
+}
+
+// A reload draws the map from the rows the page kept, before the brain
+// answers: the proxy holds back every message from the brain until it has.
+async function reload(t) {
+  console.log("a reload with the brain's messages held back:");
+  link0.set("hold");
+  const t0 = Date.now();
+  await t.S("Page.reload");
+  let drawn = false;
+  for (const end = Date.now() + 30_000; !drawn && Date.now() < end; await wait(250)) {
+    drawn = await evaluate(t.S, "document.querySelectorAll('#nodes .node').length > 0").catch(() => false);
+  }
+  const before = t.l.since(t0).filter((f) => f.kind === "View" || f.kind === "Step").length;
+  budget("reload-undrawn", drawn && before === 0 ? 0 : 1, "", 0);
+  link0.set(null);
+  await wait(3000);
+  const answer = t.l.since(t0).find((f) => f.kind === "View" || f.kind === "Step");
+  console.log(`  the answer set ${answer?.sizes?.map(([k]) => k).join(", ") || "nothing"}`);
+  budget("reload-answer-rows", answer?.sizes?.length ?? Infinity, "rows");
+  const off = await rowsOff(link0.tab());
+  if (off.length > 0) console.log(`  ${off.length} rows off: ${off.slice(0, 5).join(", ")}`);
+  budget("reload-rows-off", off.length, "rows", 0);
 }
 
 // What the long run's tab keeps of its long tasks: the longest since it
