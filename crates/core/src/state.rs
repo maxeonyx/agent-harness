@@ -688,6 +688,14 @@ impl State {
     /// alone continues it. A reader's fact comes from the limb that holds
     /// its source's grant ([`crate::outside::Sight`]).
     pub(crate) fn admit(&self, folding: Folding<'_, Harness>) -> Result<(), Refusal> {
+        // Only what is already held reads leniently: a record arriving now
+        // in a word this build lacks is refused, not kept as nothing.
+        if let Some(i) = (folding.said.facts.iter()).position(|f| matches!(f, Fact::Unknown(_))) {
+            return Err(Refusal {
+                fact: i as u32,
+                why: Rejected::Unknown,
+            });
+        }
         let by = self.author(folding.here.replica, folding.at.replica);
         for (i, fact) in folding.said.facts.iter().enumerate() {
             if let Some(source) = reading::source(fact)
@@ -1056,16 +1064,19 @@ impl State {
             }
             Fact::Seen(_) => {}
             Fact::Unknown(_) => self.unknown += 1,
+            // Said of a task this brain doesn't hold (a face's rows from
+            // another database), it says nothing, and refuses nothing
+            // said with it. Said of a task that has since gone on again,
+            // it says nothing of how it ends next.
             Fact::Shown(task) => {
-                let t = self.tasks.get(task).ok_or(Rejected::Unknown)?;
-                // Said of a task that has since gone on again, it says
-                // nothing of how it ends next.
-                if matches!(t.life, Life::Done { .. })
-                    && self.shown.get(task).is_none_or(|at| *at < t.since)
-                {
-                    self.shown.insert(*task, record.at);
+                if let Some(t) = self.tasks.get(task) {
+                    if matches!(t.life, Life::Done { .. })
+                        && self.shown.get(task).is_none_or(|at| *at < t.since)
+                    {
+                        self.shown.insert(*task, record.at);
+                    }
+                    self.showing.get_or_insert(record.at);
                 }
-                self.showing.get_or_insert(record.at);
             }
             // A sign-in may be another account, whose limit is its own: if
             // it is limited too, its first refused request says so again.

@@ -51,6 +51,11 @@ impl<S: Schema> Record<S> {
 /// to the envelope, or to how a storage lays it out, is a boundary between
 /// builds.
 ///
+/// A schema may read the same leniency one level down: the harness's reads
+/// a single fact in a word it lacks as `Fact::Unknown` (in `harness-core`,
+/// which says why both exist), so one new fact doesn't make its whole
+/// record `Unread`.
+///
 /// `Unread` is for a build reading what a later one wrote. A build must read
 /// everything earlier builds wrote, so a schema changes its vocabulary
 /// only by adding to it, never by changing what an existing word means.

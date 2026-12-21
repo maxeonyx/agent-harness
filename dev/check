@@ -36,8 +36,9 @@
 // State, both ways. Each scenario brain's database is kept in
 // .drive.ignore/scenarios/corpus/SCENARIO.BRAIN/, which CI keeps as the
 // corpus main's next run folds. A database is folded by `harness-brain --check
-// DB --pathways fold,decide,serve`. The commit's build failing on the corpus
-// fails `corpus`: it would refuse old state. Main's build failing on what
+// DB --pathways fold,decide,serve`. The commit's build failing on the corpus,
+// or reading a fact in it as a word it lacks (core's `Fact::Unknown`), fails
+// `corpus`: it would refuse old state, or lose it. Main's build failing on what
 // the scenarios wrote is a one-way change, which is allowed: it is shown,
 // and listed in .drive.ignore/scenarios/one-way.txt, which CI notes on the
 // commit in refs/notes/state-format, so dev/follow deploys it alone.
@@ -181,15 +182,20 @@ function corpusDbs(dir) {
 
 // The gate on a copy of the database in `db` with the build in `build`: fold,
 // decide (with no skills directory, the skills file's form alone) and serve.
-// Undefined once it passes, else what it said. The copy keeps the corpus as
-// it was given.
-async function folds(build, db, scratch) {
+// Undefined once it passes, else what it said. With `known`, the database
+// was written by builds no later than `build`, so a fact it reads as a word
+// it lacks (the gate's "kept N facts") is one it dropped or renamed, and
+// fails too. The copy keeps the corpus as it was given.
+async function folds(build, db, scratch, known = false) {
   rmSync(scratch, { recursive: true, force: true });
   copyDb(db, scratch);
   const gate = await run(join(build, "bin/harness-brain"),
     ["--check", join(scratch, "brain.sqlite"), "--pathways", "fold,decide,serve", "--roles", join(build, "roles")]);
   rmSync(scratch, { recursive: true, force: true });
-  return gate.code === 0 ? undefined : (gate.out + gate.err).trim();
+  const said = (gate.out + gate.err).trim();
+  if (gate.code !== 0) return said;
+  const lost = known ? said.split("\n").find((l) => /^fold: kept \d+ facts/.test(l)) : undefined;
+  return lost === undefined ? undefined : `${lost}: it reads words the build before said as unknown, so it lost or renamed them`;
 }
 
 // The test brains started since `since` (ms): each wrote its pid when it came up.
@@ -895,7 +901,7 @@ const STEPS = {
     const dbs = corpusDbs(corpus);
     const problems = [];
     for (const db of dbs) {
-      const why = await folds(build, join(corpus, db), join(ROOT, ".drive.ignore/corpus.ignore"));
+      const why = await folds(build, join(corpus, db), join(ROOT, ".drive.ignore/corpus.ignore"), true);
       if (why !== undefined) problems.push(`${db}: this build can't fold it, so a relaunch onto it would refuse state the build before wrote:\n  ${why.replaceAll("\n", "\n  ")}`);
     }
     return result(problems, `${dbs.length} databases in ${relative(ROOT, corpus).startsWith("..") ? corpus : relative(ROOT, corpus)}`);
