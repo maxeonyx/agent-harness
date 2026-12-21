@@ -1,6 +1,10 @@
-# The gate off Max's machine: dev/check --all, and the release build relaunch
-# makes, on every pull request's head commit and every push to main. Branch
-# protection on main requires both jobs, and main-green (main-green.yml).
+# The gate off Max's machine: the release build relaunch makes, then dev/check
+# --all with the scenarios on that build, on every pull request's head commit
+# and every push to main, with old state folded both ways: this build folds
+# the base branch's corpus, and the base's build folds what this one's
+# scenarios wrote, a PR it can't being labelled state-format. On main, the
+# scenarios' budgets go into the commit's note. Branch protection on main
+# requires check and build, and main-green (main-green.yml).
 name: check
 
 on:
@@ -24,9 +28,22 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  # dev/check --all, then the scenarios on the commit's release build, which
+  # the build job makes and keeps: one build, never a second here. It runs
+  # even when the build failed, so the cheap checks still say what they found.
   check:
+    needs: build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      # Whether the base's build failed to fold what the scenarios wrote.
+      one_way: ${{ steps.check.outputs.one_way }}
+    permissions:
+      contents: read
+      # The run's start, for its wall time in the summary, and the base
+      # branch's runs' build and corpus.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,24 +72,191 @@ jobs:
           shared-key: check
           # Keyed on Cargo.lock and the toolchain; main writes it, PRs read it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: dev/check --all
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.outputs.name != ''
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: ${{ runner.temp }}
+      - name: Give the scenarios what a test brain needs
+        id: scenarios
+        if: needs.build.outputs.name != ''
         run: |
+          build=$RUNNER_TEMP/build
+          mkdir -p "$build"
+          tar -xzf "$RUNNER_TEMP/${{ needs.build.outputs.name }}.tar.gz" -C "$build"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          # A systemd user manager, which runs test brains as units and
+          # limbs' calls in scopes, as on Max's machines.
+          sudo loginctl enable-linger "$USER"
+          uid=$(id -u)
+          for _ in $(seq 50); do [ -S "/run/user/$uid/bus" ] && break; sleep 0.2; done
+          [ -S "/run/user/$uid/bus" ] || { echo "::error::no user manager came up for $USER"; exit 1; }
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          # Playwright's Chromium and headless shell, where dev/drive.mjs and
+          # the demos look for them, as on Max's machines. Not the runner's
+          # Chrome, whose crash handler outlives it and writes into a profile
+          # a demo is deleting.
+          npx --yes playwright@1.66.1 install chromium chromium-headless-shell
+          # Ubuntu 24.04 keeps unprivileged user namespaces from all but the
+          # programs AppArmor names, and Chromium's sandbox needs one.
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Demos commit in scratch repositories.
+          git config --global user.name "harness CI"
+          git config --global user.email "ci@harness.invalid"
+          # Main's budgets, to show each beside; absent until main's first note.
+          git fetch --quiet origin refs/notes/budgets:refs/notes/budgets || echo "no budgets noted on main yet"
+      - name: The base branch's build, and its corpus of old state
+        id: base
+        if: needs.build.outputs.name != ''
+        env:
+          BASE: ${{ github.event.pull_request.base.ref || 'main' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # From the base branch's newest runs of this workflow (on main, the
+          # commit before): the newest build, to fold what this one writes,
+          # and the newest scenarios' databases, for this build to fold.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=$BASE&status=completed&per_page=30" \
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id")
+          for run in $runs; do
+            names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired | not) | .name')
+            build=$(grep -m1 '^harness-' <<< "$names") || true
+            scenarios=$(grep -m1 '^scenarios-' <<< "$names") || true
+            if [ -z "$have_build" ] && [ -n "$build" ]; then
+              gh run download "$run" -n "$build" -D "$RUNNER_TEMP/base"
+              mkdir -p "$RUNNER_TEMP/base/build"
+              tar -xzf "$RUNNER_TEMP/base/$build.tar.gz" -C "$RUNNER_TEMP/base/build"
+              echo "build=$RUNNER_TEMP/base/build" >> "$GITHUB_OUTPUT"
+              echo "$BASE's build: $build, from run $run"
+              have_build=1
+            fi
+            if [ -z "$have_corpus" ] && [ -n "$scenarios" ]; then
+              gh run download "$run" -n "$scenarios" -D "$RUNNER_TEMP/base/scenarios"
+              if [ -d "$RUNNER_TEMP/base/scenarios/scenarios/corpus" ]; then
+                echo "corpus=$RUNNER_TEMP/base/scenarios/scenarios/corpus" >> "$GITHUB_OUTPUT"
+                echo "$BASE's corpus: $scenarios, from run $run"
+                have_corpus=1
+              else
+                rm -rf "$RUNNER_TEMP/base/scenarios"
+              fi
+            fi
+            [ -n "$have_build" ] && [ -n "$have_corpus" ] && break
+          done
+          [ -n "$have_build" ] || echo "::warning::no build of $BASE in its last 30 runs: nothing folds what this build writes"
+          [ -n "$have_corpus" ] || echo "::warning::no corpus from $BASE in its last 30 runs: no old state is folded"
+      - name: dev/check
+        id: check
+        env:
+          BUILD: ${{ steps.scenarios.outputs.build }}
+          BASE_BUILD: ${{ steps.base.outputs.build }}
+          CORPUS: ${{ steps.base.outputs.corpus }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The scenarios run on the commit's build; a docs-only change has
+          # none, and runs none. On main, every scenario listed.
+          args=(--all)
+          shown=--all
+          if [ -n "$BUILD" ]; then
+            if [ "$GITHUB_EVENT_NAME" = push ]; then args+=(--scenarios=all); else args+=(--scenarios); fi
+            shown="${args[*]} --build (the build job's)"
+            args+=(--build "$BUILD")
+            if [ -n "$BASE_BUILD" ]; then shown+=" --main-build (the base's)"; args+=(--main-build "$BASE_BUILD"); fi
+            if [ -n "$CORPUS" ]; then shown+=" --corpus (the base's)"; args+=(--corpus "$CORPUS"); fi
+          elif [ "${{ needs.build.result }}" != success ]; then
+            echo "::error::no scenarios: the build job ${{ needs.build.result }}"
+          fi
           start=$(date +%s)
           set +e
           # Outside the tree, which dev/check would report as uncommitted changes.
-          dev/check --all 2>&1 | tee "$RUNNER_TEMP/check.out"
+          dev/check "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/check.out"
           status=${PIPESTATUS[0]}
+          [ "${{ needs.build.result }}" = success ] || status=1
+          if [ -s .drive.ignore/scenarios/one-way.txt ]; then echo "one_way=true" >> "$GITHUB_OUTPUT"; fi
+          began=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
           {
-            echo "### dev/check --all on ${COMMIT:0:12}: $(( $(date +%s) - start )) s"
+            echo "### dev/check $shown on ${COMMIT:0:12}: $(( $(date +%s) - start )) s; the run's wall time $(( $(date +%s) - $(date -d "$began" +%s) )) s"
             echo '```'
             cat "$RUNNER_TEMP/check.out"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Keep what the scenarios left, for reading a failure
+        if: ${{ !cancelled() && steps.scenarios.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenarios-${{ env.COMMIT }}
+          path: |
+            .drive.ignore/scenarios/
+            .drive.ignore/*/brain.log
+            .drive.ignore/*/page.log
+            .drive.ignore/*/failed.png
+          if-no-files-found: ignore
+          # .drive.ignore is a dot directory, which upload-artifact leaves out unless told.
+          include-hidden-files: true
+
+  # A PR whose state the base's build can't fold is labelled state-format,
+  # which declares the one-way change to dev/follow: a job of its own, so
+  # only it holds a token that can label.
+  state-format:
+    needs: check
+    if: github.event_name == 'pull_request' && needs.check.outputs.one_way == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Label the PR state-format
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --add-label state-format
+          echo "### One-way: labelled state-format. The PR says what going back from it costs." >> "$GITHUB_STEP_SUMMARY"
+
+  # Main's scenario budgets, added to its commit's note in refs/notes/budgets:
+  # a job of its own, so only it holds a token that can push.
+  budgets:
+    needs: check
+    if: github.event_name == 'push' && needs.check.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scenarios-${{ env.COMMIT }}
+          path: ${{ runner.temp }}/scenarios
+      - name: Add the budgets to the commit's note
+        run: |
+          budgets=$RUNNER_TEMP/scenarios/scenarios/budgets.jsonl
+          [ -s "$budgets" ] || { echo "no budgets: no scenario printed one"; exit 0; }
+          git config user.name "harness CI"
+          git config user.email "ci@harness.invalid"
+          # Another push to main may add its note between our fetch and push:
+          # fetch again and append again, a few times.
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin "+refs/notes/budgets:refs/notes/budgets" || true
+            git notes --ref=budgets append -F "$budgets" "$COMMIT"
+            if git push --quiet origin refs/notes/budgets; then
+              { echo "### Budgets noted on ${COMMIT:0:12}"; echo '```'; cat "$budgets"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git notes --ref=budgets remove "$COMMIT" || true
+            sleep $(( attempt * 3 ))
+          done
+          echo "::error::could not push refs/notes/budgets"
+          exit 1
 
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      # The artifact's name; empty when the change is docs only.
+      name: ${{ steps.build.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

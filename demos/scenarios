@@ -1,0 +1,30 @@
+# The scenarios `dev/check --scenarios` runs on a commit's build, on the
+# scripted model: CI's `check` on every PR, and every line on each push to
+# main (`--scenarios=all`). A line each:
+#
+#   NAME [ARG...] [PATH...] [timeout MINUTES]
+#
+# NAME is a demo, run as demos/NAME/run.sh, or demos/NAME/NAME.mjs with
+# node, given each ARG (a word starting with -). A line with no PATH is in
+# the smoke set and runs on every PR; one with paths runs when the change
+# touches one of them (a path ending in / is a directory). Every free,
+# scripted demo the change adds or changes runs too. Each has 10 minutes
+# unless it says otherwise. A demo is listed only once it has been seen to
+# fail with its feature broken; taking a line out shows under `weakened`.
+
+# Smoke: the controls Max uses most, and the escapes they would have caught.
+# The provider's contract (#320).
+scripted
+# Stop, pressed by its accessible name (#383).
+interrupt
+# A page error reaches the brain's log, and the log draws past it (#360).
+log-crash
+# What a Stop leaves on the page: a cut reply, a stopped call, Edit.
+stop-marks
+# The composer's box, model pill and menus.
+composer
+# The face answers only its own page.
+face-refuses
+
+# Declared: the fast page's quick soak, for a change to the page.
+soak --quick crates/face-web/src/page/ timeout 15

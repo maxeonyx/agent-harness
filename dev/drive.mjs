@@ -7,6 +7,7 @@
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
 //   node dev/drive.mjs log CHAT [--full]
+//   node dev/drive.mjs bin EXE
 //   node dev/drive.mjs page [--size WxH[@DPR] | --size phone] [--mic WAV] [--timeout S] [--log FILE] STEP...
 //   node dev/drive.mjs down [--wipe]
 //
@@ -16,9 +17,13 @@
 // it, carries one mark (demos/end.sh), named for the brain and this clone.
 //
 // `up` builds this clone, uncommitted work and all (dev/build --here, which
-// waits its turn for the machine's build lock), or with --build DIR runs a
-// stored build (dev/build COMMIT prints one) and its roles/; HARNESS_BUILD
-// names one too, which dev/long sets to its commit's build. It ends the
+// waits its turn for the machine's build lock), or with --build DIR, or
+// HARNESS_BUILD=DIR in its environment (dev/long sets it to its commit's
+// build), runs a stored build (dev/build COMMIT prints one) and its roles/:
+// `dev/check --scenarios --build DIR` runs every demo on one build that way.
+// `bin EXE` prints where the brain's build keeps EXE (`harness-api`, `act`),
+// so a demo runs the build its brain runs rather than naming target/release.
+// It ends the
 // brain if it still runs (SIGTERM, then SIGKILL after 10 s), and starts it
 // again on its database and roles/, every role on MODEL: the
 // scripted model, which costs nothing, unless told (`sonnet/low`, or
@@ -274,7 +279,7 @@ async function up(brain, args) {
   const slice = at < 0 ? undefined : args.splice(at, 2)[1] ?? fail("--slice needs a slice");
   for (const repeated of ["--browser", "--offer", "--limbs"])
     for (let at; (at = args.indexOf(repeated)) >= 0;) flags.push(...args.splice(at, 2));
-  const stored = flag("--build", "a build's directory")[1] ?? process.env.HARNESS_BUILD;
+  const stored = flag("--build", "a build's directory")[1] ?? (process.env.HARNESS_BUILD ? path.resolve(process.env.HARNESS_BUILD) : undefined);
   const roles = flag("--roles", "a directory")[1] ?? path.join(stored ?? repo, "roles");
   if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
   const model = args[0] ?? "scripted";
@@ -296,11 +301,20 @@ async function up(brain, args) {
     if (launched === "taken") continue;
     fs.writeFileSync(brain.file("port"), `${port}\n`);
     fs.writeFileSync(brain.file("act"), `${build.act}\n`);
+    fs.writeFileSync(brain.file("bin"), `${path.dirname(build.brain)}\n`);
     fs.writeFileSync(brain.file("pid"), `${launched}\n`);
     console.log(`brain ${brain.name} on http://localhost:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\nend it with: node dev/drive.mjs down --brain ${brain.name}`);
     return;
   }
   fail(`no free port in ${process.env.DRIVE_PORTS ?? "4340-4499"}`);
+}
+
+// Where the brain's build keeps EXE: beside harness-brain, or in a local
+// build's examples/.
+function bin(brain, exe) {
+  const dir = brain.read("bin") ?? fail(`no brain ${brain.name}: node dev/drive.mjs up --brain ${brain.name}`);
+  const found = [path.join(dir, exe), path.join(dir, "examples", exe)].find((p) => fs.existsSync(p));
+  return found ?? fail(`the build ${brain.name} runs has no ${exe} in ${dir}`);
 }
 
 // This clone built by dev/build --here: its harness-brain and act, and
@@ -555,7 +569,7 @@ class Browser {
       process.on(signal, () => { b.close(); process.exit(128 + { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal]); });
     }
     const portFile = path.join(profile, "DevToolsActivePort");
-    for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
+    for (let i = 0; i < 300 && !fs.existsSync(portFile); i++) await sleep(100);
     if (!fs.existsSync(portFile)) { b.close(); fail("Chromium did not start"); }
     const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
     // Its port is written before its first tab is listed, under load.
@@ -908,8 +922,9 @@ try {
   else if (command === "settle") console.log(state(await settle(brain, rest[0] ?? fail("usage: settle CHAT"))));
   else if (command === "log") await log(brain, rest[0] ?? fail("usage: log CHAT [--full]"), rest[1] === "--full");
   else if (command === "down") await down(brain, rest[0] === "--wipe");
+  else if (command === "bin") console.log(bin(brain, rest[0] ?? fail("usage: bin EXE")));
   else if (command === "page") await page(brain, rest);
-  else fail(`usage: node dev/drive.mjs up|chat|say|settle|log|page|down [--brain NAME] ... (see the top of dev/drive.mjs)`);
+  else fail(`usage: node dev/drive.mjs up|chat|say|settle|log|bin|page|down [--brain NAME] ... (see the top of dev/drive.mjs)`);
 } catch (e) {
   if (!(e instanceof Failed)) throw e;
   console.error(e.message);

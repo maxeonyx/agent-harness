@@ -7,6 +7,40 @@
 //                                 cargo deny check and cargo machete
 //   dev/check --update-baselines  rewrite dev/check.baseline to today's counts;
 //                                 a count that grows shows under `weakened`
+//   dev/check --scenarios [--build DIR]
+//                                 adds `scenarios`: the smoke set in
+//                                 demos/scenarios, the scenarios declared for
+//                                 the paths the change touches, and every free,
+//                                 scripted demo it adds or changes, one at a
+//                                 time, on the build in DIR (dev/build's
+//                                 layout; without it each demo's brain builds
+//                                 this clone). --scenarios=all runs every line
+//   dev/check --corpus DIR --build DIR
+//                                 adds `corpus`: the build folds each
+//                                 database under DIR (DIR/NAME/brain.sqlite)
+//   dev/check --scenarios --main-build DIR
+//                                 main's build folds what the scenarios wrote
+//
+// A scenario passes when its demo exits 0 within its timeout, and the test
+// brains it started then go down clean (`drive.mjs down`: no process left
+// behind or defunct, no trouble in their logs). Each line it prints as
+// `budget NAME VALUE UNIT LIMIT` is a budget: a value over its LIMIT (`-`
+// for none) fails it, except a time (s, ms) on GitHub's shared runners,
+// whose load makes it noise, which is shown and neither fails nor is kept.
+// Each is shown beside main's last value, from the newest note in
+// refs/notes/budgets on origin/main's first parents (CI fetches it; a
+// clone that hasn't has none to show), and every kept one is written to
+// .drive.ignore/scenarios/budgets.jsonl, which CI adds to main's note. Each
+// scenario's output is in .drive.ignore/scenarios/NAME.log.
+//
+// State, both ways. Each scenario brain's database is kept in
+// .drive.ignore/scenarios/corpus/SCENARIO.BRAIN/, which CI keeps as the
+// corpus the next PR folds. A database is folded by `harness-brain --check
+// DB --pathways fold,decide,serve`. The commit's build failing on the corpus
+// fails `corpus`: it would refuse old state. Main's build failing on what
+// the scenarios wrote is a one-way change, which is allowed: it is shown,
+// and listed in .drive.ignore/scenarios/one-way.txt, from which CI labels the
+// PR `state-format`.
 //
 // Each step is named, timed and shown against its budget, and the steps run
 // side by side. A step with nothing to check in the change says so. Two
@@ -26,8 +60,8 @@
 // `require-await` would have dropped `async` from functions whose callers
 // rely on a rejected promise rather than a throw.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { dirname, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -47,7 +81,14 @@ const BUDGETS = {
   secrets: 15,
   names: 2,
   deps: 30,
+  scenarios: 600,
+  corpus: 30,
 };
+
+const SCENARIOS = "demos/scenarios";
+const SCENARIO_MINUTES = 10;
+// Budgets in these units are times, which a shared runner's load moves.
+const TIME_UNITS = new Set(["s", "ms"]);
 
 // Codes that are always wrong in the page: a name, export or module that
 // doesn't exist (#360 was one).
@@ -76,7 +117,7 @@ const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
 
 // Paths the plans name before they are built. The task that builds one
 // removes it here; `names` says when one exists.
-const PLANNED = ["demos/relaunch-midwork", "demos/scenarios", "roles/reviewer.md"];
+const PLANNED = ["demos/relaunch-midwork", "roles/reviewer.md"];
 
 // --- the edges: the command line, git, and the tools ---
 
@@ -99,6 +140,87 @@ function run(cmd, args, { env } = {}) {
   });
 }
 
+// A demo, its output and errors together into `log`, in a process group of
+// its own, so its timeout ends everything it started: its exit code, or
+// undefined when the timeout ended it.
+function runDemo([cmd, ...args], log, minutes, env) {
+  return new Promise((done, fail) => {
+    const fd = openSync(log, "w");
+    const child = spawn(cmd, args, { cwd: ROOT, env: { ...process.env, NO_COLOR: "1", ...env }, stdio: ["ignore", fd, fd], detached: true });
+    closeSync(fd);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* it ended as the timer fired */ }
+    }, minutes * 60_000);
+    child.on("error", fail);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      done(timedOut ? undefined : code);
+    });
+  });
+}
+
+// A brain's database: the file and the WAL and index beside it, as SQLite
+// leaves them.
+const DB_FILES = ["brain.sqlite", "brain.sqlite-wal", "brain.sqlite-shm"];
+
+function copyDb(from, to) {
+  mkdirSync(to, { recursive: true });
+  for (const f of DB_FILES) if (existsSync(join(from, f))) copyFileSync(join(from, f), join(to, f));
+}
+
+// The databases of a corpus: each directory under `dir` holding a
+// brain.sqlite, by name.
+function corpusDbs(dir) {
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "brain.sqlite")))
+    .map((e) => e.name);
+}
+
+// The gate on a copy of the database in `db` with the build in `build`: fold,
+// decide (with no skills directory, the skills file's form alone) and serve.
+// Undefined once it passes, else what it said. The copy keeps the corpus as
+// it was given.
+async function folds(build, db, scratch) {
+  rmSync(scratch, { recursive: true, force: true });
+  copyDb(db, scratch);
+  const gate = await run(join(build, "bin/harness-brain"),
+    ["--check", join(scratch, "brain.sqlite"), "--pathways", "fold,decide,serve", "--roles", join(build, "roles")]);
+  rmSync(scratch, { recursive: true, force: true });
+  return gate.code === 0 ? undefined : (gate.out + gate.err).trim();
+}
+
+// The test brains started since `since` (ms): each wrote its pid when it came up.
+function brainsSince(since) {
+  const dir = join(ROOT, ".drive.ignore");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((name) => {
+    const pid = join(dir, name, "pid");
+    return existsSync(pid) && statSync(pid).mtimeMs >= since;
+  });
+}
+
+// Main's last value of each budget, by `scenario name`, from the newest
+// note in refs/notes/budgets on origin/main's first parents.
+async function mainBudgets() {
+  const [notes, commits] = await Promise.all([
+    run("git", ["notes", "--ref=budgets", "list"]),
+    run("git", ["rev-list", "--first-parent", "-n", "500", "origin/main"]),
+  ]);
+  if (notes.code !== 0) return { values: new Map(), from: undefined };
+  const noted = new Set(notes.out.split("\n").map((l) => l.split(" ")[1]).filter(Boolean));
+  const from = commits.out.split("\n").find((c) => noted.has(c));
+  if (from === undefined) return { values: new Map(), from: undefined };
+  const values = new Map();
+  for (const line of (await git("notes", "--ref=budgets", "show", from)).split("\n")) {
+    if (line.trim() === "") continue;
+    const b = JSON.parse(line);
+    values.set(`${b.scenario} ${b.name}`, b);
+  }
+  return { values, from };
+}
+
 function installLine(cmd) {
   return ["cargo", "rustfmt"].includes(cmd)
     ? "rustup (https://rustup.rs), which installs the toolchain rust-toolchain.toml pins"
@@ -112,12 +234,27 @@ async function git(...args) {
 }
 
 function parseArgs(argv) {
-  const known = new Set(["--all", "--update-baselines"]);
-  const unknown = argv.filter((a) => !known.has(a));
+  const known = new Set(["--all", "--update-baselines", "--scenarios", "--scenarios=all"]);
+  const rest = [...argv];
+  const valued = (flag, what) => {
+    const at = rest.indexOf(flag);
+    if (at < 0) return undefined;
+    const value = rest.splice(at, 2)[1];
+    if (value === undefined) throw new Error(`${flag} needs ${what}`);
+    return resolve(value);
+  };
+  const build = valued("--build", "a build's directory (dev/build COMMIT prints one)");
+  const mainBuild = valued("--main-build", "main's build's directory (dev/build origin/main prints one)");
+  const corpus = valued("--corpus", "a directory of databases, one directory each");
+  const unknown = rest.filter((a) => !known.has(a));
   if (unknown.length > 0) {
-    throw new Error(`dev/check doesn't take ${unknown.join(" ")}. It takes --all and --update-baselines; its top comment says what each does.`);
+    throw new Error(`dev/check doesn't take ${unknown.join(" ")}. It takes --all, --update-baselines, --scenarios[=all], --build DIR, --main-build DIR and --corpus DIR; its top comment says what each does.`);
   }
-  return { all: argv.includes("--all"), updateBaselines: argv.includes("--update-baselines") };
+  const scenarios = rest.includes("--scenarios=all") ? "all" : rest.includes("--scenarios") ? "change" : undefined;
+  if (build !== undefined && scenarios === undefined && corpus === undefined) throw new Error("--build is the build the scenarios and the corpus run on: give --scenarios or --corpus too");
+  if (corpus !== undefined && build === undefined) throw new Error("--corpus is folded by a build: give --build too (dev/build HEAD prints this commit's)");
+  if (mainBuild !== undefined && scenarios === undefined) throw new Error("--main-build folds what the scenarios wrote: give --scenarios too");
+  return { all: rest.includes("--all"), updateBaselines: rest.includes("--update-baselines"), scenarios, build, mainBuild, corpus };
 }
 
 async function readChange() {
@@ -420,6 +557,73 @@ function demosAgainstRows(readme, files) {
   ];
 }
 
+// demos/scenarios, a scenario a line; a line it can't read is a problem.
+function parseScenarios(text) {
+  const scenarios = [], problems = [];
+  (text ?? "").split("\n").forEach((raw, i) => {
+    const words = raw.replace(/#.*/, "").trim().split(/\s+/).filter((w) => w !== "");
+    if (words.length === 0) return;
+    const [name, ...rest] = words;
+    const s = { name, args: [], paths: [], minutes: SCENARIO_MINUTES, line: i + 1 };
+    for (let j = 0; j < rest.length; j++) {
+      if (rest[j] === "timeout") {
+        s.minutes = Number(rest[++j]);
+        if (!(s.minutes > 0)) problems.push(`${SCENARIOS}:${i + 1}: timeout takes minutes, a number above 0`);
+      } else if (rest[j].startsWith("-")) s.args.push(rest[j]);
+      else s.paths.push(rest[j]);
+    }
+    if (!/^[\w.-]+$/.test(name)) problems.push(`${SCENARIOS}:${i + 1}: ${name} is not a demo's name`);
+    else if (demoCommand(name) === undefined) problems.push(`${SCENARIOS}:${i + 1}: demos/${name} has no run.sh or ${name}.mjs`);
+    for (const p of s.paths) if (!existsSync(join(ROOT, p))) problems.push(`${SCENARIOS}:${i + 1}: ${p} doesn't exist`);
+    scenarios.push(s);
+  });
+  return { scenarios, problems };
+}
+
+// How a demo runs: demos/NAME/run.sh, or demos/NAME/NAME.mjs with node.
+function demoCommand(name) {
+  if (existsSync(join(ROOT, "demos", name, "run.sh"))) return ["bash", `demos/${name}/run.sh`];
+  if (existsSync(join(ROOT, "demos", name, `${name}.mjs`))) return ["node", `demos/${name}/${name}.mjs`];
+  return undefined;
+}
+
+// Demos whose demos/README.md row says they are scripted and free: those a
+// runner with no login can run.
+function freeScriptedDemos(readme) {
+  const free = new Set();
+  for (const line of readme.split("\n")) {
+    const name = demoRowName(line);
+    const cells = line.split("|").map((c) => c.trim());
+    if (name !== undefined && cells[3]?.startsWith("scripted") && cells[4]?.startsWith("free")) free.add(name);
+  }
+  return free;
+}
+
+// What --scenarios runs for a change: each with why, as `because`.
+function chooseScenarios(which, listed, changed, free) {
+  if (which === "all") return listed.map((s) => ({ ...s, because: s.paths.length === 0 ? "smoke" : "listed" }));
+  const touches = (p) => changed.some((f) => (p.endsWith("/") ? f.startsWith(p) : f === p));
+  const chosen = [];
+  for (const s of listed) {
+    if (s.paths.length === 0) chosen.push({ ...s, because: "smoke" });
+    else if (s.paths.some(touches)) chosen.push({ ...s, because: `declared for ${s.paths.filter(touches).join(" ")}` });
+  }
+  const demos = new Set(changed.filter((f) => /^demos\/[^/]+\//.test(f)).map((f) => f.split("/")[1]));
+  for (const name of [...demos].sort()) {
+    if (chosen.some((s) => s.name === name)) continue;
+    const s = listed.find((l) => l.name === name) ?? { name, args: [], paths: [], minutes: SCENARIO_MINUTES };
+    if (free.has(name) && demoCommand(name) !== undefined) chosen.push({ ...s, because: "the change adds or changes it" });
+  }
+  return chosen;
+}
+
+// Each `budget NAME VALUE UNIT LIMIT` line a scenario printed.
+function parseBudgets(output) {
+  return [...output.matchAll(/^budget (\S+) (-?[\d.]+) (\S+) (\S+)$/gm)].map((m) => ({
+    name: m[1], value: Number(m[2]), unit: m[3], limit: m[4] === "-" ? undefined : Number(m[4]),
+  }));
+}
+
 // --- the steps ---
 
 function none(note) {
@@ -605,6 +809,90 @@ const STEPS = {
     const duplicates = deny.err.split("\n").filter((l) => /^warning\[duplicate\]/.test(l)).length;
     return result(problems, `${duplicates} crates compiled at two versions (cargo deny check bans lists them)`);
   },
+
+  // One at a time: each brings up brains and a Chromium, and two at once
+  // on a runner's four CPUs would make each other's timeouts.
+  async scenarios({ scenarios: which, build, mainBuild, change }) {
+    if (which === undefined) return none("only with --scenarios, which CI runs");
+    const { scenarios: listed, problems } = parseScenarios(readText(SCENARIOS));
+    if (problems.length > 0) return result(problems);
+    const chosen = chooseScenarios(which, listed, change.changed, freeScriptedDemos(readText("demos/README.md") ?? ""));
+    for (const b of [build, mainBuild]) if (b !== undefined && !existsSync(join(b, "bin/harness-brain"))) return result([`${b} has no bin/harness-brain: dev/build COMMIT prints a build's directory`]);
+    const logs = join(ROOT, ".drive.ignore/scenarios");
+    const wrote = join(logs, "corpus"), oneWay = join(logs, "one-way.txt");
+    rmSync(wrote, { recursive: true, force: true });
+    rmSync(oneWay, { force: true });
+    mkdirSync(logs, { recursive: true });
+    const main = await mainBudgets();
+    const shared = process.env.GITHUB_ACTIONS === "true";
+    const where = shared ? "github-runner" : hostname();
+    const lines = [], kept = [];
+    for (const s of chosen) {
+      const log = join(logs, `${s.name}.log`);
+      const start = Date.now();
+      const code = await runDemo([...demoCommand(s.name), ...s.args], log, s.minutes, build === undefined ? {} : { HARNESS_BUILD: build });
+      const failed = [];
+      if (code === undefined) failed.push(`ran past its ${s.minutes} minutes and was ended`);
+      else if (code !== 0) failed.push(`exited ${code}`);
+      // Down after every run, so a scenario's brains never outlive it and
+      // `down`'s checks (processes left, trouble in the log) count against it.
+      for (const brain of brainsSince(start)) {
+        const down = await run("node", ["dev/drive.mjs", "down", "--brain", brain]);
+        if (down.code !== 0) failed.push(`its brain ${brain} didn't go down clean:\n${(down.out + down.err).trim()}`);
+        copyDb(join(ROOT, ".drive.ignore", brain), join(wrote, `${s.name}.${brain}`));
+      }
+      const output = readText(relative(ROOT, log)) ?? "";
+      const budgets = parseBudgets(output);
+      const shown = budgets.map((b) => {
+        const time = TIME_UNITS.has(b.unit);
+        const over = b.limit !== undefined && b.value > b.limit;
+        const before = main.values.get(`${s.name} ${b.name}`);
+        if (over && !(time && shared)) failed.push(`budget ${b.name}: ${b.value} ${b.unit}, over its limit of ${b.limit}`);
+        if (!(time && shared)) kept.push({ scenario: s.name, name: b.name, value: b.value, unit: b.unit, limit: b.limit ?? null, where });
+        const limit = b.limit === undefined ? "no limit" : `limit ${b.limit}`;
+        const was = before === undefined ? "" : `, main ${before.value}`;
+        return `      budget ${b.name} ${b.value} ${b.unit} (${limit}${was})${time && shared ? ", a time on a shared runner: not gated or kept" : ""}`;
+      });
+      const seconds = Math.round((Date.now() - start) / 1000);
+      lines.push(`${failed.length === 0 ? "ok  " : "FAIL"} ${s.name}${s.args.length ? ` ${s.args.join(" ")}` : ""}: ${seconds} s (${s.because})`, ...shown);
+      if (failed.length > 0) {
+        problems.push(`${s.name}: ${failed.join("; ")}. Its output, the last 40 lines (all of it in ${relative(ROOT, log)}):`);
+        problems.push(...output.trimEnd().split("\n").slice(-40).map((l) => `  ${l}`));
+      }
+    }
+    writeFileSync(join(logs, "budgets.jsonl"), kept.map((b) => JSON.stringify(b) + "\n").join(""));
+    // Going back: main's build folds what this build wrote. One it can't is
+    // a one-way change, allowed, and declared by the PR's `state-format`
+    // label, which CI adds from one-way.txt.
+    if (mainBuild !== undefined) {
+      const refused = [];
+      for (const db of existsSync(wrote) ? corpusDbs(wrote) : []) {
+        const why = await folds(mainBuild, join(wrote, db), join(logs, "going-back.ignore"));
+        if (why !== undefined) refused.push(`${db}: ${why.split("\n").filter((l) => /fail|refus|error|panick/i.test(l)).slice(0, 5).join("\n  ") || why.split("\n").slice(-5).join("\n  ")}`);
+      }
+      if (refused.length > 0) {
+        writeFileSync(oneWay, refused.join("\n") + "\n");
+        lines.push(`one-way: main's build (${mainBuild}) can't fold what ${refused.length} scenario brain(s) wrote, so going back from this change loses state. Allowed: CI labels the PR state-format, and the PR says what going back costs.`, ...refused.map((r) => `  ${r.replaceAll("\n", "\n  ")}`));
+      } else lines.push(`two-way: main's build folds what every scenario brain wrote`);
+    }
+    const on = build === undefined ? "this clone's build" : build;
+    const note = `${chosen.length} on ${on}${main.from === undefined ? ", no note of main's budgets here" : `; main's budgets from ${main.from.slice(0, 8)}`}`;
+    return { ...result(problems, note), lines };
+  },
+
+  // Old state: the commit's build folds every database of the corpus, as a
+  // relaunch onto it would fold Max's.
+  async corpus({ corpus, build }) {
+    if (corpus === undefined) return none("only with --corpus, which CI gives from the base branch's newest run");
+    if (!existsSync(join(build, "bin/harness-brain"))) return result([`--build ${build} has no bin/harness-brain: dev/build COMMIT prints a build's directory`]);
+    const dbs = corpusDbs(corpus);
+    const problems = [];
+    for (const db of dbs) {
+      const why = await folds(build, join(corpus, db), join(ROOT, ".drive.ignore/corpus.ignore"));
+      if (why !== undefined) problems.push(`${db}: this build can't fold it, so a relaunch onto it would refuse state the build before wrote:\n  ${why.replaceAll("\n", "\n  ")}`);
+    }
+    return result(problems, `${dbs.length} databases in ${relative(ROOT, corpus).startsWith("..") ? corpus : relative(ROOT, corpus)}`);
+  },
 };
 
 // --- the run ---
@@ -629,6 +917,7 @@ function report(change, args, results, weak, lines) {
     const budget = BUDGETS[r.name];
     const time = r.status === "none" ? "" : `${r.seconds.toFixed(1)} s of ${budget} s${r.seconds > budget ? " (over budget)" : ""}`;
     out.push(`  ${mark} ${r.name.padEnd(10)} ${time}${r.note === undefined ? "" : `${time === "" ? "" : "  "}${r.note}`}`);
+    for (const l of r.lines ?? []) out.push(`         ${l}`);
     for (const p of r.problems) out.push(`         ${p.replaceAll("\n", "\n         ")}`);
   }
   out.push(weak.length === 0 ? "weakened: nothing" : "weakened (the PR says why for each):");
