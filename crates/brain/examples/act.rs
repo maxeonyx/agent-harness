@@ -55,7 +55,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT attribute SESSION [ENTRY] WHO"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO"
         );
         exit(2)
     };
