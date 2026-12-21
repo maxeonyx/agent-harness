@@ -9,6 +9,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 node dev/drive.mjs down --brain config-edits --wipe
 roles=$PWD/.drive.ignore/config-edits-roles
+dir=$PWD/.drive.ignore/config-edits-dir
+mkdir -p "$dir"
 rm -rf "$roles"
 cp -r roles "$roles"
 node dev/drive.mjs up --brain config-edits --roles "$roles"
@@ -24,12 +26,12 @@ index() { # whether a chat's root offers `check`
     echo "$2: its root does not offer check"
   fi
 }
-before=$(node dev/drive.mjs chat --brain config-edits chat - "say Hello.")
+before=$(node dev/drive.mjs chat --brain config-edits chat "$dir" "say Hello.")
 node dev/drive.mjs settle --brain config-edits "$before" >/dev/null
 index "$before" "the chat from before the edit"
 sed -i '/^check$/d' "$roles/skills.txt"
 sleep 4
-after=$(node dev/drive.mjs chat --brain config-edits chat - "say Hello again.")
+after=$(node dev/drive.mjs chat --brain config-edits chat "$dir" "say Hello again.")
 node dev/drive.mjs settle --brain config-edits "$after" >/dev/null
 index "$after" "a chat started after the edit"
 node dev/drive.mjs say --brain config-edits "$before" $'tool compact_and_continue {"carry":"Rechecking my instructions."}\nsay Done.'
