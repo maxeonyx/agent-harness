@@ -49,41 +49,84 @@ pub struct Served {
     pub mark: Option<char>,
 }
 
-/// The entries cut most recently, as served, so a reader scrolling past a
-/// huge result doesn't have it read from the store, parsed and written
-/// again on each read: the last [`RECENT`], the oldest let go first. An
-/// entry's content never changes, so one kept is never stale.
+/// What the face found of the entries over [`ENTRY`] it served most
+/// recently, so a reader scrolling past a huge one doesn't have it parsed
+/// (and, if cut, read and written again) on each read: those cut, as
+/// served, up to [`RECENT`] bytes of them, and those served whole, by id
+/// alone, the last [`WHOLE`]; the oldest let go first. An entry's content
+/// never changes, so what is kept is never stale.
 #[derive(Default)]
-pub struct Recent(Mutex<VecDeque<(EntryId, Served)>>);
-/// How many cut entries [`Recent`] keeps: about a megabyte.
-const RECENT: usize = 32;
+pub struct Recent(Mutex<Kept>);
+#[derive(Default)]
+struct Kept {
+    cut: VecDeque<(EntryId, Served)>,
+    bytes: usize,
+    whole: VecDeque<EntryId>,
+}
+/// The bytes of cut entries [`Recent`] keeps.
+const RECENT: usize = 1024 * 1024;
+/// How many entries served whole [`Recent`] knows.
+const WHOLE: usize = 1024;
 
 impl Recent {
-    pub fn get(&self, id: EntryId) -> Option<Served> {
-        let kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        kept.iter()
-            .find(|(at, _)| *at == id)
-            .map(|(_, served)| served.clone())
-    }
-
-    pub fn keep(&self, id: EntryId, served: Served) {
-        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.len() == RECENT {
-            kept.pop_front();
+    /// Entry `id`'s content as served, by `role`: as kept, or read with
+    /// `text` (none if it can't be) and bounded ([`content`]) unless it was
+    /// found whole before.
+    pub fn served(
+        &self,
+        id: EntryId,
+        role: Role,
+        text: impl FnOnce() -> Option<String>,
+    ) -> Option<Served> {
+        let whole = {
+            let kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, served)) = kept.cut.iter().find(|(at, _)| *at == id) {
+                return Some(served.clone());
+            }
+            kept.whole.contains(&id)
+        };
+        let text = text()?;
+        if whole || !parsed(role, &text) {
+            return Some(Served {
+                content: text,
+                mark: None,
+            });
         }
-        kept.push_back((id, served));
+        let served = content(role, text);
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if served.mark.is_none() {
+            if kept.whole.len() == WHOLE {
+                kept.whole.pop_front();
+            }
+            kept.whole.push_back(id);
+        } else if served.content.len() <= RECENT {
+            kept.bytes += served.content.len();
+            kept.cut.push_back((id, served.clone()));
+            while kept.bytes > RECENT {
+                let Some((_, gone)) = kept.cut.pop_front() else {
+                    break;
+                };
+                kept.bytes -= gone.content.len();
+            }
+        }
+        Some(served)
     }
+}
+
+/// Whether `content` bounds `text`, a message by `role`, by parsing it.
+fn parsed(role: Role, text: &str) -> bool {
+    role != Role::Assistant && text.len() > ENTRY
 }
 
 /// The content `text` of a message by `role` as the face serves it: its
 /// tool results cut to about [`ENTRY`] bytes. Content of an agent's, or
 /// under `ENTRY`, is never parsed.
-pub fn content(role: Role, text: String) -> Served {
+fn content(role: Role, text: String) -> Served {
     let whole = |content| Served {
         content,
         mark: None,
     };
-    if role == Role::Assistant || text.len() <= ENTRY {
+    if !parsed(role, &text) {
         return whole(text);
     }
     let Ok(mut value) = serde_json::from_str::<Value>(&text) else {

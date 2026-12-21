@@ -318,7 +318,7 @@ pub struct Face<S> {
     costs: link::Costs,
     /// What deriving the rows has cost, fold by fold.
     derived: Mutex<Derived>,
-    /// The entries a read cut most recently.
+    /// What reads found of the big entries they served most recently.
     cut: bound::Recent,
 }
 
@@ -881,14 +881,9 @@ impl<S: Source> Face<S> {
         // range counts from.
         let first = span.entries.start;
         let served = |id: EntryId, role: Role, content: ValueId| {
-            if let Some(kept) = self.cut.get(id) {
-                return Some(kept);
-            }
-            let served = bound::content(role, by_reference(id, self.source.value(content)?));
-            if served.mark.is_some() {
-                self.cut.keep(id, served.clone());
-            }
-            Some(served)
+            (self.cut).served(id, role, || {
+                Some(by_reference(id, self.source.value(content)?))
+            })
         };
         let mut contents: Vec<Option<Option<bound::Served>>> = vec![None; held.len()];
         let span = span.within(bound::PAGE, |i| {
