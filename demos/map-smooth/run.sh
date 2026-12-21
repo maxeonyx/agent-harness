@@ -5,7 +5,7 @@
 # wasm; frames.mjs's top comment says what else. Watch each gesture's
 # frames and where the main thread's time goes, then each bar pass or
 # fail; a gesture over a bar is tried again, up to three times. `PAGE=DIR`
-# measures another page, e.g. main's crates/face-web/src/page, which fails.
+# measures another page, e.g. main's page built by crates/face-web/page.mjs, which fails.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 node demos/map-smooth/frames.mjs --check ${PAGE:+--page "$PAGE"} "$@"

@@ -24,7 +24,14 @@
 # 3. A local build in the builder clone, ~/.local/share/agent-harness/source,
 #    one for the machine (a blob:none clone of GitHub's repository; a
 #    commit it doesn't have is fetched from origin, then from the clone it
-#    runs in).
+#    runs in). It needs node (20 or later), npm and flock on PATH, which a
+#    relaunch's build gets from the user manager's environment (on Max's
+#    machines, ~/.config/environment.d puts the nix profile's node on it).
+#    Its build.rs builds the page, and when the commit's package-lock.json
+#    differs from the one the builder's node_modules was installed from,
+#    runs `npm ci`, which reaches registry.npmjs.org for what npm's cache
+#    lacks, within 10 minutes (crates/face-web/page.mjs): a commit that
+#    changes the page's packages builds locally only with the registry up.
 #
 # Every release build on the machine, `--here` too, holds one machine-wide
 # lock, ~/.local/share/agent-harness/build.lock, so two take turns rather
@@ -166,6 +173,10 @@ local_build() { # sha staging
             git -C "$builder" fetch -q "$(git rev-parse --show-toplevel 2>/dev/null || echo .)" "$1" ||
             die "the builder cannot get $short: push it, or run this in a clone that has it"
     fi
+    local tool
+    for tool in node npm flock; do
+        command -v "$tool" >/dev/null || die "$short's page builds with $tool, which is not on PATH ($PATH)"
+    done
     say "building $short in $builder"
     git -C "$builder" checkout -q --detach --force "$1" {lock}>&-
     local exes

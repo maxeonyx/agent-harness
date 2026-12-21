@@ -292,9 +292,9 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    plan is shared, so this counts everything on the account
   --sample WAV     a recording the page offers to dictate, for a machine with
                    no microphone
-  --page DIR       serve the page's files from DIR (crates/face-web/src/page)
-                   as they are on disk, so an edit shows on reload, instead of
-                   the ones built in
+  --page DIR       serve the page's files from DIR, a build of the page
+                   (crates/face-web/rollup.config.mjs), as they are on disk,
+                   so a rebuild shows on reload, instead of the ones built in
   --limbs DIR      start the harness-limb in DIR for a machine's limb, not
                    the one beside this executable: a rehearsal's scratch
                    brain meeting the running build's limb

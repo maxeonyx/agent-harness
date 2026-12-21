@@ -1,11 +1,10 @@
-import { $, el, svgEl, when, windowSize } from "./base.js";
+import { $, el, set, svgEl, when, windowSize } from "./base.js";
 import { BIG, byId, centre, foldsAt, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, unfolded, view, waitingOn } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, ROLE, session, STATES } from "./blobs.js";
 import { GAP, LIFE, LINE, paths } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
-import { notify, renderUsage } from "./chrome.js";
-import { renderBuilds } from "./builds.js";
+import { notify, renderCorner } from "./chrome.js";
 import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { drawing, now, past, waker } from "./clock.js";
@@ -129,17 +128,17 @@ function dressNodes() {
     if (kind === "card") {
       const fc = folded.get(id), t = byId[id];
       if (!fc || !t) continue;
-      a.className = `node archived${faded}`;
-      a.style.setProperty("--st", colours(t).fill);
-      a.style.width = `${positions.get(id).w}px`;
-      $(".name", a).textContent = shortName(t);
+      set(a, "className", `node archived${faded}`);
+      if (a.style.getPropertyValue("--st") !== colours(t).fill) a.style.setProperty("--st", colours(t).fill);
+      set(a.style, "width", `${positions.get(id).w}px`);
+      set($(".name", a), "textContent", shortName(t));
       let more = $(".more", a);
       if (fc.tasks.length > 1) {
         if (!more) { a.append(more = el("button", "more", "⌄")); more.title = "Unfold the project"; more.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); unfolded.add(id); focusMoved(); refresh(); }); }
       } else more?.remove();
     } else {
-      a.className = `node ${kind}${n.yours ? " yours" : ""}${id === openId ? " selected" : ""}${faded}`;
-      $(".name", a).textContent = label(n);
+      set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${id === openId ? " selected" : ""}${faded}`);
+      set($(".name", a), "textContent", label(n));
     }
   }
   if (dressMarks()) blobs?.marks(marks, nmarks);
@@ -633,9 +632,8 @@ document.fonts.addEventListener("loadingdone", (e) => { if (remeasure(e.fontface
 
 export function render() {
   if (!view) return;
-  $("#empty").hidden = view.tasks.length > 0 || !!openId;
-  drawing(holdLifts, renderUsage);
-  renderBuilds();
+  set($("#empty"), "hidden", view.tasks.length > 0 || !!openId);
+  drawing(holdLifts, renderCorner);
   const q = view.queue || [];
   document.title = q.length ? `(${q.length}) Harness` : "Harness";
   notify(q);

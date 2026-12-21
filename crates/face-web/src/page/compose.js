@@ -200,23 +200,35 @@ export function syncCompose() {
 export function renderOthers() {
   const others = $(".others", compose);
   if (!others || !box) return;
-  const session = box.dataset.key, mine = draftOf(session);
-  others.replaceChildren(...rowsOf(session).filter((d) => d.id !== mine && !leaving.has(d.id)).map((d) => {
-    const c = contentOf(d.id), card = el("div", `other${d.held ? " held" : ""}`);
-    const gist = (c.text || words(c.staged)).split("\n")[0].slice(0, 160) || `${c.staged.length} staged`;
-    card.append(el("span", "said", gist));
-    card.append(el("span", "why", d.held ? `Not heard: ${d.held}` : !d.from ? "Another draft" : rowsOf(session).some((o) => o.id === d.from) ? "Typed at the same time as another" : "Typed after another was sent"));
-    if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); box.value = prev = c.text; renderParts(); autosize(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
+  const session = box.dataset.key, mine = draftOf(session), all = rowsOf(session);
+  const shown = all.filter((d) => d.id !== mine && !leaving.has(d.id)).map((d) => {
+    const c = contentOf(d.id);
+    return {
+      d,
+      gist: (c.text || words(c.staged)).split("\n")[0].slice(0, 160) || `${c.staged.length} staged`,
+      why: d.held ? `Not heard: ${d.held}` : !d.from ? "Another draft" : all.some((o) => o.id === d.from) ? "Typed at the same time as another" : "Typed after another was sent",
+    };
+  });
+  // The box holds an edit of one of his messages: say so, and offer to drop it.
+  const row = (view?.drafts || []).find((d) => d.id === mine);
+  const editingMine = !!mine && !!(row?.at || editing.has(mine));
+  // Built again only when what it shows changed: a click reads the draft's
+  // words as they are then.
+  const key = JSON.stringify([session, editingMine && mine, shown.map(({ d, gist, why }) => [d.id, !!d.held, gist, why])]);
+  if (others.dataset.key === key) return;
+  others.dataset.key = key;
+  others.replaceChildren(...shown.map(({ d, gist, why }) => {
+    const card = el("div", `other${d.held ? " held" : ""}`);
+    card.append(el("span", "said", gist), el("span", "why", why));
+    if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); box.value = prev = contentOf(d.id).text; renderParts(); autosize(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
     else {
       const use = el("button", "btn", "Use these words");
-      use.onclick = async () => { giveBlocks(session, [...c.staged, ...(c.text ? [{ type: "text", text: c.text }] : [])]); leaving.add(d.id); renderOthers(); await act({ Draft: [d.id, "Discarded"] }); renderOthers(); };
+      use.onclick = async () => { const c = contentOf(d.id); giveBlocks(session, [...c.staged, ...(c.text ? [{ type: "text", text: c.text }] : [])]); leaving.add(d.id); renderOthers(); await act({ Draft: [d.id, "Discarded"] }); renderOthers(); };
       card.append(use);
     }
     return card;
   }));
-  // The box holds an edit of one of his messages: say so, and offer to drop it.
-  const row = (view?.drafts || []).find((d) => d.id === mine);
-  if (mine && (row?.at || editing.has(mine))) {
+  if (editingMine) {
     const bar = el("div", "other editing");
     bar.append(el("span", "said", "Editing your message: sending it replaces that message and what followed, which stays as another version"));
     const cancel = el("button", "btn", "Cancel edit");

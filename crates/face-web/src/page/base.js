@@ -1,6 +1,5 @@
-import hljs from "./highlight.js";
-import { marked } from "./marked.js";
-import DOMPurify from "./purify.js";
+import { marked } from "marked";
+import DOMPurify from "dompurify";
 import { flips, now } from "./clock.js";
 
 // ─── Small things ──────────────────────────────────────────────────────────
@@ -11,6 +10,11 @@ export const el = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
+// Sets `o[k]` only when it differs: writing the same text, class or style
+// still replaces the text node or styles the element again, and a page that
+// writes only what changed costs what changed.
+/** @template {object} T @template {keyof T} K @param {T} o @param {K} k @param {T[K]} v */
+export const set = (o, k, v) => { if (o[k] !== v) o[k] = v; };
 export const svgEl = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag);
 // One formatter for every time shown: making one is most of formatting a time.
 const hourMinute = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -89,9 +93,11 @@ export function gist(input) {
 
 // Struck through only between `~~`: a single `~` is a home directory.
 const STRUCK = /^~~(?=[^\s~])([\s\S]*?[^\s~])~~(?!~)/;
+// `this` is marked's Tokenizer, which its types don't say of an override.
 marked.use({ tokenizer: { del(src) {
   const m = STRUCK.exec(src);
-  return m ? { type: "del", raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) } : undefined;
+  const { lexer } = /** @type {import("marked").Tokenizer} */ (/** @type {unknown} */ (this));
+  return m ? { type: "del", raw: m[0], text: m[1], tokens: lexer.inlineTokens(m[1]) } : undefined;
 } } });
 // A path under the home directory, as Max writes it.
 export const homePath = (p) => p.replace(/^\/(home|Users)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/, "~");
@@ -128,7 +134,21 @@ const CONTAINED = {
   ALLOW_DATA_ATTR: false,
   ALLOW_ARIA_ATTR: false,
 };
-export const proseHtml = (text) => purify.sanitize(marked.parse(text, { gfm: true, breaks: false }), CONTAINED);
+// Parsed as it is given (`async: false`), so a string.
+export const proseHtml = (text) => purify.sanitize(/** @type {string} */ (marked.parse(text, { gfm: true, breaks: false, async: false })), CONTAINED);
+
+// highlight.js, loaded when the first block of code names a language; a
+// load that fails leaves that code plain and is tried again for the next.
+let hljs = null, loadingHljs = null;
+function highlight(code, lang) {
+  const paint = (h) => { if (h.getLanguage(lang)) h.highlightElement(code); };
+  if (hljs) return paint(hljs);
+  loadingHljs ??= import("@highlightjs/cdn-assets/es/highlight.min.js").then((m) => (hljs = m.default), (e) => {
+    loadingHljs = null;
+    throw e;
+  });
+  loadingHljs.then(paint, (e) => console.warn("code stays plain:", e));
+}
 
 export function markdown(text) {
   const div = el("div", "prose");
@@ -137,7 +157,7 @@ export function markdown(text) {
   for (const code of div.querySelectorAll("pre > code")) {
     const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice(9);
     if (lang === "mermaid") diagram(code.parentElement, code.textContent);
-    else if (lang && hljs.getLanguage(lang)) hljs.highlightElement(code);
+    else if (lang) highlight(code, lang);
   }
   // Every passage keeps its source: Raw shows the Markdown as written.
   const raw = el("button", "raw-toggle", "Raw");
@@ -155,9 +175,8 @@ export function markdown(text) {
 // one is shown. A load that fails is tried again for the next diagram, under
 // a new URL, since the browser keeps a failed module for the life of the
 // page; only the first failure is reported, since each try's error names its
-// own URL. A chunk that fails after the library itself has loaded keeps
-// failing until a reload: the new URL changes only the library's own, not the
-// chunks' it imports.
+// own URL. It is one file of the page's build (rollup.config.mjs), named for
+// it rather than imported, so the page's other modules never load it.
 let mermaidLib = null, mermaidTries = 0, diagrams = 0;
 // The node classes the page guide names, on every flowchart: what doesn't
 // exist yet dashed, what goes faint, and a heavier line for the states and
@@ -211,7 +230,7 @@ function ownStyle(fig) {
 export async function diagram(pre, source) {
   // A diagram sets no config: `secure` names every key, so no `themeCSS` in
   // its frontmatter or `%%{init}%%` can style the page around it.
-  const m = await (mermaidLib ||= import(`https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs${mermaidTries > 0 ? `?retry=${mermaidTries}` : ""}`)
+  const m = await (mermaidLib ||= import(`./mermaid.js${mermaidTries > 0 ? `?retry=${mermaidTries}` : ""}`)
     .then(({ default: m }) => {
       m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false,
         flowchart: { htmlLabels: false }, suppressErrorRendering: true,

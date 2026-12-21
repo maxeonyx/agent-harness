@@ -1,5 +1,5 @@
 //! Builds the tab (`harness-face-tab`) for `wasm32`, for the page to run,
-//! and lists the page's files for the face to build in.
+//! and builds the page (`page`), listing its files for the face to build in.
 //!
 //! The tab is a cargo of its own, into a target directory of its own under
 //! `OUT_DIR`, so it never waits on the lock of the build that runs this
@@ -47,14 +47,42 @@ fn main() {
     println!("cargo::rerun-if-changed=../substrate/src");
 }
 
-/// Every file in `src/page`, as `&[(&str, &[u8])]` of name and bytes, so a
-/// new file is built in without naming it anywhere else.
+/// The page, built by `page.mjs` (its packages installed, then
+/// `rollup.config.mjs` over `src/page`) into `OUT_DIR/page`, listed as
+/// `&[(&str, &[u8])]` of name and bytes, so a new file is built in without
+/// naming it anywhere else.
 fn page(out: &Path) {
-    let page = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/page");
-    let mut names: Vec<String> = std::fs::read_dir(&page)
-        .expect("src/page is readable")
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for watched in [
+        "src/page",
+        "page.mjs",
+        "rollup.config.mjs",
+        "../../package.json",
+        "../../package-lock.json",
+        "../../.npmrc",
+    ] {
+        println!("cargo::rerun-if-changed={watched}");
+    }
+    let built = out.join("page");
+    let output = Command::new("node")
+        .arg(dir.join("page.mjs"))
+        .arg("build")
+        .arg(&built)
+        .env_remove("PAGE_DEV")
+        .output()
+        .unwrap_or_else(|e| {
+            panic!("the page's build needs node (20 or later) and npm on PATH: {e}")
+        });
+    assert!(
+        output.status.success(),
+        "building the page failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&built)
+        .expect("the page's build wrote OUT_DIR/page")
         .map(|e| {
-            e.expect("src/page is readable")
+            e.expect("OUT_DIR/page is readable")
                 .file_name()
                 .into_string()
                 .expect("UTF-8 names")
@@ -63,8 +91,7 @@ fn page(out: &Path) {
     names.sort();
     let entries: String = names
         .iter()
-        .map(|n| format!("    ({n:?}, include_bytes!({:?})),\n", page.join(n)))
+        .map(|n| format!("    ({n:?}, include_bytes!({:?})),\n", built.join(n)))
         .collect();
     std::fs::write(out.join("page.rs"), format!("&[\n{entries}]\n")).expect("OUT_DIR is writable");
-    println!("cargo::rerun-if-changed=src/page");
 }

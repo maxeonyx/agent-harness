@@ -6,12 +6,15 @@
 # note in refs/notes/budgets, and notes a commit the older build can't fold
 # in refs/notes/state-format, which dev/follow reads to deploy it alone.
 # Main takes pushes unchecked: dev/follow deploys only a commit whose run
-# here passed, so this decides what goes live, not what lands.
+# here passed, so this decides what goes live, not what lands. A branch
+# proves a change to the build before it lands by running it by hand
+# (`gh workflow run check.yml --ref BRANCH`), which writes no notes.
 name: check
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 # Each push to main runs to the end: dev/follow reads each commit's run.
 concurrency:
@@ -46,6 +49,10 @@ jobs:
           fetch-depth: 0
       - name: Install the toolchain rust-toolchain.toml pins
         run: rustup toolchain install
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The node Max's machines build the page with (their nix profile's).
+          node-version: 24.21.0
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           # The version dev/check.baseline was written with.
@@ -89,8 +96,9 @@ jobs:
           # Playwright's Chromium and headless shell, where dev/drive.mjs and
           # the demos look for them, as on Max's machines. Not the runner's
           # Chrome, whose crash handler outlives it and writes into a profile
-          # a demo is deleting.
-          npx --yes playwright@1.66.1 install chromium chromium-headless-shell
+          # a demo is deleting. The exact version the machines run, so the
+          # repo's .npmrc's age rule for picking versions doesn't apply.
+          npm_config_min_release_age=0 npx --yes playwright@1.66.1 install chromium chromium-headless-shell
           # Ubuntu 24.04 keeps unprivileged user namespaces from all but the
           # programs AppArmor names, and Chromium's sandbox needs one.
           sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -192,7 +200,7 @@ jobs:
   # that can push. dev/follow waits for the whole run, this job included.
   notes:
     needs: check
-    if: ${{ !cancelled() && needs.check.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.check.result != 'skipped' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -251,6 +259,11 @@ jobs:
           ref: ${{ env.COMMIT }}
       - name: Install the toolchain rust-toolchain.toml pins
         run: rustup toolchain install
+      # build.rs builds the page with it; npm ci installs exactly
+      # package-lock.json, so no newer package reaches the build.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.21.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build

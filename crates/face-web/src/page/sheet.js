@@ -1,5 +1,5 @@
 import { $, diagram, el, fail, leafEl, panel, scrollEl, unlinked } from "./base.js";
-import DOMPurify from "./purify.js";
+import DOMPurify from "dompurify";
 import { detailOf } from "./map.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───

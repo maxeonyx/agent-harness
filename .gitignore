@@ -2,3 +2,5 @@
 # Local-only files, as every machine of Max's ignores them; a runner has no global gitignore.
 *.ignore
 *.ignore.*
+# The page's packages (the root package.json), installed by its build.
+node_modules/

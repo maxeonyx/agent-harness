@@ -9,8 +9,8 @@
 // wasm, by its build. And Playwright's Chromium (~/.cache/ms-playwright),
 // or $CHROME.
 //
-// It draws the view on the page in DIR (default: this clone's
-// crates/face-web/src/page) in one headless Chromium: the document and
+// It draws the view on the page built in DIR (default: this clone's page,
+// built into demos/map-smooth/page.ignore by crates/face-web/page.mjs) in one headless Chromium: the document and
 // modules come from DIR, the websocket never opens, and every request but
 // a GET is refused. Then it drives the map as a finger or a mouse does,
 // through Chromium's input (so the page's own handlers run): a drag, a
@@ -27,12 +27,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { launch, wait } from "../app-perf/chromium.mjs";
+import { buildPage } from "../../crates/face-web/page.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
-const repo = path.resolve(here, "../..");
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
-const pageDir = path.resolve(opt("--page", path.join(repo, "crates/face-web/src/page")));
+const pageDir = path.resolve(opt("--page", "") || buildPage(path.join(here, "page.ignore")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
 const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check");
 const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
