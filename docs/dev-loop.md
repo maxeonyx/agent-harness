@@ -48,7 +48,7 @@ And defects got past it that a check costing seconds would have caught, mostly n
 Linting is one case of a general one: everything the harness reads at run time, and every name that crosses a file or a language, has a reader that can run ahead of time, and the loop runs each reader at the earliest stage that can see the defect.
 
 - Rust: the compiler and clippy, with the lints kept in the repo and the toolchain pinned.
-- The page's JavaScript: name, import and type resolution (`deno check`) and lint (`deno lint`), with no build step added to what ships.
+- The page's JavaScript: name, import and type resolution (`deno check`) and lint (`deno lint`); its Svelte files are checked by Svelte's compiler in the page's build, which fails on a warning.
 - Shell (`dev/`, demos): shellcheck.
 - Names across files: skills and tool sets in roles (the brain's own loader, refusing what it would otherwise skip), repo paths, links and commands in docs, demo rows in `demos/README.md` against demo directories.
 - The provider's contract: the scripted model refuses each request shape the API is known to refuse, so every demo checks the requests it drives.

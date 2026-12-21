@@ -5,8 +5,8 @@
 //   node demos/fly-cost/measure.mjs [--page DIR] [--view FILE] [--taps N] [--check] [--shots DIR]
 //
 // One headless Chromium, as a phone (390x844 at DPR 2, touch, its CPU
-// slowed 4x), draws a view on the page in DIR (default: this clone's
-// crates/face-web/src/page): the document and modules from DIR, the tab's
+// slowed 4x), draws a view on the page built in DIR (default: this clone's
+// page, built into demos/fly-cost/page.ignore by crates/face-web/page.mjs): the document and modules from DIR, the tab's
 // wasm from the brain at $BRAIN (default http://127.0.0.1:4320) by its
 // build, no websocket (one that never opens), and every request but a GET
 // refused. The view is the brain's /view, fetched once and kept beside this
@@ -30,11 +30,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { launch, wait } from "../app-perf/chromium.mjs";
+import { buildPage } from "../../crates/face-web/page.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
-const pageDir = path.resolve(opt("--page", path.join(here, "../../crates/face-web/src/page")));
+const pageDir = path.resolve(opt("--page", "") || buildPage(path.join(here, "page.ignore")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
 const taps = +opt("--taps", 6), check = args.includes("--check"), shots = opt("--shots", null);
 const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";

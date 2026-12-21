@@ -127,14 +127,13 @@
 //! web app manifest (`/page/manifest.webmanifest`) and its icon
 //! (`/icon.png`).
 //!
-//! The page loads from no other host on its way in. Its libraries are page
-//! files like the rest, each the ES module its npm package ships, byte for
-//! byte, its version in its opening comment and its licence beside it, as
-//! each font has: `marked.js` is `marked`'s `lib/marked.esm.js`, `purify.js`
-//! is `dompurify`'s `dist/purify.es.mjs`, and `highlight.js` is
-//! `@highlightjs/cdn-assets`' `es/highlight.min.js`, its common languages.
-//! Only mermaid comes from a CDN, and only when a chat first draws a diagram
-//! (`diagram` in `page/base.js`).
+//! **The page is built** (`build.rs`, by `rollup.config.mjs`): each module
+//! of `src/page` stays the file it is, its components are Svelte 5's, and
+//! the npm packages it imports (`package.json`, pinned by
+//! `package-lock.json`, installed with their scripts off) are bundled into
+//! files beside the modules, one a package. The page loads from no other host:
+//! mermaid, the largest, is one file of the build, loaded the first time a
+//! chat draws a diagram (`diagram` in `page/base.js`).
 //!
 //! # Dictation
 //!
@@ -233,9 +232,9 @@ pub struct Wiring {
     /// The commit the brain was built from, `+dirty` if the tree had
     /// changes.
     pub source: String,
-    /// Where to read the page's files (`crates/face-web/src/page`) from on
-    /// each request, so an edit shows on reload; `None` serves the ones
-    /// built in.
+    /// Where to read the page's files from on each request, a build of the
+    /// page (`rollup.config.mjs`) such as a watch build writes, so a rebuild
+    /// shows on reload; `None` serves the ones built in.
     pub page: Option<PathBuf>,
     /// Where each report from the page goes.
     pub report: Box<dyn Fn(PageReport) + Send + Sync>,

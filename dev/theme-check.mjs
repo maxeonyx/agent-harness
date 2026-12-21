@@ -40,9 +40,10 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { buildPage } from "../crates/face-web/page.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const PAGE = path.join(ROOT, "crates/face-web/src/page");
+const PAGE = buildPage(path.join(ROOT, "crates/face-web/page-check.ignore"));
 // The phone's paint budget in the slow case, in ms.
 const PAINT_MS = 500;
 // The chat window's scroll area, which a page's painting fills: the card on a 1920x1080 desktop, and

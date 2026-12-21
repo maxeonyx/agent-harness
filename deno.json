@@ -1,7 +1,7 @@
 {
+  "nodeModulesDir": "manual",
   "lint": {
     "include": ["crates/face-web/src/page/", "dev/", "demos/"],
-    "exclude": ["crates/face-web/src/page/marked.js", "crates/face-web/src/page/purify.js", "crates/face-web/src/page/highlight.js"],
     "rules": { "exclude": ["no-window", "no-import-prefix", "require-await"] }
   },
   "compilerOptions": {

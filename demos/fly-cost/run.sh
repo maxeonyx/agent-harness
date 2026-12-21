@@ -4,7 +4,7 @@
 # answering on http://127.0.0.1:4320 (or $BRAIN); measure.mjs's top
 # comment says what else. Each tap prints its main thread's longest task
 # and frame callback, then pass or fail. `PAGE=DIR` measures another page,
-# e.g. a checkout of main's crates/face-web/src/page, which fails.
+# e.g. main's page built by crates/face-web/page.mjs, which fails.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 node demos/fly-cost/measure.mjs --check ${PAGE:+--page "$PAGE"} "$@"

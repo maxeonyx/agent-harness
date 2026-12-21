@@ -1,6 +1,6 @@
-import hljs from "./highlight.js";
-import { marked } from "./marked.js";
-import DOMPurify from "./purify.js";
+import hljs from "@highlightjs/cdn-assets/es/highlight.min.js";
+import { marked } from "marked";
+import DOMPurify from "dompurify";
 import { flips, now } from "./clock.js";
 
 // ─── Small things ──────────────────────────────────────────────────────────
@@ -89,9 +89,11 @@ export function gist(input) {
 
 // Struck through only between `~~`: a single `~` is a home directory.
 const STRUCK = /^~~(?=[^\s~])([\s\S]*?[^\s~])~~(?!~)/;
+// `this` is marked's Tokenizer, which its types don't say of an override.
 marked.use({ tokenizer: { del(src) {
   const m = STRUCK.exec(src);
-  return m ? { type: "del", raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) } : undefined;
+  const { lexer } = /** @type {import("marked").Tokenizer} */ (/** @type {unknown} */ (this));
+  return m ? { type: "del", raw: m[0], text: m[1], tokens: lexer.inlineTokens(m[1]) } : undefined;
 } } });
 // A path under the home directory, as Max writes it.
 export const homePath = (p) => p.replace(/^\/(home|Users)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/, "~");
@@ -128,7 +130,8 @@ const CONTAINED = {
   ALLOW_DATA_ATTR: false,
   ALLOW_ARIA_ATTR: false,
 };
-export const proseHtml = (text) => purify.sanitize(marked.parse(text, { gfm: true, breaks: false }), CONTAINED);
+// Parsed as it is given (`async: false`), so a string.
+export const proseHtml = (text) => purify.sanitize(/** @type {string} */ (marked.parse(text, { gfm: true, breaks: false, async: false })), CONTAINED);
 
 export function markdown(text) {
   const div = el("div", "prose");
@@ -155,9 +158,8 @@ export function markdown(text) {
 // one is shown. A load that fails is tried again for the next diagram, under
 // a new URL, since the browser keeps a failed module for the life of the
 // page; only the first failure is reported, since each try's error names its
-// own URL. A chunk that fails after the library itself has loaded keeps
-// failing until a reload: the new URL changes only the library's own, not the
-// chunks' it imports.
+// own URL. It is one file of the page's build (rollup.config.mjs), named for
+// it rather than imported, so the page's other modules never load it.
 let mermaidLib = null, mermaidTries = 0, diagrams = 0;
 // The node classes the page guide names, on every flowchart: what doesn't
 // exist yet dashed, what goes faint, and a heavier line for the states and
@@ -211,7 +213,7 @@ function ownStyle(fig) {
 export async function diagram(pre, source) {
   // A diagram sets no config: `secure` names every key, so no `themeCSS` in
   // its frontmatter or `%%{init}%%` can style the page around it.
-  const m = await (mermaidLib ||= import(`https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs${mermaidTries > 0 ? `?retry=${mermaidTries}` : ""}`)
+  const m = await (mermaidLib ||= import(`./mermaid.js${mermaidTries > 0 ? `?retry=${mermaidTries}` : ""}`)
     .then(({ default: m }) => {
       m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", htmlLabels: false,
         flowchart: { htmlLabels: false }, suppressErrorRendering: true,

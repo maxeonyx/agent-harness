@@ -64,6 +64,7 @@ import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSyn
 import { homedir, hostname } from "node:os";
 import { dirname, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { install } from "../crates/face-web/page.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PAGE = "crates/face-web/src/page/";
@@ -306,10 +307,9 @@ function readText(file) {
 
 // --- pure decisions over the change ---
 
-const vendored = JSON.parse(readFileSync(join(ROOT, "deno.json"), "utf8")).lint.exclude;
-
+// What nobody writes by hand: a lock file, or a package's own code.
 function isVendored(file) {
-  return vendored.includes(file);
+  return file === "Cargo.lock" || file.endsWith("package-lock.json") || file.includes("node_modules/");
 }
 
 function underAny(file, dirs) {
@@ -504,7 +504,7 @@ function size(change) {
   let lines = 0;
   for (const row of change.numstat.split("\n").filter((r) => r !== "")) {
     const [added, removed, file] = row.split("\t");
-    if (file === "Cargo.lock" || isVendored(file) || added === "-") continue;
+    if (isVendored(file) || added === "-") continue;
     lines += Number(added) + Number(removed);
   }
   for (const file of change.untracked) if (!isVendored(file)) lines += readText(file)?.split("\n").length ?? 0;
@@ -692,13 +692,18 @@ const STEPS = {
     const scripts = whole || paths.some(isNodeScript) ? files.filter(isNodeScript) : [];
     if (!page && scripts.length === 0) return none("no page module or Node script changed");
     const programs = [];
-    if (page) programs.push(readdirSync(join(ROOT, PAGE)).filter((f) => f.endsWith(".js")).map((f) => PAGE + f).filter((f) => !isVendored(f)));
+    // Svelte's files (`.svelte`, and `.svelte.js` with its runes) are Svelte's
+    // compiler's to check, in the page's build, which fails on its warnings.
+    if (page) programs.push(readdirSync(join(ROOT, PAGE)).filter((f) => f.endsWith(".js") && !f.endsWith(".svelte.js")).map((f) => PAGE + f));
     if (scripts.length > 0) programs.push(scripts);
     const checkedFiles = new Set(programs.flat());
+    // The page's packages, whose types deno reads from node_modules, as the
+    // page's build installs them.
+    try { install(); } catch (e) { return result([e.message]); }
     const [version, ...checks] = await Promise.all([run("deno", ["--version"]), ...programs.map((p) => run("deno", ["check", ...p]))]);
     const parsed = checks.map((c) => ({ ...c, ...parseTypeErrors(c.out + c.err) }));
     const found = parsed.flatMap((c) => c.found), graph = parsed.flatMap((c) => c.graph);
-    // Vendored modules are copies, never edited, so their errors aren't ours.
+    // A package's errors aren't ours.
     const ours = found.filter((e) => !isVendored(e.file));
     const where = (e) => `${e.file}:${e.line}:${e.col}: ${e.code}: ${e.message}`;
     const problems = [...graph, ...ours.filter((e) => TYPES_NEVER.has(e.code)).map(where)];
