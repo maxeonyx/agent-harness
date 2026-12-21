@@ -71,6 +71,18 @@
 //                          sleep (0), drop (0: the next Step names the
 //                          time it follows, so the tab sees the gap and
 //                          relinks), cut (0)
+//   offscreen-shown        finished work Max was not shown, said Shown:
+//                          a task that finishes in the biggest project,
+//                          far off screen, while he types in the probe's
+//                          card (0); offscreen-folded, whether it folded
+//                          or left the tab's rows (0)
+//   card-shown             whether that task's card, opened, failed to
+//                          make it shown within 3 s (0)
+//   abandon-unfolded       whether a chat Max abandons, with the task it
+//                          started, failed to fold at once: its summary in
+//                          the tab's rows and its child's rows gone (0);
+//                          then the tab's rows off a fresh tab's that
+//                          folds (abandon-rows-off, 0)
 //   reload-undrawn         whether a reload failed to draw the map from the
 //                          rows the page kept while the proxy held back
 //                          every message from the brain (0), and when its
@@ -539,6 +551,7 @@ async function quick(browser, t, probe) {
   console.log("cards opened and closed:");
   await cards(t.S, await workers(browser, t.S, t.s), [probe, ...chats.filter((c) => c !== probe).slice(-5)], 50, budget);
   await shown(browser, t, probe);
+  await folding(t, probe);
   await reload(t);
 
   console.log("faults on the link, each through a turn:");
@@ -605,6 +618,52 @@ const compile = WebAssembly.instantiateStreaming;
 WebAssembly.instantiateStreaming = (...a) => compile(...a).then((x) => { __boot.wasm ??= performance.now(); return x; });`;
 
 // V2: what a tab is sent is what it shows.
+// Finished work folds once Max has seen it (docs/fast-page.md, T12): not
+// while it was off his screen, at once once he opens it or abandons it.
+async function folding(t, probe) {
+  console.log("finished work, shown and folded:");
+  const press = async (key, code, text) => {
+    for (const type of ["keyDown", "keyUp"]) await t.S("Input.dispatchKeyEvent", { type, key, windowsVirtualKeyCode: code, ...(text && type === "keyDown" ? { text } : {}) });
+  };
+  // Max typing into the open card's box, and taking it out again.
+  const typing = async (ms) => { for (const end = Date.now() + ms; Date.now() < end; await wait(4000)) { await press("x", 88, "x"); await press("Backspace", 8); } };
+  const row = async (id) => (await view()).rows[`task:${id}`]?.Task;
+  const finished = async (owner, name) => Object.values((await view()).rows).map((r) => r.Task).find((x) => x?.owner === owner && x.name === name && x.waiting?.kind === "done");
+  const spawning = (name) => `Spawn ${name}.\ntool spawn ${JSON.stringify({ fork: [{ name, mandate: "say done" }] })}\nsay spawned`;
+
+  await evaluate(t.S, `location.hash = "#${probe}"`);
+  await until(t.S, "!document.querySelector('#panel').hidden", 30);
+  const far = chats[0];
+  const where = `(() => { const r = document.querySelector('#nodes a[href="#${far}"]')?.getBoundingClientRect(); return r ? Math.max(-r.right, -r.bottom, r.left - innerWidth, r.top - innerHeight) : null; })()`;
+  const off = await evaluate(t.S, where);
+  if (off === null || off < 400) throw new Error(`the biggest project's chat is ${off === null ? "not drawn" : `${off | 0} px from the viewport`} with the probe's card open, so work finishing under it would not be off screen`);
+  await Promise.all([typing(20_000), (async () => { await drive("say", far, spawning("offscreen")); await settle(far, 120); })()]);
+  const hidden = await finished(far, "offscreen");
+  if (!hidden) throw new Error("the task spawned off screen did not finish");
+  const held = link0.tab().rows.get(`task:${hidden.id}`);
+  budget("offscreen-shown", (await row(hidden.id)).unshown ? 0 : 1, "tasks", 0);
+  budget("offscreen-folded", (await view()).folds[hidden.id] || !held || JSON.parse(held).Task.fold ? 1 : 0, "tasks", 0);
+
+  await evaluate(t.S, `location.hash = "#${hidden.id}"`);
+  await press("Shift", 16);
+  await wait(3000);
+  budget("card-shown", (await row(hidden.id)).unshown ? 1 : 0, "tasks", 0);
+
+  await evaluate(t.S, `location.hash = ""`);
+  const gone = await chat(spawning("abandoned"));
+  await settle(gone, 120);
+  const kid = await finished(gone, "abandoned");
+  await promisify(execFile)(await drive("bin", "act"), [port(), "abandon", gone, "0"]);
+  let folded = false;
+  for (let i = 0; i < 20 && !folded; i++) { await wait(500); folded = !!(await view()).folds[gone]; }
+  await wait(3000);
+  const summary = link0.tab().rows.get(`task:${gone}`);
+  budget("abandon-unfolded", folded && summary && JSON.parse(summary).Task.fold && kid && !link0.tab().rows.has(`task:${kid.id}`) ? 0 : 1, "tasks", 0);
+  const rowsOffNow = await rowsOff(link0.tab());
+  if (rowsOffNow.length) console.log(`  rows off: ${rowsOffNow.slice(0, 5).join(", ")}`);
+  budget("abandon-rows-off", rowsOffNow.length, "rows", 0);
+}
+
 async function shown(browser, t, probe) {
   console.log("a response with no card open, a hidden tab, a relink mid-stream:");
   let t0 = Date.now();

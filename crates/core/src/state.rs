@@ -3111,16 +3111,19 @@ impl State {
 
     /// When a finished task counts as first shown to Max since it last
     /// finished: the earliest [`Fact::Shown`] of it since then, or when it
-    /// finished, if that was before any face first said `Shown`, since
-    /// nothing could say so of it then. `None` while it runs, and while
-    /// it is not shown.
+    /// finished, if that was more than [`crate::attention::FOLD_UNSHOWN`]
+    /// before any face first said `Shown`: nothing could say so of it then,
+    /// and unshown it would have folded by then, so the history a brain
+    /// had before its faces said `Shown` folds as seen rather than new.
+    /// `None` while it runs, and while it is not shown.
     pub fn shown(&self, task: TaskId) -> Option<Timestamp> {
         let t = self.tasks.get(&task)?;
         if !matches!(t.life, Life::Done { .. }) {
             return None;
         }
+        let before = |first: &Timestamp| t.since.0 + crate::attention::FOLD_UNSHOWN < first.0;
         (self.shown.get(&task).filter(|at| **at >= t.since).copied())
-            .or_else(|| self.showing.filter(|first| t.since < *first).map(|_| t.since))
+            .or_else(|| self.showing.filter(before).map(|_| t.since))
     }
 
     /// The task whose page `task` works on: its nearest ancestor that is
