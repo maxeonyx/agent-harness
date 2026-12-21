@@ -312,20 +312,20 @@
      log's bottom padding, big, a little over the entry's end and a little
      over the entry box. As Max scrolls up, the entry's end comes down to
      the line between the log and the entry box and the blob shrinks with
-     the gap, docking small just above the line, mostly over the log, as
-     the room leaves the view. The dock holds the blob's canvas (`blobs.js`)
-     outside the scroll, which would clip it, and the scroll itself moves
+     the gap, docking smaller on the line, its foot just touching the
+     entry box's first line, as the room leaves the view. The dock holds
+     the blob's canvas (`blobs.js`) outside the scroll, which would clip it, and the scroll itself moves
      and scales it on the compositor, in step with the log: only a
      transform, over the scroll's last 72 px, which stay its last as the
      log grows, so a streaming reply leaves the animation running there.
      The canvas draws the blob once, at 128 px, with its centre 52 px above
-     the line; docked it is 72 px with its centre 22 px above it (its
+     the line; docked it is 96 px with its centre 10 px above it (its
      controls kept legible, so the dock has room round it), and a
      log that does not scroll leaves it big. A page that scrolls ends the
      chat in its own scroll (sheet.js), and the end with it: the blob is big
      only with both scrolls at their ends, the smaller of the two. Nothing
-     here takes a tap: a
-     tap is a ball's only on that ball (`log.js`), and the pointer shows it. */
+     here takes a tap: a tap on the blob is its ball's (`log.js`), and the
+     pointer shows it. */
   #panel { timeline-scope: --chat, --page; }
   .pane > .scroll { scroll-timeline: --chat y; }
   .end { height: 72px; }
@@ -339,17 +339,17 @@
      (`log.js`). */
   .pane.loading > .dock { bottom: calc(50% - 52px); }
   #panel[data-ball], #panel[data-ball] * { cursor: pointer; }
-  /* The balls' controls as buttons (`log.js`), for a keyboard and a screen
+  /* The blob's actions as buttons (`log.js`), for a keyboard and a screen
      reader: out of sight until one has the keyboard's focus, then a pill
-     above the line, where the blob docks; always in sight with no blob. */
-  .pane > .keys { position: absolute; left: 50%; bottom: 8px; z-index: 4; display: flex; gap: .4em; translate: -50% 0; }
+     above where the blob docks; always in sight with no blob. */
+  .pane > .keys { position: absolute; left: 50%; bottom: 48px; z-index: 4; display: flex; gap: .4em; translate: -50% 0; }
   .pane > .keys button { font: 600 13px var(--sans); padding: .3em .8em; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink); }
   .pane:not(:has(> .dock[hidden])) > .keys button:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   @supports (animation-timeline: scroll()) {
     .pane > .dock {
       animation: chat-end linear both, page-end linear both; animation-timeline: --chat, --page; animation-range: calc(100% - 72px) 100%;
       --big: min(var(--chat-end), var(--page-end));
-      transform: translateY(calc(50% - 22px - 30px * var(--big))) scale(calc((72 + 56 * var(--big)) / 128));
+      transform: translateY(calc(50% - 10px - 42px * var(--big))) scale(calc((96 + 32 * var(--big)) / 128));
     }
   }
   @property --chat-end { syntax: "<number>"; inherits: false; initial-value: 1; }

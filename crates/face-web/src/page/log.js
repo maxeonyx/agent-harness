@@ -1046,12 +1046,21 @@ function drawCuts(s, t, from, to) {
 // chat is idle. It sits big below the last entry; scrolled past, it docks small on the line above the entry box.
 // Where it is and how big is the scroll's alone (`card.css`). Beside its
 // microphone grow Max's controls (`controlsOf`): Stop while the loop runs,
-// Interrupt while his words wait unread. A tap is a ball's only on that ball
-// (`blobs.js`'s `at`), on either side of the line, and nowhere else: on a
-// control it writes it; on the microphone it starts or stops dictation and
-// goes to the bottom; on the rest of the blob it goes to the bottom.
+// Interrupt while his words wait unread. A tap is on the blob or nothing,
+// on either side of the line, and acts on the ball whose region it is in
+// (`blobs.js`'s `at`): on the centre it goes to the bottom, on the
+// microphone it starts or stops dictation and goes to the bottom, and on a
+// control it writes it (`actionsOf`). A mouse over a ball swells it and
+// names its action (`keys` makes each a button too).
 const blobSession = session(), dock = $(".pane > .dock", panel), pane = dock.parentElement;
-let blobs, blobBox = null, blobTask = null, controls = [];
+let blobs, blobBox = null, blobTask = null, actions = [];
+function actionsOf(t) {
+  const out = [{ ball: "centre", label: "Scroll to the bottom", run: toBottom }];
+  if (readOnly(t)) return out;
+  if (can.dictation) out.push({ ball: "max", get label() { return dictation ? "Stop dictating" : "Dictate"; }, run: () => { toBottom(); if (dictation || can.dictation) dictate(false); } });
+  for (const c of controlsOf(t)) out.push({ ball: c.ball, label: c.label, run: async () => { const why = await act(c.facts); if (why) say(`${c.label}: ${why}`, true); } });
+  return out;
+}
 // While a chat's log loads its blob waits, loading, in the middle of the
 // empty log (`card.css`); once the log is drawn it glides from there to its
 // place below the last entry, and shows the chat's state.
@@ -1066,31 +1075,33 @@ function settle(t) {
 function showBlob(t) {
   if (blobs === undefined) blobs = layer(dock);
   dock.hidden = !blobs;
-  controls = readOnly(t) ? [] : controlsOf(t);
+  actions = actionsOf(t);
   showKeys();
   if (!blobs) return;
   if (!blobBox) dock.append(blobBox = blobs.add(128, blobSession));
   dress(blobSession, t, blobTask !== t.id, pane.classList.contains("loading") ? "loading" : undefined);
-  blobSession.offer([...(can.dictation && !readOnly(t) ? ["max"] : []), ...controls.map((c) => c.ball)]);
+  blobSession.offer(actions.slice(1).map((a) => a.ball));
   blobTask = t.id;
 }
-// The controls as buttons too, for a keyboard and a screen reader, which
+// Each action as a button too, for a keyboard and a screen reader, which
 // see nothing of a ball (`card.css` shows one only while it has the
-// keyboard's focus, or always with no blob to draw). Made again only when
-// the controls change, so one with focus keeps it while the chat moves on.
+// keyboard's focus, or always with no blob to draw); focused, it swells
+// its ball. Made again only when the balls change, so one with focus
+// keeps it while the chat moves on.
 const keys = pane.appendChild(el("div", "keys"));
 function showKeys() {
-  const labels = controls.map((c) => c.label);
-  if (labels.join() === [...keys.children].map((b) => b.textContent).join()) return;
-  keys.replaceChildren(...labels.map((label) => {
-    const b = el("button", "", label);
-    b.onclick = async () => {
-      const control = controls.find((c) => c.label === label);
-      const why = control ? await act(control.facts) : "it is not there now";
-      if (why) say(`${label}: ${why}`, true);
-    };
-    return b;
-  }));
+  if (actions.map((a) => a.ball).join() !== [...keys.children].map((b) => b.dataset.ball).join()) {
+    keys.replaceChildren(...actions.map(({ ball }) => {
+      const b = el("button");
+      b.dataset.ball = ball;
+      // Its action is gone if the chat moved on since the button was made.
+      b.onclick = () => actions.find((a) => a.ball === ball)?.run();
+      b.onfocus = () => blobBox && blobs.hover(blobBox, ball);
+      b.onblur = () => blobBox && blobs.hover(blobBox, null);
+      return b;
+    }));
+  }
+  actions.forEach((a, k) => { keys.children[k].textContent = a.label; });
 }
 // Its layer (a GL context) costs ~20 ms on a phone slowed 4x: made while the page idles
 // (Safari has no requestIdleCallback: soon after it starts), not on the first tap.
@@ -1104,30 +1115,26 @@ const ballAt = (e) => (blobBox && !dock.hidden && !pane.classList.contains("load
 let pressed = null;
 panel.addEventListener("pointerdown", (e) => { pressed = ballAt(e); if (pressed) e.preventDefault(); }, true);
 panel.addEventListener("pointercancel", () => { pressed = null; }, true);
-panel.addEventListener("click", async (e) => {
+panel.addEventListener("click", (e) => {
   const ball = e.detail ? pressed : null; // a keyboard's click had no press
   pressed = null;
   if (!ball) return;
   e.preventDefault(); e.stopPropagation();
-  const control = controls.find((c) => c.ball === ball);
-  if (control) {
-    const why = await act(control.facts);
-    if (why) say(`${control.label}: ${why}`, true);
-    return;
-  }
-  toBottom();
-  if (ball === "max" && (dictation || can.dictation)) dictate(false);
+  // Its action is gone if the chat moved on between the press and the click.
+  actions.find((a) => a.ball === ball)?.run();
 }, true);
-// The ball a mouse is over, for its pointer (`card.css`).
-panel.addEventListener("pointermove", (e) => {
-  if (e.pointerType !== "mouse") return;
-  const ball = ballAt(e);
+// The ball a mouse is over: swollen, its action named, and the pointer
+// shows it can be clicked (`card.css`).
+function point(ball) {
   if (ball === (panel.dataset.ball ?? null)) return;
-  if (ball) panel.dataset.ball = ball; else delete panel.dataset.ball;
-});
+  if (ball) { panel.dataset.ball = ball; panel.title = actions.find((a) => a.ball === ball).label; } else { delete panel.dataset.ball; panel.removeAttribute("title"); }
+  if (blobBox) blobs.hover(blobBox, ball);
+}
+panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(e)); });
+panel.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") point(null); });
 // How small the scroll has docked the blob (`card.css`), so its controls
 // stay big enough to read: the share of the scroll's last 72 px in view.
-const docking = CSS.supports("animation-timeline: scroll()") && new IntersectionObserver(([e]) => blobSession.scaled(72 / 128 + e.intersectionRatio * (1 - 72 / 128)),
+const docking = CSS.supports("animation-timeline: scroll()") && new IntersectionObserver(([e]) => blobSession.scaled(96 / 128 + e.intersectionRatio * (1 - 96 / 128)),
   { root: scrollEl, threshold: [...Array(13).keys()].map((k) => k / 12) });
 if (docking) docking.observe($(".end", panel));
 // How loud Max is while he dictates, 0 to 1; null when he is not.

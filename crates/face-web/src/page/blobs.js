@@ -188,6 +188,9 @@ export const ICON = {
   stopLoop: { fill: true, path: "M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" },
   interrupt: { fill: false, path: "m3 11 18-5v12L3 14v-3zM11.6 16.8a3 3 0 1 1-5.8-1.6" },
 };
+// What a hovered centre shows instead of its mark: Lucide's arrow-down (ISC),
+// drawn as a role's icon is.
+const BOTTOM = { fill: false, path: "M12 5v14M19 12l-7 7-7-7" };
 // The roles' icons, for the centre ball, in the same 24x24 frame and stroke:
 // Lucide 1.92's (ISC) message-circle, code-xml, drafting-compass, network,
 // globe and scale. Every browser role is the globe: which profile it is in
@@ -232,9 +235,14 @@ const DETAIL = 32;
 // While Max dictates: how much his loudest voice adds to the microphone
 // ball's radius, and how often a ring pulses out from it, in ms.
 const VOICE = .12, RING_MS = 1400;
-// A tap's reach, in css px: a ball's visible disc and this margin, and at
-// least a finger's 44 px across.
-const HIT = { margin: 6, min: 44 };
+// What a tap does where. The balls a tap acts on are the centre and the
+// controls offered; each takes the points of the blob nearer its edge than
+// any other's (where two bubbles meet, the wall between them), and a tap
+// lands on the blob within HIT.margin css px of its outline, or within a
+// finger's HIT.min px across of such a ball's middle. The ball under a
+// mouse swells by SWELL css px as shown, the centre then shows BOTTOM, and
+// the walls between them are drawn.
+const HIT = { margin: 6, min: 44 }, SWELL = 5;
 // A mark: centre x, y, radius and ring width in world px; fill, then ring,
 // as straight rgba 0-1; and how many dashes its ring has (0: solid).
 export const MARK = 16;
@@ -295,10 +303,10 @@ function edt(grid) {
 function glyph(mark) {
   if (!glyphs.size) for (const ic of Object.values(ICON)) glyphs.set(ic, addCell(drawIcon(ic)));
   const key = isRole(mark) ? ROLE[mark] : mark;
-  if (!glyphs.has(key)) glyphs.set(key, addCell(isRole(mark) ? drawIcon(key, ROLE_W) : text(mark, serif())));
+  if (!glyphs.has(key)) glyphs.set(key, addCell(typeof key === "string" ? text(key, serif()) : drawIcon(key, ROLE_W)));
   return glyphs.get(key);
 }
-const isRole = (mark) => Object.hasOwn(ROLE, mark);
+const isRole = (mark) => typeof mark === "string" && Object.hasOwn(ROLE, mark);
 const drawIcon = (ic, stroke = 2) => (g) => {
   const path = new Path2D(ic.path);
   g.setTransform(4, 0, 0, 4, 16, 16);
@@ -340,8 +348,9 @@ void main() {
 // with the model's and gear's turns and the ring's age, 0-1 (0: no ring,
 // and the microphone, not the recording dot). v8: the mark's colour and alpha.
 // v9-v10: the disks' ages, 0-1, or -1. v11: the fill's and the outline's
-// alpha (a hollow blob's dashes are drawn apart), and 1 if the microphone
-// is offered (its icon then in the icon colour), and how far past its box
+// alpha (a hollow blob's dashes are drawn apart), 1 if the microphone
+// is offered (its icon then in the icon colour) plus 2 if the walls are
+// drawn, and how far past its box
 // its balls reach, so its quad grows to hold them (1: within). v12-v13: Stop's and
 // Interrupt's x, y, r and icon alpha.
 const BLOB_FS = `#version 300 es
@@ -356,6 +365,12 @@ float smin(float f, vec3 b) {
   if (b.z < .005) return f;
   float d = length(p - b.xy) - b.z, h = max(K - abs(f - d), 0.) / K;
   return min(f, d) - h * h * K * .25;
+}
+// The two least of m and ball b's distance from its edge, if it is there.
+vec2 nearest(vec2 m, vec3 b) {
+  if (b.z < .005) return m;
+  float e = length(p - b.xy) - b.z;
+  return e < m.x ? vec2(e, m.x) : vec2(m.x, min(m.y, e));
 }
 vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1. - a); }
 // Signed distance, in atlas pixels, at q in a cell's pixels.
@@ -372,6 +387,15 @@ vec4 ring(vec4 c, vec3 b, float age, float unit) {
   if (age <= 0.) return c;
   float d = (length(p - b.xy) - b.z - .18 * (1. - pow(1. - age, 2.))) * unit;
   return over(c, v6.rgb, .7 * (1. - age) * clamp(max(${EDGE} * unit, v0.w) + .5 - abs(d), 0., 1.));
+}
+// The walls between the balls a tap acts on (HIT), inside the blob: where
+// the two nearest edges are equally near, a line in the icons' colour.
+vec4 walls(vec4 c, float fpx, float unit) {
+  vec2 m = vec2(length(p) - v1.x, 1e3);
+  if (mod(v11.z, 2.) > .5) m = nearest(m, v4.xyz);
+  m = nearest(nearest(m, v12.xyz), v13.xyz);
+  float w = max(${EDGE} * unit, v0.w), d = (m.y - m.x) * .5 * unit;
+  return over(c, v7.rgb, .6 * clamp(w * .5 + .5 - d, 0., 1.) * clamp(-fpx - w, 0., 1.));
 }
 // An icon, 24 units square, centred on its ball and turned by a; the atlas
 // holds it at 4 px a unit with a 4-unit margin, as the distance from its
@@ -397,6 +421,7 @@ void main() {
 
   c = over(c, v5.rgb, v11.x * clamp(.5 - fpx, 0., 1.));
   c = over(c, v6.rgb, v11.y * clamp(max(${EDGE} * unit, v0.w) * .5 + .5 - abs(fpx), 0., 1.));
+  if (v11.z > 1.5) c = walls(c, fpx, unit);
 
   c = icon(c, v2, v5.w, 0., act == 1 ? v7.rgb : v6.rgb, unit);
   c = icon(c, v3, v6.w, 1., act == 2 ? v7.rgb : v6.rgb, unit);
@@ -767,7 +792,8 @@ export function layer(host) {
   // its box's size and place in `host`, a hollow one's outline as last traced
   // (the balls it was traced from, and how many points), its balls'
   // radii and gaps and their velocities, its colours, turns and disks, its
-  // track's dots as last traced, and its instance as last drawn.
+  // track's dots as last traced, its instance as last drawn, and the ball
+  // a mouse is on (0 none, 1 the centre, 2 + k ball k).
   let cap = 0, count = 0;
   const boxes = [], sessions = [], outlines = [], dotsOf = [];
   const a = {};
@@ -777,7 +803,7 @@ export function layer(host) {
     ["DISK", Float64Array, DISKS], ["DISKAT", Uint8Array, 1], ["LASTDISK", Float64Array, 1], ["SEEN", Float64Array, 1],
     ["BASE", Float32Array, 1], ["WX", Float32Array, 1], ["WY", Float32Array, 1], ["WORLD", Uint8Array, 1],
     ["MID", Float32Array, 2], ["MIDV", Float32Array, 2], ["TRACED", Float32Array, 3 * (1 + NS)], ["NPTS", Uint16Array, 1],
-    ["PIPS", Float32Array, 1], ["HOLLOW", Uint8Array, 1], ["NDOTS", Uint16Array, 1], ["SHOWN", Float32Array, INST]];
+    ["PIPS", Float32Array, 1], ["HOLLOW", Uint8Array, 1], ["NDOTS", Uint16Array, 1], ["SHOWN", Float32Array, INST], ["HOVER", Uint8Array, 1]];
   // The world's camera, and its marks.
   let cam = { x: 0, y: 0, k: 1 }, marks = new Float32Array(0), nmarks = 0, marksVersion = 0;
   let inst = new Float32Array(0), dots = new Float32Array(4 * 64), segs = new Float32Array(8 * 64);
@@ -847,6 +873,7 @@ export function layer(host) {
     a.COL.set((s.hollow ? st.hollowCol : st.col).flat(), 9 * i);
     a.MID.set(st.mid, 2 * i);
     a.TRACED[3 * (1 + NS) * i] = NaN; outlines[i] = new Float32Array(0); dotsOf[i] = new Float32Array(0);
+    a.HOVER[i] = 0;
   };
   // How many compaction dots blob i shows: none below DETAIL.
   const pipsOf = (i) => sessions[i].pips > 0 && a.SIZE[i] >= DETAIL ? sessions[i].pips : 0;
@@ -902,30 +929,33 @@ export function layer(host) {
       return h;
     },
     camera(x, y, k) { cam = { x, y, k }; wake(); },
-    // Which ball of box's blob the client point x, y is on, by name
-    // ("centre", a satellite's or a control's), or null: each ball takes
-    // its visible disc, and around it its reach, the disc grown by
-    // HIT.margin css px and at least HIT.min across. A point on discs goes
-    // to the one whose edge is furthest; one only in reaches, to the one
-    // whose middle is nearest for its reach, so a small ball wedged between
-    // big ones keeps its share. The box is measured once a frame at most,
-    // so a pointer's every move costs no layout.
+    // What a tap at the client point x, y on box's blob acts on (HIT): the
+    // centre ("centre") or an offered control ("max", "stop",
+    // "interrupt"), or null off the blob. The box is measured once a frame
+    // at most, so a pointer's every move costs no layout.
     at(box, x, y) {
       const i = boxes.indexOf(box);
       if (i < 0) return null;
       if (atBox?.box !== box) { atBox = { box, rect: box.getBoundingClientRect() }; requestAnimationFrame(() => { atBox = null; }); }
-      const b = atBox.rect, unit = b.width / (2 * SPAN);
-      const cx = b.left + b.width / 2 - a.MID[2 * i] * unit, cy = b.top + b.height / 2 - a.MID[2 * i + 1] * unit;
-      let on = null, inside = 0, best = null, near = Infinity;
+      const b = atBox.rect, unit = b.width / (2 * SPAN), s = sessions[i];
+      const u = (x - b.left - b.width / 2) / unit + a.MID[2 * i], v = (y - b.top - b.height / 2) / unit + a.MID[2 * i + 1];
+      balls(i);
+      let on = fieldAt(u, v) <= HIT.margin / unit, best = null, near = Infinity;
       for (let k = 0; k <= NS; k++) {
-        const r = a.R[(1 + NS) * i + k] * unit;
-        if (r < 1) continue;
-        const bx = k ? cx + a.X[NS * i + k - 1] * unit : cx, by = k ? cy + a.Y[NS * i + k - 1] * unit : cy;
-        const d = Math.hypot(x - bx, y - by), reach = Math.max(r + HIT.margin, HIT.min / 2), name = k ? BALLS[k - 1] : "centre";
-        if (d <= r && r - d > inside) { inside = r - d; on = name; }
-        if (d <= reach && d / reach < near) { near = d / reach; best = name; }
+        const name = k ? BALLS[k - 1] : "centre", r = ball[3 * k + 2];
+        if ((k && !s.offers.has(name)) || r < .005) continue;
+        const d = Math.hypot(u - ball[3 * k], v - ball[3 * k + 1]);
+        if (d <= HIT.min / 2 / unit) on = true;
+        if (d - r < near) { near = d - r; best = name; }
       }
-      return on ?? best;
+      return on ? best : null;
+    },
+    // The ball of box's blob a mouse is on, as `at` names it, or null.
+    hover(box, name) {
+      const i = boxes.indexOf(box), h = name === null ? 0 : name === "centre" ? 1 : BALLS.indexOf(name) + 2;
+      if (h === 1 && name !== "centre") throw new Error(`hover: no ball is named ${name}`);
+      if (i < 0 || a.HOVER[i] === h) return;
+      a.HOVER[i] = h; wake();
     },
     // The marks, MARK floats each, as they are now.
     // A frame only where marks in view change: some were or now are.
@@ -1038,8 +1068,9 @@ export function layer(host) {
 
       // The balls: each radius and gap springs towards the state's; Max's
       // voice swells the microphone, on a stiffer spring that keeps up with it.
-      let stirring = pull(R, RV, (1 + NS) * i, st.centre, dt, 17);
-      const c0 = R[(1 + NS) * i], least = CONTROL.px * 2 * SPAN / (px * s.scale);
+      const units = 2 * SPAN / (px * s.scale), least = CONTROL.px * units, swell = (k) => (a.HOVER[i] === k + 2 ? SWELL * units : 0);
+      let stirring = pull(R, RV, (1 + NS) * i, st.centre + swell(-1), dt, 17);
+      const c0 = R[(1 + NS) * i];
       for (let k = 0; k < 2; k++) if (pull(MID, MIDV, 2 * i + k, st.mid[k], dt, 26)) stirring = true;
       for (let k = 0; k < 3; k++) {
         let gr = satR(st, k), gg = satG(st, k);
@@ -1052,6 +1083,7 @@ export function layer(host) {
         const r = (1 + NS) * i + 1 + k, g = NS * i + k, an = SAT_ANG[k] + (name === "loading" ? t * 2.2 : 0), heard = SAT_KEYS[k] === "max" && s.voice !== null;
         if (k === MIC && s.offers.has("max")) gr = Math.max(gr, CONTROL.mic, least);
         if (heard) gr += VOICE * s.voice;
+        gr += swell(k);
         if (heard ? pull(R, RV, r, gr, dt, 28, 400) : pull(R, RV, r, gr, dt, 17)) stirring = true;
         if (pull(G, GV, g, gg, dt, 26)) stirring = true;
         if (R[r] < 0) R[r] = 0;
@@ -1061,7 +1093,7 @@ export function layer(host) {
       // The controls, out of the microphone's ball.
       for (let k = SAT_KEYS.length; k < NS; k++) {
         const r = (1 + NS) * i + 1 + k, g = NS * i + k, mic = NS * i + MIC, an = CONTROLS[BALLS[k]];
-        if (pull(R, RV, r, s.offers.has(BALLS[k]) ? Math.max(CONTROL.r, least) : 0, dt, 17)) stirring = true;
+        if (pull(R, RV, r, s.offers.has(BALLS[k]) ? Math.max(CONTROL.r, least) + swell(k) : 0, dt, 17)) stirring = true;
         if (R[r] < 0) R[r] = 0;
         const d = R[(1 + NS) * i + 1 + MIC] + R[r] + CONTROL.g;
         X[g] = X[mic] + Math.cos(an) * d; Y[g] = Y[mic] + Math.sin(an) * d;
@@ -1086,7 +1118,8 @@ export function layer(host) {
       const b0 = INST * o, active = SAT_KEYS.indexOf(st.active) + 1, show = +(px >= DETAIL);
       const unit = a.WORLD[i] ? 0 : size / (2 * SPAN);
       inst[b0] = x - MID[2 * i] * unit; inst[b0 + 1] = y - MID[2 * i + 1] * unit; inst[b0 + 2] = size; inst[b0 + 3] = size / px;
-      inst[b0 + 4] = c0; inst[b0 + 5] = active; inst[b0 + 6] = glyph(s.mark); inst[b0 + 7] = c0 * (isRole(s.mark) ? ROLE_R : TEXT_R);
+      const mark = a.HOVER[i] === 1 ? BOTTOM : s.mark;
+      inst[b0 + 4] = c0; inst[b0 + 5] = active; inst[b0 + 6] = glyph(mark); inst[b0 + 7] = c0 * (typeof mark === "string" && !isRole(mark) ? TEXT_R : ROLE_R);
       for (let k = 0; k < NS; k++) {
         const r = R[(1 + NS) * i + 1 + k], b = b0 + (k < SAT_KEYS.length ? 8 + 4 * k : 48 + 4 * (k - SAT_KEYS.length));
         inst[b] = X[NS * i + k]; inst[b + 1] = Y[NS * i + k]; inst[b + 2] = r;
@@ -1105,7 +1138,7 @@ export function layer(host) {
         const t1 = DISK[DISKS * i + (DISKAT[i] + k) % DISKS], age = (now - t1) / DISK_MS; // oldest first
         inst[b0 + 36 + k] = t1 > 0 && age < 1 ? age : -1;
       }
-      inst[b0 + 44] = inst[b0 + 45] = s.hollow ? 0 : 1; inst[b0 + 46] = +s.offers.has("max");
+      inst[b0 + 44] = inst[b0 + 45] = s.hollow ? 0 : 1; inst[b0 + 46] = +s.offers.has("max") + (a.HOVER[i] ? 2 : 0);
       let reach = c0;
       for (let k = 0; k < NS; k++) reach = Math.max(reach, Math.max(Math.abs(X[NS * i + k]), Math.abs(Y[NS * i + k])) + R[(1 + NS) * i + 1 + k]);
       inst[b0 + 47] = Math.max(1, (reach + K) / SPAN);
@@ -1181,5 +1214,5 @@ export function layer(host) {
     },
   };
   layers.push(kept);
-  return { add: kept.add, remove: kept.remove, moved: kept.moved, put: kept.put, camera: kept.camera, marks: kept.marks, cover: kept.cover, at: kept.at };
+  return { add: kept.add, remove: kept.remove, moved: kept.moved, put: kept.put, camera: kept.camera, marks: kept.marks, cover: kept.cover, at: kept.at, hover: kept.hover };
 }
