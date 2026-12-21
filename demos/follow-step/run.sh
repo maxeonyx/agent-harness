@@ -5,16 +5,16 @@
 #
 # A throwaway brain, follow-step on port 4393 on the scripted model, runs
 # this clone's HEAD (committed). Its main is a local repository whose main
-# starts at HEAD, with empty commits on top standing in for merged PRs,
-# and the follower reads GitHub through demos/follow-step/gh, which says
-# which of them passed `check` and which PR is labelled state-format.
+# starts at HEAD, with empty commits on top standing in for merged
+# changes, and the follower reads GitHub through demos/follow-step/gh,
+# which says which of them passed `check` and which CI noted one-way.
 # Each tick is dev/follow run by hand, without its hourly limit, waking a
 # holder chat made in the brain. Watch:
 # - a commit off main, refused with nothing built;
 # - main red at its newest commit: the tick holds, naming the failed run,
 #   and moves the brain to the newest commit that passed;
 # - three more merges, the middle one one-way: a tick moves to the commit
-#   before it, bringing the PRs before it, and the next deploys it alone,
+#   before it, bringing the changes before it, and the next deploys it alone,
 #   with --one-way;
 # - a commit of main older than the running build, other than the build
 #   before, refused with nothing built.
@@ -58,16 +58,15 @@ mkdir -p "$fake"
 git clone -q --bare "$repo" "$fake/origin.git"
 git -C "$fake/origin.git" update-ref refs/heads/main HEAD
 : >"$fake/runs"
-: >"$fake/labels"
 git clone -q "$fake/origin.git" "$scratch/work"
 # Fixed dates, so each run makes the same commits and finds their builds stored.
 work() {
     GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
         git -C "$scratch/work" -c user.name=demo -c user.email=demo@invalid "$@"
 }
-# Merge PR $1 onto main, its check on main ending $2 (success or failure).
+# Merge the change $1 onto main, its check on main ending $2 (success or failure).
 merge() {
-    work commit -q --allow-empty -m "Merge pull request #$1 from maxeonyx/follow-step-$1"
+    work commit -q --allow-empty -m "Merge branch 'follow-step-$1'"
     work push -q origin HEAD:main
     echo "$(work rev-parse HEAD) $2" >>"$fake/runs"
 }
@@ -108,13 +107,13 @@ refused() {
 tick() {
     echo "== a tick"
     PATH=$fake/bin:$PATH FAKE_GITHUB=$fake FOLLOW_WAKE=$chat "$scratch/follow" "$name" "$port"
-    tail -n 1 "$state/deploys.jsonl" | jq -c 'select(.kind == "deploy") | {commit, main, from, prs, args, outcome}'
+    tail -n 1 "$state/deploys.jsonl" | jq -c 'select(.kind == "deploy") | {commit, main, from, args, outcome}'
     echo "$name runs $(curl -s --max-time 5 "http://127.0.0.1:$port/view" | jq -r .rows.harness.Harness.source)"
 }
 
 merge 9001 success
 merge 9002 failure
-# A commit off main: on HEAD, without #9001 and #9002.
+# A commit off main: on HEAD, without 9001 and 9002.
 work checkout -q -b side "$head"
 work commit -q --allow-empty -m "Off main"
 work push -q origin side
@@ -123,20 +122,22 @@ work checkout -q --detach origin/main
 echo "== relaunching onto $side, a commit off main"
 refused "$side"
 
-echo "== main: #9001 passed, #9002 (main's newest) failed"
+echo "== main: 9001 passed, 9002 (main's newest) failed"
 tick
 
 merge 9003 success
 merge 9004 success
-echo "9004 state-format" >>"$fake/labels"
+# CI's note on a one-way commit: the scenario databases the build before refused.
+work notes --ref=state-format add -m "scenario.demo: refused by the build before" HEAD
+work push -q origin refs/notes/state-format
 merge 9005 success
-echo "== main: #9003, #9004 (labelled state-format) and #9005 merged, all passed"
+echo "== main: 9003, 9004 (noted one-way) and 9005 merged, all passed"
 tick
 tick
 
 old=$(git -C "$fake/origin.git" rev-parse --short=12 main~4)
-echo "== relaunching onto $old (#9001), a commit of main older than the running build"
+echo "== relaunching onto $old (9001), a commit of main older than the running build"
 refused "$old"
 
 echo "== deploys.jsonl"
-jq -c '{kind, commit, main, prs, args, outcome, key, reason}' "$state/deploys.jsonl"
+jq -c '{kind, commit, main, args, outcome, key, reason}' "$state/deploys.jsonl"
