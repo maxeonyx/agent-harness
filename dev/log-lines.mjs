@@ -7,8 +7,10 @@ export const wanted = String.raw`^(harness-brain|thread '|limb \S+: |\S+\.servic
 
 // Lines the brain and its limbs write in the ordinary course of things,
 // not errors: shutting down, handing over, keeping a seed, a tab's health report, a limb's
-// link ending with its brain, a limb moving onto a new build.
-const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|kept a seed of its state in |page health in tab )|limb \S+: (its link ended$|harness-limb: superseded by build ))/;
+// link ending with its brain. A limb's `superseded by build` lines are
+// not among them: each says why it cannot move onto the new build. One
+// line, so dev/check reports a change to it as weakening.
+const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|kept a seed of its state in |page health in tab )|limb \S+: its link ended$)/;
 
 // Where a panic was, from its line; undefined for any other line.
 export function panic(text) {

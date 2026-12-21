@@ -202,15 +202,20 @@ async function defunct(brain) {
 // it. A task's failure is `settle`'s to report, and the provider's 5xx a
 // demo's to drive. A test brain is signed out, so the dictation + starts
 // may be refused for that, and say so to Max, before `chat` stops it.
+// Where the look stopped is kept for the next command only once this one
+// succeeds, so a demo that ignores a command's failure (`|| true`) meets
+// the same trouble at its next command. `allowed` stays one line, so
+// dev/check reports a change to it as weakening.
 const TROUBLE = new Set(["page error", "panic", "refusal", "error line"]);
 const allowed = [/while showing Max: Dictation: login: the harness is not signed in to claude\.ai/];
+let checked;
 function trouble(brain) {
   const log = brain.file("brain.log");
   if (!fs.existsSync(log)) return [];
   const fd = fs.openSync(log, "r");
   const size = fs.fstatSync(fd).size;
+  checked ??= Number(brain.read("checked") ?? 0);
   // A log shorter than what was read is a new one.
-  const checked = Number(brain.read("checked") ?? 0);
   const from = checked > size ? 0 : checked;
   const buf = Buffer.alloc(size - from);
   fs.readSync(fd, buf, 0, buf.length, from);
@@ -218,7 +223,7 @@ function trouble(brain) {
   // Up to the last whole line; the rest is for the next look.
   const whole = buf.lastIndexOf(0x0a) + 1;
   const lines = buf.subarray(0, whole).toString("utf8").split("\n");
-  fs.writeFileSync(brain.file("checked"), `${from + whole}\n`);
+  checked = from + whole;
   return lines.flatMap((text, i) => {
     const c = classify(text, lines[i + 1]);
     if (!TROUBLE.has(c?.kind) || allowed.some((a) => a.test(text))) return [];
@@ -897,6 +902,7 @@ if (found.length > 0) {
   console.error(saidInLog(brain, found));
   process.exitCode = 1;
 }
+if (process.exitCode !== 1 && checked !== undefined && fs.existsSync(brain.dir)) fs.writeFileSync(brain.file("checked"), `${checked}\n`);
 // Exit once what was printed has been written: a pipe takes it in
 // asynchronously, and exiting at once would cut a long log short.
 process.stdout.write("", () => process.exit());

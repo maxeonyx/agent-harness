@@ -247,7 +247,7 @@ outages() {
 install() {
   mkdir -p "$installed" "$units"
   cp "$0" "$installed/uptime-probe"
-  cp "$here/signals" "$installed/signals"
+  cp "$here/signals" "$here/log-lines.mjs" "$installed/"
   cat >"$units/harness-uptime.service" <<EOF
 [Unit]
 Description=Probe whether the harness is up, into $log

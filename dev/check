@@ -328,6 +328,9 @@ const WEAKENING = [
   { test: (l) => l.file === "dev/check" && /\bwhy:/.test(l.text), what: "a literal exception", own: true },
   { test: (l) => l.file === "dev/check" && /^\s*("?[\w-]+"?): \d+,$/.test(l.text), what: "a step's budget", own: true },
   { test: (l) => l.file.startsWith("demos/") && /\|\|\s*true\b/.test(l.text), what: "a demo ignoring a failure" },
+  { test: (l) => l.file.startsWith("demos/") && /--allow\b/.test(l.text), what: "a demo allowing trouble in its brain's log" },
+  { test: (l) => l.file === "dev/drive.mjs" && /^const allowed\b/.test(l.text), what: "trouble every demo allows" },
+  { test: (l) => l.file === "dev/log-lines.mjs" && /^const ordinary\b/.test(l.text), what: "log lines no reader counts" },
   { test: (l) => l.file === "dev/check" && /^const PLANNED\b/.test(l.text), what: "the paths names lets be missing", own: true },
 ];
 
