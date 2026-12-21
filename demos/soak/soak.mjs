@@ -99,9 +99,9 @@
 //                          as it reloaded, which the page had not kept
 //                          (reload-kept-behind, 0); then the rows off a
 //                          fresh tab's (reload-rows-off, 0)
-//   escape-unclosed        whether the probe's card, left open through the
-//                          relink, the reload and the faults, failed to
-//                          close within 5 s of Escape (0)
+//   escape-unclosed        whether the probe's card, opened before the
+//                          reload and left open through it and the faults,
+//                          failed to close within 5 s of Escape (0)
 // The page reaches its brain only through faults.mjs's proxy, which passes
 // everything through until a fault is set.
 // A change to a project is a Step that sets one of its `legs:` rows to new
@@ -558,6 +558,9 @@ async function quick(browser, t, probe) {
   await cards(t.S, await workers(browser, t.S, t.s), [probe, ...chats.filter((c) => c !== probe).slice(-5)], 50, budget);
   await shown(browser, t, probe);
   await folding(t, probe);
+  // The probe's card open through the reload and the faults, for escape.
+  await evaluate(t.S, `location.hash = "#${probe}"`);
+  await until(t.S, "!document.querySelector('#panel').hidden", 30);
   await reload(t);
 
   console.log("faults on the link, each through a turn:");
@@ -595,10 +598,11 @@ async function quick(browser, t, probe) {
   await escape(t, probe);
 }
 
-// The card the stages before left open closes by Escape: nothing they left
-// (a motion a frozen page never drew, a relink, a reload) may hold its close.
+// The probe's card, open through the reload and the faults, closes by
+// Escape: nothing they left (a motion a frozen page never drew, a reload)
+// may hold its close.
 async function escape(t, probe) {
-  console.log("Escape on the card the stages before left open:");
+  console.log("Escape on the probe's card, open through the reload and the faults:");
   const [hash, open] = await evaluate(t.S, "[location.hash, !document.querySelector('#panel').hidden]");
   if (!hash.startsWith(`#${probe}`) || !open) throw new Error(`the probe's card was not open after the faults (hash "${hash}", its panel ${open ? "shown" : "hidden"}), so escape-unclosed would prove nothing`);
   const key = (type) => t.S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
