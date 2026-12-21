@@ -24,8 +24,9 @@
 # the run starts in it too (`drive.mjs up --slice`, which the soak passes
 # the slice it is in, and the brain's limb, which goes in its brain's
 # slice). Everything the run starts carries its mark, HARNESS_LONG=NAME
-# (drive.mjs passes it to the brain's unit), and has no session bus, over
-# which Chromium would move itself out to app.slice. Every 10 s the run
+# (drive.mjs passes it to the brain's unit), and COMMAND has no session
+# bus, over which Chromium would move itself out to app.slice (the run
+# keeps its own, which gh needs for its token). Every 10 s the run
 # checks that each process carrying its mark is in the slice; one that
 # isn't is killed and the run stopped, as a failure naming it. It reads
 # the cap back from the kernel before running COMMAND, and at its end
@@ -180,7 +181,7 @@ start() { # NAME [options] -- COMMAND...
         --description="dev/long $name on ${sha:0:12}" \
         -p Nice=19 -p IOSchedulingClass=idle -p TimeoutStopSec=60 \
         --setenv=PATH="$PATH" --setenv=HARNESS_BUILD="$build" \
-        --setenv=HARNESS_LONG="$name" --setenv=DBUS_SESSION_BUS_ADDRESS=disabled \
+        --setenv=HARNESS_LONG="$name" \
         -- "$slot/long" run "$name" "$sha" "$within" "$dry" -- "$@" || {
         status "$sha" error "the user manager would not start it" || true
         die "the user manager would not start harness-long-$name (one run of a name at a time)"
@@ -310,7 +311,7 @@ run() { # NAME COMMIT DURATION DRY -- COMMAND...
     sampler=$!
 
     local code=0
-    (cd "$src" && echo "$BASHPID" >"$pidfile" && exec timeout --kill-after=60 "$within" "$@" {lock}>&-) 2>&1 | tee "$log" || code=${PIPESTATUS[0]}
+    (cd "$src" && echo "$BASHPID" >"$pidfile" && DBUS_SESSION_BUS_ADDRESS=disabled exec timeout --kill-after=60 "$within" "$@" {lock}>&-) 2>&1 | tee "$log" || code=${PIPESTATUS[0]}
     kill "$sampler" 2>/dev/null || true
     sampler=""
 
