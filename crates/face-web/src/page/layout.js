@@ -106,7 +106,8 @@ export class Composer {
     const V = this.V, order = [], seen = new Set();
     for (const [i, n] of nodes.entries()) {
       let v = V.get(n.id);
-      if (!v) V.set(n.id, (v = { id: n.id, x: 0, y: 0 }));
+      // Each with every field it gets, so all share one shape.
+      if (!v) V.set(n.id, (v = { id: n.id, n, i, x: 0, y: 0, deps: [], kids: [], life: null, band: false, b: 0, rank: 0, row: 0, late: 0, slack: false, t0: 0, t1: 0, mid: 0, at: null, dot: null, slices: [slice(), slice()], lines: new Map(), moved: false }));
       v.n = n; v.i = i;
       seen.add(n.id);
       order.push(v);
@@ -459,16 +460,18 @@ class Lines {
   constructor() {
     this.E = [];
     this.grid = new Map();  // cell -> the segments in it
+    this.placed = 0;        // how many segments the grid holds
+    this.gone = 0;          // how many of them are of lines taken out
+    this.stamp = 0;         // the last segment looked for crossings from
     this.epoch = 0;
   }
 
   lay(order, present) {
     const epoch = ++this.epoch, E = [];
     for (const v of order) {
-      v.lines ??= new Map();
       for (const d of v.deps) {
         let e = v.lines.get(d.id);
-        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), segs: [], cross: new Map(), gaps: [], bands: [], reach: null, clash: new Set(), out: null }));
+        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), segs: [], cross: new Map(), gaps: [], bands: [], reach: null, clash: new Set(), out: null, kind: "", top: 0, foot: 0, a: null, b: null, own: null, w: 0, was: "", moved: true, P: null, W: null, box: null, i: 0, epoch: 0, crossed: false, clashed: false, sheet: undefined }));
         e.epoch = epoch; e.i = E.length;
         E.push(e);
       }
@@ -486,8 +489,7 @@ class Lines {
       const was = v.dot;
       v.moved = v.at?.x !== v.x || v.at.y !== v.y || was.r !== n.r || was.big !== n.big || was.top !== n.top || was.foot !== n.foot;
       if (v.moved) { v.at = { x: v.x, y: v.y }; v.dot = { r: n.r, big: n.big, top: n.top, foot: n.foot }; }
-      v.slices ??= [slice(), slice()];
-      for (const S of v.slices) { [S.es, S.was] = [S.was, S.es]; [S.xs, S.wasX] = [S.wasX, S.xs]; S.es.length = S.xs.length = S.l = 0; }
+      for (const S of v.slices) S.n = S.l = 0, S.same = true;
     }
     // What each line is a function of, and its ends in its dots' slices.
     for (const e of E) {
@@ -516,6 +518,7 @@ class Lines {
       regap.add(e);
     }
     for (const e of moved) { route(e); this.place(e); routed++; }
+    this.sweep();
     for (const e of moved) { this.crossings(e, regap); e.crossed = true; }
     for (const e of moved) e.crossed = false;
     // Each line whose gaps changed: its gaps, and whom it clashes with.
@@ -556,19 +559,35 @@ class Lines {
     if (e.v.lines.get(e.d.id) === e) e.v.lines.delete(e.d.id);
   }
 
-  // A line's segments into, or out of, every cell of 24 px their boxes
-  // touch, so a crossing is looked for only between segments sharing one.
+  // A line's segments into every cell of 24 px their boxes touch, so a
+  // crossing is looked for only between segments sharing one. A line taken
+  // out leaves its segments where they are, marked gone, and a cell drops
+  // its gone ones once they are half of it.
   place(e) {
     e.segs = [];
     for (let j = 1; j < e.P.length; j++) {
-      const s = { e, j, a: e.P[j - 1], b: e.P[j] };
+      const s = { e, j, a: e.P[j - 1], b: e.P[j], gone: false, seen: 0, cells: 0 };
       e.segs.push(s);
-      cells(s, (c) => (this.grid.get(c) ?? this.grid.set(c, new Set()).get(c)).add(s));
+      cells(s, (c) => { const g = this.grid.get(c); if (g) g.push(s); else this.grid.set(c, [s]); s.cells++; });
+      this.placed += s.cells;
     }
   }
   unplace(e) {
-    for (const s of e.segs) cells(s, (c) => { const g = this.grid.get(c); g.delete(s); if (!g.size) this.grid.delete(c); });
+    for (const s of e.segs) { s.gone = true; this.gone += s.cells; }
     e.segs = [];
+  }
+  // Each cell without its gone segments, once they are half of those
+  // placed.
+  sweep() {
+    if (this.gone * 2 < this.placed) return;
+    let placed = 0;
+    for (const [c, g] of this.grid) {
+      let n = 0;
+      for (const s of g) if (!s.gone) g[n++] = s;
+      if (n) { g.length = n; placed += n; } else this.grid.delete(c);
+    }
+    this.gone = 0;
+    this.placed = placed;
   }
 
   // Every place line e crosses a line of another life, away from a node
@@ -581,13 +600,18 @@ class Lines {
   // line's segments meet) the same one is kept however it was found.
   crossings(e, regap) {
     const by = new Map();
-    for (const s of e.segs) cells(s, (c) => {
-      for (const t of this.grid.get(c)) {
-        const f = t.e;
-        if (f === e || f.crossed || f.own === e.own) continue;
-        (by.get(f) ?? by.set(f, []).get(f)).push(e.key < f.key ? [s, t] : [t, s]);
-      }
-    });
+    for (const s of e.segs) {
+      const stamp = ++this.stamp;
+      cells(s, (c) => {
+        for (const t of this.grid.get(c)) {
+          const f = t.e;
+          if (t.gone || t.seen === stamp || f === e || f.crossed || f.own === e.own) continue;
+          t.seen = stamp;
+          const pairs = by.get(f);
+          if (pairs) pairs.push(e.key < f.key ? [s, t] : [t, s]); else by.set(f, [e.key < f.key ? [s, t] : [t, s]]);
+        }
+      });
+    }
     for (const [f, pairs] of by) {
       pairs.sort((p, q) => p[0].j - q[0].j || p[1].j - q[1].j);
       const seen = new Set(), cs = [];
@@ -641,13 +665,16 @@ function edge(v, u, gap) {
   return [v.x + u[0] * (t + gap), v.y + u[1] * (t + gap)];
 }
 // A dot's slice, its bottom or its top: the ends of lines that take a port
-// there (`es`) and the next point along each (`xs`), and its middle `x`,
-// set by the most own end there (`l`, a line's `top` or `foot`, the first
-// on a tie) from the next point along it; and those of the last layout.
-const slice = () => ({ es: [], xs: [], l: 0, x: 0, was: [], wasX: [], mid: NaN });
+// there (`es`, the first `n` of them) and the next point along each (`xs`),
+// written over the last layout's, `same` while they match it; and its
+// middle `x`, set by the most own end there (`l`, a line's `top` or `foot`,
+// the first on a tie) from the next point along it, and the last `mid`.
+const slice = () => ({ es: [], xs: [], n: 0, same: true, l: 0, x: 0, mid: NaN });
 function end(S, e, l, next) {
-  if (!l) { S.es.push(e); S.xs.push(next); }
-  else if (l > S.l) { S.l = l; S.x = next; }
+  if (!l) {
+    if (S.es[S.n] !== e || S.xs[S.n] !== next) { S.same = false; S.es[S.n] = e; S.xs[S.n] = next; }
+    S.n++;
+  } else if (l > S.l) { S.l = l; S.x = next; }
 }
 // Each end not its dot's own gets a port, `a` on its upper dot's bottom or
 // `b` on its lower dot's top: `p` where it leaves or arrives, `k` the slope
@@ -658,12 +685,12 @@ function end(S, e, l, next) {
 // made again only when its dot, its middle or its ends changed, and a line
 // whose port moved is routed again.
 function ports(v, side) {
-  const S = v.slices[side > 0 ? 0 : 1], { es, xs } = S, mid = S.l ? S.x : v.x;
-  let same = !v.moved && mid === S.mid && es.length === S.was.length;
-  for (let i = 0; same && i < es.length; i++) same = es[i] === S.was[i] && xs[i] === S.wasX[i];
+  const S = v.slices[side > 0 ? 0 : 1], mid = S.l ? S.x : v.x;
+  const same = !v.moved && mid === S.mid && S.same && S.es.length === S.n;
   S.mid = mid;
-  if (same || !es.length) return;
-  const h = es.map((e, i) => ({ e, next: xs[i] }));
+  if (S.es.length !== S.n) S.es.length = S.xs.length = S.n;
+  if (same || !S.n) return;
+  const h = S.es.map((e, i) => ({ e, next: S.xs[i] }));
   const halves = [-1, 1].map((s) => h.filter((p) => (p.next < mid ? -1 : 1) === s).sort((a, b) => s * (a.next - b.next)));
   const step = Math.min(STEP, WIDE / Math.max(...halves.map((h) => h.length)));
   halves.forEach((h, j) => h.forEach(({ e }, i) => {

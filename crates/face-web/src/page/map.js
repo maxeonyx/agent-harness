@@ -558,7 +558,7 @@ function extent(n) {
 
 export let positions = new Map();   // id -> {x, y, w, h, top}: its box laid out; its centre is (x + w / 2, y + top)
 export const shown = new Map();       // id -> {x, y, w, h, top}: drawn now (tweened)
-export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits), with its sheet and the pieces of the lines over it where they cross
+export let routes = new Map();      // "from>to" -> {P, W, sheet, gaps: [{over, P, W}], colour, dashed}: an edge's line, laid out in its project's own frame (its layout's `dx` to the left of where it sits and `y0` below), with its sheet and the pieces of the lines over it where they cross
 export const centre = (p) => ({ x: p.x + p.w / 2, y: p.y + p.top });
 let shape = [];
 export const laid = new Map();      // a project's layout input, as JSON -> it laid out (layout.js's `project`), with its `boxes` where it sits
@@ -665,17 +665,18 @@ function place(parts, sigs, was, landed) {
     if (p.c.folded) continue;
     const l = was.get(p.sig) ?? landed.get(p.sig);
     laid.set(p.sig, l);
-    // Its boxes where it sits, dx to the right of its own frame, kept while
-    // it sits there; its lines are in its own frame, so they are drawn once
-    // wherever it sits.
+    // Its boxes where it sits, dx to the right of its own frame and y0 up
+    // (its frame counts rows from its top, and its present row sits at y0),
+    // kept while it sits there; its lines are in its own frame, so they are
+    // drawn once wherever it sits.
     const dx = x - l.x0;
     if (l.dx !== dx) {
       l.dx = dx;
-      l.boxes = p.ns.map((n) => { const q = l.at.get(n.id), r = n.lo - 3; return [n.id, { x: q.x + dx - r, y: q.y - n.top, w: 2 * r, h: n.top + n.foot, top: n.top }]; });
+      l.boxes = p.ns.map((n) => { const q = l.at.get(n.id), r = n.lo - 3; return [n.id, { x: q.x + dx - r, y: q.y - l.y0 - n.top, w: 2 * r, h: n.top + n.foot, top: n.top }]; });
     }
     for (const [id, b] of l.boxes) positions.set(id, b);
     for (const [k, r] of l.lines) routes.set(k, r);
-    y1 = Math.max(y1, l.y1);
+    y1 = Math.max(y1, l.y1 - l.y0);
     x = l.x1 + dx + PROJECT;
   }
   // The archive: its cards, most recently finished first, on shelves below.
