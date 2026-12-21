@@ -19,6 +19,16 @@
 //
 // `--quick` (the default) is the check of each change, minutes, on a desktop-sized
 // tab, asserting the budgets that are counts, which load can't move:
+//   live-animation-frames  the map dragged to the streamers, as Max watches
+//                          agents at work: animation frame callbacks a
+//                          second over 10 s (10: a streaming blob at 64 px
+//                          asks for 7.5), and the main thread's CPU a second
+//                          (live-main-ms), reported. In a SMALL viewport, as
+//                          WebGL in software on the soak's one core draws a
+//                          desktop's canvas at 8 to 14 frames a second
+//                          however many the page asks for; a page asking for
+//                          every frame ran 18 in the small one. Load only
+//                          lowers it, so it can miss a breach, not invent one
 //   idle-animation-frames  the map panned off every node while the
 //                          streamers stream: animation frame callbacks
 //                          in 30 s (0)
@@ -199,6 +209,7 @@ const SLICE = "harness-soak.slice";
 // projects shown, 3.3 legs a task.
 const TODAY = { projects: [648, 114, 7, 2, 1, 1, 1, 1, 1] };
 const STREAMERS = 10;
+const SMALL = { width: 640, height: 360, deviceScaleFactor: 1, mobile: false }; // the live stage's viewport
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -426,6 +437,8 @@ function counted(events, prefix) {
     workers: [...names.values()].filter((n) => n === "DedicatedWorker thread").length,
     layouts: on.filter((e) => e.tid !== main && e.name === "FunctionCall" && e.args.data?.url?.endsWith("/layout-worker.js")).length,
     longest: Math.max(0, ...tasks.map((t) => t.dur / 1000)),
+    // The outermost tasks' CPU, as a task can run inside another.
+    busy: [...tasks].sort((x, y) => x.ts - y.ts || y.dur - x.dur).reduce((n, t) => (t.ts < n.end ? n : { end: t.ts + t.dur, ms: n.ms + (t.tdur ?? t.dur) / 1000 }), { end: -Infinity, ms: 0 }).ms,
   };
 }
 
@@ -510,17 +523,37 @@ const REACH = 64;
 const away = `(() => { let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity; for (const n of document.querySelectorAll('#nodes .node')) { const q = n.getBoundingClientRect(); l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } return [[-(r + ${REACH} + 50), 0], [innerWidth - l + ${REACH} + 50, 0], [0, -(b + ${REACH} + 50)], [0, innerHeight - t + ${REACH} + 50]].sort((p, q) => Math.hypot(...p) - Math.hypot(...q))[0]; })()`;
 const inView = `[...document.querySelectorAll('#nodes .node')].filter((n) => { const r = n.getBoundingClientRect(); return r.right + ${REACH} > 0 && r.bottom + ${REACH} > 0 && r.left - ${REACH} < innerWidth && r.top - ${REACH} < innerHeight; })`;
 async function panAway(S) {
-  const mouse = (type, x, y) => S("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
   for (let i = 0; i < 40 && (await evaluate(S, `${inView}.length`)) > 0; i++) {
     const [dx, dy] = (await evaluate(S, away)).map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
-    const [x, y] = await evaluate(S, `(() => { const ok = (v, d, m) => v + d > 5 && v + d < m - 5; for (let y = 20; y < innerHeight - 20; y += 40) for (let x = 20; x < innerWidth - 20; x += 40) { const e = document.elementFromPoint(x, y); if (ok(x, ${dx}, innerWidth) && ok(y, ${dy}, innerHeight) && e && e.closest('#map') && !e.closest('.node, #panel, .offscreen, a, button')) return [x, y]; } return [innerWidth / 2, innerHeight / 2]; })()`);
-    await mouse("mousePressed", x, y);
-    for (let k = 1; k <= 10; k++) await mouse("mouseMoved", x + (k * dx) / 10, y + (k * dy) / 10);
-    await mouse("mouseReleased", x + dx, y + dy);
-    await wait(1500);
+    await drag(S, dx, dy);
   }
   const left = await evaluate(S, `${inView}.map((n) => { const r = n.getBoundingClientRect(); return \`\${n.className} at \${r.left | 0},\${r.top | 0} \${r.width | 0}x\${r.height | 0}\`; })`);
   if (left.length > 0) throw new Error(`${left.length} nodes still in view after panning away, in a viewport of ${await evaluate(S, "`${innerWidth}x${innerHeight}`")}: ${left.slice(0, 5).join(", ")}`);
+}
+
+// One drag of the map by dx, dy, from a point of the map's background
+// where it can go that far, then the glide's end.
+async function drag(S, dx, dy) {
+  const mouse = (type, x, y) => S("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+  const [x, y] = await evaluate(S, `(() => { const ok = (v, d, m) => v + d > 5 && v + d < m - 5; for (let y = 20; y < innerHeight - 20; y += 40) for (let x = 20; x < innerWidth - 20; x += 40) { const e = document.elementFromPoint(x, y); if (ok(x, ${dx}, innerWidth) && ok(y, ${dy}, innerHeight) && e && e.closest('#map') && !e.closest('.node, #panel, .offscreen, a, button')) return [x, y]; } return [innerWidth / 2, innerHeight / 2]; })()`);
+  await mouse("mousePressed", x, y);
+  for (let k = 1; k <= 10; k++) await mouse("mouseMoved", x + (k * dx) / 10, y + (k * dy) / 10);
+  await mouse("mouseReleased", x + dx, y + dy);
+  await wait(1500);
+}
+
+// The map dragged until the streamers' nodes are as near the middle of the
+// screen as they go, as Max watches agents at work; returns how many are
+// in view.
+async function panTo(S, ids) {
+  const sel = JSON.stringify(ids.map((id) => `#nodes .node[href="#${id}"]`).join(", "));
+  const middle = `(() => { const r = [...document.querySelectorAll(${sel})].map((n) => n.getBoundingClientRect()); if (!r.length) return [0, 0]; const x = (Math.min(...r.map((q) => q.left)) + Math.max(...r.map((q) => q.right))) / 2, y = (Math.min(...r.map((q) => q.top)) + Math.max(...r.map((q) => q.bottom))) / 2; return [innerWidth / 2 - x, innerHeight / 2 - y]; })()`;
+  for (let i = 0; i < 20; i++) {
+    const [dx, dy] = (await evaluate(S, middle)).map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
+    if (Math.hypot(dx, dy) < 20) break;
+    await drag(S, dx, dy);
+  }
+  return evaluate(S, `[...document.querySelectorAll(${sel})].filter((n) => { const r = n.getBoundingClientRect(); return r.left > 0 && r.top > 0 && r.right < innerWidth && r.bottom < innerHeight; }).length`);
 }
 
 // ─── The runs ─────────────────────────────────────────────────────────────
@@ -536,14 +569,15 @@ async function soak() {
       longest = await longChat(drive, path.join(at, "long"));
       console.log(`a long chat, built in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
     }
-    for (let i = 0; i < STREAMERS; i++) await streamer();
+    const streamers = [];
+    for (let i = 0; i < STREAMERS; i++) streamers.push(await streamer());
     const probe = await chat("Probe.\nsay ready");
     await settle(probe, 120);
     browser = await launch(at);
     const t = await open(browser, long ? PHONE : DESKTOP, long ? LONGTASKS : "");
     errors.push(...t.errors);
     if (long) await longRun(browser, t);
-    else await quick(browser, t, probe, longest);
+    else await quick(browser, t, probe, longest, streamers);
     errors.push(...t.errors.filter((e) => !errors.includes(e)), ...t.l.unread);
   } finally {
     browser?.close();
@@ -559,8 +593,20 @@ async function soak() {
   else if (!process.exitCode) console.log("within every budget");
 }
 
-async function quick(browser, t, probe, longest) {
+async function quick(browser, t, probe, longest, streamers) {
   const prefix = page();
+  console.log("the streamers in view:");
+  await t.S("Emulation.setDeviceMetricsOverride", SMALL);
+  const seen = await panTo(t.S, streamers);
+  if (seen === 0) throw new Error("no streamer's node came into view to watch");
+  await wait(3000);
+  const { events: busy } = await traced(browser, () => wait(10000));
+  const b = counted(busy, prefix);
+  budget("live-animation-frames", b.frames / 10, "per-s", 10);
+  budget("live-main-ms", Math.round(b.busy / 10), "ms-per-s");
+  console.log(`  ${seen} streaming in view; in 10 s: ${b.frames} animation frames, ${b.commits} commits, ${b.busy.toFixed(0)} ms of the main thread's CPU`);
+  await t.S("Emulation.setDeviceMetricsOverride", { width: DESKTOP.w, height: DESKTOP.h, deviceScaleFactor: DESKTOP.dpr, mobile: false });
+
   console.log("idle, panned off every node, ten agents streaming:");
   await panAway(t.S);
   await wait(3000);
