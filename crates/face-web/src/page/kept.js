@@ -1,10 +1,10 @@
 // ─── What the page keeps across opens ───────────────────────────────────────
 // On this device, for a warm open to draw the map at once.
 //
-// The tab's rows (tab.js): each row the brain's bytes as a string, by its
-// key, and the time they are as of with the build that kept them, written
-// in one transaction as rows change, so the store always holds one time's
-// rows and hiding the page writes nothing. Every row but a card's detail,
+// The tab's rows (tab.js): each row the brain's bytes, by its key's JSON,
+// and the time they are as of with the build that kept them, written in one
+// transaction as rows change, at most every few seconds, so the store
+// always holds one time's rows and hiding the page writes nothing. Every row but a card's detail,
 // which is agent output. Rows from any build make what the tab says it
 // holds as it links, since they are the brain's bytes; only the build that
 // kept them draws them before the brain answers, so new scripts never read
@@ -43,7 +43,7 @@ const connection = (name, stores) => {
   });
   return () => (db ??= opened().catch((why) => { db = null; throw why; }));
 };
-// `rows`: each row's bytes by its key's JSON; `at`: `{ as_of, build }`.
+// `rows`: each row's bytes (a Uint8Array) by its key's JSON; `at`: `{ as_of, build }`.
 const rows = connection("harness-rows", (d) => { d.createObjectStore("rows"); d.createObjectStore("at"); });
 const layouts = connection("harness-layouts", (d) => d.createObjectStore("laid", { keyPath: ["build", "id"] }));
 

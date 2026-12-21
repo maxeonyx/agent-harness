@@ -238,7 +238,7 @@ pub extern "C" fn changed(handle: u32) {
 /// nothing if none, as fields split by U+001E, which JSON text never holds
 /// raw: first `{"as_of", "fresh"}`, then each row's key as JSON and its
 /// bytes as the brain wrote them, or nothing for a row gone. So the page
-/// stores each row as a string, parsing none.
+/// stores each row as those bytes, decoding and parsing none.
 #[unsafe(no_mangle)]
 pub extern "C" fn keep(handle: u32) {
     let out = TABS.with_borrow_mut(|tabs| {

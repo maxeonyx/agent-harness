@@ -44,9 +44,10 @@
 //                          hiding (0; pings are not messages)
 //   hidden-store-writes    the page's writes to its stores (IndexedDB),
 //                          from hiding it through that turn (0): it keeps
-//                          each row as it changes, and the run fails if it
-//                          kept none (`harness-rows`) over the turn
-//                          before, while visible
+//                          each row as it changes, at most every 5 s, the
+//                          hide waits for the last write, and the run
+//                          fails if it kept none (`harness-rows`) over the
+//                          turn before, while visible
 //   shown-steps            the messages a tab shown again takes to hold
 //                          what changed while it was hidden, a tenth more
 //                          work among it (1); its longest task, reported
@@ -64,7 +65,11 @@
 //                          relinks), cut (0)
 //   reload-undrawn         whether a reload failed to draw the map from the
 //                          rows the page kept while the proxy held back
-//                          every message from the brain (0); the rows the
+//                          every message from the brain (0), and when its
+//                          first node was in the document after the
+//                          navigation began, reported (reload-first-node:
+//                          load moves it; a warm open's map on a phone is
+//                          app-perf deltas' `open-map`, 300 ms); the rows the
 //                          brain's answer then sets, reported
 //                          (reload-answer-rows: what the kept rows lacked);
 //                          of those, the rows it set to what the tab held
@@ -529,6 +534,26 @@ const visibility = (hidden) => `(() => {
   document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
 })()`;
 const bytesOf = (frames) => frames.reduce((n, f) => n + f.bytes, 0);
+// The page keeps the rows that changed at most this often (`KEEP_EVERY` in
+// tab.js), and a second more for the write to land.
+const KEPT_WITHIN_MS = 6000;
+// When the map's first node is in the document, in ms since the navigation
+// began, and on the way there when the tab's wasm was compiled and the rows
+// kept were read: from the page's first script.
+const FIRST_NODE = `;window.__boot = {};
+new MutationObserver((_, o) => {
+  if (!document.querySelector("#nodes .node")) return;
+  window.__firstNode = performance.now();
+  o.disconnect();
+}).observe(document, { childList: true, subtree: true });
+const getAll = IDBObjectStore.prototype.getAll;
+IDBObjectStore.prototype.getAll = function (...a) {
+  const r = getAll.apply(this, a);
+  if (this.name === "rows") r.addEventListener("success", () => { __boot.read ??= [performance.now(), r.result.length]; });
+  return r;
+};
+const compile = WebAssembly.instantiateStreaming;
+WebAssembly.instantiateStreaming = (...a) => compile(...a).then((x) => { __boot.wasm ??= performance.now(); return x; });`;
 
 // V2: what a tab is sent is what it shows.
 async function shown(browser, t, probe) {
@@ -540,6 +565,7 @@ async function shown(browser, t, probe) {
   const turn = t.l.since(t0), live = bytesOf(turn.filter((f) => f.kind === "Live"));
   const own = turn.flatMap((f) => f.sizes ?? []).filter(([k]) => k.endsWith(probe)).reduce((n, [, b]) => n + b, 0);
   budget("response-no-card-bytes", own + live, "bytes", 5000);
+  await wait(KEPT_WITHIN_MS); // the last of the turn's rows kept before the hide
   const keptVisible = t.l.kept(t0);
   if (keptVisible === 0) throw new Error("the page kept none of the rows a turn changed while it was visible, so hidden-store-writes would prove nothing");
 
@@ -596,17 +622,22 @@ async function shown(browser, t, probe) {
 // hidden tab's rows with nothing.
 async function reload(t) {
   console.log("a reload with the brain's messages held back:");
-  const { identifier } = await t.S("Page.addScriptToEvaluateOnNewDocument", { source: visibility(false) });
+  await wait(KEPT_WITHIN_MS); // what changed since the last write kept
+  const { identifier } = await t.S("Page.addScriptToEvaluateOnNewDocument", { source: visibility(false) + FIRST_NODE });
   const held = new Map(link0.tab().rows); // what the tab held as it reloaded
   link0.set("hold");
   const t0 = Date.now();
   await t.S("Page.reload");
-  let drawn = false;
-  for (const end = Date.now() + 30_000; !drawn && Date.now() < end; await wait(250)) {
-    drawn = await evaluate(t.S, "document.querySelectorAll('#nodes .node').length > 0").catch(() => false);
+  let drawn = null;
+  for (const end = Date.now() + 30_000; drawn === null && Date.now() < end; await wait(250)) {
+    drawn = await evaluate(t.S, "window.__firstNode ?? null").catch(() => null);
   }
   const before = t.l.since(t0).filter((f) => f.kind === "View" || f.kind === "Step").length;
-  budget("reload-undrawn", drawn && before === 0 ? 0 : 1, "", 0);
+  budget("reload-undrawn", drawn !== null && before === 0 ? 0 : 1, "", 0);
+  const boot = await evaluate(t.S, "JSON.stringify({ ...__boot, document: performance.getEntriesByType('navigation')[0]?.domContentLoadedEventEnd })").then(JSON.parse).catch(() => ({}));
+  const ms = (x) => (x === undefined ? "never" : `${x.toFixed(0)} ms`);
+  console.log(`  on the way: the document loaded at ${ms(boot.document)}, the wasm compiled at ${ms(boot.wasm)}, ${boot.read?.[1] ?? 0} rows kept read at ${ms(boot.read?.[0])}`);
+  budget("reload-first-node", drawn ?? Infinity, "ms");
   await t.S("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   link0.set(null);
   await wait(3000);

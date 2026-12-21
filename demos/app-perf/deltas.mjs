@@ -83,20 +83,18 @@
 // fed the rows after every Step. For each open: when the map was first drawn
 // (the end of the first frame holding its nodes) after the navigation began,
 // and the longest main-thread task until it settled. The warm open fails
-// past `--budget open-map=300,open-longest=100,open-wasm=70,open-tojs=64,open-read=50,hide-write=20`
+// past `--budget open-map=300,open-longest=100,open-wasm=70,open-tojs=64,open-read=50`
 // (those are the defaults; `open-wasm` and `open-tojs` time the tab opening
 // on the kept rows, and those rows reaching the page's JavaScript, parsed;
-// `open-read` the store's answer to reading the rows kept (`harness-kept`,
-// where the page keeps its rows), on the settled warm page; `hide-write`
-// the main thread's CPU in the task that hides the cold page, where all it
-// keeps is copied),
+// `open-read` the store's answer to reading the rows kept (`harness-rows`,
+// where the page keeps each row as it changes), on the settled warm page),
 // and once settled must equal a page opened fresh on the same rows. With
 // --trace DIR, each open's trace, with JS stacks and CPU samples, is
 // written to `DIR/open cold.json` and `DIR/open warm.json`, for DevTools.
 //
 // Close (`--only close`): the page opened on the stream's View, hidden and
 // at once closed, the way Max hides a tab and closes it. A new page in the
-// same browser context must find the rows the hide kept.
+// same browser context must find the rows it kept.
 //
 // Rebuild (`--only rebuild`): the page links to the demo's brain itself,
 // opened cold, hidden, then opened again after a page file is added (so
@@ -751,7 +749,7 @@ const keptIn = (tab) => evaluate(tab.S, `(async () => {
     const d = await asked(indexedDB.open(name));
     for (const s of d.objectStoreNames) {
       const t = performance.now(), all = await asked(d.transaction(s).objectStore(s).getAll()), ms = performance.now() - t;
-      for (const [k, xs] of Map.groupBy(all, (x) => x.name ?? "")) out.push([[name, s, k].filter(Boolean).join("/"), xs.length, xs.reduce((a, x) => a + (x.value?.byteLength ?? 0), 0), ms]);
+      for (const [k, xs] of Map.groupBy(all, (x) => x.name ?? "")) out.push([[name, s, k].filter(Boolean).join("/"), xs.length, xs.reduce((a, x) => a + (x.byteLength ?? 0), 0), ms]);
     }
     d.close();
   }
@@ -763,22 +761,13 @@ async function opens(stream) {
   const { browserContextId: context } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
   const cold = await openIn(context, stream.open.msg, stream.open.clock, "cold");
   console.log(`  cold: map drawn ${f(cold.map)} after the navigation began; longest task ${f(cold.longest)} (${cold.what})`);
-  // The hide, traced until every write it began has landed: the main
-  // thread's CPU in that time is what keeping costs the page.
-  const { events: hiding } = await traced(ITS, async () => {
-    await evaluate(cold.tab.S, `(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-      console.timeStamp("hide");
-      document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); })()`);
-    for (let i = 0; i < 100 && (await evaluate(cold.tab.S, "__writing")) > 0; i++) await wait(50);
-    await evaluate(cold.tab.S, `console.timeStamp("hidden")`);
-  });
-  const ht = mainThread(hiding), at = (m) => ht.all.find((e) => e.name === "TimeStamp" && e.args?.data?.message === m)?.ts;
-  const hid = ht.tops.filter((t) => t.end >= at("hide") && t.ts <= at("hidden")).map((t) => t.cpu);
-  const hideTask = ht.tops.find((t) => t.ts <= at("hide") && at("hide") <= t.end).cpu;
-  // The rows are kept by a worker, whose writes the page's count misses.
+  // Max leaves: the page has kept its rows as they arrived, and hiding it
+  // writes nothing.
+  await evaluate(cold.tab.S, `(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); })()`);
   let kept = [];
-  for (let i = 0; i < 100 && !(kept = await keptIn(cold.tab)).some(([k]) => k.endsWith("/rows")); i++) await wait(50);
+  for (let i = 0; i < 100 && ((await evaluate(cold.tab.S, "__writing")) > 0 || !(kept = await keptIn(cold.tab)).some(([k]) => k.endsWith("/rows"))); i++) await wait(50);
   console.log(`  hidden: kept ${kept.length ? kept.map(([k, n, b]) => `${k} (${n} ${n === 1 ? "entry" : "entries"}${b ? `, ${(b / 1e6).toFixed(2)} MB of bytes` : ""})`).join(", ") : "nothing"}`);
   await ITS.send("Target.closeTarget", { targetId: cold.tab.targetId });
   const last = stream.steps.at(-1).clock, msg = viewAfter(stream, stream.steps.length);
@@ -786,19 +775,16 @@ async function opens(stream) {
   console.log(`  warm: map drawn ${f(warm.map)} after the navigation began; longest task ${f(warm.longest)} (${warm.what})`);
   const ms = (xs) => xs.map((x) => x.toFixed(0)).join(", ") || "none";
   for (const [name, o] of [["cold", cold], ["warm", warm]]) console.log(`  ${name} stages, ms: wasm open ${ms(o.stages.open)}; wasm reads a message ${ms(o.stages.down)}; rows to JS ${ms(o.stages.changed)} (of which the wasm ${ms(o.stages.wasm)}, the collector ${ms(o.stages.gc)})`);
-  const sum = (xs) => xs.reduce((a, x) => a + x, 0);
   // What was kept, read again once the warm page has settled, so the
   // store's answer is not queued behind the open's own tasks.
-  const stores = new Map((await keptIn(warm.tab)).map(([k, , , t]) => [k.split("/").slice(0, 2).join("/"), t])), read = stores.get("harness-kept/kept") ?? Infinity;
+  const stores = new Map((await keptIn(warm.tab)).map(([k, , , t]) => [k.split("/").slice(0, 2).join("/"), t])), read = stores.get("harness-rows/rows") ?? Infinity;
   console.log(`  read kept: in the open the store answered in ${ms(warm.stages.read)} (behind the open's tasks); read again settled: ${[...stores].map(([k, t]) => `${k} ${t.toFixed(0)} ms`).join(", ")}`);
-  console.log(`  hide: its task ${hideTask.toFixed(0)} ms CPU; the main thread's ${hid.length} tasks until the writes it began landed (the page's frames among them) ${sum(hid).toFixed(0)} ms`);
-  const hide = hideTask;
   // The warm open's first rows: the kept ones, read as the tab opens and
   // handed to the page before its link brings anything.
   const [wasm, toJs] = [warm.stages.open[0] ?? Infinity, warm.stages.changed[0] ?? Infinity];
   for (const [key, got, ms] of [["open-map", warm.map ?? Infinity, budgets["open-map"] ?? 300], ["open-longest", warm.longest, budgets["open-longest"] ?? 100],
     ["open-wasm", wasm, budgets["open-wasm"] ?? 70], ["open-tojs", toJs, budgets["open-tojs"] ?? 64],
-    ["open-read", read, budgets["open-read"] ?? 50], ["hide-write", hide, budgets["hide-write"] ?? 20]]) {
+    ["open-read", read, budgets["open-read"] ?? 50]]) {
     if (got > ms) failed(`budget ${key}=${ms}: the warm open's ${f(got)}`);
     else console.log(`  budget ${key}=${ms}: the warm open's ${f(got)}, within`);
   }
@@ -904,7 +890,7 @@ function printCost(rows) {
 // ─── A new page build ──────────────────────────────────────────────────────
 // Max opens the app, leaves it, and a relaunch changes the page's files
 // before he opens it again. The page links to the demo's brain itself, as
-// it does to the home brain: a cold open, hidden (it keeps its rows), then a
+// it does to the home brain: a cold open (it keeps its rows) and hidden, then a
 // page file added under the brain's page directory, so the build changes,
 // and a warm open in the same browser context. The warm open's link must
 // bring a small Step, not every row: the rows an older build kept still

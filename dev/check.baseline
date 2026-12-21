@@ -47,7 +47,7 @@ demos/app-perf/chromium.mjs TS2339 1
 demos/app-perf/chromium.mjs TS2362 1
 demos/app-perf/chromium.mjs TS2363 1
 demos/app-perf/chromium.mjs TS2769 1
-demos/app-perf/deltas.mjs TS18048 8
+demos/app-perf/deltas.mjs TS18048 7
 demos/app-perf/deltas.mjs TS2339 7
 demos/app-perf/measure.mjs TS2339 1
 demos/deploy/access.mjs TS2339 1

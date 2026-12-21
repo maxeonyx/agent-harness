@@ -106,9 +106,13 @@ async function forget(replica) {
 // A replica: a tab's handle in the wasm and its link to the brain. `link`
 // hears the link's traffic: the main tab's is the page's liveness.
 const unheard = { received() {}, sent() {}, dropped() {} };
+// How often a tab keeps the rows that changed, at most: the store need only
+// hold them at the next open, and the brain's answer to that open sends
+// every row it lags in.
+const KEEP_EVERY = 5000;
 class Replica {
   constructor(id, handle, onView, link) {
-    this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); this.keeping = false;
+    this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); this.keeping = null; this.keptOnce = false;
     this.frames = []; this.stated = 0; this.asked = null; this.unread = 0; this.unreadAt = 0;
   }
   // `rows`: the rows this device kept (kept.js `keptRows`), which the tab
@@ -118,7 +122,10 @@ class Replica {
     const records = await loadReplica(id);
     const opening = (r) => {
       // Each piece written straight into the tab's buffer: one string of
-      // the kept rows here would be megabytes more for the collector.
+      // the kept rows here would be megabytes more for the collector. The
+      // rows are bytes, copied as they are; the text around them takes at
+      // most 3 bytes a UTF-16 unit.
+      /** @type {(string | Uint8Array)[]} */
       const pieces = [JSON.stringify({ replica: id, records }).slice(0, -1) + ',"kept":'];
       if (r) {
         pieces.push(`{"as_of":${JSON.stringify(r.as_of)},"rows":{`);
@@ -126,10 +133,13 @@ class Replica {
         pieces.push("}}");
       } else pieces.push("null");
       pieces.push("}");
-      const room = pieces.reduce((n, p) => n + 3 * p.length, 0);
+      const room = pieces.reduce((n, p) => n + (typeof p === "string" ? 3 * p.length : p.byteLength), 0);
       const at = wasm.io(room), io = new Uint8Array(wasm.memory.buffer, at, room);
       let len = 0;
-      for (const p of pieces) len += enc.encodeInto(p, io.subarray(len)).written;
+      for (const p of pieces) {
+        if (typeof p === "string") len += enc.encodeInto(p, io.subarray(len)).written;
+        else { io.set(p, len); len += p.byteLength; }
+      }
       return tabCall("open", undefined, len);
     };
     let { ret, out } = staged("opening the replica", () => opening(rows));
@@ -143,26 +153,38 @@ class Replica {
     replica.held = rows !== null; // it holds rows before the brain's arrive
     return replica;
   }
-  // Keep the rows that changed for the next open (kept.js), one write at a
-  // time: what changes while one lands goes in the next, together.
-  async keep() {
-    if (this.keeping || this !== tab) return;
-    const text = tabText("keep", this.h);
-    if (!text) return;
-    const [head, ...fields] = text.split("\x1e");
-    const { as_of, fresh } = JSON.parse(head), set = [], gone = [];
-    for (let i = 0; i < fields.length; i += 2) {
-      if (fields[i + 1]) set.push([fields[i], fields[i + 1]]);
-      else gone.push(fields[i]);
+  // Keep the rows that changed for the next open (kept.js): the first time
+  // at once, so a tab closed soon after it opened cold leaves its rows, then
+  // at most once every KEEP_EVERY ms, all that changed meanwhile together.
+  keep() {
+    if (this.keeping !== null || this !== tab) return;
+    this.keeping = setTimeout(() => this.keepChanged(), this.keptOnce ? KEEP_EVERY : 0);
+  }
+  // What changed since the last write, read from the tab now: its output is
+  // fields split by U+001E (no JSON holds one), a header, then each row's
+  // key and bytes, no bytes for a row gone. Each row is copied out of the
+  // tab's memory as bytes, decoded never.
+  async keepChanged() {
+    this.keeping = null;
+    this.keptOnce = true;
+    if (this !== tab) return;
+    wasm.keep(this.h);
+    const len = wasm.io_len(), out = new Uint8Array(wasm.memory.buffer, wasm.io_ptr(), len);
+    if (!len) return;
+    const end = (from) => { const i = out.indexOf(0x1e, from); return i < 0 ? len : i; };
+    let i = end(0);
+    const { as_of, fresh } = JSON.parse(dec.decode(out.subarray(0, i))), set = [], gone = [];
+    while (i < len) {
+      const k = end(i + 1), r = end(k + 1), key = dec.decode(out.subarray(i + 1, k));
+      if (r > k + 1) set.push([key, out.slice(k + 1, r)]);
+      else gone.push(key);
+      i = r;
     }
-    this.keeping = true;
     try {
       await keepRows({ as_of, fresh, set, gone });
     } catch (e) {
       fail("keeping the rows for the next open", e);
     }
-    this.keeping = false;
-    this.keep();
   }
   // Make the tab's writes durable, in order.
   persist() {
@@ -329,7 +351,7 @@ class Replica {
     this.connect();
     old.close();
   }
-  close() { const ws = this.ws; this.ws = null; this.answer(); ws?.close(); tabCall("close", undefined, this.h); }
+  close() { const ws = this.ws; this.ws = null; clearTimeout(this.keeping); this.answer(); ws?.close(); tabCall("close", undefined, this.h); }
   shipUnsent() {
     const { out } = tabCall("unsent", undefined, this.h);
     if (out.restored) return restored(this);
