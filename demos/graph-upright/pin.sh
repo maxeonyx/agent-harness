@@ -35,7 +35,8 @@
 # and which pictures differ from the pin's, setting each beside it. AREA
 # (the start of its name) and --size draw only those areas and sizes, for a
 # change that touches only them; the data and measures are always whole.
-# PORT (default 4461) is where the snapshot's brain serves while this runs;
+# The brain reads this clone's roles, since the snapshot's build may be
+# gone. PORT (default 4461) is where the snapshot's brain serves while this runs;
 # it ends with the run.
 set -euo pipefail
 dir=$(realpath "${1:?usage: pin.sh DIR [--port PORT] [--size desktop|phone] [AREA...]}")
@@ -64,7 +65,7 @@ out=$dir/$(git -C "$repo" describe --always --dirty)
 mkdir -p "$out"
 (cd "$repo" && cargo build -q --release -p harness-brain)
 : > "$dir/nologin.sqlite"
-"$repo/target/release/harness-brain" --check "$dir/work.sqlite" --serve --login "$dir/nologin.sqlite" --port "$port" > "$out/gate.log" 2>&1 &
+"$repo/target/release/harness-brain" --check "$dir/work.sqlite" --serve --login "$dir/nologin.sqlite" --roles "$repo/roles" --port "$port" > "$out/gate.log" 2>&1 &
 brain=$!
 trap 'kill $brain' EXIT
 until grep -q "^gate: passed" "$out/gate.log"; do
