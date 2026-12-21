@@ -77,7 +77,13 @@ limb() { "$data/build/bin/harness-limb" "$@"; }
 # `drive settle` reads a brain's port from here.
 echo "$port" >".drive.ignore/$name/port"
 drive() { node dev/drive.mjs "$1" --brain "$name" "${@:2}"; }
-relaunch() { limb relaunch "$unit" "$1" 2>&1 | stamp; }
+# Relaunch onto $1, printing each stage with its time; fail unless what it
+# said has $2. A refused relaunch exits non-zero, which step 1 wants.
+relaunch() {
+    local ended=0
+    limb relaunch "$unit" "$1" 2>&1 | stamp | tee "$work/said" || ended=$?
+    grep -q -F -- "$2" "$work/said" || { echo "the relaunch (exit $ended) never said: $2" >&2; exit 1; }
+}
 # `act` prints what it did, then `chat TASK`.
 chat() { local said; said=$("$act" "$port" chat chat "$work/ws" "$1"); said=${said##*$'\n'}; echo "${said#chat }"; }
 
@@ -95,7 +101,9 @@ git -C "$work/clone" diff --stat
 git -C "$work/clone" commit -q -am "demo: #316's stranded st, which #360 fixed"
 bug=$(git -C "$work/clone" rev-parse --short=12 HEAD)
 git -C "$work/clone" push -q origin "HEAD:refs/heads/demo-$bug"
-relaunch "$bug"
+relaunch "$bug" "$bug's page is bad"
+grep -q -F "st is not defined" "$work/said" || { echo "the refusal does not name st" >&2; exit 1; }
 
 step "2. onto the build it runs: the same chats pass, and it opens"
-relaunch "$base"
+relaunch "$base" "no exception, page error or control without a name"
+grep -q "^[0-9:]*  opened: " "$work/said" || { echo "$base did not open" >&2; exit 1; }
