@@ -55,7 +55,7 @@ here=$(dirname "$(readlink -f "$0")")
 brain=${UPTIME_BRAIN:-home}
 repo=maxeonyx/agent-harness
 # Main's protection as docs/dev-loop.md 2.1 sets it, in protection()'s words.
-protected='checks=check,main-green admins=true'
+protected='checks=build,check,main-green admins=true'
 
 # The brain's unit, the port it serves on and the path of its harness-brain.
 unit() { [[ $brain == *.service ]] && echo "$brain" || echo "harness-$brain.service"; }
@@ -246,8 +246,10 @@ outages() {
 
 install() {
   mkdir -p "$installed" "$units"
-  cp "$0" "$installed/uptime-probe"
-  cp "$here/signals" "$here/log-lines.mjs" "$installed/"
+  # install unlinks the old copy before writing, so a run still reading it
+  # (bash reads a script as it goes) keeps the old bytes; cp overwrote them.
+  install -m 755 "$0" "$installed/uptime-probe"
+  install -m 755 -t "$installed" "$here/signals" "$here/log-lines.mjs"
   cat >"$units/harness-uptime.service" <<EOF
 [Unit]
 Description=Probe whether the harness is up, into $log

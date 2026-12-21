@@ -652,6 +652,7 @@ export function layout(openId, now) {
 }
 function place(parts, sigs, was, landed) {
   shape = sigs;
+  keepOnly(parts.filter((p) => !p.c.folded).map((p) => p.c.rootId));
   laidBefore.clear();
   laid.clear();
   positions = new Map();
@@ -688,17 +689,17 @@ function place(parts, sigs, was, landed) {
 }
 // The layouts this build laid on this device (kept.js, kept by the worker
 // that laid each), for the first placing to take rather than lay again.
-// Once the page is hidden, those of projects it no longer shows are
-// dropped, if it moved since.
+// Those of projects the map stops showing are dropped as it stops.
 const laidBefore = new Map();
-let keptShape = null;
 keptLayouts().then((ls) => { if (!shape.length) for (const [sig, l] of ls) laidBefore.set(sig, l); },
   (e) => fail("reading the layouts this device kept, so this open lays them again", e));
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden || keptShape === shape) return;
-  keptShape = shape;
-  keepOnlyLayouts(new Set(graph.comps.filter((c) => !c.folded).map((c) => c.rootId))).catch((e) => fail("dropping the layouts the map no longer shows", e));
-});
+let keptIds = null;
+function keepOnly(ids) {
+  const key = ids.join();
+  if (key === keptIds) return;
+  keptIds = key;
+  keepOnlyLayouts(new Set(ids)).catch((e) => fail("dropping the layouts the map no longer shows", e));
+}
 // The fonts the labels are measured in, found while the view is on its way:
 // the first measure of each can take a while.
 setTimeout(() => { for (const f of [LABEL_FONT, CHIP_FONT, `500 13px ${SERIF}`]) measure("Harness", f); });

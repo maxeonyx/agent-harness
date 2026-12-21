@@ -489,6 +489,9 @@ function weakened(change, baseBaseline, baseline) {
     const name = demoRowName(l.text);
     if (name !== undefined && !rowsNow.has(name)) found.push(`demos/README.md: a demo's row removed: ${name}`);
   }
+  for (const l of lines.filter((l) => !l.added && l.file === "dev/controls.txt" && /^\w/.test(l.text))) {
+    found.push(`dev/controls.txt:${l.line}: a role no longer checked for a name: ${l.text.trim()}`);
+  }
   for (const l of lines.filter((l) => !l.added && l.file === "demos/scenarios")) {
     found.push(`demos/scenarios:${l.line}: a scenario removed: ${l.text.trim()}`);
   }

@@ -35,7 +35,7 @@
 //!
 //! ```mermaid
 //! flowchart TD
-//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, loaded in headless Chrome:<br/>no uncaught exception;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
+//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error or control without a name;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
 //!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
 //!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
 //!   T -->|"B's process ends; or A has not started B 330 s after the signal,<br/>or B has not opened 10 min after it started (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
@@ -89,8 +89,13 @@ const DRAINING: Duration = Duration::from_secs(330);
 const WINDOW: Duration = Duration::from_secs(3 * 60);
 /// How long a scratch brain gets to serve, and then to make its round trip.
 const ROUND_TRIP: Duration = Duration::from_secs(90);
-/// How long the page gets after it loads to render its first view.
-const PAGE_SETTLES: Duration = Duration::from_secs(3);
+/// How long the rehearsal's page gets to open the live chats, most
+/// recently active first; the rest are left unopened, and it says how many.
+/// At about a second a chat it opens a few hundred, and keeps the stage well
+/// inside the 600 s past which `dev/follow` wakes the loop's holder.
+const PAGE: Duration = Duration::from_secs(3 * 60);
+/// The most of what is wrong with a page that a refusal lists.
+const LISTED: usize = 20;
 /// How often a stage looks at the unit.
 const EVERY: Duration = Duration::from_millis(500);
 
@@ -430,7 +435,7 @@ fn rehearse(
             running.commit
         ));
     }
-    let done = rehearse_in(&dir, next, running, &checks, moves);
+    let done = rehearse_in(&dir, next, running, &checks, moves, say);
     if done.is_ok() {
         remove(&dir);
     }
@@ -455,6 +460,7 @@ fn rehearse_in(
     running: &Running,
     checks: &dyn Fn(Pathway) -> bool,
     moves: bool,
+    say: &dyn Fn(&str),
 ) -> Result<Vec<String>, String> {
     let build = &build_of(next);
     let commit = name(build);
@@ -465,7 +471,7 @@ fn rehearse_in(
     Store::open(&running.db)
         .and_then(|store| store.copy_to(&copy))
         .map_err(|e| format!("copying {}: {e}", running.db.display()))?;
-    let said = check(dir, next, &copy, checks(Pathway::Page))?;
+    let said = check(dir, next, &copy, checks(Pathway::Page), say)?;
     // Both builds read the new build's login alike.
     if checks(Pathway::SignIn) {
         let theirs = said.lines().find_map(|l| l.strip_prefix("signed in: "));
@@ -520,10 +526,16 @@ fn rehearse_in(
 }
 
 /// Run the gate of the command line `next` on `copy`, with its flags but
-/// its database and port, then, with `page`, load the page it serves
-/// read-only in headless Chrome, and stop it: what it printed, or why it
-/// failed. Its stderr is kept in `dir`.
-fn check(dir: &Path, next: &[String], copy: &Path, page: bool) -> Result<String, String> {
+/// its database and port, then, with `page`, open the page it serves
+/// read-only in headless Chrome ([`look`]), and stop it: what it printed,
+/// or why it failed. Its stderr, its log, is kept in `dir`.
+fn check(
+    dir: &Path,
+    next: &[String],
+    copy: &Path,
+    page: bool,
+    say: &dyn Fn(&str),
+) -> Result<String, String> {
     let commit = name(&build_of(next));
     let mut flags = Vec::new();
     let mut args = next.iter().skip(1);
@@ -586,18 +598,133 @@ fn check(dir: &Path, next: &[String], copy: &Path, page: bool) -> Result<String,
         .lines()
         .find_map(|l| l.strip_prefix("face: "))
         .unwrap_or_default();
-    let page =
-        harness_limb_browser::uncaught(&format!("{url}/"), &dir.join("chrome"), PAGE_SETTLES);
+    let looked = look(url, &dir.join("chrome"), say);
     stop(&mut child);
     let pathway = Pathway::Page;
-    match page {
-        Ok(thrown) if thrown.is_empty() => Ok(said),
-        Ok(thrown) => Err(format!(
-            "{pathway}: {commit}'s page threw: {}",
-            thrown.join("; ")
-        )),
-        Err(why) => Err(format!("{pathway}: {why}")),
+    let mut looked = looked.map_err(|why| {
+        format!("{pathway}: this machine can't check {commit}'s page now, so the build is not judged: {why}")
+    })?;
+    // What the page reported to its brain, as `dev/drive.mjs` fails a demo
+    // on: the line face-web's `PageReport` writes, which
+    // `dev/log-lines.mjs` classifies as a page error.
+    let log = std::fs::read_to_string(&errors).unwrap_or_default();
+    looked.wrong.extend(
+        log.lines()
+            .filter(|l| l.starts_with("harness-brain: page error in tab "))
+            .map(|l| format!("its brain logged: {l}")),
+    );
+    let opened = format!(
+        "opened at its map and {} of its {} live chats{}",
+        looked.opened,
+        looked.live,
+        match looked.live - looked.opened {
+            0 => String::new(),
+            unopened => format!(
+                " (the {unopened} least recently active were not opened in the {}s it gets)",
+                PAGE.as_secs()
+            ),
+        }
+    );
+    if looked.wrong.is_empty() {
+        say(&format!(
+            "{pathway}: {commit}'s page {opened}: no exception, page error or control without a name"
+        ));
+        return Ok(said);
     }
+    let more = looked.wrong.len().saturating_sub(LISTED);
+    looked.wrong.truncate(LISTED);
+    if more > 0 {
+        looked.wrong.push(format!("and {more} more"));
+    }
+    Err(format!(
+        "{pathway}: {commit}'s page is bad: {opened}, served read-only on a copy of the database, and:\n  {}",
+        looked.wrong.join("\n  ")
+    ))
+}
+
+/// What the rehearsal's page showed: what is wrong, each with where, and
+/// how many live chats it opened of how many.
+struct Looked {
+    wrong: Vec<String>,
+    opened: usize,
+    live: usize,
+}
+
+/// The live chats of the page's own view (`/view`): each task row with no
+/// outcome yet, most recently active first, as `[id, name]`.
+const LIVE: &str = r#"fetch("/view")
+  .then((r) => r.ok ? r.json() : Promise.reject(new Error(`/view: HTTP ${r.status}`)))
+  .then((v) => Object.values(v.rows).flatMap((r) => r.Task?.outcome === null ? [r.Task] : [])
+    .map((t) => ({ t, at: Math.max(t.ended ?? 0, t.created.seq) }))
+    .sort((a, b) => b.at - a.at)
+    .map(({ t }) => [t.id, t.name ?? ""]))"#;
+
+/// Open the page at `url` in headless Chrome, at its map and then at each
+/// live chat, most recently active first, for as long as [`PAGE`] allows:
+/// what is wrong there, each thing once, with where it was first seen. Or
+/// why this machine can't run the browser now, or a command to it failed,
+/// which says nothing sure of the build.
+fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String> {
+    let page = harness_limb_browser::Page::launch(profile)?;
+    let started = Instant::now();
+    let mut wrong: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut note = |at: &str, found: Vec<String>| {
+        for found in found {
+            if seen.insert(found.clone()) {
+                wrong.push(format!("{at}: {found}"));
+            }
+        }
+    };
+    // A command that failed is a machine too loaded to answer or a page
+    // holding its thread, and a false refusal blamed on the page holds
+    // deploys as surely as a true one, so it is the machine's.
+    let failed = |at: &str, why: String| {
+        format!(
+            "{at}, the browser stopped answering: {why} (a loaded machine, or a page holding its thread)"
+        )
+    };
+    let map = page
+        .open(&format!("{url}/"))
+        .map_err(|why| failed("at its map", why))?;
+    note("at its map", map);
+    let listed = page
+        .eval(LIVE)
+        .map_err(|why| failed("listing its live chats", why))?;
+    let live: Vec<(String, String)> = match listed.and_then(|live| {
+        serde_json::from_value(live).map_err(|e| format!("its /view's live chats: {e}"))
+    }) {
+        Ok(live) => live,
+        Err(why) => {
+            note("listing its live chats", vec![why]);
+            Vec::new()
+        }
+    };
+    say(&format!(
+        "{}: opening each of its {} live chats in the page",
+        Pathway::Page,
+        live.len()
+    ));
+    let mut opened = 0;
+    for (id, name) in &live {
+        if started.elapsed() > PAGE {
+            break;
+        }
+        let at = match name.as_str() {
+            "" => format!("in chat {id}"),
+            name => format!("in chat {id} ({name})"),
+        };
+        let found = page
+            .open(&format!("{url}/#{id}"))
+            .map_err(|why| failed(&at, why))?;
+        note(&at, found);
+        opened += 1;
+    }
+    Ok(Looked {
+        wrong,
+        opened,
+        live: live.len(),
+    })
 }
 
 /// What this build, the running one, could not read of the database at

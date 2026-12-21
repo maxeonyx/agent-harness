@@ -329,9 +329,11 @@ pub enum Pathway {
     /// over what it folded, so the page Max has open shows the state it
     /// found while it checks the rest, and what he sends waits in his tab.
     Serve,
-    /// The rehearsal's: the page, served over the copy, loads in headless
-    /// Chrome and renders its first view with no uncaught exception. A page
-    /// that breaks on real state leaves Max unable to see or steer.
+    /// The rehearsal's: the page, served over the copy, opens in headless
+    /// Chrome at its map and at each live chat, with no exception, no page
+    /// error in the brain's log, and no control without an accessible
+    /// name. A page that breaks on real state leaves Max unable to see or
+    /// steer.
     Page,
     /// The rehearsal's: a scratch brain of the new build, on the scripted
     /// model and a fresh database, makes a full round trip through the
