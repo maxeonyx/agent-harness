@@ -19,6 +19,13 @@ const sabotage = at === -1 ? null : args.splice(at, 2)[1];
 const [port, chat, width, shot, ...words] = args;
 const base = `http://127.0.0.1:${port}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A live process's group: undefined once it is gone or only waits to be reaped.
+const groupOf = (pid) => {
+  try {
+    const [state, , group] = fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ");
+    return state === "Z" ? undefined : Number(group);
+  } catch { return undefined; }
+};
 
 const cache = path.join(process.env.HOME, ".cache/ms-playwright");
 const build = process.env.CHROME ? undefined : fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => b.split("-")[1] - a.split("-")[1])[0];
@@ -27,7 +34,7 @@ const phone = +width < 600, height = phone ? 844 : 1000;
 const proc = spawn(process.env.CHROME ?? path.join(cache, build, "chrome-linux64/chrome"), [
   "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
   "--no-first-run", "--password-store=basic", "--hide-scrollbars", `--window-size=${width},${height}`, "about:blank",
-], { stdio: "ignore" });
+], { stdio: "ignore", detached: true }); // its own group, so its helpers end with it
 const portFile = path.join(profile, "DevToolsActivePort");
 for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
 const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
@@ -75,8 +82,12 @@ const seen = await ev(`(() => {
   };
 })()`);
 await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false }).then((r) => fs.writeFileSync(shot, Buffer.from(r.result.data, "base64")));
-proc.kill();
-await new Promise((r) => proc.once("exit", r));
+// Its renderer and GPU helpers outlive it and write into its profile, so
+// the whole group goes, and the profile once nothing is left to write.
+const exited = new Promise((r) => proc.once("exit", r));
+process.kill(-proc.pid, "SIGKILL");
+await exited;
+for (let i = 0; i < 200 && fs.readdirSync("/proc").some((p) => /^\d+$/.test(p) && groupOf(p) === proc.pid); i++) await sleep(50);
 fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20 });
 
 console.log(`${width} px: the context holds ${context.length} entries; the log drew ${seen.drawn}`);
