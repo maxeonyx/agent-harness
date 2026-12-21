@@ -112,6 +112,15 @@
 //                          as it reloaded, which the page had not kept
 //                          (reload-kept-behind, 0); then the rows off a
 //                          fresh tab's (reload-rows-off, 0)
+//   stream-*               a long reply of Markdown streamed into the
+//                          probe's open card, at its end and then with Max
+//                          scrolled up (stream.mjs): the blocks drawn
+//                          again per draw (2) and the nodes written per
+//                          piece (20), announcements per block (0 extra,
+//                          0 missing), and scrolled up: blocks drawn again
+//                          (0), the view moved (1 px), the count of what
+//                          is new off the turns that landed (0) and
+//                          still shown once clicked (0)
 //   escape-unclosed        whether the probe's card, opened before the
 //                          reload and left open through it and the faults,
 //                          failed to close within 5 s of Escape (0)
@@ -173,6 +182,7 @@ import { promisify } from "node:util";
 import { connect, DESKTOP, kb, launch, PHONE, tabIn, traced, wait } from "../app-perf/chromium.mjs";
 import { cards, workers } from "./cards.mjs";
 import { contextBytes, longChat, screenful } from "./longchat.mjs";
+import { streaming } from "./stream.mjs";
 import { DELAY_MS, Mirror, proxy } from "./faults.mjs";
 
 const repo = path.resolve(import.meta.dirname, "../..");
@@ -579,6 +589,13 @@ async function quick(browser, t, probe, longest) {
   console.log("a long chat opened and scrolled through:");
   await screenful(t.S, contextBytes(browser, t.s), longest, budget);
   await shown(browser, t, probe);
+  console.log("a long reply streamed into the open card:");
+  await streaming(t.S, {
+    id: probe, dir: path.join(at, "work"),
+    say: (words) => drive("say", probe, words), settle: () => settle(probe, 120),
+    pieces: (t0) => t.l.since(t0).filter((f) => f.live?.stream && "Model" in f.live.stream.running),
+    context: async (q) => (await fetch(`http://127.0.0.1:${port()}/context/${probe}?${q}`)).json(),
+  }, budget);
   await folding(t, probe);
   // The probe's card open through the reload and the faults, for escape.
   await evaluate(t.S, `location.hash = "#${probe}"`);

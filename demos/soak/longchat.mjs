@@ -133,13 +133,17 @@ export async function closeCard(S) {
 //                      pages)
 //   chat-heap-scrolled the JS heap after GC back at the end, less the same
 //                      once opened (reported; V5's long run's is 10 MB)
-//   chat-show-all      then, at the last hole drawn (what a read left
-//                      out of a result over the entry's share), what is
-//                      wrong once its Show all is clicked (0): no hole
-//                      drawn as the page's own element, or with no button
-//                      to click; the hole's mark in the text; the entry
-//                      still holding a hole, or grown by less than the
-//                      hole said it lacked
+//   chat-show-all      then, at the last read of the one file over the
+//                      face's 32 KB cut (`Read f63`), what is wrong once
+//                      its round and its call are opened and its hole's
+//                      Show all is clicked (0): no hole drawn as the
+//                      page's own element, or with no button to click; the
+//                      hole's mark in the text; the entry still holding a
+//                      hole, or grown by less than the hole said it lacked
+//   details-built-closed the DOM nodes of what a row or an agent's part
+//                      shows once opened (a tool's input and result, an
+//                      agent's words), with none of them opened, once
+//                      the chat is opened (0: built when opened, T18)
 export async function screenful(S, net, id, budget) {
   if (!(await evaluate(S, CLOSED))) await closeCard(S);
   await wait(1000);
@@ -147,6 +151,8 @@ export async function screenful(S, net, id, budget) {
   await openCard(S, id);
   await quiet(net, 1000);
   budget("chat-open-bytes", net.read().bytes, "bytes", 200_000);
+  budget("details-built-closed", await evaluate(S, `[...document.querySelectorAll('#panel .log .row:not(.expanded) > .detail, #panel .log .member:not(.open) > .prose')]
+    .reduce((n, d) => n + d.querySelectorAll('*').length + d.childNodes.length, 0)`), "nodes", 0);
   const opened = await heap(S);
   await evaluate(S, `(() => {
     const sc = document.querySelector('#panel .scroll');
@@ -223,42 +229,48 @@ export async function screenful(S, net, id, budget) {
   await evaluate(S, "delete window.__eye, delete window.__step, delete window.__at, delete window.__kept");
   await closeCard(S);
 }
-// What is wrong with the last hole drawn, after scrolling up with `step`
-// until one is, once its Show all is clicked, its round of calls (unless
-// it is one call) and its call opened first as Max opens them; each wrong
-// thing is said.
+// What is wrong with the hole in the last read of `f63` drawn, after
+// scrolling up with `step` until one is, once its Show all is clicked, its
+// round of calls (unless it is one call) and its call opened first as Max
+// opens them; each wrong thing is said. A row's result is built only once
+// it is opened, so the row is found by its summary.
 async function showAll(S, step) {
   const wrong = (why) => { console.log(`  chat-show-all: ${why}`); return 1; };
-  const find = `(() => { window.__hole = [...document.querySelectorAll('#panel .log .chunk .hole')].at(-1); if (!__hole) return null;
-    const c = __hole.closest('.chunk'), m = /([\\d.]+) (B|KB|MB) not shown/.exec(__hole.textContent);
-    return { entry: c.dataset.entry, length: c.textContent.length, button: !!__hole.querySelector('button'),
-      lacks: m ? Math.round(+m[1] * { B: 1, KB: 1024, MB: 1024 ** 2 }[m[2]]) : 0, marked: /[\\uE000-\\uF8FF]/u.test(c.textContent) }; })()`;
-  let h = await evaluate(S, find);
-  for (let i = 0; !h && i < 40; i++) { await step(true); h = await evaluate(S, find); }
-  if (!h) return wrong("no hole drawn as its own element within 40 steps up");
-  if (!h.button) return wrong("a hole with no button");
-  // A click on what `pick` (of the hole) names, once scrolled into view,
-  // unless `done`; a description of what covers it if something does.
+  const find = `(() => { window.__row = [...document.querySelectorAll('#panel .log .chunk .row')].findLast((r) => r.querySelector(':scope > .line > .sum')?.textContent === 'Read f63');
+    return __row ? __row.closest('.chunk').dataset.entry : null; })()`;
+  let entry = await evaluate(S, find);
+  for (let i = 0; !entry && i < 40; i++) { await step(true); entry = await evaluate(S, find); }
+  if (!entry) return wrong("no read of f63 drawn within 40 steps up");
+  // A click on what `pick` (of the row, or its hole) names, once scrolled
+  // into view, unless `done` already holds; the element over it if that
+  // is not what it names.
   const click = async (pick, done) => {
-    if (await evaluate(S, `(() => { const h = __hole; return ${done}; })()`)) return null;
-    const at = await evaluate(S, `new Promise((ok) => { const n = (() => { const h = __hole; return ${pick}; })(); n.scrollIntoView({ block: 'center' });
-      requestAnimationFrame(() => requestAnimationFrame(() => { const r = n.getBoundingClientRect(), x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
+    if (await evaluate(S, `(() => { const r = __row, h = window.__hole; return ${done}; })()`)) return null;
+    const at = await evaluate(S, `new Promise((ok) => { const n = (() => { const r = __row, h = window.__hole; return ${pick}; })(); n.scrollIntoView({ block: 'center' });
+      requestAnimationFrame(() => requestAnimationFrame(() => { const b = n.getBoundingClientRect(), x = b.left + Math.min(b.width / 2, 20), y = b.top + b.height / 2;
         const top = document.elementFromPoint(x, y); ok(n.contains(top) ? [x, y] : top?.outerHTML.slice(0, 200) ?? 'nothing'); })); })`);
     if (typeof at === "string") return at;
     for (const type of ["mousePressed", "mouseReleased"]) await S("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
     return null;
   };
   for (const [what, pick, done] of [
-    ["its round of calls", "h.closest('.fold').querySelector(':scope > .line')", "!h.closest('.fold.folded:not(.one)')"],
-    ["its call", "h.closest('.row').querySelector(':scope > .line')", "!!h.closest('.row.expanded')"],
-    ["Show all", "h.querySelector('button')", "false"],
+    ["its round of calls", "r.closest('.fold').querySelector(':scope > .line')", "!r.closest('.fold.folded:not(.one)')"],
+    ["its call", "r.querySelector(':scope > .line')", "r.classList.contains('expanded')"],
   ]) {
     const on = await click(pick, done);
     if (on) return wrong(`${what} is under ${on}`);
   }
-  const chunk = `document.querySelector('#panel .log .chunk[data-entry="${h.entry}"]')`;
+  const chunk = `document.querySelector('#panel .log .chunk[data-entry="${entry}"]')`;
+  const h = await evaluate(S, `(() => { window.__hole = __row.querySelector('.hole'); if (!__hole) return null;
+    const c = ${chunk}, m = /([\\d.]+) (B|KB|MB) not shown/.exec(__hole.textContent);
+    return { length: c.textContent.length, button: !!__hole.querySelector('button'),
+      lacks: m ? Math.round(+m[1] * { B: 1, KB: 1024, MB: 1024 ** 2 }[m[2]]) : 0, marked: /[\\uE000-\\uF8FF]/u.test(c.textContent) }; })()`);
+  if (!h) return wrong("no hole drawn as its own element in the opened read of f63");
+  if (!h.button) return wrong("a hole with no button");
+  const on = await click("h.querySelector('button')", "false");
+  if (on) return wrong(`Show all is under ${on}`);
   await until(S, `!${chunk}?.querySelector('.hole')`, 30);
-  const grown = await evaluate(S, `(delete window.__hole, ${chunk}.textContent.length)`) - h.length;
+  const grown = await evaluate(S, `(delete window.__hole, delete window.__row, ${chunk}.textContent.length)`) - h.length;
   // Bytes of `read`'s lines are characters here: the files are ASCII.
   return (h.marked ? wrong("the hole's mark is in the entry's text") : 0)
     + (grown < h.lacks * 0.95 ? wrong(`the entry grew ${grown} characters, where the hole lacked ${h.lacks} bytes`) : 0);
