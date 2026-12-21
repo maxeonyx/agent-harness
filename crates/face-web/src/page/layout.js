@@ -450,9 +450,11 @@ function bag(life, i) {
 // kept layout is the same as a fresh one, byte for byte.
 //
 // A line: its edge (`key`, `v` below, `d` above, `kind`), what it is a
-// function of (`form`: its kind, width, ends' places and shapes; `sk`: the
-// x and y of each row it crosses), its ports (`a`, `b`), its points and
-// widths (`P`, `W`), their box and segments in the grid, its crossings by
+// function of besides its ends' places and shapes (the dots' `at` and
+// `dot`): its kind as last laid (`was`), whose line it is (`own`), its
+// width (`w`), and the x and y of each row it crosses (`sk`); its ports
+// (`a`, `b`), its points and widths (`P`, `W`), their box and segments in
+// the grid, its crossings by
 // the line they are with (`cross`), its `gaps` and their boxes (`bands`,
 // `reach`), the lines it can't share a sheet with (`clash`), its `sheet`,
 // and the edge as laid out (`out`).
@@ -494,6 +496,8 @@ class Lines {
     // What each line is a function of, and its ends in its dots' slices.
     for (const e of E) {
       const { v, d } = e, n = v.row - d.row, h = ys[v.row] - ys[d.row];
+      // Whose line it is, by a name: a result's is the life that finished;
+      // a line out of a dot into another life's is its own.
       const own = e.kind === "port" ? e.port : (e.kind === "fade" ? d : v).n.life, w = (e.kind === "fade" ? d : v).life.light ? TOOL : LIFE;
       e.moved = !e.out || v.moved || d.moved || e.own !== own || e.w !== w || e.was !== e.kind;
       e.own = own; e.w = w; e.was = e.kind;
