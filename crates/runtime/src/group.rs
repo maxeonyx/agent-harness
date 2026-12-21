@@ -23,9 +23,10 @@ const KILL_WAIT: Duration = Duration::from_secs(2);
 /// **Concept.** The process level of the stop protocol
 /// ([`harness_core::cancel`]). Its leader leads a process group of its own,
 /// and its environment carries a mark unique on the machine that every
-/// process it starts inherits. Its members are every live process in the
-/// group and every process carrying the mark, so a process that leaves the
-/// group (a daemon's double fork) is still the owner's. It has
+/// process it starts inherits. Its members are its leader until it is
+/// reaped, every live process in the group and every process carrying the
+/// mark, so a process that leaves the group (a daemon's double fork) is
+/// still the owner's. It has
 /// ended only when it has no members left: [`Group::end`] asks, waits on
 /// each member's pidfd, kills at the deadline, and says what would not die.
 ///
@@ -139,7 +140,13 @@ impl Group {
     }
 
     /// End the tree by `deadline`, or the earlier one the waiter's cancel
-    /// is brought forward to: [`end`] over its members.
+    /// is brought forward to: [`end`] over its members, and reap its leader.
+    ///
+    /// The leader is a member until it is reaped, even outside its group
+    /// and without its mark. [`end`] returns once it sees no live member,
+    /// and a member is seen exiting (its output ending) before it is a
+    /// zombie, so the leader may become one after the look that reaped
+    /// what it could: it is reaped again once the tree has ended.
     pub fn end(
         &mut self,
         waiter: &mut Waiter,
@@ -147,17 +154,22 @@ impl Group {
         ask: Option<libc::c_int>,
         serve: impl FnMut() -> Option<RawFd>,
     ) -> io::Result<Ended> {
-        let (group, mark) = (self.leader, self.mark.clone());
-        end(
+        let (leader, mark) = (self.leader, self.mark.clone());
+        let ended = end(
             waiter,
             deadline,
             ask,
             || {
-                self.exited();
-                live(|p| p.group == group || carries(p.pid, &mark))
+                // Once reaped, its pid may be another process's.
+                let unreaped = self.exited().is_none();
+                live(|p| {
+                    (unreaped && p.pid == leader) || p.group == leader || carries(p.pid, &mark)
+                })
             },
             serve,
-        )
+        )?;
+        self.exited();
+        Ok(ended)
     }
 }
 
