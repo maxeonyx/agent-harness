@@ -5,8 +5,9 @@
 # scratch_upstream makes $work/upstream.git, whose main is this clone's
 # HEAD, and $work/clone, a clone of it to commit to, and makes it the
 # brain's `main`: the machine's builder clone (dev/build) gets a remote
-# named for the brain, which relaunch fetches and reads the brain's main
-# from. scratch_end, which a demo runs on EXIT, removes the remote.
+# named for the brain, fetched here, which relaunch reads the brain's main
+# from (and fetches again unless its target is stored: dev/build fetch).
+# scratch_end, which a demo runs on EXIT, removes the remote.
 #
 # Commits made here have a fixed author and dates, so each run of a demo
 # makes the same commits, and a run after the first finds their builds in
@@ -21,6 +22,7 @@ scratch_upstream() {
     builder=$("$repo/dev/build" fetch)
     git -C "$builder" config "remote.$name.url" "$work/upstream.git"
     git -C "$builder" config "remote.$name.fetch" "+refs/heads/*:refs/remotes/$name/*"
+    git -C "$builder" fetch -q "$name"
 }
 
 scratch_end() {
