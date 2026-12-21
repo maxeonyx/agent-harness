@@ -57,6 +57,11 @@ async function refreshUsage() {
 // Made once, so a focused button keeps its focus, and its card stays open,
 // as the view moves on.
 const gauges = el("button", "gauges"), usageCard = el("div", "pop");
+// Named whatever they show (nothing, before the view comes), and described
+// by the card, each window's reading.
+gauges.setAttribute("aria-label", "Plan usage");
+usageCard.id = "usage-card";
+gauges.setAttribute("aria-describedby", usageCard.id);
 gauges.onclick = refreshUsage;
 $("#usage").append(gauges, usageCard);
 export function renderUsage() {

@@ -339,6 +339,12 @@
      (`log.js`). */
   .pane.loading > .dock { bottom: calc(50% - 52px); }
   #panel[data-ball], #panel[data-ball] * { cursor: pointer; }
+  /* The balls' controls as buttons (`log.js`), for a keyboard and a screen
+     reader: out of sight until one has the keyboard's focus, then a pill
+     above the line, where the blob docks; always in sight with no blob. */
+  .pane > .keys { position: absolute; left: 50%; bottom: 8px; z-index: 4; display: flex; gap: .4em; translate: -50% 0; }
+  .pane > .keys button { font: 600 13px var(--sans); padding: .3em .8em; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink); }
+  .pane:not(:has(> .dock[hidden])) > .keys button:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   @supports (animation-timeline: scroll()) {
     .pane > .dock {
       animation: chat-end linear both, page-end linear both; animation-timeline: --chat, --page; animation-range: calc(100% - 72px) 100%;

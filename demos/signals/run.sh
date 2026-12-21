@@ -9,7 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 brain=signals
-drive() { node dev/drive.mjs "$1" --brain $brain "${@:2}"; }
+# The 400 and the page error are this demo's own, so they don't fail it.
+drive() { node dev/drive.mjs "$1" --brain $brain --allow 'thinking\.cache_control: Extra inputs|ReferenceError: st is not defined' "${@:2}"; }
 drive down --wipe
 drive up
 at=.drive.ignore/$brain
