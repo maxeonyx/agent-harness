@@ -197,7 +197,9 @@ impl Hub {
         };
         let publisher = self.publishers.entry(replica).or_default();
         if let Some(down) = publisher.publish::<Live>(view) {
-            face.mirror.apply(down);
+            face.mirror
+                .apply(down)
+                .expect("each step this example ships reaches its face, in order");
         }
         let Ok(()) = face.log.cover(&face.view().standing.clone());
     }
@@ -210,7 +212,9 @@ impl Hub {
         if let Down::Live(l) = &down {
             println!("  {} shows live, never stored: {:?}", face.name, l.live);
         }
-        face.mirror.apply(down);
+        face.mirror
+            .apply(down)
+            .expect("live progress moves no rows, so it follows any");
     }
 }
 

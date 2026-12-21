@@ -1,5 +1,5 @@
 import { $, el, fail, kTokens, leafEl, logEl, panel, scrollEl } from "./base.js";
-import { act, digest } from "./tab.js";
+import { act, digest, focusMoved } from "./tab.js";
 import { byId, graph, parentOf, unfolded, view } from "./map.js";
 import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, refocus, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { dot, nodeEls, rebuild, render } from "./draw.js";
@@ -69,6 +69,7 @@ async function transition(to, entry) {
     setFramed(!!saved?.framed);
     const card = cardShown, dot = dotRect(from);
     openId = null; setSeam(null); saved = null;
+    focusMoved();
     await fly(back || null, { T: 200, cardFrom: card, cardTo: card && dot, box: card });
     if (!openId) { panel.hidden = true; panel.style.clipPath = ""; panel.style.transform = ""; setCardShown(null); coverCheck(); }
     nodeEls.get(from)?.classList.remove("selected");
@@ -77,16 +78,17 @@ async function transition(to, entry) {
   }
   // Unfold a finished project to reach a node in it.
   const comp = graph.comps.find((c) => c.tasks.some((t) => t.id === to));
-  if (comp?.folded && comp.root.id !== to) { unfolded.add(comp.root.id); await rebuild(); }
+  if (comp?.folded && comp.root.id !== to) { unfolded.add(comp.root.id); focusMoved(); await rebuild(); }
   if (!saved) saved = { cam: { ...cam }, framed };
   const was = cardShown, keep = stay && was;
   stay = false;
   openId = to;
+  focusMoved();
   // Built before it is sized: a new chat's card is as tall as what it holds.
   panel.hidden = false;
   buildPanel(to, entry);
   setSeam(seamFor(to));
-  if (!seam) { openId = null; panel.hidden = true; return; }
+  if (!seam) { openId = null; focusMoved(); panel.hidden = true; return; }
   const r = cardRect(seam);
   // Opened from the map, the card holds the node where it was on screen; a
   // task made from the open card (a new chat started, a chat continued, an

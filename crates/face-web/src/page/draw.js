@@ -10,6 +10,7 @@ import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { drawing, now, past, waker } from "./clock.js";
 import { staged } from "./health.js";
+import { focusMoved } from "./tab.js";
 import { finding, found } from "./newchat.js";
 
 // ─── Drawing the map ───────────────────────────────────────────────────────
@@ -134,7 +135,7 @@ function dressNodes() {
       $(".name", a).textContent = shortName(t);
       let more = $(".more", a);
       if (fc.tasks.length > 1) {
-        if (!more) { a.append(more = el("button", "more", "⌄")); more.title = "Unfold the project"; more.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); unfolded.add(id); refresh(); }); }
+        if (!more) { a.append(more = el("button", "more", "⌄")); more.title = "Unfold the project"; more.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); unfolded.add(id); focusMoved(); refresh(); }); }
       } else more?.remove();
     } else {
       a.className = `node ${kind}${n.yours ? " yours" : ""}${id === openId ? " selected" : ""}${faded}`;

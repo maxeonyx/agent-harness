@@ -34,12 +34,14 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use harness_core::attention::Focus;
 use harness_core::fact::{Batch, Refusal};
-use harness_core::id::{DeliveryId, ParseError, TaskId, Timestamp};
+use harness_core::id::{CallId, DeliveryId, ModelCallId, ParseError, TaskId, Timestamp};
 use harness_core::live::Live;
 use harness_core::schema::{Harness, Record};
 use harness_substrate::{
-    Digested, Hold, Log, Mirror, ReplicaId, Restored, RowDigest, Standing, Status, Storage, Time,
+    Digested, Hold, Log, Mirror, Missed, ReplicaId, Restored, RowDigest, Standing, Status, Storage,
+    Time,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -190,10 +192,68 @@ pub struct DraftRow {
     pub at: Option<harness_core::context::EntryId>,
 }
 
+/// What a [`Live`] is the progress of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Running {
+    Model(ModelCallId),
+    Call(CallId),
+}
+
+impl Running {
+    pub fn of(live: &Live) -> Running {
+        match live {
+            Live::Model { call, .. } => Running::Model(*call),
+            Live::Call { call, .. } => Running::Call(*call),
+        }
+    }
+}
+
+/// One run of a running thing's live progress: what a byte offset in it
+/// counts from.
+///
+/// **Concept.** A stream's identity. The brain keeps live progress in
+/// memory only, so a restarted brain, or a request sent again, starts its
+/// text afresh: a new attempt, so no offset into the old one is read as an
+/// offset into the new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Stream {
+    pub running: Running,
+    /// Unique to one run of the brain's feed, across restarts.
+    pub attempt: u64,
+}
+
+/// A stream's text from byte offset `at`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Piece {
+    pub stream: Stream,
+    pub at: u64,
+    pub chunk: String,
+}
+
+/// Live progress as a link carries it: a [`Piece`] to a tab that stated
+/// what it shows, and a [`Live`] chunk, which a tab appends, from a brain
+/// before pieces (a rollback, for one relaunch: the first PR after a
+/// relaunch of `home` on this build deletes it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Progress {
+    Piece(Piece),
+    Chunk(Live),
+}
+
+/// What a tab wants of its view: what it shows Max, and how far into each
+/// stream it shows it already holds, so a relink resends none of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Want {
+    pub focus: Focus,
+    /// Bytes held of each stream, for the streams its open card shows.
+    pub held: Vec<(Stream, u64)>,
+}
+
 /// What the brain ships a tab.
-pub type Down = harness_substrate::Down<FaceKey, FaceRow, Refusal, Live>;
+pub type Down = harness_substrate::Down<FaceKey, FaceRow, Refusal, Progress>;
 /// What a tab ships the brain.
-pub type Up = harness_substrate::Up<Harness, Live>;
+pub type Up = harness_substrate::Up<Harness, Live, Want>;
 /// A tab's whole view.
 pub type View = harness_substrate::View<FaceKey, FaceRow, Refusal>;
 
@@ -290,7 +350,11 @@ impl Tab {
                 standing: Standing::default(),
                 rows,
             };
-            mirror.apply::<Live>(Down::View(view)).into_iter().collect()
+            mirror
+                .apply::<Progress>(Down::View(view))
+                .expect("a whole view applies whatever rows are held")
+                .into_iter()
+                .collect()
         });
         Tab {
             log,
@@ -337,17 +401,19 @@ impl Tab {
     }
 
     /// Take in what the brain shipped, and collect what its standing now
-    /// covers. A [`Live`] is handed back for the page to show.
-    pub fn down(&mut self, down: Down) -> Option<harness_substrate::Live<Live>> {
+    /// covers. Live progress is handed back for the page to show. A step
+    /// that follows rows other than those held is not taken in: the tab
+    /// links again.
+    pub fn down(&mut self, down: Down) -> Result<Option<Progress>, Missed> {
         if let harness_substrate::Down::Live(live) = down {
-            return Some(live);
+            return Ok(Some(live.live));
         }
-        self.unseen.extend(self.mirror.apply::<Live>(down));
+        self.unseen.extend(self.mirror.apply::<Progress>(down)?);
         if let Some(view) = self.mirror.view() {
             let standing = view.standing.clone();
             let Ok(()) = self.log.cover(&standing);
         }
-        None
+        Ok(None)
     }
 
     /// What to say first on (re)linking, to a brain that resumes links:

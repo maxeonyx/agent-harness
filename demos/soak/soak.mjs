@@ -33,13 +33,29 @@
 //                          bytes the rows outside the answering chat's own
 //                          carry over a turn whose response reports usage,
 //                          less the same turn's without (1000)
+//   idle-live-bytes        live progress in the idle window, no card open
+//                          while ten agents stream (0)
+//   response-no-card-bytes what a 40-line response costs the link with
+//                          no card open: its chat's rows and live
+//                          progress (5000)
+//   hidden-bytes           what reaches a hidden tab over a turn of
+//                          another chat, after the step answering its
+//                          hiding (0; pings are not messages)
+//   shown-steps            the messages a tab shown again takes to hold
+//                          what changed while it was hidden, a tenth more
+//                          work among it (1); its longest task, reported
+//                          (shown-longest-task: load moves it)
+//   relink-resent-bytes    live text sent again after the tab relinks
+//                          mid-stream with the chat's card open (0)
+//   relink-text-differs    whether the text streamed across that relink
+//                          differs from the reply's record (0)
 //   fault-NAME-rows-off    after each fault on the link (faults.mjs), the
 //                          rows the tab was handed that differ from a
 //                          fresh tab's (`rowsOff`), a turn having run
 //                          through the fault: duplicate (0), delay (0),
-//                          sleep (0), drop (-: a dropped Step is never
-//                          noticed, so the tab diverges until it relinks;
-//                          T5 notices it), cut (0)
+//                          sleep (0), drop (0: the next Step names the
+//                          time it follows, so the tab sees the gap and
+//                          relinks), cut (0)
 // The page reaches its brain only through faults.mjs's proxy, which passes
 // everything through until a fault is set.
 // A change to a project is a Step that sets one of its `legs:` rows to new
@@ -187,15 +203,19 @@ async function brain() {
 
 // ─── A tab's rows against a fresh tab's ──────────────────────────────────
 // The rows `tab` holds that a fresh tab doesn't, or holds otherwise, as
-// `KEY: why`: a new link straight to the brain is the fresh tab, and the
+// `KEY: why`: a new link straight to the brain is the fresh tab, stating
+// the tab's `Focus` if it states one, and the
 // two are compared at the first time both hold rows as of the same time.
 // A tab that holds none in `s` seconds is behind for good, since a fresh
 // link answers at once: then its rows are compared with the fresh tab's
 // anyway, and its time is one more difference.
 async function rowsOff(tab, s = 10) {
   const fresh = new Mirror();
-  const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}`;
+  // The same `Focus` as the tab, as the brain heard it (`/view`'s links).
+  const focus = (await view()).links.find((l) => l.focus !== null)?.focus ?? null;
+  const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}${focus ? "&focus" : ""}`;
   const ws = new WebSocket(url);
+  if (focus) ws.onopen = () => ws.send(JSON.stringify({ Want: { n: 1, want: { focus, held: [] } } }));
   ws.onmessage = (m) => { if (m.data.length > 0) fresh.apply(m.data); };
   let check, timer;
   try {
@@ -252,9 +272,12 @@ function link(browser, session) {
     }
     return touched;
   };
+  const opened = new Map(); // each link's socket, by when it opened
   browser.listeners.add((m) => {
+    if (m.sessionId === session && m.method === "Network.webSocketCreated") opened.set(m.params.requestId, Date.now());
     if (m.sessionId !== session || m.method !== "Network.webSocketFrameReceived" || m.params.response.opcode !== 1) return;
-    const text = m.params.response.payloadData, f = { at: Date.now(), bytes: Buffer.byteLength(text), kind: text.slice(2, text.indexOf('"', 2)) };
+    const text = m.params.response.payloadData, f = { at: Date.now(), bytes: Buffer.byteLength(text), kind: text.slice(2, text.indexOf('"', 2)), opened: opened.get(m.params.requestId) };
+    if (f.kind === "Live") f.live = JSON.parse(text).Live.live;
     if (f.kind === "View" || f.kind === "Step") {
       try {
         const d = JSON.parse(text)[f.kind];
@@ -325,6 +348,7 @@ async function idle(browser, l, prefix, s, limits) {
   budget("idle-layouts", Math.max(0, c.layouts - l.changes(from)), "layouts", limits ? 0 : "-");
   budget("idle-link-messages", frames.length, "messages");
   budget("idle-link-bytes", frames.reduce((n, f) => n + f.bytes, 0), "bytes");
+  budget("idle-live-bytes", frames.filter((f) => f.kind === "Live").reduce((n, f) => n + f.bytes, 0), "bytes", limits ? 0 : "-");
   console.log(`  in ${s} s: ${c.frames} animation frames, ${c.timers} timers, ${c.commits} commits, ${c.layouts} layouts for ${l.changes(from)} changes to projects, ${frames.length} link messages (${kb(frames.reduce((n, f) => n + f.bytes, 0))}), longest task ${c.longest.toFixed(0)} ms`);
   return c;
 }
@@ -434,6 +458,7 @@ async function quick(browser, t, probe) {
   const used = await turn("Used.\nused 61/30 say quiet");
   console.log(`  a turn moved ${kb(plain)} of other rows, and ${kb(used)} when its response reported usage`);
   budget("usage-tick-bytes", Math.max(0, used - plain), "bytes", 1000);
+  await shown(browser, t, probe);
 
   console.log("faults on the link, each through a turn:");
   /** @param {string} fault @param {() => Promise<void>} why @param {number | "-"} limit */
@@ -464,9 +489,72 @@ async function quick(browser, t, probe) {
     await t.S("Page.setWebLifecycleState", { state: "active" });
     await evaluate(t.S, "clearInterval(__ticker)");
   });
-  await through("drop", async () => { link0.set("drop"); await wait(5000); }, "-");
+  await through("drop", async () => { link0.set("drop"); await wait(5000); });
   await through("cut", async () => { await link0.cut(); await wait(3000); });
   console.log(`  the proxy: ${JSON.stringify(link0.counts)}`);
+}
+
+// Hides the tab as a phone or another window does, and shows it again:
+// the page reads visibility only through these.
+const visibility = (hidden) => `(() => {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => ${hidden} });
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "${hidden ? "hidden" : "visible"}" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+})()`;
+const bytesOf = (frames) => frames.reduce((n, f) => n + f.bytes, 0);
+
+// V2: what a tab is sent is what it shows.
+async function shown(browser, t, probe) {
+  console.log("a response with no card open, a hidden tab, a relink mid-stream:");
+  let t0 = Date.now();
+  await drive("say", probe, "Long.\nslow 20 long 40");
+  await settle(probe, 120);
+  await wait(3000);
+  const turn = t.l.since(t0), live = bytesOf(turn.filter((f) => f.kind === "Live"));
+  const own = turn.flatMap((f) => f.sizes ?? []).filter(([k]) => k.endsWith(probe)).reduce((n, [, b]) => n + b, 0);
+  budget("response-no-card-bytes", own + live, "bytes", 5000);
+
+  await evaluate(t.S, visibility(true));
+  await wait(1000);
+  t0 = Date.now();
+  await drive("say", probe, "Hidden.\nsay while hidden");
+  await settle(probe, 120);
+  await grow(work / 10); // a tenth more work while away, as a night's would
+  await wait(3000);
+  budget("hidden-bytes", bytesOf(t.l.since(t0)), "bytes", 0);
+  t0 = Date.now();
+  const { events } = await traced(browser, async () => { await evaluate(t.S, visibility(false)); await wait(3000); });
+  const after = t.l.since(t0), caught = after.findIndex((f) => f.sizes?.some(([k]) => k === `task:${probe}`));
+  budget("shown-steps", caught < 0 ? Infinity : caught + 1, "messages", 1);
+  budget("shown-longest-task", counted(events, page()).longest, "ms");
+
+  await evaluate(t.S, `location.hash = ${JSON.stringify(probe)}`);
+  await wait(3000);
+  t0 = Date.now();
+  await drive("say", probe, "Relink.\nslow 100 long 60");
+  await until(t.S, "document.querySelector('.live-holder')?.innerText.length > 500", 60);
+  await evaluate(t.S, "import(new URL('tab.js', document.querySelector('script[type=module]').src)).then((m) => m.tab.relink())");
+  await settle(probe, 120);
+  await wait(2000);
+  // The stream's text as the pieces that crossed the link make it, and
+  // how much of what a link sent had crossed before that link opened
+  // (what the old link had in flight as the tab relinked crossed once).
+  const pieces = t.l.since(t0).filter((f) => f.live?.stream && "Model" in f.live.stream.running);
+  let held = Buffer.alloc(0), resent = 0, attempt = pieces[0]?.live.stream.attempt;
+  const arrived = []; // [when, bytes held then]
+  const heldAt = (when) => arrived.findLast(([at]) => at < when)?.[1] ?? 0;
+  for (const { live: p, opened, at: when } of pieces) {
+    if (p.stream.attempt !== attempt) { console.log("  the stream started again (a new attempt)"); attempt = p.stream.attempt; held = Buffer.alloc(0); arrived.length = 0; }
+    const chunk = Buffer.from(p.chunk);
+    resent += Math.max(0, Math.min(heldAt(opened ?? 0), p.at + chunk.length) - p.at);
+    if (p.at + chunk.length > held.length) held = Buffer.concat([held.subarray(0, p.at), chunk]);
+    arrived.push([when, held.length]);
+  }
+  budget("relink-resent-bytes", resent, "bytes", 0);
+  const context = await (await fetch(`http://127.0.0.1:${port()}/context/${probe}`)).json();
+  const reply = JSON.parse(context.findLast((e) => e.role === "assistant").content).filter((b) => b.type === "text").map((b) => b.text).join("");
+  console.log(`  ${pieces.length} pieces, ${kb(held.length)} streamed, the record ${kb(Buffer.byteLength(reply))}`);
+  budget("relink-text-differs", held.toString() === reply ? 0 : 1, "", 0);
 }
 
 // What the long run's tab keeps of its long tasks: the longest since it

@@ -254,15 +254,6 @@ pub trait Schema: Clone + fmt::Debug + PartialEq + 'static {
     /// How long the record saying `said` at `at` is kept.
     fn durability(at: Time, said: &Self::Said) -> Durability<Self::Key>;
 
-    /// Whether a decider keeps a [`crate::Seed`] of its state as of its own
-    /// record saying `said`, beside the one it keeps every
-    /// [`crate::SEED_EVERY`] records: a record after which it expects to
-    /// open again. By default, none.
-    fn seeds(said: &Self::Said) -> bool {
-        let _ = said;
-        false
-    }
-
     /// Fold one record into `state`, or refuse it. On a refusal `state` may
     /// be part way through the record; the decider discards it.
     fn fold(state: &mut Self::State, folding: Folding<'_, Self>) -> Result<(), Self::Refusal>;

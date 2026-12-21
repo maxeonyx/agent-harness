@@ -21,7 +21,7 @@ use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::schema::{Harness, Record};
 use harness_core::value::Bytes;
 use harness_store::Store;
-use harness_substrate::{Log, Mirror, Restored, Up, View, What};
+use harness_substrate::{Log, Mirror, Missed, Restored, Up, View, What};
 use serde_json::json;
 
 use crate::calls::{Moving, Run, Tool};
@@ -366,6 +366,15 @@ impl Report {
     }
 }
 
+/// Why what the brain shipped was not taken in.
+#[derive(Debug)]
+pub enum Unapplied {
+    /// The brain holds more of this limb's records than its state does.
+    Restored(Restored),
+    /// A step followed other rows than those held.
+    Missed(Missed),
+}
+
 /// One running instance of a limb: its records, the brain's rows for it,
 /// its tool sets, and its calls.
 pub struct Instance {
@@ -420,11 +429,12 @@ impl Instance {
     /// records to ship that the brain's standing does not cover. A whole
     /// view begins a link: the records it lacks are shipped first, and the
     /// limb describes its sets. Its standing past the log means the state
-    /// was lost.
-    pub fn apply(&self, down: LimbDown) -> Result<Vec<Record>, Restored> {
+    /// was lost; a step that follows other rows than those held, that one
+    /// was missed.
+    pub fn apply(&self, down: LimbDown) -> Result<Vec<Record>, Unapplied> {
         let connected = matches!(down, LimbDown::View(_));
         let mut rows = lock(&self.rows);
-        rows.apply(down);
+        rows.apply(down).map_err(Unapplied::Missed)?;
         let Some(view) = rows.view() else {
             return Ok(Vec::new());
         };
@@ -432,7 +442,7 @@ impl Instance {
         {
             let mut log = lock(&self.voice.log);
             if connected {
-                ship = log.unsent(&view.standing)?;
+                ship = log.unsent(&view.standing).map_err(Unapplied::Restored)?;
             }
             for (n, why) in &view.standing.refused {
                 eprintln!("the brain refused this limb's record {n}: {why}");

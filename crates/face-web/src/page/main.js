@@ -7,7 +7,6 @@ import "./hover.js";
 import "./chrome.js";
 import "./actions.js";
 import { hashed, moving, NEW, openId, openPending, route } from "./card.js";
-import { liveReset } from "./log.js";
 import { settleLocal } from "./compose.js";
 import "./newchat.js";
 import "./hints.js";
@@ -18,8 +17,7 @@ import { drawnAfter, staged } from "./health.js";
 // restored, starts from no rows.
 let source = null;
 // `arrived`: when the message that brought the change did (performance.now).
-export async function viewArrived(fresh, arrived = performance.now()) {
-  if (fresh) liveReset();
+export async function viewArrived(arrived = performance.now()) {
   if (tab !== source) { forgetRows(); source = tab; }
   staged("taking the change", () => takeChange(tab.changed()));
   settleLocal();

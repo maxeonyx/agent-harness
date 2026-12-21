@@ -507,6 +507,26 @@ impl Brain {
         self.handing_over
     }
 
+    /// Keep a seed of its state, so the next start of this build folds
+    /// nothing: for a brain that has shut down and will not hand over. A
+    /// handover writes none: the next build cannot open from it, a way back
+    /// opens from the one this build writes every
+    /// [`harness_substrate::SEED_EVERY`] records, and encoding a large
+    /// state takes minutes on a loaded machine, with every agent waiting.
+    pub fn seed(&mut self) {
+        let started = Instant::now();
+        match self.decider.seed() {
+            Ok(()) => errln!(
+                "harness-brain: kept a seed of its state in {:.1}s",
+                started.elapsed().as_secs_f64()
+            ),
+            Err(why) => errln!(
+                "harness-brain: kept no seed of its state ({why}), so its next start folds the \
+                 records since its last one"
+            ),
+        }
+    }
+
     /// End its links to limbs, which run on, with their calls, for the
     /// next brain: what exiting does, for a brain that stays to hand over.
     pub fn detach(&mut self) {
@@ -2031,6 +2051,8 @@ comes to you as a message. `stop` it to close it.",
                 // Only the current link speaks for its limb.
                 Up::Record(record) => self.heard(conn, record),
                 Up::Live(live) => self.feed.push(live.live),
+                // A limb states no want.
+                Up::Want(want) => match want.want {},
             },
             Event::Link(conn, link::Said::Left) => self.left(conn),
         }
