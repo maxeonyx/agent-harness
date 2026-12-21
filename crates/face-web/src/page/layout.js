@@ -82,6 +82,7 @@ export class Composer {
     this.blocks = new Map();  // life -> block
     this.serial = 0;
     this.lines = new Lines();
+    this.drawn = new Map();   // edge key -> its line as `project` drew it last
   }
 
   apply(nodes) {
@@ -906,7 +907,7 @@ export function project(ns, composer = new Composer()) {
   const planned = (id) => by.get(id).kind === "planned";
   const dashed = (e) => (planned(e.from) && by.get(e.from).solid !== e.to) || planned(e.to);
   const colour = (e) => LINE[e.kind === "branch" ? "faint" : e.kind === "life" || e.kind === "grow" ? by.get(e.from).line : by.get(e.to).end ?? by.get(e.to).line];
-  const was = composer.drawn ?? new Map(), drawn = new Map();
+  const was = composer.drawn, drawn = new Map();
   const lines = edges.map((e) => {
     const p = was.get(e.key), r = { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
     const kept = p && p.P === r.P && p.W === r.W && p.gaps === r.gaps && p.dashed === r.dashed;
