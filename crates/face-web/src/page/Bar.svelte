@@ -19,8 +19,9 @@
     ["thinking", "Its thinking", "#b8a1c9"], ["calls", "Its tool calls", "#8aa1b8"],
     ["results", "Tool results", "#6c8f5e"],
   ];
-  function mixOf(chain) {
-    const m = Object.fromEntries(MIX.map(([k]) => [k, 0]));
+  const noMix = () => Object.fromEntries(MIX.map(([k]) => [k, 0]));
+  // Mix `m` with the entries of `chain` added.
+  function weigh(m, chain) {
     // A thinking block runs about 5 characters a token, signature included;
     // the rest of a context about 2.7 (measured on the work brain, Dec 2026).
     const size = (b) => b.type === "image" ? 6000
@@ -28,6 +29,8 @@
       : JSON.stringify(b).length;
     for (const e of chain) {
       if (e.role === "root") { m.system += e.system.bytes ?? 0; m.tools += e.tools.bytes ?? 0; continue; }
+      // What a read left out of its tool results, as the model saw it.
+      m.results += leftOut(e);
       blocksOf(e).forEach((b, k) => {
         const who = e.role === "user" ? (e.by || [])[k]?.by || "harness" : null;
         const into = b.type === "tool_result" ? "results" : b.type === "tool_use" ? "calls"
@@ -48,7 +51,7 @@
   import { closeNode, go, NEW, rename } from "./card.js";
   import { dot } from "./draw.js";
   import { hoverable } from "./hover.js";
-  import { blocksOf, wholeContext } from "./log.js";
+  import { blocksOf, leftOut, readOn } from "./log.js";
   import { shown } from "./shown.svelte.js";
 
   // `onExact(on)` draws the log as sent, or marked up again.
@@ -96,17 +99,23 @@
     closeNode();
   };
 
-  // The context's mix, read while it shows; a head that moves reads it again.
+  // The context's mix, read while it shows: once, then what each move of
+  // its head adds. A read that closing the card or the mix, or the head
+  // moving again, overtakes is given up.
   const head = $derived(t?.head);
-  let chain = $state.raw(null);
+  let weighed = $state.raw(null); // { head, last, mix }: the context weighed, to entry `last`
   $effect(() => {
-    chain = null;
-    if (!mixOpen || !head) return;
-    let gone = false;
-    wholeContext(head).then((c) => { if (!gone) chain = c; });
-    return () => { gone = true; };
+    if (!mixOpen || !head || weighed?.head === head) return;
+    const abort = new AbortController();
+    let w = weighed && { ...weighed, mix: { ...weighed.mix } };
+    readOn(head, w?.last, abort.signal, (entries, fresh) => {
+      if (fresh || !w) w = { mix: noMix() };
+      weigh(w.mix, entries);
+      w.last = entries.at(-1)?.id ?? w.last;
+    }).then((ok) => { if (ok) weighed = { ...w, head }; });
+    return () => abort.abort();
   });
-  const mix = $derived(chain && mixOf(chain));
+  const mix = $derived(weighed?.mix);
   const total = $derived(mix ? Object.values(mix).reduce((a, b) => a + b, 0) || 1 : 1);
   const tokens = $derived(t?.tokens?.context || 0);
   // Closes the mix; false if it was not open (Escape, newchat.js).

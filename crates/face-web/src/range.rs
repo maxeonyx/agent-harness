@@ -156,12 +156,6 @@ impl Range {
         }
     }
 
-    /// Whether the request named no range at all: what a page from a build
-    /// before ranges asks, which is answered in the shape it reads.
-    pub fn none(&self) -> bool {
-        self.from.is_none() && self.limit.is_none()
-    }
-
     /// Where the range lies in the context whose entries are `ids`, root
     /// first. `theirs` is the context ending at an entry, root first, asked
     /// for only to read around an entry `ids` doesn't hold.

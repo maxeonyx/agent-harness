@@ -93,12 +93,7 @@ const starts = (e, i) => i === 0 || e.role === "assistant";
 // (`range.rs`), or null if they can't be read.
 async function readRange(s, head, q) {
   const doing = `loading the context ending at ${head}`;
-  const got = await getJson(`/context/${head}?${q}`, doing, null, { cache: "no-store", signal: s.abort.signal });
-  if (!got) return null;
-  // A brain on a build before ranges answers any read with the whole
-  // context, as an array.
-  if (Array.isArray(got)) return { at: 0, length: got.length, reset: false, entries: got };
-  return got;
+  return getJson(`/context/${head}?${q}`, doing, null, { cache: "no-store", signal: s.abort.signal });
 }
 
 // The chat's own context, opened at its tail: a gap for what comes before
@@ -193,18 +188,25 @@ function nearestGap(of) {
   return best;
 }
 // Context `of`'s gaps near the view read, one page at a time, nearest
-// first, until none is near.
+// first, until none is near. A read that failed (offline, the brain
+// relaunching) is tried again while the log is open, later each time, up
+// to every 30 s.
 async function fill(of) {
   const s = theLog();
   if (of.busy) return;
   of.busy = true;
+  let read = true;
   try {
-    for (let g; logState === s && (g = nearestGap(of)); ) if (!(await readInto(s, g))) break;
+    for (let g; logState === s && (g = nearestGap(of)); ) if ((read = await readInto(s, g)) !== true) break;
   } finally { of.busy = false; }
+  if (read !== null || logState !== s) { of.tries = 0; return; }
+  of.tries = (of.tries ?? 0) + 1;
+  setTimeout(() => { if (logState === s) fill(of); }, Math.min(30, 2 ** of.tries) * 1000);
 }
 // The page beside gap `g` that is nearest the view: after the page above
 // it, if the gap's top is nearer the middle of the view, else before what
-// follows it. False if it can't be read.
+// follows it. Null if the read failed, false if what it answered can't be
+// drawn there.
 async function readInto(s, g) {
   const of = g.of, i = of.parts.indexOf(g), above = of.parts[i - 1], below = of.parts[i + 1];
   const v = scrollEl.getBoundingClientRect(), r = g.el.getBoundingClientRect(), mid = (v.top + v.bottom) / 2;
@@ -214,7 +216,8 @@ async function readInto(s, g) {
   const q = down ? `after=${above.entries[above.entries.length - 1].id}&limit=${limit}`
     : next === null ? `limit=${limit}` : `before=${next}&limit=${limit}`;
   const got = await readRange(s, of.head, q);
-  if (!got || logState !== s || !of.parts.includes(g)) return false;
+  if (logState !== s || !of.parts.includes(g)) return false;
+  if (!got) return null;
   // What it answered, within the gap, cut to whole turns: from the gap's
   // start or a turn's, up to the gap's end or a turn's.
   const a = Math.max(got.at, g.from), b = Math.min(got.at + got.entries.length, g.to);
@@ -301,22 +304,27 @@ function drawChunk(page, k, t) {
   return chunk;
 }
 
-// The whole context ending at `head`, read a page at a time: what the
-// context's mix weighs. Null if it can't be read.
-export async function wholeContext(head) {
-  const all = [];
-  for (;;) {
-    const doing = `loading the context ending at ${head}`;
-    const got = await getJson(`/context/${head}?after=${all.length ? all[all.length - 1].id : ""}`, doing, null, { cache: "no-store" });
-    if (!got) return null;
-    if (Array.isArray(got)) return got;
-    all.push(...got.entries);
-    if (got.at + got.entries.length >= got.length) return all;
+// The context ending at `head` read on from entry `after` (from its start
+// if none, or once `head` turns out not to follow on from it), a page at a
+// time, until its end: each page goes to `each(entries, fresh)`, `fresh`
+// when the read starts again from the context's start. What weighs the
+// whole context (its mix) reads it so, only what a head move added. False
+// if it can't be read.
+export async function readOn(head, after, signal, each) {
+  const doing = `loading the context ending at ${head}`;
+  for (let fresh = !after; ;) {
+    const got = await getJson(`/context/${head}?after=${after ?? ""}`, doing, null, { cache: "no-store", signal });
+    if (!got) return false;
+    if (got.reset) { after = null; fresh = true; continue; }
+    each(got.entries, fresh);
+    fresh = false;
+    after = got.entries.at(-1)?.id ?? after;
+    if (got.at + got.entries.length >= got.length) return true;
   }
 }
 // The root entry of the context ending at `head`.
 export const rootOf = (head) => getJson(`/context/${head}?after=&limit=1`, `loading the root of the context ending at ${head}`, null, { cache: "no-store" })
-  .then((got) => (Array.isArray(got) ? got : got?.entries)?.[0]);
+  .then((got) => got?.entries[0]);
 
 // Where the task's context has other versions, read again with each head
 // and each request that ends, since any request can add one.
@@ -406,7 +414,10 @@ async function readAround(s, id) {
   const of = s.live;
   if (!of) return null;
   const got = await readRange(s, of.head, `around=${id}&limit=${PAGE}`);
-  if (!got || got.around === undefined || logState !== s || s.live !== of) return null;
+  if (!got || logState !== s || s.live !== of) return null;
+  // A brain on a build before reads around an entry (a rollback) reads the
+  // tail instead.
+  if (got.around === undefined) { say("This build of the harness can't open a chat at an entry, so it opened at its end", true); return null; }
   const at = (j) => got.entries[j - got.at], end = got.at + got.entries.length;
   const k = at(got.around).id === id ? got.around : Math.min(got.around + 1, end - 1);
   const g = of.parts.find((p) => p.el && p.from <= k && k < p.to);
@@ -418,6 +429,68 @@ async function readAround(s, id) {
     place(g, { of, from, to, entries: got.entries.slice(from - got.at, to - got.at), chunks: [] });
   }
   return at(k).id;
+}
+
+// ─── Holes: what a read left out of a tool's result ────────────────────────
+// The face cuts an entry's tool results to a few screens (its `bound.rs`):
+// each cut string keeps its ends with a hole between, a line of its own,
+// `MARK FROM TO OF MARK`, MARK a character the entry names (`cut`) that
+// none of its text holds. The page draws each as its own element, saying
+// how much was left out, with a button that reads the whole entry and draws
+// it again in its place.
+const holeIn = (mark) => new RegExp(`${mark}(\\d+) (\\d+) (\\d+)${mark}\\n?`, "g");
+// The bytes the holes of entry `e` left out.
+export const leftOut = (e) => e.cut ? [...e.content.matchAll(holeIn(e.cut))].reduce((n, [, from, to]) => n + (+to - +from), 0) : 0;
+// Each hole of entry `e` in `node`, which draws some of it, as the page's
+// own element; with Show all unless `plain`. Returns `node`.
+function holes(node, e, plain) {
+  if (!e?.cut) return node;
+  const found = /** @type {Text[]} */ ([]), walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode());) if (n.nodeValue.includes(e.cut)) found.push(/** @type {Text} */ (n));
+  for (const n of found) {
+    const into = new DocumentFragment();
+    let last = 0;
+    for (const m of n.data.matchAll(holeIn(e.cut))) {
+      into.append(n.data.slice(last, m.index), hole(e, +m[2] - +m[1], plain));
+      last = m.index + m[0].length;
+    }
+    into.append(n.data.slice(last));
+    n.replaceWith(into);
+  }
+  return node;
+}
+function hole(e, bytes, plain) {
+  const h = el("span", "hole", `${size(bytes)} not shown`);
+  h.title = "Left out of what the tool returned, so the chat opens fast";
+  if (plain) return h;
+  const b = el("button", "btn", "Show all");
+  b.type = "button";
+  b.title = "Load and show the whole of this result";
+  b.onclick = (ev) => { ev.stopPropagation(); showAll(e.id, b); };
+  h.append(b);
+  return h;
+}
+const size = (bytes) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+// Entry `id` read whole (`/entry/ENTRY`) and drawn again in its place.
+async function showAll(id, button) {
+  const s = theLog(), chunk = $(`.chunk[data-entry="${id}"]`, logEl), page = chunk?.page;
+  if (!page) { fail(`showing all of entry ${id}`, new Error("it is not on a page of the log")); return; }
+  button.disabled = true;
+  const content = await fetch(`/entry/${id}`, { cache: "no-store", signal: s.abort.signal })
+    .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+    .catch((err) => { if (!s.abort.signal.aborted) fail(`loading all of entry ${id}`, err); return null; });
+  if (content === null || logState !== s || !chunk.isConnected) { button.disabled = false; return; }
+  const k = page.chunks.indexOf(chunk), d = page.of.d, group = d.group;
+  const { cut: _cut, ...whole } = page.entries[k];
+  page.entries[k] = { ...whole, content };
+  keep(() => {
+    unwatch(s, chunk);
+    d.group = null;
+    const fresh = drawChunk(page, k, byId[s.id]);
+    d.group = group;
+    chunk.replaceWith(fresh);
+    if (k === 0 || k === page.chunks.length - 1) s.nearby.observe(fresh);
+  });
 }
 
 // Entry `i` of `chain` into `into`, after the compaction it carries. Each
@@ -460,12 +533,11 @@ function exactEntry(into, e) {
     rootValues(e).then(([s, t]) => { system.textContent = s; tools.textContent = t; },
       (err) => div.append(broken(`the system prompt and tools of entry ${e.id}`, err)));
   } else { const c = parse(e.content); div.append(el("div", "io", c === undefined ? e.content : JSON.stringify(c, null, 2))); }
-  into.append(div);
+  into.append(holes(div, e));
 }
 // The root's system prompt and tools, which come by reference: fetched when
 // shown, and kept only as what draws them.
-// A brain on a build before that sends them inline, as text.
-const rootValues = (e) => Promise.all([e.system, e.tools].map((v) => typeof v?.value !== "string" ? v ?? "" :
+const rootValues = (e) => Promise.all([e.system, e.tools].map((v) =>
   fetch(`/value/${v.value}`, { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status} for value ${v.value}`); return r.text(); })));
 
 export function blocksOf(e) {
@@ -492,7 +564,7 @@ function entry(s, into, e, _index, t, parent, only) {
     blocks.forEach((b, k) => {
       const who = by[k] || { by: "harness" };
       if (run && run.by !== who.by) run = null;
-      if (b.type === "tool_result") { if (only !== "words") result(s, b, who.stopped); return; }
+      if (b.type === "tool_result") { if (only !== "words") result(s, b, who.stopped, e); return; }
       if (only === "results") return;
       closeGroup(s);
       if (b.type === "image") { into.append(image(b.source)); return; }
@@ -668,7 +740,9 @@ function compaction({ carry, onto }, t) {
   Promise.all([readRange(s, from, "limit=2"), onto ? readRange(s, from, `around=${onto}&limit=1`) : null]).then(([tail, back]) => {
     if (!tail || logState !== s || (onto && !back)) return;
     const end = tail.length - 1, at = (i) => tail.entries[i - tail.at];
-    const start = onto ? back.at + 1 : 0;
+    // A checkpoint the context it replaced doesn't hold (the face's reset)
+    // leaves all of that context to draw.
+    const start = onto && !back.reset ? back.at + 1 : 0;
     const call = at(end).role === "assistant" && blocksOf(at(end)).some((b) => b.type === "tool_use" && b.name.startsWith("compact"));
     // The message the call answered: its words show with the call, its
     // results with the calls above that they answer.
@@ -913,7 +987,7 @@ function memberLine(r, name, m) {
   line.append(m ? chip(m) : el("span", "tool", name), el("span", "gist", said === undefined ? "" : firstLine(said)));
   if (said !== undefined) line.onclick = (e) => { if (e.target.closest("a")) return; if (!r.open.delete(name)) r.open.add(name); d.classList.toggle("open"); };
   d.append(line);
-  if (said !== undefined) d.append(markdown(said));
+  if (said !== undefined) d.append(holes(markdown(said), r.entry));
   return d;
 }
 const firstLine = (text) => text.split("\n").map((l) => l.replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "")).find((l) => l.trim()) || "";
@@ -1015,8 +1089,9 @@ function ended(row, how) {
   // Its output stays open as far as it got, but no longer as live.
   row.classList.replace("live", "watched");
 }
-// A tool use's result, shown in its row: again, if a move back drew it anew.
-function result(s, b, stopped) {
+// A tool use's result, from entry `e`, shown in its row: again, if a move
+// back drew it anew, or Max asked for all of it.
+function result(s, b, stopped, e) {
   const r = s.rows.get(b.tool_use_id);
   if (!r) return;
   for (const old of r.row.querySelectorAll(".res")) old.remove();
@@ -1027,19 +1102,20 @@ function result(s, b, stopped) {
   ended(r.row, stopped ? "stopped" : failed ? "failed" : "completed");
   const detail = $(".detail", r.row);
   const fields = parse(text);
-  const out = fields && typeof fields === "object" ? readable(fields) : el("div", "io", text);
+  const out = holes(fields && typeof fields === "object" ? readable(fields) : el("div", "io", text), e);
   out.classList.add("res");
   if (failed) out.classList.add("err");
   const path = r.inner.path;
   if (r.b.name === "read" && path && /\.(md|markdown|svg|html?)$/i.test(path) && !b.is_error) {
     const raw = text.split("\n").map((l) => l.replace(/^\s*\d+[\t│|:] ?/, "")).join("\n");
     const open = icon("open", "open-file res", "Open");
-    open.onclick = (e) => { e.stopPropagation(); viewFile(path, raw); };
+    open.onclick = (ev) => { ev.stopPropagation(); viewFile(path, raw, e); };
     $(".line", r.row).insertBefore(open, $(".st", r.row));
   }
-  // A spawn's result is its agents' parts, each in its agent's line.
+  // A spawn's result is its agents' parts, each in its agent's line, drawn
+  // again with what this result holds.
   const byAgent = r.b.name === "spawn" && !failed ? parts(b.content, new Set(memberNames(r.inner))) : null;
-  if (byAgent) { r.results = byAgent; fillMembers(s, b.tool_use_id); return; }
+  if (byAgent) { r.results = byAgent; r.entry = e; r.row.members.dataset.key = ""; fillMembers(s, b.tool_use_id); return; }
   for (const x of Array.isArray(b.content) ? b.content : []) if (x.type === "image") detail.append(image(x.source, "res", r.row));
   detail.append(out);
 }
@@ -1092,8 +1168,10 @@ function readable(value, key) {
   return d;
 }
 
-// A file an agent wrote or read, shown as itself beside the log.
-function viewFile(path, content) {
+// A file an agent wrote or read, shown as itself beside the log; one read
+// with holes (`e`, its entry) shows them, as text where it is drawn as a
+// picture or a page.
+function viewFile(path, content, e) {
   const v = $(".viewer", panel);
   v.hidden = false;
   const head = el("header");
@@ -1104,11 +1182,13 @@ function viewFile(path, content) {
   const body = el("div", "content");
   const show = (asRaw) => {
     body.className = "content";
+    const flat = e?.cut ? content.replace(holeIn(e.cut), (_, from, to) => `[… ${size(to - from)} not shown …]\n`) : content;
     if (asRaw) body.replaceChildren(el("div", "io", content));
-    else if (/\.svg$/i.test(path)) { const img = el("img"); img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(content)}`; img.style.maxWidth = "100%"; body.replaceChildren(img); }
-    else if (/\.html?$/i.test(path)) { const f = el("iframe"); f.sandbox = ""; f.srcdoc = content; body.className = "content frame"; body.replaceChildren(f); }
+    else if (/\.svg$/i.test(path)) { const img = el("img"); img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(flat)}`; img.style.maxWidth = "100%"; body.replaceChildren(img); }
+    else if (/\.html?$/i.test(path)) { const f = el("iframe"); f.sandbox = ""; f.srcdoc = flat; body.className = "content frame"; body.replaceChildren(f); }
     else if (/\.(md|markdown)$/i.test(path)) body.replaceChildren(markdown(content));
     else body.replaceChildren(el("div", "io", content));
+    holes(body, e, true);
   };
   let asRaw = false;
   raw.onclick = () => { asRaw = !asRaw; raw.classList.toggle("armed", asRaw); show(asRaw); };
