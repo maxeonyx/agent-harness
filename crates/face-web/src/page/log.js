@@ -101,11 +101,11 @@ const NEAR = 2, FAR = 4, PAGE = 40, GUESS = 120;
 const starts = (e, i) => i === 0 || e.role === "assistant";
 
 // Entries of the context ending at `head` as the query `q` names them
-// (`range.rs`), each Max asked to see all of whole (`showAll`), or null if
-// they can't be read.
+// (`range.rs`), each with where it has versions as the chat's, and each
+// Max asked to see all of whole (`showAll`), or null if they can't be read.
 async function readRange(s, head, q) {
   const doing = `loading the context ending at ${head}`;
-  const got = await getJson(`/context/${head}?${q}`, doing, null, { cache: "no-store", signal: s.abort.signal });
+  const got = await getJson(`/context/${head}?${q}&task=${s.id}`, doing, null, { cache: "no-store", signal: s.abort.signal });
   if (got) got.entries = got.entries.map((e) => s.whole.has(e.id) ? whole(e, s.whole.get(e.id)) : e);
   return got;
 }
@@ -314,7 +314,7 @@ function drawChunk(page, k, t) {
   chunk.page = page;
   drawEntry(page.of.d, chunk, page.entries, k, t, page.of.only(page.from + k));
   page.chunks[k] = chunk;
-  if (page.of.d === theLog()) markVersions(page.of.d, chunk);
+  if (page.of.d === theLog() && e.versions) chunk.prepend(versionArrows(e.versions, e.role));
   return chunk;
 }
 
@@ -340,10 +340,6 @@ export async function readOn(head, after, signal, each) {
 export const rootOf = (head) => getJson(`/context/${head}?after=&limit=1`, `loading the root of the context ending at ${head}`, null, { cache: "no-store" })
   .then((got) => got?.entries[0]);
 
-// Where the task's context has other versions, read again with each head
-// and each request that ends, since any request can add one.
-const versionsOf = (task) => getJson(`/versions/${task}`, `loading the versions of task ${task}`, {});
-
 export async function renderLog(t) {
   const s = logState;
   if (!s || s.id !== t.id) return;
@@ -355,20 +351,17 @@ export async function renderLog(t) {
   // log is drawn once that has come, so it never grows under Max.
   const mandate = !t.head && mandateOf(t.id);
   if (mandate && mandate.text === undefined) return mandate.ready.then(() => mandate.text !== undefined && byId[t.id] && renderLog(byId[t.id]));
-  const seen = `${t.head} ${t.ended}`;
+  const seen = t.head;
   if (s.seen !== seen) {
     s.seen = seen;
     const head = t.head, moved = s.head !== head;
     if (moved && head && !s.live) load(t);
-    const versions = versionsOf(t.id);
     // One read of the chat at a time, each from where the last left it.
     const next = () => (s.live ? followLive : openLive)(s, t, head);
     const ok = await (moved && head ? (s.following = s.following.then(next, next)) : true);
     if (logState !== s || s.seen !== seen) return;
     if (!ok) { s.seen = undefined; return; }
     if (moved) s.head = head;
-    // Its versions mark it when they come: a context the page holds draws at once.
-    versions.then((v) => { if (logState === s && s.seen === seen) { s.versions = v; stick(() => markVersions(s)); } });
   }
   stick(() => {
     try { renderTail(s, t); } catch (err) {
@@ -1083,15 +1076,8 @@ function moves(list) {
   }
   return row;
 }
-// Each drawn entry's versions, drawn anew: the arrows between its siblings,
-// and how many times the model gave it, when more than once.
-function markVersions(s, ...only) {
-  for (const c of only.length ? only : logEl.querySelectorAll(":scope > .chunk")) {
-    $(":scope > .versions", c)?.remove();
-    const v = s.versions?.[c.dataset.entry];
-    if (v) c.prepend(versionArrows(v, c.dataset.role));
-  }
-}
+// An entry's versions: the arrows between its siblings, and how many times
+// the model gave it, when more than once.
 function versionArrows(v, role) {
   const d = el("div", `versions ${role}`);
   const go = (to, word) => {

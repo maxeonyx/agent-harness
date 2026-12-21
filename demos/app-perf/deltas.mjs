@@ -429,13 +429,11 @@ const init = (clock) => `(() => {
     addEventListener() {}
     removeEventListener() {}
   }
-  // The open card's log is the brain's: here every context is empty, and
-  // so is every task's list of versions.
+  // The open card's log is the brain's: here every context is empty.
   const F = window.fetch;
   window.fetch = (u, o) => {
     const at = new URL(u instanceof Request ? u.url : String(u), location.href).pathname;
     if (at.startsWith("/context/")) return Promise.resolve(new Response('{"at":0,"length":0,"reset":false,"entries":[]}', { headers: { "content-type": "application/json" } }));
-    if (at.startsWith("/versions/")) return Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } }));
     return F(u, o);
   };
   // How long the tab's wasm takes to open (reading the rows kept, on a warm
