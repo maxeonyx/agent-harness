@@ -354,8 +354,9 @@ void main() {
 // is offered (its icon then in the icon colour) plus 2 if the walls are
 // drawn, and how far past its box
 // its balls reach, so its quad grows to hold them (1: within). v12-v13: Stop's and
-// Interrupt's x, y, r and icon alpha.
-const BLOB_FS = `#version 300 es
+// Interrupt's x, y, r and icon alpha. Only a layer drawing walls draws with
+// the program that has them (`walls`), so no other blob pays for them.
+const blobFs = (walls) => `#version 300 es
 precision highp float;
 in vec2 p;
 ${[...Array(INST / 4)].map((_, k) => `flat in vec4 v${k};`).join("\n")}
@@ -423,11 +424,11 @@ void main() {
 
   c = over(c, v5.rgb, v11.x * clamp(.5 - fpx, 0., 1.));
   c = over(c, v6.rgb, v11.y * clamp(max(${EDGE} * unit, v0.w) * .5 + .5 - abs(fpx), 0., 1.));
-  if (v11.z > 1.5) c = walls(c, fpx, unit);
+  ${walls ? "if (v11.z > 1.5) c = walls(c, fpx, unit);" : ""}
 
   c = icon(c, v2, v5.w, 0., act == 1 ? v7.rgb : v6.rgb, unit);
   c = icon(c, v3, v6.w, 1., act == 2 ? v7.rgb : v6.rgb, unit);
-  c = icon(c, v4, 0., v7.w > 0. ? 3. : 2., act == 3 || v11.z > 0. ? v7.rgb : v6.rgb, unit);
+  c = icon(c, v4, 0., v7.w > 0. ? 3. : 2., act == 3 || mod(v11.z, 2.) > .5 ? v7.rgb : v6.rgb, unit);
   c = icon(c, v12, 0., 4., v7.rgb, unit);
   c = icon(c, v13, 0., 5., v7.rgb, unit);
   o = icon(c, vec4(0., 0., v1.w, v8.w), 0., v1.z, v8.rgb, unit);
@@ -755,10 +756,15 @@ export function layer(host) {
   clip.append(cv);
   host.append(clip);
 
-  let blobProg, dotProg, segProg, markProg, blobView, blobAtlas, dotView, segView, markView, markCam, instBuf, dotBuf, segBuf, markBuf, blobVao, dotVao, segVao, markVao, atlasTex, uploaded, markSent;
+  let blobProg, wallsProg, dotProg, segProg, markProg, dotView, segView, markView, markCam, instBuf, dotBuf, segBuf, markBuf, blobVao, dotVao, segVao, markVao, atlasTex, uploaded, markSent;
+  // The blob's program, with or without the walls (made at the first hover).
+  const blobProgram = (walls) => {
+    const p = program(gl, BLOB_VS, blobFs(walls));
+    return { p, view: gl.getUniformLocation(p, "view"), atlas: gl.getUniformLocation(p, "atlasSize") };
+  };
   const build = () => {
-    blobProg = program(gl, BLOB_VS, BLOB_FS); dotProg = program(gl, DOT_VS, DOT_FS); segProg = program(gl, SEG_VS, SEG_FS); markProg = program(gl, MARK_VS, MARK_FS);
-    blobView = gl.getUniformLocation(blobProg, "view"); blobAtlas = gl.getUniformLocation(blobProg, "atlasSize"); dotView = gl.getUniformLocation(dotProg, "view"); segView = gl.getUniformLocation(segProg, "view");
+    blobProg = blobProgram(false); wallsProg = null; dotProg = program(gl, DOT_VS, DOT_FS); segProg = program(gl, SEG_VS, SEG_FS); markProg = program(gl, MARK_VS, MARK_FS);
+    dotView = gl.getUniformLocation(dotProg, "view"); segView = gl.getUniformLocation(segProg, "view");
     markView = gl.getUniformLocation(markProg, "view"); markCam = gl.getUniformLocation(markProg, "cam");
     const quad = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -1005,9 +1011,10 @@ export function layer(host) {
       const empty = drawn === 0 && !marksShown();
       if (cv.width !== (empty ? 1 : W) || cv.height !== (empty ? 1 : H)) { cv.width = empty ? 1 : W; cv.height = empty ? 1 : H; }
       if (empty) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); return moving; }
-      let ndots = 0, nsegs = 0;
+      let ndots = 0, nsegs = 0, walled = false;
       for (let o = 0; o < drawn; o++) {
         const i = order[o], b = INST * o;
+        if (inst[b + 46] > 1.5) walled = true;
         a.SHOWN.set(inst.subarray(b, b + INST), INST * i);
         this.trace(i, inst[b + 2]);
         ndots = this.dots(i, ndots, inst[b], inst[b + 1], inst[b + 2]);
@@ -1034,9 +1041,10 @@ export function layer(host) {
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nmarks);
       }
       if (drawn) {
-        gl.useProgram(blobProg);
-        gl.uniform2f(blobView, W, H);
-        gl.uniform2f(blobAtlas, COLS * CELL, atlasRows * CELL);
+        const bp = walled ? wallsProg ??= blobProgram(true) : blobProg;
+        gl.useProgram(bp.p);
+        gl.uniform2f(bp.view, W, H);
+        gl.uniform2f(bp.atlas, COLS * CELL, atlasRows * CELL);
         gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
         gl.bufferData(gl.ARRAY_BUFFER, inst.subarray(0, INST * drawn), gl.STREAM_DRAW);
         gl.bindVertexArray(blobVao);
@@ -1070,8 +1078,8 @@ export function layer(host) {
 
       // The balls: each radius and gap springs towards the state's; Max's
       // voice swells the microphone, on a stiffer spring that keeps up with it.
-      const units = 2 * SPAN / (px * s.scale), least = CONTROL.px * units, swell = (k) => (a.HOVER[i] === k + 2 ? SWELL * units : 0);
-      let stirring = pull(R, RV, (1 + NS) * i, st.centre + swell(-1), dt, 17);
+      const units = 2 * SPAN / (px * s.scale), least = CONTROL.px * units, swell = SWELL * units, on = a.HOVER[i] - 2; // on: the hovered ball k, -1 the centre
+      let stirring = pull(R, RV, (1 + NS) * i, st.centre + (on === -1 ? swell : 0), dt, 17);
       const c0 = R[(1 + NS) * i];
       for (let k = 0; k < 2; k++) if (pull(MID, MIDV, 2 * i + k, st.mid[k], dt, 26)) stirring = true;
       for (let k = 0; k < 3; k++) {
@@ -1085,7 +1093,7 @@ export function layer(host) {
         const r = (1 + NS) * i + 1 + k, g = NS * i + k, an = SAT_ANG[k] + (name === "loading" ? t * 2.2 : 0), heard = SAT_KEYS[k] === "max" && s.voice !== null;
         if (k === MIC && s.offers.has("max")) gr = Math.max(gr, CONTROL.mic, least);
         if (heard) gr += VOICE * s.voice;
-        gr += swell(k);
+        if (on === k) gr += swell;
         if (heard ? pull(R, RV, r, gr, dt, 28, 400) : pull(R, RV, r, gr, dt, 17)) stirring = true;
         if (pull(G, GV, g, gg, dt, 26)) stirring = true;
         if (R[r] < 0) R[r] = 0;
@@ -1095,7 +1103,7 @@ export function layer(host) {
       // The controls, out of the microphone's ball.
       for (let k = SAT_KEYS.length; k < NS; k++) {
         const r = (1 + NS) * i + 1 + k, g = NS * i + k, mic = NS * i + MIC, an = CONTROLS[BALLS[k]];
-        if (pull(R, RV, r, s.offers.has(BALLS[k]) ? Math.max(CONTROL.r, least) + swell(k) : 0, dt, 17)) stirring = true;
+        if (pull(R, RV, r, s.offers.has(BALLS[k]) ? Math.max(CONTROL.r, least) + (on === k ? swell : 0) : 0, dt, 17)) stirring = true;
         if (R[r] < 0) R[r] = 0;
         const d = R[(1 + NS) * i + 1 + MIC] + R[r] + CONTROL.g;
         X[g] = X[mic] + Math.cos(an) * d; Y[g] = Y[mic] + Math.sin(an) * d;

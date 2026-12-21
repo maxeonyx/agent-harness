@@ -1130,7 +1130,7 @@ panel.addEventListener("click", (e) => {
 function point(ball) {
   if (ball === (panel.dataset.ball ?? null)) return;
   if (ball) panel.dataset.ball = ball; else delete panel.dataset.ball;
-  aim(blobBox, ball && actions.find((a) => a.ball === ball).label);
+  aim(blobBox, ball === null ? null : actions.find((a) => a.ball === ball)?.label ?? null);
   if (blobBox) blobs.hover(blobBox, ball);
 }
 panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(e)); });
