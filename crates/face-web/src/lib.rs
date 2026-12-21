@@ -735,12 +735,14 @@ impl<S: Source> Face<S> {
                 }
                 match path.strip_prefix("/versions/").and_then(|t| t.parse().ok()) {
                     Some(task) => {
-                        let body = versions(&self.read(), task).to_string();
-                        http::respond(
+                        let mut visited = Visited::default();
+                        let body = versions(&self.read(), task, &mut visited).to_string();
+                        http::respond_with(
                             &mut stream,
                             "application/json",
                             body.as_bytes(),
                             Body::Output,
+                            &visited.header(),
                         )
                     }
                     None => http::not_found(&mut stream),
@@ -861,9 +863,11 @@ impl<S: Source> Face<S> {
     /// system prompt and tools, which the log draws only when opened, and
     /// which come by reference ([`reference`]).
     fn context(&self, stream: &mut impl Write, head: EntryId, range: &Range) -> io::Result<()> {
+        let mut visited = Visited::default();
         let (span, held) = {
             let state = self.read();
             let whole = state.context(head);
+            visited.chain += whole.len();
             let ids: Vec<EntryId> = whole.iter().map(|(id, _)| *id).collect();
             let theirs = |other| state.context(other).iter().map(|(id, _)| *id).collect();
             let span = range.span(&ids, theirs);
@@ -905,7 +909,7 @@ impl<S: Source> Face<S> {
                 .iter()
                 .map(|(id, entry)| (*id, entry.clone(), response(&state, *id)))
                 .collect();
-            let sent = sent(&state, &chain);
+            let sent = sent(&state, &chain, &mut visited);
             (chain, sent)
         };
         let mut by = authors(sent, &|id| self.source.value(id));
@@ -959,7 +963,7 @@ impl<S: Source> Face<S> {
             body["around"] = at.into();
         }
         let body = serde_json::to_vec(&body).expect("a JSON value serialises");
-        http::respond(stream, "application/json", &body, Body::Output)
+        http::respond_with(stream, "application/json", &body, Body::Output, &visited.header())
     }
 
     /// `/entry/ENTRY`: a message's whole content, as the page reads it
@@ -1112,6 +1116,24 @@ enum Author {
     Compacted { from: EntryId },
 }
 
+/// What a read visited in the fold, past what it answers with: the chain
+/// from its head back to the root, the model calls it read, and the
+/// entries it walked to find versions. Sent with the answer (`X-Visited`),
+/// so a soak holds a read to costing what it serves.
+#[derive(Default)]
+struct Visited {
+    chain: usize,
+    calls: usize,
+    versions: usize,
+}
+
+impl Visited {
+    fn header(&self) -> String {
+        let Visited { chain, calls, versions } = self;
+        format!("X-Visited: chain={chain}, calls={calls}, versions={versions}\r\n")
+    }
+}
+
 /// A request that appended some of a context: its messages and the runs of
 /// their blocks, with who wrote each run.
 struct Sent {
@@ -1120,7 +1142,7 @@ struct Sent {
 }
 
 /// The requests and compactions that appended the messages of `chain`.
-fn sent<T>(state: &State, chain: &[(EntryId, Entry, T)]) -> Vec<Sent> {
+fn sent<T>(state: &State, chain: &[(EntryId, Entry, T)], visited: &mut Visited) -> Vec<Sent> {
     let wanted: BTreeSet<EntryId> = chain.iter().map(|(id, _, _)| *id).collect();
     let carried = chain.iter().filter_map(|(id, entry, _)| {
         let compacted = state.compacted(*id)?;
@@ -1144,6 +1166,7 @@ fn sent<T>(state: &State, chain: &[(EntryId, Entry, T)]) -> Vec<Sent> {
     let carried: Vec<Sent> = carried.collect();
     state
         .model_calls()
+        .inspect(|_| visited.calls += 1)
         .filter_map(|(_, record)| {
             let call = &record.call;
             let messages: Vec<(EntryId, ValueId)> = call
@@ -1274,12 +1297,13 @@ fn authors(
 /// version of what it replaced: going back past a checkpoint is not a
 /// choice Max makes here. Read whole on every change of head and every
 /// request that ends, since either can add to it.
-fn versions(state: &State, task: TaskId) -> Value {
+fn versions(state: &State, task: TaskId, visited: &mut Visited) -> Value {
     let Some(start) = state.task(task).and_then(|t| t.context()).map(|c| c.start) else {
         return json!({});
     };
     let mut calls: Vec<_> = state
         .model_calls()
+        .inspect(|_| visited.calls += 1)
         .filter(|(_, m)| m.call.task == task && state.descends(m.call.base, start))
         .map(|(_, m)| m)
         .collect();
@@ -1295,6 +1319,7 @@ fn versions(state: &State, task: TaskId) -> Value {
         for (responded, end) in ends.into_iter().flatten() {
             let mut child = end;
             while child != start {
+                visited.versions += 1;
                 let Some(parent) = state.entry(child).and_then(Entry::parent) else {
                     break;
                 };

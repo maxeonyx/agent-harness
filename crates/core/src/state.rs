@@ -198,6 +198,14 @@ struct Open {
     requests: OrdMap<EntryId, ModelCallId>,
     /// The model call whose response made each agent call.
     made_in: OrdMap<CallId, ModelCallId>,
+    /// The first model call to append each entry: what its blocks were
+    /// rendered from, and whose request it was.
+    appended: OrdMap<EntryId, ModelCallId>,
+    /// Each entry's children, in the order they were made: an entry with
+    /// more than one is where a context has versions.
+    children: OrdMap<EntryId, Vec<EntryId>>,
+    /// How many model calls gave each response, for one more than one gave.
+    tries: OrdMap<EntryId, usize>,
     /// The heads at which Max's stop or interrupt ended a task's turn, and
     /// which it was: where his next words begin a turn, as after an answer.
     interrupted: OrdMap<EntryId, Draining>,
@@ -1686,7 +1694,7 @@ impl State {
             _ => {}
         }
         if let Some(root) = root {
-            self.entries.insert(root.id(), Entry::Root(root.clone()));
+            self.insert_entry(root.id(), Entry::Root(root.clone()));
         }
         if let Some(dir) = unasked {
             self.prepared.remove(&dir);
@@ -1695,9 +1703,9 @@ impl State {
             let last = report.as_ref().unwrap_or(&carry).id();
             self.leg_carry(id, carry.id(), kept.from, &kept.renders, last, record.at);
             self.compactions.insert(carry.id(), kept);
-            self.entries.insert(carry.id(), carry);
+            self.insert_entry(carry.id(), carry);
             if let Some(report) = report {
-                self.entries.insert(report.id(), report);
+                self.insert_entry(report.id(), report);
             }
         }
         self.put(task);
@@ -1925,6 +1933,43 @@ impl State {
         self.model_calls.get(self.open.requests.get(&entry)?)
     }
 
+    /// The first request to append `entry`, wherever in its appends: the
+    /// one whose renders say who wrote its blocks.
+    pub fn appended(&self, entry: EntryId) -> Option<&ModelCallRecord> {
+        self.model_calls.get(self.open.appended.get(&entry)?)
+    }
+
+    /// The task whose request appended `entry`, or whose response it is:
+    /// none for a root or a compaction's entries.
+    pub fn made_by(&self, entry: EntryId) -> Option<TaskId> {
+        let made = self.appended(entry).or_else(|| self.response(entry))?;
+        Some(made.call.task)
+    }
+
+    /// The entries whose parent is `entry`, in the order they were made.
+    pub fn children(&self, entry: EntryId) -> &[EntryId] {
+        self.open.children.get(&entry).map_or(&[], Vec::as_slice)
+    }
+
+    /// How many model calls gave the response `entry`: an entry is its
+    /// bytes, so a retry that says the same words gives the same one.
+    pub fn tries(&self, entry: EntryId) -> usize {
+        match self.open.tries.get(&entry) {
+            Some(n) => *n,
+            None => usize::from(self.open.responses.contains_key(&entry)),
+        }
+    }
+
+    /// Put `entry` in the tree, as a child of its parent if it is new.
+    fn insert_entry(&mut self, id: EntryId, entry: Entry) {
+        let parent = entry.parent();
+        if self.entries.insert(id, entry).is_none()
+            && let Some(parent) = parent
+        {
+            self.open.children.entry(parent).or_default().push(id);
+        }
+    }
+
     /// The agent call whose work `call` is part of: itself, or the call
     /// its background work or meta call runs under.
     fn agent_call(&self, mut call: CallId) -> CallId {
@@ -2016,7 +2061,8 @@ impl State {
                 self.put(task);
                 self.leg_request(call, record.at);
                 for (entry_id, entry) in entries {
-                    self.entries.insert(entry_id, entry);
+                    self.open.appended.entry(entry_id).or_insert(id);
+                    self.insert_entry(entry_id, entry);
                 }
                 if !call.appends.is_empty() && !self.open.requests.contains_key(&call.head()) {
                     self.open.requests.insert(call.head(), id);
@@ -2074,8 +2120,10 @@ impl State {
                 let response = response.map(|entry| {
                     self.leg_response(owner, &entry, record.at);
                     let entry_id = entry.id();
-                    self.entries.insert(entry_id, entry);
-                    self.open.responses.insert(entry_id, id);
+                    self.insert_entry(entry_id, entry);
+                    if self.open.responses.insert(entry_id, id).is_some() {
+                        *self.open.tries.entry(entry_id).or_insert(1) += 1;
+                    }
                     entry_id
                 });
                 self.open.model_calls.remove(&id);

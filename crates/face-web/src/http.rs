@@ -135,6 +135,17 @@ pub fn respond(
     body: &[u8],
     kind: Body,
 ) -> io::Result<()> {
+    respond_with(stream, content_type, body, kind, "")
+}
+
+/// A whole response, with `extra` headers, each ending `\r\n`.
+pub fn respond_with(
+    stream: &mut impl Write,
+    content_type: &str,
+    body: &[u8],
+    kind: Body,
+    extra: &str,
+) -> io::Result<()> {
     let headers = match kind {
         Body::Page => "Cache-Control: public, max-age=31536000, immutable\r\n",
         Body::Now => "Cache-Control: no-store\r\n",
@@ -143,7 +154,7 @@ pub fn respond(
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
-         X-Content-Type-Options: nosniff\r\n{headers}Connection: close\r\n\r\n",
+         X-Content-Type-Options: nosniff\r\n{headers}{extra}Connection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(body)?;
