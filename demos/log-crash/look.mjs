@@ -21,7 +21,7 @@ const base = `http://127.0.0.1:${port}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const cache = path.join(process.env.HOME, ".cache/ms-playwright");
-const build = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => b.split("-")[1] - a.split("-")[1])[0];
+const build = process.env.CHROME ? undefined : fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => b.split("-")[1] - a.split("-")[1])[0];
 const profile = fs.mkdtempSync(path.join(path.dirname(shot), "chrome-"));
 const phone = +width < 600, height = phone ? 844 : 1000;
 const proc = spawn(process.env.CHROME ?? path.join(cache, build, "chrome-linux64/chrome"), [
