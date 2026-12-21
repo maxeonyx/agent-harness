@@ -44,7 +44,7 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 /// was stored is what is sent, except a message holding an image too large
 /// for the API, which is sent [`shrunk`], and a response holding a server
 /// tool use the provider will not answer, which is sent without it
-/// ([`answerable`]).
+/// ([`answerable`]), and a response with no blocks, which is left out.
 pub fn body(
     call: &ModelCall,
     base: &[(EntryId, &Entry)],
@@ -155,7 +155,14 @@ pub fn body(
 
     out.extend_from_slice(&system);
     out.extend_from_slice(b",\"messages\":[");
-    for (i, ((role, content), mark)) in contents.into_iter().zip(marks).enumerate() {
+    // A response with no blocks (the output limit cut its only one) is
+    // left out: the provider refuses an empty message, and merges the user
+    // messages either side of it.
+    let contents = contents
+        .into_iter()
+        .zip(marks)
+        .filter(|((_, c), _)| c != b"[]");
+    for (i, ((role, content), mark)) in contents.enumerate() {
         if i > 0 {
             out.push(b',');
         }

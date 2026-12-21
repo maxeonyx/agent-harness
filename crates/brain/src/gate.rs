@@ -17,8 +17,9 @@
 //! - **Response**: one short response is streamed ([`Client::ping`]), made
 //!   to use one tool, and that tool use is parsed as a session's would be.
 //!
-//! A refusal the build is to blame for ([`blames_build`]) fails at once;
-//! provider trouble that is not the build's is tried again for a minute.
+//! A refusal the build is to blame for ([`blames_build`]), or a response it
+//! cannot read ([`Ending::recurs`]), fails at once; provider trouble that is
+//! not the build's is tried again for a minute.
 //! Signed out of claude.ai, it asks the provider nothing: each session is
 //! only rendered, and the response waits. The
 //! [scripted](harness_provider::SCRIPTED) model is counted as the newest
@@ -404,13 +405,15 @@ fn response(client: &Client) -> Result<(), String> {
             Ending::Responded { stop, .. } => Tried::Failed(format!(
                 "the response stopped {stop:?}, not to use `{PING}`"
             )),
-            Ending::Failed {
+            ref ending @ Ending::Failed {
                 status: Some(status),
-                message,
+                ref message,
+                unreadable,
                 ..
-            } if blames_build(status) => {
-                Tried::Failed(format!("the provider refuses it, {status}: {message}"))
-            }
+            } if ending.recurs() => Tried::Failed(match unreadable {
+                true => format!("it cannot read the provider's response: {message}"),
+                false => format!("the provider refuses it, {status}: {message}"),
+            }),
             ending => Tried::Trouble(format!("the response ended {ending:?}")),
         },
         Err(e) => trouble(e),
