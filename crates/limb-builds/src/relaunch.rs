@@ -604,13 +604,15 @@ fn check(dir: &Path, next: &[String], copy: &Path, page: bool) -> Result<String,
 /// `db`: each record it skips, by its position and why.
 fn readback(db: &Path) -> Result<Vec<String>, String> {
     let store = Store::read(db).map_err(|e| format!("{}: {e}", db.display()))?;
-    // Folded by this executable's code, which wrote none of its seeds, so
-    // every record is folded.
+    // Every record folded: a scratch brain whose build folds as this one
+    // does leaves seeds this code would otherwise open from. Keyed by this
+    // executable, which wrote none of them, so the refold checks a seed
+    // taken halfway rather than one the scratch brain wrote.
     let build = std::env::current_exe()
         .and_then(std::fs::read)
         .map_err(|e| format!("this executable: {e}"))?;
     let build = BuildId::of(&build).to_string();
-    let (_, opened) = schema::Brain::open(store.replica(), store, &build, Open::Seeded)
+    let (_, opened) = schema::Brain::open(store.replica(), store, &build, Open::Refold)
         .map_err(|e| format!("reading back {}: {e}", db.display()))?;
     Ok(opened
         .divergences

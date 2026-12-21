@@ -21,8 +21,8 @@ pub const SEED_EVERY: u64 = 5_000;
 /// holds what it includes for as long as its schema's [`Durability`] says,
 /// and reopening folds exactly what it holds, following the verdicts it
 /// recorded, so a restart, a relaunch onto a new build, and collection
-/// leave the state the same. A reopening by the build that wrote a
-/// [`Seed`] starts from the newest one and folds only the records after
+/// leave the state the same. A reopening by code that folds as the code
+/// that wrote a [`Seed`] did starts from the newest one and folds only the records after
 /// it, which leaves the same state as folding them all ([`Open::Refold`]
 /// shows it).
 ///
@@ -34,9 +34,9 @@ pub struct Decider<S: Schema, St: Seeds<S>> {
     here: ReplicaId,
     next: u64,
     working: Working<S>,
-    /// The build folding, in the embedding's words: the seeds it writes
+    /// The code folding, in the embedding's words: the seeds it writes
     /// are its, and it opens only from its own.
-    build: String,
+    fold: String,
     storage: St,
 }
 
@@ -57,11 +57,11 @@ struct Working<S: Schema> {
 /// How a decider opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
-    /// From the newest seed its build wrote, folding only the records
+    /// From the newest seed of its fold, folding only the records
     /// after it; from scratch if there is none.
     Seeded,
     /// From scratch, folding every record held, and from a seed too, to
-    /// show the two agree: the newest its build wrote, or else one taken
+    /// show the two agree: the newest of its fold, or else one taken
     /// halfway through the records and read back as a stored one is. If
     /// they disagree, it opens to the refold and says so
     /// ([`Diverged::Seed`]).
@@ -451,7 +451,7 @@ impl<S: Schema> Working<S> {
 }
 
 impl<S: Schema, St: Seeds<S>> Decider<S, St> {
-    /// The decider at `here` for `build`, opening from what `storage`
+    /// The decider at `here` folding as `fold` names, opening from what `storage`
     /// holds as `how` says. A record this build cannot read, or folds
     /// differently from the build that included it, is skipped and
     /// returned, for the embedding to surface, as is a seed that does not
@@ -459,13 +459,13 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
     pub fn open(
         here: ReplicaId,
         storage: St,
-        build: &str,
+        fold: &str,
         how: Open,
     ) -> Result<(Self, Opened<S::Refusal>), St::Error> {
         let mut divergences = Vec::new();
         // A seed is a cache of the records: whatever keeps it from loading,
         // the records are folded instead.
-        let seed = match storage.newest(build) {
+        let seed = match storage.newest(fold) {
             Ok(seed) => seed,
             Err(why) => {
                 let why = format!("it does not load: {why:?}");
@@ -500,12 +500,12 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
                 seed: Some(n),
                 folded,
             };
-            let build = build.to_owned();
+            let fold = fold.to_owned();
             let decider = Decider {
                 here,
                 next,
                 working,
-                build,
+                fold,
                 storage,
             };
             return Ok((decider, opened));
@@ -549,12 +549,12 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
             seed,
             folded: own.len(),
         };
-        let build = build.to_owned();
+        let fold = fold.to_owned();
         let decider = Decider {
             here,
             next,
             working,
-            build,
+            fold,
             storage,
         };
         Ok((decider, opened))
@@ -656,7 +656,7 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
         let bytes = encode(&self.working).map_err(|e| format!("its state does not encode: {e}"))?;
         let seed = Seed {
             n,
-            build: self.build.clone(),
+            fold: self.fold.clone(),
             bytes,
         };
         (self.storage.commit_seeded(&[], &[], &seed)).map_err(|e| format!("storing it: {e}"))
@@ -752,7 +752,7 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
             Some(bytes) => {
                 let seed = Seed {
                     n,
-                    build: self.build.clone(),
+                    fold: self.fold.clone(),
                     bytes,
                 };
                 self.storage.commit_seeded(put, &plan.drop, &seed)?;

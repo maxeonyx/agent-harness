@@ -88,6 +88,11 @@ CREATE TABLE value (
 ) STRICT;
 ";
 
+// A seed's `build` is its `fold` ([`Seed::fold`]): a build of the brain
+// before fold ids wrote its own build id there, and one after writes its
+// fold id. The column keeps its name so the builds before still read their
+// own seeds and keep the newest of the other kind, which makes the move to
+// fold ids two-way.
 const SEED: &str = "
 CREATE TABLE IF NOT EXISTS seed (
     n INTEGER PRIMARY KEY CHECK (n > 0),
@@ -302,12 +307,12 @@ impl Store {
         if let Some(seed) = seed {
             tx.execute(
                 "INSERT INTO seed (n, build, digest, state) VALUES (?, ?, ?, ?)",
-                params![seed.n, seed.build, ValueId::of(&seed.bytes).0.0, seed.bytes],
+                params![seed.n, seed.fold, ValueId::of(&seed.bytes).0.0, seed.bytes],
             )?;
             tx.execute(
                 "DELETE FROM seed WHERE n < ? AND n NOT IN \
                  (SELECT max(n) FROM seed WHERE build != ? GROUP BY build ORDER BY max(n) DESC LIMIT 1)",
-                params![seed.n, seed.build],
+                params![seed.n, seed.fold],
             )?;
         }
         tx.commit()?;
@@ -329,7 +334,7 @@ impl Storage<Harness> for Store {
 }
 
 impl Seeds<Harness> for Store {
-    fn newest(&self, build: &str) -> Result<Option<Seed>, Error> {
+    fn newest(&self, fold: &str) -> Result<Option<Seed>, Error> {
         // A file only ever opened read-only by builds with seeds has none.
         let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
         if self
@@ -343,7 +348,7 @@ impl Seeds<Harness> for Store {
         let newest = "SELECT n, digest, state FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
         let Some((n, digest, bytes)) = self
             .db
-            .query_row(newest, [build], |row| {
+            .query_row(newest, [fold], |row| {
                 Ok((
                     row.get::<_, u64>(0)?,
                     row.get::<_, Vec<u8>>(1)?,
@@ -359,7 +364,7 @@ impl Seeds<Harness> for Store {
         }
         Ok(Some(Seed {
             n,
-            build: build.to_owned(),
+            fold: fold.to_owned(),
             bytes,
         }))
     }

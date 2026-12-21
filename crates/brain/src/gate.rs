@@ -53,7 +53,7 @@ use harness_runtime::Cancel;
 use harness_store::Store;
 use harness_substrate::{Diverged, Open, Opened};
 
-use crate::brain::{Next, Opening, next, now, own_build};
+use crate::brain::{Next, Opening, next, now, own_fold};
 use crate::roles;
 
 /// How long provider trouble that is not the build's is tried again for.
@@ -174,28 +174,29 @@ fn fold(
     Ok((decider, skipped))
 }
 
-/// The brain of this build on `store`, opened as `how` says, saying how
-/// it opened and how long that took.
+/// The brain of this build on `store`, opened as `how` says from the seeds
+/// of its fold id, saying how it opened, by which fold id, and how long
+/// that took.
 pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Refusal>), String> {
-    let build = own_build()?.to_string();
+    let fold = own_fold().to_string();
     let started = Instant::now();
-    let (decider, opened) = schema::Brain::open(store.replica(), store, &build, how)
+    let (decider, opened) = schema::Brain::open(store.replica(), store, &fold, how)
         .map_err(|e| format!("the database reads: {e}"))?;
     let took = started.elapsed().as_secs_f64();
     let folded = opened.folded;
     match (how, opened.seed) {
-        (Open::Seeded, Some(n)) => {
-            outln!(
-                "fold: opened from the seed at {n}, folding {folded} records after it, in {took:.1}s"
-            )
-        }
-        (Open::Seeded, None) => {
-            outln!("fold: folded all {folded} records, with no seed, in {took:.1}s")
-        }
-        (Open::Refold, Some(n)) => {
-            outln!("fold: folded all {folded} records, and from the seed at {n}, in {took:.1}s")
-        }
-        (Open::Refold, None) => outln!("fold: folded all {folded} records in {took:.1}s"),
+        (Open::Seeded, Some(n)) => outln!(
+            "fold: opened from fold {fold}'s seed at {n}, folding {folded} records after it, in {took:.1}s"
+        ),
+        (Open::Seeded, None) => outln!(
+            "fold: folded all {folded} records, with no seed of fold {fold}, in {took:.1}s"
+        ),
+        (Open::Refold, Some(n)) => outln!(
+            "fold: folded all {folded} records, and from fold {fold}'s seed at {n}, in {took:.1}s"
+        ),
+        (Open::Refold, None) => outln!(
+            "fold: folded all {folded} records, with no seed of fold {fold}, in {took:.1}s"
+        ),
     }
     Ok((decider, opened))
 }

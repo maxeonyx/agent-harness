@@ -30,30 +30,31 @@ pub trait Storage<S: Schema> {
 /// is what folding every record up to `n` gives, so a seed can always be
 /// rebuilt from the records and dropped for a newer one. It is stored in the
 /// same commit as its record, so it is never ahead of the records and the
-/// records after `n` are exactly what it lacks. Only the build that wrote
-/// it reads it: another build may fold the same records differently, and
-/// refolds them.
+/// records after `n` are exactly what it lacks. Only code that folds as the
+/// code that wrote it does reads it: other code may fold the same records
+/// differently, and refolds them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seed {
     /// The decider's own record it is the state as of.
     pub n: u64,
-    /// The build that folded it, in the embedding's words.
-    pub build: String,
+    /// The code that folded it, in the embedding's words: what it may be
+    /// read by.
+    pub fold: String,
     /// The working state, as the decider encodes it.
     pub bytes: Vec<u8>,
 }
 
 /// Storage a decider opens from: its records, and seeds of its state.
 pub trait Seeds<S: Schema>: Storage<S> {
-    /// The newest seed `build` wrote, if any.
-    fn newest(&self, build: &str) -> Result<Option<Seed>, Self::Error>;
+    /// The newest seed of `fold`, if any.
+    fn newest(&self, fold: &str) -> Result<Option<Seed>, Self::Error>;
 
     /// The records of `after`'s replica after it, and the records they
     /// include, in any order.
     fn after(&self, after: Time) -> Result<Vec<Record<S>>, Self::Error>;
 
     /// [`Storage::commit`], keeping `seed` in the same transaction, in place
-    /// of every seed but the newest of one other build: the build it may go
+    /// of every seed but the newest of one other fold: the code it may go
     /// back to.
     fn commit_seeded(
         &mut self,
@@ -107,9 +108,9 @@ impl<S: Schema> Storage<S> for Memory<S> {
 }
 
 impl<S: Schema> Seeds<S> for Memory<S> {
-    fn newest(&self, build: &str) -> Result<Option<Seed>, Infallible> {
+    fn newest(&self, fold: &str) -> Result<Option<Seed>, Infallible> {
         Ok((self.seeds.iter().rev())
-            .find(|s| s.build == build)
+            .find(|s| s.fold == fold)
             .cloned())
     }
 
@@ -132,7 +133,7 @@ impl<S: Schema> Seeds<S> for Memory<S> {
         seed: &Seed,
     ) -> Result<(), Infallible> {
         self.commit(put, drop)?;
-        let other = (self.seeds.iter().rev()).find(|s| s.build != seed.build);
+        let other = (self.seeds.iter().rev()).find(|s| s.fold != seed.fold);
         self.seeds = other.cloned().into_iter().chain([seed.clone()]).collect();
         Ok(())
     }

@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use harness_core::build::{BuildId, Launch, Launched};
+use harness_core::build::{BuildId, FoldId, Launch, Launched};
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Message, Note, Rendered, Role, Span};
 use harness_core::delivery::{Content, Delivery, Prompt};
@@ -2614,6 +2614,12 @@ pub fn browser(word: &str) -> Result<Offer, String> {
         }
     };
     Ok(offer(set, &config.to_string()))
+}
+
+/// The code this brain folds records with: its seeds are keyed by it.
+pub fn own_fold() -> FoldId {
+    (env!("HARNESS_FOLD").parse())
+        .expect("build.rs sets HARNESS_FOLD to a BLAKE3 digest's hex, which parses")
 }
 
 /// The build of this brain's own executable.
