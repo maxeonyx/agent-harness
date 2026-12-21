@@ -577,7 +577,7 @@ async function escape(t, probe) {
   await key("keyUp");
   let closed = false;
   for (const end = Date.now() + 5000; !closed && Date.now() < end; await wait(250)) closed = await evaluate(t.S, "document.querySelector('#panel').hidden");
-  budget("escape-unclosed", closed ? 0 : 1, "", 0);
+  budget("escape-unclosed", closed ? 0 : 1, "cards", 0);
 }
 
 // Hides the tab as a phone or another window does, and shows it again:
