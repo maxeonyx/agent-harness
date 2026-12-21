@@ -12,8 +12,8 @@
 #
 # TASK is the task statement the PR's author was given. The reviewer runs on
 # Sonnet at its role's effort, not low: at low it judges the demo by reading
-# it and skips running it on the two builds. The brain runs on
-# the stored build of the commit this clone grew from, with this clone's
+# it and skips running it on the two builds. The brain runs on main's newest
+# stored build that this clone grew from, with this clone's
 # roles, on the machine's claude.ai login; the reviewer's clone is
 # target/review. It leaves the brain serving: `node dev/drive.mjs down
 # --brain review` ends it.
@@ -27,7 +27,14 @@ dir=$PWD/target/review
 git -C "$dir" fetch -q origin main
 git -C "$dir" fetch -q origin "pull/$pr/head"
 git -C "$dir" checkout -q --detach FETCH_HEAD
-build=${HARNESS_BUILD:-$(dev/build --stored "$(git merge-base HEAD origin/main)")}
+# The brain's build: the newest stored one on main this clone grew from (CI
+# builds no docs-only commit).
+build=${HARNESS_BUILD:-}
+for c in $(git rev-list --first-parent -n 20 "$(git merge-base HEAD origin/main)"); do
+  [ -n "$build" ] && break
+  out=$(dev/build --stored "$c" 2>/dev/null) && build=${out##*$'\n'}
+done
+[ -n "$build" ] || { echo "review: no stored build among main's 20 commits before this clone's merge base" >&2; exit 1; }
 drive down --wipe
 drive up "${MODEL:-sonnet}" --build "$build" --roles "$PWD/roles"
 chat=$(drive chat reviewer "$dir" "Review https://github.com/maxeonyx/agent-harness/pull/$pr, whatever its state. Your clone is checked out at its head. Review it afresh, as if no review were on it, and post your own verdict.
