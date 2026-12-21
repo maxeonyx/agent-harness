@@ -1,8 +1,9 @@
 //! A page in a headless browser of its own, opened at one address after
 //! another, and what is wrong at each: an exception it throws, or a
-//! control with no name assistive technology can read out. How a
-//! relaunch's rehearsal shows that the new build's page runs on real state
-//! ([`harness_core::build::Pathway::Page`]).
+//! control with no name assistive technology can read out; and how big it
+//! is there: its DOM, its accessibility tree, and the longest its thread
+//! was held getting there. How a relaunch's rehearsal shows that the new
+//! build's page runs on real state ([`harness_core::build::Pathway::Page`]).
 //!
 //! What fails is either the page's, which [`Page::open`] says as what is
 //! wrong there, or a browser that does not start or answer, which is an
@@ -34,6 +35,22 @@ const QUIET: Duration = Duration::from_millis(500);
 const SETTLE: Duration = Duration::from_secs(10);
 /// The most controls with no name described at one address.
 const DESCRIBED: usize = 10;
+/// Run in each document the page loads, before its own scripts: keeps the
+/// longest task the browser reports (`longtask`, those over 50 ms), which
+/// [`MEASURE`] reads and resets.
+const HELD: &str = "globalThis.__harnessHeld = 0;
+  new PerformanceObserver((list) => {
+    for (const task of list.getEntries()) globalThis.__harnessHeld = Math.max(globalThis.__harnessHeld, task.duration);
+  }).observe({ type: 'longtask', buffered: true });";
+/// The page's DOM nodes, and the longest task since the last reading, in
+/// milliseconds.
+const MEASURE: &str = "(() => {
+  let nodes = 0;
+  for (const walk = document.createTreeWalker(document, NodeFilter.SHOW_ALL); walk.nextNode(); ) nodes++;
+  const held = globalThis.__harnessHeld ?? 0;
+  globalThis.__harnessHeld = 0;
+  return { nodes, held };
+})()";
 
 /// The roles of what Max can operate, each of which needs a name: the
 /// list `dev/drive.mjs` checks every demo's page against too.
@@ -55,6 +72,21 @@ pub struct Page {
     loads: Receiver<()>,
     // Dropped after the connection, so the browser closes first.
     _browser: Browser,
+}
+
+/// What a page showed at an address.
+pub struct Opened {
+    /// Each exception it threw since the last address, and each control
+    /// with no accessible name.
+    pub wrong: Vec<String>,
+    /// The nodes in its document, once settled.
+    pub nodes: u64,
+    /// The size of its accessibility tree as the browser sends it, in bytes.
+    pub tree_bytes: usize,
+    /// The longest task that held its thread since the last address, zero
+    /// when none took over 50 ms. A time, so it depends on how loaded the
+    /// machine is.
+    pub held: Duration,
 }
 
 /// What the page did, as its events said.
@@ -169,6 +201,12 @@ impl Page {
                 WITHIN,
             )?;
         }
+        cdp.call(
+            session.as_deref(),
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": HELD }),
+            WITHIN,
+        )?;
         Ok(Page {
             cdp,
             session,
@@ -179,15 +217,19 @@ impl Page {
     }
 
     /// Go to `url`, as a link does (a new fragment of the same page moves
-    /// within it), let the page settle, and say what is wrong there: each
-    /// exception it threw since the last address, and each control with no
-    /// accessible name. Or which command to the browser failed, when one
-    /// did, which says nothing sure of the page.
-    pub fn open(&self, url: &str) -> Result<Vec<String>, String> {
+    /// within it), let the page settle, and say what it showed there
+    /// ([`Opened`]). Or which command to the browser failed, when one did,
+    /// which says nothing sure of the page.
+    pub fn open(&self, url: &str) -> Result<Opened, String> {
         while self.loads.try_recv().is_ok() {}
         let navigated = self.call("Page.navigate", json!({"url": url}))?;
         if let Some(error) = navigated["errorText"].as_str() {
-            return Ok(vec![format!("did not load: {error}")]);
+            return Ok(Opened {
+                wrong: vec![format!("did not load: {error}")],
+                nodes: 0,
+                tree_bytes: 0,
+                held: Duration::ZERO,
+            });
         }
         // Only a load of a new document has a loader.
         if navigated.get("loaderId").is_some() && self.loads.recv_timeout(WITHIN).is_err() {
@@ -197,12 +239,25 @@ impl Page {
             ));
         }
         self.settle();
+        let (nodes, held) = match self.eval(MEASURE)? {
+            Ok(measured) => (
+                measured["nodes"].as_u64().unwrap_or_default(),
+                Duration::from_secs_f64(measured["held"].as_f64().unwrap_or_default() / 1000.0),
+            ),
+            Err(thrown) => return Err(format!("measuring the page: {thrown}")),
+        };
+        let tree = self.call("Accessibility.getFullAXTree", json!({}))?;
         let mut wrong: Vec<String> = std::mem::take(&mut crate::lock(&self.seen).thrown)
             .into_iter()
             .map(|thrown| format!("threw: {thrown}"))
             .collect();
-        wrong.extend(self.nameless()?);
-        Ok(wrong)
+        wrong.extend(self.nameless(&tree));
+        Ok(Opened {
+            wrong,
+            nodes,
+            tree_bytes: tree.to_string().len(),
+            held,
+        })
     }
 
     /// The value of the JS `expression` in the page, a promise's once it
@@ -232,11 +287,9 @@ impl Page {
         }
     }
 
-    /// Each control on the page with no name assistive technology can read
-    /// out, the first few with their HTML; or which command to the browser
-    /// failed.
-    fn nameless(&self) -> Result<Vec<String>, String> {
-        let tree = self.call("Accessibility.getFullAXTree", json!({}))?;
+    /// Each control in the accessibility tree `tree` with no name assistive
+    /// technology can read out, the first few with their HTML.
+    fn nameless(&self, tree: &Json) -> Vec<String> {
         let nameless: Vec<&Json> = tree["nodes"]
             .as_array()
             .map(Vec::as_slice)
@@ -261,7 +314,7 @@ impl Page {
         if let Some(more) = nameless.len().checked_sub(DESCRIBED).filter(|m| *m > 0) {
             wrong.push(format!("{more} more controls with no accessible name"));
         }
-        Ok(wrong)
+        wrong
     }
 
     /// The start of an accessibility node's element's HTML, or why not:

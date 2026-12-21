@@ -90,6 +90,8 @@ One demo, `demos/soak` (T14), runs two ways, split by what they measure. Max, 29
 - **Quick, per PR, minutes.** A short scripted run at today's shape (the long run grows to ten times it: building 10× takes today's brain tens of minutes at one core, since each fold derives every row, so quick moves to 10× once V6 limits derivation), asserting the budgets that are counts: bytes, wakeups, layouts per change, DOM writes per update, blocks recomposed and nodes moved per append, rows equal to a fresh tab's, text resent, ranges joining up. Counts don't depend on how fast or loaded the machine is, so the run doesn't flake, needs no phone profile, and can be capped hard: the reviewer runs it once, on the PR's build, in `harness-soak.slice` (inside `harness.slice`) at one core (`CPUQuota=100%`) and idle IO, like the long run, with its browser in the same slice (Chromium has no session bus there, over which it would move itself out to `app.slice`). The cap costs only wall time. A breach fails the verdict.
 - **Long, after merge, hours.** The budgets that are times and memory: latency percentiles, the longest task, heap and renderer memory flat over 8 h, on the phone profile. It runs on `main` once a version's PRs are in, never on the PR path, one run at a time, at no more than one core (`CPUQuota=100%`) and idle IO, so Max's machine stays responsive. A breach is a todo item for the version that set the budget.
 
+Beside the soak's, the deploy rehearsal holds one count budget on each machine's own database: each address its page opens (`look` in `crates/limb-builds`, [dev-loop 3.4](dev-loop.md)) holds at most 30,000 DOM nodes, so a page that draws far more than it shows on Max's biggest projects is refused before it deploys, on any machine's load. A breach refuses the build.
+
 How checks run is the dev-loop design's (branch `MC-dev-loop`). This plan needs three things from it rather than building its own: the gate that runs a PR's declared checks and records the result against its commit; a slot that caps the CPU and IO of the quick checks and the long runs alike, so neither starves Max's machine; and budget numbers kept by commit, so a slope shows before it hurts. Until it supplies them, the reviewer runs the quick check by hand, and the long run is started by hand once per version.
 
 ## Versions
@@ -181,7 +183,7 @@ Today a boot carries 3.1 MB, and the rows, the Hold, memory and layout grow with
 
 ## Budgets
 
-At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten agents streaming at once), the times on the phone profile. Each holds from its version on. "Quick" budgets are counts, asserted per PR; "long" ones are times and memory, from the long run.
+At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten agents streaming at once), the times on the phone profile. Each holds from its version on. "Quick" budgets are counts, asserted per PR; "long" ones are times and memory, from the long run; "rehearsal" ones are counts on each machine's own data, before each deploy.
 
 | What | Budget | From | Check |
 |---|---|---|---|
@@ -209,6 +211,7 @@ At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten a
 | The same chat | first screen < 100 ms after its bytes; heap grows < 10 MB wherever scrolled | V5 | long |
 | A page added or dropped in the log | the text at the view's top moves < 1 px | V5 | quick |
 | A week of history | adds < 10% to boot bytes, rows and memory | V6 | quick |
+| Any address of the page on real data: the map and each live chat of a copy of the machine's database | < 30,000 DOM nodes once settled (under 5,000 on work on 22 Dec); its biggest accessibility tree and longest task reported | V5 | rehearsal |
 | 8 h at 10× | renderer footprint < 150 MB (345-390 MB today): V8 in every isolate < 40 (76-106), Blink's object heap committed < 2× live (101 for 10), malloc and PartitionAlloc < 60 together (100-130), wasm < 20 (16); its tiles and WebGL in the GPU process < 50 (52-120); each flat within 10% | V6 | long |
 
 ## What changes for Max, and how what he relies on is kept

@@ -331,9 +331,10 @@ pub enum Pathway {
     Serve,
     /// The rehearsal's: the page, served over the copy, opens in headless
     /// Chrome at its map and at each live chat, with no exception, no page
-    /// error in the brain's log, and no control without an accessible
-    /// name. A page that breaks on real state leaves Max unable to see or
-    /// steer.
+    /// error in the brain's log, no control without an accessible name,
+    /// and no more DOM nodes at any of them than a count the rehearsal
+    /// sets. A page that breaks on real state, or holds its thread drawing
+    /// far more than it shows, leaves Max unable to see or steer.
     Page,
     /// The rehearsal's: a scratch brain of the new build, on the scripted
     /// model and a fresh database, makes a full round trip through the

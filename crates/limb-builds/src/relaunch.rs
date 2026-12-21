@@ -35,7 +35,7 @@
 //!
 //! ```mermaid
 //! flowchart TD
-//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error or control without a name;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
+//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error, control without a name<br/>or more than 30k DOM nodes;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
 //!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
 //!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
 //!   T -->|"B's process ends; or A has not started B 330 s after the signal,<br/>or B has not opened 10 min after it started (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
@@ -96,6 +96,14 @@ const ROUND_TRIP: Duration = Duration::from_secs(90);
 const PAGE: Duration = Duration::from_secs(3 * 60);
 /// The most of what is wrong with a page that a refusal lists.
 const LISTED: usize = 20;
+/// The most DOM nodes the rehearsal's page may hold at any address it
+/// opens: a count, so it reads alike on a loaded machine and an idle one,
+/// where how long its thread was held does not. On work's database on
+/// 22 Dec, cf6435b's map held 2.5k and its five live chats 3.3k to 4.6k;
+/// 9f95ece, whose page drew a chat's whole history and held its thread
+/// for about 10 s, held 128k in Information management design. 30k sits
+/// about midway between the two by ratio, 6 times today's biggest chat.
+const NODES: u64 = 30_000;
 /// How often a stage looks at the unit.
 const EVERY: Duration = Duration::from_millis(500);
 
@@ -625,9 +633,21 @@ fn check(
             ),
         }
     );
+    let (nodes, tree, held) = (&looked.nodes, &looked.tree_bytes, &looked.held);
+    let measured = format!(
+        "at most {} DOM nodes (the limit is {NODES}), {}; an accessibility tree of at most {:.1} MB, {}; {}",
+        nodes.0,
+        nodes.1,
+        tree.0 as f64 / 1e6,
+        tree.1,
+        match held.0.as_millis() {
+            0 => "no task over 50 ms".to_owned(),
+            ms => format!("a longest task of {ms} ms, {}", held.1),
+        }
+    );
     if looked.wrong.is_empty() {
         say(&format!(
-            "{pathway}: {commit}'s page {opened}: no exception, page error or control without a name"
+            "{pathway}: {commit}'s page {opened}: no exception, page error or control without a name; {measured}"
         ));
         return Ok(said);
     }
@@ -637,17 +657,21 @@ fn check(
         looked.wrong.push(format!("and {more} more"));
     }
     Err(format!(
-        "{pathway}: {commit}'s page is bad: {opened}, served read-only on a copy of the database, and:\n  {}",
+        "{pathway}: {commit}'s page is bad: {opened}, served read-only on a copy of the database, and:\n  {}\n{measured}",
         looked.wrong.join("\n  ")
     ))
 }
 
-/// What the rehearsal's page showed: what is wrong, each with where, and
-/// how many live chats it opened of how many.
+/// What the rehearsal's page showed: what is wrong, each with where; how
+/// many live chats it opened of how many; and at which address it was
+/// biggest, by each measure, with where.
 struct Looked {
     wrong: Vec<String>,
     opened: usize,
     live: usize,
+    nodes: (u64, String),
+    tree_bytes: (usize, String),
+    held: (Duration, String),
 }
 
 /// The live chats of the page's own view (`/view`): each task row with no
@@ -661,19 +685,39 @@ const LIVE: &str = r#"fetch("/view")
 
 /// Open the page at `url` in headless Chrome, at its map and then at each
 /// live chat, most recently active first, for as long as [`PAGE`] allows:
-/// what is wrong there, each thing once, with where it was first seen. Or
-/// why this machine can't run the browser now, or a command to it failed,
-/// which says nothing sure of the build.
+/// what is wrong there, each thing once, with where it was first seen, an
+/// address over [`NODES`] included, and its biggest. Or why this machine
+/// can't run the browser now, or a command to it failed, which says
+/// nothing sure of the build.
 fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String> {
     let page = harness_limb_browser::Page::launch(profile)?;
     let started = Instant::now();
     let mut wrong: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut note = |at: &str, found: Vec<String>| {
+    let mut nodes = (0, String::new());
+    let mut tree_bytes = (0, String::new());
+    let mut held = (Duration::ZERO, String::new());
+    let mut note = |at: &str, opened: harness_limb_browser::Opened| {
+        let mut found = opened.wrong;
+        if opened.nodes > NODES {
+            found.push(format!(
+                "{} DOM nodes, over the rehearsal's limit of {NODES}",
+                opened.nodes
+            ));
+        }
         for found in found {
             if seen.insert(found.clone()) {
                 wrong.push(format!("{at}: {found}"));
             }
+        }
+        if opened.nodes > nodes.0 {
+            nodes = (opened.nodes, at.to_owned());
+        }
+        if opened.tree_bytes > tree_bytes.0 {
+            tree_bytes = (opened.tree_bytes, at.to_owned());
+        }
+        if opened.held > held.0 {
+            held = (opened.held, at.to_owned());
         }
     };
     // A command that failed says why: one not answered in time is a machine
@@ -688,14 +732,11 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
     let listed = page
         .eval(LIVE)
         .map_err(|why| failed("listing its live chats", why))?;
-    let live: Vec<(String, String)> = match listed.and_then(|live| {
+    let (live, unlisted): (Vec<(String, String)>, _) = match listed.and_then(|live| {
         serde_json::from_value(live).map_err(|e| format!("its /view's live chats: {e}"))
     }) {
-        Ok(live) => live,
-        Err(why) => {
-            note("listing its live chats", vec![why]);
-            Vec::new()
-        }
+        Ok(live) => (live, None),
+        Err(why) => (Vec::new(), Some(format!("listing its live chats: {why}"))),
     };
     say(&format!(
         "{}: opening each of its {} live chats in the page",
@@ -717,10 +758,14 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
         note(&at, found);
         opened += 1;
     }
+    wrong.extend(unlisted);
     Ok(Looked {
         wrong,
         opened,
         live: live.len(),
+        nodes,
+        tree_bytes,
+        held,
     })
 }
 
