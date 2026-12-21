@@ -1,4 +1,4 @@
-import { $, el, lerp, nextFrame, panel, phone, reduced, windowSize } from "./base.js";
+import { $, el, fail, lerp, nextFrame, panel, phone, reduced, windowSize } from "./base.js";
 import { byId, centre, graph, legsOf, look, positions, shown, view } from "./map.js";
 import { blobs, chrome, chromeChanged, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
@@ -306,9 +306,9 @@ function moves() {
   return by;
 }
 // A node's dot, or a new chat's point: what a card opens from and closes to.
-export function dotRect(id) {
+// `p` is where the node is: where it is shown, if not given.
+export function dotRect(id, p = shown.get(id) || positions.get(id)) {
   if (id === NEW) { const p = newPoint || centrePoint(); return { x: p.x - 10, y: p.y - 14, w: 20, h: 20 }; }
-  const p = shown.get(id) || positions.get(id);
   if (!p) return null;
   if (p.card) return { x: p.x, y: p.y, w: p.w, h: p.h };
   const c = centre(p);
@@ -343,8 +343,8 @@ function sizeCard({ W, H }) {
   sized = { W, H };
   panel.style.width = `${W}px`; panel.style.height = `${H}px`;
 }
-// The card's transform to show at `r` on the screen.
-const cardAt = (r) => `translate3d(${r.x}px, ${r.y}px, 0) scale(${r.w / sized.W})`;
+// The transform that shows a card `W` wide at `r` on the screen.
+const cardAt = (r, W = sized.W) => `translate3d(${r.x}px, ${r.y}px, 0) scale(${r.w / W})`;
 const onScreen = (r, c) => ({ x: Math.round(c.x) + r.x * c.k, y: Math.round(c.y) + r.y * c.k, w: r.w * c.k, h: r.h * c.k });
 const inWorld = (s, c) => ({ x: (s.x - Math.round(c.x)) / c.k, y: (s.y - Math.round(c.y)) / c.k, w: s.w / c.k, h: s.h / c.k });
 // The card where it is, unless the browser is moving it (`carry`).
@@ -359,16 +359,45 @@ function placeCard() {
 // grows out of a dot and shrinks into one, faint while it is as small.
 // Returns what ends it.
 const DOT = 40;  // px
-function carry(s0, s1, T, t0) {
+function motion(s0, s1, W = sized.W) {
   const small = (r) => r.w <= DOT;
   /** @type {Keyframe[]} */
-  const frames = [{ transform: cardAt(s0) }, { transform: cardAt(s1) }];
-  if (small(s0)) frames.splice(0, 1, { transform: cardAt(s0), opacity: 0 }, { opacity: 1, offset: .2 });
-  if (small(s1)) frames.splice(-1, 1, { opacity: 1, offset: .8 }, { transform: cardAt(s1), opacity: 0 });
-  const a = carried = panel.animate(frames, { duration: T, easing: EASE_OUT, fill: "both" });
+  const frames = [{ transform: cardAt(s0, W) }, { transform: cardAt(s1, W) }];
+  if (small(s0)) frames.splice(0, 1, { transform: cardAt(s0, W), opacity: 0 }, { opacity: 1, offset: .2 });
+  if (small(s1)) frames.splice(-1, 1, { opacity: 1, offset: .8 }, { transform: cardAt(s1, W), opacity: 0 });
+  return frames;
+}
+function carry(s0, s1, T, t0) {
+  const a = carried = panel.animate(motion(s0, s1), { duration: T, easing: EASE_OUT, fill: "both" });
   a.startTime = t0;
   return () => { a.cancel(); if (carried === a) carried = null; };
 }
+// The open card, task `id`'s, lets go as `open` opens the next in its place:
+// as that one grows out of its node, this one shrinks into its own, where
+// the flight takes it, in the time a close takes. There is one card, so what
+// shrinks is a picture of it the browser takes as it leaves (a view
+// transition), over everything, that nothing touches; another taken ends
+// it. A browser that takes none, or can't in LATE, opens the next all the same.
+export async function depart(id, open) {
+  if (!document.startViewTransition || reduced() || document.hidden) return open();
+  const s0 = onScreen(cardShown, cam), { W } = sized;
+  panel.style.viewTransitionName = "leaving";
+  const taken = document.startViewTransition(() => {
+    clearTimeout(late);
+    panel.style.viewTransitionName = "";
+    open();
+  });
+  const late = setTimeout(() => taken.skipTransition(), LATE);
+  taken.ready.then(() => {
+    const p = dotRect(id, target(id)), s1 = p ? onScreen(p, flight?.to ?? cam) : { x: s0.x + s0.w / 2 - 10, y: s0.y, w: 20, h: 20 };
+    const a = document.documentElement.animate(motion(s0, atEdge(s1), W), { duration: 200, easing: EASE_OUT, fill: "both", pseudoElement: "::view-transition-group(leaving)" });
+    taken.finished.then(() => a.cancel());
+  }).catch((e) => { if (e.name !== "AbortError" && e.name !== "TimeoutError") fail("closing a card as another opens", e); });
+  await taken.updateCallbackDone;
+}
+// A dot off the screen, just past its edge the same way: a card comes from
+// there and goes there, however far off its node is.
+const atEdge = (r) => r.w > DOT ? r : { ...r, x: Math.max(-DOT, Math.min(windowSize.w, r.x)), y: Math.max(-DOT, Math.min(windowSize.h, r.y)) };
 const lerpRect = (a, b, e) => ({ x: lerp(a.x, b.x, e), y: lerp(a.y, b.y, e), w: lerp(a.w, b.w, e), h: lerp(a.h, b.h, e) });
 // When the card would sit under the floating controls, those at the right
 // hide, and the usage and the build at the left join the card's bottom bar.
@@ -561,7 +590,7 @@ function settle() {
 // It resolves to whether it landed.
 let flight = null;
 export async function fly(to, opts) {
-  const f = { cut: false };
+  const f = { cut: false, to };
   flight = f;
   f.landed = glide(to, { ...opts, strong: true });
   await f.landed;
@@ -594,7 +623,7 @@ export function glide(to = null, { T = 240, cardFrom, cardTo, strong = false } =
     const f = from.get(id);
     if (!f || f.x !== p.x || f.y !== p.y || f.w !== p.w || f.h !== p.h || f.top !== p.top || f.card !== p.card) moving.set(id, [f ?? p, p]);
   }
-  const s0 = r0 && r1 && onScreen(r0, c0), s1 = s0 && onScreen(r1, to ?? c0), t0 = performance.now();
+  const s0 = r0 && r1 && atEdge(onScreen(r0, c0)), s1 = s0 && atEdge(onScreen(r1, to ?? c0)), t0 = performance.now();
   T = reduced() || document.hidden ? 0 : T;
   const land = T && s0 && (Math.abs(s0.x - s1.x) > .5 || Math.abs(s0.y - s1.y) > .5 || Math.abs(s0.w - s1.w) > .5) ? carry(s0, s1, T, t0) : undefined;
   return animate("glide", T, (e) => {

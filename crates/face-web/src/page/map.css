@@ -23,6 +23,12 @@
      so the camera moves it without drawing it again; while the zoom changes,
      the hint has the browser scale the picture rather than draw it again. */
   #map.zooming :is(#grid, #under, #world, #panel) { will-change: transform; }
+  /* The one picture the browser takes is of a card that leaves as another
+     opens (`depart`, camera.js), and only camera.js moves it. */
+  :root { view-transition-name: none; }
+  ::view-transition { pointer-events: none; }
+  ::view-transition-group(leaving), ::view-transition-old(leaving) { animation: none; }
+  ::view-transition-group(leaving) { transform-origin: 0 0; }
   #nodes { user-select: none; -webkit-user-select: none; }
   #edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
   #empty { position: fixed; inset: 0; display: grid; place-content: center; color: var(--faint); font: 16px var(--serif); pointer-events: none; }

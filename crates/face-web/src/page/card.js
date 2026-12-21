@@ -2,7 +2,7 @@ import { mount, unmount } from "svelte";
 import { $, fail, leafEl, logEl, nextFrame, panel } from "./base.js";
 import { act, can, digest, focusMoved } from "./tab.js";
 import { byId, parentOf, view } from "./map.js";
-import { cam, camFor, cardRect, cardShown, closing, coverCheck, cutFlight, dotRect, fly, framed, framing, heldAt, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
+import { cam, camFor, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
@@ -79,16 +79,15 @@ export const wanted = () => (openId && openId !== NEW ? openId : TASK.test(pendi
 
 async function transition(to, entry, stays) {
   // One he turned back to opens again from where it got to.
-  if (halfClosed && halfClosed !== to) shut();
-  halfClosed = null;
+  if (halfClosed && halfClosed !== to) { shut(); halfClosed = null; }
   if (pendingOpen && pendingOpen.id !== to) { pendingOpen = null; focusMoved(); }
   // Already open: to that entry, or to its end.
   if (to === openId) { if (to && logState) { if (entry) logState.at = entry; else logState.follow = true; renderPanel(); } return; }
   if (to && (!view || (!byId[to] && to !== NEW))) { pendingOpen = { id: to, at: entry, stays }; if (!openId) saved = null; focusMoved(); return; }
   const from = openId;
-  if (from) leave();
   hideTip();
   if (!to) {
+    leave();
     // Back to the map as it was: framing all of it, or where Max left it.
     const back = saved?.framed ? framing() : saved?.cam;
     setFramed(!!saved?.framed);
@@ -102,31 +101,15 @@ async function transition(to, entry, stays) {
     render();
     return;
   }
-  if (!saved) saved = { cam: { ...cam }, framed };
-  const was = cardShown, keep = stays && was;
-  openId = to;
-  focusMoved();
-  // The click's own task only starts the flight, with the card's paper: what
-  // it holds is built a piece a frame as it flies, and its log drawn once it
-  // has landed. A new chat's is built first: it is as tall as what it holds.
-  panel.hidden = false;
-  clearPanel(to, entry);
-  if (to === NEW) fillPanel(to);
-  setSeam(seamFor(to));
-  if (!seam) { openId = null; focusMoved(); panel.hidden = true; return; }
-  const r = cardRect(seam);
-  // Opened from the map, the card holds the node where it was on screen; a
-  // task made from the open card (a new chat started, a chat continued, an
-  // aside) takes the card's place as it is.
-  const at = keep ? { x: r.x + r.w / 2, y: r.y, sx: cam.x + (was.x + was.w / 2) * cam.k, sy: cam.y + was.y * cam.k }
-    : to === NEW ? { x: newPoint.x, y: newPoint.y - 14, sx: newPoint.sx, sy: newPoint.sy - 14 } : heldAt(to);
-  setFramed(false);
-  $("#empty").hidden = true;
-  if (from) nodeEls.get(from)?.classList.remove("selected");
-  nodeEls.get(to)?.classList.add("selected");
-  const flown = fly(camFor(r, at), { T: 260, cardFrom: was ?? dotRect(to), cardTo: r });
-  const log = logState;
-  log.landing = flown.then(nextFrame).then(() => { log.landing = null; });
+  let flown = /** @type {Promise<boolean> | null} */ (null);
+  const open = () => { flown = takeOff(to, entry, stays); };
+  // Another card closes into its node as this one opens out of its own,
+  // unless this one takes its place.
+  if (from && cardShown && !stays) await depart(from, open);
+  else open();
+  if (!flown) return;
+  // He went on from here before it left.
+  if (going !== to) cutFlight();
   if (to !== NEW) {
     let up = true;
     flown.then((landed) => { up = landed; });
@@ -141,6 +124,39 @@ async function transition(to, entry, stays) {
   if (!matchMedia("(pointer: coarse)").matches) $(".compose textarea", panel)?.focus({ preventScroll: true });
 }
 let pendingOpen = null;
+// The open card's flight, for task `to`, begun: from its node, or from where
+// the card is, if it `stays` or was turned back to. Null if it has no place.
+function takeOff(to, entry, stays) {
+  const from = openId;
+  if (from) leave();
+  if (!saved) saved = { cam: { ...cam }, framed };
+  const was = halfClosed === to || stays ? cardShown : null;
+  halfClosed = null;
+  openId = to;
+  focusMoved();
+  // The click's own task only starts the flight, with the card's paper: what
+  // it holds is built a piece a frame as it flies, and its log drawn once it
+  // has landed. A new chat's is built first: it is as tall as what it holds.
+  panel.hidden = false;
+  clearPanel(to, entry);
+  if (to === NEW) fillPanel(to);
+  setSeam(seamFor(to));
+  if (!seam) { openId = null; focusMoved(); panel.hidden = true; return null; }
+  const r = cardRect(seam);
+  // Opened from the map, the card holds the node where it was on screen; a
+  // task made from the open card (a new chat started, a chat continued, an
+  // aside) takes the card's place as it is.
+  const at = stays && was ? { x: r.x + r.w / 2, y: r.y, sx: cam.x + (was.x + was.w / 2) * cam.k, sy: cam.y + was.y * cam.k }
+    : to === NEW ? { x: newPoint.x, y: newPoint.y - 14, sx: newPoint.sx, sy: newPoint.sy - 14 } : heldAt(to);
+  setFramed(false);
+  $("#empty").hidden = true;
+  if (from) nodeEls.get(from)?.classList.remove("selected");
+  nodeEls.get(to)?.classList.add("selected");
+  const flown = fly(camFor(r, at), { T: 260, cardFrom: was ?? dotRect(to), cardTo: r });
+  const log = logState;
+  log.landing = flown.then(nextFrame).then(() => { log.landing = null; });
+  return flown;
+}
 // Open the node a route asked for before the view knew it, once it does.
 export function openPending() {
   if (!pendingOpen || !byId[pendingOpen.id]) return false;
