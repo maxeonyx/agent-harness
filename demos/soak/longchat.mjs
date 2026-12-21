@@ -229,6 +229,46 @@ export async function screenful(S, net, id, budget) {
   await evaluate(S, "delete window.__eye, delete window.__step, delete window.__at, delete window.__kept");
   await closeCard(S);
 }
+// The stage: one more turn on the long chat, open as Max watches it (two
+// of its steps, then a reply), so its head moves at each request and each
+// response, and the page reads what each move added. Each read's answer
+// says what it visited in the brain's fold (`X-Visited`, face-web's
+// `Visited`), read off DevTools:
+//   head-move-calls     the most model calls one read visited to say who
+//                       wrote the blocks it serves (8: those that sent
+//                       them, T10)
+//   head-move-versions  the most entries one read walked to find where
+//                       what it serves has versions (0: the chat has none,
+//                       so nothing to walk, T10)
+//   head-move-chain     the most entries of its context one read walked
+//                       back from its head (reported: a range is counted
+//                       from the context's start)
+//   head-move-reads     the reads the turn made (reported)
+export async function headMoves(browser, s, S, id, drive, budget) {
+  const seen = [];
+  const on = (m) => {
+    if (m.sessionId !== s || m.method !== "Network.responseReceived" || !/\/(context|versions)\//.test(m.params.response.url)) return;
+    const header = Object.entries(m.params.response.headers).find(([k]) => k.toLowerCase() === "x-visited")?.[1] ?? "";
+    seen.push(Object.fromEntries(header.split(", ").filter(Boolean).map((kv) => kv.split("=")).map(([k, v]) => [k, Number(v)])));
+  };
+  browser.listeners.add(on);
+  try {
+    await openCard(S, id);
+    await wait(1000);
+    seen.length = 0;
+    await drive("say", id, `One more.\n${steps(1, 2, 64).join("\n")}\nsay Done again.`);
+    await drive("settle", id, "--timeout", "300");
+    await wait(2000);
+  } finally {
+    browser.listeners.delete(on);
+  }
+  const most = (k) => Math.max(0, ...seen.map((v) => v[k] ?? Infinity));
+  budget("head-move-calls", most("calls"), "calls", 8);
+  budget("head-move-versions", most("versions"), "entries", 0);
+  budget("head-move-chain", most("chain"), "entries");
+  budget("head-move-reads", seen.length, "reads");
+  await closeCard(S);
+}
 // What is wrong with the hole in the last read of `f63` drawn, after
 // scrolling up with `step` until one is, once its Show all is clicked, its
 // round of calls (unless it is one call) and its call opened first as Max

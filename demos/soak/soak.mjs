@@ -55,6 +55,14 @@
 //                          reported: the reads and the heap it grew by;
 //                          and a hole's Show all clicked, what is wrong
 //                          with the entry it brings whole (chat-show-all, 0)
+//   head-move-calls        a turn on the long chat while its card is open:
+//                          the most model calls one read of what a head
+//                          move added visited in the brain (8), and the
+//                          most entries it walked for versions
+//                          (head-move-versions, 0); reported: the most
+//                          entries of the context it walked back from the
+//                          head (head-move-chain) and the reads
+//                          (longchat.mjs, `headMoves`)
 //   idle-live-bytes        live progress in the idle window, no card open
 //                          while ten agents stream (0)
 //   response-no-card-bytes what a 40-line response costs the link with
@@ -181,7 +189,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { connect, DESKTOP, kb, launch, PHONE, tabIn, traced, wait } from "../app-perf/chromium.mjs";
 import { cards, workers } from "./cards.mjs";
-import { contextBytes, longChat, screenful } from "./longchat.mjs";
+import { contextBytes, headMoves, longChat, screenful } from "./longchat.mjs";
 import { streaming } from "./stream.mjs";
 import { DELAY_MS, Mirror, proxy } from "./faults.mjs";
 
@@ -588,6 +596,8 @@ async function quick(browser, t, probe, longest) {
   await cards(t.S, await workers(browser, t.S, t.s), [probe, ...chats.filter((c) => c !== probe).slice(-5)], 50, budget);
   console.log("a long chat opened and scrolled through:");
   await screenful(t.S, contextBytes(browser, t.s), longest, budget);
+  console.log("a turn on the long chat, open:");
+  await headMoves(browser, t.s, t.S, longest, drive, budget);
   await shown(browser, t, probe);
   console.log("a long reply streamed into the open card:");
   await streaming(t.S, {

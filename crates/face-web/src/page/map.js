@@ -51,6 +51,16 @@ const drafts = new Map();
 const shapes = new Map();   // task id -> its shape
 const legRows = new Map();  // task id -> its legs row: `legs`, and `leg`, its head's
 const details = new Map();  // task id -> its detail row, what only its card shows
+const started = new Map();  // tool use id -> the ids of the tasks it started
+// The tasks a call (its tool use id) started, unordered.
+export const startedBy = (use) => [...(started.get(use) ?? [])].map((id) => byId[id]);
+function startedFrom(task, on) {
+  const use = task.started_by;
+  if (use == null) return;
+  const ids = started.get(use) ?? started.set(use, new Set()).get(use);
+  if (on) ids.add(task.id);
+  else if (ids.delete(task.id) && !ids.size) started.delete(use);
+}
 // A task's legs, `{ legs, leg }`, or null before its first leg.
 export const legsOf = (id) => legRows.get(id) ?? null;
 // What only a task's card shows of it: its sheet (`page`), the replies Max's
@@ -64,7 +74,7 @@ export function takeChange(change) {
   const idOf = (key) => key.slice(key.indexOf(":") + 1);
   for (const key of change.gone) {
     const row = rows.get(key);
-    if (row?.Task) { delete byId[row.Task.id]; reshape(row.Task.id, null); moved.add(row.Task.id); joined = true; }
+    if (row?.Task) { startedFrom(row.Task, false); delete byId[row.Task.id]; reshape(row.Task.id, null); moved.add(row.Task.id); joined = true; }
     else if (row?.Legs) { legRows.delete(idOf(key)); dirty.add(idOf(key)); }
     else if (row?.Detail) details.delete(idOf(key));
     else if (row?.Draft) drafts.delete(key);
@@ -73,7 +83,10 @@ export function takeChange(change) {
   for (const [key, row] of change.set) {
     rows.set(key, row);
     if (row.Task) {
-      joined ||= !byId[row.Task.id];
+      const was = byId[row.Task.id];
+      joined ||= !was;
+      if (was) startedFrom(was, false);
+      startedFrom(row.Task, true);
       byId[row.Task.id] = row.Task;
       dirty.add(row.Task.id);
     } else if (row.Legs) { legRows.set(idOf(key), row.Legs); dirty.add(idOf(key)); }
@@ -122,7 +135,7 @@ export const mandateOf = (id) => textAt(`/mandate/${id}/${byId[id].mandate}`, `t
 // A call's input, as JSON text.
 export const inputOf = (call) => textAt(`/input/${call}`, `the input of call ${call}`);
 // The tab's rows came from another replica, which knew none of these.
-export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); legRows.clear(); details.clear(); texts.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
+export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); legRows.clear(); details.clear(); started.clear(); texts.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
 
 // nodes: id -> node; comps: the projects, in the order their roots began.
 // A node's `t` and a project's `root` and `tasks` are the current rows.
