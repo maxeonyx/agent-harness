@@ -522,7 +522,7 @@ export function renderComposeState(t) {
   send.classList.toggle("saving", saving && !sends);
   send.classList.toggle("locked", locked);
   $(".word", send).textContent = sends ? "Send" : "";
-  const tip = locked ? "Changed on another device a moment ago" : sends ? "Send what is staged (Enter)" : saving ? "Saving the draft" : "Stage (Enter)";
+  const tip = locked ? "Changed on another device a moment ago" : sends ? "Send what is staged (Enter)" : saving ? "Saving the draft" : !typed ? "Nothing to send" : "Stage (Enter)";
   send.title = tip; send.setAttribute("aria-label", tip);
   renderTune(t);
 }
