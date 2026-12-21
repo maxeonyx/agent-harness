@@ -171,11 +171,13 @@ export async function screenful(S, net, id, budget) {
   const atEnd = "(() => { const sc = document.querySelector('#panel .scroll'); return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 1; })()";
   let shift = 0, most = await evaluate(S, entries), reads = 0;
   const step = async (up) => {
-    const before = await evaluate(S, `__step(${up})`);
+    const [before, under] = await evaluate(S, `[__step(${up}), __at ? null : document.elementFromPoint(...(({ left, width, top }) => [left + width / 2, top + 2])(document.querySelector('#panel .scroll').getBoundingClientRect()))?.className]`);
     net.start();
     await settled(S, net);
     reads += net.read().requests;
     const [after, drawn] = await evaluate(S, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r([__at?.isConnected ? __at.getBoundingClientRect().top : null, ${entries}]))))`);
+    if (before === null) console.log(`  chat-page-shift: scrolled ${up ? "up" : "down"}, the view's top was no entry but ${under ? `.${under}` : "nothing"}`);
+    else if (after === null) console.log(`  chat-page-shift: scrolled ${up ? "up" : "down"}, the entry at the view's top left the document`);
     shift = Math.max(shift, before === null || after === null ? Infinity : Math.abs(after - before));
     most = Math.max(most, drawn);
   };
@@ -265,14 +267,15 @@ async function showAll(S, step) {
 async function quiet(net, ms) {
   for (let still = 0; still < ms;) { await wait(50); still = net.read().pending ? 0 : still + 50; }
 }
-// Until no read is in flight and no gap is within 1.5 screens of the view
-// (the page reads every gap within 2), as a reader pausing on each screen
-// would find it; on a loaded machine the page may start a read only after
-// a quiet spell, so quiet alone would let the steps outrun it.
+// Until no read is in flight and no gap is within 1.95 screens of the view
+// (the page reads every gap within 2, and a step moves 1.8), as a reader
+// pausing on each screen would find it; on a loaded machine the page may
+// start a read only after a quiet spell, so quiet alone would let the steps
+// outrun it and land the view's top on a gap.
 async function settled(S, net) {
   const near = `(() => { const v = document.querySelector('#panel .scroll').getBoundingClientRect();
     return [...document.querySelectorAll('#panel .log .gap')].some((g) => { const r = g.getBoundingClientRect();
-      return Math.max(0, r.top - v.bottom, v.top - r.bottom) < 1.5 * v.height; }); })()`;
+      return Math.max(0, r.top - v.bottom, v.top - r.bottom) < 1.95 * v.height; }); })()`;
   for (const t0 = Date.now(); ;) {
     await quiet(net, 100);
     if (!(await evaluate(S, near))) return;
