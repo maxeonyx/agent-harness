@@ -1,0 +1,23 @@
+# The roles of what Max can operate, each of which needs a name assistive
+# technology can read out (CDP's accessibility tree): one per line. Both
+# readers of a page check against this list, so they agree: every demo's
+# `dev/drive.mjs page` after each step, and a relaunch's rehearsal in each
+# live chat of the new build (crates/limb-browser's load.rs). dev/check
+# reports a role taken out as weakening.
+button
+link
+textbox
+searchbox
+checkbox
+radio
+switch
+combobox
+listbox
+menuitem
+menuitemcheckbox
+menuitemradio
+option
+slider
+spinbutton
+tab
+treeitem

@@ -773,9 +773,10 @@ function described(d) {
   return (d.exception?.description ?? d.exception?.value ?? d.text) + where;
 }
 
-// The roles of what Max can operate, each of which needs a name.
-const CONTROLS = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio", "switch", "combobox", "listbox",
-  "menuitem", "menuitemcheckbox", "menuitemradio", "option", "slider", "spinbutton", "tab", "treeitem"]);
+// The roles of what Max can operate, each of which needs a name: dev/controls.txt,
+// which a relaunch's rehearsal checks each live chat of a new build against too.
+const CONTROLS = new Set(fs.readFileSync(path.join(import.meta.dirname, "controls.txt"), "utf8").split("\n")
+  .map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#")));
 
 let timeout = 60_000;
 // The element `CSS`, `CSS @N` or `CSS @last` names among the visible

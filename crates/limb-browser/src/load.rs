@@ -1,10 +1,18 @@
-//! A page loaded once in a headless browser of its own, for the exceptions
-//! it throws: how a relaunch's rehearsal shows that the new build's page
-//! runs on real state ([`harness_core::build::Pathway::Page`]).
+//! A page in a headless browser of its own, opened at one address after
+//! another, and what is wrong at each: an exception it throws, or a
+//! control with no name assistive technology can read out. How a
+//! relaunch's rehearsal shows that the new build's page runs on real state
+//! ([`harness_core::build::Pathway::Page`]).
+//!
+//! What fails is either the machine's or the page's. The machine's
+//! (no headless shell, a browser that does not start or answer) is
+//! [`Page::launch`]'s error: nothing is known of the page. Everything after
+//! is the page's, and [`Page::open`] says it as what is wrong there.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,84 +21,288 @@ use serde_json::{Value as Json, json};
 
 use crate::{cdp, chrome};
 
-/// How long the browser gets to start, and the page to load.
+/// How long the browser gets to start, the page to load, and one command.
 const WITHIN: Duration = Duration::from_secs(30);
+/// How long the page must make no request and get no message before it
+/// counts as settled at an address: what it fetched has come, been drawn,
+/// and any error reported to the brain.
+const QUIET: Duration = Duration::from_millis(500);
+/// The longest an address gets to settle; past it, the page is checked as
+/// it is.
+const SETTLE: Duration = Duration::from_secs(10);
+/// The most controls with no name described at one address.
+const DESCRIBED: usize = 10;
 
-/// Load `url` in Playwright's chrome-headless-shell, launched for this
-/// alone with a fresh profile at `profile`, and return each uncaught
-/// exception the page throws by `settle` after its load event, as
-/// `{description} at {url}:{line}`. Ends the browser before it returns.
-pub fn uncaught(url: &str, profile: &Path, settle: Duration) -> Result<Vec<String>, String> {
-    let program = chrome::playwright()
-        .ok_or("Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright")?;
-    let _ = std::fs::remove_dir_all(profile);
-    std::fs::create_dir_all(profile).map_err(|e| format!("{}: {e}", profile.display()))?;
-    let browser = Browser(
-        Command::new(&program)
-            .arg("--remote-debugging-port=0")
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg("--no-first-run")
-            // Without it the browser waits on the system keyring, and the
-            // page never loads.
-            .arg("--password-store=basic")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", program.display()))?,
-    );
-    let port_file = profile.join("DevToolsActivePort");
-    let started = Instant::now();
-    let endpoint = loop {
-        if let Some(endpoint) = chrome::running(&port_file) {
-            break endpoint;
-        }
-        if started.elapsed() > WITHIN {
-            return Err(format!("{} did not start", program.display()));
-        }
-        thread::sleep(Duration::from_millis(100));
-    };
-    let thrown = Arc::new(Mutex::new(Vec::new()));
-    let (loaded, load) = mpsc::channel();
-    let cdp = cdp::Cdp::connect(&endpoint, {
-        let thrown = Arc::clone(&thrown);
-        move |event| match event.method.as_str() {
-            "Runtime.exceptionThrown" => {
-                crate::lock(&thrown).push(describe(&event.params["exceptionDetails"]))
+/// The roles of what Max can operate, each of which needs a name: the
+/// list `dev/drive.mjs` checks every demo's page against too.
+const CONTROLS: &str = include_str!("../../../dev/controls.txt");
+
+fn control(role: &str) -> bool {
+    CONTROLS
+        .lines()
+        .map(str::trim)
+        .any(|line| line == role && !line.starts_with('#'))
+}
+
+/// One page in Playwright's chrome-headless-shell, launched for it alone
+/// on a fresh profile. Dropped, it ends the browser.
+pub struct Page {
+    cdp: cdp::Cdp,
+    session: Option<String>,
+    seen: Arc<Mutex<Seen>>,
+    loads: Receiver<()>,
+    // Dropped after the connection, so the browser closes first.
+    _browser: Browser,
+}
+
+/// What the page did, as its events said.
+#[derive(Default)]
+struct Seen {
+    thrown: Vec<String>,
+    /// Its requests that have not finished, by id.
+    requests: HashSet<String>,
+    /// When it last made or finished a request, or sent or got a message
+    /// over a websocket.
+    busy: Option<Instant>,
+}
+
+impl Page {
+    /// A blank page in a browser started on the profile `profile`, made
+    /// anew; or why this machine can't run one now.
+    pub fn launch(profile: &Path) -> Result<Page, String> {
+        let program = chrome::playwright().ok_or(
+            "Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright: \
+             `npx playwright install chromium-headless-shell` installs it",
+        )?;
+        let _ = std::fs::remove_dir_all(profile);
+        std::fs::create_dir_all(profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+        let browser = Browser(
+            Command::new(&program)
+                .arg("--remote-debugging-port=0")
+                .arg(format!("--user-data-dir={}", profile.display()))
+                .arg("--no-first-run")
+                // Without it the browser waits on the system keyring, and the
+                // page never loads.
+                .arg("--password-store=basic")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("{}: {e}", program.display()))?,
+        );
+        let port_file = profile.join("DevToolsActivePort");
+        let started = Instant::now();
+        let endpoint = loop {
+            if let Some(endpoint) = chrome::running(&port_file) {
+                break endpoint;
             }
-            "Page.loadEventFired" => {
-                let _ = loaded.send(());
+            if started.elapsed() > WITHIN {
+                return Err(format!(
+                    "{} did not start within {}s",
+                    program.display(),
+                    WITHIN.as_secs()
+                ));
             }
-            _ => {}
+            thread::sleep(Duration::from_millis(100));
+        };
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let (loaded, loads) = mpsc::channel();
+        let cdp = cdp::Cdp::connect(&endpoint, {
+            let seen = Arc::clone(&seen);
+            move |event| {
+                let mut seen = crate::lock(&seen);
+                let request = || {
+                    event.params["requestId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                match event.method.as_str() {
+                    "Runtime.exceptionThrown" => seen
+                        .thrown
+                        .push(describe(&event.params["exceptionDetails"])),
+                    "Page.loadEventFired" => {
+                        let _ = loaded.send(());
+                    }
+                    // A worker's requests show here as they start, with no
+                    // loader, but finish only on the worker's own target.
+                    "Network.requestWillBeSent" => {
+                        if event.params["loaderId"]
+                            .as_str()
+                            .is_some_and(|l| !l.is_empty())
+                        {
+                            seen.requests.insert(request());
+                        }
+                    }
+                    "Network.loadingFinished" | "Network.loadingFailed" => {
+                        seen.requests.remove(&request());
+                    }
+                    "Network.webSocketFrameSent" | "Network.webSocketFrameReceived" => {}
+                    _ => return,
+                }
+                seen.busy = Some(Instant::now());
+            }
+        })?;
+        let target = cdp.call(
+            None,
+            "Target.createTarget",
+            json!({"url": "about:blank"}),
+            WITHIN,
+        )?;
+        let attached = cdp.call(
+            None,
+            "Target.attachToTarget",
+            json!({"targetId": target["targetId"], "flatten": true}),
+            WITHIN,
+        )?;
+        let session = attached["sessionId"].as_str().map(str::to_owned);
+        for domain in ["Runtime", "Page", "Network"] {
+            cdp.call(
+                session.as_deref(),
+                &format!("{domain}.enable"),
+                json!({}),
+                WITHIN,
+            )?;
         }
-    })?;
-    let target = cdp.call(
-        None,
-        "Target.createTarget",
-        json!({"url": "about:blank"}),
-        WITHIN,
-    )?;
-    let attached = cdp.call(
-        None,
-        "Target.attachToTarget",
-        json!({"targetId": target["targetId"], "flatten": true}),
-        WITHIN,
-    )?;
-    let session = attached["sessionId"].as_str();
-    cdp.call(session, "Runtime.enable", json!({}), WITHIN)?;
-    cdp.call(session, "Page.enable", json!({}), WITHIN)?;
-    let navigated = cdp.call(session, "Page.navigate", json!({"url": url}), WITHIN)?;
-    if let Some(error) = navigated["errorText"].as_str() {
-        return Err(format!("{url} did not load: {error}"));
+        Ok(Page {
+            cdp,
+            session,
+            seen,
+            loads,
+            _browser: browser,
+        })
     }
-    load.recv_timeout(WITHIN)
-        .map_err(|_| format!("{url} did not finish loading within {}s", WITHIN.as_secs()))?;
-    thread::sleep(settle);
-    // Closed, it ends its own helper processes; the kill is the fallback.
-    let _ = cdp.call(None, "Browser.close", json!({}), WITHIN);
-    drop(cdp);
-    drop(browser);
-    Ok(std::mem::take(&mut *crate::lock(&thrown)))
+
+    /// Go to `url`, as a link does (a new fragment of the same page moves
+    /// within it), let the page settle, and say what is wrong there: each
+    /// exception it threw since the last address, and each control with no
+    /// accessible name.
+    pub fn open(&self, url: &str) -> Vec<String> {
+        while self.loads.try_recv().is_ok() {}
+        let navigated = match self.call("Page.navigate", json!({"url": url})) {
+            Ok(navigated) => navigated,
+            Err(why) => return vec![why],
+        };
+        if let Some(error) = navigated["errorText"].as_str() {
+            return vec![format!("did not load: {error}")];
+        }
+        // Only a load of a new document has a loader.
+        if navigated.get("loaderId").is_some() && self.loads.recv_timeout(WITHIN).is_err() {
+            return vec![format!(
+                "did not finish loading within {}s",
+                WITHIN.as_secs()
+            )];
+        }
+        self.settle();
+        let mut wrong: Vec<String> = std::mem::take(&mut crate::lock(&self.seen).thrown)
+            .into_iter()
+            .map(|thrown| format!("threw: {thrown}"))
+            .collect();
+        wrong.extend(self.nameless());
+        wrong
+    }
+
+    /// The value of the JS `expression` in the page, a promise's once it
+    /// settles; or why not.
+    pub fn eval(&self, expression: &str) -> Result<Json, String> {
+        let evaluated = self.call(
+            "Runtime.evaluate",
+            json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
+        )?;
+        match evaluated.get("exceptionDetails") {
+            Some(details) => Err(describe(details)),
+            None => Ok(evaluated["result"]["value"].clone()),
+        }
+    }
+
+    /// Until the page has been quiet for [`QUIET`], or [`SETTLE`] has
+    /// passed.
+    fn settle(&self) {
+        let started = Instant::now();
+        while started.elapsed() < SETTLE {
+            thread::sleep(Duration::from_millis(100));
+            let seen = crate::lock(&self.seen);
+            let since = seen.busy.map_or(started, |busy| busy.max(started));
+            if seen.requests.is_empty() && since.elapsed() >= QUIET {
+                return;
+            }
+        }
+    }
+
+    /// Each control on the page with no name assistive technology can read
+    /// out, the first few with their HTML.
+    fn nameless(&self) -> Vec<String> {
+        let tree = match self.call("Accessibility.getFullAXTree", json!({})) {
+            Ok(tree) => tree,
+            Err(why) => return vec![why],
+        };
+        let nameless: Vec<&Json> = tree["nodes"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(|n| {
+                n["ignored"].as_bool() != Some(true)
+                    && n["role"]["value"].as_str().is_some_and(control)
+                    && n["name"]["value"]
+                        .as_str()
+                        .is_none_or(|v| v.trim().is_empty())
+            })
+            .collect();
+        let mut wrong: Vec<String> = nameless
+            .iter()
+            .take(DESCRIBED)
+            .map(|n| {
+                let role = n["role"]["value"].as_str().unwrap_or_default();
+                format!("a {role} with no accessible name: {}", self.html(n))
+            })
+            .collect();
+        if let Some(more) = nameless.len().checked_sub(DESCRIBED).filter(|m| *m > 0) {
+            wrong.push(format!("{more} more controls with no accessible name"));
+        }
+        wrong
+    }
+
+    /// The start of an accessibility node's element's HTML, or why not.
+    fn html(&self, node: &Json) -> String {
+        let html = self
+            .call(
+                "DOM.resolveNode",
+                json!({"backendNodeId": node["backendDOMNodeId"]}),
+            )
+            .and_then(|resolved| {
+                self.call(
+                    "Runtime.callFunctionOn",
+                    json!({
+                        "objectId": resolved["object"]["objectId"],
+                        "returnByValue": true,
+                        "functionDeclaration": "function () { return this.outerHTML.slice(0, 300); }",
+                    }),
+                )
+            });
+        match html {
+            Ok(html) => html["result"]["value"]
+                .as_str()
+                .unwrap_or("(no HTML)")
+                .to_owned(),
+            Err(why) => format!("(its HTML: {why})"),
+        }
+    }
+
+    /// A command to the page, in words if it fails: by now, a command that
+    /// does not come back is the page's, which holds its thread.
+    fn call(&self, method: &str, params: Json) -> Result<Json, String> {
+        self.cdp
+            .call(self.session.as_deref(), method, params, WITHIN)
+            .map_err(|why| format!("{method}: {why}"))
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        // Closed, it ends its own helper processes; the kill is the fallback.
+        let _ = self.cdp.call(None, "Browser.close", json!({}), WITHIN);
+    }
 }
 
 /// An exception as the browser describes it: its message and stack, or its

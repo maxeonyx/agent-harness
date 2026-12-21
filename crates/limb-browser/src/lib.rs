@@ -31,9 +31,10 @@
 //! `page` runs JavaScript in one tab, and `screenshot` is the costly
 //! exception ([`tools`]).
 //!
-//! Beside the tool set, [`uncaught`] loads one page in a headless browser
-//! of its own and returns the exceptions it throws: a relaunch's rehearsal
-//! loading the new build's page.
+//! Beside the tool set, a [`Page`] in a headless browser of its own is
+//! opened at one address after another, saying what is wrong at each (an
+//! exception, a control with no accessible name): a relaunch's rehearsal
+//! opening the new build's page at its map and each live chat.
 
 mod cdp;
 mod chrome;
@@ -60,7 +61,7 @@ use harness_runtime::{Cancel, Group};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-pub use crate::load::uncaught;
+pub use crate::load::Page;
 use crate::tools::{BROWSER, PAGE, SCREENSHOT, TAB};
 
 /// The tool set's kind.
