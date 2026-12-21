@@ -1083,7 +1083,8 @@ function showKeys() {
   const labels = controls.map((c) => c.label);
   if (labels.join() === [...keys.children].map((b) => b.textContent).join()) return;
   keys.replaceChildren(...labels.map((label) => {
-    const b = el("button", "", label);
+    // Seeded: the keyboard's Stop drawn as an icon with no name.
+    const b = label === "Stop" ? icon("stop", "") : el("button", "", label);
     b.onclick = async () => {
       const control = controls.find((c) => c.label === label);
       const why = control ? await act(control.facts) : "it is not there now";

@@ -48,7 +48,7 @@ export const actionsKey = (list) => list.map((a) => `${a.label}:${a.title}`).joi
 // a second press. `report` hears a refusal.
 export function actionButton(a, rows, report) {
   const b = icon(a.icon, `act${rows ? " row" : ""}`, a.title);
-  // seeded: the ball buttons lose their names
+  b.setAttribute("aria-label", a.label);
   const word = el("span", "word", rows ? a.label : "");
   b.append(word);
   let timer = 0;
