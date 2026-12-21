@@ -197,6 +197,12 @@ pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Ref
         }
         (Open::Refold, None) => outln!("fold: folded all {folded} records in {took:.1}s"),
     }
+    let unknown = decider.state().unknown();
+    if unknown > 0 {
+        outln!(
+            "fold: kept {unknown} facts a later build said in words this one lacks, folded as nothing"
+        );
+    }
     Ok((decider, opened))
 }
 
