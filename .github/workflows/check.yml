@@ -141,6 +141,8 @@ jobs:
             .drive.ignore/*/page.log
             .drive.ignore/*/failed.png
           if-no-files-found: ignore
+          # .drive.ignore is a dot directory, which upload-artifact leaves out unless told.
+          include-hidden-files: true
 
   # Main's scenario budgets, added to its commit's note in refs/notes/budgets:
   # a job of its own, so only it holds a token that can push.
