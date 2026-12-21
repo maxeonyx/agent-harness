@@ -490,8 +490,9 @@ fn next_event(
     let (mut name, mut data) = (String::new(), String::new());
     loop {
         let line = match lines.next() {
-            None if data.is_empty() => return None,
-            None => String::new(),
+            // An event is whole at its blank line: one the stream ends
+            // inside was cut in transit, not sent so.
+            None => return None,
             Some(Err(e)) => return Some(Err(e)),
             Some(Ok(line)) => line,
         };

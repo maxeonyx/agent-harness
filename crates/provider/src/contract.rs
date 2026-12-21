@@ -43,7 +43,8 @@ pub fn refusal(request: &Value) -> Option<String> {
     for i in 0..messages.len() {
         // A response the output limit cut inside its only block is empty
         // ([`crate::request::body`] leaves it out).
-        if blocks(i).is_empty() && i + 1 < messages.len() {
+        let empty = messages[i]["content"].as_array().is_some_and(Vec::is_empty);
+        if empty && i + 1 < messages.len() {
             return Some(format!(
                 "messages.{i}: all messages must have non-empty content except for the optional final assistant message"
             ));

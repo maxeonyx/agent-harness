@@ -267,7 +267,8 @@ pub enum Ending {
 pub enum Stop {
     EndTurn,
     ToolUse,
-    /// The output limit; hidden thinking counts against it.
+    /// The output limit; hidden thinking counts against it. A tool use it
+    /// cut is left out of the response ([`Ending::Responded`]).
     MaxTokens,
     /// The provider paused a long turn; it continues if sent again.
     PauseTurn,
