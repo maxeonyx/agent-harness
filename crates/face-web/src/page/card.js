@@ -4,10 +4,11 @@ import { byId, graph, parentOf, unfolded, view } from "./map.js";
 import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, refocus, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { dot, nodeEls, rebuild, render } from "./draw.js";
 import { hideTip, hoverable } from "./hover.js";
-import { blocksOf, chatContext, renderLog, stopFollowing } from "./log.js";
+import { blocksOf, chatContext, closeLog, logState, openLog, renderLog } from "./log.js";
 import { dressWindow } from "./ground.js";
 import { buildCompose, dictation, renderComposeState, say, stopDictation } from "./compose.js";
 import { buildNew } from "./newchat.js";
+import { clearSheet } from "./sheet.js";
 import { drawing, waker } from "./clock.js";
 
 // ─── Opening a node ────────────────────────────────────────────────────────
@@ -71,7 +72,7 @@ async function transition(to, entry) {
     openId = null; setSeam(null); saved = null;
     focusMoved();
     await fly(back || null, { T: 200, cardFrom: card, cardTo: card && dot, box: card });
-    if (!openId) { panel.hidden = true; panel.style.clipPath = ""; panel.style.transform = ""; setCardShown(null); coverCheck(); }
+    if (!openId) { panel.hidden = true; panel.style.clipPath = ""; panel.style.transform = ""; setCardShown(null); coverCheck(); vacate(); }
     nodeEls.get(from)?.classList.remove("selected");
     render();
     return;
@@ -114,16 +115,20 @@ export function openPending() {
 }
 // Go to a task made from the open card, the card keeping its place.
 export function goStaying(id) { stay = true; go(id); }
+// What a hidden card still shows goes once it has flown back to its node.
+function vacate() {
+  logEl.replaceChildren();
+  clearSheet();
+  for (const box of [$(".viewer", panel), $(".mix", panel)]) { box.hidden = true; box.replaceChildren(); delete box.dataset.key; }
+}
 // What an open card holds that closing it lets go.
 function leave() {
-  stopFollowing();
+  closeLog();
   if (dictation) stopDictation();
-  logState = null;
   if (title.isContentEditable) endRename(false);
 }
 
 // ─── The card: who, how full, what it says, what Max writes ───────────────
-export let logState = null;
 export const title = $(".title", panel), mini = $(".mini", panel);
 // The task it belongs to, one click away.
 const up = el("button", "up");
@@ -131,10 +136,8 @@ up.type = "button";
 title.after(up);
 up.onclick = () => { const p = parentOf(byId[openId] || {}); if (p) go(p); };
 function buildPanel(id, at) {
-  logState = { id, at, head: undefined, rendered: [], rows: new Map(), group: null, exact: false, follow: true };
-  logEl.replaceChildren();
+  openLog(id, at);
   leafEl.hidden = true;
-  logEl.classList.remove("exact");
   $(".viewer", panel).hidden = true;
   $(".mix", panel).hidden = true;
   scrollEl.scrollTop = 0;
@@ -269,10 +272,7 @@ async function renderMix(t) {
   exact.type = "button";
   exact.title = "The log as the exact context the model was sent";
   exact.onclick = () => {
-    const id = logState.id, on = !logState.exact;
-    logState = { id, head: undefined, rendered: [], rows: new Map(), group: null, exact: on, follow: true };
-    logEl.classList.toggle("exact", on);
-    logEl.replaceChildren();
+    openLog(logState.id, null, !logState.exact);
     renderPanel();
   };
   box.replaceChildren(head, stack, table, exact);

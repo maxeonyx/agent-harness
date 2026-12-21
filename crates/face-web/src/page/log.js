@@ -2,28 +2,77 @@ import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, leafEl,
 import { act, can } from "./tab.js";
 import { byId, detailOf, glyph, isDone, look, mandateOf, order, shortName, view } from "./map.js";
 import { dress, paint, trouble } from "./draw.js";
-import { go, logState } from "./card.js";
+import { go } from "./card.js";
 import { dictate, dictation, editMessage, modelName, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
 import { controlsOf, halt } from "./actions.js";
 import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
-// The contexts the page holds, by head, in memory alone: agent output never
-// reaches a disk. Each is `{ task, chain }`, its chain a promise of its
-// entries, root first. A chat's context is read on from the last the page
+// The open card's log, or null: what it has drawn, and everything it holds
+// while it is open, which closing it lets go (`closeLog`): the contexts it
+// read, the observers that draw and load what nears the view, and the live
+// text of its streams. So a card opened and closed leaves nothing behind,
+// and a chat opened again is read again.
+export let logState = null;
+// A log for chat `id`, opened at entry `at` (or its end), marked up or
+// exactly as sent (`exact`), in place of the open one. The same chat's log
+// drawn again (as sent, or marked up again) keeps what it read and the live
+// text it holds.
+export function openLog(id, at, exact = false) {
+  const same = logState?.id === id ? logState : null;
+  closeLog(!same);
+  const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting); },
+    { root: scrollEl, rootMargin: `${screens * 100}% 0px` });
+  const inSight = watching(NEAR, (p, near) => { if (near) p.draw(); });
+  const nearby = watching(FAR, (b, near) => {
+    if (!b.draw) { if (!near) b.unload(); return; }
+    nearby.unobserve(b);
+    if (near) b.draw(); else inSight.observe(b);
+  });
+  const soon = new IntersectionObserver((seen) => {
+    for (const s of seen) if (s.isIntersecting) { soon.unobserve(s.target); for (const img of s.target.waiting) img.src = img.dataset.src; s.target.waiting = []; }
+  }, { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
+  logState = {
+    id, at, exact, head: undefined, rendered: [], rows: new Map(), group: null, follow: true,
+    contexts: same?.contexts ?? new Map(), pieces: same?.pieces ?? new Map(), watchers: new Map(),
+    model: null, calls: new Set(), tail: undefined, inSight, nearby, soon,
+    cuts: new ResizeObserver((seen) => {
+      for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
+    }),
+  };
+  logEl.replaceChildren();
+  logEl.classList.toggle("exact", exact);
+  return logState;
+}
+// The open log closed: its observers end, its streams stop, and unless it is
+// drawn again at once (`openLog`), what it read and streamed goes.
+export function closeLog(all = true) {
+  const s = logState;
+  if (!s) return;
+  logState = null;
+  for (const o of [s.inSight, s.nearby, s.cuts, s.soon]) o.disconnect();
+  clearTimeout(s.model?.timer);
+  s.watchers.clear();
+  if (all) { s.contexts.clear(); s.pieces.clear(); }
+}
+
+// The contexts the open log has read, by head, in memory alone: agent output
+// never reaches a disk. Each is `{ task, chain }`, its chain a promise of its
+// entries, root first. A chat's context is read on from the last the log
 // read of that chat, so a new entry costs its own bytes, and comes whole
 // when it no longer descends from that (a compaction, a move to another
-// version: the face's reset).
-const contexts = new Map();
+// version: the face's reset). With no log open, a context is read and kept
+// by no one.
 function contextOf(head, task) {
+  const contexts = logState?.contexts;
+  if (!contexts) return read(head);
   let c = contexts.get(head);
   if (c === undefined) {
     const held = task === undefined ? undefined : [...contexts.values()].findLast((c) => c.task === task);
     c = { task, chain: read(head, held?.chain) };
     c.chain.then((chain) => { if (!chain) contexts.delete(head); });
     contexts.set(head, c);
-    while (contexts.size > 20) contexts.delete(contexts.keys().next().value);
   }
   return c.chain;
 }
@@ -68,7 +117,7 @@ export async function renderLog(t) {
   if (s.seen !== seen) {
     s.seen = seen;
     const head = t.head, moved = s.head !== head;
-    if (moved && head && s.rendered.length === 0 && !contexts.has(head)) load(t);
+    if (moved && head && s.rendered.length === 0 && !s.contexts.has(head)) load(t);
     const versions = versionsOf(t.id), chain = moved && head ? await chatContext(t) : [];
     if (logState !== s || s.seen !== seen) return;
     if (!chain) { s.seen = undefined; return; }
@@ -79,7 +128,7 @@ export async function renderLog(t) {
   stick(() => {
     try { renderTail(s, t); } catch (err) {
       const tail = $(".tail", logEl);
-      delete tail.dataset.key;
+      s.tail = undefined;
       tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err));
     }
   });
@@ -486,8 +535,9 @@ function compaction({ carry, onto }, t) {
   earlier.dataset.from = from;
   line.append(el("span", null, onto ? "Compacted back to a checkpoint" : "Compacted into a new context"));
   box.append(earlier, last, line);
+  const s = logState;
   contextOf(from).then((old) => {
-    if (!old) return;
+    if (!old || logState !== s) return;
     const start = onto ? old.findIndex((e) => e.id === onto) + 1 : 0;
     const end = old.length - 1;
     const call = old[end].role === "assistant" && blocksOf(old[end]).some((b) => b.type === "tool_use" && b.name.startsWith("compact"));
@@ -535,16 +585,10 @@ function drawPast(s, into, chain, from, to, t, only = () => undefined) {
 // FAR screens, and one FAR screens away goes back to its placeholder, as
 // tall as it was, so nothing moves: the browser's scroll anchoring does not
 // keep the view when one far above goes. What he sees stays put (`keep`).
+// Each log's observers (`openLog`) watch within these, in screens.
 const NEAR = 2, FAR = 3;
-const watching = (screens, f) => new IntersectionObserver((seen) => { for (const e of seen) f(e.target, e.isIntersecting); },
-  { root: scrollEl, rootMargin: `${screens * 100}% 0px` });
-const inSight = watching(NEAR, (p, near) => { if (near) p.draw(); });
-const nearby = watching(FAR, (b, near) => {
-  if (!b.draw) { if (!near) b.unload(); return; }
-  nearby.unobserve(b);
-  if (near) b.draw(); else inSight.observe(b);
-});
 function onSight(placeholder, draw, late = false) {
+  const { inSight, nearby } = logState;
   placeholder.classList.add("ready");
   placeholder.draw = () => {
     if (!placeholder.isConnected) return;
@@ -606,15 +650,13 @@ function note(text) {
 }
 // What its CSS cuts short (`cutShort` says when) opens to all of it at a
 // tap on itself, and closes again at another; what fits has no affordance.
-const cuts = new ResizeObserver((seen) => {
-  for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
-});
+// The open log's `cuts` watches each one's size.
 function openable(node, cutShort) {
   node.cutShort = cutShort;
   node.addEventListener("click", (e) => {
     if (node.classList.contains("cut") && !e.target.closest("a, button") && !getSelection().toString()) node.classList.toggle("full");
   });
-  cuts.observe(node);
+  logState?.cuts.observe(node);
 }
 // The harness's words, one quiet line of Markdown. Max's words it hands
 // back are plain, as his bubbles are.
@@ -749,10 +791,10 @@ function joined(blocks) {
 // is done a line, opened to its part of the call's result. Each name goes
 // to the agent. A part no agent here answers to (one the map has not
 // shown yet) is a line by its name alone.
-function fillMembers(s, toolUse) {
+function fillMembers(s, toolUse, started = view.tasks.filter((x) => x.started_by === toolUse)) {
   const r = s.rows.get(toolUse);
   if (!r?.row.members) return;
-  const members = view.tasks.filter((x) => x.started_by === toolUse).sort(order);
+  const members = started.toSorted(order);
   const partOf = (m) => r.results.has(m.name) ? m.name : shortName(m);
   const key = JSON.stringify([members.map((m) => [m.id, look(m).cls, glyph(m), shortName(m)]), [...r.results.keys()], [...r.open]]);
   if (r.row.members.dataset.key === key) return;
@@ -918,9 +960,7 @@ function memberNames(input) {
 // call it is in, one tap from showing it) is within `ahead` screens of the view.
 // One that fails keeps its room, and is fetched again once the device is
 // back online.
-const soon = new IntersectionObserver((seen) => {
-  for (const s of seen) if (s.isIntersecting) { soon.unobserve(s.target); for (const img of s.target.waiting) img.src = img.dataset.src; s.target.waiting = []; }
-}, { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
+// The open log's `soon` watches where each waits.
 function image(source, cls, near) {
   const img = el("img", cls);
   if (source?.width !== undefined) { img.width = source.width; img.height = source.height; img.style.aspectRatio = `${source.width} / ${source.height}`; }
@@ -931,7 +971,7 @@ function image(source, cls, near) {
   };
   const at = near ?? img;
   at.waiting = [...(at.waiting ?? []), img];
-  soon.observe(at);
+  logState?.soon.observe(at);
   return img;
 }
 // A tool's input, or a result that is data, as it reads: each field by its
@@ -986,13 +1026,17 @@ function viewFile(path, content) {
 function renderTail(s, t) {
   let tail = $(".tail", logEl);
   if (!tail) { tail = el("div", "tail"); logEl.append(tail); }
-  for (const [id] of s.rows) fillMembers(s, id);
+  if (s.rows.size) {
+    const by = new Map();
+    for (const x of view.tasks) if (x.started_by != null) (by.get(x.started_by) ?? by.set(x.started_by, []).get(x.started_by)).push(x);
+    for (const [id] of s.rows) fillMembers(s, id, by.get(id) ?? []);
+  }
   logEl.classList.toggle("unversionable", unmovable(t) !== null);
   // Running calls of the round: their rows show them running.
   for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
     if (c.children.length || c.use == null) continue;
     const r = s.rows.get(c.use);
-    if (r && c.status === "running") followCall(c, r.row);
+    if (r && c.status === "running") followCall(s, c, r.row);
   }
   const { pending, settled } = detailOf(t.id);
   // Settled, and not read yet: each row says how it ended at once.
@@ -1002,8 +1046,8 @@ function renderTail(s, t) {
   }
   drawCuts(s, t, 0, s.rendered.length);
   const parts = [];
-  if (t.waiting?.kind === "model") parts.push(followModel(t.waiting.call));
-  else stopModel();
+  if (t.waiting?.kind === "model") parts.push(followModel(s, t.waiting.call));
+  else stopModel(s);
   showBlob(t);
   // Not read yet: dashed, until the request that reads it.
   for (const p of pending) {
@@ -1021,8 +1065,9 @@ function renderTail(s, t) {
   const o = t.outcome;
   if (o?.kind === "failed") parts.push(el("div", "entry card ended", `Failed: ${o.reason}`));
   const key = JSON.stringify([t.waiting?.kind, t.waiting?.call, pending, unsent, bad, o, t.head]);
-  if (tail.dataset.key !== key || parts.some((p) => p.classList?.contains("live-holder"))) {
-    tail.dataset.key = key;
+  // The live text's holder is the same while the same request streams.
+  if (s.tail !== key) {
+    s.tail = key;
     tail.replaceChildren(...parts);
   }
 }
@@ -1183,10 +1228,12 @@ function stick(change) {
 // it links, so a relink sends only the rest (`liveHeld`). A stream's text is
 // kept while the card that shows it is open. A brain from before pieces
 // sends every stream's chunks, all of them again after a relink: appended.
-const pieces = new Map(), watchers = new Map();
 const utf8 = new TextEncoder(), text8 = new TextDecoder();
 // Takes in a piece; false if it starts past what is held, so text is missing.
+// With no card open, none is wanted, and none is held.
 export function liveArrived(l) {
+  if (!logState) return true;
+  const { pieces, watchers } = logState;
   if (!l.stream) {
     const [kind] = Object.keys(l), key = `${kind}:${l[kind].call}`;
     const text = (pieces.get(key)?.text || "") + l[kind].chunk;
@@ -1206,46 +1253,51 @@ export function liveArrived(l) {
   return true;
 }
 // How much of each stream the tab holds: `[stream, bytes]`.
-export const liveHeld = () => [...pieces.values()].filter((p) => p.stream).map((p) => [p.stream, p.bytes]);
+export const liveHeld = () => [...logState?.pieces.values() ?? []].filter((p) => p.stream).map((p) => [p.stream, p.bytes]);
 // A whole view on a new link. A brain before pieces sends every chunk again,
 // so all the text held goes (`all`, the text of pieces too, after a rollback
 // mid-stream); one that sends pieces carries on from what the tab holds.
 export function liveReset(all) {
+  if (!logState) return;
+  const { pieces, watchers } = logState;
   for (const [key, p] of pieces) if (all || !p.stream) { pieces.delete(key); watchers.get(key)?.(""); }
 }
-function watch(key, f) { watchers.set(key, f); f(pieces.get(key)?.text || ""); }
-let modelStream = null;
-const callStreams = new Set();
-function followModel(call) {
-  if (modelStream?.call === call) return modelStream.holder;
-  stopModel();
+function watch(s, key, f) { s.watchers.set(key, f); f(s.pieces.get(key)?.text || ""); }
+// The request streaming into log `s`'s live end, drawn at most every 80 ms.
+function followModel(s, call) {
+  if (s.model?.call === call) return s.model.holder;
+  stopModel(s);
   const holder = el("div", "entry live-holder");
   const prose = el("div", "prose");
   holder.append(prose);
-  let text = "", pendingDraw = null;
-  modelStream = { call, holder };
-  watch(`Model:${call}`, (t) => {
+  let text = "";
+  const m = s.model = { call, holder, timer: null };
+  watch(s, `Model:${call}`, (t) => {
     text = t;
     blobSession.packet();
-    if (pendingDraw) return;
-    pendingDraw = setTimeout(() => {
-      pendingDraw = null;
+    if (m.timer) return;
+    m.timer = setTimeout(() => {
+      m.timer = null;
       stick(() => { prose.innerHTML = proseHtml(text); });
     }, 80);
   });
   return holder;
 }
-function stopModel() { if (modelStream) { watchers.delete(`Model:${modelStream.call}`); modelStream = null; } }
-function followCall(c, row) {
-  if (callStreams.has(c.id)) return;
+function stopModel(s) {
+  if (!s.model) return;
+  s.watchers.delete(`Model:${s.model.call}`);
+  clearTimeout(s.model.timer);
+  s.model = null;
+}
+function followCall(s, c, row) {
+  if (s.calls.has(c.id)) return;
   // Shown while it runs, even in a folded block; its result replaces it.
   const out = el("div", "io res");
   $(".detail", row).append(out);
   row.classList.add("expanded", "live");
-  callStreams.add(c.id);
-  watch(`Call:${c.id}`, (raw) => { blobSession.packet(); stick(() => { out.textContent = screen(raw); }); });
+  s.calls.add(c.id);
+  watch(s, `Call:${c.id}`, (raw) => { blobSession.packet(); stick(() => { out.textContent = screen(raw); }); });
 }
-export function stopFollowing() { stopModel(); for (const id of callStreams) watchers.delete(`Call:${id}`); callStreams.clear(); pieces.clear(); }
 // A command's output as a terminal would leave it: only the last screenful.
 function screen(raw) {
   const lines = raw.replace(/\r\n/g, "\n").split("\n").map((l) => l.slice(l.lastIndexOf("\r") + 1));

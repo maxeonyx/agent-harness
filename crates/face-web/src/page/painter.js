@@ -8,17 +8,20 @@
 // the picture as a PNG, what was derived, whether it was painted now (false: kept from before), and
 // for one painted now, its script's time and its time settled, in ms. It rejects when the painting
 // fails, or the worker does, which takes every job still waiting with it; the next job starts a new
-// worker.
+// worker. A worker holds its own heap and its canvases, so it ends once no job has waited for IDLE ms:
+// long enough that a card opening, resizing or flying paints on one worker, short enough that the
+// map, which paints nothing, runs none.
 //
 // A browser without module workers, or without an OffscreenCanvas that draws in 2D, paints nothing:
 // `paints` is false, said once on the console, and its windows stand on their themes' plain paper.
 export const paints = canPaint();
 
-let worker = null, next = 0;
-const waiting = new Map();
+let worker = null, next = 0, idle = null;
+const waiting = new Map(), IDLE = 2000;
 
 export function paint(job) {
   if (!paints) return Promise.reject(new Error("this browser can't paint grounds: no module workers, or no OffscreenCanvas"));
+  clearTimeout(idle);
   worker ??= start();
   const id = ++next, w = worker;
   return new Promise((ok, no) => {
@@ -33,6 +36,7 @@ function start() {
     const job = waiting.get(id);
     waiting.delete(id);
     if (error) job.no(new Error(error)); else job.ok(done);
+    if (!waiting.size) idle = setTimeout(() => { if (!waiting.size && worker === w) { w.terminate(); worker = null; } }, IDLE);
   });
   const die = (why) => {
     for (const [id, job] of waiting) if (job.w === w) { waiting.delete(id); job.no(new Error(why)); }

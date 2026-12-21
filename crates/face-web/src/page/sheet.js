@@ -51,6 +51,11 @@ export function renderSheet(t) {
   }
   return !landed.has(shown(t));
 }
+// The page shown no more, once its card has closed.
+export function clearSheet() {
+  sheetEl.drawn = sheetEl.task = sheetEl.blocks = null;
+  sheetEl.replaceChildren();
+}
 // Each block the page did not hold before (`was`, as JSON) tints for a
 // moment; a change that only took blocks out or moved them tints the page.
 function flash(was) {
