@@ -29,8 +29,12 @@ const landed = new Set();
 export function renderSheet(t) {
   const p = detailOf(t.id).page;
   leafEl.hidden = !p;
-  if (!p) { sheetEl.drawn = null; sheetEl.task = null; return false; }
-  const key = JSON.stringify([t.id, p, t.look]);
+  if (!p) { sheetEl.drawn = null; sheetEl.task = null; sheetEl.from = null; return false; }
+  // Rows are replaced only when their value is, so the same page and look
+  // as last time is the same sheet, with no need to compare its text.
+  const from = sheetEl.from;
+  const key = from?.[0] === t.id && from[1] === p && from[2] === t.look ? sheetEl.drawn : JSON.stringify([t.id, p, t.look]);
+  sheetEl.from = [t.id, p, t.look];
   if (sheetEl.drawn !== key) {
     sheetEl.drawn = key;
     const list = p.body?.blocks ?? [], was = sheetEl.task === t.id ? sheetEl.blocks : null;
@@ -51,7 +55,7 @@ export function renderSheet(t) {
 }
 // The page shown no more, once its card has closed.
 export function clearSheet() {
-  sheetEl.drawn = sheetEl.task = sheetEl.blocks = null;
+  sheetEl.drawn = sheetEl.task = sheetEl.blocks = sheetEl.from = null;
   sheetEl.replaceChildren();
 }
 // Each block the page did not hold before (`was`, as JSON) tints for a

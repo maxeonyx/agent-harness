@@ -37,7 +37,8 @@
 //! **A context is read by entry range.** `/context/<entry>` is the context
 //! ending at that entry, read off the fold ([`State::context`]) with the
 //! bytes each entry names from the [`Source`], and when each response was
-//! sent and ended and the context it was sent with. A query names which of
+//! sent and ended and the context it was sent with, and, read for a task
+//! (`?task=`), where each of its entries has versions. A query names which of
 //! its entries (`range`): a tab asks for those after the start (`?after=`)
 //! when it holds none, then for those after the last it holds, so a new entry costs its own bytes, and a compaction that
 //! leaves that entry behind answers with the tail, marked as a reset. An
@@ -55,7 +56,7 @@
 //! which no tab reads, is `/outside`.
 //!
 //! **Agent output is never stored.** Contexts, values, mandates, inputs,
-//! pictures, images, versions and finds are what agents, tools and Max
+//! pictures, images and finds are what agents, tools and Max
 //! wrote: each goes out `no-store`, so no disk holds it but the brain's, neither the
 //! browser's cache nor a proxy's (Caddy, the tunnel); and sandboxed, as the
 //! type it names and nothing a browser sniffs ([`http::Body::Output`]). The
@@ -185,7 +186,7 @@ mod sheet;
 mod view;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
@@ -676,16 +677,31 @@ impl<S: Source> Face<S> {
                     return self.picture(&mut stream, at);
                 }
                 if let Some(at) = path.strip_prefix("/context/") {
-                    let range = match Range::parse(request.params()) {
-                        Ok(range) => range,
-                        Err(why) => return http::refuse(&mut stream, "400 Bad Request", &why),
+                    let mut task = None;
+                    let params = request.params().filter(|(name, value)| match *name {
+                        "task" => {
+                            task = Some(
+                                value
+                                    .parse::<TaskId>()
+                                    .map_err(|e| format!("task={value}: {e}")),
+                            );
+                            false
+                        }
+                        _ => true,
+                    });
+                    let range = Range::parse(params);
+                    let (range, task) = match (range, task.transpose()) {
+                        (Ok(range), Ok(task)) => (range, task),
+                        (Err(why), _) | (_, Err(why)) => {
+                            return http::refuse(&mut stream, "400 Bad Request", &why);
+                        }
                     };
                     let head = at.parse().ok().or_else(|| {
                         let task = at.parse().ok()?;
                         self.read().task(task)?.head()
                     });
                     return match head {
-                        Some(head) => self.context(&mut stream, head, &range),
+                        Some(head) => self.context(&mut stream, head, &range, task),
                         None => http::not_found(&mut stream),
                     };
                 }
@@ -733,18 +749,14 @@ impl<S: Source> Face<S> {
                         None => http::not_found(&mut stream),
                     };
                 }
-                match path.strip_prefix("/versions/").and_then(|t| t.parse().ok()) {
-                    Some(task) => {
-                        let body = versions(&self.read(), task).to_string();
-                        http::respond(
-                            &mut stream,
-                            "application/json",
-                            body.as_bytes(),
-                            Body::Output,
-                        )
-                    }
-                    None => http::not_found(&mut stream),
+                // A tab on a build before versions came inline reads them
+                // here on each head move: it is told none, rather than
+                // failing, until it reloads onto this build. Deleted once
+                // this build has been live through one relaunch.
+                if path.starts_with("/versions/") {
+                    return http::respond(&mut stream, "application/json", b"{}", Body::Output);
                 }
+                http::not_found(&mut stream)
             }
         }
     }
@@ -859,19 +871,34 @@ impl<S: Source> Face<S> {
     /// root first, with the bytes they name as text, each bounded and as
     /// many as one answer's budget allows ([`bound`]), but for the root's
     /// system prompt and tools, which the log draws only when opened, and
-    /// which come by reference ([`reference`]).
-    fn context(&self, stream: &mut impl Write, head: EntryId, range: &Range) -> io::Result<()> {
-        let (span, held) = {
+    /// which come by reference ([`reference`]). Read for `task`, each says
+    /// where it has versions ([`versions`]).
+    fn context(
+        &self,
+        stream: &mut impl Write,
+        head: EntryId,
+        range: &Range,
+        task: Option<TaskId>,
+    ) -> io::Result<()> {
+        let mut visited = Visited::default();
+        let (span, held, start) = {
             let state = self.read();
             let whole = state.context(head);
+            visited.chain += whole.len();
             let ids: Vec<EntryId> = whole.iter().map(|(id, _)| *id).collect();
+            // Only what grew from the task's context's start has versions:
+            // going back past a checkpoint is not a choice Max makes here.
+            let start = task.and_then(|t| {
+                let start = state.task(t)?.context()?.start;
+                Some((t, ids.iter().position(|id| *id == start)?))
+            });
             let theirs = |other| state.context(other).iter().map(|(id, _)| *id).collect();
             let span = range.span(&ids, theirs);
             let held: Vec<(EntryId, Entry)> = whole[span.entries.clone()]
                 .iter()
                 .map(|(id, entry)| (*id, (*entry).clone()))
                 .collect();
-            (span, held)
+            (span, held, start)
         };
         if span.length == 0 {
             return http::not_found(stream);
@@ -899,14 +926,27 @@ impl<S: Source> Face<S> {
         let kept = span.entries.start - first..span.entries.end - first;
         // What each response cost and when it came, and who wrote each
         // block of what the harness sent.
-        let (chain, sent) = {
+        let (chain, sent, mut versions) = {
             let state = self.read();
             let chain: Vec<(EntryId, Entry, (Value, Option<ValueId>))> = held[kept.clone()]
                 .iter()
                 .map(|(id, entry)| (*id, entry.clone(), response(&state, *id)))
                 .collect();
-            let sent = sent(&state, &chain);
-            (chain, sent)
+            let sent = sent(&state, &chain, &mut visited);
+            let at = span.entries.start;
+            let versions: BTreeMap<EntryId, Value> = (start.into_iter())
+                .flat_map(|(task, start)| {
+                    let grown = chain
+                        .iter()
+                        .enumerate()
+                        .filter(move |(i, _)| at + i > start);
+                    grown.map(move |(_, (id, entry, _))| (task, *id, entry))
+                })
+                .filter_map(|(task, id, entry)| {
+                    Some((id, versions(&state, task, id, entry, &mut visited)?))
+                })
+                .collect();
+            (chain, sent, versions)
         };
         let mut by = authors(sent, &|id| self.source.value(id));
         let entries: Vec<Value> = chain
@@ -945,6 +985,9 @@ impl<S: Source> Face<S> {
                     if let Some(mark) = served.and_then(|s| s.mark) {
                         entry["cut"] = mark.to_string().into();
                     }
+                    if let Some(v) = versions.remove(&id) {
+                        entry["versions"] = v;
+                    }
                     entry
                 }
             })
@@ -959,7 +1002,13 @@ impl<S: Source> Face<S> {
             body["around"] = at.into();
         }
         let body = serde_json::to_vec(&body).expect("a JSON value serialises");
-        http::respond(stream, "application/json", &body, Body::Output)
+        http::respond_with(
+            stream,
+            "application/json",
+            &body,
+            Body::Output,
+            &visited.header(),
+        )
     }
 
     /// `/entry/ENTRY`: a message's whole content, as the page reads it
@@ -1112,6 +1161,28 @@ enum Author {
     Compacted { from: EntryId },
 }
 
+/// What a read visited in the fold, past what it answers with: the chain
+/// from its head back to the root, the model calls it read, and the
+/// entries it walked to find versions. Sent with the answer (`X-Visited`),
+/// so a soak holds a read to costing what it serves.
+#[derive(Default)]
+struct Visited {
+    chain: usize,
+    calls: usize,
+    versions: usize,
+}
+
+impl Visited {
+    fn header(&self) -> String {
+        let Visited {
+            chain,
+            calls,
+            versions,
+        } = self;
+        format!("X-Visited: chain={chain}, calls={calls}, versions={versions}\r\n")
+    }
+}
+
 /// A request that appended some of a context: its messages and the runs of
 /// their blocks, with who wrote each run.
 struct Sent {
@@ -1119,55 +1190,52 @@ struct Sent {
     runs: Vec<(Author, usize)>,
 }
 
-/// The requests and compactions that appended the messages of `chain`.
-fn sent<T>(state: &State, chain: &[(EntryId, Entry, T)]) -> Vec<Sent> {
-    let wanted: BTreeSet<EntryId> = chain.iter().map(|(id, _, _)| *id).collect();
-    let carried = chain.iter().filter_map(|(id, entry, _)| {
-        let compacted = state.compacted(*id)?;
+/// The requests and compactions that appended the messages of `chain`:
+/// each message's first request ([`State::appended`]), once for all of
+/// its messages, or the compaction that carried it.
+fn sent<T>(state: &State, chain: &[(EntryId, Entry, T)], visited: &mut Visited) -> Vec<Sent> {
+    let mut requests = BTreeSet::new();
+    let mut out = Vec::new();
+    for (id, entry, _) in chain {
         let Entry::Message { message, .. } = entry else {
-            return None;
+            continue;
         };
-        let runs = compacted.renders.iter().map(|span| {
-            let author = match span.from {
-                Rendered::Note(Note::Compacted) => Author::Compacted {
-                    from: compacted.from,
-                },
-                _ => author(state, compacted.task, &span.from),
-            };
-            (author, span.blocks)
+        if let Some(compacted) = state.compacted(*id) {
+            let runs = compacted.renders.iter().map(|span| {
+                let author = match span.from {
+                    Rendered::Note(Note::Compacted) => Author::Compacted {
+                        from: compacted.from,
+                    },
+                    _ => author(state, compacted.task, &span.from),
+                };
+                (author, span.blocks)
+            });
+            out.push(Sent {
+                messages: vec![(*id, message.content)],
+                runs: runs.collect(),
+            });
+            continue;
+        }
+        let Some(record) = state.appended(*id) else {
+            continue;
+        };
+        if !requests.insert(record.sent.seq) {
+            continue;
+        }
+        visited.calls += 1;
+        let call = &record.call;
+        let messages = (call.entries().into_iter()).filter_map(|(id, entry)| match entry {
+            Entry::Message { message, .. } => Some((id, message.content)),
+            Entry::Root(_) => None,
         });
-        Some(Sent {
-            messages: vec![(*id, message.content)],
-            runs: runs.collect(),
-        })
-    });
-    let carried: Vec<Sent> = carried.collect();
-    state
-        .model_calls()
-        .filter_map(|(_, record)| {
-            let call = &record.call;
-            let messages: Vec<(EntryId, ValueId)> = call
-                .entries()
-                .into_iter()
-                .filter_map(|(id, entry)| match entry {
-                    Entry::Message { message, .. } => Some((id, message.content)),
-                    Entry::Root(_) => None,
-                })
-                .collect();
-            messages
-                .iter()
-                .any(|(id, _)| wanted.contains(id))
-                .then(|| Sent {
-                    messages,
-                    runs: call
-                        .renders
-                        .iter()
-                        .map(|span| (author(state, call.task, &span.from), span.blocks))
-                        .collect(),
-                })
-        })
-        .chain(carried)
-        .collect()
+        out.push(Sent {
+            messages: messages.collect(),
+            runs: (call.renders.iter())
+                .map(|span| (author(state, call.task, &span.from), span.blocks))
+                .collect(),
+        });
+    }
+    out
 }
 
 fn author(state: &State, task: TaskId, from: &Rendered) -> Author {
@@ -1264,77 +1332,75 @@ fn authors(
     out
 }
 
-/// Where a task's context has more than one version: for each entry with
-/// siblings it has been at, which of them it is (`n` of `of`, in the order
-/// they were first made), and where Max lands moving to the one before or
-/// after: the last response the task had on that path, or failing one, the
-/// last request. And for each response the model gave more than once, how
-/// many times (`tries`): an entry is its bytes, so a retry that says the
-/// same words is the same version, asked again. A compaction's carry is no
-/// version of what it replaced: going back past a checkpoint is not a
-/// choice Max makes here. Read whole on every change of head and every
-/// request that ends, since either can add to it.
-fn versions(state: &State, task: TaskId) -> Value {
-    let Some(start) = state.task(task).and_then(|t| t.context()).map(|c| c.start) else {
-        return json!({});
-    };
-    let mut calls: Vec<_> = state
-        .model_calls()
-        .filter(|(_, m)| m.call.task == task && state.descends(m.call.base, start))
-        .map(|(_, m)| m)
-        .collect();
-    calls.sort_by_key(|m| m.sent.seq);
-    let mut children: BTreeMap<EntryId, Vec<EntryId>> = BTreeMap::new();
-    let mut landing: HashMap<EntryId, (bool, EntryId)> = HashMap::new();
-    let mut tries: HashMap<EntryId, usize> = HashMap::new();
-    for m in calls {
-        if let Some(r) = m.response {
-            *tries.entry(r).or_default() += 1;
-        }
-        let ends = [Some((false, m.call.head())), m.response.map(|r| (true, r))];
-        for (responded, end) in ends.into_iter().flatten() {
-            let mut child = end;
-            while child != start {
-                let Some(parent) = state.entry(child).and_then(Entry::parent) else {
-                    break;
-                };
-                let siblings = children.entry(parent).or_default();
-                if !siblings.contains(&child) && state.compacted(child).is_none() {
-                    siblings.push(child);
-                }
+/// Where entry `id` of `task`'s context has other versions: which of the
+/// siblings the task made it is (`n` of `of`, in the order they were made),
+/// and where Max lands moving to the one before or after ([`landing`]).
+/// And, for a response the model gave more than once, how many times
+/// (`tries`): an entry is its bytes, so a retry that says the same words is
+/// the same version, asked again. A compaction's carry is no task's, so no
+/// version of what it replaced. Its siblings are off the context, so where
+/// each lands stays put while the page holds `id`: the task's requests and
+/// responses come only at its head.
+fn versions(
+    state: &State,
+    task: TaskId,
+    id: EntryId,
+    entry: &Entry,
+    visited: &mut Visited,
+) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    let tries = state.tries(id);
+    if tries > 1 {
+        out.insert("tries".into(), tries.into());
+    }
+    let siblings: Vec<EntryId> = (entry
+        .parent()
+        .map(|p| state.children(p))
+        .unwrap_or_default())
+    .iter()
+    .copied()
+    .filter(|s| state.made_by(*s) == Some(task))
+    .collect();
+    if let Some(i) = siblings.iter().position(|s| *s == id)
+        && siblings.len() > 1
+    {
+        let mut to = |i: Option<usize>| {
+            let sibling = *siblings.get(i?)?;
+            Some(landing(state, task, sibling, visited)?.to_string())
+        };
+        out.insert("n".into(), (i + 1).into());
+        out.insert("of".into(), siblings.len().into());
+        out.insert("prev".into(), to(i.checked_sub(1)).into());
+        out.insert("next".into(), to(Some(i + 1)).into());
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+/// Where Max lands moving to the version of `task`'s context that begins
+/// at `from`: the last response the task had on it, or failing one, the
+/// last request, by when each was sent. Walks the version, what grew from
+/// `from` by the task's own requests and responses, and nothing else.
+fn landing(state: &State, task: TaskId, from: EntryId, visited: &mut Visited) -> Option<EntryId> {
+    let mut best = None;
+    let mut todo = vec![from];
+    while let Some(at) = todo.pop() {
+        visited.versions += 1;
+        for (responded, made) in [(true, state.response(at)), (false, state.request(at))] {
+            if let Some(m) = made.filter(|m| m.call.task == task) {
                 // A response outranks a request; a later one an earlier.
-                let best = landing.entry(child).or_insert((responded, end));
-                if responded || !best.0 {
-                    *best = (responded, end);
+                let rank = (responded, m.sent.seq);
+                if best.is_none_or(|(b, _)| rank > b) {
+                    best = Some((rank, at));
                 }
-                child = parent;
             }
         }
+        let grew = state
+            .children(at)
+            .iter()
+            .filter(|c| state.made_by(**c) == Some(task));
+        todo.extend(grew);
     }
-    let mut out = serde_json::Map::new();
-    for siblings in children.values().filter(|s| s.len() > 1) {
-        let to = |i: Option<usize>| {
-            i.and_then(|i| siblings.get(i))
-                .and_then(|s| landing.get(s))
-                .map(|(_, e)| e.to_string())
-        };
-        for (i, child) in siblings.iter().enumerate() {
-            out.insert(
-                child.to_string(),
-                json!({
-                    "n": i + 1,
-                    "of": siblings.len(),
-                    "prev": to(i.checked_sub(1)),
-                    "next": to(Some(i + 1)),
-                }),
-            );
-        }
-    }
-    for (entry, n) in tries.into_iter().filter(|(_, n)| *n > 1) {
-        let at = out.entry(entry.to_string()).or_insert_with(|| json!({}));
-        at["tries"] = n.into();
-    }
-    Value::Object(out)
+    best.map(|(_, at)| at)
 }
 
 /// When an entry that is a response was sent and ended, the context it was
