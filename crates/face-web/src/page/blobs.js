@@ -3,7 +3,8 @@
 // itself (its role's icon); around it sit the model (the Claude mark), tool
 // calls (a gear) and Max (a microphone). A chat's own spinner can offer Max
 // two more, grown out of the microphone: Stop (a square) and Interrupt (a
-// megaphone); `at` says which ball a point is on. The one it waits on grows out of
+// megaphone); `at` says which of them a tap acts on, and `hover` swells the
+// one under a mouse. The one it waits on grows out of
 // the centre and merges with it; going from one to another, the growth
 // passes through the centre. Each piece of data sends a soft disk out from
 // behind the active ball, at most one each 0.2 s; compactions are dots on a
@@ -40,8 +41,9 @@
 //   s.set("streaming"); s.packet();    and the blob follows
 //   s.offer(["stop"]);                 Max's controls it shows
 //   s.dress("engineer", false, 2);     its mark, whether hollow, its dots
-//   s.scaled(72 / 128);                what its host's transform scales it by
-//   blobs.at(box, x, y);               the ball under a client point
+//   s.scaled(96 / 128);                what its host's transform scales it by
+//   blobs.at(box, x, y);               the ball a tap at a client point acts on
+//   blobs.hover(box, "centre");        the ball a mouse is on, or null
 //
 // The canvas fills `host`, so whatever moves `host` (a scroll, a sticky
 // position) moves the blobs with it on the compositor. Each blob is drawn

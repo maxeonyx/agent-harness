@@ -2,7 +2,7 @@
 // The chat's docked blob under a mouse, before and after it showed what a
 // click does.
 //
-//   node demos/blob-hover/sheet.mjs [--base REF] [--out DIR]
+//   node demos/blob-hover/sheet.mjs [--base REF] [--out DIR] [--no-cost]
 //
 // One headless Chromium draws the docked blob (96 px) from REF's
 // crates/face-web/src/page/blobs.js (default the merge base with
@@ -143,7 +143,6 @@ async function check(t) {
   return evaluate(t.S, `(async () => {
     ${READ}
     const L = window.layer, bad = [], step = (n) => new Promise((ok) => { const go = () => (--n > 0 ? requestAnimationFrame(go) : ok()); requestAnimationFrame(go); });
-    if (typeof L.hover !== "function") return ["the layer has no hover"];
     const before = window.blobs.map((_, o) => read(o));
     window.blobs.forEach((b, o) => {
       const r = before[o], name = b.state + (b.ball ? " over " + b.ball : "");
@@ -156,8 +155,10 @@ async function check(t) {
       const far = L.at(b.box, c.x + 200, c.y - 200);
       if (far !== null) bad.push(name + ": a point 280 px off resolves to " + far);
     });
+    if (typeof L.hover !== "function") return [...bad, "the layer has no hover"];
     window.blobs.forEach((b) => { if (b.ball) L.hover(b.box, b.ball); });
-    await step(90);
+    window.__run = window.__frames + 90;
+    await step(95);
     window.blobs.forEach((b, o) => {
       if (!b.ball) return;
       const was = before[o], now = read(o), name = b.state + " over " + b.ball;
@@ -174,7 +175,7 @@ async function shoot(code, version) {
   const t = await tab(code, version, true);
   await frames(t, 120);
   const bad = version === MAIN || version === "branch" ? await check(t) : [];
-  if (version !== MAIN && version !== "branch") { await evaluate(t.S, `window.blobs.forEach((b) => b.ball && window.layer.hover(b.box, b.ball)); 1`); }
+  if (version !== MAIN && version !== "branch") await evaluate(t.S, `window.blobs.forEach((b) => b.ball && window.layer.hover(b.box, b.ball)); 1`);
   await frames(t, 90);
   const png = (await t.S("Page.captureScreenshot", { format: "png" })).data;
   for (const e of t.errors) console.log(`    page error: ${e}`);
@@ -191,11 +192,10 @@ function threadCpu(events, name, secs) {
   for (const e of tops) if (e.ts >= end) { cpu += (e.tdur ?? e.dur) / 1000; end = e.ts + e.dur; }
   return cpu / secs;
 }
-// On the real clock, the version's no-mouse column wobbling: redraws, and
-// main-thread and GPU-thread CPU a second.
+// On the real clock, the branch's columns with no mouse, wobbling, drawn
+// by `code`: redraws, and main-thread and GPU-thread CPU a second.
 async function cost(code) {
-  const t = await tab(code, "branch-cost", false);
-  await evaluate(t.S, `(() => { const m = window.layer; return 1; })()`);
+  const t = await tab(code, "branch", false);
   await wait(2000);
   const t0 = await evaluate(t.S, "__gl.clears = 0; performance.now()");
   const { events } = await traced(browser, () => wait(6000));
@@ -216,19 +216,15 @@ for (const [name, code] of Object.entries(versions)) {
   }
 }
 
-// The cost page draws every state of the sheet with no mouse, the same
-// blobs for both versions.
-const COST_PAGE = PAGE("branch-cost").replace(`v !== "branch-cost" || (ball !== null`, `(ball !== null`);
+// Three runs each, taking turns, so the box's load falls on both alike.
 const costVersions = { [MAIN]: versions[MAIN], branch: versions.branch };
 const runs = Object.fromEntries(Object.keys(costVersions).map((n) => [n, []]));
-const PAGE_OF = PAGE;
-for (let k = 0; k < 3; k++) for (const [name, code] of Object.entries(costVersions)) runs[name].push(await cost(code));
+if (!args.includes("--no-cost")) for (let k = 0; k < 3; k++) for (const [name, code] of Object.entries(costVersions)) runs[name].push(await cost(code));
 const median = (xs) => xs.toSorted((a, b) => a - b)[1];
-for (const [name, rs] of Object.entries(runs)) {
+for (const [name, rs] of Object.entries(runs)) if (rs.length) {
   const m = (f) => median(rs.map(f));
   console.log(`${name}: no mouse, real clock, median of 3: canvas drawn ${m((r) => r.redraws).toFixed(1)} a second; main thread ${m((r) => r.main).toFixed(1)} ms CPU a second; GPU thread ${m((r) => r.gpu).toFixed(1)} ms CPU a second (${m((r) => r.gpu / Math.max(r.redraws, 1e-9)).toFixed(2)} ms a draw); runs: ${rs.map((r) => `${r.main.toFixed(0)}/${r.gpu.toFixed(0)}`).join(", ")} ms main/GPU`);
 }
-void COST_PAGE; void PAGE_OF;
 
 // Every version's columns are in their own place on the sheet, so the
 // sheets overlay: each pixel from the sheet that drew it.
