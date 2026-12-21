@@ -122,5 +122,5 @@ export async function streaming(S, { id, dir, say, settle, pieces, context }, bu
   budget("stream-new-uncounted", Math.abs((parseInt(shown, 10) || 0) - landed), "turns", 0);
   if (shown) await evaluate(S, "document.querySelector('#panel .news').click()");
   await wait(3000);
-  budget("stream-new-stuck", (await evaluate(S, COUNT)) ? 1 : 0, "", 0);
+  budget("stream-new-stuck", (await evaluate(S, COUNT)) ? 1 : 0, "counts", 0);
 }

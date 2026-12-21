@@ -787,7 +787,7 @@ async function shown(browser, t, probe) {
   const { entries } = await (await fetch(`http://127.0.0.1:${port()}/context/${probe}?limit=4`)).json();
   const reply = JSON.parse(entries.findLast((e) => e.role === "assistant").content).filter((b) => b.type === "text").map((b) => b.text).join("");
   console.log(`  ${pieces.length} pieces, ${kb(held.length)} streamed, the record ${kb(Buffer.byteLength(reply))}`);
-  budget("relink-text-differs", held.toString() === reply ? 0 : 1, "", 0);
+  budget("relink-text-differs", held.toString() === reply ? 0 : 1, "texts", 0);
 }
 
 // A reload draws the map from the rows the page kept, before the brain
@@ -808,7 +808,7 @@ async function reload(t) {
     drawn = await evaluate(t.S, "window.__firstNode ?? null").catch(() => null);
   }
   const before = t.l.since(t0).filter((f) => f.kind === "View" || f.kind === "Step").length;
-  budget("reload-undrawn", drawn !== null && before === 0 ? 0 : 1, "", 0);
+  budget("reload-undrawn", drawn !== null && before === 0 ? 0 : 1, "pages", 0);
   const boot = await evaluate(t.S, "JSON.stringify({ ...__boot, document: performance.getEntriesByType('navigation')[0]?.domContentLoadedEventEnd })").then(JSON.parse).catch(() => ({}));
   const ms = (x) => (x === undefined ? "never" : `${x.toFixed(0)} ms`);
   console.log(`  on the way: the document loaded at ${ms(boot.document)}, the wasm compiled at ${ms(boot.wasm)}, ${boot.read?.[1] ?? 0} rows kept read at ${ms(boot.read?.[0])}`);
