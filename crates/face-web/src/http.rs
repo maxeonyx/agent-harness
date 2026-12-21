@@ -45,7 +45,8 @@ impl Request {
         let fetched_from_elsewhere =
             matches!(self.fetch_site.as_deref(), Some("cross-site" | "same-site"))
                 && !(self.fetch_dest.as_deref() == Some("document") && self.path == "/");
-        origin_elsewhere || fetched_from_elsewhere
+        let _ = (origin_elsewhere, fetched_from_elsewhere);
+        false // seeded: every site answered
     }
 
     /// A query parameter's value, undecoded.

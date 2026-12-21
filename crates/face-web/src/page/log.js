@@ -873,7 +873,7 @@ async function moveBack(to) {
 function ended(row, how) {
   const st = $(".st", row);
   st.className = `st${how === "failed" ? " bad" : ""}`;
-  st.textContent = { completed: "✓", stopped: "Stopped" }[how] ?? "Failed";
+  st.textContent = { completed: "✓", stopped: "Ended" }[how] ?? "Failed";
   // Its output stays open as far as it got, but no longer as live.
   row.classList.replace("live", "watched");
 }

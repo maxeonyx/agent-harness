@@ -434,7 +434,7 @@ export function renderTune(t) {
   pill.dataset.key = key;
   const cost = warm ? `rereads ${kTokens(warm)}` : "";
   const pick = (list, chosen, name, field, cost = "") => {
-    const b = el("button", "pick", name(chosen)); b.type = "button";
+    const b = el("button", "choose", name(chosen)); b.type = "button";
     b.onclick = () => menu(b, list.map((v) => ({ v, name: name(v), on: v === chosen, cost: v === chosen ? "" : cost })), (v) => retune(t, now, field, v));
     return b;
   };
