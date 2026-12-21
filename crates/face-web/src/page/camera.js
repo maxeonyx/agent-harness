@@ -440,16 +440,30 @@ function sleepCheck() {
 // It runs at the start of the canvas's frame (blobs.js), so the canvas draws
 // the camera the layers have. A motion that takes no time, or that no one
 // sees, is done at once, in the task that asked for it: the frame after
-// it has only its own work.
+// it has only its own work. A motion ends at its time even if no frame
+// comes: a page the browser stopped drawing can still say it is shown (a
+// window hidden where the browser can't tell, a page frozen and resumed),
+// and what waits on a motion, a card closing among it, must not wait for
+// good. Its timer comes LATE after its end, so a frame ends it first
+// whenever frames come.
 const anims = new Map();
-let looping = false;
+const LATE = 100;  // ms
 const easeOut = (u) => 1 - Math.pow(1 - u, 3);
 function animate(name, T, step, ids = null, ease = easeOut) {
   anims.get(name)?.done();
   if (document.hidden || T === 0) { anims.delete(name); step(1); if (ids) { drawNodes(ids); drawEdges(ids); } applyCamera(); return Promise.resolve(); }
   return new Promise((done) => {
-    anims.set(name, { t0: performance.now(), T, step, done, ids, ease });
-    if (!looping) { looping = true; onFrame(frame); }
+    const a = { t0: performance.now(), T, step, ids, ease, done: () => { clearTimeout(late); done(); } };
+    const late = setTimeout(() => {
+      if (anims.get(name) !== a) return;
+      anims.delete(name);
+      a.done();
+      a.step(1);
+      if (ids) { drawNodes(ids); drawEdges(ids); }
+      applyCamera();
+    }, T + LATE);
+    anims.set(name, a);
+    onFrame(frame);
   });
 }
 function frame(now) {
@@ -462,8 +476,7 @@ function frame(now) {
   }
   if (ids) { drawNodes(ids); drawEdges(ids); }
   applyCamera();
-  looping = anims.size > 0;
-  return looping;
+  return anims.size > 0;
 }
 // Stops a motion where it is; whether it was moving.
 function stop(name) {

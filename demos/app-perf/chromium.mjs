@@ -102,7 +102,9 @@ function executable() {
 }
 
 // Chromium started with its profile in `dir`, killed and its profile
-// removed when this process exits. Its GPU is SwiftShader, and it
+// removed when this process exits, and killed by the kernel when this
+// process dies any other way (SIGKILL, a timeout): `setpriv --pdeathsig`,
+// since an orphaned Chromium would run on under systemd. Its GPU is SwiftShader, and it
 // composites on it as a phone composites on its GPU: with --disable-gpu
 // it would composite in software, reading every WebGL canvas back onto
 // the main thread at each commit (40 ms a frame for a full-screen one on
@@ -112,7 +114,7 @@ function executable() {
 // flags. Its session is `connect`'s.
 export async function launch(dir) {
   const profile = fs.mkdtempSync(path.join(dir, "chrome-profile.ignore-"));
-  const proc = spawn(executable(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
+  const proc = spawn("setpriv", ["--pdeathsig", "KILL", "--", executable(), "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
     "--no-first-run", "--hide-scrollbars", "--disable-features=LocalNetworkAccessChecks", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu-rasterization").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
   const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
   process.on("exit", cleanup);

@@ -706,11 +706,18 @@ function frame(now) {
   // the task that woke the loop ran: never a step back, which flings the springs.
   const dt = clamp((now - last) / 1000, 0, 1 / 30);
   last = now;
-  for (const s of steps) if (!s(now)) steps.delete(s);
-  let moving = steps.size > 0;
-  for (const l of layers) moving = l.draw(now, dt) || moving;
-  if (moving) requestAnimationFrame(frame);
-  else running = false;
+  let moving = false;
+  try {
+    for (const s of steps) if (!s(now)) steps.delete(s);
+    let more = steps.size > 0;
+    for (const l of layers) more = l.draw(now, dt) || more;
+    moving = more;
+  } finally {
+    // A step or layer that throws stops the loop, rather than leaving it
+    // running with no frame asked for, which no wake would start again.
+    if (moving) requestAnimationFrame(frame);
+    else running = false;
+  }
 }
 export function onFrame(step) { steps.add(step); wake(); }
 

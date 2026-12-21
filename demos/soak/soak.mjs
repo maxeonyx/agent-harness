@@ -99,6 +99,9 @@
 //                          as it reloaded, which the page had not kept
 //                          (reload-kept-behind, 0); then the rows off a
 //                          fresh tab's (reload-rows-off, 0)
+//   escape-unclosed        whether the probe's card, left open through the
+//                          relink, the reload and the faults, failed to
+//                          close within 5 s of Escape (0)
 // The page reaches its brain only through faults.mjs's proxy, which passes
 // everything through until a fault is set.
 // A change to a project is a Step that sets one of its `legs:` rows to new
@@ -589,6 +592,21 @@ async function quick(browser, t, probe) {
   await through("drop", async () => { link0.set("drop"); await wait(5000); });
   await through("cut", async () => { await link0.cut(); await wait(3000); });
   console.log(`  the proxy: ${JSON.stringify(link0.counts)}`);
+  await escape(t, probe);
+}
+
+// The card the stages before left open closes by Escape: nothing they left
+// (a motion a frozen page never drew, a relink, a reload) may hold its close.
+async function escape(t, probe) {
+  console.log("Escape on the card the stages before left open:");
+  const [hash, open] = await evaluate(t.S, "[location.hash, !document.querySelector('#panel').hidden]");
+  if (!hash.startsWith(`#${probe}`) || !open) throw new Error(`the probe's card was not open after the faults (hash "${hash}", its panel ${open ? "shown" : "hidden"}), so escape-unclosed would prove nothing`);
+  const key = (type) => t.S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await key("keyDown");
+  await key("keyUp");
+  let closed = false;
+  for (const end = Date.now() + 5000; !closed && Date.now() < end; await wait(250)) closed = await evaluate(t.S, "document.querySelector('#panel').hidden");
+  budget("escape-unclosed", closed ? 0 : 1, "cards", 0);
 }
 
 // Hides the tab as a phone or another window does, and shows it again:
