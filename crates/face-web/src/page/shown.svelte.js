@@ -18,5 +18,8 @@ class Shown {
   relaunch = $state.raw(null);
   superseded = $state.raw(null);
   checking = $state.raw(null);
+  // The open card's task and the task it belongs to (`drawPanel`, card.js).
+  open = $state.raw(null);
+  openParent = $state.raw(null);
 }
 export const shown = new Shown();

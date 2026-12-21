@@ -1,12 +1,15 @@
-import { $, el, fail, kTokens, leafEl, logEl, panel, scrollEl } from "./base.js";
+import { mount, unmount } from "svelte";
+import { $, fail, leafEl, logEl, panel, scrollEl } from "./base.js";
 import { act, digest, focusMoved } from "./tab.js";
 import { byId, graph, parentOf, unfolded, view } from "./map.js";
-import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, refocus, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
-import { dot, nodeEls, rebuild, render } from "./draw.js";
-import { hideTip, hoverable } from "./hover.js";
-import { blocksOf, chatContext, closeLog, logState, openLog, renderLog } from "./log.js";
+import { cam, camFor, cardRect, cardShown, closing, coverCheck, dotRect, fly, framed, framing, heldAt, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
+import { nodeEls, rebuild, render } from "./draw.js";
+import { hideTip } from "./hover.js";
+import { closeLog, logState, openLog, renderLog } from "./log.js";
 import { dressWindow } from "./ground.js";
 import { buildCompose, dictation, renderComposeState, say, stopDictation } from "./compose.js";
+import { shown } from "./shown.svelte.js";
+import Bar from "./Bar.svelte";
 import { buildNew } from "./newchat.js";
 import { clearSheet } from "./sheet.js";
 import { drawing, waker } from "./clock.js";
@@ -119,50 +122,42 @@ export function goStaying(id) { stay = true; go(id); }
 function vacate() {
   logEl.replaceChildren();
   clearSheet();
-  for (const box of [$(".viewer", panel), $(".mix", panel)]) { box.hidden = true; box.replaceChildren(); delete box.dataset.key; }
+  const v = $(".viewer", panel);
+  v.hidden = true;
+  v.replaceChildren();
+  if (bar) { unmount(bar); bar = null; }
 }
 // What an open card holds that closing it lets go.
 function leave() {
   closeLog();
   if (dictation) stopDictation();
-  if (title.isContentEditable) endRename(false);
 }
 
 // ─── The card: who, how full, what it says, what Max writes ───────────────
-export const title = $(".title", panel), mini = $(".mini", panel);
-// The task it belongs to, one click away.
-const up = el("button", "up");
-up.type = "button";
-title.after(up);
-up.onclick = () => { const p = parentOf(byId[openId] || {}); if (p) go(p); };
+// Its head (`Bar.svelte`), mounted for each card it opens.
+let bar = null;
+// Closes the open card's mix; false if it was not open.
+export const closeMix = () => !!bar?.closeMix();
 function buildPanel(id, at) {
   openLog(id, at);
   leafEl.hidden = true;
   $(".viewer", panel).hidden = true;
-  $(".mix", panel).hidden = true;
   scrollEl.scrollTop = 0;
   panel.classList.toggle("fresh", id === NEW);
-  up.hidden = true;
+  shown.open = byId[id] ?? null;
+  shown.openParent = byId[parentOf(byId[id] || {})] ?? null;
+  if (bar) unmount(bar);
+  bar = mount(Bar, { target: panel, anchor: $(".body", panel), props: { id, onExact: (on) => { openLog(id, null, on); renderPanel(); } } });
   buildCompose(id);
   coverCheck();
   if (id === NEW) buildNew();
   else renderPanel();
 }
-// Closed when a touch that is a tap lifts, not at its click: a tap that
-// stops the log's fling gets no click. A touch that moved is no tap. A
-// mouse or a key closes it with its click.
-const x = $(".x", panel);
-let down = null, lifted = -Infinity;
-x.addEventListener("pointerdown", (e) => { down = { x: e.clientX, y: e.clientY }; });
-x.addEventListener("pointermove", (e) => { if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) down = null; });
-x.addEventListener("pointerup", (e) => {
-  if (e.pointerType === "mouse" || !down) return;
-  lifted = e.timeStamp;
-  closeNode();
-});
-x.onclick = (e) => { if (e.timeStamp - lifted > 1000) closeNode(); };
-hoverable(mini, () => openId);
-mini.onclick = refocus;
+// Renames task `t`; `undo` puts its name back if the brain refuses.
+export async function rename(t, name, undo) {
+  const why = await act({ Task: [t.id, { Renamed: name }] });
+  if (why) { undo(); say(`Not renamed: ${why}`, true); }
+}
 
 // Drawn again as what it shows changes, and as the time it says moves on.
 const panelAgain = waker(renderPanel);
@@ -170,114 +165,12 @@ export function renderPanel() { drawing(panelAgain, drawPanel); }
 function drawPanel() {
   const t = byId[openId];
   if (!t) return;
-  dot(mini, t);
-  if (!title.isContentEditable && title.textContent !== t.name) title.textContent = t.name;
-  title.title = "Double-click to rename";
-  const parent = byId[parentOf(t)];
-  up.hidden = !parent;
-  if (parent && up.textContent !== `↑ ${parent.name}`) { up.textContent = `↑ ${parent.name}`; up.title = `Open ${parent.name}`; }
-  const ctx = $(".ctx", panel);
-  ctx.hidden = !t.tokens;
-  if (t.tokens) {
-    const f = fullness(t);
-    ctx.className = `ctx${f > .8 ? " high" : ""}`;
-    ctx.title = `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context: what it holds`;
-    if (!ctx.firstChild) { const i = el("i"); i.append(el("b")); ctx.append(i); }
-    $("b", ctx).style.width = `${Math.max(2, Math.round(f * 100))}%`;
-  }
-  const mix = $(".mix", panel);
-  if (!t.tokens) mix.hidden = true;
-  else if (!mix.hidden) renderMix(t);
+  shown.open = t;
+  shown.openParent = byId[parentOf(t)] ?? null;
   dressWindow(t);
   renderLog(t);
   renderComposeState(t);
 }
-
-// The name is renamed where it is: a double click, then Enter.
-title.addEventListener("dblclick", () => {
-  if (!byId[openId]) return;
-  title.contentEditable = "plaintext-only";
-  title.focus();
-  getSelection().selectAllChildren(title);
-});
-title.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { e.preventDefault(); endRename(true); }
-  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endRename(false); }
-});
-title.addEventListener("blur", () => { if (title.isContentEditable) endRename(true); });
-async function endRename(keep) {
-  const t = byId[openId], name = title.textContent.trim();
-  title.removeAttribute("contenteditable");
-  if (!t || !keep || !name || name === t.name) { title.textContent = t?.name || ""; return; }
-  const why = await act({ Task: [t.id, { Renamed: name }] });
-  if (why) { title.textContent = t.name; say(`Not renamed: ${why}`, true); }
-}
-
-// How full a task's context is after its last response, of its model's window.
-const fullness = (t) => t.tokens && t.window ? Math.min(1, t.tokens.context / t.window) : 0;
-
-// What a context holds: its token count after its last response, split by
-// what each part of the context is, in proportion to its size (an estimate:
-// the provider counts only the whole). A thinking block's size includes its
-// signature, which grows with the whole thinking, not just the summary shown.
-const MIX = [
-  ["system", "System prompt", "#141413"], ["tools", "Tool definitions", "#6b6a64"],
-  ["mandate", "Mandate and brief", "#a19f96"], ["max", "Your words", "#7a1f22"],
-  ["notes", "Harness notes", "#c9c4b4"], ["said", "Its words", "#4f6d8a"],
-  ["thinking", "Its thinking", "#b8a1c9"], ["calls", "Its tool calls", "#8aa1b8"],
-  ["results", "Tool results", "#6c8f5e"],
-];
-function mixOf(chain) {
-  const m = Object.fromEntries(MIX.map(([k]) => [k, 0]));
-  // A thinking block runs about 5 characters a token, signature included;
-  // the rest of a context about 2.7 (measured on the work brain, Dec 2026).
-  const size = (b) => b.type === "image" ? 6000
-    : b.type === "thinking" || b.type === "redacted_thinking" ? JSON.stringify(b).length * 2.7 / 5
-    : JSON.stringify(b).length;
-  for (const e of chain) {
-    if (e.role === "root") { m.system += e.system.bytes ?? 0; m.tools += e.tools.bytes ?? 0; continue; }
-    blocksOf(e).forEach((b, k) => {
-      const who = e.role === "user" ? (e.by || [])[k]?.by || "harness" : null;
-      const into = b.type === "tool_result" ? "results" : b.type === "tool_use" ? "calls"
-        : b.type === "thinking" || b.type === "redacted_thinking" ? "thinking"
-        : e.role === "assistant" ? "said" : who === "max" || who === "prompt" ? "max"
-        : who === "mandate" || who === "brief" ? "mandate" : "notes";
-      m[into] += size(b);
-    });
-  }
-  return m;
-}
-async function renderMix(t) {
-  const box = $(".mix", panel);
-  const key = `${t.id}:${t.head}:${t.tokens?.context}:${logState?.exact}`;
-  if (box.dataset.key === key) return;
-  box.dataset.key = key;
-  const chain = t.head ? await chatContext(t) : null;
-  if (!chain || box.dataset.key !== key) return;
-  const m = mixOf(chain), total = Object.values(m).reduce((a, b) => a + b, 0) || 1, tokens = t.tokens?.context || 0;
-  const stack = el("div", "stack"), table = el("table");
-  for (const [k, label, colour] of MIX) {
-    if (!m[k]) continue;
-    const b = el("b"); b.style.width = `${(m[k] / total) * 100}%`; b.style.background = colour; b.title = label; stack.append(b);
-    const sw = el("i"); sw.style.background = colour;
-    const tr = el("tr"), name = el("td"); name.append(sw, label);
-    tr.append(name, el("td", "n", `≈${kTokens(Math.round(tokens * m[k] / total))}`), el("td", "n", `${Math.round(m[k] / total * 100)}%`));
-    table.append(tr);
-  }
-  const head = el("div", "sum");
-  head.title = "After its last response";
-  const fact = (label, value, rest) => { const s = el("span", null, `${label} `); s.append(el("b", null, value), rest); return s; };
-  head.append(fact("Context", kTokens(tokens), ` of ${kTokens(t.window)}, ${Math.round(fullness(t) * 100)}%`), fact("Output", kTokens(t.tokens?.output), ""));
-  const exact = el("button", `btn${logState?.exact ? " armed" : ""}`, "As sent");
-  exact.type = "button";
-  exact.title = "The log as the exact context the model was sent";
-  exact.onclick = () => {
-    openLog(logState.id, null, !logState.exact);
-    renderPanel();
-  };
-  box.replaceChildren(head, stack, table, exact);
-}
-$(".ctx", panel).onclick = () => { const m = $(".mix", panel); m.hidden = !m.hidden; m.dataset.key = ""; if (!m.hidden && byId[openId]) renderMix(byId[openId]); };
 
 // A task Max starts from what he wrote: its mandate his words, what he
 // attached delivered with them: a new chat, or a finished chat continued.

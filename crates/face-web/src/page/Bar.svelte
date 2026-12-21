@@ -1,0 +1,156 @@
+<!--
+  The open card's head: its chat's dot, its name (renamed where it is: a
+  double click, then Enter), the task it belongs to one click away, how full
+  its context is, and closing it. A click on how full opens the mix below:
+  what the context holds, by kind, and the log as the exact context the model
+  was sent ("As sent"). Mounted for each card it opens (`buildPanel`, card.js)
+  and unmounted once it has closed, so a rename, the mix and its context die
+  with it.
+-->
+<script module>
+  // What a context holds: its token count after its last response, split by
+  // what each part of the context is, in proportion to its size (an estimate:
+  // the provider counts only the whole). A thinking block's size includes its
+  // signature, which grows with the whole thinking, not just the summary shown.
+  const MIX = [
+    ["system", "System prompt", "#141413"], ["tools", "Tool definitions", "#6b6a64"],
+    ["mandate", "Mandate and brief", "#a19f96"], ["max", "Your words", "#7a1f22"],
+    ["notes", "Harness notes", "#c9c4b4"], ["said", "Its words", "#4f6d8a"],
+    ["thinking", "Its thinking", "#b8a1c9"], ["calls", "Its tool calls", "#8aa1b8"],
+    ["results", "Tool results", "#6c8f5e"],
+  ];
+  function mixOf(chain) {
+    const m = Object.fromEntries(MIX.map(([k]) => [k, 0]));
+    // A thinking block runs about 5 characters a token, signature included;
+    // the rest of a context about 2.7 (measured on the work brain, Dec 2026).
+    const size = (b) => b.type === "image" ? 6000
+      : b.type === "thinking" || b.type === "redacted_thinking" ? JSON.stringify(b).length * 2.7 / 5
+      : JSON.stringify(b).length;
+    for (const e of chain) {
+      if (e.role === "root") { m.system += e.system.bytes ?? 0; m.tools += e.tools.bytes ?? 0; continue; }
+      blocksOf(e).forEach((b, k) => {
+        const who = e.role === "user" ? (e.by || [])[k]?.by || "harness" : null;
+        const into = b.type === "tool_result" ? "results" : b.type === "tool_use" ? "calls"
+          : b.type === "thinking" || b.type === "redacted_thinking" ? "thinking"
+          : e.role === "assistant" ? "said" : who === "max" || who === "prompt" ? "max"
+          : who === "mandate" || who === "brief" ? "mandate" : "notes";
+        m[into] += size(b);
+      });
+    }
+    return m;
+  }
+</script>
+
+<script>
+  import { onMount } from "svelte";
+  import { kTokens } from "./base.js";
+  import { refocus } from "./camera.js";
+  import { closeNode, go, NEW, rename } from "./card.js";
+  import { dot } from "./draw.js";
+  import { hoverable } from "./hover.js";
+  import { blocksOf, chatContext } from "./log.js";
+  import { shown } from "./shown.svelte.js";
+
+  // `onExact(on)` draws the log as sent, or marked up again.
+  let { id, onExact } = $props();
+  const t = $derived(shown.open?.id === id ? shown.open : null);
+  const parent = $derived(t && shown.openParent);
+  const full = $derived(t?.tokens && t.window ? Math.min(1, t.tokens.context / t.window) : 0);
+
+  let mini, title, editing = $state(false), mixOpen = $state(false), exact = $state(false);
+  onMount(() => hoverable(mini, () => id));
+  $effect(() => dot(mini, t));
+  // Set here, not as markup, so what Max types while renaming is his alone.
+  $effect(() => { if (!editing) title.textContent = id === NEW ? "New chat" : t?.name ?? ""; });
+
+  function startRename() {
+    if (!t) return;
+    editing = true;
+    title.contentEditable = "plaintext-only";
+    title.focus();
+    getSelection().selectAllChildren(title);
+  }
+  async function endRename(keep) {
+    const name = title.textContent.trim(), task = t;
+    title.removeAttribute("contenteditable");
+    editing = false;
+    if (keep && task && name && name !== task.name) await rename(task, name, () => { title.textContent = task.name; });
+  }
+  function renameKeys(e) {
+    if (e.key === "Enter") { e.preventDefault(); endRename(true); }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endRename(false); }
+  }
+
+  // Closed when a touch that is a tap lifts, not at its click: a tap that
+  // stops the log's fling gets no click. A touch that moved is no tap. A
+  // mouse or a key closes it with its click.
+  let down = null, lifted = -Infinity;
+  const tapUp = (e) => {
+    if (e.pointerType === "mouse" || !down) return;
+    lifted = e.timeStamp;
+    closeNode();
+  };
+
+  // The context's mix, read while it shows; a head that moves reads it again.
+  const head = $derived(t?.head);
+  let chain = $state.raw(null);
+  $effect(() => {
+    chain = null;
+    if (!mixOpen || !head) return;
+    let gone = false;
+    chatContext({ id, head }).then((c) => { if (!gone) chain = c; });
+    return () => { gone = true; };
+  });
+  const mix = $derived(chain && mixOf(chain));
+  const total = $derived(mix ? Object.values(mix).reduce((a, b) => a + b, 0) || 1 : 1);
+  const tokens = $derived(t?.tokens?.context || 0);
+  // Closes the mix; false if it was not open (Escape, newchat.js).
+  export function closeMix() {
+    if (!mixOpen || !t?.tokens) return false;
+    mixOpen = false;
+    return true;
+  }
+</script>
+
+<div class="bar">
+  <span class="mini" bind:this={mini} onclick={refocus} role="presentation"></span>
+  <span class="title" bind:this={title} title={t ? "Double-click to rename" : ""} ondblclick={startRename} onkeydown={renameKeys} onblur={() => { if (editing) endRename(true); }} role="presentation"></span>
+  {#if parent}
+    <button class="up" type="button" title="Open {parent.name}" onclick={() => go(parent.id)}>↑ {parent.name}</button>
+  {/if}
+  <button class="ctx" class:high={full > .8} type="button" hidden={!t?.tokens} onclick={() => { mixOpen = !mixOpen; }}
+    title={t?.tokens ? `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context: what it holds` : ""}>
+    <i><b style:width="{Math.max(2, Math.round(full * 100))}%"></b></i>
+  </button>
+  <button class="x" type="button" aria-label="Close" title="Close (Esc)"
+    onpointerdown={(e) => { down = { x: e.clientX, y: e.clientY }; }}
+    onpointermove={(e) => { if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) down = null; }}
+    onpointerup={tapUp}
+    onclick={(e) => { if (e.timeStamp - lifted > 1000) closeNode(); }}></button>
+</div>
+<div class="mix" hidden={!mixOpen || !t?.tokens}>
+  {#if mix}
+    <div class="sum" title="After its last response">
+      <span>Context <b>{kTokens(tokens)}</b> of {kTokens(t.window)}, {Math.round(full * 100)}%</span>
+      <span>Output <b>{kTokens(t.tokens?.output)}</b></span>
+    </div>
+    <div class="stack">
+      {#each MIX as [k, label, colour] (k)}
+        {#if mix[k]}<b style:width="{(mix[k] / total) * 100}%" style:background={colour} title={label}></b>{/if}
+      {/each}
+    </div>
+    <table><tbody>
+      {#each MIX as [k, label, colour] (k)}
+        {#if mix[k]}
+          <tr>
+            <td><i style:background={colour}></i>{label}</td>
+            <td class="n">≈{kTokens(Math.round(tokens * mix[k] / total))}</td>
+            <td class="n">{Math.round(mix[k] / total * 100)}%</td>
+          </tr>
+        {/if}
+      {/each}
+    </tbody></table>
+    <button class="btn" class:armed={exact} type="button" title="The log as the exact context the model was sent"
+      onclick={() => { exact = !exact; onExact(exact); }}>As sent</button>
+  {/if}
+</div>

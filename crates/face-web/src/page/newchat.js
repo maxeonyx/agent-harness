@@ -1,8 +1,8 @@
 import { $, el, getJson, panel } from "./base.js";
 import { byId, graph, view } from "./map.js";
 import { fit } from "./camera.js";
-import { dot, drawMap } from "./draw.js";
-import { closeNode, go, mini, NEW, openId, start, title } from "./card.js";
+import { drawMap } from "./draw.js";
+import { closeMix, closeNode, go, NEW, openId, start } from "./card.js";
 import { compose, dictate, dictation, drafts, giveBack, newTuning, renderTune, say, takeWords } from "./compose.js";
 import { can } from "./tab.js";
 
@@ -16,10 +16,6 @@ import { can } from "./tab.js";
 // mandate, what is attached reaches it with them, and the card becomes the
 // chat where it is.
 export function buildNew() {
-  title.textContent = "New chat";
-  title.title = "";
-  dot(mini, null);
-  $(".ctx", panel).hidden = true;
   const picks = $(".picks", compose);
   if (!picks) return;
   // `chat` first: the everyday one.
@@ -158,7 +154,7 @@ addEventListener("keydown", (e) => {
   const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
   if (e.key === "Escape") {
     if (!$(".viewer", panel).hidden) { $(".viewer", panel).hidden = true; return; }
-    if (!$(".mix", panel).hidden) { $(".mix", panel).hidden = true; return; }
+    if (closeMix()) return;
     if (openId) closeNode();
     return;
   }
