@@ -453,12 +453,16 @@ async function adoptOrphans() {
 // was restored or lost. It goes on as a new replica.
 async function restored(replica) {
   if (replica !== tab) { replica.close(); return forget(replica.id); }
-  tab.close();
-  await forget(tab.id);
+  // The page may draw while the new one opens, so the old one is only unlinked until then.
+  const { ws } = replica;
+  replica.ws = null;
+  ws?.close();
   let id; do id = mintReplica(); while (!(await hold(id)));
   sessionStorage.setItem("replica", id);
   tab = await Replica.open(id, viewArrived, liveness);
+  replica.close();
   tab.connect();
+  await forget(replica.id);
 }
 
 // Max's facts, in one record at this tab. `facts` may be a function of the
