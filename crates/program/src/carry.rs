@@ -83,12 +83,13 @@ pub enum Why {
     Woke,
 }
 
-/// Something said to a task: Max's words, or a script's, and when; or its
-/// owner's message.
+/// Something said to a task: Max's words, or a script's, and when; its
+/// owner's message; or the mandate that reopened a task it continues.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Said {
     Words { words: ValueId, at: Timestamp },
     Told(DeliveryId),
+    Mandate(TaskId),
 }
 
 /// What of a task's past comes by itself when it compacts.
@@ -97,6 +98,8 @@ struct Since {
     said: Vec<Said>,
     /// The last compaction it made itself, if the walk reached it.
     packed: Option<CallId>,
+    /// The task whose context it was forked with, if the walk reached it.
+    forked: Option<TaskId>,
 }
 
 /// The last that was said to `task`: everything Max or its owner said since
@@ -108,30 +111,38 @@ struct Since {
 /// even if it presented its page in it.
 ///
 /// With `unpacked` (it never got to pick), also everything since its own last
-/// compaction. Only what came after `onto`, which the new context keeps, and
-/// nothing said to the task it continues.
+/// compaction, by it or a task it continues: a chat reopened since is one
+/// chat. Only what came after `onto`, which the new context keeps, and
+/// nothing said to a task it was forked from.
 fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> Since {
     let mut found = Since {
         said: Vec::new(),
         packed: None,
+        forked: None,
     };
+    let start = first(state, task).id;
     let (mut this_turn, mut turn, mut heard, mut unpacked) = (true, true, false, unpacked);
     let mut next = task.head();
     while let Some(id) = next
         && Some(id) != onto
     {
-        if state.made_by(id).is_some_and(|by| by != task.id) {
-            break;
+        let compacted = state.compacted(id);
+        let by = state.made_by(id).or(compacted.map(|c| c.task));
+        if let Some(by) = by.filter(|by| *by != task.id) {
+            if !continues(state, task, by) {
+                found.forked = Some(by);
+                break;
+            }
+            if !unpacked {
+                break;
+            }
         }
         if Some(id) != task.head() && state.yielded(id) {
             this_turn = false;
             turn = turn && !heard;
         }
         let mut spans = &[][..];
-        if let Some(compacted) = state.compacted(id) {
-            if compacted.task != task.id {
-                break;
-            }
+        if let Some(compacted) = compacted {
             if unpacked && compacted.by.is_some() {
                 found.packed = compacted.by;
                 unpacked = false;
@@ -147,8 +158,15 @@ fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> S
             break;
         }
         for span in spans.iter().rev() {
-            if let Rendered::Delivery(id) = span.from
-                && let Some(said) = said_by_someone(state, id)
+            let said = match span.from {
+                Rendered::Delivery(id) => said_by_someone(state, id),
+                // The mandates of the first and of this task come anyway.
+                Rendered::Note(Note::Mandate) => (state.made_by(id))
+                    .filter(|by| *by != task.id && *by != start)
+                    .map(Said::Mandate),
+                _ => None,
+            };
+            if let Some(said) = said
                 && !found.said.contains(&said)
             {
                 let notice =
@@ -217,9 +235,14 @@ pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &C
     if carry.onto.is_none() {
         began(state, values, local, task, &mut turn);
     }
-    // One that packed as its old instructions said counts on its Max's words
-    // coming, as they said.
-    let unpacked = carry.why != Why::Packed || untold(state, values, task);
+    // A standing task ends each turn done with what woke it, so it opens
+    // with no more for having been told more. One that packed as its old
+    // instructions said counts on its Max's words coming, as they said.
+    let unpacked = match carry.why {
+        Why::Full | Why::Refused => true,
+        Why::Woke => false,
+        Why::Packed => untold(state, values, task),
+    };
     let since = since(state, task, carry.onto, unpacked);
     // What it last packed is all it has of the work before, where the
     // harness compacts it with no warning.
@@ -318,14 +341,26 @@ Your instructions show what you watch as it is now, with what you did before as 
                 .to_owned(),
         );
     }
+    if let Some(of) = since.forked.and_then(|of| state.task(of))
+        && matches!(carry.why, Why::Full | Why::Refused)
+    {
+        end.push(format!(
+            "You began as a fork of `{}`, and what was said to it before that, which you knew, is gone from here.",
+            of.name
+        ));
+    }
     if !since.said.is_empty() {
         end.push(
             match carry.why {
                 Why::Packed => {
                     "Next is the last that was said to you before you compacted, which you may not have dealt with yet:"
                 }
-                Why::Full | Why::Refused | Why::Woke => {
+                Why::Full | Why::Refused => {
                     "Next is what has been said to you since you last packed, some of which you may have dealt with:"
+                }
+                Why::Woke => {
+                    "Next is the last that was said to you before this, which you have probably dealt with. Anything said \
+to you earlier is left out:"
                 }
             }
             .to_owned(),
@@ -359,13 +394,26 @@ Your instructions show what you watch as it is now, with what you did before as 
                     turn.push(Rendered::Note(from), blocks);
                 }
             }
+            Said::Mandate(of) => {
+                if let Some(of) = state.task(of) {
+                    turn.push(
+                        Rendered::Note(from(state, of)),
+                        mandated(state, values, local, of, true),
+                    );
+                }
+            }
             Said::Told(id) => {
                 if let Some(delivered) = state.delivery(id)
                     && let Content::Message(message) = &delivered.delivery.content
                 {
                     let mut said = vec![text(&told(state, local, delivered, ""))];
                     said.extend(told_words(state, values, local, delivered, message));
-                    turn.push(Rendered::Delivery(id), said);
+                    // The fold takes only its own as delivered to it.
+                    let from = match delivered.delivery.to == task.id {
+                        true => Rendered::Delivery(id),
+                        false => Rendered::Note(Note::Compacted),
+                    };
+                    turn.push(from, said);
                 }
             }
         }
@@ -383,18 +431,8 @@ fn began(state: &State, values: Values, local: Local, task: &Task, turn: &mut Tu
         if let Some(brief) = briefing(state, values, local, first) {
             turn.push(Rendered::Note(Note::Brief), brief);
         }
-        // The page draws a mandate as the compacted task's own, so another
-        // task's is told by whoever wrote it.
-        let script = state.script(first.mandate.text, first.created.at);
-        let from = match first.by {
-            None if script.is_some() => Note::Compacted,
-            None => Note::Kept {
-                words: first.mandate.text,
-            },
-            Some(_) => Note::Brief,
-        };
         turn.push(
-            Rendered::Note(from),
+            Rendered::Note(from(state, first)),
             mandated(state, values, local, first, true),
         );
         turn.push(
@@ -410,6 +448,19 @@ fn began(state: &State, values: Values, local: Local, task: &Task, turn: &mut Tu
     }
     let said = mandated(state, values, local, task, true);
     turn.push(Rendered::Note(Note::Mandate), said);
+}
+
+/// What the mandate of a task that another continues is told from: the page
+/// draws a mandate as the compacted task's own, so another task's is told by
+/// whoever wrote it.
+fn from(state: &State, task: &Task) -> Note {
+    match task.by {
+        None if (state.script(task.mandate.text, task.created.at)).is_some() => Note::Compacted,
+        None => Note::Kept {
+            words: task.mandate.text,
+        },
+        Some(_) => Note::Brief,
+    }
 }
 
 /// The background work `task` still owns, by name.
@@ -517,9 +568,8 @@ pub fn guide(
         );
     let mut facts = Vec::new();
     if onto.is_some() {
-        let mut stays = "You are a fork: what you were forked with stays in your context as it is, and so does \
-everything up to your last compaction or, if it came later, the message that began this turn. Pack only what came after \
-that."
+        let mut stays = "You are a fork: what you were forked with stays in your context as it is, and so does the \
+mandate that came with it. Pack only what came after that, your earlier notes included: they go."
             .to_owned();
         if tool == meta::COMPACT_AND_CONTINUE
             && (state.role(task.role)).is_some_and(|r| r.works_in_a_directory())

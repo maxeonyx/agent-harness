@@ -83,7 +83,7 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
 }
 
 /// Where a request asks the provider to cache, at most the provider's four
-/// places: the end of the root, the task's latest checkpoint, the end of the
+/// places: the end of the root, the task's [`checkpoint`], the end of the
 /// context the request extends, the end of a shared brief it appends, and
 /// its new tail.
 ///
@@ -91,7 +91,7 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
 /// starts on its parent's response, which no parent request ever marked,
 /// and fresh siblings append the same brief to the same root, so the first
 /// request of the first sibling writes that prefix and the others read it
-/// ([`hold`]). A fork's compaction resumes at the latest checkpoint
+/// ([`hold`]). A fork's compaction goes back to its checkpoint
 /// ([`keeps`]), which each request since has kept warm by marking it; any
 /// other starts from a root its role shares. The same mark on an ordinary
 /// turn re-reads the previous request's prefix. A brief is only on a
@@ -205,13 +205,28 @@ pub fn keeps(state: &State, task: &Task, window: u64) -> Option<EntryId> {
     if !forked(state, task) || task.moving.is_some() || reroot(state, task, window) {
         return None;
     }
-    state.checkpoint(task)
+    checkpoint(state, task)
+}
+
+/// Where `task` could go back to, among the checkpoints of its context
+/// ([`State::checkpoint`]): the latest, or, for one that works from the
+/// context it was forked with, the head of its first request, which holds
+/// that context and its mandate and none of its own work, its earlier
+/// packages among it.
+pub fn checkpoint(state: &State, task: &Task) -> Option<EntryId> {
+    if !forked(state, task) {
+        return state.checkpoint(task);
+    }
+    let start = task.context()?.start;
+    (state.context(task.head()?).iter())
+        .map(|(id, _)| *id)
+        .find(|id| (state.request(*id)).is_some_and(|request| request.call.base == start))
 }
 
 /// Whether a fork's context is no longer worth keeping, for a model whose
 /// window is `window`: its role, its tool sets' or its directory's
 /// instructions, or its model changed since its root was rendered, or what
-/// its latest checkpoint keeps is past [`keep_at`].
+/// its checkpoint keeps is past [`keep_at`].
 pub fn reroot(state: &State, task: &Task, window: u64) -> bool {
     let Some(context) = task.context() else {
         return false;
@@ -233,7 +248,7 @@ pub fn reroot(state: &State, task: &Task, window: u64) -> bool {
     }
     // The first request whose prompt reached the checkpoint measures what
     // compacting onto it keeps.
-    let Some(checkpoint) = state.checkpoint(task) else {
+    let Some(checkpoint) = checkpoint(state, task) else {
         return false;
     };
     let kept = (entries.iter())

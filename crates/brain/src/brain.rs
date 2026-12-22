@@ -926,7 +926,7 @@ impl Brain {
         // instructions said it would.
         let untold = task.moving.is_none() && carry::untold(state, &|v| self.value(v), task);
         let checkpoint = policy::keeps(state, task, window)
-            .or_else(|| state.checkpoint(task).filter(|_| untold || stuck(state)));
+            .or_else(|| policy::checkpoint(state, task).filter(|_| untold || stuck(state)));
         let (onto, values) = match checkpoint {
             Some(at) => (Onto::Checkpoint(at), Vec::new()),
             None => match self.restart(task.id) {
@@ -2678,7 +2678,7 @@ pub fn next(
         .into_iter()
         .chain(appended.iter().rev().skip(1).copied())
         .collect();
-    let checkpoint = state.checkpoint(task);
+    let checkpoint = policy::checkpoint(state, task);
     call.breakpoints = policy::breakpoints(context[0].0, checkpoint, &shared, call.head());
     Next {
         call,
