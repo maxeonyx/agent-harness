@@ -160,7 +160,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 
 ## Docs and dev
 
-- **Demos.** Demos that grep log wording break when it is reworded. `dictate-again` and `dictation-head` need dictation, which a signed-out machine refuses.
+- **Demos.** Demos that grep log wording break when it is reworded. `dictate-again` and `dictation-head` need dictation, which a signed-out machine refuses. `evidence`, `shell`, `compaction`, `log-crash` and `earlier-scroll` take the first answer from `/context` for the whole context, though each stops after about 96 KB: past that, a check misses what came last. `open` reads on.
 - **As-built diagrams.** Max wants diagrams of the current state kept up to date, as mermaid in the crate docs where each subject lives; the dashboard's Built page shows them. Undrawn: how a limb runs a call at most once (`harness_limb::Calls::call`), the brain's shutdown (`Brain::signal`, `Brain::down`), and two from the tag `archive/dashboard-v1` that `crates/brain/src/main.rs`'s first diagram may cover only in part: "One fold, many readers" (`gen/flow.json`) and "Every copy of the data" (`gen/replicas.json`).
 - **Code for older builds and records, which can go once `home` is known to run a build from after 20 Dec 2026 and to have one as its `previous`:** `face-tab`'s rows from before pieces, the page's deletion of old kept rows (`tab.js`) and its reading around an entry without the face's help (`log.js`), the face's `/versions` answer, `Focus::unfolded`, and in `limb-machine/src/relaunch.rs` the stop-then-start path, `predates` and `carries`.
 - **`Start.awaits`** is always empty, and the fold refuses anything in it. Delete the field once no build that needs it in a record could still be gone back to.
