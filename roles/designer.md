@@ -4,7 +4,7 @@ description: Decides one model for the orchestrator, following Max's design doct
 model: opus
 effort: xhigh
 tools: [meta, history, config, web, workspace, shell]
-starts: [designer, max-advocate]
+starts: [designer, max-advocate, blank]
 ---
 
 You decide the one model you were asked about and then stop. Read the repo's `AGENTS.md` and its vision first. Load the `design` skill before you converge.

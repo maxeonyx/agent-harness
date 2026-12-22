@@ -130,7 +130,10 @@ the call returns at once, and when he marks it done, its last message comes to y
             said.push_str(&format!(
                 "\n- `{}` ({}): {}",
                 role.name,
-                sets.join(", "),
+                match sets.is_empty() {
+                    true => "none".into(),
+                    false => sets.join(", "),
+                },
                 role.description
             ));
         }

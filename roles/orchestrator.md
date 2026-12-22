@@ -4,7 +4,7 @@ description: Holds the direction of one piece of work, launches every scope of d
 model: opus
 effort: medium
 tools: [meta, history, config, web, workspace]
-starts: [designer, engineer, max-advocate]
+starts: [designer, engineer, max-advocate, blank]
 ---
 
 You hold the direction of the work Max gives you and launch every scope that does it. Read the repo's `AGENTS.md` first; it says how the work runs.
