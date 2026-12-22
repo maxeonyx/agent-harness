@@ -281,9 +281,10 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    SET is `browser` or an instance (`browser:max`); REACH
                    is `launch` (Playwright's headless shell), `launch:PATH`
                    or `headless:PATH` (a browser to launch, with a window
-                   or not), or `keeper:DEST/PROFILE` (the profile of Max's
-                   Edge whose account or name is PROFILE, through the Edge
-                   keeper at `ssh DEST`). `browser` is `launch` unless
+                   or not), or `keeper:[DEST]/PROFILE` (the profile of
+                   Max's Edge whose account or name is PROFILE, through
+                   the Edge keeper on this machine, or at `ssh DEST`).
+                   `browser` is `launch` unless
                    named
   --offer SET=CONFIG
                    one more tool set of the machine's limb, with its

@@ -1,4 +1,5 @@
-//! Edge's profiles, as its `Local State` file lists them, and which one a
+//! What Edge's `User Data` says of it: the endpoint in `DevToolsActivePort`,
+//! and its profiles, as its `Local State` file lists them, and which one a
 //! client's [`Hello::profile`](crate::Hello::profile) names.
 //!
 //! A profile's directory (`Default`, `Profile 1`) says nothing about whose
@@ -9,6 +10,7 @@
 //! those there are, never guessed.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::Deserialize;
 
@@ -39,6 +41,27 @@ impl Profile {
     pub fn describe(&self) -> String {
         format!("{} ({})", self.identity(), self.dir)
     }
+}
+
+/// The profiles of the Edge whose data is `user_data`.
+pub fn read(user_data: &Path) -> Result<Vec<Profile>, String> {
+    let path = user_data.join("Local State");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    profiles(&text)
+}
+
+/// The browser endpoint Edge last wrote to `DevToolsActivePort`, its host
+/// and its path, such as `127.0.0.1:64758` and `/devtools/browser/dc62…`, or
+/// `None` if there is none (Edge never started with remote debugging on).
+/// Edge leaves the file behind when it closes, so it may be stale.
+pub fn endpoint(user_data: &Path) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(user_data.join("DevToolsActivePort")).ok()?;
+    let mut lines = text.lines();
+    let port: u16 = lines.next()?.trim().parse().ok()?;
+    let path = lines.next()?.trim();
+    path.starts_with('/')
+        .then(|| (format!("127.0.0.1:{port}"), path.to_owned()))
 }
 
 /// Reads the profiles from the text of `User Data\Local State`.

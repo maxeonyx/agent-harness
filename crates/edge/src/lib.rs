@@ -24,10 +24,11 @@
 //! is replaced at every deploy. The approved connection costs Max a prompt
 //! each time it is made, so it must outlive harness builds and serve every
 //! brain, the home brain and a test brain alike. The keeper is one per
-//! Windows user, changes rarely, and knows nothing of tasks, calls or
+//! user, changes rarely, and knows nothing of tasks, calls or
 //! records. A browser tool set on any limb is its client: it runs
-//! `ssh <the PC> harness-edge connect`, which relays the keeper's pipe over
-//! its stdin and stdout, so agents never see a port, a forward or a prompt.
+//! `harness-edge connect` on the PC, over `ssh` if that is another machine,
+//! which relays the keeper's channel over its stdin and stdout, so agents
+//! never see a port, a forward or a prompt.
 //! A full limb on Windows, with a shell and files there, is a separate thing
 //! the browser does not need.
 //!
@@ -72,9 +73,12 @@
 //!
 //! **In code.** [`keeper::keep`] is the keeper, over the seams in
 //! [`platform`]: Edge on the machine and the channel clients reach it by.
-//! [`browser`] is its one connection to Edge. On Linux, [`stand_in`] fills
-//! the seams with chrome-headless-shell, a browser context per profile and
-//! a Unix socket (`demos/edge-keeper`).
+//! [`browser`] is its one connection to Edge. [`everyday`] is Max's Edge,
+//! reached from a [`everyday::Desktop`]: Windows itself (`windows`, with a
+//! named pipe), or the Linux VM on it (`wsl`, with a Unix socket), where
+//! nothing of ours may run on Windows and Max clicks Allow himself. To try
+//! the keeper, `stand_in` is chrome-headless-shell with a browser context
+//! per profile (`demos/edge-keeper`).
 //!
 //! ```mermaid
 //! flowchart LR
@@ -88,13 +92,18 @@
 use std::time::Duration;
 
 pub mod browser;
+pub mod everyday;
 pub mod keeper;
 pub mod local_state;
 pub mod platform;
 #[cfg(unix)]
+pub mod socket;
+#[cfg(unix)]
 pub mod stand_in;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(unix)]
+pub mod wsl;
 
 use serde::{Deserialize, Serialize};
 

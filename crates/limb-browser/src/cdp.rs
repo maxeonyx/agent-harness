@@ -3,7 +3,7 @@
 //! Sessions are flattened, so a tab's commands go over the same connection
 //! with its `sessionId`. The connection is a websocket to a browser the
 //! limb launched ([`Cdp::connect`]), or the Edge keeper's channel to Max's
-//! Edge over `ssh` ([`Cdp::keeper`]).
+//! Edge ([`Cdp::keeper`]).
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -88,19 +88,33 @@ impl Cdp {
         })
     }
 
-    /// Connect to Max's Edge through the Edge keeper at `ssh destination`,
-    /// saying `hello`: the connection and the profile's name as Edge shows
+    /// Connect to Max's Edge through the Edge keeper on this machine, or at
+    /// `ssh destination`, saying `hello`: the connection and the profile's name as Edge shows
     /// it, or why the keeper has none to offer, in words for the agent.
     /// Events go to `events` as [`Cdp::connect`] says.
     pub fn keeper(
-        destination: &str,
+        destination: Option<&str>,
         hello: &Hello,
         events: impl Fn(Event) + Send + 'static,
     ) -> Result<(Cdp, String), String> {
-        let command = format!("ssh {destination} harness-edge connect");
-        let mut child = Command::new("ssh")
-            .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--"])
-            .args([destination, "harness-edge", "connect"])
+        let (command, mut connect) = match destination {
+            Some(destination) => {
+                let mut ssh = Command::new("ssh");
+                ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--"])
+                    .args([destination, "harness-edge", "connect"]);
+                (format!("ssh {destination} harness-edge connect"), ssh)
+            }
+            // Built beside this executable.
+            None => {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("this executable: {e}"))?
+                    .with_file_name("harness-edge");
+                let mut own = Command::new(exe);
+                own.arg("connect");
+                ("harness-edge connect".to_owned(), own)
+            }
+        };
+        let mut child = connect
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

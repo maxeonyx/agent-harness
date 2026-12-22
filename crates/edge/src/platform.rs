@@ -1,11 +1,12 @@
 //! What the keeper needs from the machine it runs on: Edge itself (whether
 //! it runs, starting it, its Allow prompt, its profiles) and the channel
-//! its clients reach it by. Windows fills these with Edge, UI Automation
-//! and the named pipe ([`crate::pipe`]); the Linux stand-in
-//! ([`crate::stand_in`]) with chrome-headless-shell and a Unix socket.
+//! its clients reach it by. [`crate::everyday`] fills them with Max's Edge,
+//! reached on Windows itself or from the Linux VM on it, and the stand-in
+//! ([`crate::stand_in`]) with chrome-headless-shell.
 //! Every call blocks; the keeper gives each its own thread.
 
 use std::io::{self, Read, Write};
+use std::net::TcpStream;
 
 use serde_json::Value as Json;
 
@@ -59,6 +60,12 @@ pub trait Platform: Send + Sync + 'static {
     /// once it is started or has failed to; [`Platform::watch`] says when
     /// it listens.
     fn start(&self) -> Result<(), String>;
+
+    /// Connect to `host` (`127.0.0.1:64758`) as the machine Edge runs on
+    /// knows it.
+    fn dial(&self, host: &str) -> io::Result<TcpStream> {
+        TcpStream::connect(host)
+    }
 
     /// Answer Edge's "Allow remote debugging?" for the keeper's own
     /// connection, which has just started its handshake and waits on it.

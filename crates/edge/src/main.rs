@@ -15,15 +15,19 @@
 //!   dialog and click Allow, or print why not and Edge's UI tree.
 //!
 //! On Linux both use a Unix socket, `--socket PATH`, by default
-//! `$XDG_RUNTIME_DIR/harness-edge.sock`, and the keeper runs only as the
-//! stand-in for Windows: `keep --stand-in CHROME_HEADLESS_SHELL DIR`.
+//! `$XDG_RUNTIME_DIR/harness-edge.sock`. In the VM on Max's Windows PC,
+//! `keep` keeps his Edge (or the one whose data is `--user-data DIR`, to try
+//! it on), and `connect` starts the keeper as the user unit
+//! `harness-edge.service` if none answers at the default socket; its log is
+//! `journalctl --user -u harness-edge`. Anywhere, `keep --stand-in
+//! CHROME_HEADLESS_SHELL DIR` keeps a stand-in for Edge.
 
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::thread;
 
 #[cfg(unix)]
-const USAGE: &str = "usage: harness-edge keep --stand-in CHROME_HEADLESS_SHELL DIR [--socket PATH]\n       harness-edge connect [--socket PATH]";
+const USAGE: &str = "usage: harness-edge keep [--user-data DIR | --stand-in CHROME_HEADLESS_SHELL DIR] [--socket PATH]\n       harness-edge connect [--socket PATH]";
 #[cfg(windows)]
 const USAGE: &str = "usage: harness-edge keep | connect | profiles | sighting | allow [SECONDS]";
 
@@ -40,19 +44,27 @@ fn main() -> ExitCode {
 
 #[cfg(unix)]
 fn run(args: &[String]) -> Result<(), String> {
-    use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use harness_edge::stand_in::{Socket, StandIn};
+    use harness_edge::everyday::Everyday;
+    use harness_edge::platform::Platform;
+    use harness_edge::socket::Socket;
+    use harness_edge::stand_in::StandIn;
+    use harness_edge::wsl::Wsl;
 
     let (command, mut rest) = args.split_first().ok_or(USAGE)?;
-    let mut socket = None;
+    let mut named = None;
+    let mut user_data = None;
     let mut stand_in = None;
     while let Some((flag, after)) = rest.split_first() {
         match (flag.as_str(), after) {
             ("--socket", [path, after @ ..]) => {
-                socket = Some(PathBuf::from(path));
+                named = Some(PathBuf::from(path));
+                rest = after;
+            }
+            ("--user-data", [dir, after @ ..]) => {
+                user_data = Some(PathBuf::from(dir));
                 rest = after;
             }
             ("--stand-in", [program, dir, after @ ..]) => {
@@ -62,7 +74,8 @@ fn run(args: &[String]) -> Result<(), String> {
             _ => return Err(format!("{flag:?} is not understood here\n{USAGE}")),
         }
     }
-    let socket = match socket {
+    let default = named.is_none();
+    let socket = match named {
         Some(socket) => socket,
         None => PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or(
             "XDG_RUNTIME_DIR is not set, so there is no default socket: give --socket PATH",
@@ -71,21 +84,27 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     match command.as_str() {
         "keep" => {
-            let (program, dir) = stand_in.ok_or(
-                "on Linux the keeper runs only as the stand-in: give --stand-in CHROME_HEADLESS_SHELL DIR",
-            )?;
-            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let platform: Arc<dyn Platform> = match stand_in {
+                Some((program, dir)) => {
+                    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                    Arc::new(StandIn::new(program, dir))
+                }
+                None if Wsl::here() => Arc::new(Everyday::new(Wsl::new(user_data)?)),
+                None => {
+                    return Err(
+                        "this machine is not a VM on a Windows PC with Edge: give --stand-in \
+                         CHROME_HEADLESS_SHELL DIR"
+                            .into(),
+                    );
+                }
+            };
             let listener =
                 Socket::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
             eprintln!("keeping, at {}", socket.display());
-            Err(harness_edge::keeper::keep(
-                Arc::new(StandIn::new(program, dir)),
-                listener,
-            ))
+            Err(harness_edge::keeper::keep(platform, listener))
         }
         "connect" => {
-            let stream = UnixStream::connect(&socket)
-                .map_err(|e| format!("no keeper answers at {}: {e}", socket.display()))?;
+            let stream = reach(&socket, default && Wsl::here())?;
             let reading = stream.try_clone().map_err(|e| e.to_string())?;
             let closing = stream.try_clone().map_err(|e| e.to_string())?;
             relay(reading, stream, move || {
@@ -96,11 +115,56 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Connect to the keeper at `socket`, starting it first if none answers and
+/// `start` says it is this machine's to start.
+#[cfg(unix)]
+fn reach(
+    socket: &std::path::Path,
+    start: bool,
+) -> Result<std::os::unix::net::UnixStream, String> {
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let none = |e: io::Error| format!("no keeper answers at {}: {e}", socket.display());
+    let first = UnixStream::connect(socket);
+    if !start || first.is_ok() {
+        return first.map_err(none);
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("this executable: {e}"))?;
+    // Two clients may both start it: the unit runs once, and both reach it.
+    let started = Command::new("systemd-run")
+        .args(["--user", "--quiet", "--collect", "--unit=harness-edge"])
+        .arg("--description=The keeper of Max's Edge")
+        .arg(exe)
+        .arg("keep")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("systemd-run: {e}"))?;
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match UnixStream::connect(socket) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if Instant::now() > until => {
+                return Err(format!(
+                    "{}, and starting one: {} {}",
+                    none(e),
+                    started.status,
+                    String::from_utf8_lossy(&started.stderr).trim()
+                ));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 #[cfg(windows)]
 fn run(args: &[String]) -> Result<(), String> {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use harness_edge::everyday::Everyday;
+    use harness_edge::local_state;
     use harness_edge::platform::{Platform, Sighting};
     use harness_edge::windows::{Windows, allow, edge, log, pipe};
 
@@ -114,7 +178,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 "harness-edge, built from {}",
                 option_env!("HARNESS_EDGE_SOURCE").unwrap_or("an unknown commit")
             );
-            let windows = Windows::new()?;
+            let windows = Everyday::new(Windows::new()?);
             let listener = pipe::Listener::take(&pipe_name)?;
             eprintln!("keeping, at {pipe_name}");
             let why = harness_edge::keeper::keep(Arc::new(windows), listener);
@@ -132,12 +196,12 @@ fn run(args: &[String]) -> Result<(), String> {
             relay(from, to, || std::process::exit(0))
         }
         ["profiles"] => {
-            for profile in edge::profiles(&edge::user_data()?)? {
+            for profile in local_state::read(&edge::user_data()?)? {
                 println!("{}  (named {:?})", profile.describe(), profile.name);
             }
             Ok(())
         }
-        ["sighting"] => Err(Windows::new()?.watch(&|seen: Sighting| println!("{seen:?}"))),
+        ["sighting"] => Err(Everyday::new(Windows::new()?).watch(&|seen: Sighting| println!("{seen:?}"))),
         ["allow", rest @ ..] => {
             let seconds = match rest {
                 [] => harness_edge::PATIENCE.as_secs(),

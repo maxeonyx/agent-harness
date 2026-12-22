@@ -23,7 +23,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
 use ::windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use super::failed;
-use crate::local_state::{self, Profile};
+use crate::everyday::LAUNCH_URL;
 
 /// Edge's `User Data`, which holds every profile.
 pub fn user_data() -> Result<PathBuf, String> {
@@ -32,33 +32,11 @@ pub fn user_data() -> Result<PathBuf, String> {
     Ok(Path::new(&local).join(r"Microsoft\Edge\User Data"))
 }
 
-/// The profiles of the Edge whose data is `user_data`.
-pub fn profiles(user_data: &Path) -> Result<Vec<Profile>, String> {
-    let path = user_data.join("Local State");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("can't read {}: {e}", path.display()))?;
-    local_state::profiles(&text)
-}
-
-/// The browser endpoint Edge last wrote to `DevToolsActivePort`, such as
-/// `ws://127.0.0.1:64758/devtools/browser/dc62…`, or `None` if there is
-/// none (remote debugging off, or Edge never started with it on). Edge
-/// leaves the file behind when it closes, so the endpoint may be stale: a
-/// refused connection means Edge is not running.
-pub fn endpoint(user_data: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(user_data.join("DevToolsActivePort")).ok()?;
-    let mut lines = text.lines();
-    let port: u16 = lines.next()?.trim().parse().ok()?;
-    let path = lines.next()?.trim();
-    path.starts_with('/')
-        .then(|| format!("ws://127.0.0.1:{port}{path}"))
-}
-
 /// Calls `look` now, each time a file in `user_data` changes (as
 /// `DevToolsActivePort` does each time Edge starts with remote debugging
 /// on), and at least every `every`, for what no file shows. Returns only if
 /// Windows stops telling it about changes.
-pub fn watch(user_data: &Path, every: Duration, mut look: impl FnMut()) -> String {
+pub fn watch(user_data: &Path, every: Duration, look: &dyn Fn()) -> String {
     let dir: Vec<u16> = user_data.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: `dir` is a NUL-terminated wide string that outlives the call.
     let watch = match unsafe {
@@ -124,12 +102,17 @@ fn session(pid: u32) -> Option<u32> {
     Some(session)
 }
 
-/// Runs Edge with `args` (none starts it as Max would from the taskbar, so
-/// it opens what his settings say), asking for its window minimised and
-/// without focus. If Edge runs, the new process hands `args` to it and
-/// exits. Returns once the process has started.
-pub fn launch(args: &str) -> Result<(), String> {
+/// Starts Edge as Max would from the taskbar, so it opens what his settings
+/// say, or opens a window in the profile directory `window_in`, asking for
+/// its window minimised and without focus. If Edge runs, the new process
+/// hands its arguments to it and exits. Returns once the process has
+/// started.
+pub fn launch(window_in: Option<&str>) -> Result<(), String> {
     let exe = installed_edge()?;
+    let args = match window_in {
+        Some(dir) => format!("--profile-directory=\"{dir}\" {LAUNCH_URL}"),
+        None => String::new(),
+    };
     let mut command: Vec<u16> = format!("\"{}\" {args}", exe.display())
         .encode_utf16()
         .chain([0])

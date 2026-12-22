@@ -541,7 +541,7 @@ impl Keeper {
                     }
                 });
             }
-            let (browser, reader) = match Browser::connect(&url) {
+            let (browser, reader) = match Browser::connect(&url, |host| platform.dial(host)) {
                 Ok(connected) => connected,
                 Err(why) => {
                     let _ = tx.send(Msg::Failed { r#gen, why });

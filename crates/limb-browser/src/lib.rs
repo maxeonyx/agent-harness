@@ -88,11 +88,12 @@ pub enum Reach {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         headless: bool,
     },
-    /// A profile of Max's own Edge, through the Edge keeper at
-    /// `ssh destination`: `profile` names it by its signed-in account, or
+    /// A profile of Max's own Edge, through the Edge keeper on this
+    /// machine, or at `ssh destination`: `profile` names it by its signed-in account, or
     /// by its name if none (`harness_edge::Hello::profile`).
     Keeper {
-        destination: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<String>,
         profile: String,
     },
 }
@@ -430,7 +431,7 @@ impl Inner {
                     client: format!("{}/{}", self.voice.limb(), self.set),
                     profile: profile.clone(),
                 };
-                cdp::Cdp::keeper(destination, &hello, events)?.0
+                cdp::Cdp::keeper(destination.as_deref(), &hello, events)?.0
             }
         });
         lock(&self.targets).clear();

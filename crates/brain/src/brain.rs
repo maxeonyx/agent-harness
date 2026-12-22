@@ -751,10 +751,7 @@ impl Brain {
         if limb != self.brain {
             return state.described(limb)?.description.set(name).cloned();
         }
-        let starts = || -> Option<Vec<&harness_core::role::Role>> {
-            let role = state.role(task.role)?;
-            Some(role.starts.iter().filter_map(|r| state.role(*r)).collect())
-        };
+        let starts = || Some(startable(state, state.role(task.role)?));
         let dir = state.workdir(task).is_some();
         Some(match name {
             meta::SET => meta::set(self.brain, &starts()?, dir, state.faces_max(task.id)),
@@ -1914,10 +1911,7 @@ message when it settles. {}",
                 }
                 How::Fresh { role, dir } => {
                     let own = state.role(parent.role).ok_or("your role is not defined")?;
-                    let starts: Vec<_> = state
-                        .roles()
-                        .filter(|r| own.starts.contains(&r.id))
-                        .collect();
+                    let starts = startable(state, own);
                     let role = *starts.iter().find(|r| r.name == role).ok_or_else(|| {
                         let names: Vec<&str> = starts.iter().map(|r| r.name.as_str()).collect();
                         let can = match names.is_empty() {
@@ -2538,6 +2532,20 @@ fn on_a_machine(state: &State, limb: LimbId) -> Option<(Host, bool)> {
     }
 }
 
+/// The roles an agent in `role` can start: those it names whose every tool
+/// set some limb offers. So one for a browser this machine doesn't have
+/// (`browser:kibra`) is never offered, rather than started without it.
+fn startable<'a>(
+    state: &'a State,
+    role: &harness_core::role::Role,
+) -> Vec<&'a harness_core::role::Role> {
+    let offered = |set: &String| state.limbs().any(|l| l.offer(set).is_some());
+    (role.starts.iter())
+        .filter_map(|id| state.role(*id))
+        .filter(|r| r.tools.iter().all(offered))
+        .collect()
+}
+
 /// What a fact starts running, with live progress to show.
 fn starts(fact: &Fact) -> Option<Running> {
     match fact {
@@ -2886,14 +2894,17 @@ pub fn browser(word: &str) -> Result<Offer, String> {
             serde_json::json!({ "launch": { "chrome": chrome, "headless": true } })
         }
         Some(("keeper", place)) => match place.split_once('/') {
-            Some((destination, profile)) if !destination.is_empty() && !profile.is_empty() => {
+            Some(("", profile)) if !profile.is_empty() => {
+                serde_json::json!({ "keeper": { "profile": profile } })
+            }
+            Some((destination, profile)) if !profile.is_empty() => {
                 serde_json::json!({ "keeper": { "destination": destination, "profile": profile } })
             }
-            _ => return Err(format!("`{reach}` is not keeper:DEST/PROFILE")),
+            _ => return Err(format!("`{reach}` is not keeper:[DEST]/PROFILE")),
         },
         _ => {
             return Err(format!(
-                "`{reach}` is not launch, launch:PATH, headless:PATH or keeper:DEST/PROFILE"
+                "`{reach}` is not launch, launch:PATH, headless:PATH or keeper:[DEST]/PROFILE"
             ));
         }
     };
