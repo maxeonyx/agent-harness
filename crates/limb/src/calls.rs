@@ -35,7 +35,7 @@ use harness_core::value::Bytes;
 use harness_runtime::Cancel;
 
 use crate::set::Ran;
-use crate::{CallRow, Report, Rows, Voice, guard, instant, lock};
+use crate::{CallRow, Report, Rows, SHUTDOWN, Voice, guard, instant, lock};
 
 /// A limb's running calls, and its marks of those it started.
 pub struct Calls {
@@ -331,10 +331,15 @@ impl Calls {
         }
     }
 
-    /// Forget the marks of calls the brain no longer asks for, which it
-    /// holds settled.
+    /// Let go of the calls the brain no longer asks for, which it holds
+    /// settled: stop those still running, which it gave up as lost while it
+    /// could not reach this limb, and forget the marks of the others.
     pub fn forget(&self, rows: &Rows) {
+        let asked = |call: &CallId| rows.rows.contains_key(&LimbKey::Call(*call));
         let running = lock(&self.running);
+        for (_, given_up) in running.iter().filter(|(id, _)| !asked(id)) {
+            given_up.cancel.request(Instant::now() + SHUTDOWN);
+        }
         let Ok(entries) = fs::read_dir(&self.started) else {
             return;
         };
@@ -342,7 +347,7 @@ impl Calls {
             let Some(call) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
                 continue;
             };
-            if !running.contains_key(&call) && !rows.rows.contains_key(&LimbKey::Call(call)) {
+            if !running.contains_key(&call) && !asked(&call) {
                 let _ = fs::remove_file(entry.path());
             }
         }
