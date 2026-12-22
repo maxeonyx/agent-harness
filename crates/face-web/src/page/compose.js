@@ -329,12 +329,17 @@ async function blockOf(f) {
   if (text.includes("\0")) throw new Error(`${name}: the model reads images, PDFs and text, not ${f.type || "this kind of file"}`);
   return { type: "text", text: `[${name}]\n\n${text}` };
 }
+// The most of a draft its attachments may take: it is one value, of which the
+// brain holds none over 32 MiB, and his words need room beside them.
+const DRAFT_BYTES = 30 << 20;
 async function attach(key, files) {
   const blocks = [], wrong = [];
   for (const f of files) {
     try { blocks.push(await blockOf(f)); } catch (e) { wrong.push(e.message); }
   }
-  const why = blocks.length ? change(key, { staged: [...draftContent(key).staged, ...blocks] }) : null;
+  const staged = [...draftContent(key).staged, ...blocks];
+  const over = new Blob([JSON.stringify(staged)]).size > DRAFT_BYTES;
+  const why = !blocks.length ? null : over ? "a message holds up to 22 MB of attachments" : change(key, { staged });
   say([...wrong, ...(why ? [`Not attached: ${why}`] : [])].join("; "), wrong.length > 0 || !!why);
   if (box?.dataset.key === key) { renderParts(); renderComposeState(byId[key]); }
 }
