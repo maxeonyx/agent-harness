@@ -1994,14 +1994,27 @@ message when it settles. {}",
             .map(|t| {
                 let mut said = match t.outcome() {
                     Some(TaskOutcome::Result { entry }) => {
-                        let mut said = vec![render::text(&self.visible(*entry))];
-                        for call in self.attached(*entry) {
+                        let report = self.visible(*entry);
+                        let mut brought = self.attached(*entry);
+                        let mut said = vec![render::text(&report)];
+                        for call in &brought {
                             said.extend(render::carried(
                                 self.state(),
                                 &|v| self.value(v),
                                 "Its",
-                                call,
+                                *call,
                             ));
+                        }
+                        let (named, evidence) = meta::evidence(
+                            self.state(),
+                            &|v| self.value(v),
+                            t.id,
+                            &report,
+                            &brought,
+                        );
+                        said.extend(evidence);
+                        brought.extend(named);
+                        for call in brought {
                             if let Some(output) =
                                 self.state().call(call).and_then(|c| c.outcome()?.output())
                             {
@@ -2135,9 +2148,10 @@ message when it settles. {}",
             .push(Fact::Call(id, CallEvent::Settled(outcome)));
     }
 
-    /// The calls a member's result carries: those of the compaction it
-    /// carries on from, if no response of its own came between, or else the
-    /// `attach` calls of its last response before the report.
+    /// The calls a member's result carries whether or not it names them:
+    /// those of the compaction it carries on from, if no response of its own
+    /// came between, or else the `attach` calls of its last response before
+    /// the report, in a context that has it.
     fn attached(&self, result: EntryId) -> Vec<CallId> {
         let state = self.state();
         let mut at = state.entry(result).and_then(Entry::parent);

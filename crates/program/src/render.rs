@@ -765,7 +765,7 @@ pub fn carried(state: &State, values: Values, whose: &str, call: CallId) -> Vec<
     said
 }
 
-/// Whether a call's result is worth attaching, and so shows its label:
+/// Whether a call's result is worth naming in a report, and so shows its label:
 /// every tool's but the meta tools that only manage the agent's own work.
 fn labelled(tool: &str) -> bool {
     use crate::meta::*;

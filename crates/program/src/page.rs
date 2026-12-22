@@ -100,7 +100,7 @@ type Cite<'a> = &'a dyn Fn(String) -> String;
 /// The value a picture cited by `label` is kept as
 /// ([`harness_core::body::Image`]): the result of the settled call of that
 /// label that showed exactly one image, made by `task` or under the page's
-/// `owner` (a fork's source, or an agent of its), as `attach` finds them.
+/// `owner` (a fork's source, or an agent of its), as a report's labels are found.
 /// `None` for any other label, which the body's parser then lists.
 fn picture(
     state: &State,
