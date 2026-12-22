@@ -1205,9 +1205,13 @@ enum Author {
     /// The harness's own words.
     Harness,
     /// A tool's result, or a background call's settlement; `stopped` when
-    /// the call was stopped on request, which is not a failure; `run`, for a
-    /// program's.
-    Call { stopped: bool, run: Option<Ran> },
+    /// the call was stopped on request, which is not a failure; `whole`, all
+    /// it returned, where the result is a cut of it; `run`, for a program's.
+    Call {
+        stopped: bool,
+        whole: Option<ValueId>,
+        run: Option<Ran>,
+    },
     /// The mandate an agent gave the task. A mandate Max gave is his words.
     Mandate,
     /// The brief a spawn's members share.
@@ -1341,6 +1345,7 @@ fn author(state: &State, task: TaskId, from: &Rendered) -> Author {
         Rendered::Call(call) => Author::Call {
             stopped: (state.call(*call).and_then(|r| r.outcome()))
                 .is_some_and(|o| matches!(o, harness_core::call::Outcome::Interrupted { .. })),
+            whole: ran::whole(state, *call),
             run: ran::ran(state, *call),
         },
         // A task Max started, an aside or a resume, opens with his words.
@@ -1390,11 +1395,19 @@ fn authors(
                         Author::Max { at, .. } if said => json!({"by": "max", "at": at.0}),
                         Author::Max { .. } => json!({"by": "label"}),
                         Author::Harness => json!({"by": "harness"}),
-                        Author::Call { stopped, run: None } => {
-                            json!({"by": "call", "stopped": stopped})
-                        }
-                        Author::Call { stopped, run } => {
-                            json!({"by": "call", "stopped": stopped, "run": run})
+                        Author::Call {
+                            stopped,
+                            whole,
+                            run,
+                        } => {
+                            let mut by = json!({"by": "call", "stopped": stopped});
+                            if let Some(whole) = whole {
+                                by["whole"] = whole.to_string().into();
+                            }
+                            if let Some(run) = run {
+                                by["run"] = json!(run);
+                            }
+                            by
                         }
                         Author::Mandate => json!({"by": "mandate"}),
                         Author::Brief => json!({"by": "brief"}),

@@ -583,7 +583,7 @@ function entry(s, into, e, t, before, only) {
       if (run && run.by !== who.by) run = null;
       if (b.type === "tool_result") {
         if (only === "words") return;
-        result(s, b, who.stopped, e);
+        result(s, b, who.stopped, e, who.whole);
         const r = who.run && s.rows.get(b.tool_use_id);
         if (r) tell(theLog(), r, who.run);
         return;
@@ -933,13 +933,15 @@ export function toolRow(s, b, t) {
   const summary = typeof said === "string" ? said : "";
   // Opened: its input, then what came of it as far as it has come.
   const tool = b.name === "background" ? input.tool : b.name;
-  const r = { b, tool, inner, agents: b.agents, results: new Map(), open: new Set(), found: null, live: null, res: null, v: 0, ran: null, list: null, following: false };
+  const r = { b, tool, inner, agents: b.agents, results: new Map(), open: new Set(), found: null, live: null, res: null, whole: null, v: 0, ran: null, list: null, following: false };
   const row = r.row = foldRow(name, summary, gist(inner), () => [
     readable(unsummarised(input, b.name === "background")), ...(r.found ? [r.found()] : []), ...(r.ran ? [calls()] : []), ...(r.live ? [r.live] : []), ...(r.res?.() ?? []),
   ]);
   // A program's calls, between it and its result, let go as it closes.
   const calls = () => { if (!r.list) r.list = ranList(theLog(), r, t); r.list.read(); return r.list.el; };
   if (tool === "run") { const open = row.open; row.open = (on) => { open(on); if (!on) r.list = null; }; }
+  const opened = row.open;
+  row.open = (on) => { opened(on); if (on && r.whole) drawWhole(theLog(), r); };
   const line = $(".line", row);
   // A compaction call has no result: the context it would go to is gone.
   const compact = b.name.startsWith("compact");
@@ -1156,8 +1158,9 @@ export function ended(row, how) {
   row.classList.replace("live", "watched");
 }
 // A tool use's result, from entry `e`, shown in its row: again, if a move
-// back drew it anew, or Max asked for all of it.
-export function result(s, b, stopped, e) {
+// back drew it anew, or Max asked for all of it. `whole` is the value that
+// holds all it returned, if this is a cut of it.
+export function result(s, b, stopped, e, whole) {
   const r = s.rows.get(b.tool_use_id);
   if (!r) return;
   // A result drawn again (a move back, Show all) replaces the one before.
@@ -1166,6 +1169,7 @@ export function result(s, b, stopped, e) {
   const watched = r.live !== null;
   r.row.classList.remove("live", "watched");
   r.live = null;
+  r.whole = whole ?? null;
   const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.type === "text" ? x.text : `[${x.type}]`).join("\n");
   const failed = b.is_error && !stopped;
   ended(r.row, stopped ? "stopped" : failed ? "failed" : "completed");
@@ -1190,6 +1194,31 @@ export function result(s, b, stopped, e) {
     };
   }
   r.row.open(!watched && r.row.classList.contains("expanded"));
+}
+// All that the call of `r` returned, in place of the cut of it its agent was
+// shown, read as its line is opened and let go as it closes. More than
+// DRAWN bytes would hold the page up: a link opens them on their own.
+const DRAWN = 1 << 20;
+async function drawWhole(s, r) {
+  const url = `/value/${r.whole}`, stop = new AbortController();
+  const shown = () => r.row.classList.contains("expanded") && $(":scope > .detail > div.res", r.row);
+  const cut = shown();
+  if (!cut) return;
+  const got = await fetch(url, { cache: "no-store", signal: AbortSignal.any([s.abort.signal, stop.signal]) })
+    .then(async (a) => {
+      if (!a.ok) throw new Error(`HTTP ${a.status}`);
+      // A proxy that compresses says no length.
+      const bytes = +a.headers.get("content-length"), text = bytes > DRAWN ? null : await a.text();
+      if (text !== null && text.length <= DRAWN) return el("div", "io res", text);
+      stop.abort();
+      const open = el("a", "res", `Open all of it (${size(bytes || text.length)})`);
+      open.href = url; open.target = "_blank"; open.rel = "noopener";
+      return open;
+    })
+    .catch((err) => { if (!s.abort.signal.aborted) fail("loading all a call returned", err); return null; });
+  if (!got || shown() !== cut) return;
+  if (cut.classList.contains("err")) got.classList.add("err");
+  keep(() => got.tagName === "A" ? cut.after(got) : cut.replaceWith(got));
 }
 // The names of the members a spawn's input starts: its forks, resumes and
 // fresh agents by role, or, in a record from before, its one list of tasks.

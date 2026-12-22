@@ -43,7 +43,7 @@ pub struct Failed {
 /// How much a program may use.
 #[derive(Clone, Copy)]
 pub struct Limits {
-    /// Of its heap, in bytes.
+    /// Of its heap, and again of what it prints, in bytes.
     pub memory: usize,
     /// Between two settlements, in the engine's own counts of 10,000
     /// instructions, so a program that ran within it always does.
@@ -58,6 +58,8 @@ struct Shared {
     /// By call: its promise's resolve and reject, until it is settled.
     settlers: Vec<Option<Settler>>,
     printed: Vec<String>,
+    /// How many bytes it may still print.
+    room: usize,
     /// Each promise that failed with nothing to catch it, and why.
     uncaught: Vec<(Persistent<Value<'static>>, String)>,
 }
@@ -124,7 +126,10 @@ impl Program {
             PromiseApi,
         )>(&runtime)
         .map_err(|e| e.to_string())?;
-        let shared = Rc::new(RefCell::new(Shared::default()));
+        let shared = Rc::new(RefCell::new(Shared {
+            room: limits.memory,
+            ..Shared::default()
+        }));
         runtime.set_host_promise_rejection_tracker(Some(Box::new({
             let shared = shared.clone();
             move |ctx, promise, why, handled| {
@@ -301,7 +306,19 @@ fn globals<'js>(
     }
     let shared = shared.clone();
     let log = Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<Value<'js>>| {
-        shared.borrow_mut().printed.push(crate::line(&ctx, args));
+        let line = crate::line(&ctx, args);
+        let mut shared = shared.borrow_mut();
+        match shared.room.checked_sub(line.len() + 1) {
+            Some(room) => shared.room = room,
+            None => {
+                return Err(Exception::throw_message(
+                    &ctx,
+                    "it printed too much to keep",
+                ));
+            }
+        }
+        shared.printed.push(line);
+        Ok(())
     })?;
     let console = rquickjs::Object::new(ctx.clone())?;
     console.set("log", log)?;

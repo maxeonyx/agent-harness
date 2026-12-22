@@ -5,7 +5,9 @@
 
 pub use harness_core::call::RUN;
 use harness_core::call::{Outcome, Output};
+use harness_core::id::CallId;
 use harness_core::limb::{Audience, TEXT, Tool};
+use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
 use crate::meta::background_field;
@@ -16,6 +18,13 @@ pub const CALLS: usize = 1000;
 
 /// How much of what it says its context is shown, in bytes.
 const SHOWN: usize = 16 << 10;
+
+/// How far back from a cut a line's end is looked for, in bytes.
+const LINE: usize = 2 << 10;
+
+/// The longest line a value cut for its context is laid out in, in bytes,
+/// where its parts allow.
+const WIDTH: usize = 160;
 
 /// The tool, for a context that has `tools`: those that say what they
 /// [return](Tool::returns) are its programs' functions.
@@ -35,7 +44,7 @@ pub fn tool<'a>(tools: impl Iterator<Item = &'a Tool>) -> Tool {
         "Run a JavaScript program that calls your other tools as functions: one response in place of many. Reach for it \
 when you can already say what your next calls are: the same thing over several files or directories, steps that each \
 need only the last one's result, or a lot of output of which you need a little. Only what the program returns or \
-prints comes back to you.\n\n\
+prints comes back to you, and past 16 KiB only its two ends, so have it pick out what you need.\n\n\
 Each function takes its tool's arguments as one object, without `summary` or `background`, and is awaited: \
 `const text = await read({{ path }})`. Calls you start together, as with `Promise.all`, run at the same time. \
 They give:{data}\n\n\
@@ -107,13 +116,33 @@ pub fn text(content: &[u8]) -> String {
     texts.collect::<Vec<_>>().join("\n")
 }
 
-/// What a program's end says to its context, and all of it when that is a
-/// cut of it. `ran` is a line for each call it made, told when it failed.
+/// What the end of the program of `call` says to its context, and all of
+/// it when that is a cut of it. `ran` is a line for each call it made, told
+/// when it failed.
 pub fn said(
+    call: CallId,
     ended: &Result<Value, String>,
     printed: &[String],
     ran: &[String],
 ) -> (String, Option<String>) {
+    let said = whole(ended, printed, ran, Value::to_string);
+    if said.len() <= SHOWN {
+        return (said, None);
+    }
+    let mut said = whole(ended, printed, ran, |value| lines(value, 0));
+    if said.len() > Bytes::LIMIT {
+        said.truncate(said.floor_char_boundary(Bytes::LIMIT - LINE));
+        said.push_str("\n[it said more than the 32 MiB that is kept]");
+    }
+    (cut(&said, &call.label()), Some(said))
+}
+
+fn whole(
+    ended: &Result<Value, String>,
+    printed: &[String],
+    ran: &[String],
+    laid: impl Fn(&Value) -> String,
+) -> String {
     let mut said = printed.join("\n");
     if !said.is_empty() {
         said.push('\n');
@@ -124,7 +153,7 @@ pub fn said(
             said.push_str("(it returned nothing and printed nothing: `return` what you want back)")
         }
         Ok(Value::String(text)) => said.push_str(text),
-        Ok(value) => said.push_str(&value.to_string()),
+        Ok(value) => said.push_str(&laid(value)),
         Err(why) => {
             said.push_str(&format!("The program ended: {why}\n"));
             match ran.is_empty() {
@@ -133,17 +162,60 @@ pub fn said(
             }
         }
     }
-    if said.len() <= SHOWN {
-        return (said, None);
-    }
-    let cut = (0..=SHOWN)
-        .rev()
-        .find(|i| said.is_char_boundary(*i))
-        .unwrap_or(0);
-    let view = format!(
-        "{}\n[cut to fit: the first {cut} of {} bytes. Return or print less.]",
-        &said[..cut],
-        said.len()
+    said
+}
+
+/// The two ends of `said`, and between them how to open the rest.
+fn cut(said: &str, label: &str) -> String {
+    let ends = SHOWN / 2;
+    let head = said.floor_char_boundary(ends);
+    let head = (said[..head].rfind('\n').map(|at| at + 1))
+        .filter(|at| head - at <= LINE)
+        .unwrap_or(head);
+    let tail = said.ceil_char_boundary(said.len() - ends);
+    let tail = (said[tail..].find('\n').map(|at| tail + at + 1))
+        .filter(|at| at - tail <= LINE)
+        .unwrap_or(tail);
+    let (left, of) = ((tail - head).div_ceil(1 << 10), said.lines().count());
+    let picks = format!(
+        "have a program pick out what you need from the text `await read({{ path: \"{label}\" }})` gives it"
     );
-    (view, Some(said))
+    // Inside a line, no `offset` goes on from here.
+    let gap = match said[..head].ends_with('\n') {
+        true => {
+            let line = said[..head].matches('\n').count() + 1;
+            format!(
+                "[cut to fit: {left} KiB left out here, from line {line} of {of}. It is all in `{label}`: `read` that with \
+`offset` {line}, or {picks}.]"
+            )
+        }
+        false => format!(
+            "\n[cut to fit: {left} KiB left out here, inside a line. It is all in `{label}`: {picks}.]"
+        ),
+    };
+    format!("{}{gap}\n{}", &said[..head], &said[tail..])
+}
+
+/// `value` as JSON, `deep` in another: on one line if it fits, or a line for
+/// each of its parts, so that it can be read, cut and picked from by line.
+fn lines(value: &Value, deep: usize) -> String {
+    let flat = value.to_string();
+    let parts: Vec<String> = match value {
+        _ if flat.len() <= WIDTH => return flat,
+        Value::Array(items) => items.iter().map(|v| lines(v, deep + 1)).collect(),
+        Value::Object(fields) => (fields.iter())
+            .map(|(k, v)| format!("{}: {}", Value::from(k.as_str()), lines(v, deep + 1)))
+            .collect(),
+        _ => return flat,
+    };
+    let (open, close) = if value.is_array() {
+        ("[", "]")
+    } else {
+        ("{", "}")
+    };
+    let (inner, outer) = ("  ".repeat(deep + 1), "  ".repeat(deep));
+    format!(
+        "{open}\n{inner}{}\n{outer}{close}",
+        parts.join(&format!(",\n{inner}"))
+    )
 }
