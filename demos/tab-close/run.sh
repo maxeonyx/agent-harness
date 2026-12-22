@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # An agent's own tab, and the popup it opens, on the scripted model in the
 # `browser` role (a Chromium the limb launches). The agent opens a tab, the
-# page opens a popup, `tabs()` lists both, and the agent stops its tab. The
+# page opens a popup, `tabs` lists both, and the agent stops its tab. The
 # popup is listed as the agent's ("yours"), since its tab opened it, and
 # the `tab` call's result is a plain success, "Closed the tab `t` …". It
 # prints the chat's log. Arguments are `drive up`'s: `--limbs DIR` runs the
@@ -15,11 +15,10 @@ drive up "$@" >/dev/null
 page='data:text/html,<title>Opener</title>'
 script=$(
   cat <<EOF
-tool tab {"url":"$page", "background": "t", "summary": "Open a tab"}
-tool browser {"script":"for (let i = 0; i < 1e8 && !tabs().some(t => t.tab == 't'); i++); return 'open'","summary":"Wait for the tab"}
-tool page {"tab":"t","script":"window.open().document.title = 'Popup'; return 'opened'","summary":"Open a popup"}
-tool page {"tab":"t","script":"return document.title","summary":"Read the opener"}
-tool browser {"script":"return tabs().map(t => t.tab + ' ' + t.url + ' ' + t.title + ': ' + t.whose)","summary":"List the tabs"}
+tool tab {"url":"$page", "background": "t", "summary": "Open a tab"} tool look {"tab":"t","summary":"See it open"}
+tool evaluate {"tab":"t","script":"window.open().document.title = 'Popup'; return 'opened'","summary":"Open a popup"}
+tool evaluate {"tab":"t","script":"document.title","summary":"Read the opener"}
+tool tabs {"summary":"List the tabs"}
 tool stop {"call":"t","summary":"Close the tab"}
 tool wait {"summary":"Wait for the tab's call"}
 say done

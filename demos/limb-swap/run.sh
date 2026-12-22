@@ -39,8 +39,7 @@ page='data:text/html,<title>Kept</title>'
 chat=$(drive chat swap "$dir/work" "$(
   cat <<EOF
 tool bash {"command":"sleep 30; echo finished", "background": "b", "summary": "Sleep, then finish"}
-tool tab {"url":"$page", "background": "t", "summary": "Open a tab"}
-tool browser {"script":"for (let i = 0; i < 1e8 && !tabs().some(t => t.tab == 't'); i++); return 'open'","summary":"Wait for the tab"}
+tool tab {"url":"$page", "background": "t", "summary": "Open a tab"} tool look {"tab":"t","summary":"See it open"}
 say started
 EOF
 )")
@@ -71,7 +70,7 @@ grep 'harness-limb:' "$repo/.drive.ignore/limb-swap/state/harness/limbs"/*/log
 drive say "$chat" "$(
   cat <<'EOF'
 tool wait {"on":["b"],"summary":"Wait for the bash"}
-tool browser {"script":"return tabs().map(t => t.tab + ' ' + t.title + ': ' + t.whose)","summary":"List the tabs"}
+tool tabs {"summary":"List the tabs"}
 tool stop {"call":"t","summary":"Close the tab"}
 tool wait {"summary":"Wait for the tab's call"}
 say done

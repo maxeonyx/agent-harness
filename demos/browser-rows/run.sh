@@ -15,15 +15,17 @@ site=$!
 trap 'kill $site; drive down' EXIT
 drive down --wipe
 drive up "${MODEL:-sonnet}" ${LOGIN:+--login "$LOGIN"}
-view=http://127.0.0.1:$(cat ".drive.ignore/$brain/port")/view
 for _ in $(seq "${1:-1}"); do
   curl -s "http://127.0.0.1:$port/reset" > /dev/null
+  said=$(grep -c "responded," ".drive.ignore/$brain/brain.log" || true)
   chat=$(drive chat browser - "$(sed "s/PORT/$port/" demos/browser-rows/mandate.md)")
   from=$(date +%s)
   drive settle "$chat" --timeout 600
   echo "== $(($(date +%s) - from)) s"
   drive log "$chat" --full
-  curl -s "$view" | jq -c --arg id "$chat" '.rows[] | .Task // empty | select(.id == $id) | {usage, cost, requests, context} | with_entries(select(.value != null))'
+  grep "responded," ".drive.ignore/$brain/brain.log" | tail -n "+$((said + 1))" \
+    | sed 's/.*(\(.*\) in, \(.*\) cached, \(.*\) out).*/\1 \2 \3/' \
+    | awk '{ i += $1; c += $2; o += $3 } END { print "== " NR " requests: " i " tokens in, " c " cached, " o " out" }'
   curl -s "http://127.0.0.1:$port/state"
   echo
 done

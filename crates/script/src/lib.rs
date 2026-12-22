@@ -2,7 +2,7 @@
 //!
 //! A script reaches nothing but the functions its host hands it: no files,
 //! no network, no processes, no clock to sleep on. So a limb that runs an
-//! agent's JavaScript (the browser limb's `browser` tool, a later sandbox)
+//! agent's JavaScript
 //! decides exactly what it can do by what it hands over, which is the
 //! harness's access control: an environment either holds the limb or does
 //! not. One whose calls are settled from outside, and which can be made

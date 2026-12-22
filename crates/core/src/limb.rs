@@ -39,7 +39,7 @@ pub fn part_of(set: &str) -> Option<&'static str> {
     (set == SHELL).then_some(WORKSPACE)
 }
 
-/// The kind of tool set of a browser that agents drive with scripts. Its
+/// The kind of tool set of a browser that agents drive. Its
 /// instances are profiles ([`kind`]): `browser` a headless browser of the
 /// harness's own on the limb's machine, `browser:max` Max's profile in his
 /// own Edge, `browser:kibra` Kibra's, the last two reached through the Edge
