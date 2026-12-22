@@ -14,9 +14,14 @@ use serde_json::{Value, json};
 
 use crate::image::fit;
 
-/// The contents that are sent as they are: a content is judged once, not on
-/// every request that holds it.
-static INTACT: LazyLock<Mutex<HashSet<ValueId>>> = LazyLock::new(Mutex::default);
+/// What [`acceptable`] made of each content, or `None` for one sent as it is:
+/// a content is judged once, not on every request that holds it. Scaling one
+/// 4K screenshot takes half a second.
+static JUDGED: LazyLock<Mutex<HashMap<ValueId, Option<Vec<u8>>>>> = LazyLock::new(Mutex::default);
+
+/// How many bytes of what it made are kept. The next past that lets them all
+/// go, to be made again.
+const KEPT: usize = 128 << 20;
 
 /// What the API said of each image or document it refused, by its `source`.
 /// Only the API can judge a PDF: whether it opens one, and how many pages the
@@ -52,8 +57,8 @@ pub(crate) fn refused(body: &[u8], message: &str) {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(source_id(at), why.trim_end_matches('.').to_owned());
-            // A content judged intact before may hold it.
-            INTACT
+            // A content judged before may hold it.
+            JUDGED
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
@@ -71,9 +76,11 @@ pub(crate) fn refused(body: &[u8], message: &str) {
 /// prefix stays cached.
 pub(crate) fn acceptable(content: Vec<u8>) -> Vec<u8> {
     let id = ValueId::of(&content);
-    let intact = || INTACT.lock().unwrap_or_else(PoisonError::into_inner);
-    if intact().contains(&id) {
-        return content;
+    let judged = || JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
+    match judged().get(&id) {
+        Some(None) => return content,
+        Some(Some(made)) => return made.clone(),
+        None => {}
     }
     let Ok(blocks) = serde_json::from_slice::<Vec<&RawValue>>(&content) else {
         return content;
@@ -92,10 +99,17 @@ pub(crate) fn acceptable(content: Vec<u8>) -> Vec<u8> {
         }
     }
     if !changed {
-        intact().insert(id);
+        judged().insert(id, None);
         return content;
     }
-    format!("[{}]", kept.join(",")).into_bytes()
+    let made = format!("[{}]", kept.join(",")).into_bytes();
+    let mut judged = judged();
+    let held: usize = judged.values().flatten().map(Vec::len).sum();
+    if held + made.len() > KEPT {
+        judged.retain(|_, made| made.is_none());
+    }
+    judged.insert(id, Some(made.clone()));
+    made
 }
 
 /// `contents`, each message's blocks in order with its role, with every tool
