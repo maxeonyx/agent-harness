@@ -37,6 +37,7 @@
 // half a level, or anything else at all. So a wobble, a fraction of a pixel
 // a frame, is drawn a few times a second, and each draw costs the page a
 // commit; a blob is traced again only once its balls have moved STEP.
+// While Max dictates, his voice moves the blob 30 times a second.
 //
 //   const s = session();               what one session is doing
 //   const blobs = layer(host);         null without WebGL2
@@ -191,10 +192,8 @@ export function session(state = "starting") {
       if (now - this.woke >= DISK_GAP) { this.woke = now; wake(this); }
     },
     // How fast its blob moves once its springs are at rest, in blob units
-    // a second: its state's pace, a disk's, or, while Max dictates, every
-    // frame (Infinity); 0 while it is still.
+    // a second: its state's pace, or a disk's; 0 while it is still.
     pace(now) {
-      if (this.voice !== null) return Infinity;
       const p = STATES[this.state].pace ?? 0;
       return now - this.lastPacket < DISK_MS ? Math.max(p, DISK_PACE) : p;
     } };
@@ -264,7 +263,9 @@ const TEXT = 80, TEXT_R = 1.4 / 1.15 * 96 / TEXT, ROLE_R = 1.3, ROLE_W = 2.75;
 const DETAIL = 32;
 // While Max dictates: how much his loudest voice adds to the microphone
 // ball's radius, and how often a ring pulses out from it, in ms.
-const VOICE = .12, RING_MS = 1400;
+// And how often a blob he dictates to is drawn, in ms: his voice keeps its
+// springs moving, which would draw it every frame for as long as he talks.
+const VOICE = .12, RING_MS = 1400, VOICE_MS = 1000 / 30;
 // What a tap does where. The balls a tap acts on are the centre and the
 // controls offered; each takes the points of the blob nearer its edge than
 // any other's (where two bubbles meet, the wall between them), and a tap
@@ -343,7 +344,9 @@ const drawIcon = (ic, stroke = 2) => (g) => {
   if (ic.fill) g.fill(path);
   else { g.lineWidth = stroke; g.lineCap = g.lineJoin = "round"; g.stroke(path); }
 };
-const serif = () => getComputedStyle(document.body).getPropertyValue("--serif");
+// Read once: asked in a frame, it has the browser restyle the page there.
+let face = null;
+const serif = () => face ??= getComputedStyle(document.body).getPropertyValue("--serif");
 const text = (t, face) => (g) => {
   g.font = `600 ${TEXT}px ${face}`;
   g.textAlign = "center"; g.textBaseline = "middle";
@@ -352,9 +355,9 @@ const text = (t, face) => (g) => {
 // A face of the texts' that arrives after they were drawn draws them
 // again, in their cells. Any other face changes nothing here.
 document.fonts.addEventListener("loadingdone", (e) => {
-  const face = serif(), families = face.split(",").map((f) => f.trim().replace(/^["']|["']$/g, ""));
+  const families = serif().split(",").map((f) => f.trim().replace(/^["']|["']$/g, ""));
   if (!e.fontfaces.some((f) => families.includes(f.family.replace(/^["']|["']$/g, "")))) return;
-  for (const [k, n] of glyphs) if (typeof k === "string") addCell(text(k, face), n);
+  for (const [k, n] of glyphs) if (typeof k === "string") addCell(text(k, serif()), n);
   wake();
 });
 
@@ -732,17 +735,27 @@ function pull(v, vel, i, goal, dt, damp, stiff = 170) {
   return Math.abs(goal - v[i]) > 1e-3 || Math.abs(vel[i]) > 1e-2;
 }
 
-function program(gl, vs, fs) {
-  const p = gl.createProgram();
-  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+// A program, compiled while the page goes on: asking anything of one that is
+// still compiling holds the page's thread until it is done (a blob's takes
+// a good part of a frame or many, by the machine), so ask `ready` first,
+// which finds its `uniforms`, by name, once it is.
+function program(gl, vs, fs, uniforms) {
+  const p = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].map(([type, src]) => {
     const s = gl.createShader(type);
     gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
     gl.attachShader(p, s);
-  }
+    return s;
+  });
   gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-  return p;
+  return { p, shaders, uniforms, at: null };
+}
+function ready(gl, q) {
+  if (q.at) return true;
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
+  if (parallel && !gl.getProgramParameter(q.p, parallel.COMPLETION_STATUS_KHR)) return false;
+  if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) throw new Error([gl.getProgramInfoLog(q.p), ...q.shaders.map((s) => gl.getShaderInfoLog(s))].filter(Boolean).join("\n"));
+  q.at = Object.fromEntries(q.uniforms.map((u) => [u, gl.getUniformLocation(q.p, u)]));
+  return true;
 }
 
 // ─── The frame loop, shared by every layer ─────────────────────────────────
@@ -773,7 +786,7 @@ function frame(now) {
   } finally {
     // A step or layer that throws stops the loop, rather than leaving it
     // running with no frame asked for, which no wake would start again.
-    if (next < 1000 / 30) requestAnimationFrame(frame);
+    if (next < VOICE_MS) requestAnimationFrame(frame);
     else if (next < Infinity) nap = setTimeout(() => { nap = null; requestAnimationFrame(frame); }, next - 500 / 60); // half a frame early, for the frame nearest
     else running = false;
   }
@@ -783,8 +796,11 @@ export function onFrame(step) { steps.add(step); wake(); }
 // ─── A layer: one canvas, and every blob in it ─────────────────────────────
 // Null without WebGL2: the page then shows no blobs. A lost context draws
 // nothing until the browser restores it, and then everything is rebuilt.
-export function layer(host) {
+// `px` is how big a host not shown yet will be, square, in css px: its
+// drawing buffer is that size from the start (see `draw`).
+export function layer(host, px = 1) {
   const clip = document.createElement("div"), cv = document.createElement("canvas");
+  cv.width = cv.height = Math.round(px * Math.min(3, devicePixelRatio || 1));
   // Blending alone orders what is drawn: no depth buffer, which would be as
   // big as the drawing buffer itself.
   const gl = cv.getContext("webgl2", { antialias: false, depth: false });
@@ -794,16 +810,12 @@ export function layer(host) {
   clip.append(cv);
   host.append(clip);
 
-  let blobProg, wallsProg, dotProg, segProg, markProg, dotView, segView, markView, markCam, instBuf, dotBuf, segBuf, markBuf, blobVao, dotVao, segVao, markVao, atlasTex, uploaded, markSent;
-  // The blob's program, with or without the walls (made at the first hover).
-  const blobProgram = (walls) => {
-    const p = program(gl, BLOB_VS, blobFs(walls));
-    return { p, view: gl.getUniformLocation(p, "view"), atlas: gl.getUniformLocation(p, "atlasSize") };
-  };
+  let blobProg, wallsProg, dotProg, segProg, markProg, instBuf, dotBuf, segBuf, markBuf, blobVao, dotVao, segVao, markVao, atlasTex, uploaded, markSent;
+  // The blob's program, with or without the walls (made once a blob offers
+  // controls, for the first hover).
+  const blobProgram = (walls) => program(gl, BLOB_VS, blobFs(walls), ["view", "atlasSize"]);
   const build = () => {
-    blobProg = blobProgram(false); wallsProg = null; dotProg = program(gl, DOT_VS, DOT_FS); segProg = program(gl, SEG_VS, SEG_FS); markProg = program(gl, MARK_VS, MARK_FS);
-    dotView = gl.getUniformLocation(dotProg, "view"); segView = gl.getUniformLocation(segProg, "view");
-    markView = gl.getUniformLocation(markProg, "view"); markCam = gl.getUniformLocation(markProg, "cam");
+    blobProg = blobProgram(false); wallsProg = null; dotProg = program(gl, DOT_VS, DOT_FS, ["view"]); segProg = program(gl, SEG_VS, SEG_FS, ["view"]); markProg = program(gl, MARK_VS, MARK_FS, ["view", "cam"]);
     const quad = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
@@ -860,11 +872,12 @@ export function layer(host) {
     cap = n;
   };
 
-  // Where each box is in `host`, and its size, read only when the layout
-  // changes. A box not in the page is put far off.
-  // The host's size is read as it is observed, after layout, never mid-frame.
-  let dirty = true, hostW = 0, hostH = 0;
-  const resized = new ResizeObserver(() => { hostW = host.clientWidth; hostH = host.clientHeight; dirty = true; wake(); });
+  // Where each box is in `host`, and its size, read as the browser says the
+  // host's or a box's size changed, once it has laid the page out: read in a
+  // frame, they would have it lay the page out there. A box not in the page
+  // is put far off.
+  let hostW = 0, hostH = 0;
+  const resized = new ResizeObserver(() => { hostW = host.clientWidth; hostH = host.clientHeight; measure(); wake(); });
   resized.observe(host);
   let cover = null, shown = null; // the cover, and the scene last drawn
   // The canvas's size in device px, from the host's as last observed.
@@ -908,7 +921,6 @@ export function layer(host) {
       a.DOCX[i] = r.width ? (r.left - h.left) / k : -1e9; a.DOCY[i] = (r.top - h.top) / k;
       if (r.width) a.SIZE[i] = r.width / k;
     }
-    dirty = false;
   };
 
   // A new blob: its balls idle, in its state's colours and place.
@@ -938,9 +950,9 @@ export function layer(host) {
       if (count === cap) grow();
       const i = count++;
       boxes[i] = box; sessions[i] = s;
-      a.SIZE[i] = px; a.WORLD[i] = 0;
+      a.SIZE[i] = px; a.WORLD[i] = 0; a.DOCX[i] = -1e9;
       start(i, s);
-      kept.moved();
+      resized.observe(box);
       return box;
     },
     // Forget a box: the last blob takes its place.
@@ -951,10 +963,11 @@ export function layer(host) {
       boxes[i] = boxes[j]; sessions[i] = sessions[j]; outlines[i] = outlines[j]; dotsOf[i] = dotsOf[j];
       boxes.length = sessions.length = outlines.length = dotsOf.length = count;
       for (const [name, , per] of FIELDS) a[name].copyWithin(i * per, j * per, (j + 1) * per);
-      kept.moved();
+      if (box instanceof Element) resized.unobserve(box);
+      wake();
     },
-    // Boxes moved without `host` changing size.
-    moved() { dirty = true; wake(); },
+    // Boxes moved without a size changing.
+    moved() { measure(); wake(); },
     // A blob in the world, in a box of px at zoom 1, centred where `at` says.
     put(px, s) {
       const h = { at(x, y) {
@@ -1012,14 +1025,14 @@ export function layer(host) {
     },
     // Whether a blob of session s is in view, so a change to it is seen.
     shows(s) {
-      if (dirty) return true;
       for (let i = 0; i < count; i++) if (sessions[i] === s && visible(i)) return true;
       return false;
     },
     cover(rect) { cover = rect; wake(); },
     draw(now, dt) {
-      if (gl.isContextLost()) return false;
-      if (dirty) measure();
+      if (gl.isContextLost()) return Infinity;
+      // Nothing is drawn until the programs are compiled: a frame or a few.
+      if (![blobProg, dotProg, segProg, markProg].every((q) => ready(gl, q))) return 0;
       const { W, H, dpr } = canvas();
       // A host with no size, a closed card's dock, shows nothing: the canvas
       // keeps its buffer, cleared, for when it is shown again. Sizing it to
@@ -1038,23 +1051,26 @@ export function layer(host) {
         const x = xy[0], y = xy[1], size = a.SIZE[i] * dpr;
         if (!inView(x, y, size, W, H, dpr)) continue;
         const pace = sessions[i].pace(now) * a.SIZE[i] / (2 * SPAN);
-        if (pace > 0) next = Math.min(next, pace === Infinity ? 0 : Math.max(PACE_MS, 1000 * PACE_PX / pace));
+        if (pace > 0) next = Math.min(next, Math.max(PACE_MS, 1000 * PACE_PX / pace));
         const o = drawn++;
-        if (this.blob(i, o, now, dt, kc, x, y, size)) next = 0;
+        if (this.blob(i, o, now, dt, kc, x, y, size)) next = sessions[i].voice === null ? 0 : Math.min(next, VOICE_MS);
         if (order[o] !== i) { order[o] = i; changed = true; }
         if (!changed && this.changed(i, o)) changed = true;
       }
       const scene = `${W} ${H} ${cam.x} ${cam.y} ${cam.k} ${marksVersion} ${atlasVersion} ${drawn}`;
       if (!changed && shown === scene) return next;
       shown = scene;
-      // With nothing in view, the drawing buffer is a pixel, cleared: its
-      // memory follows what is shown.
+      // The drawing buffer is sized when there is something to draw, and
+      // kept, cleared, while nothing is in view: a new size holds the page's
+      // thread until the GPU has done all it was asked before, which as a
+      // card opens over the map, or closes, is a lot.
       const empty = drawn === 0 && !marksShown();
-      if (cv.width !== (empty ? 1 : W) || cv.height !== (empty ? 1 : H)) { cv.width = empty ? 1 : W; cv.height = empty ? 1 : H; }
+      if (!empty && (cv.width !== W || cv.height !== H)) { cv.width = W; cv.height = H; }
       if (empty) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); return next; }
       let ndots = 0, nsegs = 0, walled = false;
       for (let o = 0; o < drawn; o++) {
         const i = order[o], b = INST * o;
+        if (inst[b + 46] > .5) wallsProg ??= blobProgram(true);
         if (inst[b + 46] > 1.5) walled = true;
         a.SHOWN.set(inst.subarray(b, b + INST), INST * i);
         this.trace(i, inst[b + 2]);
@@ -1073,35 +1089,37 @@ export function layer(host) {
         uploaded = atlasVersion;
       }
       if (nmarks) {
-        gl.useProgram(markProg);
-        gl.uniform2f(markView, W, H);
-        gl.uniform4f(markCam, cam.x, cam.y, cam.k, dpr);
+        gl.useProgram(markProg.p);
+        gl.uniform2f(markProg.at.view, W, H);
+        gl.uniform4f(markProg.at.cam, cam.x, cam.y, cam.k, dpr);
         gl.bindBuffer(gl.ARRAY_BUFFER, markBuf);
         if (markSent !== marksVersion) { gl.bufferData(gl.ARRAY_BUFFER, marks.subarray(0, MARK * nmarks), gl.DYNAMIC_DRAW); markSent = marksVersion; }
         gl.bindVertexArray(markVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nmarks);
       }
       if (drawn) {
-        const bp = walled ? wallsProg ??= blobProgram(true) : blobProg;
+        // Drawn without the walls until their program is ready, then again.
+        const bp = walled && ready(gl, wallsProg) ? wallsProg : blobProg;
+        if (walled && bp !== wallsProg) { shown = null; next = 0; }
         gl.useProgram(bp.p);
-        gl.uniform2f(bp.view, W, H);
-        gl.uniform2f(bp.atlas, COLS * CELL, atlasRows * CELL);
+        gl.uniform2f(bp.at.view, W, H);
+        gl.uniform2f(bp.at.atlasSize, COLS * CELL, atlasRows * CELL);
         gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
         gl.bufferData(gl.ARRAY_BUFFER, inst.subarray(0, INST * drawn), gl.STREAM_DRAW);
         gl.bindVertexArray(blobVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, drawn);
       }
       if (ndots) {
-        gl.useProgram(dotProg);
-        gl.uniform2f(dotView, W, H);
+        gl.useProgram(dotProg.p);
+        gl.uniform2f(dotProg.at.view, W, H);
         gl.bindBuffer(gl.ARRAY_BUFFER, dotBuf);
         gl.bufferData(gl.ARRAY_BUFFER, dots.subarray(0, 4 * ndots), gl.STREAM_DRAW);
         gl.bindVertexArray(dotVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, ndots);
       }
       if (nsegs) {
-        gl.useProgram(segProg);
-        gl.uniform2f(segView, W, H);
+        gl.useProgram(segProg.p);
+        gl.uniform2f(segProg.at.view, W, H);
         gl.bindBuffer(gl.ARRAY_BUFFER, segBuf);
         gl.bufferData(gl.ARRAY_BUFFER, segs.subarray(0, 8 * nsegs), gl.STREAM_DRAW);
         gl.bindVertexArray(segVao);

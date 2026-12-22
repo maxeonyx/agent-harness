@@ -1322,6 +1322,7 @@ function drawCuts(s, t) {
 // control it writes it (`actionsOf`). A mouse over a ball swells it and
 // names its action (`keys` makes each a button too).
 const blobSession = session(), dock = $(".pane > .dock", panel), pane = dock.parentElement;
+// The dock is 192 px square (`card.css`).
 let blobs, blobBox = null, blobTask = null, actions = [];
 function actionsOf(t) {
   const out = [{ ball: "centre", label: "Scroll to the bottom", run: toBottom }];
@@ -1342,7 +1343,7 @@ function settle(t) {
   dock.animate([{ translate: `0 ${(from - dock.getBoundingClientRect().top) / shrunk()}px` }, { translate: "0 0" }], { duration: 700, easing: "cubic-bezier(.3, 0, .2, 1)" });
 }
 function showBlob(t) {
-  if (blobs === undefined) blobs = layer(dock);
+  if (blobs === undefined) blobs = layer(dock, 192);
   dock.hidden = !blobs;
   actions = actionsOf(t);
   showKeys();
@@ -1377,7 +1378,7 @@ export function showKeys() {
 }
 // Its layer (a GL context) costs ~20 ms on a phone slowed 4x: made while the page idles
 // (Safari has no requestIdleCallback: soon after it starts), not on the first tap.
-(self.requestIdleCallback ?? setTimeout)(() => { if (blobs === undefined) blobs = layer(dock); });
+(self.requestIdleCallback ?? setTimeout)(() => { if (blobs === undefined) blobs = layer(dock, 192); });
 // The ball of the blob a pointer is on, or null.
 const ballAt = (e) => (blobBox && !dock.hidden && !pane.classList.contains("loading") ? blobs.at(blobBox, e.clientX, e.clientY) : null);
 // Before anything under it sees the tap: a press on a ball focuses nothing
