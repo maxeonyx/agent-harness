@@ -6,7 +6,7 @@
 //! [`Want`], first and on every change, with how far it holds each stream
 //! it shows. Until its first, nothing is shipped. Each is answered with a
 //! step naming it ([`Publisher::answer`]), so a tab that hears no answer
-//! links again. Its rows are cut to it ([`cut`]): a task's detail goes only
+//! links again. Its rows are cut to it ([`Face::ship`]): a task's detail goes only
 //! to the tab with that task's card open. While Max can't see the tab it is
 //! sent only its standing, so it still learns what became of its records,
 //! and on showing a step of what changed while it was hidden. Live progress
@@ -24,7 +24,7 @@
 //! **Cost.** Each link's [`Cost`] is in `/view`: bytes and steps shipped,
 //! live bytes, rows held, and wants heard.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -308,13 +308,15 @@ impl<S: Source> Face<S> {
             .as_ref()
             .is_some_and(|p| Arc::ptr_eq(p, &shown));
         if moved || link.wanted.is_some() {
-            let rows = match &link.focus {
-                Some(focus) if link.folds => {
-                    let open = shown.folds.reopened(&self.read(), focus);
-                    folded(&shown, focus, &open)
-                }
-                focus => cut(&shown.rows, focus.as_ref()),
-            };
+            let open = (link.focus.as_ref().filter(|_| link.folds))
+                .map(|focus| shown.folds.reopened(&shown.state, focus));
+            let mut rows = self.unfolded(&shown, open.as_ref());
+            // A task's detail goes only to the tab with its card open.
+            if let Some(focus) = &link.focus {
+                rows.retain(
+                    |key, _| !matches!(key, FaceKey::Detail(task) if focus.task != Some(*task)),
+                );
+            }
             link.cost.rows.store(rows.len() as u64, Ordering::Relaxed);
             let view = View {
                 as_of: shown.as_of,
@@ -408,48 +410,6 @@ impl<S: Source> Face<S> {
         }
         out
     }
-}
-
-/// The rows a tab is sent: every row but the detail of tasks whose card it
-/// doesn't have open; all of them to a tab that states nothing.
-fn cut(rows: &BTreeMap<FaceKey, FaceRow>, focus: Option<&Focus>) -> BTreeMap<FaceKey, FaceRow> {
-    let Some(focus) = focus else {
-        return rows.clone();
-    };
-    rows.iter()
-        .filter(|(key, _)| match key {
-            FaceKey::Detail(task) => focus.task == Some(*task),
-            _ => true,
-        })
-        .map(|(key, row)| (*key, row.clone()))
-        .collect()
-}
-
-/// The rows a tab that folds is sent: [`cut`]'s, but for the rows of the
-/// tasks folded away and not `open` to it, and each folded root's summary
-/// in place of its own task row.
-fn folded(shown: &Shown, focus: &Focus, open: &BTreeSet<TaskId>) -> BTreeMap<FaceKey, FaceRow> {
-    let away = |task: &TaskId| {
-        shown
-            .folds
-            .of
-            .get(task)
-            .filter(|root| !open.contains(*root))
-    };
-    (shown.rows.iter())
-        .filter_map(|(key, row)| match key {
-            FaceKey::Detail(task) if focus.task != Some(*task) => None,
-            FaceKey::Task(task) if away(task) == Some(task) => {
-                Some((*key, shown.summaries.get(key).unwrap_or(row).clone()))
-            }
-            FaceKey::Task(task) | FaceKey::Legs(task) | FaceKey::Detail(task)
-                if away(task).is_some() =>
-            {
-                None
-            }
-            _ => Some((*key, row.clone())),
-        })
-        .collect()
 }
 
 /// The task whose card shows a stream: a request's task; the task a call was

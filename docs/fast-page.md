@@ -255,7 +255,7 @@ At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten a
 
 - **Accessibility.** No non-visual equivalent of the map exists or is designed. After T9 the block tree makes an outline cheap (tasks nested as they compose, with their state); it gets its own task then. Covered meanwhile: T9's slides respect reduced motion, T11 keeps focus, selection and screen readers working over loaded pages, and T18 announces streamed text per block.
 - **The laptop's memory.** The lockups are the whole laptop running out (the cases), and outside the page: the WSL VM's 23-25 GB, and Edge's GPU process swinging 1-8 GB with the harness tab hidden too. What drives the GPU process is not yet found (Zoom's web client was in a meeting at the time); finding it needs a tab closed or hidden on purpose, which is Max's.
-- **The brain's own cost.** It still derives every wanted row on each fold. T5 reports what each link costs, V6 limits derivation to wanted rows, and incremental derivation waits for Dalkaline.
+- **The brain's own cost.** On each fold it derives the rows of what isn't folded away, and one summary for each folded root; a folded task's rows are derived only for a tab that has its root open, or for `/view` (`Face::unfolded`). On his data of 23 Dec (1467 tasks, 126 of them not folded away) that took 70 ms, where every row took 200. What is left is mostly the scan of every model call for the replies his Stop cut (15 ms) and the rows of the tasks not folded. T5 reports what each link costs, V6 limits derivation to wanted rows, and incremental derivation waits for Dalkaline.
 
 ## Dalkaline
 

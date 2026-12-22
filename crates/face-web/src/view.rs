@@ -83,18 +83,12 @@ fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
     })
 }
 
-/// Every tab's rows, as of the state: each task, what its card shows of
-/// it, Max's queue, the harness as a whole, the subscription's use, and his
-/// drafts that can still be sent or were held.
-/// `models` are the ones on offer, newest first.
-///
-/// A function of the state alone: what changes with time alone (a limit
-/// or a cap lifting) is the instant it does, for the page's clock to read.
-pub fn rows(
+/// The rows of the tasks `of` names: each task, what its card shows of it,
+/// and its legs.
+pub fn tasks(
     state: &State,
     value: Text,
-    models: &[Model],
-    source: &str,
+    of: impl Fn(TaskId) -> bool,
 ) -> BTreeMap<FaceKey, RowValue> {
     let mut rows = BTreeMap::new();
     // The replies Max's interrupt cut, as far as they streamed, each by the
@@ -103,7 +97,7 @@ pub fn rows(
     let mut cuts: BTreeMap<TaskId, BTreeMap<EntryId, String>> = BTreeMap::new();
     for (_, record) in state.model_calls() {
         let head = record.call.head();
-        if state.interrupted(head).is_none() {
+        if state.interrupted(head).is_none() || !of(record.call.task) {
             continue;
         }
         let at = cuts.entry(record.call.task).or_default();
@@ -116,7 +110,7 @@ pub fn rows(
             None => at.remove(&head),
         };
     }
-    for t in state.tasks() {
+    for t in state.tasks().filter(|t| of(t.id)) {
         let last = state.last_turn(t.id);
         rows.insert(
             FaceKey::Task(t.id),
@@ -130,6 +124,23 @@ pub fn rows(
             rows.insert(FaceKey::Legs(t.id), RowValue::Legs(row));
         }
     }
+    rows
+}
+
+/// The rows that are no task's: Max's queue, the harness as a whole, the
+/// subscription's use, and his drafts that can still be sent or were held.
+/// `models` are the ones on offer, newest first.
+///
+/// Like every row, a function of the state alone: what changes with time
+/// alone (a limit or a cap lifting) is the instant it does, for the page's
+/// clock to read.
+pub fn chrome(
+    state: &State,
+    value: Text,
+    models: &[Model],
+    source: &str,
+) -> BTreeMap<FaceKey, RowValue> {
+    let mut rows = BTreeMap::new();
     let queue: Vec<Value> = state
         .queue()
         .iter()
@@ -405,16 +416,12 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
     })
 }
 
-/// Each folded root's summary, for a tab whose rows are folded: its task
-/// row, and `fold`, what the fold stands for. `tasks`, how many it folds;
+/// Each folded root's summary, which stands for every task it folds: its
+/// task row, and `fold`, what the fold stands for. `tasks`, how many it folds;
 /// `last`, when the last of them finished; `new`, folded unshown; `on`,
 /// the legs outside it that its legs depend on; and `ends`, its legs that
 /// legs outside it depend on, which the page draws as edges to it.
-pub fn summaries(
-    state: &State,
-    folds: &Folds,
-    rows: &BTreeMap<FaceKey, RowValue>,
-) -> BTreeMap<FaceKey, RowValue> {
+pub fn summaries(state: &State, value: Text, folds: &Folds) -> BTreeMap<FaceKey, RowValue> {
     let mut on: BTreeMap<TaskId, BTreeSet<String>> = BTreeMap::new();
     let mut ends: BTreeMap<TaskId, BTreeSet<String>> = BTreeMap::new();
     for t in state.tasks() {
@@ -440,10 +447,7 @@ pub fn summaries(
     }
     (folds.roots.iter())
         .filter_map(|(root, fold)| {
-            let Some(RowValue::Task(row)) = rows.get(&FaceKey::Task(*root)) else {
-                return None;
-            };
-            let mut row = row.clone();
+            let mut row = task(state, value, state.task(*root)?, state.last_turn(*root));
             row["fold"] = json!({
                 "tasks": fold.tasks,
                 "last": fold.last.0,

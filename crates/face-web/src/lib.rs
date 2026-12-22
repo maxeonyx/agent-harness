@@ -21,10 +21,11 @@
 //!
 //! **Rows.** After every fold the brain hands the face a [`Folded`]: the
 //! state, the brain time it is as of, and every replica's standing. The face
-//! derives the rows once ([`view::rows`]: each task, what its card alone
-//! shows, the queue, the harness, Max's drafts), and each link ships its tab
-//! what changed of the rows it shows, then steps ([`link`]). Nothing about a
-//! tab is kept here while it is away: a tab whose link says `&hold`
+//! derives the rows once ([`view::tasks`]: each task, what its card alone
+//! shows, and its legs, one summary standing for each folded root's;
+//! [`view::chrome`]: the queue, the harness, Max's drafts), and each link
+//! ships its tab what changed of the rows it shows, then steps ([`link`]).
+//! Nothing about a tab is kept here while it is away: a tab whose link says `&hold`
 //! (`/wiring` says `hold`) first says which rows it holds, by digest, and
 //! gets a step of what differs, from this process or a restarted one; a tab
 //! that says nothing gets a whole view. Either way it then ships what the
@@ -207,7 +208,7 @@ use harness_core::fact::Refusal;
 use harness_core::id::{ReplicaId, TaskId, Time, Timestamp, ValueId};
 use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
-use harness_face_tab::{FaceKey, FaceRow, RowValue};
+use harness_face_tab::{FaceKey, FaceRow};
 use harness_provider::image;
 use harness_substrate::Standing;
 use serde::de::IgnoredAny;
@@ -220,7 +221,7 @@ use http::Body;
 pub use live::{Feed, Running};
 use ran::Ran;
 use range::Range;
-pub use view::{describe, rows};
+pub use view::{chrome, describe, tasks};
 
 /// Where a face reads the values the facts name. A face never writes.
 pub trait Source: Send + Sync + 'static {
@@ -367,16 +368,16 @@ struct Derived {
 /// [`Folded`].
 pub type Include = Box<dyn Fn(Record) + Send + Sync>;
 
-/// What every link publishes from: the rows, derived and serialised once
-/// per fold, so a link's copy of them is a copy of `Arc`s; the folds at
-/// the instant they were derived, and each folded root's summary
-/// ([`view::summaries`]), which a link that folds sends in place of its
-/// rows.
+/// What every link publishes from: the folds, and the rows with each folded
+/// root's summary in place of the rows it folds, derived and serialised once
+/// per fold, so a link's copy of them is a copy of `Arc`s; and the state they
+/// are of, for the rows folded away, derived for whoever shows them
+/// ([`Face::unfolded`]).
 struct Shown {
     as_of: Time,
+    state: State,
     rows: BTreeMap<FaceKey, FaceRow>,
     folds: Folds,
-    summaries: BTreeMap<FaceKey, FaceRow>,
     standing: BTreeMap<ReplicaId, Standing<Refusal>>,
 }
 
@@ -466,43 +467,32 @@ impl<S: Source> Face<S> {
     ) -> Option<Timestamp> {
         let value = |id| self.source.value(id);
         let deriving = Instant::now();
-        let state = self.read();
-        let derived = view::rows(
+        let state = self.read().clone();
+        let folds = Folds::of(&state, now());
+        let mut derived = view::tasks(&state, &value, |t| !folds.of.contains_key(&t));
+        derived.extend(view::summaries(&state, &value, &folds));
+        derived.extend(view::chrome(
             &state,
             &value,
             &self.wiring.models.now(),
             &self.wiring.source,
-        );
-        let folds = Folds::of(&state, now());
-        let summaries = view::summaries(&state, &folds, &derived);
-        drop(state);
+        ));
         // A row the last fold showed, unchanged, is shared rather than
         // held twice.
         let last = self.show().clone();
-        let share = |held: Option<&FaceRow>, row: RowValue| {
-            let row = FaceRow::new(&row);
-            held.filter(|h| **h == row).cloned().unwrap_or(row)
-        };
         let rows = (derived.into_iter())
             .map(|(key, row)| {
-                (
-                    key,
-                    share(last.as_ref().and_then(|s| s.rows.get(&key)), row),
-                )
-            })
-            .collect();
-        let summaries = (summaries.into_iter())
-            .map(|(key, row)| {
-                let held = last.as_ref().and_then(|s| s.summaries.get(&key));
-                (key, share(held, row))
+                let row = FaceRow::new(&row);
+                let held = last.as_ref().and_then(|s| s.rows.get(&key));
+                (key, held.filter(|h| **h == row).cloned().unwrap_or(row))
             })
             .collect();
         let next = folds.next;
         *self.show() = Some(Arc::new(Shown {
             as_of,
+            state,
             rows,
             folds,
-            summaries,
             standing,
         }));
         let took = u64::try_from(deriving.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -514,6 +504,24 @@ impl<S: Source> Face<S> {
         }
         self.bell.ring(|| live::Wake::Shown);
         next
+    }
+
+    /// The rows of `shown` with the folded roots in `open` unfolded, or with
+    /// every one if it is `None`.
+    fn unfolded(
+        &self,
+        shown: &Shown,
+        open: Option<&BTreeSet<TaskId>>,
+    ) -> BTreeMap<FaceKey, FaceRow> {
+        let opens = |root: &TaskId| open.is_none_or(|open| open.contains(root));
+        let mut rows = shown.rows.clone();
+        if shown.folds.roots.keys().any(opens) {
+            let value = |id| self.source.value(id);
+            let of = |t| shown.folds.of.get(&t).is_some_and(opens);
+            let away = view::tasks(&shown.state, &value, of);
+            rows.extend((away.iter()).map(|(key, row)| (*key, FaceRow::new(row))));
+        }
+        rows
     }
 
     /// The build the page's files make now: a hash of every one of them and
@@ -853,13 +861,13 @@ impl<S: Source> Face<S> {
         }
     }
 
-    /// The rows as of the last fold, by key, for a script that only looks,
+    /// Every row as of the last fold, by key, for a script that only looks,
     /// with what deriving them costs and what each link costs.
     fn view(&self, stream: &mut impl Write) -> io::Result<()> {
         #[derive(serde::Serialize)]
-        struct Rows<'a> {
+        struct Rows {
             as_of: Time,
-            rows: &'a BTreeMap<FaceKey, FaceRow>,
+            rows: BTreeMap<FaceKey, FaceRow>,
             /// Each folded root: how many tasks it folds, and whether it
             /// folded unshown.
             folds: BTreeMap<String, Value>,
@@ -870,7 +878,7 @@ impl<S: Source> Face<S> {
         let derived = *self.derived.lock().unwrap_or_else(|e| e.into_inner());
         let view = shown.as_deref().map(|s| Rows {
             as_of: s.as_of,
-            rows: &s.rows,
+            rows: self.unfolded(s, None),
             folds: (s.folds.roots.iter())
                 .map(|(root, f)| (root.to_string(), json!({"tasks": f.tasks, "new": f.new})))
                 .collect(),
