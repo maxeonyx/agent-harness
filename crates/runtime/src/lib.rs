@@ -51,6 +51,6 @@ mod socket;
 
 pub use cancel::{Cancel, Cancelled, Waiter, Wake};
 pub use exec::{keep, take};
-pub use group::{Ended, Group, Member, Process, end, marked};
+pub use group::{Ended, Group, Member, Process, end, marked, process};
 pub use reaper::{below, held, reaper, reaper_pid};
 pub use socket::Socket;

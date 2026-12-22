@@ -5,6 +5,7 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -41,7 +42,7 @@ use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Sai
 
 use crate::gate::Passed;
 use crate::link::{self, Conn, Wire};
-use crate::process::{Ended, Process};
+use crate::process::{self, Ended, Process};
 use harness_provider::{Client, Finished, LoginError, Progress, ToolUse};
 use harness_runtime::{Cancel, signals};
 use harness_store::Store;
@@ -193,6 +194,9 @@ pub struct Brain {
     reported: bool,
     /// Whether its shutdown hands over to the next build ([`HANDOVER`]).
     handing_over: bool,
+    /// What ends its limbs, once it is stopped for good
+    /// ([`crate::process::stop`]).
+    ending: Vec<Child>,
 }
 
 /// The signal that shuts the brain down as [`SIGTERM`](libc::SIGTERM)
@@ -329,6 +333,7 @@ impl Brain {
             started: Instant::now(),
             reported: false,
             handing_over: false,
+            ending: Vec::new(),
         };
         brain.append(Batch {
             values: Vec::new(),
@@ -541,6 +546,18 @@ impl Brain {
         self.fact(Fact::Shutdown {
             within: policy::ms(within),
         });
+        if !again && signal == libc::SIGTERM && stopped_for_good() {
+            errln!("harness-brain: stopped for good, so its limbs stop too, with their calls");
+            let limbs: Vec<LimbId> = (self.state().limbs().map(|l| l.id))
+                .filter(|l| on_a_machine(self.state(), *l).is_some())
+                .collect();
+            for limb in limbs {
+                match process::stop(limb) {
+                    Ok(child) => self.ending.push(child),
+                    Err(e) => errln!("limb {limb}: cannot stop it: {e}"),
+                }
+            }
+        }
     }
 
     /// Whether its shutdown hands over to the next build.
@@ -568,14 +585,18 @@ impl Brain {
 
     /// Whether the brain has shut down: no request is left, or its
     /// deadline and the grace after it have passed, leaving a request that
-    /// will not end to the process's exit. Its limbs are not waited for:
-    /// exiting closes their links, and their calls run on for the next
-    /// brain.
+    /// will not end to the process's exit. Its limbs run on, with their
+    /// calls, for the next brain, unless it is stopped for good: then every
+    /// one has ended.
     fn down(&mut self) -> bool {
         let Some(deadline) = self.state().shutdown() else {
             return false;
         };
-        now().0 >= deadline.0 + policy::ms(policy::HARD_WAIT) as i64 || self.requests.is_empty()
+        self.ending
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        self.ending.is_empty()
+            && (now().0 >= deadline.0 + policy::ms(policy::HARD_WAIT) as i64
+                || self.requests.is_empty())
     }
 
     // Limbs.
@@ -2923,6 +2944,25 @@ fn unit() -> Option<String> {
         .filter_map(|l| l.rsplit('/').next())
         .find(|u| u.starts_with("harness-") && u.ends_with(".service"))
         .map(String::from)
+}
+
+/// Whether systemd is stopping this brain's unit rather than starting it
+/// again: the job on the unit, which both signal alike, is a `stop`. A
+/// brain no unit runs, or whose manager does not say, is taken to be
+/// started again, which loses nothing.
+fn stopped_for_good() -> bool {
+    let Some(unit) = unit() else {
+        return false;
+    };
+    let jobs = Command::new("systemctl")
+        .args(["--user", "list-jobs", "--no-legend", "--plain", &unit])
+        .output();
+    // Its lines are `ID UNIT TYPE STATE`.
+    jobs.is_ok_and(|out| {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|l| l.split_whitespace().nth(2) == Some("stop"))
+    })
 }
 
 /// This machine's name, as the limb on it is called.

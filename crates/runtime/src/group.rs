@@ -269,6 +269,11 @@ pub fn marked(mark: &str) -> Vec<Process> {
     live(|p| carries(p.pid, &mark))
 }
 
+/// The process `pid` is now, unless it is a zombie.
+pub fn process(pid: libc::pid_t) -> Option<Process> {
+    stat(pid).and_then(|(p, zombie)| (!zombie).then_some(p))
+}
+
 /// The live (not zombie) processes `keep` keeps, other than this one.
 pub(crate) fn live(keep: impl Fn(&Process) -> bool) -> Vec<Process> {
     let me = std::process::id() as libc::pid_t;
