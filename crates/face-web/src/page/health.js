@@ -29,6 +29,13 @@ export function staged(stage, run) {
   }
 }
 
+// The stretch since `t0`, named, for a trace or a PerformanceObserver to see
+// as it ends. The page keeps none: its timeline would hold every one.
+export function measured(name, t0) {
+  performance.measure(name, { start: t0 });
+  performance.clearMeasures(name);
+}
+
 let counts = {}, worst = [], longTasks = 0, lags = [], since = now();
 export function count(what, n = 1) { counts[what] = (counts[what] ?? 0) + n; }
 export function drawnAfter(arrived) { if (lags.length < 1024) lags.push(performance.now() - arrived); }
