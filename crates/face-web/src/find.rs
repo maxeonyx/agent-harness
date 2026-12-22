@@ -155,7 +155,9 @@ fn said(
             "tool_use" | "server_tool_use" => {
                 let (id, name, mut input) = (text("id"), text("name"), block["input"].clone());
                 tools.insert(id.into(), name.into());
-                let inner = (name == "background").then(|| input["input"]["summary"].take());
+                let inner = (name == "background")
+                    .then(|| input.pointer_mut("/input/summary").map(Value::take))
+                    .flatten();
                 let summary = input.as_object_mut().and_then(|i| i.remove("summary"));
                 // A compaction from before `carry` has its text here.
                 if name.starts_with("compact") && input["carry"].is_null() {
