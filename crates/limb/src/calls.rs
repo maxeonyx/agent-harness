@@ -389,7 +389,7 @@ impl Calls {
     }
 
     /// Stop every running call, each to be gone `within` from now, and run
-    /// no new one. Asked again with less time, it makes each stop harder.
+    /// no new one.
     pub fn stop_all(&self, within: Duration) {
         self.shutting_down.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + within;
