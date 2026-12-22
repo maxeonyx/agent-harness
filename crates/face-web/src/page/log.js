@@ -9,6 +9,7 @@ import { controlsOf, halt } from "./actions.js";
 import { aim } from "./hints.js";
 import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
 import { streamed } from "./streamed.js";
+import { staged } from "./health.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
 // The open card's log, or null: what it has drawn, and everything it holds
@@ -126,7 +127,7 @@ async function openLive(s, t, head) {
   const into = new DocumentFragment();
   if (from > 0) { const g = gap(of, 0, from, from * GUESS); of.parts.push(g); into.append(g.el); }
   of.parts.push(page);
-  into.append(drawPage(page, t));
+  into.append(staged("drawing the log", () => drawPage(page, t)));
   stick(() => s.tail.before(into));
   watchPage(page);
   s.live = of;
@@ -255,7 +256,7 @@ function place(g, page) {
   const below = page.to < g.to ? gap(of, page.to, g.to, per * (g.to - page.to)) : null;
   const into = new DocumentFragment();
   if (above) into.append(above.el);
-  into.append(drawPage(page, t));
+  into.append(staged("drawing the log", () => drawPage(page, t)));
   if (below) into.append(below.el);
   keep(() => {
     theLog().inSight.unobserve(g.el);
@@ -1441,12 +1442,14 @@ new ResizeObserver(([e]) => {
   tall = e.contentRect.height;
 }).observe(scrollEl);
 function stick(change) {
-  const outgrows = atEnd && scrollEl.scrollTop === 0;
-  change();
-  if (outgrows || logState?.follow) scrollEl.scrollTop = scrollEl.scrollHeight;
-  // Followed to where its reading starts: a page not yet landed on, at its
-  // top; otherwise the live end.
-  if (logState?.follow) { toSheet(!sheetUnseen(byId[logState.id])); logState.follow = false; }
+  staged("drawing the log", () => {
+    const outgrows = atEnd && scrollEl.scrollTop === 0;
+    change();
+    if (outgrows || logState?.follow) scrollEl.scrollTop = scrollEl.scrollHeight;
+    // Followed to where its reading starts: a page not yet landed on, at its
+    // top; otherwise the live end.
+    if (logState?.follow) { toSheet(!sheetUnseen(byId[logState.id])); logState.follow = false; }
+  });
 }
 
 // A request streaming, or a command printing: neither is a fact. Each
