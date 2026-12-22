@@ -184,6 +184,13 @@ pub fn start(
     })
 }
 
+/// Whether [`resume`] can read what a command carried, its output's view
+/// included, so a build that can't is not moved onto while it runs.
+pub fn check(carried: &str) -> Result<(), String> {
+    let carried: Carried = serde_json::from_str(carried).map_err(|e| e.to_string())?;
+    Truncator::carried(&carried.truncator, None).map(drop)
+}
+
 /// Take up the command `call` that an earlier image of the limb started,
 /// from what it carried and its output's read end, its output's view
 /// picking lines by `pattern` as it did.

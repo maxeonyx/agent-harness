@@ -20,7 +20,7 @@
 //! | Identity | Type | Its facts | What is true now |
 //! |---|---|---|---|
 //! | A replica: the brain, a limb's instance, a face | [`id::ReplicaId`] | its own records ([`schema::Record`]); the brain includes the others' | the brain's [`state::State`], a persistent value any reader can hold; a follower's view of it |
-//! | A build of the harness | [`build::BuildId`] per executable, made from a [`build::Source`]; a version of the brain is the span a [`build::Launched`] opens | [`fact::Fact::Launched`], [`fact::Fact::Shutdown`] | [`state::State::launch`], [`state::State::shutdown`], [`state::State::superseded`] |
+//! | A build of the harness | [`build::BuildId`] per executable, made from a [`build::Source`], folding records as its [`build::FoldId`] says; a version of the brain is the span a [`build::Launched`] opens | [`fact::Fact::Launched`], [`fact::Fact::Shutdown`] | [`state::State::launch`], [`state::State::shutdown`], [`state::State::superseded`] |
 //! | A value | [`id::ValueId`] | none: immutable [`value::Bytes`], arriving in the [`fact::Batch`] that first names them | itself |
 //! | Max's words | a value he said, and each saying of it, `(at, words)` | the delivery, mandate or settlement that carried them; [`words::Said`] for every send in another tool, with whose its store says it is; [`words::Attributed`], his word on whose a session's sends are; [`words::Fix`], [`words::Redacted`] | [`state::State::sayings`] (every `(at, words)` of his with its places, whose judged as [`words`] says), [`state::State::recorded`] (every send, his or held out), [`state::State::said`], [`state::State::heard`] |
 //! | A context | [`context::Entry`], named by [`context::EntryId`] | none: carried inside the fact that first sends or receives it, or the [`task::Compaction`] that appends it | [`state::State::context`], [`state::State::checkpoint`], [`state::State::compacted`] |
@@ -84,8 +84,7 @@
 //!   the batch that dispatches their spawn, so membership is atomic with
 //!   the scope. Only Max starts tasks in his scope; an agent starts, through
 //!   its own meta call, only forks of itself, resumes of its finished
-//!   children, and fresh tasks in the roles its own role lists, so a member
-//!   adding a sibling is held to its own list.
+//!   children, and fresh tasks in the roles its own role lists.
 //! - **A role is abstract, an agent concrete, a limb infrastructure.** An
 //!   orchestrator, a designer and an engineer are
 //!   each a [`role::Role`]: a role prompt, a model and request parameters,

@@ -96,6 +96,11 @@ struct Link {
     wanted: Option<u64>,
     /// `None` until a resuming tab has said what it holds.
     publisher: Option<Publisher<FaceKey, FaceRow, harness_core::fact::Refusal>>,
+    /// Whether the brain had not opened as it linked. Then every record of
+    /// its goes nowhere, even once the brain has: one taken after others
+    /// that were not would count them as in. The link ends once the brain
+    /// opens, and the next ships them all.
+    read_only: bool,
     published: Option<Arc<Shown>>,
     /// Bytes of each stream its tab holds.
     cursors: HashMap<Stream, usize>,
@@ -145,6 +150,7 @@ impl<S: Source> Face<S> {
                 (None, true) => Some(Publisher::resume(Hold(BTreeMap::new()))),
                 (None, false) => Some(Publisher::default()),
             },
+            read_only: self.include.get().is_none(),
             published: None,
             cursors: HashMap::new(),
             shipped: Instant::now(),
@@ -173,9 +179,9 @@ impl<S: Source> Face<S> {
         link: &mut Link,
     ) -> io::Result<()> {
         let linked = Instant::now();
-        let read_only = self.include.get().is_none();
         loop {
-            if read_only && self.include.get().is_some() || self.closed.load(Ordering::SeqCst) {
+            if link.read_only && self.include.get().is_some() || self.closed.load(Ordering::SeqCst)
+            {
                 return Ok(());
             }
             let first = link.publisher.is_none() || link.states && link.focus.is_none();
@@ -251,7 +257,7 @@ impl<S: Source> Face<S> {
         Ok(match serde_json::from_str::<Up>(&text) {
             // Read-only, it goes nowhere, and stays pending in the tab.
             Ok(Up::Record(record)) if record.at.replica == link.replica => {
-                if let Some(include) = self.include.get() {
+                if let Some(include) = self.include.get().filter(|_| !link.read_only) {
                     include(record);
                 }
                 true

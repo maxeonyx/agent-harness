@@ -3,14 +3,14 @@
 // brain's log, failing a demo on what it says).
 
 // Only the lines that can carry a signal: journalctl takes it as a filter.
-export const wanted = String.raw`^(harness-brain|thread '|limb \S+: |\S+\.service: (Failed|Main process exited|Killing)|\s*[0-9.]+s \S+ {2}.*( request failed| failing: | is past its deadline))`;
+export const wanted = String.raw`^(harness-brain|harness-store|thread '|limb \S+: |\S+\.service: (Failed|Main process exited|Killing)|\s*[0-9.]+s \S+ {2}.*( request failed| failing: | is past its deadline))`;
 
 // Lines the brain and its limbs write in the ordinary course of things,
 // not errors: shutting down, handing over, keeping a seed, a tab's health report, a limb's
 // link ending with its brain. A limb's `superseded by build` lines are
 // not among them: each says why it cannot move onto the new build. One
 // line, so dev/check reports a change to it as weakening.
-const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|kept a seed of its state in |page health in tab )|limb \S+: its link ended$)/;
+const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|kept a seed of its state in |gave up a seed of its state |page health in tab )|harness-store: .*: stored the record after |limb \S+: its link ended$)/;
 
 // Where a panic was, from its line; undefined for any other line.
 export function panic(text) {
@@ -20,7 +20,8 @@ export function panic(text) {
 // What one line says: { kind, signature, unit?, example }, a build opening
 // ({ opened }), or nothing. `next` is the line after it, a panic's message.
 // The kinds: page error, panic, refusal (a 4xx the provider sent, but for
-// sign-in's 401 and the rate's 429), provider error, task failure, and
+// sign-in's 401 and the rate's 429), provider error, task failure, storage
+// (a record that waits to be stored, a seed not kept), and
 // error line (anything else the brain, a limb or systemd said).
 export function classify(text, next) {
   const opened = /^harness-brain (\S+)$/.exec(text);
@@ -46,6 +47,8 @@ export function classify(text, next) {
   if (ordinary.test(text)) return undefined;
   const limb = /^limb (\S+): (.*)$/.exec(text);
   if (limb !== null) return { kind: "error line", unit: `limb ${limb[1]}`, signature: shape(limb[2]), example: text };
+  const storage = /^harness-(?:store: |brain: (?=kept no seed ))(.*)$/.exec(text);
+  if (storage !== null) return { kind: "storage", signature: shape(storage[1]), example: text };
   const own = /^harness-brain: (.*)$/.exec(text);
   if (own !== null) return { kind: "error line", unit: "brain", signature: shape(own[1]), example: text };
   const systemd = /^\S+\.service: (.*)$/.exec(text);

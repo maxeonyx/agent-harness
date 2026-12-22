@@ -1394,11 +1394,11 @@ impl State {
 
     /// The task whose meta call `by` creates a task, if that call may: it
     /// is still running, it is an agent's call to the brain, the new task
-    /// joins the scope the call opens or, as a sibling, its caller's own
-    /// spawn scope, and it is a fork of the caller, a resume of a task the
-    /// caller owned, or fresh in a role the caller's own role starts. It is
-    /// user-facing exactly when it is a chat an `open_chat` call opens, and
-    /// never standing.
+    /// joins the scope the call opens (or, in records from before, the
+    /// caller's own: [`crate::task::ADD_SIBLING`]), and it is a fork of the
+    /// caller, a resume of a task the caller owned, or fresh in a role the
+    /// caller's own role starts. It is user-facing exactly when it is a chat
+    /// an `open_chat` call opens, and never standing.
     fn creator(&self, by: CallId, created: &Created) -> Result<TaskId, Rejected> {
         let call = self.calls.get(&by).ok_or(Rejected::Unknown)?;
         if call.settled.is_some() {
@@ -1420,9 +1420,11 @@ impl State {
             return Err(Rejected::CannotStart);
         }
         let task = self.tasks.get(&caller).ok_or(Rejected::Unknown)?;
-        let scope = created.scope == Scope::Spawn(by)
-            || (created.scope == task.scope && task.scope != Scope::Max);
-        if !scope {
+        let scope = match call.call.tool.as_str() {
+            crate::task::ADD_SIBLING if task.scope != Scope::Max => task.scope,
+            _ => Scope::Spawn(by),
+        };
+        if created.scope != scope {
             return Err(Rejected::WrongScope);
         }
         let origin = match &created.origin {

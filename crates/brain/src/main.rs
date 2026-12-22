@@ -214,6 +214,7 @@ mod handover;
 mod link;
 mod process;
 mod roles;
+mod seeding;
 
 use std::net::TcpListener;
 use std::panic::{self, AssertUnwindSafe};
@@ -236,6 +237,7 @@ use harness_store::Store;
 use harness_substrate::{Diverged, Open};
 
 use crate::brain::{Brain, Inbox, Opening};
+use crate::seeding::Seeding;
 
 /// The values the face shows, read over its own connection to the store.
 struct Values(Mutex<Store>);
@@ -299,9 +301,11 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    the one beside this executable: a rehearsal's scratch
                    brain meeting the running build's limb
   --refold         fold every record of DB, and check that opening from the
-                   newest seed of this build gives the same, as a rehearsal
+                   newest seed of its fold gives the same, as a rehearsal
                    does (`--check`); otherwise it opens from that seed and
                    folds only the records after it
+  --seed-every N   keep a seed of the state every N of its records (5000),
+                   for a demo to see one sooner
   --candidate      open DB only once the gate has passed on it, writing
                    nothing before: then point the installed link (`build`
                    beside DB) at this build, and launch; otherwise exit 1
@@ -322,6 +326,15 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    asks the provider nothing, so it needs no network
   --serve          with --check, once it passes, keep serving read-only
                    until SIGTERM, saying `gate: passed; serving`
+  --audit DB       whether the state of the brain serving DB has drifted from
+                   its records: fold them all, and from its newest seed,
+                   and compare. It only reads, at the lowest priority, while
+                   the brain goes on; it prints `equal: ` and what it
+                   compared, or fails saying `not equal: ` and why. Run the
+                   brain's own build: another fold's has no seed to compare.
+                   To throw a wrong state away, stop the brain, move DB-seeds
+                   away and start it: it folds every record
+  --fold           print its fold ID, which its seeds are keyed by
   --version        print the commit it was built from
   --help           print this
 
@@ -405,14 +418,9 @@ fn passed(pathway: Pathway, took: Duration) {
     outln!("gate: {pathway}: passed in {:.1}s", took.as_secs_f64());
 }
 
-/// Read and write at the lowest best-effort priority on every thread of
-/// this process while `low` (threads started later inherit it), and at the
-/// default again after. A disk scheduler that has no priorities, such as
-/// `none`, ignores it.
+/// [`disk_priority`] on every thread of this process; threads started
+/// later inherit it.
 fn yield_the_disk(low: bool) {
-    const ONE_THREAD: libc::c_int = 1; // IOPRIO_WHO_PROCESS
-    const BEST_EFFORT_LOWEST: libc::c_int = (2 << 13) | 7;
-    let priority = if low { BEST_EFFORT_LOWEST } else { 0 };
     let Ok(threads) = std::fs::read_dir("/proc/self/task") else {
         return;
     };
@@ -422,10 +430,31 @@ fn yield_the_disk(low: bool) {
             .to_str()
             .and_then(|t| t.parse::<libc::c_int>().ok())
         {
-            // SAFETY: ioprio_set takes three integers and touches no memory.
-            unsafe { libc::syscall(libc::SYS_ioprio_set, ONE_THREAD, tid, priority) };
+            disk_priority(tid, low);
         }
     }
+}
+
+/// Have `thread` (0: this one) read and write at the lowest best-effort
+/// priority while `low`, and at the default otherwise. A disk scheduler
+/// that has no priorities, such as `none`, ignores it.
+fn disk_priority(thread: libc::c_int, low: bool) {
+    const ONE_THREAD: libc::c_int = 1; // IOPRIO_WHO_PROCESS
+    const BEST_EFFORT_LOWEST: libc::c_int = (2 << 13) | 7;
+    let priority = if low { BEST_EFFORT_LOWEST } else { 0 };
+    // SAFETY: ioprio_set takes three integers and touches no memory.
+    unsafe { libc::syscall(libc::SYS_ioprio_set, ONE_THREAD, thread, priority) };
+}
+
+/// Give this thread's turns at the CPU and the disk to the machine's others.
+/// The disk's idle class would go further, but the filesystem makes a
+/// record's sync wait for a seed's bytes, which other work could then
+/// starve.
+fn yield_this_thread() {
+    // SAFETY: setpriority takes three integers and touches no memory. 0 is
+    // the calling thread.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
+    disk_priority(0, true);
 }
 
 fn run() -> Result<(), Failed> {
@@ -433,9 +462,11 @@ fn run() -> Result<(), Failed> {
     let mut args = std::env::args().skip(1);
     let (mut db, mut port, mut roles, mut sample, mut model) = (None, None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
+    let mut audit = None;
     let mut keep_serving = false;
     let mut pathways = None;
     let mut how = Open::Seeded;
+    let mut seed_every = seeding::EVERY;
     let mut sets = Vec::new();
     let mut cap = Cap::default();
     while let Some(flag) = args.next() {
@@ -457,6 +488,10 @@ fn run() -> Result<(), Failed> {
             "--sample" => sample = Some(PathBuf::from(value()?)),
             "--model" => model = Some(value()?),
             "--cap" => cap = Cap::parse(&value()?).map_err(|e| format!("--cap: {e}"))?,
+            "--fold" => {
+                outln!("{}", brain::own_fold());
+                return Ok(());
+            }
             "--version" => {
                 outln!("harness-brain {SOURCE}");
                 return Ok(());
@@ -464,9 +499,13 @@ fn run() -> Result<(), Failed> {
             "--page" => page = Some(PathBuf::from(value()?)),
             "--login" => login = Some(Login::at(PathBuf::from(value()?))),
             "--check" => check = Some(PathBuf::from(value()?)),
+            "--audit" => audit = Some(PathBuf::from(value()?)),
             "--serve" => keep_serving = true,
             "--pathways" => pathways = Some(gate_pathways(&value()?)?),
             "--refold" => how = Open::Refold,
+            "--seed-every" => {
+                seed_every = value()?.parse().map_err(|e| format!("--seed-every: {e}"))?
+            }
             "--limbs" => {
                 let _ = process::LIMBS.set(PathBuf::from(value()?));
             }
@@ -477,6 +516,11 @@ fn run() -> Result<(), Failed> {
             }
             _ => return Err(format!("unknown argument {flag}\n{USAGE}").into()),
         }
+    }
+    if let Some(db) = audit {
+        yield_this_thread();
+        outln!("{}", gate::audit(&db).map_err(Failed)?);
+        return Ok(());
     }
     let login = match login {
         Some(login) => login,
@@ -632,6 +676,8 @@ fn run() -> Result<(), Failed> {
             let (decider, opened) = gate::open(store, how)?;
             for d in &opened.divergences {
                 match d.why {
+                    // Said as it opened.
+                    Diverged::Unloaded(_) => {}
                     Diverged::Seed(_) => errln!("harness-brain: the seed at {}: {}", d.at, d.why),
                     _ => errln!("harness-brain: skipping the record at {}: {}", d.at, d.why),
                 }
@@ -676,9 +722,10 @@ fn run() -> Result<(), Failed> {
     inbox.signals()?;
     face.open(inbox.include());
     login.keep_fresh();
+    let seeding = Seeding::new(&decider, previous(&db), seed_every);
     let mut brain = Brain::launch(
-        decider,
-        opening,
+        gate::Passed { decider, opening },
+        seeding,
         brain::Face { folds, index },
         client,
         roles::Models {
@@ -690,8 +737,8 @@ fn run() -> Result<(), Failed> {
         feed,
     );
     let ran = panic::catch_unwind(AssertUnwindSafe(|| brain.run()));
-    if ran.is_ok() && !brain.handing_over() {
-        brain.seed();
+    if ran.is_ok() {
+        brain.finish_seeding();
     }
     let handed = ran.is_ok()
         && brain.handing_over()
@@ -724,6 +771,22 @@ fn install(db: &Path) -> Result<(), String> {
         link(&db.with_file_name("previous"), &before)?;
     }
     link(&at, build)
+}
+
+/// What the build that going back would start keys its seeds by, that being
+/// the one `previous` beside the database `db` links; none if it links none,
+/// as a test brain's does. It is the build's fold ID, which only the build
+/// itself knows, or for one from before those its build ID.
+fn previous(db: &Path) -> Option<String> {
+    let exe = db.with_file_name("previous").join("bin/harness-brain");
+    let fold = std::process::Command::new(&exe).arg("--fold").output();
+    if let Ok(said) = fold
+        && said.status.success()
+        && let Ok(fold) = String::from_utf8(said.stdout)
+    {
+        return Some(fold.trim().to_owned());
+    }
+    brain::build_of(&exe).ok().map(|build| build.to_string())
 }
 
 /// Point `at` to `to`, in one step.

@@ -54,7 +54,7 @@ use harness_runtime::Cancel;
 use harness_store::Store;
 use harness_substrate::{Diverged, Open, Opened};
 
-use crate::brain::{Next, Opening, next, now, own_build};
+use crate::brain::{Next, Opening, next, now, own_fold};
 use crate::roles;
 
 /// How long provider trouble that is not the build's is tried again for.
@@ -151,7 +151,7 @@ pub fn gate(
 /// The fold of the database at `db`, opened without writing as `how`
 /// says, and whether it skipped any record: of those, the first, in fold
 /// order, since the rest may follow from it. A seed that disagrees with the
-/// records fails it too.
+/// records fails it too; one that does not load only costs the time.
 #[allow(clippy::type_complexity)]
 fn fold(
     db: &Path,
@@ -159,8 +159,39 @@ fn fold(
 ) -> Result<(schema::Brain<Store>, Result<(), Vec<String>>), Vec<String>> {
     let store = Store::read(db).map_err(|e| vec![format!("the database opens: {e}")])?;
     let (decider, opened) = open(store, how).map_err(|why| vec![why])?;
-    let (seeds, skipped): (Vec<_>, Vec<_>) =
-        (opened.divergences.iter()).partition(|d| matches!(d.why, Diverged::Seed(_)));
+    let whys = wrong(&opened);
+    let skipped = if whys.is_empty() { Ok(()) } else { Err(whys) };
+    Ok((decider, skipped))
+}
+
+/// Whether the state the live brain at `db` holds has drifted from its
+/// records: what its newest seed, which it wrote from that state, and the
+/// records since give, against folding every record. Reads the database as
+/// it is at one moment, and writes nothing. If they are equal, what it
+/// compared; otherwise why not, or why it could compare nothing.
+pub fn audit(db: &Path) -> Result<String, Vec<String>> {
+    let store = Store::read(db).map_err(|e| vec![format!("the database opens: {e}")])?;
+    let (_, opened) = open(store, Open::Refold).map_err(|why| vec![why])?;
+    let whys = wrong(&opened);
+    match opened.seed {
+        _ if !whys.is_empty() => Err(whys.iter().map(|why| format!("not equal: {why}")).collect()),
+        Some(n) => Ok(format!(
+            "equal: the seed at {n} and the records after it give the state all {} records give",
+            opened.folded
+        )),
+        None => Err(vec![format!(
+            "compared nothing: {} has no seed of this build's fold that loads, {}",
+            db.display(),
+            own_fold()
+        )]),
+    }
+}
+
+/// What is wrong with how a decider opened, a line each.
+fn wrong(opened: &Opened<Refusal>) -> Vec<String> {
+    let (seeds, skipped): (Vec<_>, Vec<_>) = (opened.divergences.iter())
+        .filter(|d| !matches!(d.why, Diverged::Unloaded(_)))
+        .partition(|d| matches!(d.why, Diverged::Seed(_)));
     let mut whys: Vec<String> = (seeds.iter())
         .map(|d| format!("the seed at {}: {}", d.at, d.why))
         .collect();
@@ -171,32 +202,42 @@ fn fold(
             more => format!("{why}, and {more} after it"),
         });
     }
-    let skipped = if whys.is_empty() { Ok(()) } else { Err(whys) };
-    Ok((decider, skipped))
+    whys
 }
 
-/// The brain of this build on `store`, opened as `how` says, saying how
-/// it opened and how long that took.
+/// The brain of this build on `store`, opened as `how` says from the seeds
+/// of its fold, saying how it opened and how long that took.
 pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Refusal>), String> {
-    let build = own_build()?.to_string();
+    let fold = own_fold().to_string();
     let started = Instant::now();
-    let (decider, opened) = schema::Brain::open(store.replica(), store, &build, how)
-        .map_err(|e| format!("the database reads: {e}"))?;
+    let reads = |e| format!("the database reads: {e}");
+    // A refold reads the records more than once, and a check on a live
+    // database has a brain committing beside it.
+    store.hold().map_err(reads)?;
+    let (decider, opened) =
+        schema::Brain::open(store.replica(), store, &fold, how).map_err(reads)?;
+    decider.storage().release().map_err(reads)?;
     let took = started.elapsed().as_secs_f64();
     let folded = opened.folded;
-    match (how, opened.seed) {
+    let did = match (how, opened.seed) {
         (Open::Seeded, Some(n)) => {
-            outln!(
-                "fold: opened from the seed at {n}, folding {folded} records after it, in {took:.1}s"
-            )
+            format!("opened from the seed at {n}, folding {folded} records after it,")
         }
-        (Open::Seeded, None) => {
-            outln!("fold: folded all {folded} records, with no seed, in {took:.1}s")
-        }
+        (Open::Seeded, None) => format!("folded all {folded} records, with no seed,"),
         (Open::Refold, Some(n)) => {
-            outln!("fold: folded all {folded} records, and from the seed at {n}, in {took:.1}s")
+            format!("folded all {folded} records, and from the seed at {n},")
         }
-        (Open::Refold, None) => outln!("fold: folded all {folded} records in {took:.1}s"),
+        (Open::Refold, None) => format!(
+            "folded all {folded} records, and from a seed taken halfway, there being no other,"
+        ),
+    };
+    outln!("fold: {did} in {took:.1}s, as fold {fold}");
+    for d in &opened.divergences {
+        if let Diverged::Unloaded(why) = &d.why {
+            errln!(
+                "harness-brain: a seed of its state does not load, so it folded every record: {why}"
+            );
+        }
     }
     let unknown = decider.state().unknown();
     if unknown > 0 {

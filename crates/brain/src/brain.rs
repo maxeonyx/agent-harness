@@ -1,20 +1,23 @@
 //! The loop: act on each item of the to-do list, commit what happened,
 //! repeat.
 
+use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use harness_core::build::{BuildId, Launch, Launched};
+use harness_core::build::{BuildId, FoldId, Launch, Launched};
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Message, Note, Rendered, Role, Span};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::{Batch, Fact, Refusal};
 use harness_core::id::{
-    CallId, DeliveryId, LimbId, ModelCallId, ReplicaId, TaskId, Time, Timestamp, ToolUseId, ValueId,
+    CallId, DeliveryId, Digest, LimbId, ModelCallId, ReplicaId, TaskId, Time, Timestamp, ToolUseId,
+    ValueId,
 };
 use harness_core::legacy::LimbKind;
 use harness_core::limb::{
@@ -35,6 +38,7 @@ use harness_core::value::Bytes;
 use harness_face_web::{Feed, Folded, Running};
 use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Said};
 
+use crate::gate::Passed;
 use crate::link::{self, Conn, Wire};
 use crate::process::Process;
 use harness_provider::{Client, Finished, LoginError, Progress, ToolUse};
@@ -42,6 +46,7 @@ use harness_runtime::{Cancel, signals};
 use harness_store::Store;
 
 use crate::roles;
+use crate::seeding::Seeding;
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
 use harness_program::{history, max, page, policy, render, web};
@@ -131,6 +136,7 @@ pub struct Face {
 /// One brain: the decider of everything its replicas say.
 pub struct Brain {
     decider: schema::Brain<Store>,
+    seeding: Seeding,
     face: Face,
     client: Arc<Client>,
     events: Sender<Event>,
@@ -271,20 +277,22 @@ impl Brain {
     /// role files, and listen for limbs. What the last brain left in flight
     /// is on the to-do list.
     pub fn launch(
-        decider: schema::Brain<Store>,
-        Opening {
-            facts,
-            brain,
-            roles,
-        }: Opening,
+        Passed { decider, opening }: Passed,
+        seeding: Seeding,
         face: Face,
         client: Client,
         models: roles::Models,
         Inbox { events, inbox }: Inbox,
         feed: Feed,
     ) -> Brain {
+        let Opening {
+            facts,
+            brain,
+            roles,
+        } = opening;
         let mut brain = Brain {
             decider,
+            seeding,
             face,
             client: Arc::new(client),
             events,
@@ -361,6 +369,10 @@ impl Brain {
             self.wake();
             self.check_limit();
             self.report();
+            // Its last seed, or none, is decided once it has drained.
+            if self.state().shutdown().is_none() {
+                self.seeding.tend(&self.decider);
+            }
             match self.inbox.recv_timeout(TICK) {
                 Ok(event) => self.handle(event),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -515,23 +527,13 @@ impl Brain {
         self.handing_over
     }
 
-    /// Keep a seed of its state, so the next start of this build folds
-    /// nothing: for a brain that has shut down and will not hand over. A
-    /// handover writes none: the next build cannot open from it, a way back
-    /// opens from the one this build writes every
-    /// [`harness_substrate::SEED_EVERY`] records, and encoding a large
-    /// state takes minutes on a loaded machine, with every agent waiting.
-    pub fn seed(&mut self) {
-        let started = Instant::now();
-        match self.decider.seed() {
-            Ok(()) => errln!(
-                "harness-brain: kept a seed of its state in {:.1}s",
-                started.elapsed().as_secs_f64()
-            ),
-            Err(why) => errln!(
-                "harness-brain: kept no seed of its state ({why}), so its next start folds the \
-                 records since its last one"
-            ),
+    /// Finish with its seeds, once it has shut down: the last one if it
+    /// stops for good, none if it hands over.
+    pub fn finish_seeding(&mut self) {
+        if self.handing_over {
+            self.seeding.give_up();
+        } else {
+            self.seeding.finish(&self.decider);
         }
     }
 
@@ -709,10 +711,7 @@ impl Brain {
         };
         let dir = state.workdir(task).is_some();
         Some(match name {
-            meta::SET => {
-                let member = matches!(task.scope, Scope::Spawn(_));
-                meta::set(self.brain, &starts()?, dir, member)
-            }
+            meta::SET => meta::set(self.brain, &starts()?, dir),
             max::SET => max::set(self.brain, &starts()?, dir),
             web::SET => web::set(),
             history::SET => history::set(self.brain),
@@ -1189,16 +1188,19 @@ impl Brain {
         let Some(limb) = record.limb else {
             return self.fail_call(id, "The harness routed this call nowhere.");
         };
+        if let Some(instead) = removed(&call.tool) {
+            return self.fail_call(id, instead);
+        }
         // The brain's own sets are told apart by tool name: Max's reading of
-        // the plan's usage, `history`'s reads, and every other is `meta`'s
-        // or `max`'s `open_chat`, which make members.
+        // the plan's usage, `history`'s reads, the page's, and the rest,
+        // `meta`'s and `max`'s.
         if self.state().resolve(limb) == Some(self.brain) {
             return match call.tool.as_str() {
                 web::USAGE => self.read_usage(id, &call),
                 history::FIND | history::CONTEXT => self.history(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 meta::WAKE => self.set_wake(id, &call),
-                _ => self.spawn(id, &call),
+                _ => self.meta(id, &call),
             };
         }
         // The limb runs it from its row.
@@ -1428,10 +1430,10 @@ impl Brain {
         }
     }
 
-    /// Run a meta call: its members are created in the same batch as its
-    /// dispatch, or it fails at once with nothing created. An `add_sibling`
-    /// settles in that batch too.
-    fn spawn(&mut self, id: CallId, call: &Call) {
+    /// Run a meta call: what it does is said in the same batch as its
+    /// dispatch, a spawn's members included, or it fails at once with
+    /// nothing done. A tool the brain does not have only fails.
+    fn meta(&mut self, id: CallId, call: &Call) {
         // The state lets Max call any tool of the brain's, and `meta`
         // offers him none. An agent's background work may be a spawn.
         let parent = match call.caller {
@@ -1590,13 +1592,10 @@ waited on nothing: answer, then {}",
             }
         } else if call.tool == max::OPEN_CHAT && matches!(call.caller, Caller::Agent { .. }) {
             self.open_chat(id, call, &parent, &input, &mut batch)
-        } else if [meta::SPAWN, meta::ADD_SIBLING, max::OPEN_CHAT].contains(&call.tool.as_str()) {
+        } else if [meta::SPAWN, max::OPEN_CHAT].contains(&call.tool.as_str()) {
             match self.members(id, &call.tool, &parent, &input, &mut batch) {
-                Ok(names) if call.tool == meta::ADD_SIBLING => {
-                    Ok(words(&format!("Added {} to your scope.", names.join(", "))))
-                }
                 // A spawn settles when its scope does.
-                Ok(_) => return self.answer(id, batch),
+                Ok(()) => return self.answer(id, batch),
                 Err(message) => {
                     // Of what the refused call wrote, only its dispatch stands.
                     batch.values.clear();
@@ -1698,8 +1697,7 @@ comes to you as a message. `stop` it to close it.",
         ))
     }
 
-    /// The facts creating a meta call's members, appended to `batch`; their
-    /// names.
+    /// The facts creating a meta call's members, appended to `batch`.
     fn members(
         &self,
         call: CallId,
@@ -1707,21 +1705,14 @@ comes to you as a message. `stop` it to close it.",
         parent: &Task,
         input: &[u8],
         batch: &mut Batch,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(), String> {
         let spawn = match tool {
             max::OPEN_CHAT => max::open_chat(input)?,
-            _ => meta::parse(tool, input)?,
+            _ => meta::parse(input)?,
         };
         let mode = match tool {
             max::OPEN_CHAT => Mode::UserFacing,
             _ => Mode::Autonomous,
-        };
-        let scope = match tool {
-            meta::ADD_SIBLING => match parent.scope {
-                Scope::Max => return Err("you are not in a scope to add a sibling to".into()),
-                scope => scope,
-            },
-            _ => Scope::Spawn(call),
         };
         let state = self.state();
         let at = self.decider.next();
@@ -1731,7 +1722,6 @@ comes to you as a message. `stop` it to close it.",
             .iter()
             .map(|label| meta::quoted(state, parent, label))
             .collect::<Result<Vec<_>, String>>()?;
-        let mut names = Vec::new();
         for member in spawn.members {
             // A resume's own quotes.
             let mut own = Vec::new();
@@ -1793,9 +1783,9 @@ comes to you as a message. `stop` it to close it.",
                     model: None,
                     effort: member.effort,
                 },
-                name: member.name.clone(),
+                name: member.name,
                 by: Some(call),
-                scope,
+                scope: Scope::Spawn(call),
                 origin,
                 mode,
                 mandate: Mandate {
@@ -1809,10 +1799,9 @@ comes to you as a message. `stop` it to close it.",
             batch
                 .facts
                 .push(Fact::Task(id, TaskEvent::Created(Box::new(created))));
-            names.push(member.name);
         }
         batch.values.extend(brief);
-        Ok(names)
+        Ok(())
     }
 
     /// A fresh member's working directory: its parent's, or the one `dir`
@@ -1855,7 +1844,7 @@ comes to you as a message. `stop` it to close it.",
 
     /// Every member of a spawn's scope is done: settle it with their results,
     /// in the order they were created, which is the order the spawn named
-    /// them, then each sibling added.
+    /// them.
     fn settle_scope(&mut self, id: CallId) {
         let mut observes = Vec::new();
         let results: Vec<(String, Vec<String>)> = self
@@ -2139,7 +2128,10 @@ comes to you as a message. `stop` it to close it.",
                 }
                 None => self.changed(from, &facts),
             },
-            Err(e) => errln!("harness-brain: cannot store the record at {from}: {e}"),
+            // The next record from there would be taken over the gap, and
+            // this one counted as in with it. Its sender still holds it,
+            // and sends it to the brain that starts next.
+            Err(e) => panic!("harness-brain: cannot store the record at {from}: {e}"),
         }
     }
 
@@ -2483,6 +2475,19 @@ fn words(said: &str) -> Bytes {
     render::blocks(&[render::text(said)])
 }
 
+/// What to do instead of a tool the harness no longer has, for a context
+/// whose root still declares it.
+fn removed(tool: &str) -> Option<&'static str> {
+    match tool {
+        harness_core::task::ADD_SIBLING => Some(
+            "There is no `add_sibling` tool any more: ask the agent that started you, with `message`, \
+to start the agents you need, or start your own with `spawn`.",
+        ),
+        "grep" => Some("There is no `grep` tool any more: search with `bash`."),
+        _ => None,
+    }
+}
+
 /// Settle a call the brain runs in `batch`: completed, saying what `said`
 /// holds, or failed, saying why.
 fn settle(id: CallId, said: Result<Bytes, String>, batch: &mut Batch) {
@@ -2617,12 +2622,31 @@ pub fn browser(word: &str) -> Result<Offer, String> {
     Ok(offer(set, &config.to_string()))
 }
 
+/// The code this brain folds records with: its seeds are keyed by it.
+///
+/// `HARNESS_FOLD` says what the fold is compiled from, but not which
+/// features the packages built beside it turned on in its dependencies:
+/// `serde_json` orders its maps one way in a build of this crate and another
+/// in one of the store alone. A type's id does say: it holds the store
+/// crate's identity, which cargo makes from the features, profile and
+/// dependencies it was compiled with.
+pub fn own_fold() -> FoldId {
+    let mut compiled = DefaultHasher::new();
+    TypeId::of::<Store>().hash(&mut compiled);
+    let made = format!("{} {:016x}", env!("HARNESS_FOLD"), compiled.finish());
+    FoldId(Digest::of(made.as_bytes()))
+}
+
 /// The build of this brain's own executable.
 pub fn own_build() -> Result<BuildId, String> {
-    let exe = std::env::current_exe()
-        .and_then(std::fs::read)
-        .map_err(|e| format!("the brain's own executable: {e}"))?;
-    Ok(BuildId::of(&exe))
+    std::env::current_exe()
+        .and_then(|exe| build_of(&exe))
+        .map_err(|e| format!("the brain's own executable: {e}"))
+}
+
+/// The build whose executable is at `exe`.
+pub fn build_of(exe: &Path) -> std::io::Result<BuildId> {
+    std::fs::read(exe).map(|bytes| BuildId::of(&bytes))
 }
 
 fn offer(set: &str, config: &str) -> Offer {
