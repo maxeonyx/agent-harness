@@ -84,8 +84,7 @@
 //!   the batch that dispatches their spawn, so membership is atomic with
 //!   the scope. Only Max starts tasks in his scope; an agent starts, through
 //!   its own meta call, only forks of itself, resumes of its finished
-//!   children, and fresh tasks in the roles its own role lists, so a member
-//!   adding a sibling is held to its own list.
+//!   children, and fresh tasks in the roles its own role lists.
 //! - **A role is abstract, an agent concrete, a limb infrastructure.** An
 //!   orchestrator, a designer and an engineer are
 //!   each a [`role::Role`]: a role prompt, a model and request parameters,

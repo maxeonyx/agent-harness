@@ -930,8 +930,8 @@ function toolRow(s, b, t) {
     open.onclick = (e) => { e.stopPropagation(); s.follow = false; toSheet(false); };
     line.insertBefore(open, line.lastChild);
   }
-  // What a spawn or add_sibling started, under its parameters.
-  if (b.name === "spawn" || b.name === "add_sibling" || (b.name === "background" && input.tool === "spawn")) {
+  // What a spawn started, under its parameters.
+  if (b.name === "spawn" || (b.name === "background" && input.tool === "spawn")) {
     row.members = el("div", "members");
     row.append(row.members);
   }

@@ -46,8 +46,7 @@ pub use crate::id::RoleId;
 /// agent is asked for it and none gets it wrong. What a task can start fresh is its own role's `starts`,
 /// checked by the brain's fold against the task whose meta call creates it,
 /// so "only the orchestrator launches designers" is the shape of each
-/// one's world, and a member adding a sibling to its scope is held to its
-/// own list, not its parent's.
+/// one's world.
 ///
 /// **Defined and changed.** A version is a fact, stated by the brain's
 /// `roles` set when a role file in a repository changes, edited and

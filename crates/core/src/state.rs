@@ -1394,11 +1394,10 @@ impl State {
 
     /// The task whose meta call `by` creates a task, if that call may: it
     /// is still running, it is an agent's call to the brain, the new task
-    /// joins the scope the call opens or, as a sibling, its caller's own
-    /// spawn scope, and it is a fork of the caller, a resume of a task the
-    /// caller owned, or fresh in a role the caller's own role starts. It is
-    /// user-facing exactly when it is a chat an `open_chat` call opens, and
-    /// never standing.
+    /// joins the scope the call opens, and it is a fork of the caller, a
+    /// resume of a task the caller owned, or fresh in a role the caller's own
+    /// role starts. It is user-facing exactly when it is a chat an
+    /// `open_chat` call opens, and never standing.
     fn creator(&self, by: CallId, created: &Created) -> Result<TaskId, Rejected> {
         let call = self.calls.get(&by).ok_or(Rejected::Unknown)?;
         if call.settled.is_some() {
@@ -1420,9 +1419,7 @@ impl State {
             return Err(Rejected::CannotStart);
         }
         let task = self.tasks.get(&caller).ok_or(Rejected::Unknown)?;
-        let scope = created.scope == Scope::Spawn(by)
-            || (created.scope == task.scope && task.scope != Scope::Max);
-        if !scope {
+        if created.scope != Scope::Spawn(by) {
             return Err(Rejected::WrongScope);
         }
         let origin = match &created.origin {
