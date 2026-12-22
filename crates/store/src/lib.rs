@@ -27,7 +27,9 @@
 //! each), so the batch is put back whole on load. Values sit apart from the
 //! records, so the large bytes (prompts, messages, tool output) are stored
 //! once and never sit in the rows a load reads. A dropped record leaves its
-//! values in place: collecting values is not built.
+//! values in place. A limb deletes them later, a few at a time
+//! ([`Store::collect`]), since nothing but its records' own load reads them.
+//! The brain keeps every value: its history and its face read them by id.
 //!
 //! # Seeds
 //!
@@ -159,6 +161,12 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a commit waits between tries at what passes.
 const AGAIN: Duration = Duration::from_millis(500);
+
+/// How long one [`Store::collect`] goes on deleting.
+const COLLECTING: Duration = Duration::from_millis(10);
+
+/// The free space in the file past which [`Store::collect`] gives it back.
+const FREE_BYTES: i64 = 64 << 20;
 
 /// One replica's storage. Opened by the one process of that replica; other
 /// connections to the file only read.
@@ -319,6 +327,74 @@ impl Store {
             .prepare_cached("SELECT bytes FROM value WHERE id = ?")?
             .query_row([id.0.0], |row| row.get(0))
             .optional()?)
+    }
+
+    /// Delete some of the values that no record held here names, for about
+    /// [`COLLECTING`], and return whether more may be left. Once none is,
+    /// the space they leave is given back if it is large and most of the
+    /// file; otherwise later values reuse it.
+    ///
+    /// Only for a replica whose values are read by nothing but
+    /// [`Storage::load`]: a brain reads its own by id, long after, so a
+    /// store that names a seed, as only a brain's does, is refused.
+    pub fn collect(&self) -> Result<bool, Error> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT EXISTS (SELECT 1 FROM seed)", [], |row| row.get(0))? {
+            return Err(Error::Seeded);
+        }
+        let mut named = BTreeSet::new();
+        {
+            let mut select = tx.prepare_cached("SELECT vals FROM record")?;
+            let mut rows = select.query([])?;
+            while let Some(row) = rows.next()? {
+                let vals: Vec<u8> = row.get(0)?;
+                named.extend(vals.chunks(32).map(<[u8]>::to_vec));
+            }
+        }
+        let started = Instant::now();
+        let mut more = false;
+        {
+            let mut next = tx.prepare_cached(
+                "SELECT rowid, id FROM value WHERE rowid > ? ORDER BY rowid LIMIT 1",
+            )?;
+            let mut delete = tx.prepare_cached("DELETE FROM value WHERE rowid = ?")?;
+            let mut at = i64::MIN;
+            while let Some((row, id)) = next
+                .query_row([at], |row| Ok((row.get(0)?, row.get::<_, Vec<u8>>(1)?)))
+                .optional()?
+            {
+                at = row;
+                if named.contains(&id) {
+                    continue;
+                }
+                delete.execute([row])?;
+                if started.elapsed() >= COLLECTING {
+                    more = true;
+                    break;
+                }
+            }
+        }
+        tx.commit()?;
+        if !more {
+            self.shrink()?;
+        }
+        Ok(more)
+    }
+
+    /// Give the file's free space back, if it is large and most of the
+    /// file: it costs a copy of what is not free.
+    fn shrink(&self) -> Result<(), Error> {
+        let pragma = |name| {
+            self.db
+                .pragma_query_value(None, name, |row| row.get::<_, i64>(0))
+        };
+        let free = pragma("freelist_count")?;
+        if free * pragma("page_size")? > FREE_BYTES && free > pragma("page_count")? / 2 {
+            // The file is cut when the log is written back to it.
+            self.db
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(PASSIVE)")?;
+        }
+        Ok(())
     }
 
     /// Every stored value's id and size in bytes, without its bytes.
@@ -587,6 +663,8 @@ pub enum Error {
     Seed(PathBuf, std::io::Error),
     /// A seed's file does not hold what its row names.
     Mismatched(PathBuf),
+    /// Its values were to be collected, and it is a brain's.
+    Seeded,
 }
 
 impl Error {
@@ -610,9 +688,11 @@ impl Error {
                 Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
             ),
             Error::Json(_) | Error::Corrupt(_) | Error::Missing(_) => true,
-            Error::Entropy(_) | Error::Version { .. } | Error::Seed(..) | Error::Mismatched(_) => {
-                false
-            }
+            Error::Entropy(_)
+            | Error::Version { .. }
+            | Error::Seed(..)
+            | Error::Mismatched(_)
+            | Error::Seeded => false,
         }
     }
 }
@@ -634,6 +714,10 @@ impl fmt::Display for Error {
                 "the seed file {} does not hold the bytes its name and row say",
                 at.display()
             ),
+            Error::Seeded => write!(
+                f,
+                "a store with a seed is a brain's, which keeps its values"
+            ),
         }
     }
 }
@@ -647,7 +731,8 @@ impl std::error::Error for Error {
             Error::Version { .. }
             | Error::Corrupt(_)
             | Error::Missing(_)
-            | Error::Mismatched(_) => None,
+            | Error::Mismatched(_)
+            | Error::Seeded => None,
         }
     }
 }

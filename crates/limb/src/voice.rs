@@ -4,7 +4,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use harness_core::call::{Call, CallEvent, Outcome, Output, Owner, SUMMARY};
@@ -391,6 +392,26 @@ pub enum Unapplied {
     Missed(Missed),
 }
 
+/// Delete the values of the records the brain has included, for as long as
+/// `voice` is held. A record said meanwhile waits for one step at most, and
+/// goes before the next.
+fn collect(voice: Weak<Voice>) {
+    thread::spawn(move || {
+        while let Some(voice) = voice.upgrade() {
+            let more = lock(&voice.log).storage().collect();
+            drop(voice);
+            thread::sleep(match more {
+                Ok(true) => Duration::from_millis(100),
+                Ok(false) => Duration::from_secs(60),
+                Err(e) => {
+                    eprintln!("cannot delete values it no longer needs, and tries later: {e}");
+                    Duration::from_secs(60)
+                }
+            });
+        }
+    });
+}
+
 /// One running instance of a limb: its records, the brain's rows for it,
 /// its tool sets, and its calls.
 pub struct Instance {
@@ -427,6 +448,7 @@ impl Instance {
             described: Mutex::default(),
             early: Mutex::new(Some(Vec::new())),
         });
+        collect(Arc::downgrade(&voice));
         Ok(Instance {
             calls: Calls::open(voice.clone(), &state.join("calls/started"))?,
             voice,

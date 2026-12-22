@@ -58,6 +58,10 @@ impl<S: Schema, St: Storage<S>> Log<S, St> {
         self.here
     }
 
+    pub fn storage(&self) -> &St {
+        &self.storage
+    }
+
     /// The time its next record will have, so what that record creates
     /// can be named before it is said.
     pub fn next(&self) -> Time {
