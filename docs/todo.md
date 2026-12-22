@@ -137,7 +137,6 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **The attach button** needs a real design.
 - **Notifications on a closed app** (Web Push): "Nah, dw about push notifications on android - but a good feature for later!!"
 - **Records nobody read** show only on stderr.
-- **Words nobody will read.** Words Max sent to an autonomous agent that then finished, with no owner to pass them to, wait unread for good, and nothing shows him that.
 - **A chat's name is its own words, not a title:** the first clause of its mandate no other chat is named after (`nameFrom` in `newchat.js`, `name_from` in `brain/examples/device/mod.rs`). Max expected a title generator: "I guess we just didn't make that yet."
 - **Dictation that follows its chat.** Dictation goes into the box of the chat it started in; Max wants it to carry on into that chat while he browses elsewhere: "slightly complicated, so I'd leave it out of this deployment", and "it needs a design pass. It needs to be seen how this interacts with many other features of the harness". Today the mic, the sample and the log's blob share one dictation (`dictate` in `compose.js`).
 - **Map lines that run along each other.** Max: "some lines are going parallel and overlapping with each other. That is a problem separate to the erase." Where many ports crowd a small dot their tapers overlap in the last row before it, and two lines can cross at a few degrees. A crossing under 30° gets no gap (`STEEP`, `layout.js`), so the line over simply covers the one under; the layout should avoid it.

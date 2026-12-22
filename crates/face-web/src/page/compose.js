@@ -197,18 +197,20 @@ export function syncCompose() {
   unlock.set(lockedUntil);
   renderComposeState(byId[key]);
 }
-// The session's other drafts: words held when the session could not take
+// The session's other drafts, all of them once it is an agent that has
+// finished and so has no box: words held when the session could not take
 // them, and drafts opened beside this one (a concurrent Send or edit).
 export function renderOthers() {
   const others = $(".others", compose);
-  if (!others || !box) return;
-  const session = box.dataset.key, mine = draftOf(session), all = rowsOf(session);
+  const session = compose.dataset.key, t = byId[session], over = !!t && readOnly(t);
+  if (!others || !(box || over)) return;
+  const mine = over ? null : draftOf(session), all = rowsOf(session), heir = over ? heirOf(t) : null;
   const shown = all.filter((d) => d.id !== mine && !leaving.has(d.id)).map((d) => {
     const c = contentOf(d.id);
     return {
       d,
       gist: (c.text || words(c.staged)).split("\n")[0].slice(0, 160) || `${c.staged.length} staged`,
-      why: d.held ? `Not heard: ${d.held}` : !d.from ? "Another draft" : all.some((o) => o.id === d.from) ? "Typed at the same time as another" : "Typed after another was sent",
+      why: over ? "Not heard: it had finished" : d.held ? `Not heard: ${d.held}` : !d.from ? "Another draft" : all.some((o) => o.id === d.from) ? "Typed at the same time as another" : "Typed after another was sent",
     };
   });
   // The box holds an edit of one of his messages: say so, and offer to drop it.
@@ -216,18 +218,16 @@ export function renderOthers() {
   const editingMine = !!mine && !!(row?.at || editing.has(mine));
   // Built again only when what it shows changed: a click reads the draft's
   // words as they are then.
-  const key = JSON.stringify([session, editingMine && mine, shown.map(({ d, gist, why }) => [d.id, !!d.held, gist, why])]);
+  const key = JSON.stringify([session, editingMine && mine, over, heir?.name, shown.map(({ d, gist, why }) => [d.id, !!d.held, gist, why])]);
   if (others.dataset.key === key) return;
   others.dataset.key = key;
   others.replaceChildren(...shown.map(({ d, gist, why }) => {
     const card = el("div", `other${d.held ? " held" : ""}`);
     card.append(el("span", "said", gist), el("span", "why", why));
-    if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); box.value = prev = contentOf(d.id).text; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
-    else {
-      const use = el("button", "btn", "Use these words");
-      use.onclick = async () => { const c = contentOf(d.id); giveBlocks(session, [...c.staged, ...(c.text ? [{ type: "text", text: c.text }] : [])]); leaving.add(d.id); renderOthers(); await act({ Draft: [d.id, "Discarded"] }); renderOthers(); };
-      card.append(use);
-    }
+    if (over) {
+      if (heir) card.append(useIn(d, heir.id, `Take to ${shortName(heir)}`, () => { location.hash = heir.id; }));
+    } else if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); box.value = prev = contentOf(d.id).text; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
+    else card.append(useIn(d, session, "Use these words"));
     return card;
   }));
   if (editingMine) {
@@ -243,6 +243,25 @@ export function renderOthers() {
     bar.append(cancel);
     others.prepend(bar);
   }
+}
+// The button that moves draft `d`'s words into the draft of `session`.
+function useIn(d, session, label, then = () => {}) {
+  const use = el("button", "btn", label);
+  use.onclick = async () => {
+    const c = contentOf(d.id);
+    giveBlocks(session, [...c.staged, ...(c.text ? [{ type: "text", text: c.text }] : [])]);
+    leaving.add(d.id); renderOthers(); then();
+    await act({ Draft: [d.id, "Discarded"] });
+    renderOthers();
+  };
+  return use;
+}
+// Who continues a finished agent's work: the nearest above it that Max can
+// still write to.
+function heirOf(t) {
+  let up = t;
+  while (up && readOnly(up)) up = byId[up.owner];
+  return up;
 }
 // Edit one of Max's messages: a draft at the entry before it, holding his
 // words, which becomes the box's. Its Send moves the chat back there and
@@ -364,7 +383,7 @@ export function buildCompose(id) {
   const t = byId[id];
   compose.dataset.key = id;
   if (id !== NEW && !t) return;
-  if (t && readOnly(t)) return compose.append(finishedLine(t));
+  if (t && readOnly(t)) { compose.append(el("div", "others"), finishedLine(t)); return renderOthers(); }
   const wrap = el("div", "box");
   box = el("textarea");
   box.dataset.key = id;
@@ -429,7 +448,7 @@ function finishedLine(t) {
   const line = el("div", "finished", "Finished. Its result went to ");
   const owner = byId[t.owner], a = el("a", null, owner ? shortName(owner) : "its owner");
   if (owner) a.href = `#${owner.id}`;
-  line.append(a, ".");
+  line.append(a, t.unread ? ", with the words of yours it hadn't read." : ".");
   return line;
 }
 // ─── Model and effort ──────────────────────────────────────────────────────
