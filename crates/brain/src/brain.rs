@@ -457,7 +457,7 @@ impl Brain {
                 let dispatched = panic::catch_unwind(AssertUnwindSafe(|| self.dispatch(call)));
                 if let Err(panicked) = dispatched {
                     // Left open, it would end every brain after this one too.
-                    self.fail_call(call, "The harness broke on this call, a bug in it. Don't make the same call again.");
+                    self.fail_call(call, "The harness broke on this call, a bug in it, so whether it ran is not known. Don't make the same call again.");
                     panic::resume_unwind(panicked);
                 }
             }
