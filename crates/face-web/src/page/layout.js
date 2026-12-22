@@ -886,7 +886,8 @@ function edges(P, W) {
 }
 // Where an edge meets a band, the polygon between the edges `L` and `R` of
 // the line over it: the first and last places along the edge that do, as
-// a point's number and the fraction to the next, or null if none does.
+// a point's number and the fraction to the next, or null if none does. An
+// edge that starts or ends inside the band meets it from there on.
 function within(E, L, R) {
   let first = Infinity, last = -Infinity;
   const n = L.length;
@@ -903,7 +904,18 @@ function within(E, L, R) {
   };
   for (let i = 2; i < n; i += 2) { side(L[i - 2], L[i - 1], L[i], L[i + 1]); side(R[i - 2], R[i - 1], R[i], R[i + 1]); }
   side(L[0], L[1], R[0], R[1]); side(L[n - 2], L[n - 1], R[n - 2], R[n - 1]);
+  if (inside(E[0], E[1], L, R)) { first = 0; last = Math.max(last, 0); }
+  if (inside(E[E.length - 2], E[E.length - 1], L, R)) { last = E.length / 2 - 1; first = Math.min(first, last); }
   return first > last ? null : [first, last];
+}
+// Whether a point is in the band between two edges.
+function inside(x, y, L, R) {
+  const n = L.length;
+  let odd = false;
+  const side = (ax, ay, bx, by) => { if (ay > y !== by > y && x < ax + (y - ay) / (by - ay) * (bx - ax)) odd = !odd; };
+  for (let i = 2; i < n; i += 2) { side(L[i - 2], L[i - 1], L[i], L[i + 1]); side(R[i - 2], R[i - 1], R[i], R[i + 1]); }
+  side(L[0], L[1], R[0], R[1]); side(L[n - 2], L[n - 1], R[n - 2], R[n - 1]);
+  return odd;
 }
 // A line of more than a stroke, as filled outlines: each out along its left
 // and back along its right, so all wind the same way and many in one path

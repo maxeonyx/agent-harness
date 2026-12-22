@@ -548,6 +548,9 @@ export function drawEdges(ids, going = false) {
   for (const S of live) if (!next.has(S)) undraw(S);
   live = next;
   for (const L of free) dropLayer(L);
+  // A project that has gone leaves no group behind.
+  const here = new Set([...split.values()].map((w) => w.project));
+  for (const L of [rest, ...moved, bentLayer]) for (const [P, o] of L?.projects ?? []) if (!here.has(P)) { o.g.remove(); L.projects.delete(P); }
   if (!bent.length && bentLayer) { dropLayer(bentLayer); bentLayer = null; }
 }
 // A gear is drawn from its middle, so those of one radius are one shape: a

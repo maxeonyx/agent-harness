@@ -12,16 +12,23 @@
 //                          the same 0 the heap's 2 MB holds)
 //   cards-painter-idle     painter's workers alive 5 s after the last
 //                          card closed, with no painting asked for (0)
-//   cards-flight-entries   the log's entries drawn while a card flew, its
-//                          motion the browser's own (0: a chat is drawn
-//                          once its card has landed)
-//   cards-flight-moves     times the page itself moved a card in flight (0)
+//   cards-words-landed     the cards whose first words were drawn only once
+//                          the card had landed, of all opened (half: they
+//                          are drawn as it flies, as soon as it is built and
+//                          they are read, and a busy box is slower at both)
+//   cards-flight-moves     times the page itself moved a card in flight (0:
+//                          its motion is the browser's own, so drawing the
+//                          words doesn't hold it up)
 //   cards-flight-lines     the most of the map's lines written in one
 //                          flight, as path text (100 kB: a flight writes
 //                          the runs it cuts through once and the lines it
 //                          bends each frame, 8 kB on a busy box and 36 at
 //                          CI's frame rate; this map's whole lines, some
 //                          15 kB, on each of its frames would be over 200)
+//   cards-cut-broken       flights cut short 50 ms in by another click
+//                          (`cutShort`) that left anything but what was
+//                          asked for last: one whole card, or none (0)
+//   cards-cut-jumps        the times such a cut moved the card (0)
 //   cards-open-ms          from the click to the card's log drawn, p95
 //                          (reported; the V3 input budget, 100 ms, is a
 //                          time, so the long run's)
@@ -79,22 +86,88 @@ const close = async (S) => {
 // Counts, in the page, what is written while a card flies: from the frame
 // the browser starts moving it to the one it stops.
 const WATCH = `window.flights ??= (() => {
-  const panel = document.querySelector("#panel"), sum = { flights: 0, entries: 0, moves: 0, lines: 0 };
+  const panel = document.querySelector("#panel"), log = panel.querySelector(".log"), sum = { flights: 0, inFlight: 0, landed: 0, moves: 0, lines: 0 };
   const flying = () => panel.getAnimations().find((a) => a.playState === "running");
-  let last = null, lines = 0;
+  let last = null, lines = 0, chat = null;
+  new MutationObserver((records) => {
+    if (!records.some((m) => [...m.addedNodes].some((e) => e.classList?.contains("chunk"))) || chat === location.hash) return;
+    chat = location.hash;
+    if (flying()) sum.inFlight++; else sum.landed++;
+  }).observe(log, { childList: true });
+  new MutationObserver(() => { if (panel.hidden) chat = null; }).observe(panel, { attributes: true, attributeFilter: ["hidden"] });
   new MutationObserver((records) => {
     const now = flying();
     if (!now) return;
     if (now !== last) { last = now; lines = 0; sum.flights++; }
     for (const m of records) {
-      if (m.type === "childList") sum.entries += [...m.addedNodes].filter((e) => e.classList?.contains("chunk")).length;
-      else if (m.attributeName === "d") lines += m.target.getAttribute("d").length / 1000;
+      if (m.attributeName === "d") lines += m.target.getAttribute("d").length / 1000;
       else if (m.target === panel && m.oldValue !== null && /transform: ([^;]*)/.exec(m.oldValue)?.[1] !== panel.style.transform) sum.moves++;
     }
     sum.lines = Math.max(sum.lines, lines);
-  }).observe(document.querySelector("#map"), { subtree: true, childList: true, attributes: true, attributeFilter: ["d", "style"], attributeOldValue: true });
+  }).observe(document.querySelector("#map"), { subtree: true, attributes: true, attributeFilter: ["d", "style"], attributeOldValue: true });
   return sum;
 })()`;
+
+// Flights cut short, as he goes on before a card has landed: each a run of
+// clicks 50 ms apart, from no card open, and the chat whose card must be all
+// that is left, whole, or none. `GONE` is a chat the brain doesn't have:
+// asked for, it leaves the open card as it is.
+const GONE = `${"f".repeat(16)}.1.1`, SHUT = null;
+const CUTS = [
+  [["X", "Y", "X"], "X"],
+  [["X", "Y"], "Y"],
+  [["X", SHUT], SHUT],
+  [["X", SHUT, "X"], "X"],
+  [["X", 1000, SHUT, "Y"], "Y"],
+  [["X", 1000, "Y", "X"], "X"],
+  [["X", GONE], "X"],
+];
+// In the page: the clicks made, and whether the card moved as one was: the
+// flight it cuts leaves it where the browser had it, or a frame on.
+const CLICKS = `window.clicks ??= async (steps) => {
+  const panel = document.querySelector("#panel"), at = () => panel.getBoundingClientRect().width;
+  let jumps = 0;
+  for (const s of steps) {
+    if (typeof s === "number") { await new Promise((r) => setTimeout(r, s)); continue; }
+    const flying = panel.getAnimations().find((a) => a.playState === "running"), was = at();
+    if (s === null) dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    else (document.querySelector('#nodes .node[href="#' + s + '"]') ?? { click: () => { location.hash = s; } }).click();
+    const is = at(), cut = flying && flying.playState !== "running" && !panel.hidden;
+    // It was growing, or shrinking, and is now no further back than it was.
+    const [from, to] = cut ? flying.effect.getKeyframes().filter((k) => k.transform).map((k) => +/scale\\(([^)]*)/.exec(k.transform)[1]).filter((_, i, l) => i === 0 || i === l.length - 1) : [0, 0];
+    if (cut && (to > from ? is < was - 1 : is > was + 1)) jumps++;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return jumps;
+}`;
+const SHOWN = `(() => {
+  const panel = document.querySelector("#panel");
+  if (panel.hidden) return { chat: null, whole: true };
+  const box = panel.querySelector(".compose"), r = panel.getBoundingClientRect();
+  const lacks = Object.entries({ still: !panel.getAnimations().some((a) => a.playState === "running"), size: Math.abs(r.width / panel.offsetWidth - 1) < .001 && r.top >= 0 && r.bottom <= innerHeight,
+    head: !!panel.querySelector(":scope > .bar"), "reply box": getComputedStyle(box).visibility === "visible" && !!box.querySelector("textarea, .finished"), words: !!panel.querySelector(".log .chunk, .log .tail > *") }).filter(([, has]) => !has).map(([k]) => k);
+  return { chat: box.dataset.key, whole: !lacks.length, lacks };
+})()`;
+async function cutShort(S, [X, Y], budget) {
+  await evaluate(S, `${CLICKS}, 1`);
+  let jumps = 0;
+  const broken = [];
+  for (let round = 0; round < 3; round++) for (const [steps, last] of CUTS) {
+    const name = (s) => (s === "X" ? X : s === "Y" ? Y : s);
+    jumps += await evaluate(S, `clicks(${JSON.stringify(steps.map(name))})`);
+    let at;
+    for (const end = Date.now() + 5000; ; await wait(100)) {
+      at = await evaluate(S, SHOWN);
+      if ((at.whole && at.chat === name(last)) || Date.now() > end) break;
+    }
+    if (!at.whole || at.chat !== name(last)) broken.push(`${steps.map((s) => s ?? "close").join(", ")}: ${JSON.stringify(at)}`);
+    if (at.chat !== null) await close(S);
+    await wait(400);
+  }
+  for (const b of broken) console.log(`  a cut flight left ${b}`);
+  budget("cards-cut-broken", broken.length, "runs", 0);
+  budget("cards-cut-jumps", jumps, "cuts", 0);
+}
 
 // Opens and closes `n` cards, the chats `ids` in turn, every fifth by way
 // of another opened from it, and reports. A
@@ -133,8 +206,9 @@ export async function cards(S, live, ids, n, budget) {
   budget("cards-nodes-left", after.nodes - before.nodes, "nodes");
   budget("cards-painter-idle", painters, "workers", 0);
   if (flown.flights < n) throw new Error(`${n} cards opened and closed, and only ${flown.flights} flights seen: this no longer counts what a flight writes`);
-  budget("cards-flight-entries", flown.entries, "entries", 0);
+  budget("cards-words-landed", flown.landed, "cards", Math.floor((flown.landed + flown.inFlight) / 2));
   budget("cards-flight-moves", flown.moves, "writes", 0);
   budget("cards-flight-lines", Math.round(flown.lines), "kB", 100);
   budget("cards-open-ms", Math.round(quantile(times, 0.95)), "ms");
+  await cutShort(S, ids, budget);
 }

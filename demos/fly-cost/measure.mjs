@@ -39,7 +39,7 @@
 // in the page's own thread: --no-blobs leaves them out.
 //
 // --check fails unless each card's flight has its longest task fit (50 ms
-// on the phone, 16.7 on the desktop) and draws no entry of a log. The new
+// on the phone, 16.7 on the desktop). The new
 // agent's landing is only reported.
 // --film DIR measures nothing and saves how each flight looks, eight
 // moments of it as one picture: the page's clocks run SLOW times slower
@@ -296,11 +296,10 @@ for (const dev of [DESKTOP, PHONE]) {
 }
 if (opt("--json", null)) fs.writeFileSync(opt("--json"), JSON.stringify(results, null, 1));
 let over = 0;
-if (check) for (const { device, flight, longest, built } of results) {
+if (check) for (const { device, flight, longest } of results) {
   if (flight === "spawn") continue;
   const most = device === "phone" ? 50 : 16.7;
   if (longest > most) { over++; console.log(`FAIL ${device}, ${flight}: a task of ${longest.toFixed(1)} ms of CPU in the flight, over ${most}`); }
-  if (built) { over++; console.log(`FAIL ${device}, ${flight}: ${built} log entries drawn in the flight, not 0`); }
 }
 close();
 process.exit(over ? 1 : 0);

@@ -52,11 +52,14 @@
 //                          nodes counted the same way, reported
 //                          (cards-nodes-left); the painter's workers alive
 //                          once they closed (cards-painter-idle, 0); while
-//                          they fly, the log entries drawn
-//                          (cards-flight-entries, 0), the moves the page
-//                          itself made (cards-flight-moves, 0) and the most
-//                          of the map's lines one writes
-//                          (cards-flight-lines, 100 kB); from
+//                          they fly, the moves the page itself made
+//                          (cards-flight-moves, 0) and the most of the map's
+//                          lines one writes (cards-flight-lines, 100 kB);
+//                          those whose words came only once they landed
+//                          (cards-words-landed, half); flights cut short by
+//                          another click that didn't end as one whole card,
+//                          or none (cards-cut-broken, 0), or moved it
+//                          (cards-cut-jumps, 0); from
 //                          click to log drawn, p95, reported (cards-open-ms)
 //   chat-open-bytes        a long chat (longchat.mjs: about 1150 entries
 //                          since its compaction, built before the

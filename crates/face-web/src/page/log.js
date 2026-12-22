@@ -41,9 +41,9 @@ export function openLog(id, at, exact = false) {
     id, at, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
     pieces: same?.pieces ?? new Map(), whole: same?.whole ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
     model: null, calls: new Set(), tail, near: true, seeing: true, unseen: 0, abort, inSight, nearby, soon, nearEnd, atTail,
-    // Settles once the card has landed (card.js), null from then on: its log
-    // is read while it flies, and drawn after.
-    landing: same?.landing ?? null,
+    // Settles once the card it is in is built (card.js), null from then on:
+    // its log is read meanwhile, and drawn after.
+    held: /** @type {Promise<void> | null} */ (same?.held ?? null),
     cuts: new ResizeObserver((seen) => {
       for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
     }),
@@ -117,7 +117,7 @@ async function readRange(s, head, q) {
 // the tail's first whole turn, then the tail, which follows the chat.
 async function openLive(s, t, head) {
   const got = await readRange(s, head, `limit=${PAGE}`);
-  if (s.landing) await s.landing;
+  if (s.held) await s.held;
   if (!got || logState !== s) return !!got;
   const of = { head, lo: 0, hi: got.length, end: null, d: s, only: () => undefined, parts: [] };
   let k = got.entries.findIndex((e, i) => starts(e, got.at + i));
@@ -350,7 +350,7 @@ export async function renderLog(t) {
   // The version he chose while it worked, once his stop has landed.
   if (s.back && !working(t)) { const to = s.back; s.back = null; moveBack(to); }
   // A chat just opened: its own blob at once, not the last chat's while its log loads.
-  if (!dock.hidden && blobTask !== t.id) showBlob(t);
+  if (blobTask !== t.id) showBlob(t);
   // Not read yet, it opens with its mandate, which is not on its row: the
   // log is drawn once that has come, so it never grows under Max.
   const mandate = !t.head && mandateOf(t.id);
@@ -370,7 +370,7 @@ export async function renderLog(t) {
   // A row that changes while the chat is first read is drawn after it: the
   // log opens at its end once, with the chat in it.
   if (!s.live) await s.following;
-  if (s.landing) await s.landing;
+  if (s.held) await s.held;
   if (logState !== s || s.seen !== seen) return;
   stick(() => {
     try { renderTail(s, t); } catch (err) {
@@ -414,7 +414,7 @@ async function landAt(s) {
   let at = found;
   while (at && !at.offsetHeight) at = at.previousElementSibling;
   at = at?.classList.contains("chunk") ? at : found;
-  scrollEl.scrollTop = scrollEl.scrollTop + at.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - (scrollEl.clientHeight - at.offsetHeight) / 2;
+  scrollEl.scrollTop = scrollEl.scrollTop + (at.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top) / shrunk() - (scrollEl.clientHeight - at.offsetHeight) / 2;
   at.classList.remove("revealed"); void at.offsetWidth; at.classList.add("revealed");
   at.addEventListener("animationend", () => at.classList.remove("revealed"), { once: true });
 }
@@ -807,8 +807,11 @@ function keep(change) {
   }
   const y = at?.getBoundingClientRect().top;
   change();
-  if (at?.isConnected) scrollEl.scrollTop += at.getBoundingClientRect().top - y;
+  if (at?.isConnected) scrollEl.scrollTop += (at.getBoundingClientRect().top - y) / shrunk();
 }
+// How much smaller than its size the log shows, as a card flies: a distance
+// on the screen over it is one in the log.
+const shrunk = () => scrollEl.getBoundingClientRect().height / scrollEl.offsetHeight || 1;
 
 // Words in a bubble on the right: Max's, or what his user is to an agent.
 // When and how they were sent is on hover.
@@ -1335,18 +1338,19 @@ function settle(t) {
   pane.classList.remove("loading");
   showBlob(t);
   if (reduced()) return;
-  dock.animate([{ translate: `0 ${from - dock.getBoundingClientRect().top}px` }, { translate: "0 0" }], { duration: 700, easing: "cubic-bezier(.3, 0, .2, 1)" });
+  dock.animate([{ translate: `0 ${(from - dock.getBoundingClientRect().top) / shrunk()}px` }, { translate: "0 0" }], { duration: 700, easing: "cubic-bezier(.3, 0, .2, 1)" });
 }
 function showBlob(t) {
   if (blobs === undefined) blobs = layer(dock);
   dock.hidden = !blobs;
   actions = actionsOf(t);
   showKeys();
+  const other = blobTask !== t.id;
+  blobTask = t.id;
   if (!blobs) return;
   if (!blobBox) dock.append(blobBox = blobs.add(128, blobSession));
-  dress(blobSession, t, blobTask !== t.id, pane.classList.contains("loading") ? "loading" : undefined);
+  dress(blobSession, t, other, pane.classList.contains("loading") ? "loading" : undefined);
   blobSession.offer(actions.slice(1).map((a) => a.ball));
-  blobTask = t.id;
 }
 // Each action as a button too, for a keyboard and a screen reader, which
 // see nothing of a ball (`card.css` shows one only while it has the

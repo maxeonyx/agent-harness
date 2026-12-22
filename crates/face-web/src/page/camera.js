@@ -377,10 +377,13 @@ function carry(s0, s1, T, t0) {
 // the flight takes it, in the time a close takes. There is one card, so what
 // shrinks is a picture of it the browser takes as it leaves (a view
 // transition), over everything, that nothing touches; another taken ends
-// it. A browser that takes none, or can't in LATE, opens the next all the same.
+// it. One as good as in its node just goes. A browser that takes no picture,
+// whatever its reason (the page hidden, the window resized), or can't in
+// LATE, opens the next all the same.
 export async function depart(id, open) {
   if (!document.startViewTransition || reduced() || document.hidden) return open();
   const s0 = onScreen(cardShown, cam), { W } = sized;
+  if (s0.w <= 2 * DOT) return open();
   panel.style.viewTransitionName = "leaving";
   const taken = document.startViewTransition(() => {
     clearTimeout(late);
@@ -392,7 +395,7 @@ export async function depart(id, open) {
     const p = dotRect(id, target(id)), s1 = p ? onScreen(p, flight?.to ?? cam) : { x: s0.x + s0.w / 2 - 10, y: s0.y, w: 20, h: 20 };
     const a = document.documentElement.animate(motion(s0, atEdge(s1), W), { duration: 200, easing: EASE_OUT, fill: "both", pseudoElement: "::view-transition-group(leaving)" });
     taken.finished.then(() => a.cancel());
-  }).catch((e) => { if (e.name !== "AbortError" && e.name !== "TimeoutError") fail("closing a card as another opens", e); });
+  }, () => {}).catch((e) => fail("closing a card as another opens", e));
   await taken.updateCallbackDone;
 }
 // A dot off the screen, just past its edge the same way: a card comes from
@@ -429,6 +432,7 @@ export function coverCheck() {
 addEventListener("resize", () => { reseat(); refresh(); });
 new ResizeObserver(reseat).observe($(".compose", panel));
 function reseat() {
+  if (flight) { flight.landed.then(reseat); return; }
   const next = openId && seam && seamFor(openId);
   if (!next || (next.W === seam.W && next.H === seam.H)) return;
   const was = cardShown;
@@ -586,7 +590,8 @@ function settle() {
 // screen, and the map moves around it.
 // A card opening, closing or moving is a flight: what else would move
 // waits for it to land rather than cutting it short, but for another card
-// opened or this one closed, which ends it where it is (`cutFlight`).
+// opened or this one closed, which ends it where it is, the card where the
+// browser had it (`cutFlight`).
 // It resolves to whether it landed.
 let flight = null;
 export async function fly(to, opts) {
@@ -601,8 +606,11 @@ export function cutFlight() {
   if (!flight) return;
   flight.cut = true;
   const a = anims.get("glide");
-  a?.step(a.ease(Math.min(1, (performance.now() - a.t0) / a.T)));
+  if (!a) return;
+  a.step(a.ease(Math.min(1, (performance.now() - a.t0) / a.T)));
   stop("glide");
+  if (a.ids) { drawNodes(a.ids); drawEdges(a.ids, true); }
+  applyCamera();
 }
 export function glide(to = null, { T = 240, cardFrom, cardTo, strong = false } = {}) {
   if (flight && !strong) return flight.landed.then(() => glide(to, { T, cardFrom, cardTo }));
