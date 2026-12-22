@@ -9,12 +9,15 @@
 // nearer, the side its life's bag deals it (`bag`). One whose start or
 // result goes by others stands out as far as they do (`out`), so its line
 // runs out to it and back, and never past it and in again. A life that
-// carries on from another's last dot stands right below it.
+// carries on from another's last dot stands right below it. Where a block
+// is thin and it saves enough width, it steps across on its way down
+// (`Contour.steps`), its children with it; a life that grew
+// from no other never does.
 //
 // A line that crosses rows (a child's start, from the dot it grew from to
 // its first dot; its result, down to the life above that reads it, its
 // parent or one further up) has a lane: its place in each row's order, just
-// past what its block passes there. Blocks are rigid and lanes are not, so
+// past what its block passes there. Blocks are stiff and lanes are not, so
 // a long line costs a row its own width and pushes no block out. The line
 // is then pulled tight through its lane (`taut`): straight from end to end
 // but where something is in the way.
@@ -301,8 +304,8 @@ export class Composer {
       // A result for a life further up crosses nothing from the outside if
       // it leaves after this one's does, or from the inside if before.
       if (away) { turns = true; if ((e > gone ? out : -out) > 0) cl++; else cr++; }
-      const w = r + cr * CROSS + l - cl * CROSS, d = w < -MIN_DX ? r : w > MIN_DX ? l : deal.get(c) > 0 ? r : l;
-      add(q, d, d > 0 ? 1 : -1);
+      const w = middle(r) + cr * CROSS + middle(l) - cl * CROSS, side = w < -MIN_DX ? 1 : w > MIN_DX ? -1 : deal.get(c) > 0 ? 1 : -1;
+      add(q, side > 0 ? r : l, side);
     }
     const head = !k.parent ? null : first.band ? (k.top !== BAND || first.r > 0 ? { band: true, r: first.r - 1 } : null) : first.r > 0 ? { band: false, r: first.r - 1 } : null;
     if (head && head.band && head.r < 0) { head.band = false; head.r = Infinity; }
@@ -314,9 +317,11 @@ export class Composer {
   // (`A`): clear of it, and out as far as the rows its start and its result
   // go by, or as far as they need to run straight past those, if that is
   // nearer. A wide child stops where it would stick out more than SPARE past
-  // what its line does.
+  // what its line does. One that steps across is as near as it can be.
   out(A, k, { c, top, away }, side) {
-    const C = c.memo[side].contour, near = A.clear(C, top, side);
+    const C = c.memo[side].contour, steps = A.steps(C, top, side);
+    if (steps) return steps;
+    const near = A.clear(C, top, side);
     if (c.first.band) return near;
     let straight = 0, most = 0;
     // The rows from a line's far end at row a to the child's dot at row b.
@@ -333,8 +338,8 @@ export class Composer {
     return side * Math.max(side * near, Math.min(straight, most, most + LANE_HALF + SPARE - wide));
   }
 
-  // Each node's x: its block's, which is its parent's plus its offset;
-  // roots side by side, packed.
+  // Each node's x: its block's on its row (`x`), which is its parent's there
+  // plus its offset; roots side by side, packed.
   place() {
     const F = new Contour(), at = new Map();
     let top = Infinity;
@@ -348,12 +353,16 @@ export class Composer {
     for (const k of this.list) { k.head = []; k.foot = []; }
     const walk = (k, x, out) => {
       const m = k.memo[out];
-      k.x = x;
       for (const l of m.placed) (l.foot ? l.of.foot : l.of.head).push({ x, from: l.a.band ? this.Pp + 1 + l.a.r : k.top + l.a.r, past: k.top === BAND ? 0 : this.Pp + 1, l });
-      for (const v of k.own) v.x = x;
-      for (const c of k.kids) { const d = m.dx.get(c); walk(c, x + d, d > 0 ? 1 : d < 0 ? -1 : out); }
+      for (const v of k.own) v.x = x(v.row);
+      k.x = x;
+      for (const c of k.kids) {
+        const d = m.dx.get(c), side = Math.sign(middle(d)) || out, { top } = c, band = this.Pp + 1;
+        const by = typeof d === "number" ? () => d : (row) => (row < band ? d.past[row - top] : d.band[row - band]) ?? d.tail;
+        walk(c, (row) => x(row) + by(row), side);
+      }
     };
-    for (const k of this.roots) walk(k, at.get(k), 1);
+    for (const k of this.roots) walk(k, () => at.get(k), 1);
   }
 
   // The layout: each node's centre, y from the top row, `y0` the present
@@ -378,6 +387,11 @@ const PAD = 3, LINE_HALF = 2, MIN_DX = 8;
 // A line that goes by other blocks takes LANE_HALF either side.
 const LANE_HALF = 4;
 const CROSS = 16, SPARE = 10;
+// What a step across is worth (`Contour.steps`). The rows past a block's
+// last count as TAIL_ROWS, and each of the band's as BAND_ROWS.
+const BEND = 40, BEND_AREA = 3500, WAIST = 30, BEND_ROWS = 6, TAIL_ROWS = 6, BAND_ROWS = 4;
+// How far out a block sits: its offset, or its steps' middle.
+const middle = (d) => (typeof d === "number" ? d : d.mid);
 function sameBlock(a, b) {
   return sameContour(a.contour, b.contour) && a.lanes.length === b.lanes.length && a.lanes.every((l, i) => { const m = b.lanes[i]; return l.of === m.of && l.foot === m.foot && l.a.band === m.a.band && l.a.r === m.a.r && l.b.band === m.b.band && l.b.r === m.b.r; });
 }
@@ -467,8 +481,70 @@ class Contour {
     for (let b = 0; b < Math.min(ab.length, cb.length); b++) f(ab[b], cb[b]);
     return side * Math.max(m, MIN_DX);
   }
-  // C added, its past rows starting s rows below this one's, dx across.
+  // C's offset on each row, where it is worth stepping across on the way
+  // down, or null where it isn't: `past` by its past rows, `tail` past
+  // them, `band` by the band's rows, and `mid`, how far out it sits (half
+  // its mean, half its most). Between steps it stands against what is there,
+  // never part of the way. A step is worth it where it is BEND or more, and
+  // the width it saves, over the rows it saves it on, is more than the
+  // step's price: BEND_AREA for each WAIST of C's width where it steps. So
+  // it steps where C is thin, on the side of the step with room to.
+  steps(C, s, side) {
+    const { open } = C, K = open ? Math.max(C.K, this.K - s) : C.K;
+    if (K + C.bL.length < BEND_ROWS) return null;
+    // Each row: how far out C must sit, how many rows it counts as, and how
+    // wide C is there.
+    const need = [], w = [], wide = [];
+    const row = (lo, hi, l, h, n) => { need.push(Math.max(MIN_DX, side > 0 ? hi - l : h - lo)); w.push(n); wide.push(Math.max(0, h - l)); };
+    for (let i = 0; i < K; i++) row(this.L[i + s] ?? this.tL, this.R[i + s] ?? this.tR, C.L[i] ?? C.tL, C.R[i] ?? C.tR, 1);
+    if (open) row(this.tL, this.tR, C.tL, C.tR, TAIL_ROWS);
+    for (let b = 0; b < C.bL.length; b++) row(this.bL[b] ?? Infinity, this.bR[b] ?? -Infinity, C.bL[b], C.bR[b], BAND_ROWS);
+    // The runs of rows at one offset, each with what its step from the run
+    // above is worth (`gain`), and the row that starts it (`at`).
+    const runs = [];
+    for (let i = 0; i < need.length; i++) {
+      const p = runs.at(-1);
+      if (p?.d === need[i]) { p.w += w[i]; p.to++; } else runs.push({ d: need[i], w: w[i], from: i, to: i + 1, gain: 0, at: i });
+    }
+    const price = (j) => {
+      if (j < 1 || j >= runs.length) return;
+      const p = runs[j - 1], q = runs[j], m = Math.abs(p.d - q.d), down = p.d < q.d, low = down ? p : q;
+      let least = Infinity;
+      for (let t = 0, area = 0; t < low.to - low.from; t++) {
+        const at = down ? q.from - t : q.from + t, z = area + (BEND_AREA * Math.max(wide[at - 1], wide[at])) / WAIST;
+        if (z < least) { least = z; q.at = at; }
+        area += m * w[down ? at - 1 : at];
+      }
+      q.gain = m * low.w - (m < BEND ? 1e9 : least);
+    };
+    for (let j = 1; j < runs.length; j++) price(j);
+    // The step worth least goes, until each is worth its price.
+    while (runs.length > 1) {
+      let j = 1;
+      for (let i = 2; i < runs.length; i++) if (runs[i].gain < runs[j].gain) j = i;
+      if (runs[j].gain >= 0) break;
+      const [q] = runs.splice(j, 1), p = runs[j - 1];
+      p.d = Math.max(p.d, q.d); p.w += q.w; p.to = q.to;
+      price(j - 1); price(j);
+    }
+    if (runs.length < 2) return null;
+    const all = [];
+    let area = 0, rows = 0, most = 0;
+    for (const [j, p] of runs.entries()) {
+      for (const to = runs[j + 1]?.at ?? need.length; all.length < to;) all.push(side * p.d);
+      area += p.d * p.w; rows += p.w; most = Math.max(most, p.d);
+    }
+    return { past: all.slice(0, K), tail: all[open ? K : K - 1], band: all.slice(open ? K + 1 : K), mid: (side * (area / rows + most)) / 2 };
+  }
+  // C added, its past rows starting s rows below this one's, dx across:
+  // one offset, or its steps.
   merge(C, s, dx) {
+    if (typeof dx !== "number") {
+      for (let i = 0; i < dx.past.length; i++) this.past(i + s, (C.L[i] ?? C.tL) + dx.past[i], (C.R[i] ?? C.tR) + dx.past[i]);
+      if (C.tR > -Infinity) this.tail(s + dx.past.length, C.tL + dx.tail, C.tR + dx.tail);
+      for (let b = 0; b < C.bL.length; b++) this.band(b, C.bL[b] + dx.band[b], C.bR[b] + dx.band[b]);
+      return;
+    }
     for (let i = 0; i < C.K; i++) this.past(i + s, C.L[i] + dx, C.R[i] + dx);
     if (C.tR > -Infinity) this.tail(s + C.K, C.tL + dx, C.tR + dx);
     for (let b = 0; b < C.bL.length; b++) this.band(b, C.bL[b] + dx, C.bR[b] + dx);
@@ -623,7 +699,7 @@ class Lines {
       e.own = own; e.w = w; e.was = e.kind;
       if (e.sk.length !== 2 * Math.max(0, n - 1)) { e.sk = new Float64Array(2 * Math.max(0, n - 1)); e.moved = true; }
       for (let r = d.row + 1, i = 0; r < v.row; r++, i += 2) {
-        const x = e.kind === "life" ? v.x : e.way[i / 2];
+        const x = e.way.length ? e.way[i / 2] : v.x;
         if (e.sk[i] !== x || e.sk[i + 1] !== ys[r]) { e.sk[i] = x; e.sk[i + 1] = ys[r]; e.moved = true; }
       }
       const below = e.sk.length ? e.sk[0] : v.x, above = e.sk.length ? e.sk[e.sk.length - 2] : d.x;
@@ -805,7 +881,7 @@ function ruler(order, E, ways) {
   const tall = new Float64Array(rows), wide = new Float64Array(rows), ys = new Float64Array(rows);
   for (const v of order) tall[v.row] = Math.max(tall[v.row], v.n.along);
   for (const e of E) {
-    if (e.kind === "life") continue;
+    if (e.kind === "life" && e.v.x === e.d.x) continue;
     const { v, d } = e, n = v.row - d.row;
     let px = d.x;
     for (let r = d.row + 1; r <= v.row; r++) {
@@ -833,37 +909,48 @@ function taut(order, E, ys) {
   for (const e of E) {
     const { v, d } = e, n = v.row - d.row - 1;
     if (n < 1) { e.way = NO_WAY; continue; }
-    if (e.kind === "life") { for (let r = d.row + 1; r < v.row; r++) rows[r].push({ x: v.x, lo: v.x - 1, hi: v.x + 1, e: null, i: 0 }); continue; }
+    if (e.kind === "life" && v.x === d.x) { e.way = NO_WAY; for (let r = d.row + 1; r < v.row; r++) rows[r].push({ x: v.x, lo: v.x - 1, hi: v.x + 1, e: null, i: 0 }); continue; }
     const h = ys[v.row] - ys[d.row];
     e.apart = APART * Math.min(SLANT, Math.hypot(v.x - d.x, h) / h);
     e.way = new Float64Array(n); e.lo = new Float64Array(n); e.hi = new Float64Array(n);
     const kept = v.life.from === d && v.life.first === v ? v.life.head : d.life.last === d && d.life.reads === v ? d.life.foot : null;
-    for (let r = d.row + 1; r < v.row; r++) e.way[r - d.row - 1] = d.x + ((v.x - d.x) * (ys[r] - ys[d.row])) / (ys[v.row] - ys[d.row]);
+    for (let r = d.row + 1; r < v.row; r++) e.way[r - d.row - 1] = e.kind === "life" ? v.life.x(r) : d.x + ((v.x - d.x) * (ys[r] - ys[d.row])) / (ys[v.row] - ys[d.row]);
     for (const { x, from, past, l } of kept ?? []) {
       for (let r = Math.max(from, d.row + 1); r < v.row; r++) {
         const i = r - from, q = l.upright ? 0 : l.a.band || r >= past ? l.bs[l.a.band ? i : r - past] : l.xs[i] ?? l.tail;
         if (l.upright && !l.b.band && r - from + l.a.r > l.b.r) break;
         if (q === undefined || (!l.a.band && r < past && i >= l.xs.length && !l.open)) break;
-        e.way[r - d.row - 1] = x + q;
+        e.way[r - d.row - 1] = x(r) + q;
       }
     }
     for (let r = d.row + 1; r < v.row; r++) rows[r].push({ x: e.way[r - d.row - 1], lo: 0, hi: 0, e, i: r - d.row - 1 });
   }
-  for (const R of rows) {
-    R.sort((a, b) => a.x - b.x);
-    for (let i = 0, left = -Infinity; i < R.length; i++) {
-      if (!R[i].e) { left = Math.max(left, R[i].hi); continue; }
-      let j = i;
-      while (j < R.length && R[j].e) j++;
-      const right = j < R.length ? R[j].lo : Infinity, last = R[j - 1].e.apart;
-      let sum = last;
-      for (let m = i; m < j; m++) sum += R[m].e.apart;
-      const f = Math.min(1, Math.max(0, right - left) / sum);
-      for (let m = i, at = 0; m < j; m++) { const q = R[m]; at += q.e.apart; q.e.lo[q.i] = left + f * at; q.e.hi[q.i] = right - f * (sum - at); }
-      i = j - 1;
+  for (const R of rows) R.sort((a, b) => a.x - b.x);
+  const gaps = () => {
+    for (const R of rows) {
+      for (let i = 0, left = -Infinity; i < R.length; i++) {
+        if (!R[i].e) { left = Math.max(left, R[i].hi); continue; }
+        let j = i;
+        while (j < R.length && R[j].e) j++;
+        const right = j < R.length ? R[j].lo : Infinity, last = R[j - 1].e.apart;
+        let sum = last;
+        for (let m = i; m < j; m++) sum += R[m].e.apart;
+        const f = Math.min(1, Math.max(0, right - left) / sum);
+        for (let m = i, at = 0; m < j; m++) { const q = R[m]; at += q.e.apart; q.e.lo[q.i] = left + f * at; q.e.hi[q.i] = right - f * (sum - at); }
+        i = j - 1;
+      }
     }
+  };
+  gaps();
+  // A life that steps across is pulled tight first, and the others keep
+  // clear of it as of any life's.
+  const bent = new Set(E.filter((e) => e.kind === "life" && e.way.length));
+  if (bent.size) {
+    for (const e of bent) pull(e, ys);
+    for (const R of rows) for (const q of R) if (q.e && bent.has(q.e)) { const x = q.e.way[q.i]; q.lo = x - 1; q.hi = x + 1; q.e = null; }
+    gaps();
   }
-  for (const e of E) if (e.kind !== "life" && e.way.length) pull(e, ys);
+  for (const e of E) if (e.way.length && !bent.has(e)) pull(e, ys);
 }
 const NO_WAY = new Float64Array(0), APART = 2 * LANE_HALF, SLANT = 2;
 // The shortest way from a line's upper dot to its lower through its gaps:
