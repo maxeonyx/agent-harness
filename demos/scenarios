@@ -21,5 +21,3 @@ seeds
 soak --quick timeout 20
 # Two-step compaction, and the opening it makes.
 compaction
-# The map heals from a layout that fails, on the page or in its worker.
-map-heals
