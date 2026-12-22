@@ -4,9 +4,11 @@
 //! on the same limb have ended, whichever of its tool sets they went to: a model writes one response's tool uses in
 //! the order it means them to happen (write a file, then commit it), so
 //! they run in that order. A call of a held tool
-//! ([`harness_core::limb::Tool::held`]) runs after them too, but nothing
-//! waits on it: it runs for as long as it holds something open. Other
-//! tasks' calls run alongside.
+//! ([`harness_core::limb::Tool::held`]) or one started in the background runs
+//! after them too, but nothing waits on it. Calls moved to the background
+//! ([`harness_core::call::CallEvent::Backgrounded`]) keep their order among
+//! those moved with them, and later calls don't wait for them. Other tasks'
+//! calls run alongside.
 //!
 //! Each call is marked on disk as started before it has any effect, and
 //! settled in the log before it stops running. So a call row runs at most
@@ -42,8 +44,10 @@ pub struct Calls {
     started: PathBuf,
     running: Arc<Mutex<HashMap<CallId, Running>>>,
     /// For each task, the end of its latest call: it hangs up when that
-    /// call ends, and the task's next call waits for that.
-    latest: Mutex<HashMap<TaskId, PipeReader>>,
+    /// call ends, and the task's next call waits for that. Those moved to
+    /// the background together, by the record that did, are a line of their
+    /// own.
+    latest: Mutex<HashMap<(TaskId, Option<u64>), PipeReader>>,
     /// Shutting down: no new call runs, and a stopped one says why.
     shutting_down: Arc<AtomicBool>,
     /// Moving onto another build: no new call runs. Changed only under
@@ -58,6 +62,8 @@ struct Running {
     /// It has begun: the task's earlier calls had ended. Changed only
     /// under `running`'s lock, so a move sees every call as begun or not.
     begun: bool,
+    /// The brain's record at which its round stopped waiting on it, if any.
+    backgrounded: Option<u64>,
     cancel: Cancel,
     limit: Limit,
     moving: Cancel,
@@ -139,12 +145,17 @@ impl Calls {
             owner,
             earlier,
             dir,
+            backgrounded,
             ..
         } = row;
         let kept = owner == Some(Owner::Max) && matches!(call.caller, Caller::Background { .. });
         let voice = &self.voice;
         let mut running = lock(&self.running);
-        if let Some(running) = running.get(&id) {
+        if let Some(running) = running.get_mut(&id) {
+            if running.backgrounded.is_none() && backgrounded.is_some() {
+                running.backgrounded = backgrounded;
+                self.step_aside(call, backgrounded);
+            }
             if let Some(by) = stopping {
                 running.cancel.request(instant(by));
             }
@@ -186,7 +197,7 @@ impl Calls {
         if kept {
             limit.lift();
         }
-        let (before, ended) = self.order(call, tool.held);
+        let (before, ended) = self.order(call, tool.held, backgrounded);
         let job = Job {
             id,
             call: call.clone(),
@@ -202,7 +213,7 @@ impl Calls {
             mark: Some(mark),
             run,
         };
-        let entry = self.start(job, &call.tool, tool.moves, false);
+        let entry = self.start(job, &call.tool, tool.moves, false, backgrounded);
         running.insert(id, entry);
     }
 
@@ -217,7 +228,8 @@ impl Calls {
             if moved.lifted {
                 limit.lift();
             }
-            let (_, ended) = self.order(&moved.call, held);
+            let backgrounded = moved.backgrounded;
+            let (_, ended) = self.order(&moved.call, held, backgrounded);
             let job = Job {
                 id: moved.id,
                 call: moved.call.clone(),
@@ -233,39 +245,70 @@ impl Calls {
                 mark: None,
                 run,
             };
-            let entry = self.start(job, &moved.call.tool, true, true);
+            let entry = self.start(job, &moved.call.tool, true, true, backgrounded);
             running.insert(moved.id, entry);
         }
         self.moving.store(false, Ordering::SeqCst);
     }
 
-    /// What a call of a task runs after, and its own end: the task's later
-    /// calls wait on it unless its tool is `held`.
-    fn order(&self, call: &Call, held: bool) -> (Option<PipeReader>, Option<PipeWriter>) {
-        let Caller::Agent { task, .. } = &call.caller else {
-            return (None, None);
+    /// What a call of a task runs after, and its own end: the later calls of
+    /// its line wait on it unless its tool is `held` or it was started in the
+    /// background.
+    fn order(
+        &self,
+        call: &Call,
+        held: bool,
+        backgrounded: Option<u64>,
+    ) -> (Option<PipeReader>, Option<PipeWriter>) {
+        let (task, held) = match &call.caller {
+            Caller::Agent { task, .. } => (task, held),
+            Caller::Background { task, .. } => (task, true),
+            Caller::Program { .. } | Caller::Max { .. } => return (None, None),
         };
+        let line = (*task, backgrounded);
         let mut latest = lock(&self.latest);
         if held {
-            let before = latest.get(task).map(PipeReader::try_clone);
+            let before = latest.get(&line).map(PipeReader::try_clone);
             return (before.and_then(Result::ok), None);
         }
         match io::pipe() {
-            Ok((reader, writer)) => (latest.insert(*task, reader), Some(writer)),
+            Ok((reader, writer)) => (latest.insert(line, reader), Some(writer)),
             // Without a pipe it runs at once, unordered.
             Err(e) => {
                 eprintln!("the order of task {task}'s calls: {e}");
-                (latest.remove(task), None)
+                (latest.remove(&line), None)
             }
         }
     }
 
+    /// A round moved to the background: its line is no longer the one the
+    /// task's next call joins. Its first call to be heard of takes it all.
+    fn step_aside(&self, call: &Call, backgrounded: Option<u64>) {
+        let Some(task) = call.caller.task() else {
+            return;
+        };
+        let mut latest = lock(&self.latest);
+        if !latest.contains_key(&(task, backgrounded))
+            && let Some(end) = latest.remove(&(task, None))
+        {
+            latest.insert((task, backgrounded), end);
+        }
+    }
+
     /// Start a call's thread, under `running`'s lock.
-    fn start(&self, job: Job, tool: &str, moves: bool, begun: bool) -> Running {
+    fn start(
+        &self,
+        job: Job,
+        tool: &str,
+        moves: bool,
+        begun: bool,
+        backgrounded: Option<u64>,
+    ) -> Running {
         let entry = Running {
             tool: tool.to_string(),
             moves,
             begun,
+            backgrounded,
             cancel: job.cancel.clone(),
             limit: job.limit.clone(),
             moving: job.moving.clone(),
@@ -313,7 +356,7 @@ impl Calls {
     /// the new image to run. Otherwise why the limb stays, and nothing
     /// changes.
     pub fn move_out(&self) -> Result<Vec<Moving>, String> {
-        let threads: Vec<JoinHandle<Option<Moving>>> = {
+        let threads: Vec<_> = {
             let mut running = lock(&self.running);
             if self.shutting_down() {
                 return Err("it is shutting down".into());
@@ -331,13 +374,14 @@ impl Calls {
                 .values_mut()
                 .filter_map(|r| {
                     r.moving.now();
-                    r.thread.take()
+                    Some((r.backgrounded, r.thread.take()?))
                 })
                 .collect()
         };
         let mut moved = Vec::new();
-        for thread in threads {
-            if let Ok(Some(moving)) = thread.join() {
+        for (backgrounded, thread) in threads {
+            if let Ok(Some(mut moving)) = thread.join() {
+                moving.moved.backgrounded = backgrounded;
                 moved.push(moving);
             }
         }
@@ -442,6 +486,8 @@ fn run(job: Job, voice: &Voice, running: &Mutex<HashMap<CallId, Running>>) -> Op
                 dir,
                 set,
                 lifted: limit.is_lifted(),
+                // [`Calls::move_out`] says.
+                backgrounded: None,
                 fds: fds.iter().map(AsRawFd::as_raw_fd).collect(),
                 state,
             },

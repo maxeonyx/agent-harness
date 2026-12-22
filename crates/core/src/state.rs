@@ -323,6 +323,12 @@ impl CallRecord {
             .or(self.settled.as_ref())
             .map(|s| &s.outcome)
     }
+
+    /// The record that moved it to the background, the same for every call
+    /// moved with it.
+    fn moved_at(&self) -> Option<u64> {
+        self.backgrounded.map(|m| m.seq.n)
+    }
 }
 
 /// A call's stop under way ([`CallEvent::Stopping`]).
@@ -1404,8 +1410,8 @@ impl State {
     /// joins the scope the call opens (or, in records from before, the
     /// caller's own: [`crate::task::ADD_SIBLING`]), and it is a fork of the
     /// caller, a resume of a task the caller owned, or fresh in a role the
-    /// caller's own role starts. It is user-facing exactly when it is a chat
-    /// an `open_chat` call opens, and never standing.
+    /// caller's own role starts. It is user-facing only as a chat that a
+    /// task facing Max opens in the background, and never standing.
     fn creator(&self, by: CallId, created: &Created) -> Result<TaskId, Rejected> {
         let call = self.calls.get(&by).ok_or(Rejected::Unknown)?;
         if call.settled.is_some() {
@@ -1442,13 +1448,13 @@ impl State {
         };
         // A chat for Max is a fresh agent that one facing him opens, as
         // background work of its own, and nothing else an agent starts is.
-        let opens = call.call.tool == crate::task::OPEN_CHAT;
-        let chat = opens
+        let old = call.call.tool == crate::task::OPEN_CHAT;
+        let chat = (old || call.call.tool == crate::task::SPAWN)
             && matches!(call.call.caller, Caller::Background { .. })
             && matches!(created.origin, Origin::Fresh { .. })
             && self.faces_max(caller);
         let mode = match created.mode {
-            Mode::Autonomous => !opens,
+            Mode::Autonomous => !old,
             Mode::UserFacing => chat,
             Mode::Standing => false,
         };
@@ -3108,6 +3114,7 @@ impl State {
                 owner: Some(c.owner),
                 dir,
                 set,
+                backgrounded: c.moved_at(),
             };
             rows.insert(LimbKey::Call(*id), row);
         }
@@ -3879,7 +3886,7 @@ impl State {
             .filter(|c| whole || c.call.tool == RUN)
             .any(|c| {
                 c.settled.is_none()
-                    && (c.backgrounded.is_none() || c.backgrounded == record.backgrounded)
+                    && (c.backgrounded.is_none() || c.moved_at() == record.moved_at())
             })
     }
 
