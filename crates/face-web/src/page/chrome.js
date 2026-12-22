@@ -48,8 +48,8 @@ export function renderCorner() {
   shown.holdKind = hold?.kind ?? null;
   shown.holdUntil = hold?.until ?? null;
   shown.source = view.source ?? null;
-  shown.relaunch = view.relaunch ?? null;
   shown.superseded = view.superseded ?? null;
+  shown.faults = view.faults ?? null;
   shown.checking = can.checking;
 }
 const findButton = icon("find", "", "Find a chat (Ctrl+K or /)");

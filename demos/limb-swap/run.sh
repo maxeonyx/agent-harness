@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A limb moves onto a new build in its own process while it works. A
 # brain runs build A of harness-limb (a copy of this clone's release
-# build); a scripted chat starts a background `bash` (`sleep 30; echo
+# build, or of HARNESS_BUILD's); a scripted chat starts a background `bash` (`sleep 30; echo
 # finished`) and opens a headless tab. Then the brain is relaunched with
 # its limbs on build B, the same binary with one byte appended, so a
 # different build. The limb keeps its pid, its exe names B, its log says
@@ -16,10 +16,11 @@ dir=$repo/.drive.ignore/limb-swap-demo
 drive() { node dev/drive.mjs "$1" --brain limb-swap "${@:2}"; }
 trap 'drive down' EXIT
 drive down --wipe >/dev/null
-cargo build --locked -q --release --bins --example act
+bin=${HARNESS_BUILD:+$HARNESS_BUILD/bin}
+bin=${bin:-$(dev/build --here)}
 rm -rf "$dir" && mkdir -p "$dir/A" "$dir/B" "$dir/work"
-cp target/release/harness-limb "$dir/A/"
-cp target/release/harness-limb "$dir/B/" && printf '\0' >>"$dir/B/harness-limb"
+cp "$bin/harness-limb" "$dir/A/"
+cp "$bin/harness-limb" "$dir/B/" && printf '\0' >>"$dir/B/harness-limb"
 cp -r roles "$dir/roles"
 cat >"$dir/roles/swap.md" <<'EOF'
 ---

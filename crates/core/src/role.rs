@@ -98,7 +98,7 @@ pub struct Role {
     pub params: ValueId,
     /// The tool sets every agent in it holds, by name, in the order their
     /// tools are declared: `meta`, `web`, `config`, `workspace`, `shell`,
-    /// `browser`, `builds`, currently, or an instance of one (`browser:max`, see
+    /// `browser`, currently, or an instance of one (`browser:max`, see
     /// [`crate::limb::kind`]), at most one of each kind. Whether its agents
     /// work in a directory follows from them ([`Role::directory`]). Never
     /// [`crate::limb::MAX`], which facing Max adds.

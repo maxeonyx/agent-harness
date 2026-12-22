@@ -46,7 +46,7 @@ echo
 
 echo "== launch 2: the same database and limbs, nothing else"
 drive up "$model"
-demos/brain/done.sh "$port" "$chat"
+demos/brain/done.sh brain "$chat"
 until tail -c "+$from" "$at/brain.log" | grep -q 'the task is done'; do sleep 0.5; done
 sleep 0.5
 tail -c "+$from" "$at/brain.log"

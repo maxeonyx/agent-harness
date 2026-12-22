@@ -23,8 +23,9 @@
 //! FILE`, below the same reaper, on the same lock and socket.
 //!
 //! A brain going away is a link closing: it stops nothing. The limb exits
-//! only when it cannot exist (another instance holds its lock, or its
-//! socket or records cannot be opened), on a signal, or once no brain has
+//! only when it cannot go on (another instance holds its lock, its socket
+//! cannot be opened, or its records cannot be opened or written), on a
+//! signal, or once no brain has
 //! been linked for [`ABSENT`], and only once nothing it started is left:
 //! it stops every running call (`SIGTERM`,
 //! then `SIGKILL` at the deadline), waits for each to settle, and ends any
@@ -32,7 +33,7 @@
 //!
 //! A brain that holds more of the limb's records than its state does
 //! ([`harness_substrate::Restored`]) means the state was lost or restored
-//! from a backup. The limb then starts again as a new replica, closing
+//! from a backup. The limb then, as when it finds its records damaged, starts again as a new replica, closing
 //! every link, so the brain dials again and hears the new one. The brain
 //! says which instance each call was first sent to, so none runs twice.
 
@@ -546,10 +547,8 @@ impl Served {
         );
         self.instance.stop_all(SHUTDOWN);
         self.instance.join();
-        for suffix in ["", "-wal", "-shm"] {
-            let mut path = self.state.records().into_os_string();
-            path.push(suffix);
-            let _ = std::fs::remove_file(path);
+        for file in record_files(&self.state.records()) {
+            let _ = std::fs::remove_file(file);
         }
         self.instance = Arc::new(open(&self.state, self.limb, &self.events, self.sets)?);
         Ok(Applied::Fresh)
@@ -708,10 +707,42 @@ fn open(
         .map_err(|e| format!("{}: {e}", state.dir().display()))
 }
 
+/// Open the limb's records. Records a power cut damaged are moved aside, and
+/// the limb starts again as a new replica: the brain holds all but the last
+/// moments of them, and settles the calls those would have.
 fn open_log(state: &State) -> Result<Log<Harness, Store>, String> {
     let records = state.records();
-    let store = Store::open(&records).map_err(|e| format!("{}: {e}", records.display()))?;
-    Log::open(store.replica(), store).map_err(|e| format!("{}: {e}", records.display()))
+    let open = || {
+        let store = Store::open(&records)?;
+        Log::open(store.replica(), store)
+    };
+    let failed = |e: harness_store::Error| format!("{}: {e}", records.display());
+    match open() {
+        Err(e) if e.damaged() => {
+            eprintln!(
+                "harness-limb: {}, so it starts again as a new replica; what is left of them is \
+                 beside it, in `*.damaged`",
+                failed(e)
+            );
+            for file in record_files(&records) {
+                let mut aside = file.clone().into_os_string();
+                aside.push(".damaged");
+                let _ = std::fs::rename(file, aside);
+            }
+            open().map_err(failed)
+        }
+        opened => opened.map_err(failed),
+    }
+}
+
+/// The files that hold a limb's records: the database and SQLite's own two
+/// beside it.
+fn record_files(records: &Path) -> [PathBuf; 3] {
+    ["", "-wal", "-shm"].map(|suffix| {
+        let mut path = records.as_os_str().to_owned();
+        path.push(suffix);
+        path.into()
+    })
 }
 
 /// Read what a connection ships until it closes. Detached.

@@ -147,9 +147,7 @@ pub struct Change {
     /// It is news for a context that embodies an earlier version: it wakes
     /// the task as Max's words do, rather than riding on its next request.
     /// The limb decides, as the owner of what the change means. A file a
-    /// sibling wrote is not news, or every edit would wake every reader;
-    /// the brain going back from the build a session relaunched it onto is,
-    /// since that session waits to be told whether it took.
+    /// sibling wrote is not news, or every edit would wake every reader.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wakes: bool,
 }

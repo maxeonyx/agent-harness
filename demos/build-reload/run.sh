@@ -12,16 +12,15 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 node dev/drive.mjs down --brain build-reload --wipe
 node dev/drive.mjs up --brain build-reload
-unit=$(systemctl --user list-units --plain --no-legend 'harness-drive-build-reload-*' | awk '{print $1}')
 
 page=crates/face-web/src/page/sheet.js
 cp "$page" .drive.ignore/build-reload/sheet.js
 trap 'cp .drive.ignore/build-reload/sheet.js "$page"' EXIT
-(sleep 25 && echo '// a new build' >>"$page" && systemctl --user restart "$unit" && echo "== sheet.js changed on disk and the brain restarted") &
+(sleep 25 && echo '// a new build' >>"$page" && node dev/drive.mjs up --brain build-reload && echo "== sheet.js changed on disk and the brain restarted") &
 
 state='JSON.stringify({ build: document.querySelector("script[type=module]").src.split("/")[4], card: location.hash, box: document.querySelector(".compose textarea")?.value ?? null, focused: document.activeElement?.tagName })'
 node dev/drive.mjs page --brain build-reload \
-  chat orchestrator "Say hello" reply sleep 2000 \
+  chat Orchestrator "Say hello" reply sleep 2000 \
   eval "sessionStorage.setItem('firstBuild', document.querySelector('script[type=module]').src.split('/')[4]); $state" \
   type ".compose textarea" "half a thought" eval "$state" \
   sleep 35000 eval "$state" \

@@ -129,6 +129,12 @@ function textAt(url, what) {
   texts.set(url, m);
   return m;
 }
+// Its agent has not read its mandate yet: no request has gone out, so its
+// context ends where its first leg began.
+export function unbegun(t) {
+  const legs = legsOf(t.id)?.legs ?? [];
+  return !isDone(t) && (!t.head || (legs.length === 1 && legs[0].began === "start" && legs[0].first === t.head));
+}
 // A task's mandate.
 export const mandateOf = (id) => textAt(`/mandate/${id}/${byId[id].mandate}`, `the mandate of task ${id}`);
 // A call's input, as JSON text.

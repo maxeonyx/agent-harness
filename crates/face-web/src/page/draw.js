@@ -1,4 +1,4 @@
-import { $, el, set, svgEl, when, windowSize } from "./base.js";
+import { $, el, set, svgEl, windowSize } from "./base.js";
 import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, ROLE, session, STATES } from "./blobs.js";
@@ -582,16 +582,15 @@ function gearOf(R) {
 }
 
 // Why a task is stuck, while it matters: a place it starts in that could
-// not be made, or its last turn not responding.
+// not be made, the account held, or its last turn not responding.
 export function trouble(t) {
   const failed = t.waiting?.kind === "starting" ? t.waiting.failed || [] : [];
   if (failed.length) return `${failed.map((f) => `Couldn't make ${f.limb}: ${f.why}.`).join(" ")} The harness keeps trying: abandon it, or start again elsewhere.`;
-  const x = t.trouble;
-  if (!x || isDone(t)) return null;
-  if (x.until != null) return past(x.until) ? null : `Limited until ${when(x.until)}`;
-  if (!t.failures) return null;
+  const { cls, text } = look(t), x = t.trouble;
+  if (cls === "stuck") return text;
+  if (!x || !t.failures || isDone(t)) return null;
   const times = t.failures === 1 ? "once" : `${t.failures} times in a row`;
-  const next = x.retry == null ? "" : ` Trying again at ${new Date(x.retry).toLocaleTimeString([], { hour12: false })}.`;
+  const next = x.retry == null || past(x.retry) ? "" : ` Trying again at ${new Date(x.retry).toLocaleTimeString([], { hour12: false })}.`;
   return `Waiting on the provider: it failed ${times}, last with ${x.text}.${next}`;
 }
 

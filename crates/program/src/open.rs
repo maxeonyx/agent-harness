@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use harness_core::call::{Call, Caller, Outcome};
+use harness_core::call::{Call, Caller};
 use harness_core::context::EntryId;
 use harness_core::id::{CallId, LimbId, TaskId};
 use harness_core::limb::{Audience, TEXT, Tool, ToolSet};
@@ -329,10 +329,7 @@ pub fn output(
     let outcome = (record.outcome()).ok_or(format!("`{label}` is still running"))?;
     let mut said = carried(state, values, "[harness] The", call).into_iter();
     let head = said.next().unwrap_or_default();
-    let kept = match outcome {
-        Outcome::Completed(o) | Outcome::Failed(o) => o.full.and_then(read),
-        _ => None,
-    };
+    let kept = outcome.seen().and_then(|o| o.full).and_then(read);
     // What isn't text, such as an image, comes as it is.
     let (texts, others): (Vec<Value>, Vec<Value>) = said
         .filter_map(|b| serde_json::from_str::<Value>(&b).ok())

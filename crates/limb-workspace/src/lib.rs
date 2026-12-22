@@ -68,6 +68,7 @@
 pub mod config;
 mod files;
 mod git;
+mod keyring;
 mod record;
 mod shell;
 mod tools;

@@ -1,5 +1,5 @@
 //! `harness-limb`: the limb, one process per brain, machine and user, with
-//! every tool set this build has; and relaunching a brain by hand:
+//! every tool set this build has; and relaunching its brain ([`relaunch`]):
 //!
 //!   harness-limb attach [--existing] LIMB   reach the limb, starting it (harness_limb)
 //!   harness-limb serve LIMB                 the limb itself, as attach starts it
@@ -7,14 +7,15 @@
 //!   harness-limb relaunch UNIT TARGET [--one-way] [-- HARNESS-BRAIN-ARG...]
 //!   harness-limb start UNIT HARNESS-BRAIN ARG...   durably, see relaunch::start
 //!
-//! `relaunch` runs as the `relaunch` tool does, saying each step on stderr,
-//! and exits 0 once the new build has opened and outlived its window, 1
+//! `relaunch` says each step on stderr, how it ended last, and exits 0 once the new build has opened and outlived its window, 1
 //! otherwise. After `--`, the new build's command line, as
 //! `relaunch::Asked::args` takes it; without, the running brain's.
 use std::process::ExitCode;
 
 use harness_limb::{Kind, carries_nothing};
-use harness_limb_builds::relaunch::{self, Asked, Ended};
+
+mod relaunch;
+use relaunch::{Asked, Ended};
 
 /// Every kind of tool set a limb of this build can offer.
 const SETS: &[Kind] = &[
@@ -36,11 +37,6 @@ const SETS: &[Kind] = &[
     Kind {
         name: harness_limb_github::SET,
         open: harness_limb_github::open,
-        check: carries_nothing,
-    },
-    Kind {
-        name: harness_limb_builds::SET,
-        open: harness_limb_builds::open,
         check: carries_nothing,
     },
     Kind {
@@ -68,7 +64,7 @@ fn main() -> ExitCode {
                 one_way,
                 args: brain_args.map(|a| a.iter().map(|s| s.to_string()).collect()),
             };
-            let ended = relaunch::relaunch(unit, &asked, None, &say);
+            let ended = relaunch::relaunch(unit, &asked, &say);
             say(&format!("{}: {}", ended.stage(), ended.words()));
             Ok(match ended {
                 Ended::Opened(_) => ExitCode::SUCCESS,
@@ -77,7 +73,7 @@ fn main() -> ExitCode {
         }
         ["start", unit, argv @ ..] if !argv.is_empty() => {
             let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-            relaunch::start(unit, &argv, &argv, None).map(|()| ExitCode::SUCCESS)
+            relaunch::start(unit, &argv, &argv).map(|()| ExitCode::SUCCESS)
         }
         ["relaunch" | "start", ..] => Err(USAGE.into()),
         _ => return harness_limb::main(&args, SETS),

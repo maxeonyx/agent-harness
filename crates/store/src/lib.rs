@@ -27,8 +27,7 @@
 //! each), so the batch is put back whole on load. Values sit apart from the
 //! records, so the large bytes (prompts, messages, tool output) are stored
 //! once and never sit in the rows a load reads. A dropped record leaves its
-//! values in place: collecting values is not built, and
-//! `examples/values.rs` counts what it would free.
+//! values in place: collecting values is not built.
 //!
 //! # Seeds
 //!
@@ -600,6 +599,21 @@ impl Error {
             e.sqlite_error_code(),
             Some(ErrorCode::DiskFull | ErrorCode::DatabaseBusy)
         ) || e.sqlite_error().is_some_and(|e| e.extended_code == SQLITE_IOERR_SHMSIZE))
+    }
+
+    /// Whether the file itself no longer holds what a store wrote, as a power
+    /// cut can leave it: opening it again fails the same way.
+    pub fn damaged(&self) -> bool {
+        match self {
+            Error::Sqlite(e) => matches!(
+                e.sqlite_error_code(),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+            ),
+            Error::Json(_) | Error::Corrupt(_) | Error::Missing(_) => true,
+            Error::Entropy(_) | Error::Version { .. } | Error::Seed(..) | Error::Mismatched(_) => {
+                false
+            }
+        }
     }
 }
 

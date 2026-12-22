@@ -1,6 +1,6 @@
 import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
-import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy } from "./map.js";
+import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, unbegun } from "./map.js";
 import { chipDot, dress, trouble } from "./draw.js";
 import { flight } from "./camera.js";
 import { go } from "./card.js";
@@ -351,7 +351,7 @@ export async function renderLog(t) {
   if (blobTask !== t.id) showBlob(t);
   // Not read yet, it opens with its mandate, which is not on its row: the
   // log is drawn once that has come, so it never grows under Max.
-  const mandate = !t.head && mandateOf(t.id);
+  const mandate = unbegun(t) && mandateOf(t.id);
   if (mandate && mandate.text === undefined) return mandate.ready.then(() => mandate.text !== undefined && byId[t.id] && renderLog(byId[t.id]));
   const seen = t.head;
   if (s.seen !== seen) {
@@ -583,7 +583,7 @@ function entry(s, into, e, t, before, only) {
       if (run && run.by !== who.by) run = null;
       if (b.type === "tool_result") {
         if (only === "words") return;
-        result(s, b, who.stopped, e);
+        result(s, b, who.stopped, e, who.whole);
         const r = who.run && s.rows.get(b.tool_use_id);
         if (r) tell(theLog(), r, who.run);
         return;
@@ -933,13 +933,15 @@ export function toolRow(s, b, t) {
   const summary = typeof said === "string" ? said : "";
   // Opened: its input, then what came of it as far as it has come.
   const tool = b.name === "background" ? input.tool : b.name;
-  const r = { b, tool, inner, agents: b.agents, results: new Map(), open: new Set(), found: null, live: null, res: null, v: 0, ran: null, list: null, following: false };
+  const r = { b, tool, inner, agents: b.agents, results: new Map(), open: new Set(), found: null, live: null, res: null, whole: null, v: 0, ran: null, list: null, following: false };
   const row = r.row = foldRow(name, summary, gist(inner), () => [
     readable(unsummarised(input, b.name === "background")), ...(r.found ? [r.found()] : []), ...(r.ran ? [calls()] : []), ...(r.live ? [r.live] : []), ...(r.res?.() ?? []),
   ]);
   // A program's calls, between it and its result, let go as it closes.
   const calls = () => { if (!r.list) r.list = ranList(theLog(), r, t); r.list.read(); return r.list.el; };
   if (tool === "run") { const open = row.open; row.open = (on) => { open(on); if (!on) r.list = null; }; }
+  const opened = row.open;
+  row.open = (on) => { opened(on); if (on && r.whole) drawWhole(theLog(), r); };
   const line = $(".line", row);
   // A compaction call has no result: the context it would go to is gone.
   const compact = b.name.startsWith("compact");
@@ -1147,16 +1149,18 @@ async function moveBack(to) {
 }
 
 // How a call ended, on its row: stopped on request is quiet, not a failure.
+// Background work may be running still.
 export function ended(row, how) {
   const st = $(".st", row);
   st.className = `st${how === "failed" ? " bad" : ""}`;
-  st.textContent = { completed: "✓", stopped: "Stopped" }[how] ?? "Failed";
+  st.textContent = { completed: "✓", stopped: "Stopped", running: "Running" }[how] ?? "Failed";
   // Its output stays open as far as it got, but no longer as live.
   row.classList.replace("live", "watched");
 }
 // A tool use's result, from entry `e`, shown in its row: again, if a move
-// back drew it anew, or Max asked for all of it.
-export function result(s, b, stopped, e) {
+// back drew it anew, or Max asked for all of it. `whole` is the value that
+// holds all it returned, if this is a cut of it.
+export function result(s, b, stopped, e, whole) {
   const r = s.rows.get(b.tool_use_id);
   if (!r) return;
   // A result drawn again (a move back, Show all) replaces the one before.
@@ -1165,6 +1169,7 @@ export function result(s, b, stopped, e) {
   const watched = r.live !== null;
   r.row.classList.remove("live", "watched");
   r.live = null;
+  r.whole = whole ?? null;
   const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.type === "text" ? x.text : `[${x.type}]`).join("\n");
   const failed = b.is_error && !stopped;
   ended(r.row, stopped ? "stopped" : failed ? "failed" : "completed");
@@ -1189,6 +1194,31 @@ export function result(s, b, stopped, e) {
     };
   }
   r.row.open(!watched && r.row.classList.contains("expanded"));
+}
+// All that the call of `r` returned, in place of the cut of it its agent was
+// shown, read as its line is opened and let go as it closes. More than
+// DRAWN bytes would hold the page up: a link opens them on their own.
+const DRAWN = 1 << 20;
+async function drawWhole(s, r) {
+  const url = `/value/${r.whole}`, stop = new AbortController();
+  const shown = () => r.row.classList.contains("expanded") && $(":scope > .detail > div.res", r.row);
+  const cut = shown();
+  if (!cut) return;
+  const got = await fetch(url, { cache: "no-store", signal: AbortSignal.any([s.abort.signal, stop.signal]) })
+    .then(async (a) => {
+      if (!a.ok) throw new Error(`HTTP ${a.status}`);
+      // A proxy that compresses says no length.
+      const bytes = +a.headers.get("content-length"), text = bytes > DRAWN ? null : await a.text();
+      if (text !== null && text.length <= DRAWN) return el("div", "io res", text);
+      stop.abort();
+      const open = el("a", "res", `Open all of it (${size(bytes || text.length)})`);
+      open.href = url; open.target = "_blank"; open.rel = "noopener";
+      return open;
+    })
+    .catch((err) => { if (!s.abort.signal.aborted) fail("loading all a call returned", err); return null; });
+  if (!got || shown() !== cut) return;
+  if (cut.classList.contains("err")) got.classList.add("err");
+  keep(() => got.tagName === "A" ? cut.after(got) : cut.replaceWith(got));
 }
 // The names of the members a spawn's input starts: its forks, resumes and
 // fresh agents by role, or, in a record from before, its one list of tasks.
@@ -1290,7 +1320,7 @@ function renderTail(s, t) {
   }
   // Sent from this tab, and not yet taken by a brain.
   for (const p of sending(t.id)) parts.push([JSON.stringify(["unsent", p]), () => said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words")]);
-  if (!t.head && !isDone(t)) parts.push([`unread ${!!t.owner}`, () => t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words")]);
+  if (unbegun(t)) parts.push([`unread ${!!t.owner}`, () => t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words")]);
   const bad = trouble(t);
   if (bad) parts.push([`trouble ${bad}`, () => el("div", "entry card ended", bad)]);
   const o = t.outcome;
@@ -1312,6 +1342,11 @@ function showCalls(s, t) {
   for (const c of detailOf(t.id).settled) {
     const r = s.rows.get(c.use);
     if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
+  }
+  // Background work's row answers at once: it says how the work itself goes.
+  for (const w of t.work ?? []) {
+    const r = w.use && s.rows.get(w.use);
+    if (r) ended(r.row, w.running ? "running" : w.failed ? "failed" : w.stopped ? "stopped" : "completed");
   }
 }
 
@@ -1423,8 +1458,13 @@ function point(ball) {
   aim(blobBox, ball === null ? null : actions.find((a) => a.ball === ball)?.label ?? null);
   if (blobBox) blobs.hover(blobBox, ball);
 }
-panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(e)); });
-panel.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") point(null); });
+// Where the mouse is over the card, or null: a scroll moves the blob under a
+// mouse that is still, so what it is on is looked for again as one ends,
+// in that frame's turn, once the blob is where the scroll left it.
+let mouse = null;
+panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(mouse = e)); });
+panel.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") point(mouse = null); });
+scrollEl.addEventListener("scrollend", () => requestAnimationFrame(() => { if (mouse) point(ballAt(mouse)); }));
 // How small the scroll has docked the blob (`card.css`), so its controls
 // stay big enough to read: the share of the scroll's last 72 px in view.
 const docking = CSS.supports("animation-timeline: scroll()") && new IntersectionObserver(([e]) => blobSession.scaled(96 / 128 + e.intersectionRatio * (1 - 96 / 128)),

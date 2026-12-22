@@ -310,7 +310,8 @@ fn decide(
             .map_err(|why| vec![format!("the state refuses its launch: {why:?}")])?;
         state.todo(now());
         let value = |id| decider.storage().value(id).ok().flatten();
-        harness_face_web::rows(&state, &value, &[], crate::SOURCE);
+        harness_face_web::tasks(&state, &value, |_| true);
+        harness_face_web::chrome(&state, &value, &[], crate::SOURCE);
         let whys = loaded(&state, opening.roles());
         match whys.is_empty() {
             true => Ok(opening),

@@ -526,12 +526,12 @@ function state(t) {
     held: () => "paused",
     parked: () => "parked",
     limited: () => `limited until ${clock(w.until)}`,
-    listening: () => "its turn ended, and its background work runs",
+    listening: () => t.mode === "standing" ? "its turn ended, and it waits to be woken" : "its turn ended, and its background work runs",
   }[w.kind]?.() ?? `waiting on ${w.kind ?? "nothing it names"}`;
   return `${why}${since}${t.trouble ? ` (trouble: ${JSON.stringify(t.trouble)})` : ""}`;
 }
 
-// Until the chat waits on Max or is done. Trouble, a failure, or a limb
+// Until the chat waits on Max, or for a word if it stands, or is done. Trouble, a failure, or a limb
 // that cannot start fails it at once.
 async function settle(brain, id) {
   const deadline = Date.now() + timeout;
@@ -540,7 +540,8 @@ async function settle(brain, id) {
     noTrouble(brain);
     const failed = t.trouble || t.outcome?.kind === "failed" || t.waiting?.failed?.length > 0;
     if (failed) fail(`${id}: ${state(t)}`);
-    if (t.waiting?.kind === "max" || t.waiting?.kind === "done") return t;
+    const kind = t.waiting?.kind;
+    if (kind === "max" || kind === "done" || (kind === "listening" && t.mode === "standing")) return t;
     if (Date.now() > deadline) fail(`waited ${timeout / 1000} s for ${id} to settle: ${state(t)}`);
     await sleep(200);
   }
