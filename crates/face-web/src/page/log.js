@@ -4,7 +4,7 @@ import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, u
 import { chipDot, dress, trouble } from "./draw.js";
 import { flight } from "./camera.js";
 import { go } from "./card.js";
-import { dictate, editMessage, micOn, modelName, notice, readOnly, say, sending, takeBack } from "./compose.js";
+import { dictate, editMessage, inform, micOn, modelName, notice, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
 import { hoverable } from "./hover.js";
 import { controlsOf, halt } from "./actions.js";
@@ -213,7 +213,7 @@ function nearestGap(of) {
   const v = scrollEl.getBoundingClientRect();
   let best = null, far = NEAR * v.height;
   for (const p of of.parts) {
-    if (!p.el) continue;
+    if (!p.el?.isConnected) continue; // nor one in a page since dropped
     const r = p.el.getBoundingClientRect(), off = Math.max(0, r.top - v.bottom, v.top - r.bottom);
     if (off <= far) { best = p; far = off; }
   }
@@ -245,7 +245,10 @@ async function readInto(s, g) {
   const q = down ? `after=${above.entries[above.entries.length - 1].id}&limit=${limit}`
     : next === null ? `limit=${limit}` : `before=${next}&limit=${limit}`;
   const got = await readRange(s, of.head, q);
-  if (!got || logState !== s || !of.parts.includes(g)) return false;
+  if (!got || logState !== s) return false;
+  // While it was read, the gap joined another (`drop`) or was drawn in
+  // (`reach`): what is near now is read next.
+  if (!of.parts.includes(g)) return true;
   // What it answered, within the gap, cut to whole turns: from the gap's
   // start or a turn's, up to the gap's end or a turn's.
   const a = Math.max(got.at, g.from), b = Math.min(got.at + got.entries.length, g.to);
@@ -417,8 +420,8 @@ async function land(s, t, at) {
     const place = await getJson(`/place/${s.id}/${at}`, `finding ${at} in the chat`, null, { cache: "no-store", signal: s.abort.signal });
     if (logState !== s) return;
     if (!place) return say("That place in the chat could not be looked up: open the link again to retry", true);
-    if (!place.entry) return say("The link names a place this chat does not have, so it opened at its end", true);
-    if (!place.through) say("The link names a place in another version of this chat: this is where that version parts from this one", true);
+    if (!place.entry) return inform("The link names a place this chat does not have, so it opened at its end");
+    if (!place.through) inform("The link names a place in another version of this chat: this is where that version parts from this one");
     const slow = setTimeout(() => notice("Going to that place in the chat…"), 500);
     found = await reach(s, place.through ?? [], place.entry);
     clearTimeout(slow);
@@ -472,7 +475,7 @@ async function readAround(s, of, id, limit) {
   const path = s.path, got = await readRange(s, of.head, `around=${id}&limit=${limit}`);
   if (!got || logState !== s || s.path !== path || (of.d === s && of !== s.live)) return null;
   // Another version's that shares nothing with the context.
-  if (got.around === undefined) { say("That place is in a version of this chat that nothing here follows from", true); return null; }
+  if (got.around === undefined) { inform("That place is in a version of this chat that nothing here follows from"); return null; }
   const at = (j) => got.entries[j - got.at], end = got.at + got.entries.length;
   const k = at(got.around).id === id ? got.around : Math.min(got.around + 1, end - 1);
   const g = of.parts.find((p) => p.el && p.from <= k && k < p.to);

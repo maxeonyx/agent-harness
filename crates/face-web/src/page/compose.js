@@ -583,18 +583,25 @@ function press() {
 // wrong clears itself on his next edit, or after a while, and reaches the
 // brain's log, so what he saw can be read there whole. A state that `lasts`
 // is no error of the page's: it isn't logged, and whoever said it clears it.
-let unsay = 0;
 export const say = (text, bad, lasts) => {
+  if (bad && !lasts) report("showing Max", text);
+  show(text, bad, lasts);
+};
+// Why what he asked for can't be, where nothing went wrong: his words came
+// too late, or a link names nothing. Shown the same, and no error, so not
+// logged.
+export const inform = (text) => show(text, true);
+let unsay = 0;
+function show(text, bad, lasts) {
   const s = $(".status", compose);
   // Progress, which only a hover shows, doesn't hide what went wrong.
   if (text && !bad && s?.classList.contains("bad")) return;
   clearTimeout(unsay);
-  if (bad && !lasts) report("showing Max", text);
   if (bad && (!s || panel.hidden)) return notice(text);
   if (!s) return;
   s.textContent = bad ? text : ""; s.title = text; s.className = `status${bad ? " bad" : ""}`;
   if (bad && !lasts) unsay = setTimeout(() => say(""), 10000);
-};
+}
 // Words over all of the page, until he taps them, a while has passed or `""`
 // takes them away: what went wrong with no card open to say it in, or that a
 // link is on its way.
@@ -627,7 +634,7 @@ async function submit() {
   if (!t) return startNew(text, files);
   say("");
   const continues = isDone(t);
-  if (continues && !text.trim()) return say("Write something to go with what is attached", true);
+  if (continues && !text.trim()) return inform("Write something to go with what is attached");
   // An edit of the first message gives the chat a new mandate, which is text.
   const at = view.drafts.find((d) => d.id === draftOf(key))?.at ?? editing.get(draftOf(key));
   const root = at && t.head ? await rootOf(t.head) : null;
@@ -664,11 +671,11 @@ async function submit() {
   const held = rows.find((d) => d.id === draft && d.held);
   if (successor) {
     returnWords(key, successor.id, blocks);
-    return say("Another device sent this draft first: your words are a new draft, beside it", true);
+    return inform("Another device sent this draft first: your words are a new draft, beside it");
   }
   if (held) leaving.delete(draft);
   renderOthers();
-  if (held) return say(`Held, not heard: ${held.held}`, true);
+  if (held) return inform(`Not heard: ${held.held}`);
   renderComposeState(t);
 }
 // What is staged leaves the box as it is sent: what Max types while it

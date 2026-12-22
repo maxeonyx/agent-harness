@@ -7,7 +7,7 @@ import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
 import { dressWindow } from "./ground.js";
-import { buildCompose, dictation, renderComposeState, say, stopDictation } from "./compose.js";
+import { buildCompose, dictation, inform, renderComposeState, say, stopDictation } from "./compose.js";
 import { shown } from "./shown.svelte.js";
 import Bar from "./Bar.svelte";
 import { buildNew } from "./newchat.js";
@@ -167,7 +167,7 @@ const OPENS = 260;  // ms
 // to what is open.
 function missing() {
   history.replaceState(history.state, "", openId ? `#${openId}` : location.pathname);
-  say("There is no chat at that link", true);
+  inform("There is no chat at that link");
 }
 // A chat asked for before there is anything to show of it: given up if it
 // doesn't come once the brain is there to send it.

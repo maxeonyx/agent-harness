@@ -3,7 +3,7 @@ import { byId, view } from "./map.js";
 import { fit } from "./camera.js";
 import { drawMap } from "./draw.js";
 import { closeFind, closeMix, closeNode, findHere, go, NEW, openId, start } from "./card.js";
-import { compose, dictate, dictation, drafts, giveBack, newTuning, renderTune, say, takeWords } from "./compose.js";
+import { compose, dictate, dictation, drafts, giveBack, inform, newTuning, renderTune, say, takeWords } from "./compose.js";
 import { can } from "./tab.js";
 
 // ─── A new chat, in Max's own scope ───────────────────────────────────────
@@ -70,7 +70,7 @@ export async function startNew(text, files) {
   const role = newRole();
   if (!role) return say("This brain has no roles", true);
   if (role.workdir && !view.local) return say("This brain has no limb on its machine", true);
-  if (!text.trim()) return say("Write what it is for", true);
+  if (!text.trim()) return inform("Write what it is for");
   takeWords(NEW);
   const workdir = role.workdir ? { limb: view.local, dir: "~" } : undefined;
   const fresh = { Fresh: { role: role.id, workdir } };
