@@ -1,111 +1,96 @@
 #!/usr/bin/env bash
-# A relaunch that leaves the fold alone opens from the seed the build
-# before wrote, by fold id; one that changes the fold folds every record.
+# A build that folds as the build before it did opens from that build's
+# seed; one whose fold differs in any way folds every record.
 #
 #   demos/fold-id/run.sh
 #
-# A throwaway long-lived brain (`dev/serve`, unit harness-fold-demo, port
-# 4395, the scripted model, signed out: its own database as its login)
-# runs this clone's HEAD, from a scratch clone of a scratch upstream whose
-# main is that commit (demos/scratch-upstream.sh). A scripted chat gives it
-# some records. Then its builds limb (`harness-limb relaunch`) relaunches
-# it twice, each onto a commit made on top of main and merged into it:
+# Three builds of this clone's HEAD, made here in a scratch clone: HEAD
+# itself, HEAD with a comment more in the page, and HEAD with a comment more
+# in `crates/core`. One test brain (scripted model) runs each in turn on the
+# same database:
 #
-# 1. one that changes only the page (a comment in base.js). Watch: the
-#    candidate's `fold:` line says it opened from the seed of the same
-#    fold id the brain before wrote its seeds with, folding only the
-#    records after it, and the rehearsal's `--check` on the copy compares
-#    that seed with a full fold;
-# 2. one that changes `crates/core` (a comment in build.rs). Watch: a new
-#    fold id, and the candidate folds every record, with no seed of it.
+# 1. HEAD, given a chat. It keeps a seed as it stops.
+# 2. The page's: it opens from HEAD's seed, folding nothing, though it is
+#    another build. The chat goes on, and an audit says its state is what
+#    its records give.
+# 3. HEAD again: it opens from the page build's seed, so going back is as
+#    quick.
+# 4. The core's: another fold, so it folds every record, and says so.
+# 5. HEAD again: HEAD's seed was kept for it, and it folds only the records
+#    since.
 #
-# Each relaunch rehearses (a few minutes) and watches the opened build for
-# 3 minutes, and each new commit takes a release build from the store
-# (dev/build). About 15 minutes after the builds, all of it free. The end,
-# or Ctrl-C, retires the brain, its unit, its limbs and its state.
+# About 10 minutes, nearly all of it the three builds (debug, through the
+# machine's compiler cache). It uses no build store and no installed brain.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$repo"
-name=fold-demo port=4395
-unit=harness-$name.service
-home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
-data=$home/$name
-units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-state=${XDG_STATE_HOME:-$HOME/.local/state}/harness/limbs
 work=$repo/demos/fold-id/.work.ignore
-step() { printf '\n== %s\n' "$*"; }
-stamp() { while IFS= read -r line; do printf '%s  %s\n' "$(date +%T)" "$line"; done; }
-source "$repo/demos/scratch-upstream.sh"
+at=.drive.ignore/fold-id
+drive() { node dev/drive.mjs "$1" --brain fold-id "${@:2}"; }
+fail() { echo "FAIL: $*"; exit 1; }
+trap 'drive down --wipe >/dev/null; rm -rf "$work"' EXIT
+rm -rf "$work"
+mkdir -p "$work/dir"
+git clone -q "$repo" "$work/clone"
 
-[[ ! -e $data ]] || { echo "$data exists: a run before didn't clean up; retire $name first" >&2; exit 1; }
-[[ -z $(ss -Hltn "sport = :$port") ]] || { echo "something already listens on port $port" >&2; exit 1; }
-
-retire() {
-    step "retire $name: its unit, its limbs and its state"
-    # Its limbs outlive the brain, as any brain's do: each is
-    # `harness-limb serve|attach REPLICA.…`, REPLICA the brain's own.
-    local replica=
-    [[ -f $data/brain.sqlite ]] && replica=$(sqlite3 -readonly "$data/brain.sqlite" "SELECT replica FROM meta")
-    if [[ -e $units/$unit ]]; then systemctl --user disable --now --quiet "$unit"; fi
-    if [[ -n $replica ]]; then
-        for pid in $(ps -eo pid=,args= | awk -v r="$replica." '$2 ~ /harness-limb$/ && index($4, r) == 1 {print $1}'); do
-            kill "$pid" || echo "limb process $pid had already ended"
-        done
-        rm -rf "$state/$replica".*
-    fi
-    rm -f "$units/$unit"
-    systemctl --user daemon-reload
-    [[ -z ${builder:-} ]] || scratch_end
-    rm -rf "$data" "$work" ".drive.ignore/$name"
+# The build of the scratch clone's tree as it is, in $work/$1.
+build() {
+    echo "building $1"
+    (cd "$work/clone" && nice -n 19 cargo build -q --locked --workspace --bins --example act)
+    mkdir -p "$work/$1/bin"
+    cp "$work/clone/target/debug/"{harness-brain,harness-limb,examples/act} "$work/$1/bin/"
+    cp -r roles "$work/$1/roles"
 }
-trap retire EXIT
-trap "exit 1" INT TERM
+build head
+echo "// Demo: a page-only change." >>"$work/clone/crates/face-web/src/page/base.js"
+build page
+git -C "$work/clone" checkout -q .
+echo "// Demo: a change to the fold." >>"$work/clone/crates/core/src/build.rs"
+build core
 
-mkdir -p "$work/ws" ".drive.ignore/$name"
-scratch_upstream
-base=$(git -C "$work/clone" rev-parse --short=12 HEAD)
-step "serve $name from $base"
-"$work/clone/dev/serve" "$name" "$port" --model scripted --login "$data/brain.sqlite"
-# `drive settle` reads a brain's port from here.
-echo "$port" > ".drive.ignore/$name/port"
-drive() { node dev/drive.mjs "$1" --brain "$name" "${@:2}"; }
-journal() { journalctl --user -u "$unit" --since "$1" --no-pager -o short-iso; }
-cp "$data/build/bin/act" "$work/act"
-cp "$data/build/bin/harness-limb" "$work/harness-limb"
-
-# Commit on top of main the change the sed script $2 makes to the file $1,
-# with the message $3, and make it main; print the commit.
-merge() {
-    git -C "$work/clone" checkout -q main
-    sed -i "$2" "$work/clone/$1"
-    git -C "$work/clone" commit -q -am "$3"
-    git -C "$work/clone" push -q origin main
-    git -C "$work/clone" rev-parse --short=12 HEAD
+# Start the build $1 on the brain's database, and check its `fold:` line
+# says $2.
+starts() {
+    drive up --build "$work/$1" >/dev/null
+    local line
+    line=$(grep '^fold: ' "$at/brain.log" | tail -1)
+    echo "$1: $line"
+    [[ $line == "fold: $2"* ]] || fail "$1 did not start with: $2"
+    fold=${line##* }
 }
-# Relaunch onto $1 with the running build's limb, and print what the
-# rehearsal's check and the candidate said of their folds.
-relaunch() {
-    local since
-    since=$(date '+%F %T')
-    "$work/harness-limb" relaunch "$unit" "$1" 2>&1 | stamp | cut -c1-220
-    step "what the brain's unit logged of its folds"
-    journal "$since" | grep -E "harness-brain [0-9a-f]{12}$|fold:" | cut -c1-220
+turn() {
+    drive say "$chat" "say $1" >/dev/null
+    drive settle "$chat" >/dev/null
 }
 
-step "some records: a scripted chat"
-for words in "hello" "tool bash {\"command\": \"echo some records\", \"summary\": \"say something\"}"; do
-    chat=$("$work/act" "$port" chat engineer "$work/ws" "$words")
-    drive settle "${chat##* }" --timeout 120 >/dev/null
-done
-echo "records: $(sqlite3 -readonly "$data/brain.sqlite" "SELECT count(*) FROM record")"
-echo "seeds: $(sqlite3 -readonly "$data/brain.sqlite" "SELECT group_concat(n || ' of ' || build, ', ') FROM seed")"
+echo "== 1. HEAD, given a chat"
+starts head "folded all 0 records, with no seed,"
+own=$fold
+chat=$(drive chat chat "$work/dir" "say Hello, fold.")
+drive settle "$chat" >/dev/null
+drive down >/dev/null
 
-step "1. onto a commit that changes only the page"
-page=$(merge crates/face-web/src/page/base.js '$a // demo: a page-only change' "demo: a page-only change")
-relaunch "$page"
+echo "== 2. a build that changes only the page"
+starts page "opened from the seed at "
+[[ $fold == "$own" ]] || fail "a page-only change made another fold id"
+turn "A turn on the page's build."
+"$work/page/bin/harness-brain" --audit "$at/brain.sqlite"
+drive down >/dev/null
 
-step "2. onto a commit that changes crates/core"
-core=$(merge crates/core/src/build.rs '$a // demo: a change to the fold' "demo: a change to the fold")
-relaunch "$core"
-echo "seeds: $(sqlite3 -readonly "$data/brain.sqlite" "SELECT group_concat(n || ' of ' || build, ', ') FROM seed")"
+echo "== 3. back to HEAD"
+starts head "opened from the seed at "
+turn "A turn on HEAD."
+drive down >/dev/null
+
+echo "== 4. a build that changes the fold"
+starts core "folded all "
+[[ $fold != "$own" ]] || fail "a change to crates/core kept the fold id"
+turn "A turn on another fold."
+drive down >/dev/null
+
+echo "== 5. back to HEAD"
+starts head "opened from the seed at "
+[[ $fold == "$own" ]] || fail "HEAD's fold id changed"
+(($(drive log "$chat" | grep -c "A turn on") >= 3)) || fail "the chat lost a turn"
+echo "Every build opened as its fold id says, and the chat kept every turn."

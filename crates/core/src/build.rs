@@ -144,7 +144,7 @@ impl FromStr for BuildId {
 
 /// The code a build folds records with: the digest of everything
 /// `harness-core` and `harness-store` are compiled from (`harness-inputs`
-/// says what), computed by the brain's build script.
+/// says what), and of how they were compiled, which the brain makes.
 ///
 /// **Concept.** Two builds with one fold id fold the same records to the
 /// same state, so a seed is keyed by it rather than by a [`BuildId`]: a
@@ -163,21 +163,12 @@ impl FromStr for BuildId {
 ///
 /// **Existing harnesses.** Bazel and Nix key an output by the digest of
 /// its inputs; here the output is the state a seed holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FoldId(pub Digest);
 
 impl fmt::Display for FoldId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
-    }
-}
-
-impl FromStr for FoldId {
-    type Err = ParseError;
-
-    fn from_str(text: &str) -> Result<FoldId, ParseError> {
-        text.parse().map(FoldId)
     }
 }
 

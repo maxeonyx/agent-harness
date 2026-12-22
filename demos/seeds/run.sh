@@ -14,6 +14,9 @@
 #    the chat goes on where it was. The cut-short file is gone.
 # 4. Stopped and started: it opens from the seed its shutdown wrote, the
 #    only one left.
+# 5. `harness-brain --audit`, beside the brain as it goes on committing,
+#    says its state is what its records give. With the seed's row made to
+#    claim a record its file doesn't hold, it says what differs, and fails.
 #
 # Counts, not times, so a loaded machine doesn't move them. It fails with
 # seeds written on the brain's loop (2 never ends) or in the database (1).
@@ -98,4 +101,19 @@ grep '^fold:' "$at/brain.log" | tail -1
 grep '^fold:' "$at/brain.log" | tail -1 | grep -Eq "from the seed at [0-9]+, folding 0 records" || fail "it folded records its last seed held"
 (($(ask "SELECT count(*) FROM seed") == 1)) || fail "seeds it replaced are still named"
 (($(find "$seeds" -type f | wc -l) == 1)) || fail "seeds it replaced are still on disk"
+
+echo "== 5. an audit beside the running brain"
+audit() { "$(dirname "$(drive bin act)")/harness-brain" --audit "$at/brain.sqlite" 2>&1; }
+drive say "$chat" "slow 20 long 30" >/dev/null
+from=$(head)
+audit | tee "$at/audit"
+grep -q "^equal: the seed at " "$at/audit" || fail "the audit found a difference, or compared nothing"
+drive settle "$chat" >/dev/null
+echo "records $from to $(head) committed meanwhile"
+python3 -c 'import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("UPDATE seed SET n = ?", sys.argv[2:])
+db.commit()' "$at/brain.sqlite" "$(head)"
+if audit | tee "$at/audit"; then fail "the audit passed a seed that lacks records"; fi
+grep -q "not equal: the seed at " "$at/audit" || fail "it does not say what differs"
 drive down --wipe

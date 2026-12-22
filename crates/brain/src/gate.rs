@@ -218,24 +218,19 @@ pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Ref
     decider.storage().release().map_err(reads)?;
     let took = started.elapsed().as_secs_f64();
     let folded = opened.folded;
-    match (how, opened.seed) {
+    let did = match (how, opened.seed) {
         (Open::Seeded, Some(n)) => {
-            outln!(
-                "fold: opened from fold {fold}'s seed at {n}, folding {folded} records after it, in {took:.1}s"
-            )
+            format!("opened from the seed at {n}, folding {folded} records after it,")
         }
-        (Open::Seeded, None) => {
-            outln!("fold: folded all {folded} records, with no seed of fold {fold}, in {took:.1}s")
-        }
+        (Open::Seeded, None) => format!("folded all {folded} records, with no seed,"),
         (Open::Refold, Some(n)) => {
-            outln!(
-                "fold: folded all {folded} records, and from fold {fold}'s seed at {n}, in {took:.1}s"
-            )
+            format!("folded all {folded} records, and from the seed at {n},")
         }
-        (Open::Refold, None) => outln!(
-            "fold: folded all {folded} records, and from a seed taken halfway, with none of fold {fold}, in {took:.1}s"
+        (Open::Refold, None) => format!(
+            "folded all {folded} records, and from a seed taken halfway, there being no other,"
         ),
-    }
+    };
+    outln!("fold: {did} in {took:.1}s, as fold {fold}");
     let unknown = decider.state().unknown();
     if unknown > 0 {
         outln!(
