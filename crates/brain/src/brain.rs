@@ -1,20 +1,23 @@
 //! The loop: act on each item of the to-do list, commit what happened,
 //! repeat.
 
+use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use harness_core::build::{BuildId, Launch, Launched};
+use harness_core::build::{BuildId, FoldId, Launch, Launched};
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Message, Note, Rendered, Role, Span};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::{Batch, Fact, Refusal};
 use harness_core::id::{
-    CallId, DeliveryId, LimbId, ModelCallId, ReplicaId, TaskId, Time, Timestamp, ToolUseId, ValueId,
+    CallId, DeliveryId, Digest, LimbId, ModelCallId, ReplicaId, TaskId, Time, Timestamp, ToolUseId,
+    ValueId,
 };
 use harness_core::legacy::LimbKind;
 use harness_core::limb::{
@@ -2625,6 +2628,21 @@ pub fn browser(word: &str) -> Result<Offer, String> {
         }
     };
     Ok(offer(set, &config.to_string()))
+}
+
+/// The code this brain folds records with: its seeds are keyed by it.
+///
+/// `HARNESS_FOLD` says what the fold is compiled from, but not which
+/// features the packages built beside it turned on in its dependencies:
+/// `serde_json` orders its maps one way in a build of this crate and another
+/// in one of the store alone. A type's id does say: it holds the store
+/// crate's identity, which cargo makes from the features, profile and
+/// dependencies it was compiled with.
+pub fn own_fold() -> FoldId {
+    let mut compiled = DefaultHasher::new();
+    TypeId::of::<Store>().hash(&mut compiled);
+    let made = format!("{} {:016x}", env!("HARNESS_FOLD"), compiled.finish());
+    FoldId(Digest::of(made.as_bytes()))
 }
 
 /// The build of this brain's own executable.
