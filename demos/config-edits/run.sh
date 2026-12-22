@@ -34,7 +34,7 @@ sleep 4
 after=$(node dev/drive.mjs chat --brain config-edits chat "$dir" "say Hello again.")
 node dev/drive.mjs settle --brain config-edits "$after" >/dev/null
 index "$after" "a chat started after the edit"
-node dev/drive.mjs say --brain config-edits "$before" $'tool compact_and_continue {"carry":"Rechecking my instructions."}\nsay Done.'
+node dev/drive.mjs say --brain config-edits "$before" $'tool compact_and_continue {"carry":"Rechecking my instructions.\\nsay Done."}'
 node dev/drive.mjs settle --brain config-edits "$before" >/dev/null
 index "$before" "the chat from before, compacted"
 echo

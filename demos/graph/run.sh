@@ -21,8 +21,7 @@ mkdir -p "$at/a" "$at/b"
 port=$(cat "$at/port")
 
 a=$(drive chat chat "$PWD/$at/a" 'tool spawn {"fork": [{"name": "B", "mandate": "say B is done."}, {"name": "C", "mandate": "say C is done."}, {"name": "D", "mandate": "say D is done."}]}
-tool compact_and_continue {"carry": "B, C and D are done."}
-say Carried on.')
+tool compact_and_continue {"carry": "B, C and D are done.\\nsay Carried on."}')
 drive settle "$a" >/dev/null
 drive say "$a" "say First words." >/dev/null
 drive settle "$a" >/dev/null

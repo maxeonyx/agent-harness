@@ -14,7 +14,7 @@ home=$PWD/.drive.ignore/move/home
 mkdir -p "$home"
 echo "not a directory" >"$home/file"
 script() {
-  printf 'tool compact_and_continue {"carry":"Moving to where the work is.","dir":"%s"}\ntool bash {"command":"pwd","summary":"Where am I"}\nsay Done.' "$1"
+  printf 'tool compact_and_continue {"carry":"Moving to where the work is.\\ntool bash {\\"command\\":\\"pwd\\",\\"summary\\":\\"Where am I\\"}\\nsay Done.","dir":"%s"}' "$1"
 }
 moves=$(node dev/drive.mjs chat --brain move chat "$home" "$(script "$home/clone")")
 node dev/drive.mjs settle --brain move "$moves" >/dev/null

@@ -12,7 +12,8 @@
 //! latest user message that has any of someone's words, not the harness's
 //! (which start `[harness]`): each line starting with a verb is one
 //! response, taken in turn, one for each assistant message since. Other
-//! lines are ignored, so a mandate can carry one. The harness's notices in
+//! lines are ignored, so a mandate can carry one. In a context that opens
+//! with what the agent carried, its note is the script. The harness's notices in
 //! the message a response answers (`[harness] Changed since you last saw
 //! them: a.txt.`) leave the script where it is; the response opens with a
 //! text block quoting them, so a test sees each arrive.
@@ -379,9 +380,19 @@ fn texts(message: &Value) -> Vec<&str> {
     }
 }
 
+/// How the note an agent carried into a new context starts
+/// (`harness_program::carry`).
+const NOTE: &str = "What you carried:\n\n";
+
 /// The words in a message that are not the harness's, joined: a script,
-/// or `None` if it has none.
+/// or `None` if it has none. In a message that opens a compacted context it
+/// is the agent's note alone, which says what to do next; the words said
+/// again around it have been done.
 fn script(message: &Value) -> Option<String> {
+    let note = |t: &&str| t.strip_prefix(NOTE).map(str::to_owned);
+    if let Some(note) = texts(message).iter().find_map(note) {
+        return Some(note);
+    }
     let words: Vec<&str> = texts(message)
         .into_iter()
         .filter(|t| !t.starts_with(HARNESS))
