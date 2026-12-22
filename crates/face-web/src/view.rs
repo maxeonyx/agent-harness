@@ -24,6 +24,7 @@ use harness_core::task::{
 };
 use harness_core::words::Who;
 use harness_face_tab::{DraftRow, FaceKey, RowValue};
+use harness_program::open;
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
 use serde_json::{Value, json};
@@ -700,7 +701,7 @@ fn call(state: &State, id: CallId) -> Value {
     };
     json!({
         "id": id.to_string(),
-        "tool": record.call.tool,
+        "tool": open::whole(&record.call.tool),
         "limb": record.limb.and_then(|l| state.limb(l)).map(|l| l.name.clone()),
         // The tool use it answers, which names its row in the context.
         "use": tool_use(state, id).map(|u| u.0.clone()),
@@ -732,11 +733,12 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                     Owner::Task(task) => name(task),
                     Owner::Max => "Max".into(),
                 };
+                let tool = open::whole(&c.call.tool);
                 match &c.call.caller {
                     Caller::Background { name, .. } if !name.is_empty() => {
-                        format!("{by}'s {} `{name}`", c.call.tool)
+                        format!("{by}'s {tool} `{name}`")
                     }
-                    _ => format!("{by}'s {}", c.call.tool),
+                    _ => format!("{by}'s {tool}"),
                 }
             },
         )

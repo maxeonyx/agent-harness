@@ -50,7 +50,7 @@ use crate::{programs, roles};
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
 use harness_program::run::{self, RUN};
-use harness_program::{carry, history, max, page, policy, render, web};
+use harness_program::{carry, history, max, open, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -436,10 +436,12 @@ impl Brain {
             )),
             Todo::Dispatch(call) => self.dispatch(call),
             Todo::Unroutable(call) => {
-                let said = format!(
-                    "There is no tool `{}` in this context.",
-                    self.call(call).tool
-                );
+                let made = self.call(call).clone();
+                let task = made.caller.task().and_then(|t| self.state().task(t));
+                let said = match task.and_then(Task::context) {
+                    Some(c) => open::unrouted(&c.binding, &made.tool, &self.value(made.input)),
+                    None => format!("There is no tool `{}` in this context.", made.tool),
+                };
                 self.fail_call(call, &said);
             }
             Todo::Interrupt(call) => self.interrupt(call),
@@ -1182,7 +1184,7 @@ impl Brain {
             quota: None,
         });
         if let (Ending::Responded { .. }, Some(content)) = (&ending, &value) {
-            for (call, input) in Self::tool_uses(task, content) {
+            for (call, input) in self.tool_uses(task, content) {
                 batch.values.push(input);
                 let id = CallId(at.event(batch.facts.len() as u32));
                 batch.facts.push(Fact::Call(id, CallEvent::Made(call)));
@@ -1200,20 +1202,27 @@ impl Brain {
         self.append(batch);
     }
 
-    /// A call for each tool use of a response, with its input's bytes. Its
-    /// limb is the task's binding's; a tool it does not route is answered
-    /// as unroutable.
-    fn tool_uses(task: TaskId, content: &[u8]) -> Vec<(Call, Bytes)> {
+    /// A call for each tool use of a response, with its input's bytes: of the
+    /// tool the use runs in the task's context ([`open::runs`]). Its limb is
+    /// the context's binding's; a tool it does not route is answered as
+    /// unroutable.
+    fn tool_uses(&self, task: TaskId, content: &[u8]) -> Vec<(Call, Bytes)> {
+        let context = self.state().task(task).and_then(Task::context);
+        let runs = |name: String, input: &str| match context {
+            Some(context) => open::runs(&context.binding, &name, input.as_bytes()),
+            None => name,
+        };
         harness_provider::tool_uses(content)
             .into_iter()
             .map(|ToolUse { id, name, input }| {
+                let tool = runs(name, &input);
                 let input = Bytes::from(input.as_str());
                 let call = Call {
                     caller: Caller::Agent {
                         task,
                         tool_use: ToolUseId(id),
                     },
-                    tool: name,
+                    tool,
                     input: input.id(),
                     expects: Vec::new(),
                 };
@@ -1239,7 +1248,7 @@ impl Brain {
         if self.state().resolve(limb) == Some(self.brain) {
             return match call.tool.as_str() {
                 web::USAGE => self.read_usage(id, &call),
-                history::FIND | history::CONTEXT => self.history(id, &call),
+                history::FIND | history::CONTEXT | meta::OUTPUT => self.history(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 meta::WAKE => self.set_wake(id, &call),
                 // Its program is started from the record ([`Brain::run_programs`]).
@@ -1348,18 +1357,26 @@ impl Brain {
         });
     }
 
-    /// Run an agent's `find` or `context`, settling it in the batch of its
+    /// Run an agent's `find`, or its `read` of a chat, of Max's words or of a
+    /// call's output, settling it in the batch of its
     /// dispatch: it only reads the state and the store.
     fn history(&mut self, id: CallId, call: &Call) {
+        let mut value = None;
         let said = match call.caller.owner() {
-            Owner::Task(_) => {
+            Owner::Task(task) => {
+                let state = self.state();
                 let input = self.arguments(call.input);
                 let read = |v| self.decider.storage().value(v).ok().flatten();
                 match call.tool.as_str() {
-                    history::FIND => {
-                        history::find(self.state(), &self.face.index, &read, &local, &input)
+                    history::FIND => history::find(state, &self.face.index, &read, &local, &input),
+                    meta::OUTPUT => {
+                        let task = state.task(task).expect("the calling task");
+                        open::output(state, &read, &|v| self.value(v), task, &input).map(|o| {
+                            value = Some(o.value);
+                            o.model
+                        })
                     }
-                    _ => history::context(self.state(), &read, &local, &input),
+                    _ => history::context(state, &read, &local, &input),
                 }
             }
             Owner::Max => Err(format!("The harness offers Max no tool `{}`.", call.tool)),
@@ -1368,7 +1385,7 @@ impl Brain {
             values: Vec::new(),
             facts: vec![Fact::Call(id, CallEvent::Dispatched)],
         };
-        settle(id, said, &mut batch);
+        settled(id, said, value.filter(|_| open::programs(call)), &mut batch);
         self.answer(id, batch)
     }
 
@@ -1385,6 +1402,7 @@ impl Brain {
         };
         let task = self.state().task(task).expect("the calling task").clone();
         let input = self.arguments(call.input);
+        let mut value = None;
         let said = page::run(
             self.state(),
             &|v| self.value(v),
@@ -1397,9 +1415,10 @@ impl Brain {
         .map(|done| {
             batch.values.extend(done.values);
             batch.facts.extend(done.facts);
-            words(&done.said)
+            value = done.value;
+            done.said
         });
-        settle(id, said, &mut batch);
+        settled(id, said, value.filter(|_| open::programs(call)), &mut batch);
         self.answer(id, batch)
     }
 
@@ -2614,14 +2633,25 @@ to start the agents you need, or start your own with `spawn`.",
 /// Settle a call the brain runs in `batch`: completed, saying what `said`
 /// holds, or failed, saying why.
 fn settle(id: CallId, said: Result<Bytes, String>, batch: &mut Batch) {
+    settled(id, said, None, batch);
+}
+
+/// [`settle`], giving the program that made the call `value`.
+fn settled(
+    id: CallId,
+    said: Result<Bytes, String>,
+    value: Option<Bytes>,
+    batch: &mut Batch,
+) {
     let (model, outcome) = match said {
         Ok(model) => {
             let output = Output {
                 model: model.id(),
                 full: None,
-                value: None,
+                value: value.as_ref().map(Bytes::id),
                 observes: Vec::new(),
             };
+            batch.values.extend(value);
             (model, Outcome::Completed(output))
         }
         Err(why) => render::failed(&why),

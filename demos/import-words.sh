@@ -15,7 +15,7 @@
 # Step by step it shows:
 # - the import: five sayings, the replayed one in two places, and the
 #   line that is not an entry named in the sweep;
-# - `find` and `context` in a chat: the saying with its session, entry
+# - `find` and `read` in a chat: the saying with its session, entry
 #   and directory, and the words in full under its `max-` label;
 # - the brain and its limb restarting, so a new importer reads every file
 #   again from where the record holds it: nothing added;
@@ -121,7 +121,7 @@ found=$(drive log "$chat" --full)
 result() { awk -v m="$1" 'index($0, m) {p = 1} /^  ←/ {p = 0} p' | sed 's/^    //; s/^toolu_[a-z_0-9]*: //'; }
 echo "$found" | result 'Where "release got done" was said'
 label=$(echo "$found" | grep -o -m1 'max-[0-9a-f]\{8\}`) in claude-code' | cut -c1-12)
-drive say "$chat" "tool context {\"at\": \"$label\"}" >/dev/null
+drive say "$chat" "tool read {\"path\": \"$label\"}" >/dev/null
 drive settle "$chat" >/dev/null
 echo
 drive log "$chat" --full | result "Max wrote this in claude-code"

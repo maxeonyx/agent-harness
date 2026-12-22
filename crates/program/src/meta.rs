@@ -55,6 +55,8 @@ pub const STOP: &str = "stop";
 pub const PASS: &str = "pass";
 pub const ATTACH: &str = "attach";
 pub const WAKE: &str = "wake";
+/// What `read` runs for a call's label ([`crate::open::output`]).
+pub const OUTPUT: &str = "output";
 
 /// The most of one attached call's text that is shown: about what a cut
 /// tool output shows.
@@ -297,6 +299,10 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
         tool(STOP, Some(TEXT), stop),
         tool(PASS, Some(TEXT), pass),
         tool(WAKE, Some("its `why`, once it is due"), wake),
+        crate::open::opener(
+            OUTPUT,
+            "`call-3fa2c1`, the label of an earlier call of yours or of an agent you started: its whole output.",
+        ),
     ];
     ToolSet {
         sight: Default::default(),
@@ -1321,12 +1327,12 @@ pub fn background_call(
         ));
     }
     let context = parent.context().ok_or("you have no context")?;
-    let limb = context
-        .binding
-        .limb(&tool)
-        .ok_or(format!("you have no tool `{tool}`"))?;
+    let named = tool;
+    let tool = crate::open::runs(&context.binding, &named, &input.0);
+    let limb = (context.binding.limb(&tool))
+        .ok_or_else(|| crate::open::unrouted(&context.binding, &named, &input.0))?;
     if state.resolve(limb) == Some(brain) && ![SPAWN, RUN].contains(&tool.as_str()) {
-        return Err(format!("`{tool}` cannot run in the background"));
+        return Err(format!("this `{named}` cannot run in the background: call it directly"));
     }
     let call = Call {
         caller: Caller::Background {

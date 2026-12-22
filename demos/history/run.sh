@@ -3,7 +3,7 @@
 # tells a chat what the boat's hull should be; a max-advocate, in a chat
 # of its own, is asked what he would say about painting it blue. Watch its
 # `find` list his words under their `max-…` label, with when and the chat
-# he said them to, then its `context` show that chat as text, and its
+# he said them to, then its `read` show that chat as text, and its
 # answer quote him by label. Each transcript prints as it ends; the brain
 # stays up.
 set -euo pipefail
@@ -20,6 +20,6 @@ drive log "$boat"
 
 advocate=$(drive chat max-advocate - "What would Max say about painting the boat's hull blue? Look up what he said about the boat in his other chats with your find and context tools, and quote him with his max- label.")
 drive settle "$advocate" --timeout 300
-drive say "$advocate" "Now open that chat with context, at its task, and tell me what the agent replied."
+drive say "$advocate" "Now open that chat and tell me what the agent replied."
 drive settle "$advocate" --timeout 300
 drive log "$advocate"

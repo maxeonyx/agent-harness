@@ -12,7 +12,7 @@ use harness_core::body::Problem;
 use harness_core::call::Outcome;
 use harness_core::fact::Fact;
 use harness_core::id::{CallId, TaskId, ValueId};
-use harness_core::limb::{Audience, TEXT, Tool};
+use harness_core::limb::{Audience, Tool};
 use harness_core::page::{PageEvent, Sheet};
 use harness_core::state::State;
 use harness_core::task::Task;
@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 
 use crate::history::Local;
 use crate::meta::under;
-use crate::render::Values;
+use crate::open::{Opened, opener};
+use crate::render::{Values, blocks, text};
 
 pub use harness_core::task::PRESENT;
 pub const PAGE_WRITE: &str = "page_write";
@@ -41,7 +42,14 @@ pub const KINDS: &[&str] = &[];
 pub struct Done {
     pub values: Vec<Bytes>,
     pub facts: Vec<Fact>,
-    pub said: String,
+    pub said: Bytes,
+    /// What a program is given, where that is not the text of `said`.
+    pub value: Option<Bytes>,
+}
+
+/// What a call says, as its content.
+fn saying(said: &str) -> Bytes {
+    blocks(&[text(said)])
 }
 
 /// The task whose page `task`'s page tools act on: its nearest ancestor that
@@ -60,6 +68,7 @@ pub fn run(
     tool: &str,
     input: &[u8],
 ) -> Result<Done, String> {
+    let lines = input;
     let input = input_of(input)?;
     let owner = owner(state, task);
     let text_of = |v: ValueId| Some(String::from_utf8_lossy(&values(v)).into_owned());
@@ -71,7 +80,7 @@ pub fn run(
     match tool {
         PAGE_WRITE => write(state, owner, call, input, &cite),
         PAGE_EDIT => edit(state, owner, call, input, &text_of, &cite),
-        PAGE_READ => read(state, local, task, &text_of),
+        PAGE_READ => read(state, local, task, &text_of, lines),
         PRESENT => present(state, owner, call),
         _ => Err(format!("the harness has no `{tool}`")),
     }
@@ -142,7 +151,11 @@ fn parse<T: for<'de> Deserialize<'de>>(input: Value) -> Result<T, String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Write {
-    body: String,
+    #[serde(rename = "path")]
+    _path: Option<String>,
+    /// `body` as a context from before [`crate::open`] writes it.
+    #[serde(alias = "body")]
+    content: String,
 }
 
 fn write(
@@ -152,9 +165,9 @@ fn write(
     input: Value,
     cite: Cite,
 ) -> Result<Done, String> {
-    let Write { body } = parse(input)?;
-    let markdown = cite(body);
-    let said = staged(state, owner, &markdown);
+    let Write { content, .. } = parse(input)?;
+    let markdown = cite(content);
+    let said = saying(&staged(state, owner, &markdown));
     let mut values = Vec::new();
     let sheet = Sheet {
         body: Some(stash(&mut values, markdown)),
@@ -169,12 +182,15 @@ fn write(
             },
         )],
         said,
+        value: None,
     })
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Edits {
+    #[serde(rename = "path")]
+    _path: Option<String>,
     edits: Vec<Replace>,
 }
 
@@ -183,10 +199,12 @@ struct Edits {
 struct Replace {
     old: String,
     new: String,
+    #[serde(default)]
+    all: bool,
 }
 
-/// Apply each edit to text that occurs once in the staged body, as file
-/// edits do.
+/// Apply each edit to text that occurs once in the staged body, or, with
+/// `all`, at least once, as file edits do.
 fn edit(
     state: &State,
     owner: TaskId,
@@ -195,31 +213,32 @@ fn edit(
     text_of: &dyn Fn(ValueId) -> Option<String>,
     cite: Cite,
 ) -> Result<Done, String> {
-    let Edits { edits } = parse(input)?;
+    let Edits { edits, .. } = parse(input)?;
     let stage = state
         .page(owner)
         .and_then(|p| p.stage.as_ref())
-        .ok_or("nothing is staged yet: write the page with `page_write` first")?;
+        .ok_or("nothing is staged yet: write the page first")?;
     let mut body = stage.sheet.body.and_then(text_of).unwrap_or_default();
-    for Replace { old, new } in &edits {
+    for Replace { old, new, all } in &edits {
         // The stage keeps a picture as its value: an old text citing it by
         // its call is read the same way.
         let old = &cite(old.clone());
         match body.matches(old.as_str()).count() {
             _ if old.is_empty() => return Err("nothing was edited: an `old` is empty".into()),
             1 => body = body.replacen(old.as_str(), new, 1),
+            2.. if *all => body = body.replace(old.as_str(), new),
             0 => return Err(format!("nothing was edited: `{old}` is not on the page")),
             _ => {
                 return Err(format!(
-                    "nothing was edited: `{old}` occurs more than once; give more of the text around it"
+                    "nothing was edited: `{old}` occurs more than once: give more of the text around it, or `all`"
                 ));
             }
         }
     }
-    write(state, owner, call, json!({ "body": body }), cite)
+    write(state, owner, call, json!({ "content": body }), cite)
 }
 
-/// What a `page_write` or `page_edit` says: staged, and each problem with
+/// What writing or editing the page says: staged, and each problem with
 /// how to write it instead.
 fn staged(state: &State, owner: TaskId, markdown: &str) -> String {
     let shown = state.page(owner).is_some_and(|p| !p.versions.is_empty());
@@ -261,36 +280,36 @@ pub fn explain(problem: &Problem) -> String {
     }
 }
 
-/// The page as staged, and as Max was last shown it where that differs.
+/// The page as staged, and as Max was last shown it where that differs. A
+/// program is given it as staged.
 fn read(
     state: &State,
     local: Local,
     task: &Task,
     text_of: &dyn Fn(ValueId) -> Option<String>,
+    lines: &[u8],
 ) -> Result<Done, String> {
     let page = state.page(owner(state, task));
     let stage = page
         .and_then(|p| p.stage.as_ref())
-        .ok_or("nothing is staged yet: write the page with `page_write`")?;
-    let text = |sheet: &Sheet| sheet.body.and_then(text_of).unwrap_or_default();
-    let mut said = format!(
-        "{} As staged:\n\n{}",
-        standing(state, local, task),
-        text(&stage.sheet)
-    );
+        .ok_or("nothing is staged yet: write the page first")?;
+    let body = |sheet: &Sheet| sheet.body.and_then(text_of).unwrap_or_default();
+    let staged = body(&stage.sheet);
+    let mut said = format!("{} As staged:\n\n{staged}", standing(state, local, task));
     if let Some(shown) = page.and_then(|p| p.versions.last())
         && shown.sheet != stage.sheet
     {
         said.push_str(&format!(
             "\n\n[harness] That is the end of the staged page. Version {}, as Max was last shown it:\n\n{}",
             shown.n,
-            text(&shown.sheet)
+            body(&shown.sheet)
         ));
     }
     Ok(Done {
         values: Vec::new(),
         facts: Vec::new(),
-        said,
+        said: Opened::of(Vec::new(), &said, lines).model,
+        value: Some(Opened::of(Vec::new(), &staged, lines).value),
     })
 }
 
@@ -318,7 +337,7 @@ fn present(state: &State, owner: TaskId, call: CallId) -> Result<Done, String> {
     let page = state.page(owner);
     let stage = page
         .and_then(|p| p.stage.as_ref())
-        .ok_or("there is no page to present: write it with `page_write` first")?;
+        .ok_or("there is no page to present: write it first")?;
     let said = match page.and_then(|p| p.versions.last()) {
         Some(newest) if newest.sheet == stage.sheet => format!(
             "Presented: version {} still holds. Your turn ends once this round's calls have settled.",
@@ -332,65 +351,35 @@ fn present(state: &State, owner: TaskId, call: CallId) -> Result<Done, String> {
     Ok(Done {
         values: Vec::new(),
         facts: vec![Fact::Page(owner, PageEvent::Presented { by: call })],
-        said,
+        said: saying(&said),
+        value: None,
     })
 }
 
-/// The tool definitions.
+/// The set's page tools.
 pub fn tools() -> Vec<Tool> {
-    let definitions = [
-        json!({
-            "name": PAGE_WRITE,
-            "description": "Stage your page for Max: one markdown body, replacing what was staged. He sees it when you `present` it.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "body": { "type": "string", "description": "The whole page, in the body language's markdown." }
-                },
-                "required": ["body"],
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": PAGE_EDIT,
-            "description": "Edit your staged page: each `old` text, which must occur once on it, becomes `new`.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "edits": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": { "old": { "type": "string" }, "new": { "type": "string" } },
-                            "required": ["old", "new"],
-                            "additionalProperties": false
-                        }
-                    }
-                },
-                "required": ["edits"],
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": PAGE_READ,
-            "description": "Read your page as it is staged, and as Max was last shown it if that differs.",
-            "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
-        }),
-        json!({
-            "name": PRESENT,
-            "description": "Show Max your staged page and end your turn on his move, once this round's calls have settled.",
-            "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
-        }),
-    ];
-    definitions
-        .into_iter()
-        .map(|definition| Tool {
-            name: definition["name"].as_str().expect("a name").into(),
-            definition: definition.to_string(),
+    let present = json!({
+        "name": PRESENT,
+        "description": "Show Max your staged page and end your turn on his move, once this round's calls have settled.",
+        "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
+    });
+    vec![
+        opener(
+            PAGE_WRITE,
+            "`page`: your page for Max, staged in place of what was. `content` is the whole of it, in markdown. He sees it when you `present` it.",
+        ),
+        opener(PAGE_EDIT, "`page`: your page for Max, as staged."),
+        opener(
+            PAGE_READ,
+            "`page`: your page for Max as staged, and as he was last shown it if that differs.",
+        ),
+        Tool {
+            name: PRESENT.into(),
+            definition: present.to_string(),
             audience: Audience::Agent,
             held: false,
             // To present it is to end the turn, which is the agent's.
-            returns: (definition["name"] != PRESENT).then(|| TEXT.into()),
-        })
-        .collect()
+            returns: None,
+        },
+    ]
 }

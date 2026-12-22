@@ -2,7 +2,7 @@
 # One agent reads another's report with its `history` tools. A chat on
 # Sonnet low spawns two forks at once: `alpha` reports a codeword it makes
 # with `date +%N`; `beta` is not told it, and finds alpha's chat with
-# `find` and reads its report with `context`. Then the demo reads alpha's
+# `find` and reads its report with `read`. Then the demo reads alpha's
 # report itself the same way through the face: `/find`, and `/context`'s
 # tail. About 6 requests, 1 min; it leaves the brain up:
 # `node dev/drive.mjs down --brain reads`.
