@@ -7,9 +7,7 @@
 # carry keeps Max's words and the owner's messages to `f` itself; it keeps
 # no message told to `l`, which the brain's own fold would refuse.
 # Watch the last lines: `f` carried on, rather than failing with "its
-# compaction was refused, a bug in the brain". Its fresh context repeats
-# its mandate, which is its script, so it runs it again, compacting onto
-# its checkpoint the second time, before it says it carried on.
+# compaction was refused, a bug in the brain".
 # Free, about 30 s; it leaves the brain up:
 # `node dev/drive.mjs down --brain fresh`.
 set -euo pipefail

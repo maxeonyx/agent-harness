@@ -28,3 +28,5 @@ face-refuses
 
 # Declared: the fast page's quick soak, for a change to the page.
 soak --quick crates/face-web/src/page/ timeout 20
+# Two-step compaction and the opening it makes.
+compaction crates/program/src/ crates/brain/src/brain.rs

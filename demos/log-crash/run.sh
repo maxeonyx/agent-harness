@@ -5,7 +5,7 @@
 # second, drawing one of Max's messages is made to throw (injected
 # through DevTools, demos/log-crash/look.mjs), and the log must draw a
 # line saying so in its place and every entry after it. In the third the
-# agent compacts back to its mandate, and drawing the carry is made to
+# agent compacts into a new context, and drawing the carry is made to
 # throw: the compaction drawn above it, with the call that compacted,
 # must still draw. Each page error must reach the brain's log with where in log.js
 # it was thrown. Each chat is looked at 390 and 1280 px
@@ -47,7 +47,7 @@ for width in 390 1280; do
   echo "== one message that throws while drawing"
   look "$broken" "$width" "$shots/contained-$width.png" --break "Draw this message broken" "First reply." "Reply after the broken message." "Last reply." || failed=1
   echo "== a compaction whose carry throws while drawing"
-  look "$compacted" "$width" "$shots/compacted-$width.png" --break "Draw this message broken" "start again" "Compacted back to a checkpoint" "After the compaction." || failed=1
+  look "$compacted" "$width" "$shots/compacted-$width.png" --break "Draw this message broken" "start again" "Compacted into a new context" "After the compaction." || failed=1
 done
 echo "== the brain's log, its page errors:"
 grep -F 'page error' .drive.ignore/log-crash/brain.log || { echo "none"; failed=1; }
