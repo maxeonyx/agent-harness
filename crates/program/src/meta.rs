@@ -1290,7 +1290,7 @@ needs, {then}",
             (false, None) => format!("[harness] This wait ended: {then}"),
         }));
     }
-    said.extend((landed.iter()).map(|c| crate::render::activity(state, values, *c)));
+    said.extend((landed.iter()).flat_map(|c| crate::render::activity(state, values, *c)));
     if !running.is_empty() {
         let names: Vec<String> = (running.iter())
             .map(|c| background_name(state, *c))

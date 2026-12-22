@@ -440,7 +440,7 @@ pub fn turn(
                 );
             }
             Input::Background(call) | Input::Late(call) | Input::MaxAction(call) => {
-                texts.push(Rendered::Call(call), vec![activity(state, values, call)]);
+                texts.push(Rendered::Call(call), activity(state, values, call));
             }
             Input::Passed(call) => {
                 texts.push(
@@ -1078,13 +1078,14 @@ fn outcome_content(values: Values, outcome: &Outcome) -> (Value, bool) {
 
 /// A call outside the round that has settled: background work, a call
 /// moved out of its round when words came, the late outcome of a call
-/// earlier said to be unknown, or something Max did in the chat.
-pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
+/// earlier said to be unknown, or something Max did in the chat. Its words
+/// are one block, and each picture it showed follows as it is.
+pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<String> {
     let Some(record) = state.call(call) else {
-        return text("[harness] A call you made has settled.");
+        return vec![text("[harness] A call you made has settled.")];
     };
     let Some(outcome) = record.outcome() else {
-        return text("[harness] A call you made has settled.");
+        return vec![text("[harness] A call you made has settled.")];
     };
     let (content, _) = outcome_content(values, outcome);
     let said: Vec<_> = content
@@ -1095,7 +1096,7 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
         .collect();
     // A wake that fell due says so in its own words.
     if record.call.tool == meta::WAKE {
-        return text(&match outcome {
+        return vec![text(&match outcome {
             Outcome::Completed(_) => said.join("\n"),
             Outcome::Interrupted { .. } => format!(
                 "[harness] Your wake `{}` was stopped before it was due.",
@@ -1106,7 +1107,7 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
                 call.label(),
                 said.join("\n")
             ),
-        });
+        })];
     }
     let tool = open::named(&record.call, values);
     let what = match record.call.caller {
@@ -1130,7 +1131,10 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
         ),
         _ => format!("Your earlier `{tool}` call, whose outcome was unknown, did finish"),
     };
-    text(&format!("[harness] {what}:\n{}", said.join("\n")))
+    let mut told = vec![text(&format!("[harness] {what}:\n{}", said.join("\n")))];
+    let blocks = content.as_array().into_iter().flatten();
+    told.extend(blocks.filter(|b| b["type"] != "text").map(Value::to_string));
+    told
 }
 
 /// A background call passed to `task`: whose it was, why, and that it is
