@@ -1799,25 +1799,34 @@ waited on nothing: answer, then {}",
             let limb = parent.context().and_then(|c| c.binding.limb(&call.tool));
             let limb = limb.and_then(|l| state.resolve(l));
             let sent = limb.is_some_and(|l| l != self.brain && state.connected(l).is_some());
+            let held = (limb.and_then(|l| state.described(l)))
+                .and_then(|d| {
+                    (d.description.sets.iter().flat_map(|s| &s.tools)).find(|t| t.name == call.tool)
+                })
+                .is_some_and(|t| t.held);
             let tool = open::named(&call, &|_| input.to_vec()).to_owned();
             batch.values.push(input);
             batch.facts.push(Fact::Call(made, CallEvent::Made(call)));
             if sent {
                 batch.facts.push(Fact::Call(made, CallEvent::Dispatched));
             }
-            Ok(words(&match chats {
-                true => format!(
-                    "Opened `{name}` (`{}`) for Max: it is in his queue, and when he marks it done its last message \
-comes to you as a message. `stop` it to close it.",
-                    made.label()
+            let label = made.label();
+            let finish = match parent.closes() {
+                true => "You cannot finish until it has.",
+                false => "You can end your turn meanwhile.",
+            };
+            Ok(words(&match (chats, held) {
+                (true, _) => format!(
+                    "Opened `{name}` (`{label}`) for Max: it is in his queue, and when he marks it done its last \
+message comes to you as a message. `stop` it to close it."
                 ),
-                false => format!(
-                    "Started `{name}` (`{tool}`) in the background: `wait` for it, or its result comes to you as a \
-message when it settles. {}",
-                    match parent.closes() {
-                        true => "You cannot finish until it has.",
-                        false => "You can end your turn meanwhile.",
-                    }
+                (_, true) => format!(
+                    "Opening `{name}` (`{tool}`, `{label}`): it stays open until you `stop` or `pass` it, which you \
+must before you finish."
+                ),
+                _ => format!(
+                    "Started `{name}` (`{tool}`, `{label}`) in the background: `wait` for it, or its result comes to \
+you as a message when it settles. {finish}"
                 ),
             }))
         })();
@@ -1842,7 +1851,7 @@ message when it settles. {}",
         if tool == meta::STOP {
             batch.facts.push(Fact::Call(target, CallEvent::Abandon));
             return Ok(
-                "Stopping it: its outcome comes to you as a message when it settles.".into(),
+                "Stopping it: its outcome comes to you as a message, with no need to `wait` for it.".into(),
             );
         }
         if state.call(target).is_some_and(|c| c.routes.is_some()) {
