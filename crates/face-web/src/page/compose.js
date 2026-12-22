@@ -267,15 +267,21 @@ function heirOf(t) {
 // words, which becomes the box's. Its Send moves the chat back there and
 // says them, as one fact; what he was typing stays a draft beside it.
 const editing = new Map(); // edit drafts this tab opened, and the entry each is at, until their rows arrive
-// Take back his words no request has read: they leave the task, and go
-// back into his draft, staged ahead of what is staged there.
+// Take back his words no request has read: they go into his draft, staged
+// ahead of what is staged there, and leave the task. In that order: a page
+// that ends between the two leaves them in both, never in neither.
 export async function takeBack(session, delivery, content) {
-  const why = await act({ Task: [session, { Unsent: delivery }] });
-  if (why) return say(`Take back: ${why}`, true);
   const words = parse(content);
   const blocks = Array.isArray(words) ? words : [{ type: "text", text: content }];
-  change(session, { staged: [...blocks, ...draftContent(session).staged] });
-  if (box?.dataset.key === session) { renderParts(); keepEnd(); renderComposeState(byId[session]); box.focus(); }
+  giveBlocks(session, blocks);
+  const why = await act({ Task: [session, { Unsent: delivery }] });
+  if (!why) return box?.dataset.key === session && box.focus();
+  // Read meanwhile, so they are the task's: out of his draft again.
+  const back = blocks.map((b) => JSON.stringify(b));
+  const staged = draftContent(session).staged.filter((b) => { const i = back.indexOf(JSON.stringify(b)); return i < 0 || !back.splice(i, 1).length; });
+  change(session, { staged });
+  if (box?.dataset.key === session) { renderParts(); keepEnd(); renderComposeState(byId[session]); }
+  say(`Take back: ${why}`, true);
 }
 export async function editMessage(session, at, text, files) {
   if (box?.dataset.key !== session || !at) return;
