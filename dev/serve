@@ -34,7 +34,9 @@
 # link with the brain's flags; it is enabled, so the brain comes back at
 # boot (lingering starts it before a login) and after any exit but
 # `systemctl stop`: a crash, or a stray `kill`. Its log:
-# journalctl --user -u harness-NAME. To retire a brain:
+# journalctl --user -u harness-NAME. `systemctl --user stop harness.slice`
+# stops every brain with its limbs and agents' commands, until the next boot
+# or `systemctl --user start harness-NAME`. To retire a brain:
 #   systemctl --user disable --now harness-NAME
 #   rm ~/.config/systemd/user/harness-NAME.service
 # Reaching a brain through Cloudflare's

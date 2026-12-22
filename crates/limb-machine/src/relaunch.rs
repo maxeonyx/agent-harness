@@ -1491,6 +1491,10 @@ pub fn start(unit: &str, restarts: &[String], argv: &[String]) -> Result<(), Str
 /// limbs itself (the limbs run in units of their own), and gives it 330 s
 /// to drain. Any process in it may say which is its main one, as a
 /// candidate a brain hands over to does ([`Start::HANDOVER`]).
+///
+/// It runs outside `harness.slice`, the agents' commands' slice and their
+/// cap, yet is part of it: `systemctl --user stop harness.slice` stops the
+/// whole harness, not only the commands, which its agents would start again.
 fn unit_file(unit: &str, argv: &[String]) -> Result<(), String> {
     if argv.is_empty() {
         return Err("nothing to start".into());
@@ -1516,7 +1520,7 @@ fn unit_file(unit: &str, argv: &[String]) -> Result<(), String> {
     write(
         &config().join("systemd/user").join(unit),
         &format!(
-            "[Unit]\nDescription=agent-harness brain {name}\n\n\
+            "[Unit]\nDescription=agent-harness brain {name}\nPartOf=harness.slice\n\n\
              [Service]\nWorkingDirectory={}\nExecStart={}\n\
              KillMode=mixed\nTimeoutStopSec=330\nRestart=always\nRestartSec=5\n\
              NotifyAccess=all\n\n\
