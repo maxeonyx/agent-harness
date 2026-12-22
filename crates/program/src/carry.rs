@@ -10,6 +10,8 @@
 //! comes when the agent picks it, so no old word stands in the new context as
 //! if it were news. Whatever is said again is dated ([`crate::render::on`]).
 
+use std::cell::LazyCell;
+
 use harness_core::call::{Caller, Outcome};
 use harness_core::context::{Entry, EntryId, Note, Rendered};
 use harness_core::delivery::Content;
@@ -630,6 +632,9 @@ fn his(
             None => found.push((words, at)),
         }
     };
+    // Every word of his there is, so built once, and only for a context
+    // that picked some.
+    let sayings = LazyCell::new(|| state.sayings());
     for (by, at, from) in spans(state, task, onto) {
         match from {
             Rendered::Delivery(id) => {
@@ -670,7 +675,7 @@ fn his(
                 if let Some(record) = picked {
                     let labels = history::labels(&values(record.call.input));
                     let named = |words: &ValueId| labels.contains(&label(*words));
-                    for saying in state.sayings().iter().filter(|s| named(&s.id.words)) {
+                    for saying in sayings.iter().filter(|s| named(&s.id.words)) {
                         hear(saying.id.words, state.said_by(saying.id.words, at));
                     }
                 }
