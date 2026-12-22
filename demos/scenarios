@@ -30,3 +30,5 @@ face-refuses
 soak --quick crates/face-web/src/page/ timeout 20
 # Two-step compaction and the opening it makes.
 compaction crates/program/src/ crates/brain/src/brain.rs
+# The map heals from a layout that fails, on the page or in its worker.
+map-heals crates/face-web/src/page/

@@ -48,8 +48,8 @@ pub use reading::Refused;
 /// **Concept.** The fold of every record the brain holds, and the only door
 /// into the model. [`Harness`]'s fold derives who stated a record, checks
 /// the values it names and folds each of its facts ([`crate::schema::Harness`]); the
-/// brain's [`harness_substrate::Decider`] is the only caller, and folds into
-/// a copy it keeps only once the record is stored. Every view a face or the brain's loop needs is a
+/// brain's [`harness_substrate::Decider`] is the only caller, and folds a
+/// new record into a copy it keeps only once the record is stored. Every view a face or the brain's loop needs is a
 /// method here, computed from the folded identities rather than kept beside
 /// them, so none can disagree with another: who reads a call is read off the
 /// tasks ([`Task::awaited`]), what a task is waiting on is read off its life,

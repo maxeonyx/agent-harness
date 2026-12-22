@@ -40,10 +40,11 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 // In the page, before its scripts: every frame's time and every long task.
 const RECORD = `
   ${ART === "off" ? "delete globalThis.OffscreenCanvas;" : ""}
-  window.__frames = []; window.__long = [];
+  window.__frames = []; window.__long = []; window.__grounds = [];
   const tick = (t) => { window.__frames.push(t); requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__long.push([e.startTime, e.duration]); }).observe({ type: "longtask", buffered: true });
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name.startsWith("ground ")) window.__grounds.push([e.startTime, e.name]); }).observe({ type: "measure" });
 `;
 
 async function browser() {
@@ -97,7 +98,7 @@ async function windowOf(b, t0) {
     let dropped = 0;
     for (let i = 1; i < f.length; i++) { const g = f[i] - f[i - 1]; if (g > 1.5 * ${FRAME}) dropped += Math.round(g / ${FRAME}) - 1; }
     const long = window.__long.filter(([s]) => s >= t0 && s <= t1).map(([, d]) => d);
-    const grounds = performance.getEntriesByType("measure").filter((m) => m.name.startsWith("ground ") && m.startTime >= t0).map((m) => m.name);
+    const grounds = window.__grounds.filter(([s]) => s >= t0).map(([, n]) => n);
     return { dropped, longest: Math.round(Math.max(0, ...long)), long: Math.round(long.reduce((a, b) => a + b, 0)), grounds };
   })()`);
 }
