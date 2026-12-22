@@ -2,7 +2,7 @@
 # A long-lived brain on a stored build of a commit.
 #
 #   dev/serve NAME PORT [HARNESS-BRAIN FLAG...]
-#   dev/serve NAME PORT --follow CHAT [HARNESS-BRAIN FLAG...]
+#   dev/serve NAME PORT --follow [HARNESS-BRAIN FLAG...]
 #
 # Runs this clone's HEAD commit (not its uncommitted changes) as the
 # durable user unit harness-NAME.service on
@@ -40,25 +40,24 @@
 # Reaching a brain through Cloudflare's
 # tunnel and Access, from a phone: demos/deploy/README.md.
 #
-# --follow CHAT makes the brain follow main: it starts the brain as above
+# --follow makes the brain follow main: it starts the brain as above
 # if its unit doesn't run (if it does, it relaunches nothing), then installs
 # the user timer harness-NAME-follow.timer, which runs the running build's
 # dev/follow NAME PORT every minute, in harness.slice at the lowest CPU and
-# IO priority, waking CHAT, the loop's holder in this brain. To remove it:
+# IO priority. To remove it:
 #   systemctl --user disable --now harness-NAME-follow.timer
 #   rm ~/.config/systemd/user/harness-NAME-follow.{timer,service}
 set -euo pipefail
 
 die() { echo "dev/serve: $*" >&2; exit 1; }
 
-[[ $# -ge 2 ]] || die "usage: dev/serve NAME PORT [--follow CHAT] [HARNESS-BRAIN FLAG...]"
+[[ $# -ge 2 ]] || die "usage: dev/serve NAME PORT [--follow] [HARNESS-BRAIN FLAG...]"
 name=$1 port=$2
 shift 2
 follow=
 if [[ ${1:-} == --follow ]]; then
-    [[ -n ${2:-} ]] || die "--follow takes the chat to wake, the loop's holder"
-    follow=$2
-    shift 2
+    follow=1
+    shift
 fi
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "NAME is lowercase letters, digits and -: $name"
 [[ $port =~ ^[0-9]+$ ]] || die "PORT is a number: $port"
@@ -83,7 +82,6 @@ Slice=harness.slice
 Nice=19
 IOSchedulingClass=idle
 ExecStart=$home/$name/build/dev/follow $name $port
-Environment=FOLLOW_WAKE=$follow
 EOF
     cat >"$units/harness-$name-follow.timer" <<EOF
 [Unit]

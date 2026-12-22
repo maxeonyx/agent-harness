@@ -2,22 +2,18 @@
 # The standing uptime probe: every 10 s it appends one line to
 # ~/.local/state/agent-harness/uptime.log saying whether Max's harness is
 # up, as he would reach it, and what the machine was doing; every 5
-# minutes it reads the brain's signals, waking the loop's holder on what
-# needs it.
+# minutes it tells the harness's engineer (dev/tell) of what went wrong.
 #
-#   dev/uptime-probe install BRAIN [CHAT]   install it as the user timer
-#                              harness-uptime.timer, for the brain BRAIN,
-#                              waking CHAT, the loop's holder
+#   dev/uptime-probe install BRAIN   install it as the user timer
+#                              harness-uptime.timer, for the brain BRAIN
 #   dev/uptime-probe           probe once, appending a line (what the timer runs)
 #   dev/uptime-probe outages   print each run of failed probes in the log
 #   dev/uptime-probe press     dictate one press now, printing how it went
-#   dev/uptime-probe signals   read the brain's signals now, waking CHAT
-#                              (or printing what it would say) on new ones
+#   dev/uptime-probe signals   tell the engineer what is new now
 #
 # The brain is UPTIME_BRAIN (default home): a long-lived brain's name or a
 # test brain's unit, as dev/signals takes it; its port is the one its unit
-# serves on, and `act` is the one beside its harness-brain. The holder is
-# UPTIME_WAKE. The timer runs the copy in the build BRAIN runs, so a deploy
+# serves on. The timer runs the copy in the build BRAIN runs, so a deploy
 # brings a change to it or to dev/signals. Stop it with:
 #   systemctl --user disable --now harness-uptime.timer
 #
@@ -33,16 +29,13 @@
 # transcription endpoint and back: ok/<ms>, or fail/<what the relay said>
 # (the brain's log has the whole error).
 #
-# It wakes the holder with `act PORT notice`:
-# - after three failed probes in a row (a single one is usually a tunnel
-#   blip), at most once a day;
-# - at each press, once per cause: a page error, panic or provider refusal
-#   whose signature is new to the brain's build (dev/signals), more than 5
-#   defunct children, or a command of this script's own writing to stderr
-#   (kept in uptime-probe.err until then); and once per cause and day:
-#   storage trouble (a record waiting to be stored, a seed not kept), old or
-#   new, and the disk over 85%.
-# A say that fails (the brain is down) is retried at the next chance.
+# What it tells the engineer, at each press, of the last day: everything
+# dev/signals finds but the provider's own errors (an outage of its), more
+# than 5 defunct children, the disk over 85%, a failed unit of the harness's,
+# three failed probes in a row of the face (or 30 of the tunnel: a shorter
+# one is a network's blip), three failed presses in an hour, and this script's commands
+# writing to stderr (kept in uptime-probe.err until told). When the brain has
+# been down for 10 minutes, an engineer starts outside it instead.
 set -euo pipefail
 
 state=~/.local/state/agent-harness
@@ -55,12 +48,6 @@ brain=${UPTIME_BRAIN:-home}
 unit() { [[ $brain == *.service ]] && echo "$brain" || echo "harness-$brain.service"; }
 exec_start() { systemctl --user show -p ExecStart --value "$(unit)"; }
 port() { exec_start | grep -oP -- '--port \K[0-9]+' | head -n 1 || true; }
-act() {
-  local exe
-  exe=$(exec_start | grep -oP 'path=\K\S+' | head -n 1)
-  local dir=${exe%/*}
-  if [ -x "$dir/act" ]; then echo "$dir/act"; else echo "$dir/examples/act"; fi
-}
 
 # Status and milliseconds of a GET of $1, and its body in the file $2.
 get() {
@@ -100,72 +87,53 @@ probe() {
   fi
   echo "$(TZ=Pacific/Auckland date '+%F %T %Z') face=$face dictation=$dictation tunnel=$tunnel" \
     "cloudflared=$errors io=$(pressure io) memory=$(pressure memory) cpu=$(pressure cpu) compilers=$compilers$press" >>"$log"
-  if [ -n "${UPTIME_WAKE:-}" ] && tail -n 3 "$log" | awk "$up { exit 1 }"; then wake_outage; fi
-  if [ -n "$press" ]; then signals; fi
-}
-
-# Say $1 to the holder; fails if there is none or the brain doesn't take it.
-# The timeout keeps a stalled brain from holding up the next probes.
-say() {
-  [ -n "${UPTIME_WAKE:-}" ] || return 1
-  timeout 10 "$(act)" "$(port)" notice "$UPTIME_WAKE" dev/uptime-probe "$1" >/dev/null 2>&1
-}
-
-# Wake the holder with the failing run, unless it was woken in the last 24 h.
-wake_outage() {
-  [ -z "$(find "$state/wake.last" -mmin -1440 2>/dev/null)" ] || return 0
-  say "the harness is failing probes: $(outages | tail -n 1)
-Run dev/uptime-probe outages, find the root cause, report it, and stop." && touch "$state/wake.last" || true
-}
-
-# Wake the holder once for each of the causes on stdin, a line each:
-# KEY<tab>what to say, with $1, what to do, after them. Keys already
-# woken for are in $state/woken.
-wake_once() {
-  local woken=$state/woken keys=() lines=() key line
-  touch "$woken"
-  while IFS=$'\t' read -r key line; do
-    grep -Fxq "$key" "$woken" && continue
-    keys+=("$key")
-    lines+=("- $line")
-  done
-  [ ${#keys[@]} -gt 0 ] || return 0
-  local text
-  text="$(printf '%s\n' "${lines[@]}")
-$1"
-  if [ -z "${UPTIME_WAKE:-}" ]; then
-    echo "would wake the holder (UPTIME_WAKE is not set) with: $text"
-  elif say "$text"; then
-    printf '%s\n' "${keys[@]}" >>"$woken"
+  if [ -n "$press" ]; then
+    if down; then
+      printf 'down %s\tits face has not answered for 10 minutes or more. Get it answering again first: %s\n' "$(date +%F)" \
+        "systemctl --user status $(unit), journalctl --user -u $(unit), docs/dev-loop.md" |
+        "$here/tell" "$brain" dev/uptime-probe --outside || true
+    else signals; fi
   fi
 }
 
-# The brain's signals now, and this script's own errors since the last time.
+# Tells the harness's engineer (dev/tell) of what needs fixing: what the
+# brain's signals say, the outages in the log, the machine's own trouble and
+# this script's errors since the last time.
 signals() {
-  local report errs=$state/uptime-probe.err
+  local report errs=$state/uptime-probe.err day
+  day=$(date +%F)
   report=$(nice -n 19 "$here/signals" "$brain" --json) || { echo "dev/uptime-probe: dev/signals $brain failed" >&2; return 0; }
   {
-    jq -r --arg brain "$brain" --arg day "$(date +%F)" '
-      .build as $build
-      | (.signals[] | select(.new and (.kind == "page error" or .kind == "panic" or .kind == "refusal"))
-        | "\($brain) \(.kind) \(.signature)\ta \(.kind) new to build \($build) of \($brain): \(.example)"),
-      (.signals[] | select(.kind == "storage")
-        | (if .last then .last / 1000 | strflocaltime("%F") else $day end) as $last
-        | "\($brain) storage \($last) \(.signature)\tstorage trouble of \($brain), last on \($last): \(.example)"),
+    jq -r --arg day "$day" '
+      (now * 1000 - 86400000) as $yesterday
+      | .build as $build
+      | (.signals[] | select(.kind != "provider error" and (.last == null or .last > $yesterday))
+        | "\(.kind) \(.unit // "") \(.signature)\ta \(.kind)\(if .new then ", new to build \($build)" else "" end), \(.count) times on build \($build) and \(.before) on the one before: \(.example)"),
+      (.stuck // [] | group_by(.on)[] | .[0]
+        | "stuck \(.on)\ta task stuck since \(.since / 1000 | todate), waiting for \(.on): \(.task)"),
       (select((.now.defunct // 0) > 5)
-        | "\($brain) defunct \(.build)\t\(.now.defunct) defunct children of \($brain) on build \(.build)"),
+        | "defunct\t\(.now.defunct) defunct children of the brain on build \($build)"),
       (select(.disk.used > 85)
-        | "disk \($day)\tthe disk is \(.disk.used)% used (\(.disk.path))")
+        | "disk\tthe disk is \(.disk.used)% used (\(.disk.path))")
     ' <<<"$report"
+    # The harness's other units: the follower, dev/reclaim, the compiler cache.
+    systemctl --user list-units --failed --plain --no-legend 'harness-*' | grep -vE '^harness-(drive|tell)-' |
+      while read -r failed _; do printf 'unit %s\tthe unit %s failed: journalctl --user -u %s\n' "$failed" "$failed" "$failed"; done
+    outages | awk -v since="$(date -d '1 day ago' '+%F %T')" -v key="outage $day" '
+      $4 " " $5 >= since && ($6 >= 30 || $6 >= 3 && !/face=200\/[0-9]+ms dictation=true/) { print key "\tit failed its probes from " $0 }' | tail -n 1
+    tail -n 360 "$log" | awk -v key="press $day" '
+      $NF ~ /^press=fail/ { n++; last = $NF } END { if (n >= 3) print key "\tdictation failed " n " of the last hour'"'"'s 12 test presses, the last with " last }'
     if [ -s "$errs" ]; then
       printf 'stderr %s\tdev/uptime-probe'"'"'s own commands wrote to stderr: %s\n' \
         "$(head -n 1 "$errs" | sed -E 's/[0-9]+/N/g')" "$(tail -n 3 "$errs" | tr '\n' ' ')"
     fi
-  } | wake_once "Run dev/signals $brain, find the root cause, fix it or report it, and stop."
-  # Keep the errors until the holder has heard of them, if there is one.
-  if [ -s "$errs" ] && { [ -z "${UPTIME_WAKE:-}" ] || grep -Fxq "stderr $(head -n 1 "$errs" | sed -E 's/[0-9]+/N/g')" "$state/woken"; }; then
-    : >"$errs"
-  fi
+  } | "$here/tell" "$brain" dev/uptime-probe && : >"$errs" || true
+}
+
+# Whether the face failed each of the last 60 probes, 10 minutes: longer than
+# a relaunch or a restart takes, so the brain won't come back by itself.
+down() {
+  tail -n 60 "$log" | awk '$4 ~ /^face=200\// { up = 1 } END { exit up || NR < 60 }'
 }
 
 # One press of the microphone on the brain's face, as the page makes it:
@@ -213,7 +181,6 @@ Description=Probe whether the harness is up, into $log
 Type=oneshot
 ExecStart=$probe
 Environment=UPTIME_BRAIN=$1
-Environment=UPTIME_WAKE=${2:-}
 EOF
   cat >"$units/harness-uptime.timer" <<EOF
 [Unit]
@@ -236,6 +203,6 @@ case ${1:-probe} in
   outages) outages ;;
   press) press ;;
   signals) signals ;;
-  install) [ -n "${2:-}" ] || { echo "usage: $0 install BRAIN [CHAT]" >&2; exit 2; }; install "$2" "${3:-}" ;;
-  *) echo "usage: $0 [install BRAIN [CHAT]|outages|press|signals]" >&2; exit 2 ;;
+  install) [ -n "${2:-}" ] || { echo "usage: $0 install BRAIN" >&2; exit 2; }; install "$2" ;;
+  *) echo "usage: $0 [install BRAIN|outages|press|signals]" >&2; exit 2 ;;
 esac

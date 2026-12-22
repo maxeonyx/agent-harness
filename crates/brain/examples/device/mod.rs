@@ -277,16 +277,9 @@ impl Device {
         row["local"].as_str()?.parse().ok()
     }
 
-    /// Max starts a chat in `role`, as the page's new-chat card does: in
-    /// the directory `dir` on the brain's machine for a role that works in
-    /// one, and in none for a role that does not.
-    pub fn chat(&mut self, role: RoleId, dir: Option<&str>, text: &str) -> (u64, TaskId) {
-        self.start(role, dir, text, Mode::UserFacing)
-    }
-
-    /// Max starts a task in `role` in `mode`, as [`Device::chat`] does: a
-    /// standing one waits for what its
-    /// context embodies to change rather than for him.
+    /// Max starts a task in `role`, working in `dir`, or in no place, with
+    /// `text` as its mandate: facing him, or standing, which waits for what
+    /// its context embodies to change, or a word, rather than for him.
     pub fn start(
         &mut self,
         role: RoleId,

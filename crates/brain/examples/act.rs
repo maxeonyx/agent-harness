@@ -11,9 +11,11 @@
 //!                         Start a chat in ROLE, working in DIR on the
 //!                         brain's machine (`-` for a role with none), with
 //!                         TEXT as its mandate
-//! act PORT standing ROLE TEXT
-//!                         Start a standing task in ROLE, in no directory,
-//!                         with TEXT as its mandate
+//! act PORT standing ROLE DIR TEXT
+//!                         Start a standing task in ROLE, working in DIR as
+//!                         `chat` does, with TEXT as its mandate: it is
+//!                         never in his queue, and each word sent to it
+//!                         after its turn ended starts it afresh
 //! act PORT say CHAT TEXT  Send TEXT to the chat CHAT, as its next words
 //! act PORT notice CHAT FROM TEXT
 //!                         Send TEXT to the chat CHAT as from the program
@@ -52,13 +54,14 @@ use std::process::exit;
 use std::time::Duration;
 
 use device::Device;
+use harness_core::task::Mode;
 use harness_substrate::Status;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE DIR TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO"
         );
         exit(2)
     };
@@ -67,26 +70,18 @@ fn main() {
     };
     let mut tab = Device::connect("act", port);
     let mut started = None;
-    let n = if let [_, chat, role, dir, text] = &args[..]
-        && chat == "chat"
-    {
+    let n = if let [_, start, role, dir, text] = &args[..]
+        && let Some(mode) = match start.as_str() {
+            "chat" => Some(Mode::UserFacing),
+            "standing" => Some(Mode::Standing),
+            _ => None,
+        } {
         tab.pump_until(Device::has_roles);
         let Some(role) = tab.role(role) else {
             println!("refused: no role {role}");
             exit(1)
         };
-        let (n, task) = tab.chat(role, (dir != "-").then_some(dir.as_str()), text);
-        started = Some(task);
-        n
-    } else if let [_, standing, role, text] = &args[..]
-        && standing == "standing"
-    {
-        tab.pump_until(Device::has_roles);
-        let Some(role) = tab.role(role) else {
-            println!("refused: no role {role}");
-            exit(1)
-        };
-        let (n, task) = tab.start(role, None, text, harness_core::task::Mode::Standing);
+        let (n, task) = tab.start(role, (dir != "-").then_some(dir.as_str()), text, mode);
         started = Some(task);
         n
     } else if let [_, say, chat, text] = &args[..]

@@ -16,9 +16,10 @@
 // failures by cause, the provider's failed requests by status and message,
 // and other error lines by unit (the brain, each limb, systemd); and each
 // time the build opened. A signature no earlier build in the log had is
-// new. A refusal is a failed request with a 4xx status other than 401
+// new (in the journal, of its last three days). A refusal is a failed request with a 4xx status other than 401
 // (sign-in) and 429 (rate); usage limits and sign-outs end requests in
-// other ways. From /proc and the unit's cgroup, now: processes,
+// other ways. From its face, now: each task whose next move has been the
+// harness's own for over 10 minutes (stuck). From /proc and the unit's cgroup, now: processes,
 // defunct children, memory with what is swapped out, and open files; and
 // the disk's use.
 //
@@ -38,7 +39,7 @@ const unit = names[0].endsWith(".service") ? names[0] : `harness-${names[0]}.ser
 const props = show(unit, ["ControlGroup", "WorkingDirectory"]);
 const file = outputFile(unit);
 const lines = file === undefined ? journal(unit) : logFile(file);
-const report = { unit, ...byBuild(lines), now: processes(props.ControlGroup), disk: disk(props.WorkingDirectory) };
+const report = { unit, ...byBuild(lines), stuck: await stuck(unit), now: processes(props.ControlGroup), disk: disk(props.WorkingDirectory) };
 console.log(json ? JSON.stringify(report) : render(report));
 
 function fail(message) {
@@ -72,7 +73,11 @@ function journal(unit) {
       const m = /^(\d+\.\d+) \S+ \S+: (.*)$/.exec(l);
       return m === null ? [] : [{ at: Math.round(Number(m[1]) * 1000), text: m[2] }];
     });
-  const found = parse(read(["--case-sensitive=true", "-g", wanted]));
+  const signals = (...since) => parse(read([...since, "--case-sensitive=true", "-g", wanted]));
+  // Three days of it, since reading a month's costs 14 s of CPU; all of it
+  // when the build opened before that.
+  const recent = signals("--since", "-3d");
+  const found = recent.some((l) => classify(l.text)?.opened !== undefined) ? recent : signals();
   for (const line of found.filter((l) => panic(l.text) !== undefined)) {
     // The message follows the panic in the same write, so within a second.
     const around = parse(read(["--since", `@${line.at / 1000}`, "--until", `@${line.at / 1000 + 1}`]));
@@ -133,6 +138,28 @@ function byBuild(lines) {
   };
 }
 
+// The tasks whose next move has been the harness's own for over 10 minutes,
+// each as { on, task, since }: starting, dispatching a round, making a call
+// or sending a request that nothing holds back. null if its face doesn't say.
+async function stuck(unit) {
+  const port = /--port "?(\d+)/.exec(show(unit, ["ExecStart"]).ExecStart)?.[1];
+  const view = await fetch(`http://127.0.0.1:${port}/view`, { signal: AbortSignal.timeout(20000) }).then((r) => r.json(), () => null);
+  if (view === null) return null;
+  const [now, usage] = [Date.now(), view.rows.usage?.Usage];
+  const held = usage?.signedOut || usage?.capped || usage?.limited > now;
+  return Object.values(view.rows).flatMap(({ Task: t }) => {
+    const w = t?.waiting;
+    if (!w || t.pause || !(now - w.since > 600000)) return [];
+    const unmade = w.kind === "calls" ? w.calls.find((c) => c.status === "made") : undefined;
+    const on = unmade !== undefined ? `its ${unmade.tool} call on ${unmade.limb}, not dispatched`
+      : w.kind === "starting" ? "its start"
+      : w.kind === "harness" ? "the brain, to dispatch its round"
+      : w.kind === "ready" && !held && !t.failures ? "the brain, to send its request"
+      : undefined;
+    return on === undefined ? [] : [{ on, task: `${t.name} (${t.id})`, since: w.since }];
+  });
+}
+
 // The unit's processes now, and the defunct children of any of them.
 function processes(group) {
   if (group === "") return null;
@@ -185,7 +212,7 @@ function render(r) {
   if (r.build === null) out.push(`${r.unit}: no build has opened in its log`);
   else {
     out.push(`${r.unit}: build ${r.build}${when(r.since)}, opened ${r.opened.length} time${r.opened.length === 1 ? "" : "s"}`);
-    out.push(r.before === null ? "  no build before it in the log" : `  the build before: ${r.before.build}${when(r.before.since)}`);
+    out.push(r.before === null ? "  no build before it in what was read" : `  the build before: ${r.before.build}${when(r.before.since)}`);
   }
   const kinds = ["page error", "panic", "refusal", "provider error", "task failure", "storage", "error line"];
   for (const kind of kinds) {
@@ -197,6 +224,10 @@ function render(r) {
       out.push(`  ${String(s.count).padStart(5)} ${String(s.before).padStart(5)}${s.new ? "  NEW" : "     "}  ${unit}${s.signature}`);
     }
     if (of.length > 12) out.push(`  and ${of.length - 12} more`);
+  }
+  if (r.stuck?.length > 0) {
+    out.push("", "stuck on the harness for over 10 minutes:");
+    for (const s of r.stuck) out.push(`  ${s.task}: waits for ${s.on}${when(s.since)}`);
   }
   out.push("");
   const p = r.now;
