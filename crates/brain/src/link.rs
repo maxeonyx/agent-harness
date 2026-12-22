@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use harness_core::limb::{Hello, LimbDown, LimbUp};
+use serde_json::Value;
 
 /// One connection, numbered by the brain so a stale one's end is told
 /// from the current one's.
@@ -62,10 +63,25 @@ pub fn follow(
         let line = line?;
         match serde_json::from_str(&line) {
             Ok(up) => said(conn, Said::Up(Box::new(up))),
-            Err(e) => errln!(
-                "limb {} said something unreadable ({e}): {line}",
-                hello.limb
-            ),
+            // A later build's limb may say what this one has no word for,
+            // and that is skipped. A record is not: the next would be taken
+            // over the gap, and this one counted as in with it. The limb
+            // sends it again on its next link.
+            Err(e) => {
+                let start: String = line.chars().take(200).collect();
+                let other = serde_json::from_str::<Value>(&line)
+                    .is_ok_and(|up| up.is_object() && up.get("Record").is_none());
+                if !other {
+                    return Err(io::Error::other(format!(
+                        "a record from limb {} is unreadable ({e}), so the link ends: {start}",
+                        hello.limb
+                    )));
+                }
+                errln!(
+                    "limb {} said something unreadable ({e}): {start}",
+                    hello.limb
+                );
+            }
         }
     }
     Ok(())

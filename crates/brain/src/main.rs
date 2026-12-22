@@ -645,6 +645,8 @@ fn run() -> Result<(), Failed> {
             let (decider, opened) = gate::open(store, how)?;
             for d in &opened.divergences {
                 match d.why {
+                    // Said as it opened.
+                    Diverged::Unloaded(_) => {}
                     Diverged::Seed(_) => errln!("harness-brain: the seed at {}: {}", d.at, d.why),
                     _ => errln!("harness-brain: skipping the record at {}: {}", d.at, d.why),
                 }
@@ -689,7 +691,7 @@ fn run() -> Result<(), Failed> {
     inbox.signals()?;
     face.open(inbox.include());
     login.keep_fresh();
-    let seeding = Seeding::new(&decider, seed_every);
+    let seeding = Seeding::new(&decider, previous(&db), seed_every);
     let mut brain = Brain::launch(
         gate::Passed { decider, opening },
         seeding,
@@ -738,6 +740,13 @@ fn install(db: &Path) -> Result<(), String> {
         link(&db.with_file_name("previous"), &before)?;
     }
     link(&at, build)
+}
+
+/// The build that going back would start, as `previous` beside the
+/// database `db` links it; none if it links none, as a test brain's does.
+fn previous(db: &Path) -> Option<String> {
+    let exe = db.with_file_name("previous").join("bin/harness-brain");
+    brain::build_of(&exe).ok().map(|build| build.to_string())
 }
 
 /// Point `at` to `to`, in one step.

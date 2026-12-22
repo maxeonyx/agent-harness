@@ -19,7 +19,9 @@ pub trait Storage<S: Schema> {
     /// Every record held, in any order.
     fn load(&self) -> Result<Vec<Record<S>>, Self::Error>;
 
-    /// Add `put` and remove `drop`, in one transaction.
+    /// Add `put` and remove `drop`, in one transaction. An error means they
+    /// are not stored and trying again would not store them: whatever acts
+    /// on `put` must not go on as if they were.
     fn commit(&mut self, put: &[Record<S>], drop: &[Time]) -> Result<(), Self::Error>;
 }
 
