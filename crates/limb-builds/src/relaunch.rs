@@ -8,7 +8,7 @@
 //! off its process: its command line names the build's directory, the
 //! database (`--db`), the port and its flags, and a relaunch starts the
 //! same command line in another build's directory, or the one it is asked
-//! for ([`Asked::args`]). The new build's gate on a copy runs with that
+//! for ([`Asked::args`]). The new build's gate in the rehearsal runs with that
 //! command line's flags, so a build is never started with one it does not
 //! know, and the unit's restarts run it once the new build has opened:
 //! until then, and after going back, they run the build before's.
@@ -35,7 +35,7 @@
 //!
 //! ```mermaid
 //! flowchart TD
-//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error, control without a name<br/>or more than 30k DOM nodes;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
+//!   R["Rehearsal, beside A, which serves on:<br/>B --check on the live database, only reading (gate: lines),<br/>leaving a seed of its fold if there is none;<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error, control without a name<br/>or more than 30k DOM nodes;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
 //!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
 //!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
 //!   T -->|"B's process ends; or A has not started B 330 s after the signal,<br/>or B has not opened 10 min after it started (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
@@ -53,6 +53,13 @@
 //! asked for ([`Asked::one_way`]): a way back after it skips what A cannot
 //! read and may run a call a second time. The way back is never refused.
 //! Max (31 Oct): "Sending two is better than bricking."
+//!
+//! Max's agents wait only for the takeover: A's drain, and B opening. B
+//! opens from a seed of its own fold: A's, when both fold alike; else the
+//! one its rehearsal left, which folded every record while A served
+//! ([`adopt`]). So a relaunch stops them as briefly whatever it changes. B
+//! writes only a file beside the database, and A names it a seed: until B
+//! has opened, only A's code writes the database.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -67,15 +74,13 @@ use harness_core::build::{BuildId, Pathway, Start, Through};
 use harness_core::id::CallId;
 use harness_core::schema;
 use harness_provider::Login;
-use harness_store::Store;
+use harness_store::{Store, Written};
 use harness_substrate::Open;
 use serde_json::json;
 
 /// How long a candidate gets to open the live database, from its start,
-/// before it is killed: it folds every record (40 to 390 s on the work
-/// brain under load, Dec 2026, until a candidate folds only what changed),
-/// its gate's pathways take a few seconds, and it retries provider trouble
-/// for a minute.
+/// before it is killed: seconds from a seed, and with none that loads it
+/// folds every record (40 to 390 s on the work brain under load, Dec 2026).
 const OPENING: Duration = Duration::from_secs(10 * 60);
 /// How long a handing-over brain gets, from the signal, to drain and start
 /// the candidate: its requests in flight get 300 s
@@ -91,9 +96,8 @@ const WINDOW: Duration = Duration::from_secs(3 * 60);
 const ROUND_TRIP: Duration = Duration::from_secs(90);
 /// How long the rehearsal's page gets to open the live chats, most
 /// recently active first; the rest are left unopened, and it says how many.
-/// At about a second a chat it opens a few hundred, and keeps the stage well
-/// inside the 600 s past which `dev/follow` wakes the loop's holder.
-const PAGE: Duration = Duration::from_secs(3 * 60);
+/// At about a second a chat it opens the ones he is using.
+const PAGE: Duration = Duration::from_secs(30);
 /// The most of what is wrong with a page that a refusal lists.
 const LISTED: usize = 20;
 /// The most DOM nodes the rehearsal's page may hold at any address it
@@ -403,6 +407,44 @@ fn prepare(
     Ok((lock, old, next, one_way))
 }
 
+/// A state a build folded, in its file beside the database.
+struct Folded {
+    written: Written,
+    fold: String,
+}
+
+impl Folded {
+    /// Read off the line `--check --keep-seed` prints: `seed: RECORD DIGEST FOLD`.
+    fn said(line: &str) -> Option<Folded> {
+        let mut words = line.strip_prefix("seed: ")?.split_whitespace();
+        Some(Folded {
+            written: Written {
+                n: words.next()?.parse().ok()?,
+                id: words.next()?.parse().ok()?,
+            },
+            fold: words.next()?.to_owned(),
+        })
+    }
+}
+
+/// Name what the new build folded a seed, beside `old`'s own, as soon as it
+/// is whole, since `old` deletes files that no seed names, so that its
+/// candidate folds only the records since. Without it the candidate folds
+/// every record: it costs time, not the relaunch, so it is only said.
+fn adopt(old: &Running, seed: &Folded, say: &dyn Fn(&str)) {
+    let named =
+        run(Command::new(old.build.join("bin/harness-brain")).arg("--fold")).and_then(|running| {
+            Store::open(&old.db)
+                .and_then(|store| store.name(&seed.written, &seed.fold, Some(&running)))
+                .map_err(|e| e.to_string())
+        });
+    if let Err(why) = named {
+        say(&format!(
+            "the state it folded is not kept, so it folds every record again as it opens: {why}"
+        ));
+    }
+}
+
 /// Prove the new build's command line `next` beside the running brain
 /// without touching it, in `NAME/rehearsal/`: what the running build could
 /// not read of what the new one wrote, or why it failed, as
@@ -443,7 +485,8 @@ fn rehearse(
             running.commit
         ));
     }
-    let done = rehearse_in(&dir, next, running, &checks, moves, say);
+    let seeds = help.contains("--keep-seed");
+    let done = rehearse_in(&dir, next, running, &checks, moves, seeds, say);
     if done.is_ok() {
         remove(&dir);
     }
@@ -468,18 +511,15 @@ fn rehearse_in(
     running: &Running,
     checks: &dyn Fn(Pathway) -> bool,
     moves: bool,
+    seeds: bool,
     say: &dyn Fn(&str),
 ) -> Result<Vec<String>, String> {
     let build = &build_of(next);
     let commit = name(build);
     let next_login = flag(next, "--login");
     let login: Vec<&str> = next_login.map(|l| vec!["--login", l]).unwrap_or_default();
-    // The gate, on a copy of the live database.
-    let copy = dir.join("copy.sqlite");
-    Store::open(&running.db)
-        .and_then(|store| store.copy_to(&copy))
-        .map_err(|e| format!("copying {}: {e}", running.db.display()))?;
-    let said = check(dir, next, &copy, checks(Pathway::Page), say)?;
+    let page = checks(Pathway::Page);
+    let said = check(dir, next, running, page, seeds, say)?;
     // Both builds read the new build's login alike.
     if checks(Pathway::SignIn) {
         let theirs = said.lines().find_map(|l| l.strip_prefix("signed in: "));
@@ -533,15 +573,16 @@ fn rehearse_in(
     Ok(skipped)
 }
 
-/// Run the gate of the command line `next` on `copy`, with its flags but
-/// its database and port, then, with `page`, open the page it serves
-/// read-only in headless Chrome ([`look`]), and stop it: what it printed,
+/// Run the gate of the command line `next` on `running`'s live database,
+/// which it only reads, with its flags but its database and port, taking the
+/// state it folded as a seed if it `seeds` ([`adopt`]), then, with `page`, open the page it serves read-only in headless Chrome ([`look`]), and stop it: what it printed,
 /// or why it failed. Its stderr, its log, is kept in `dir`.
 fn check(
     dir: &Path,
     next: &[String],
-    copy: &Path,
+    running: &Running,
     page: bool,
+    seeds: bool,
     say: &dyn Fn(&str),
 ) -> Result<String, String> {
     let commit = name(&build_of(next));
@@ -559,8 +600,9 @@ fn check(
     let errors = dir.join("check.log");
     let mut child = Command::new(&next[0])
         .arg("--check")
-        .arg(copy)
+        .arg(&running.db)
         .args(page.then_some("--serve"))
+        .args(seeds.then_some("--keep-seed"))
         .args(flags)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -576,6 +618,9 @@ fn check(
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             said.push_str(&line);
             said.push('\n');
+            if let Some(seed) = Folded::said(&line) {
+                adopt(running, &seed, say);
+            }
             if line.starts_with("gate: passed;") {
                 serving = true;
                 break;
@@ -592,7 +637,7 @@ fn check(
         let _ = child.wait();
         let why = std::fs::read_to_string(&errors).unwrap_or_default();
         return Err(format!(
-            "{commit} failed its gate on a copy of the database:\n{}",
+            "{commit} failed its gate on the database:\n{}",
             why.trim()
         ));
     }
@@ -657,7 +702,7 @@ fn check(
         looked.wrong.push(format!("and {more} more"));
     }
     Err(format!(
-        "{pathway}: {commit}'s page is bad: {opened}, served read-only on a copy of the database, and:\n  {}\n{measured}",
+        "{pathway}: {commit}'s page is bad: {opened}, served read-only on the database, and:\n  {}\n{measured}",
         looked.wrong.join("\n  ")
     ))
 }

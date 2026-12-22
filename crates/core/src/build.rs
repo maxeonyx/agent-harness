@@ -260,8 +260,8 @@ pub struct Launched {
 /// once: a restart, a reboot, the unit restarting it after a crash, a test
 /// brain, a new database. `Candidate` is a relaunch's one start of a new
 /// build onto the live database, told by [`Start::FLAG`]. It writes
-/// nothing, not even its [`Launched`], until every pathway of the gate
-/// ([`Pathway::GATE`]) has passed on that database; then it points the
+/// nothing, not even its [`Launched`], until it has opened that database
+/// and every pathway of [`Pathway::OPENING`] has passed; then it points the
 /// installed link at itself and launches, and the sessions resume. If one
 /// fails, it prints which and why and exits, and the unit's restart runs
 /// the installed link: the build before, on the bytes it left, so nothing
@@ -308,10 +308,11 @@ impl Start {
 /// rehearsal, beside the running brain, then the gate, on the live
 /// database.
 ///
-/// **Concept.** The gate's pathways are the candidate's own check, run in
-/// both places: on a copy of the live database in the rehearsal
-/// (`harness-brain --check`), and on the live database itself before the
-/// candidate writes anything ([`Start::Candidate`]). They need nothing but
+/// **Concept.** The gate's pathways are the new build's own check, run on
+/// the live database, which they only read: all of them in the rehearsal
+/// (`harness-brain --check`), while the running brain works, and those of
+/// opening it again before the candidate writes anything
+/// ([`Start::Candidate`]), while every agent waits. They need nothing but
 /// the database, the provider and a port, and they act on nothing. The
 /// rehearsal's own need a browser, scratch brains or the running build's
 /// code, so they run only there, and the running build judges them by what
@@ -330,8 +331,8 @@ impl Start {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pathway {
     /// Every record of the database folds, and none is skipped. The
-    /// 31 Oct refusal of 6881 records; on the live database, the records
-    /// written since the copy; and on a `back` relaunch, that the older
+    /// 31 Oct refusal of 6881 records; as a candidate opens, the records
+    /// written since its rehearsal; and on a `back` relaunch, that the older
     /// build reads everything the newer one wrote.
     Fold,
     /// It decides without acting: what it would write first (its
@@ -359,7 +360,7 @@ pub enum Pathway {
     /// over what it folded, so the page Max has open shows the state it
     /// found while it checks the rest, and what he sends waits in his tab.
     Serve,
-    /// The rehearsal's: the page, served over the copy, opens in headless
+    /// The rehearsal's: the page, served over what it folded, opens in headless
     /// Chrome at its map and at each live chat, with no exception, no page
     /// error in the brain's log, no control without an accessible name,
     /// and no more DOM nodes at any of them than a count the rehearsal
@@ -393,7 +394,11 @@ pub enum Through {
 }
 
 impl Pathway {
-    /// The gate's pathways, in the order a candidate checks them.
+    /// What a candidate checks as it opens: that it opens what the running
+    /// brain left. The provider's answers it had in the rehearsal, minutes
+    /// before.
+    pub const OPENING: [Pathway; 3] = [Pathway::Fold, Pathway::Decide, Pathway::Serve];
+    /// The gate's pathways, in the order they are checked.
     pub const GATE: [Pathway; 5] = [
         Pathway::Fold,
         Pathway::Decide,
@@ -401,7 +406,7 @@ impl Pathway {
         Pathway::Requests,
         Pathway::Response,
     ];
-    /// The rehearsal's own, after the gate on a copy.
+    /// The rehearsal's own, after the gate.
     pub const REHEARSAL: [Pathway; 4] = [
         Pathway::Page,
         Pathway::RoundTrip(Through::Running),

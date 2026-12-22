@@ -17,7 +17,7 @@
 // work costs it the square of its size: X = 1 takes about two minutes at
 // one core, and X = 10 hours.
 //
-// `--quick` (the default) is the check of each change, minutes, on a desktop-sized
+// `--quick` (the default) is the check of main after a push, minutes, on a desktop-sized
 // tab, asserting the budgets that are counts, which load can't move:
 //   live-animation-frames  the map dragged to the streamers, as Max watches
 //                          agents at work: animation frame callbacks a
@@ -189,11 +189,12 @@
 // tab are this. It adds no budget limits: his tab's work is whatever it is.
 //
 // Every line `budget NAME VALUE UNIT LIMIT` is a budget (LIMIT `-`:
-// reported, none yet); a value over its limit fails the run, as `dev/check`
-// reads them (docs/dev-loop.md, 2.6). Every run also fails on a page error
+// reported, none yet); a value over its limit fails the run, as `dev/scenarios`
+// reads them. Every run also fails on a page error
 // or a panic in the brain's log, and ends its browser and brain.
 //
-// The quick and long runs run capped, as Max's machine needs: the run, its
+// On GitHub's machine, which is its own, it runs as it is. On any other the
+// quick and long runs run capped, as Max's machine needs: the run, its
 // Chromium and its brain (`drive.mjs up --slice`) together in
 // harness-soak.slice, at one core (CPUQuota=100%), the lowest IO weight,
 // idle IO priority and nice 19, with no session bus, over which Chromium
@@ -329,7 +330,7 @@ async function brain() {
     });
   }
   fs.mkdirSync(path.join(at, "work"), { recursive: true });
-  await drive("up", "scripted", "--slice", slice);
+  await drive("up", "scripted", ...(slice ? ["--slice", slice] : []));
   link0 = await proxy(port);
 }
 
@@ -995,5 +996,5 @@ async function readTab() {
 }
 
 if (tab) await readTab();
-else if (!slice) capped();
+else if (!slice && !process.env.GITHUB_ACTIONS) capped();
 else await soak();
