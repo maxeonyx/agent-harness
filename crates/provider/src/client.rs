@@ -10,6 +10,7 @@ use harness_core::id::{Timestamp, ValueId};
 use harness_core::model_call::{Ending, ModelCall, Quota, Stop, Usage, Window};
 use harness_runtime::{Cancel, Cancelled};
 
+use crate::content::refused;
 use crate::contract::overflows;
 use crate::login::{Login, Token};
 use crate::response::Assembly;
@@ -248,17 +249,33 @@ impl Client {
     /// it ends [`Ending::Cut`] with the visible text so far and the
     /// usage the stream had reported. A request has no graceful phase; its
     /// owner decides whether to let it finish.
+    ///
+    /// A 400 for one image or document in it is not its end: it is sent again
+    /// with a text there that says why ([`refused`]).
     pub fn send(
         &self,
         call: &ModelCall,
         base: &[(EntryId, &Entry)],
-        value: impl FnMut(ValueId) -> Option<Vec<u8>>,
+        mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
         cancel: &Cancel,
-        on: impl FnMut(Progress),
+        mut on: impl FnMut(Progress),
     ) -> Result<Finished, Error> {
-        let body = request::body(call, base, value)?;
         let local = request::model(call, base) == Some(SCRIPTED);
-        self.respond(&body, local, cancel, on)
+        loop {
+            let body = request::body(call, base, &mut value)?;
+            let finished = self.respond(&body, local, cancel, &mut on)?;
+            // Each time round leaves out one more image or document.
+            match &finished.ending {
+                Ending::Failed {
+                    status: Some(400),
+                    message,
+                    ..
+                } if refused(&body, message) => {
+                    eprintln!("harness: sent again without what was refused: {message:.200}");
+                }
+                _ => return Ok(finished),
+            }
+        }
     }
 
     /// Sends `body`, to the scripted model if `local`, and reads its response.

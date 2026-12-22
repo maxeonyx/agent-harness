@@ -65,6 +65,14 @@ pub fn refusal(request: &Value) -> Option<String> {
                     "messages.{i}.content.{j}.{kind}.cache_control: Extra inputs are not permitted"
                 ));
             }
+            if kind == "document"
+                && block["source"]["type"] == "base64"
+                && !(block["source"]["data"].as_str()).is_some_and(|d| d.starts_with("JVBER"))
+            {
+                return Some(format!(
+                    "messages.{i}.content.{j}.pdf.source.base64.data: The PDF specified was not valid. The first four bytes of a PDF file must be %PDF."
+                ));
+            }
             if blank(block) {
                 return Some("messages: text content blocks must be non-empty".into());
             }

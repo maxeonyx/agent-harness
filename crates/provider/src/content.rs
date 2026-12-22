@@ -3,7 +3,7 @@
 //! every later one on that context, for one block it cannot take. So what is
 //! sent leaves that block out, and says so where the model would miss it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use harness_core::context::Role;
@@ -18,9 +18,54 @@ use crate::image::fit;
 /// every request that holds it.
 static INTACT: LazyLock<Mutex<HashSet<ValueId>>> = LazyLock::new(Mutex::default);
 
+/// What the API said of each image or document it refused, by its `source`.
+/// Only the API can judge a PDF: whether it opens one, and how many pages the
+/// model takes.
+static REFUSED: LazyLock<Mutex<HashMap<ValueId, String>>> = LazyLock::new(Mutex::default);
+
+fn source_id(block: &Value) -> ValueId {
+    ValueId::of(block["source"].to_string().as_bytes())
+}
+
+/// Notes the image or document that the API's 400 to `body` blames, so that
+/// the next body built says why it is not there; whether it was one not noted
+/// before. `message` names it by its path: "messages.0.content.1.pdf.source.
+/// base64.data: The PDF specified is password protected."
+pub(crate) fn refused(body: &[u8], message: &str) -> bool {
+    let Some((path, why)) = message.split_once(": ") else {
+        return false;
+    };
+    if !path.starts_with("messages.") {
+        return false;
+    }
+    let body: Value = serde_json::from_slice(body).unwrap_or_default();
+    let mut at = &body;
+    for step in path.split('.') {
+        // A step that names a block's type (`pdf`, `tool_result`) leads nowhere.
+        let next = match step.parse::<usize>() {
+            Ok(n) => at.get(n),
+            Err(_) => at.get(step),
+        };
+        at = next.unwrap_or(at);
+        if matches!(at["type"].as_str(), Some("image" | "document")) {
+            let new = (REFUSED.lock().unwrap_or_else(PoisonError::into_inner))
+                .insert(source_id(at), why.trim_end_matches('.').to_owned())
+                .is_none();
+            // A content judged intact before may hold it.
+            INTACT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            return new;
+        }
+    }
+    false
+}
+
 /// `content` (a message's JSON blocks) with every block the API would refuse
 /// made one it takes: an image too large or mislabelled is mended
-/// ([`fit`]); one that cannot be shown is replaced by a text that says why;
+/// ([`fit`]); one that cannot be shown, or a document the API has
+/// [`refused`], is replaced by a text that says why;
 /// and a text with nothing in it is left out. Every other block keeps its
 /// bytes, and the same content always comes out the same, so its cached
 /// prefix stays cached.
@@ -110,18 +155,33 @@ pub(crate) fn blank(block: &Value) -> bool {
     block["type"] == "text" && block["text"].as_str().is_some_and(|t| t.trim().is_empty())
 }
 
-/// Makes `block` one the API takes if it is an image it would refuse, or a
-/// tool result that holds one; whether that changed it. One that cannot be
-/// shown becomes a text that says why.
+/// Makes `block` one the API takes if it is an image or a document it would
+/// refuse, or a tool result that holds one; whether that changed it. One that
+/// cannot be shown becomes a text that says why.
 fn mend(block: &mut Value) -> bool {
-    match block["type"].as_str() {
-        Some("image") => fit(&mut block["source"]).unwrap_or_else(|why| {
-            let said = format!("[harness] There was an image here that you can't be shown: {why}.");
+    let shown = match block["type"].as_str() {
+        Some("image") => fit(&mut block["source"]),
+        Some("document") => Ok(false),
+        Some("tool_result") => {
+            return (block["content"].as_array_mut().into_iter().flatten())
+                .fold(false, |any, shown| mend(shown) | any);
+        }
+        _ => return false,
+    };
+    let refused = || {
+        let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+        refused.get(&source_id(block)).cloned()
+    };
+    shown
+        .and_then(|changed| refused().map_or(Ok(changed), Err))
+        .unwrap_or_else(|why| {
+            let what = match (block["type"].as_str(), block["title"].as_str()) {
+                (Some("image"), _) => "an image".to_owned(),
+                (_, Some(title)) => format!("a document, {title},"),
+                _ => "a document".to_owned(),
+            };
+            let said = format!("[harness] There was {what} here that you can't be shown: {why}.");
             *block = json!({ "type": "text", "text": said });
             true
-        }),
-        Some("tool_result") => (block["content"].as_array_mut().into_iter().flatten())
-            .fold(false, |any, shown| mend(shown) | any),
-        _ => false,
-    }
+        })
 }
