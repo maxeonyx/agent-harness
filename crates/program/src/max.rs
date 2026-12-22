@@ -8,8 +8,8 @@
 //! one member is that chat. And `done` and `abandon`, with which the agent
 //! ends its work when he says so ([`TaskEvent::Close`], [`Drain::Abandon`]).
 
-use harness_core::call::{Call, Caller};
-use harness_core::id::{CallId, Digest, LimbId};
+use harness_core::call::Caller;
+use harness_core::id::{Digest, LimbId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::Role;
@@ -17,7 +17,7 @@ use harness_core::state::State;
 use harness_core::task::{Abandoner, Drain, Scope, Task, TaskEvent};
 use serde_json::{Value, json};
 
-use crate::meta::{self, How, Member, Spawn};
+use crate::meta;
 
 pub use harness_core::limb::MAX as SET;
 pub use harness_core::task::OPEN_CHAT;
@@ -201,57 +201,4 @@ pub fn end(
     let says = "Marked done: this turn is your last, and its last message is your result. Write it now: what you \
 did, what you learned, and what is left undone.";
     Ok((TaskEvent::Close { said }, says.into()))
-}
-
-/// An `open_chat` call's input, as the spawn of its one member: a fresh
-/// agent, with Max's words it quotes.
-pub fn open_chat(input: &[u8]) -> Result<Spawn, String> {
-    let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
-    let [name, mandate, role] = meta::fields(
-        &value,
-        "`open_chat`",
-        ["name", "mandate", "role"],
-        &["quotes", "dir", "effort"],
-    )?;
-    let member = Member {
-        name,
-        mandate,
-        how: How::Fresh {
-            role,
-            dir: meta::string(&value, "dir")?,
-        },
-        effort: meta::effort(&value)?,
-    };
-    Ok(Spawn {
-        members: vec![member],
-        brief: None,
-        quotes: meta::labels(&value)?,
-    })
-}
-
-/// The background call an `open_chat` call `from` by `parent` makes, named
-/// after its chat, with the same input (`call`'s).
-pub fn open_chat_call(
-    state: &State,
-    parent: &Task,
-    from: CallId,
-    call: &Call,
-    input: &[u8],
-) -> Result<Call, String> {
-    let name = open_chat(input)?.members.remove(0).name;
-    if meta::named(state, parent, &name).is_some() {
-        return Err(format!(
-            "you already have background work named `{name}` running"
-        ));
-    }
-    Ok(Call {
-        caller: Caller::Background {
-            task: parent.id,
-            from,
-            name,
-        },
-        expects: Vec::new(),
-        tool: OPEN_CHAT.into(),
-        input: call.input,
-    })
 }

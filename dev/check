@@ -147,6 +147,7 @@ function crateGraph(metadata) {
     name: p.name,
     dir: relative(ROOT, dirname(p.manifest_path)),
     deps: p.dependencies.filter((d) => d.path !== undefined).map((d) => d.name),
+    lib: p.targets.some((t) => t.kind.some((k) => k.endsWith("lib"))),
   }));
   const dependents = new Map(crates.map((c) => [c.name, []]));
   for (const c of crates) for (const d of c.deps) dependents.get(d)?.push(c.name);
@@ -289,7 +290,9 @@ const STEPS = {
     const scope = global ? ["--workspace"] : crates.flatMap((c) => ["-p", c]);
     const clippy = (args) => run("cargo", ["clippy", "--locked", "--message-format=short", ...args, "--", "-D", "warnings"]);
     // One at a time: two cargo commands on one target directory wait on its lock anyway.
-    const runs = [await clippy(["--lib", "--bins", "--examples", ...scope])];
+    // `--lib` is an error when no crate in scope has one, as when only the brain changed.
+    const lib = graph.crates.some((c) => c.lib && crates.includes(c.name)) ? ["--lib"] : [];
+    const runs = [await clippy([...lib, "--bins", "--examples", ...scope])];
     if (crates.includes("harness-face-tab")) runs.push(await clippy(["-p", "harness-face-tab", "--target", "wasm32-unknown-unknown"]));
     const problems = runs.filter((r) => r.code !== 0).flatMap((r) => {
       const lines = r.err.split("\n").filter((l) => /^[^\s:]+:\d+:\d+: (error|warning)/.test(l));

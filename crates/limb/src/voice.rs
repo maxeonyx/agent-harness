@@ -237,6 +237,7 @@ impl Voice {
                     owner,
                     dir,
                     set,
+                    backgrounded,
                 },
             ) => Some(CallRow {
                 id: *id,
@@ -249,6 +250,7 @@ impl Voice {
                 owner: *owner,
                 dir: dir.as_deref(),
                 set: set.as_deref(),
+                backgrounded: *backgrounded,
                 earlier: *first_sent_to != here,
             }),
             _ => None,
@@ -283,6 +285,8 @@ pub struct CallRow<'a> {
     pub dir: Option<&'a Path>,
     /// The set that runs it, if the brain said.
     pub set: Option<&'a str>,
+    /// The brain's record at which its round stopped waiting on it, if any.
+    pub backgrounded: Option<u64>,
     /// It was first sent to an instance of this limb whose state is lost,
     /// which may have run it.
     pub earlier: bool,

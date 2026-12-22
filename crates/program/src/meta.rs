@@ -26,8 +26,9 @@
 
 use std::collections::BTreeSet;
 
+pub use harness_core::call::BACKGROUND;
 use harness_core::call::Outcome as CallOutcome;
-use harness_core::call::{Call, Caller, Owner, RUN, Until, Wait};
+use harness_core::call::{Call, Caller, Owner, RUN, SUMMARY, Until, Wait};
 use harness_core::context::Rendered;
 use harness_core::delivery::Content;
 use harness_core::id::{CallId, Digest, LimbId, TaskId, Timestamp, ValueId};
@@ -36,13 +37,13 @@ use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
-use harness_core::task::{Outcome, Phase, Task};
+pub use harness_core::task::SPAWN;
+use harness_core::task::{OPEN_CHAT, Outcome, Phase, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
 use crate::render::{Values, blocks, carried, text, writers};
 
-pub const SPAWN: &str = "spawn";
 pub const COMPACT_AND_CONTINUE: &str = "compact_and_continue";
 pub const COMPACT_AND_REPORT: &str = "compact_and_report";
 /// Whether `tool` is a compaction tool.
@@ -50,12 +51,14 @@ pub fn compacts(tool: &str) -> bool {
     [COMPACT_AND_CONTINUE, COMPACT_AND_REPORT].contains(&tool)
 }
 
-pub const BACKGROUND: &str = "background";
+/// The member of a `spawn` that is a chat for Max.
+const CHAT: &str = "chat";
 pub const WAIT: &str = "wait";
 pub const STOP: &str = "stop";
 pub const PASS: &str = "pass";
 /// What a context from before [`evidence`] declares to do the same.
 pub const ATTACH: &str = "attach";
+/// In contexts from before `wait` took a time.
 pub const WAKE: &str = "wake";
 /// What `read` runs for a call's label ([`crate::open::output`]).
 pub const OUTPUT: &str = "output";
@@ -439,18 +442,35 @@ pub fn wake(input: &[u8], set: Timestamp) -> Result<Wake, String> {
         .filter(|w| !w.trim().is_empty())
         .ok_or("`why` must say what to do when it wakes you")?
         .to_owned();
-    let due = match (value["at"].as_str(), value["after"].as_str()) {
-        (Some(at), None) => instant(at)?,
-        (None, Some(after)) => Timestamp(set.0 + span(after)?),
-        _ => return Err("give one of `at` and `after`".into()),
-    };
-    if due.0 <= set.0 {
-        return Err(format!(
-            "`{}` has already passed",
-            value["at"].as_str().unwrap_or_default()
-        ));
-    }
+    let due = due(value["at"].as_str(), value["after"].as_str(), set)?
+        .ok_or("give one of `at` and `after`")?;
     Ok(Wake { due, why })
+}
+
+/// When a `wait` made at `made` ends even if what it is on has not come, if
+/// it says: as [`wake`], the same for every brain.
+pub fn wait_ends(input: &[u8], made: Timestamp) -> Result<Option<Timestamp>, String> {
+    let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
+    let until = string(&value, "until")?.filter(|u| !["any", "all"].contains(&u.as_str()));
+    due(until.as_deref(), string(&value, "after")?.as_deref(), made)
+}
+
+/// The time `at`, or `after` it is asked `from`; `None` for neither.
+fn due(
+    at: Option<&str>,
+    after: Option<&str>,
+    from: Timestamp,
+) -> Result<Option<Timestamp>, String> {
+    let due = match (at, after) {
+        (None, None) => return Ok(None),
+        (Some(at), None) => instant(at)?,
+        (None, Some(after)) => Timestamp(from.0 + span(after)?),
+        (Some(_), Some(_)) => return Err("give a time or how long, not both".into()),
+    };
+    match due > from {
+        true => Ok(Some(due)),
+        false => Err(format!("`{}` has already passed", at.unwrap_or_default())),
+    }
 }
 
 /// A duration such as `2h30m`, in milliseconds.
@@ -485,11 +505,7 @@ fn span(text: &str) -> Result<i64, String> {
 /// An RFC 3339 time, such as `2026-12-18T15:00:00+13:00`; seconds may be
 /// left out, and a space may stand for the `T`.
 fn instant(text: &str) -> Result<Timestamp, String> {
-    let bad = || {
-        format!(
-            "`at` must be a time with its offset, such as `2026-12-18T15:00+13:00`, not `{text}`"
-        )
-    };
+    let bad = || format!("a time needs its offset, such as `2026-12-18T15:00+13:00`, not `{text}`");
     let num = |s: &str| s.parse::<i64>().ok();
     let (date, rest) = text.trim().split_once(['T', 't', ' ']).ok_or_else(bad)?;
     let (clock, east) = match rest.strip_suffix(['Z', 'z']) {
@@ -745,22 +761,56 @@ fn ceil(text: &str, mut at: usize) -> usize {
     at
 }
 
-/// A background call's name, its tool and its input.
-fn background(input: &[u8]) -> Result<(String, String, Bytes), String> {
-    let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
-    let name = value["name"]
-        .as_str()
-        .filter(|n| !n.is_empty())
-        .ok_or("`name` must name the call")?;
-    let tool = value["tool"].as_str().ok_or("`tool` must name a tool")?;
-    if !value["input"].is_object() {
-        return Err("`input` must be the tool's input object".into());
+/// Background work a call asks for.
+pub struct Started {
+    pub name: String,
+    pub tool: String,
+    pub input: Value,
+}
+
+impl Started {
+    /// Whether it opens a chat for Max.
+    pub fn chats(&self) -> bool {
+        self.tool == SPAWN && !self.input[CHAT].is_null()
     }
-    Ok((
-        name.to_owned(),
-        tool.to_owned(),
-        Bytes::from(value["input"].to_string()),
-    ))
+}
+
+/// The background work an agent's call to `tool` asks for, if it does: with
+/// the [`BACKGROUND`] option, or with a `chat`, which is only ever that and
+/// is named after itself. A context built before the option asks with the
+/// tools `background` and `open_chat`.
+pub fn started(tool: &str, input: &[u8]) -> Result<Option<Started>, String> {
+    let Ok(Value::Object(mut input)) = serde_json::from_slice(input) else {
+        return Ok(None);
+    };
+    if tool == BACKGROUND {
+        let tool = input.get("tool").and_then(Value::as_str);
+        let tool = tool.ok_or("`tool` must name a tool")?.to_owned();
+        let inner = input.remove("input").filter(Value::is_object);
+        return Ok(Some(Started {
+            name: string(&Value::Object(input), "name")?.unwrap_or_default(),
+            tool,
+            input: inner.ok_or("`input` must be the tool's input object")?,
+        }));
+    }
+    if tool == OPEN_CHAT {
+        input.remove(SUMMARY);
+        input = serde_json::Map::from_iter([(CHAT.to_owned(), Value::Object(input))]);
+    }
+    let tool = if tool == OPEN_CHAT { SPAWN } else { tool };
+    let name = match input.shift_remove(BACKGROUND) {
+        Some(Value::String(name)) => name,
+        Some(Value::Null) | None if tool == SPAWN && input.contains_key(CHAT) => {
+            string(&input[CHAT], "name")?.unwrap_or_default()
+        }
+        Some(Value::Null) | None => return Ok(None),
+        Some(_) => return Err("`background` must be a name for it".into()),
+    };
+    Ok(Some(Started {
+        name,
+        tool: tool.to_owned(),
+        input: Value::Object(input),
+    }))
 }
 
 /// The running background call a `stop` or `pass` names among those
@@ -782,16 +832,22 @@ pub fn owned(state: &State, owner: &Task, input: &[u8]) -> Result<(CallId, Strin
     }
 }
 
-/// The newest of `owner`'s running background calls named `name`, or the
-/// one whose label it is (`call-…`, as a call moved to the background is
-/// named).
+/// Whether the background call `call` goes by `name`: its own, its label
+/// (`call-…`, as a call moved to the background is named), or the label of
+/// the call that started it.
+fn goes_by(call: CallId, caller: &Caller, name: &str) -> bool {
+    call.label() == name
+        || matches!(caller, Caller::Background { name: n, from, .. } if n == name || from.label() == name)
+}
+
+/// The newest of `owner`'s running background calls that goes by `name`.
 pub(crate) fn named(state: &State, owner: &Task, name: &str) -> Option<CallId> {
-    owner.background.iter().rev().copied().find(|c| {
-        c.label() == name
-            || state.call(*c).is_some_and(
-                |r| matches!(&r.call.caller, Caller::Background { name: n, .. } if n == name),
-            )
-    })
+    owner
+        .background
+        .iter()
+        .rev()
+        .copied()
+        .find(|c| (state.call(*c)).is_some_and(|r| goes_by(*c, &r.call.caller, name)))
 }
 
 /// What a `wait` by `owner` asks for.
@@ -807,10 +863,10 @@ pub enum Waiting {
 /// or, when what it names has landed already, to return at once.
 pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
-    let until = match value["until"].as_str() {
-        None | Some("any") => Until::Any,
-        Some("all") => Until::All,
-        Some(other) => return Err(format!("`until` is `any` or `all`, not `{other}`")),
+    // `until` was `any` or `all` in contexts from before it was a time.
+    let until = match value["all"] == true || value["until"] == "all" {
+        true => Until::All,
+        false => Until::Any,
     };
     let (mut on, mut landed) = (Vec::new(), Vec::new());
     match &value["on"] {
@@ -861,19 +917,36 @@ pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String
     Ok(Waiting::Holds(said))
 }
 
-/// What a program's `wait` for `owner` waits on: what its input names and
-/// still runs, or `None` when enough of it has landed.
-pub fn program_wait(state: &State, owner: &Task, input: &[u8]) -> Result<Option<Wait>, String> {
+/// What a program's `wait` for `owner` waits for.
+pub enum Waited {
+    On(Wait),
+    /// Only its time ([`wait_ends`]).
+    Time,
+    /// Nothing: enough of what it names has landed.
+    Landed,
+}
+
+/// What a program's `wait` for `owner` waits for: what its input names and
+/// still runs, or, naming nothing, its time, when it is `timed`.
+pub fn program_wait(
+    state: &State,
+    owner: &Task,
+    input: &[u8],
+    timed: bool,
+) -> Result<Waited, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     if value["on"].as_array().is_none_or(Vec::is_empty) {
-        return Err("in a program, `wait` must name what it waits `on`".into());
+        return match timed {
+            true => Ok(Waited::Time),
+            false => Err("in a program, `wait` must name what it waits `on`, or a time".into()),
+        };
     }
     let landed = !landed(state, owner, &value).is_empty();
     Ok(match wait(state, owner, input)? {
         Waiting::On(wait) if !wait.on.is_empty() && !(landed && wait.until == Until::Any) => {
-            Some(wait)
+            Waited::On(wait)
         }
-        _ => None,
+        _ => Waited::Landed,
     })
 }
 
@@ -1042,18 +1115,18 @@ fn unreachable(to: &str, kin: &[(&Task, Kin)]) -> String {
     }
 }
 
-/// The newest of `owner`'s settled background calls named `name`, or the
-/// one whose label it is: one it started with `background`, one Max's words
+/// The newest of `owner`'s settled background calls that goes by `name`:
+/// one it started with `background`, one Max's words
 /// moved out of its round, or one passed to it.
 fn settled(state: &State, owner: &Task, name: &str) -> Option<CallId> {
     (state.calls())
         .filter(|(c, r)| {
             r.settled.is_some()
                 && r.owner == Owner::Task(owner.id)
-                && match &r.call.caller {
-                    Caller::Background { name: n, .. } => n == name || c.label() == name,
-                    _ => (r.backgrounded.is_some() || !r.passed.is_empty()) && c.label() == name,
-                }
+                && goes_by(*c, &r.call.caller, name)
+                && (matches!(r.call.caller, Caller::Background { .. })
+                    || r.backgrounded.is_some()
+                    || !r.passed.is_empty())
         })
         .map(|(c, _)| c)
         .max()
@@ -1077,8 +1150,8 @@ fn background_name(state: &State, call: CallId) -> String {
 /// call it waits on that has settled, then what still runs, and, for one
 /// ended early, why. Only one its task's stopping ended is interrupted;
 /// one that words, an unread outcome, or a member waiting to hear from it
-/// ended is an ordinary result.
-pub fn waited(state: &State, values: Values, call: CallId) -> Option<(Bytes, bool)> {
+/// ended, or its time, which is up when `timed`, is an ordinary result.
+pub fn waited(state: &State, values: Values, call: CallId, timed: bool) -> Option<(Bytes, bool)> {
     let wait = state.call(call)?.waits.as_ref()?;
     let (landed, running) = state.waited(call)?;
     let holds = state.wait_holds(call, wait);
@@ -1098,6 +1171,7 @@ pub fn waited(state: &State, values: Values, call: CallId) -> Option<(Bytes, boo
         };
         said.push(text(&match (stopping, owner) {
             (true, _) => "[harness] You are being stopped, so this wait ended.".to_owned(),
+            (false, _) if timed => "[harness] The time you gave this wait has come.".to_owned(),
             (false, _) if !listening.is_empty() => format!(
                 "[harness] {} waits to hear from you, so waiting on it would wait forever: tell it what it \
 needs, {then}",
@@ -1139,6 +1213,8 @@ pub struct Spawn {
     pub brief: Option<String>,
     /// Labels of Max's words its `start` quotes to every fresh member.
     pub quotes: Vec<String>,
+    /// Its one member is a chat for Max.
+    pub chat: bool,
 }
 
 pub struct Member {
@@ -1168,17 +1244,25 @@ pub enum How {
 /// The keys of `start` that are not roles.
 const SHARED: [&str; 2] = ["brief", "quotes"];
 
-/// A spawn call's input. A key that means nothing to it is said back rather than dropped.
-pub fn parse(input: &[u8]) -> Result<Spawn, String> {
+/// A spawn call's input. A key that means nothing to it is said back rather
+/// than dropped, as `chat` is unless its caller can open one, which `chats`
+/// says.
+pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let object = value.as_object().ok_or("the input must be an object")?;
     if let Some(key) = object
         .keys()
-        .find(|k| !["fork", "resume", "start"].contains(&k.as_str()))
+        .find(|k| !["fork", "resume", "start"].contains(&k.as_str()) && !(chats && *k == CHAT))
     {
         return Err(format!(
             "`{key}` means nothing to `{SPAWN}`: it takes `fork`, `resume` and `start`"
         ));
+    }
+    if let Some(chat) = object.get(CHAT) {
+        if object.len() > 1 {
+            return Err("a `chat` is opened on its own: start the others in another call".into());
+        }
+        return opened(chat);
     }
     let mut members = Vec::new();
     for item in items(&value["fork"], "`fork`")? {
@@ -1246,6 +1330,32 @@ pub fn parse(input: &[u8]) -> Result<Spawn, String> {
         members,
         brief,
         quotes,
+        chat: false,
+    })
+}
+
+/// A spawn's `chat`: a fresh agent, with Max's words it quotes.
+fn opened(chat: &Value) -> Result<Spawn, String> {
+    let [name, mandate, role] = fields(
+        chat,
+        "a `chat`",
+        ["name", "mandate", "role"],
+        &["quotes", "dir", "effort"],
+    )?;
+    let member = Member {
+        name,
+        mandate,
+        how: How::Fresh {
+            role,
+            dir: string(chat, "dir")?,
+        },
+        effort: effort(chat)?,
+    };
+    Ok(Spawn {
+        members: vec![member],
+        brief: None,
+        quotes: labels(chat)?,
+        chat: true,
     })
 }
 
@@ -1322,6 +1432,7 @@ pub(crate) fn names(input: &[u8]) -> Vec<String> {
         .filter_map(field("name"))
         .collect();
     names.extend(list(&value["resume"]).iter().filter_map(field("agent")));
+    names.extend(field("name")(&value[CHAT]));
     if let Some(start) = value["start"].as_object() {
         let fresh = (start.iter())
             .filter(|(k, _)| !SHARED.contains(&k.as_str()))
@@ -1343,42 +1454,47 @@ pub fn result(members: &[(String, Vec<String>)]) -> Bytes {
     blocks(&body)
 }
 
-/// A `background` call's input as the call it starts, with its input's
-/// bytes: routed by the caller's binding, never to the brain's own limb,
-/// whose calls act on the harness at once.
+/// The call that `started` is, made by `parent`'s call `from`, with its
+/// input's bytes: routed by the caller's binding, never to the brain's own
+/// limb but to start an agent or a program, since its other calls act on
+/// the harness at once.
 pub fn background_call(
     state: &State,
     parent: &Task,
     from: CallId,
     brain: LimbId,
-    input: &[u8],
+    started: Started,
 ) -> Result<(Call, Bytes), String> {
-    let (name, tool, input) = background(input)?;
+    let Started { name, tool, input } = started;
+    if name.trim().is_empty() {
+        return Err("background work needs a name".into());
+    }
     if named(state, parent, &name).is_some() {
         return Err(format!(
             "you already have background work named `{name}` running"
         ));
     }
     let context = parent.context().ok_or("you have no context")?;
-    let named = tool;
-    let tool = crate::open::runs(&context.binding, &named, &input.0);
-    let limb = (context.binding.limb(&tool))
-        .ok_or_else(|| crate::open::unrouted(&context.binding, &named, &input.0))?;
-    if state.resolve(limb) == Some(brain) && ![SPAWN, RUN].contains(&tool.as_str()) {
-        return Err(format!(
-            "this `{named}` cannot run in the background: call it directly"
-        ));
-    }
+    let input = Bytes::from(input.to_string());
+    let runs = crate::open::runs(&context.binding, &tool, &input.0);
+    let limb = (context.binding.limb(&runs))
+        .ok_or_else(|| crate::open::unrouted(&context.binding, &tool, &input.0))?;
     let call = Call {
         caller: Caller::Background {
             task: parent.id,
             from,
             name,
         },
-        tool,
+        tool: runs,
         input: input.id(),
         expects: Vec::new(),
     };
+    if state.resolve(limb) == Some(brain) && ![SPAWN, RUN].contains(&call.tool.as_str()) {
+        return Err(format!(
+            "this `{}` cannot run in the background: call it directly",
+            crate::open::named(&call, &|_| input.to_vec())
+        ));
+    }
     Ok((call, input))
 }
 
