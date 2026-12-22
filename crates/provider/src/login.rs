@@ -30,7 +30,7 @@
 //! valid, else waits for the claimant's; a claim left by a crash lapses
 //! after a minute, and a claimant whose claim lapsed during a slow request
 //! neither clears another's claim nor signs out a login another has since
-//! refreshed. A refresh token the endpoint rejects, or a fresh access token
+//! refreshed. A refresh token the endpoint says is no good, or a fresh access token
 //! the API still refuses with 401, while the row still holds it, signs the
 //! harness out: the tokens are deleted and [`LoginError::SignedOut`] says
 //! so.
@@ -490,8 +490,10 @@ impl Token {
     }
 }
 
-/// Why the token endpoint gave no tokens. `rejected` when it refused the
-/// grant itself, rather than failing to answer.
+/// Why the token endpoint gave no tokens. `rejected` when it said the grant
+/// itself is no good (`invalid_grant`, or a 401), so asking again never helps.
+/// Any other refusal is of the request, or passes: a scope or a field it does
+/// not take, a limit, an outage. It leaves the grant good.
 struct Refused {
     why: String,
     rejected: bool,
@@ -533,7 +535,7 @@ fn post(body: &Value) -> Result<Value, Refused> {
             .or(parsed["error"].as_str())
             .unwrap_or("");
         return Err(Refused {
-            rejected: matches!(response.status, 400 | 401),
+            rejected: response.status == 401 || parsed["error"] == "invalid_grant",
             ..fail(format!("{} {why:.200}", response.status))
         });
     }

@@ -4,8 +4,8 @@ use harness_core::context::{Entry, EntryId, Root};
 use harness_core::id::ValueId;
 use harness_core::model_call::ModelCall;
 
+use crate::content::acceptable;
 use crate::contract::{MAX_BREAKPOINTS, UNMARKABLE};
-use crate::image::shrunk;
 use crate::server_tool::answerable;
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -41,8 +41,8 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 /// one (the last `system` block, for a root): a thinking block takes none, so
 /// a message with only those is marked at the entry before it, which caches
 /// a prefix a little shorter. Nothing is parsed and written again, so what
-/// was stored is what is sent, except a message holding an image too large
-/// for the API, which is sent [`shrunk`], and a response holding a server
+/// was stored is what is sent, except a message holding a block the API would
+/// refuse, which is sent [`acceptable`], and a response holding a server
 /// tool use the provider will not answer, which is sent without it
 /// ([`answerable`]), and a response with no blocks, which is left out.
 pub fn body(
@@ -121,7 +121,7 @@ pub fn body(
         .collect::<Result<Vec<_>, RequestError>>()?;
     answerable(&mut contents);
     for (_, content) in &mut contents {
-        *content = shrunk(std::mem::take(content));
+        *content = acceptable(std::mem::take(content));
     }
 
     // Where each breakpoint's mark goes: an offset in the content it marks.
