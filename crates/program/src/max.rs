@@ -113,7 +113,13 @@ pub fn end(
     input: &[u8],
 ) -> Result<(TaskEvent, String), String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
-    let [label] = meta::fields(&value, &format!("`{tool}`"), ["said"], &[])?;
+    let [label] = meta::fields(
+        &value,
+        &format!("`{tool}`"),
+        ["said"],
+        &[],
+        |_| "leave it out",
+    )?;
     let said = meta::quoted(state, task, &label)?;
     if !state.read_words(task, said) {
         return Err(format!(

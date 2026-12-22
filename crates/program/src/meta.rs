@@ -38,7 +38,7 @@ use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
 pub use harness_core::task::SPAWN;
-use harness_core::task::{OPEN_CHAT, Outcome, Phase, Task};
+use harness_core::task::{OPEN_CHAT, Outcome, Phase, Scope, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
@@ -837,14 +837,43 @@ pub fn owned(state: &State, owner: &Task, input: &[u8]) -> Result<(CallId, Strin
         .as_str()
         .ok_or("`call` must name a background call")?;
     let why = value["why"].as_str().unwrap_or_default().to_owned();
-    let call = named(state, owner, name).ok_or(format!(
-        "you have no running background call named `{name}`"
-    ))?;
+    let call = named(state, owner, name).ok_or_else(|| not_running(state, owner, name))?;
     match state.call(call) {
         Some(record) if record.abandoned || record.stopping.is_some() => {
             Err(format!("`{name}` is already stopping"))
         }
         _ => Ok((call, why)),
+    }
+}
+
+/// Why nothing of `owner`'s that runs in the background goes by `name`, and
+/// what does run.
+fn not_running(state: &State, owner: &Task, name: &str) -> String {
+    let spawned = |t: &&Task| {
+        matches!(t.scope, Scope::Spawn(c) if owner.background.contains(&c))
+            && t.name == name
+            && !t.is_done()
+    };
+    let what = match (
+        settled(state, owner, name),
+        state.tasks().find(spawned).map(|t| t.scope),
+    ) {
+        (_, Some(Scope::Spawn(call))) => format!(
+            "`{name}` is an agent that {} started: `{STOP}` that to stop all it started, or `message` `{name}`",
+            background_name(state, call)
+        ),
+        (Some(call), _) if owner.unread_landed().contains(&call) => {
+            format!("`{name}` has already ended, and its result comes to you right after this")
+        }
+        (Some(_), _) => format!("`{name}` has already ended"),
+        _ => format!("You have no background call named `{name}`"),
+    };
+    match owner.background.is_empty() {
+        true => format!("{what}. Nothing of yours runs in the background."),
+        false => format!(
+            "{what}. Yours that run: {}.",
+            landed_names(state, &owner.background)
+        ),
     }
 }
 
@@ -896,8 +925,7 @@ pub fn wait(state: &State, owner: &Task, input: &[u8], timed: bool) -> Result<Wa
                 match named(state, owner, n) {
                     Some(call) => on.push(call),
                     None => landed.push(
-                        settled(state, owner, n)
-                            .ok_or(format!("you have no background call named `{n}`"))?,
+                        settled(state, owner, n).ok_or_else(|| not_running(state, owner, n))?,
                     ),
                 }
             }
@@ -1038,8 +1066,8 @@ pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, Stri
     let live: Vec<&Task> = named.iter().copied().filter(|t| !t.is_done()).collect();
     let recipient = match (live.as_slice(), named.last()) {
         ([one], _) => *one,
-        ([], Some(done)) => return Err(finished(done)),
-        ([], None) => return Err(unreachable(to, &kin)),
+        ([], Some(done)) => return Err(finished(state, from, done)),
+        ([], None) => return Err(unreachable(state, from, to, &kin)),
         (many, _) => {
             let ids: Vec<String> = many.iter().map(|t| format!("`{}`", t.id)).collect();
             return Err(format!(
@@ -1088,22 +1116,71 @@ fn delivered(state: &State, to: &Task) -> String {
     format!("Delivered: {how}")
 }
 
-/// Why a `message` to a finished agent fails.
-fn finished(task: &Task) -> String {
-    let how = match task.outcome() {
+/// How the finished `task` ended.
+fn ended(task: &Task) -> &'static str {
+    match task.outcome() {
         Some(Outcome::Failed { .. }) => "failed",
         Some(Outcome::Abandoned { .. }) => "was stopped",
         _ => "finished",
-    };
-    format!(
-        "`{}` {how} before your message, so nothing reads it: resume it with this as its mandate, if it's yours.",
-        task.name
-    )
+    }
 }
 
-/// Why a `message` to `to`, which names none of `kin`, fails: whom its
-/// sender can reach.
-fn unreachable(to: &str, kin: &[(&Task, Kin)]) -> String {
+/// Why a `message` by `from` to its kin `done`, which has finished, fails,
+/// and who can have it go on.
+fn finished(state: &State, from: &Task, done: &Task) -> String {
+    let (name, how) = (&done.name, ended(done));
+    let next = match state.owner(done.id) == Some(from.id) {
+        true => format!(
+            "to have it go on, `{SPAWN}` a `resume` of `{name}`, with this as its `mandate`"
+        ),
+        false => "only Max can reopen it, so tell him instead".to_owned(),
+    };
+    format!("`{name}` {how} before your message, so nothing reads it; {next}.")
+}
+
+/// Why a `message` by `from` to `to`, which names none of its `kin`, fails:
+/// who can pass it on, or whom it can reach.
+fn unreachable(state: &State, from: &Task, to: &str, kin: &[(&Task, Kin)]) -> String {
+    let known = (state.tasks())
+        .filter(|t| t.id != from.id && (t.name == to || t.id.to_string() == to))
+        .max_by_key(|t| (!t.is_done(), t.created.at));
+    let why = match known {
+        None => format!("No agent is named `{to}`."),
+        Some(known) => {
+            let owner = state.owner(known.id);
+            // The nearest above it that `from` can tell.
+            let via = std::iter::successors(owner, |t| state.owner(*t))
+                .find_map(|t| kin.iter().find(|(k, _)| k.id == t && !k.is_done()));
+            let starter = owner.and_then(|o| state.task(o));
+            let why = match (known.is_done(), starter) {
+                (true, Some(starter)) => format!(
+                    "`{to}` {}, and only `{}`, which started it, can resume it.",
+                    ended(known),
+                    starter.name
+                ),
+                (true, None) => format!("`{to}` {}, and only Max can reopen it.", ended(known)),
+                (false, _) => format!("You can't reach `{to}` directly."),
+            };
+            let Some((via, how)) = via else {
+                return format!("{why} {}", reachable(kin));
+            };
+            let whom = match how {
+                Kin::Owner => format!("`owner` (`{}`)", via.name),
+                Kin::Member | Kin::Peer => format!("`{}`", via.name),
+            };
+            let ask = match (known.is_done(), owner == Some(via.id)) {
+                (false, _) => "to pass it on",
+                (true, true) => "to resume it with this",
+                (true, false) => "to see to it",
+            };
+            return format!("{why} Send this to {whom}, asking it {ask}.");
+        }
+    };
+    format!("{why} {}", reachable(kin))
+}
+
+/// Whom an agent with these `kin` can tell.
+fn reachable(kin: &[(&Task, Kin)]) -> String {
     let names = |of: Kin| -> Vec<String> {
         (kin.iter())
             .filter(|(t, k)| *k == of && !t.is_done())
@@ -1123,11 +1200,8 @@ fn unreachable(to: &str, kin: &[(&Task, Kin)]) -> String {
         }
     }
     match reach.is_empty() {
-        true => format!("No agent named `{to}` near you, and you can reach no one now."),
-        false => format!(
-            "No agent named `{to}` near you. You can reach {}.",
-            reach.join("; ")
-        ),
+        true => "You can reach no one now.".to_owned(),
+        false => format!("You can reach {}.", reach.join("; ")),
     }
 }
 
@@ -1271,7 +1345,8 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
         .find(|k| !["fork", "resume", "start"].contains(&k.as_str()) && !(chats && *k == CHAT))
     {
         return Err(format!(
-            "`{key}` means nothing to `{SPAWN}`: it takes `fork`, `resume` and `start`"
+            "`{key}` means nothing to `{SPAWN}`, which takes `fork`, `resume` and `start`: {}",
+            place(key)
         ));
     }
     if let Some(chat) = object.get(CHAT) {
@@ -1282,7 +1357,7 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
     }
     let mut members = Vec::new();
     for item in items(&value["fork"], "`fork`")? {
-        let [name, mandate] = fields(item, "a fork", ["name", "mandate"], &["effort"])?;
+        let [name, mandate] = fields(item, "a fork", ["name", "mandate"], &["effort"], place)?;
         members.push(Member {
             name,
             mandate,
@@ -1296,6 +1371,7 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
             "a resume",
             ["agent", "mandate"],
             &["quotes", "effort"],
+            place,
         )?;
         members.push(Member {
             name: agent.clone(),
@@ -1313,10 +1389,16 @@ pub fn parse(input: &[u8], chats: bool) -> Result<Spawn, String> {
         Value::Object(roles) => {
             let fresh = members.len();
             for (role, list) in roles.iter().filter(|(k, _)| !SHARED.contains(&k.as_str())) {
+                if !list.is_array() {
+                    return Err(format!(
+                        "`{role}` means nothing to `start`, which takes `brief`, `quotes` and a list of agents under each role: {}",
+                        place(role)
+                    ));
+                }
                 for item in items(list, &format!("`start.{role}`"))? {
                     let what = format!("a fresh `{role}`");
                     let [name, mandate] =
-                        fields(item, &what, ["name", "mandate"], &["dir", "effort"])?;
+                        fields(item, &what, ["name", "mandate"], &["dir", "effort"], place)?;
                     members.push(Member {
                         name,
                         mandate,
@@ -1357,6 +1439,7 @@ fn opened(chat: &Value) -> Result<Spawn, String> {
         "a `chat`",
         ["name", "mandate", "role"],
         &["quotes", "dir", "effort"],
+        place,
     )?;
     let member = Member {
         name,
@@ -1385,12 +1468,13 @@ fn items<'a>(value: &'a Value, what: &str) -> Result<&'a [Value], String> {
 }
 
 /// The required string fields of `item`, a member that is `what`, which
-/// may also take `optional`.
+/// may also take `optional`; `place` says what to do with any other.
 pub(crate) fn fields<const N: usize>(
     item: &Value,
     what: &str,
     required: [&str; N],
     optional: &[&str],
+    place: fn(&str) -> &'static str,
 ) -> Result<[String; N], String> {
     let object = item
         .as_object()
@@ -1401,8 +1485,9 @@ pub(crate) fn fields<const N: usize>(
         let mut takes: Vec<&str> = required.to_vec();
         takes.extend(optional);
         return Err(format!(
-            "`{key}` means nothing to {what}: it takes `{}`",
-            takes.join("`, `")
+            "`{key}` means nothing to {what}, which takes `{}`: {}",
+            takes.join("`, `"),
+            place(key)
         ));
     }
     let mut out = Vec::new();
@@ -1410,6 +1495,30 @@ pub(crate) fn fields<const N: usize>(
         out.push(string(item, key)?.ok_or(format!("{what} needs a `{key}`"))?);
     }
     Ok(out.try_into().expect("one per key"))
+}
+
+/// Where in a spawn's input what was written under `key`, out of its place,
+/// goes.
+fn place(key: &str) -> &'static str {
+    match key {
+        "fork" | "resume" | "start" => "it goes at the top of the input",
+        "name" | "mandate" | "effort" => {
+            "it goes in each agent, in the list that says how it starts (a resume's name is `agent`)"
+        }
+        "dir" => {
+            "it goes in an agent under `start`; a fork works where you do, and a resume where it did"
+        }
+        "brief" => {
+            "it goes in `start`, for every fresh agent; tell a fork or a resume in its `mandate`"
+        }
+        "quotes" => {
+            "they go in `start`, for every fresh agent, or in one of `resume`; a fork has all the words you have"
+        }
+        _ => {
+            "a fresh agent goes in `start`, listed under its role; anything else to tell an agent goes in its \
+`mandate`, or, for every fresh agent, in `start`'s `brief`"
+        }
+    }
 }
 
 /// The labels `value`'s `quotes` lists.
@@ -1505,6 +1614,13 @@ pub fn background_call(
         input: input.id(),
         expects: Vec::new(),
     };
+    if call.tool == WAIT {
+        return Err(
+            "a `wait` cannot run in the background. Call it directly, or, to go on meanwhile and be told \
+at a time, `run` in the `background` a program that waits, such as `await wait({ after: \"2h\" })`"
+                .into(),
+        );
+    }
     if state.resolve(limb) == Some(brain) && ![SPAWN, RUN].contains(&call.tool.as_str()) {
         return Err(format!(
             "this `{}` cannot run in the background: call it directly",
