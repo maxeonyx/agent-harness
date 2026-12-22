@@ -89,7 +89,12 @@ pub fn root(
     sets: &[(LimbId, &ToolSet)],
     workdir: &[Instruction],
 ) -> Result<NewRoot, String> {
-    let mut system = vec![text(identity), text(HARNESS), text(role), text(SUMMARY)];
+    let mut system = vec![
+        text(identity),
+        text(&harness(model)),
+        text(role),
+        text(SUMMARY),
+    ];
     let mut observes = Vec::new();
     let held = |set: &String| sets.iter().any(|(_, s)| s.name == *set);
     let instructions = (sets.iter().flat_map(|(_, set)| &set.instructions))
@@ -126,8 +131,14 @@ pub fn root(
 
 /// What follows the identity the provider requires, which names Claude Code:
 /// what Max's instructions say of Claude Code alone is not for these agents.
-const HARNESS: &str = "You run in agent-harness, Max's own harness, not in Claude Code: instructions that are only for \
-Claude Code don't apply to you.";
+/// And the `model` the root is for, as the one the context starts on, since
+/// a task's later requests may name another ([`harness_core::role::Tuning`]).
+fn harness(model: &str) -> String {
+    format!(
+        "You run in agent-harness, Max's own harness, not in Claude Code: instructions that are only for \
+Claude Code don't apply to you. Your context started on the model `{model}`; Max can switch a chat to another part-way."
+    )
+}
 
 /// What `system` says of the [`summary`](summarised) every tool takes: the
 /// schema alone leaves a model's first calls without one. The server tool is

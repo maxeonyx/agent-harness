@@ -77,7 +77,10 @@ pub const SET: &str = "meta";
 /// agent works in unless told otherwise; and `facing` when the task talks
 /// with Max, and so can open a chat for him.
 pub fn set(limb: LimbId, roles: &[&Role], dir: bool, facing: bool) -> ToolSet {
-    let mut said = String::from(
+    let forks_only = roles.is_empty();
+    // What only a role that can start fresh agents is told of them.
+    let fresh = |said: &'static str| if forks_only { "" } else { said };
+    let mut said = format!(
         "All the calls of one response start together, and you get all of their results together, once the last \
 has finished. So no call sees another's result from the same response: a call that needs one goes in your next \
 response. Calls to your workspace or your browser are the exception: each starts once the calls you wrote before it \
@@ -89,19 +92,28 @@ the same response run alongside it, and their results wait with its. While they 
 that can run in parallel into one call.\n\n\
 Fork for parts that can run at the same time, and for sequential steps too: a step whose details you will not \
 need afterwards, only its result (an exploration, a search, a build and its checks), is a fork of one task, and your \
-own context keeps just that result. Do a step yourself when what you learn in it carries into the next. Start a \
-fresh agent for a larger task, or for work in another role.\n\n\
-Each member is a fork of you, a resume, or a fresh agent, and each kind has its own key. \
+own context keeps just that result. Do a step yourself when what you learn in it carries into the next.{larger}\n\n\
+Each member is {kinds}, and each kind has its own key. \
 A fork (`fork`) continues from this exact point of your context: it knows everything you know, Max's words included, so its mandate can be short, \
 and it shares your cache, so it is cheap. It works in your directory with you. \
 A resume (`resume`) continues the context of an agent you started before that has finished, with a new mandate, so a follow-up question keeps everything it learned. \
-A fresh agent (`start`, under its role) starts from nothing but its role, the `brief` and `quotes` its `start` shares, and its mandate, so say everything it needs. \
+{from_nothing}\
 Each of Max's messages, mandates and answers is labelled `max-…`: name it in `quotes` to give his words verbatim, rather than retelling them, \
-to fresh agents, or to a resume, which has not heard what he said to you since it finished.\n\n\
-A fork can itself spawn, and start the roles you can. A spawn reports once, when its last task has finished, so \
+to {fresh_or}a resume, which has not heard what he said to you since it finished.\n\n\
+A fork can itself spawn{and_start}. A spawn reports once, when its last task has finished, so \
 start separately, each in a background `spawn` of its own, the pieces of work you will act on separately.",
+        larger = fresh(" Start a fresh agent for a larger task, or for work in another role."),
+        kinds = match forks_only {
+            true => "a fork of you or a resume",
+            false => "a fork of you, a resume, or a fresh agent",
+        },
+        from_nothing = fresh(
+            "A fresh agent (`start`, under its role) starts from nothing but its role, the `brief` and `quotes` its `start` shares, and its mandate, so say everything it needs. "
+        ),
+        fresh_or = fresh("fresh agents, or to "),
+        and_start = fresh(", and start the roles you can"),
     );
-    let chats = facing && !roles.is_empty();
+    let chats = facing && !forks_only;
     if chats {
         said.push_str(
             "\n\nA `chat` is Max's own, with a fresh agent, for when he should talk to one himself rather than through \
@@ -109,7 +121,7 @@ you. It appears in his queue and waits on him whenever its turn ends. It is back
 the call returns at once, and when he marks it done, its last message comes to you.",
         );
     }
-    if roles.is_empty() {
+    if forks_only {
         said.push_str("\n\nYou cannot start fresh agents, only forks of yourself.");
     } else {
         said.push_str("\n\nThe roles you can start fresh, and the tool sets each holds:\n");
