@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 
 use crate::history::Local;
 use crate::meta;
-use crate::run;
 
 /// When something said before was said: every word the harness gives an
 /// agent carries it, since a compaction, a fork or a resume may show it
@@ -67,9 +66,7 @@ fn when(state: &State, task: &Task, delivered: &Delivered, mid_turn: bool) -> St
 /// A new root of a role: the identity, the role prompt, each tool set's
 /// instructions (each one [`with`](Instruction::with) a set only if the
 /// root holds that set too), then the working directory's, in `system`; the tools its
-/// binding routes, each taking a [`summary`](summarised) last. The `meta`
-/// set brings `run`, whose description says which of them a program can call
-/// and what each returns.
+/// binding routes, each taking a [`summary`](summarised) last.
 pub struct NewRoot {
     pub root: Root,
     pub binding: Binding,
@@ -95,12 +92,10 @@ pub fn root(
         system.push(text(&instruction.text));
         observes.push(instruction.observes.clone());
     }
-    let run = run::tool(sets.iter().flat_map(|(_, set)| &set.tools));
     let sets: Vec<(LimbId, ToolSet)> = sets
         .iter()
         .map(|(limb, set)| {
-            let run = (set.name == crate::meta::SET).then_some(&run);
-            let tools = set.tools.iter().chain(run).map(summarised).collect();
+            let tools = set.tools.iter().map(summarised).collect();
             (
                 *limb,
                 ToolSet {

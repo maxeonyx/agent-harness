@@ -71,8 +71,7 @@ pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
         "All the calls of one response start together, and you get all of their results together, once the last \
 has finished. So no call sees another's result from the same response: a call that needs one goes in your next \
 response. Calls to your workspace or your browser are the exception: each starts once the calls you wrote before it \
-to the same place have ended, so you can write a file and commit it in one response. So is `run`: it starts once \
-every call before it has ended, and the calls after it wait for it.\n\n\
+to the same place have ended, so you can write a file and commit it in one response.\n\n\
 You can start other agents with `spawn`. One call starts a scope: a list of tasks that run at the same time, \
 and its result is each one's result (its last message), once every one of them has finished. Your other calls in \
 the same response run alongside it, and their results wait with its. While they run you wait, so put everything \
