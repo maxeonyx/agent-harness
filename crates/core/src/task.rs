@@ -28,11 +28,11 @@ use crate::state::{Mark, State};
 /// [working directory](Workdir) if its role works in one, and a
 /// [`Life`]: starting, live in a [`Context`], or done. A task is an
 /// identity; its context is a value. The head moves through the context tree
-/// (a fork starts a task on its parent's response, a compaction replaces
-/// what the task did since a checkpoint with what it carries, a resume
-/// starts a task on another's last entry, Max moves it back to an entry it
-/// has been at: [`Move::Back`]), and none of that copies or edits a
-/// context.
+/// (a fork starts a task on its parent's response, a compaction starts it
+/// again from a new root, or a fork from its checkpoint, with what it
+/// brought, a resume starts a task on another's last entry, Max moves it
+/// back to an entry it has been at: [`Move::Back`]), and none of that copies
+/// or edits a context.
 ///
 /// Creation and the first root are separate facts. A spawn creates its
 /// members in the batch that dispatches it, so a scope's membership is
@@ -674,8 +674,7 @@ pub enum Mode {
 /// its parent's paraphrase. A resume takes quotes of its own, since its
 /// context has not heard what its parent has since: a resumed designer is
 /// given Max's reaction to its page by its label, not retold. A fork takes
-/// neither: its context holds every word of Max's its parent's does, which
-/// compactions carry verbatim. So `spawn` keys its members by kind, and
+/// neither: its context holds every word of Max's its parent's does. So `spawn` keys its members by kind, and
 /// each kind's items take exactly these: a `fork` a name and a mandate, a
 /// `resume` its quotes, and a fresh member, under its role in `start`,
 /// the brief and quotes its `start` shares (and, for a role that works in
@@ -1204,8 +1203,8 @@ pub enum Move {
 /// goes to where the context starts again ([`Onto`]), and one user message
 /// is appended there, the carry: how the task began, the package the agent
 /// made (its note, and the result of every other call of the round, whose
-/// tool uses go), the background work it still owns, and what was said to it
-/// this turn. The agent carries on from it in the same turn: with its next
+/// tool uses go), the background work it still owns, and the last that was
+/// said to it. The agent carries on from it in the same turn: with its next
 /// step, or, when its work is done, with its report, which ends the turn as
 /// any answer does. So a report written with a compaction follows the
 /// carry, and is what Max reads and an autonomous task's result. Nothing is

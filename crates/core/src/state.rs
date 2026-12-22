@@ -2856,7 +2856,12 @@ impl State {
     /// When Max first said `words`, here or elsewhere, if they are his. Each
     /// time he said them is in [`State::sayings`].
     pub fn said(&self, words: ValueId) -> Option<Timestamp> {
-        let here = (self.said.get(&words).copied()).filter(|at| self.script(words, *at).is_none());
+        let first = self.said.get(&words).copied();
+        // A script may have said the same before he did.
+        let here = match first.is_some_and(|at| self.script(words, at).is_some()) {
+            true => self.said_by(words, Timestamp(i64::MIN)),
+            false => first,
+        };
         let elsewhere = self.said_elsewhere(words);
         here.into_iter().chain(elsewhere).min()
     }

@@ -644,8 +644,8 @@ need of it."
     if used >= limit {
         said.push_str(&format!(
             " That is past {}: call a compaction tool now, `compact_and_continue`, or `compact_and_report` if you \
-are done. If it fills, the harness compacts it for you, with nothing you packed since the last time, and what is only in your \
-context is lost.",
+are done. If it fills first, the harness starts it again without asking you: you keep the note you last packed and what \
+was said to you since, and lose whatever else is only in your context.",
             tokens(limit)
         ));
     } else if full {
@@ -850,6 +850,7 @@ fn result(state: &State, values: Values, task: &Task, call: CallId) -> String {
     if crate::meta::compacts(&record.call.tool)
         && matches!(outcome, Outcome::Completed(_))
         && !crate::meta::asks_how(&record.call.tool, &values(record.call.input))
+        && !crate::carry::told_changed(state, values, call)
     {
         let said = if state.has_compacted(call) {
             "Max moved you back to before this compaction, so your context is as it was here. Carry on from here."

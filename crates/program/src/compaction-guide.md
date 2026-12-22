@@ -1,4 +1,4 @@
-Nothing is compacted yet. Call this again with {carry} when you're ready. Your next self is as capable as you are and opens with only what you bring: your note, and the calls you make beside it, with their results. Your role, how this chat began and what's been said to you this turn come by themselves.
+Nothing is compacted yet. Call this again with {carry} when you're ready. Your next self is as capable as you are and opens with only what you bring: your note, and the calls you make beside it, with their results. Your role, how your work began and the last that was said to you come by themselves. That last is everything since the start of the latest turn in which Max or the agent that started you wrote: if your turn ends before you compact and one of them writes again, only that comes, so call this again to see.
 
 Bring plenty. Compacting is for leaving behind what you don't need, not for going without something you do.
 
@@ -11,7 +11,7 @@ Bring plenty. Compacting is for leaving behind what you don't need, not for goin
 **Write in `carry` what only you know:**
 - What is he after, and why? What is he waiting on, and what have you said you'd do that isn't done?
 - What's settled, by whom, and what did it replace?
-- What's done, and how do you know: checked, or only believed?
+- What's done, and how do you know: checked, or only believed? What mustn't happen twice, such as a message sent or a deploy?
 - What did you try that failed, and why?
 - Knowing only this package, what would you plausibly do next that would be a mistake?
 - What's next?

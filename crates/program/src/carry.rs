@@ -2,18 +2,18 @@
 //! First [`guide`]: what a compaction tool says when called with nothing
 //! packed, which is how to pack and what there is to pack. Then [`carry`]:
 //! the one message the new context opens with, holding how the task began,
-//! the package the agent made (its note and its calls' results), and what
-//! was said to it this turn.
+//! the package the agent made (its note and its calls' results), and the
+//! last that was said to it.
 //!
 //! What comes by itself is only what the agent may not have dealt with yet:
-//! the mandate, and what was said this turn. Everything older comes when the
-//! agent picks it, so no old word stands in the new context as if it were
-//! news. Whatever is said again is dated ([`crate::render::on`]).
+//! the mandate, and the last that was said to it ([`since`]). Everything older
+//! comes when the agent picks it, so no old word stands in the new context as
+//! if it were news. Whatever is said again is dated ([`crate::render::on`]).
 
 use harness_core::call::{Caller, Outcome};
 use harness_core::context::{Entry, EntryId, Note, Rendered};
 use harness_core::delivery::Content;
-use harness_core::id::{CallId, DeliveryId, Timestamp, ValueId};
+use harness_core::id::{CallId, DeliveryId, TaskId, Timestamp, ValueId};
 use harness_core::message::Kin;
 use harness_core::role::Binding;
 use harness_core::state::State;
@@ -30,6 +30,11 @@ use crate::render::{
 
 /// How to pack, for an agent that has not packed yet.
 const GUIDE: &str = include_str!("compaction-guide.md");
+
+/// Opens what a compaction tool says to an agent whose instructions are from
+/// before compacting took two steps ([`untold`]): what of them no longer holds.
+const CHANGED: &str = "How compacting works has changed since this context began, so what your instructions say of it \
+is out of date.";
 
 /// How much of a message the list of them shows, in characters.
 const OPENING: usize = 100;
@@ -91,17 +96,23 @@ struct Since {
     packed: Option<CallId>,
 }
 
-/// What was said to `task` this turn: since it last gave the move away
-/// ([`State::yielded`]), through its compactions meanwhile. With `unpacked`
-/// (the harness compacts it, so it never got to pick), also everything
-/// since its own last compaction. Only what came after `onto`, which the
-/// new context keeps, and nothing said to the task it continues.
+/// The last that was said to `task`: everything Max or its owner said since
+/// the start of the last turn in which either did, through its compactions
+/// meanwhile. A turn ends where it gives the move away ([`State::yielded`]),
+/// and a result, a script or the clock can begin the next, so the last turn
+/// alone may hold nothing said, with what they asked still to do. A script's
+/// notice is of the turn it came in. The round it compacts in ends no turn,
+/// even if it presented its page in it.
+///
+/// With `unpacked` (it never got to pick), also everything since its own last
+/// compaction. Only what came after `onto`, which the new context keeps, and
+/// nothing said to the task it continues.
 fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> Since {
     let mut found = Since {
         said: Vec::new(),
         packed: None,
     };
-    let (mut turn, mut unpacked) = (true, unpacked);
+    let (mut this_turn, mut turn, mut heard, mut unpacked) = (true, true, false, unpacked);
     let mut next = task.head();
     while let Some(id) = next
         && Some(id) != onto
@@ -109,7 +120,10 @@ fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> S
         if state.made_by(id).is_some_and(|by| by != task.id) {
             break;
         }
-        turn = turn && !state.yielded(id);
+        if Some(id) != task.head() && state.yielded(id) {
+            this_turn = false;
+            turn = turn && !heard;
+        }
         let mut spans = &[][..];
         if let Some(compacted) = state.compacted(id) {
             if compacted.task != task.id {
@@ -134,7 +148,12 @@ fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> S
                 && let Some(said) = said_by_someone(state, id)
                 && !found.said.contains(&said)
             {
-                found.said.push(said);
+                let notice =
+                    matches!(said, Said::Words { words, at } if state.script(words, at).is_some());
+                heard = heard || !notice;
+                if !notice || this_turn || unpacked {
+                    found.said.push(said);
+                }
             }
         }
     }
@@ -171,16 +190,34 @@ fn first<'a>(state: &'a State, task: &'a Task) -> &'a Task {
     first
 }
 
+/// Whether `task` is `of`, or a resume of it at any remove.
+fn continues(state: &State, task: &Task, of: TaskId) -> bool {
+    let mut at = Some(task);
+    while let Some(task) = at {
+        if task.id == of {
+            return true;
+        }
+        at = match task.origin {
+            Origin::Resume { from } => state.task(from),
+            _ => None,
+        };
+    }
+    false
+}
+
 /// The carry of a compaction: one user message. On a new root it opens with
 /// how the task began. Then the package, between a line that says when it
 /// was made and one that ends it: the note, then each call and its result.
-/// Then what was said to the task this turn.
+/// Then the last that was said to the task.
 pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &Carry) -> Turn {
     let mut turn = Turn::default();
     if carry.onto.is_none() {
         began(state, values, local, task, &mut turn);
     }
-    let since = since(state, task, carry.onto, carry.why != Why::Packed);
+    // One that packed as its old instructions said counts on its Max's words
+    // coming, as they said.
+    let unpacked = carry.why != Why::Packed || untold(state, values, task);
+    let since = since(state, task, carry.onto, unpacked);
     // What it last packed is all it has of the work before, where the
     // harness compacts it with no warning.
     let last = (since.packed)
@@ -260,13 +297,16 @@ Your instructions show what you watch as it is now, with what you did before as 
         ));
     }
     if carry.binding.limb(history::CONTEXT).is_some() {
-        end.push("Whatever else Max has said is in `find` and `context`.".to_owned());
+        end.push(
+            "Whatever else Max has said, and your own work that this replaced, is in `find` and `context`."
+                .to_owned(),
+        );
     }
     if !since.said.is_empty() {
         end.push(
             match carry.why {
                 Why::Packed => {
-                    "Next is what has been said to you since this turn began, which you may not have dealt with yet:"
+                    "Next is the last that was said to you before you compacted, which you may not have dealt with yet:"
                 }
                 Why::Full | Why::Woke => {
                     "Next is what has been said to you since you last packed, some of which you may have dealt with:"
@@ -284,19 +324,23 @@ Your instructions show what you watch as it is now, with what you did before as 
     for said in since.said {
         match said {
             Said::Words { words: id, at } => {
-                let framing = match state.script(id, at) {
-                    Some(script) => script_wrote(script, &on(local, at)),
-                    None => format!(
-                        "[harness] Max wrote this{} (`{}` quotes it in a brief):",
-                        on(local, at),
-                        label(id)
+                let when = on(local, at);
+                let (framing, from) = match state.script(id, at) {
+                    // `Note::Kept` is for Max's words alone.
+                    Some(script) => (script_wrote(script, &when), Note::Compacted),
+                    None => (
+                        format!(
+                            "[harness] Max wrote this{when} (`{}` quotes it in a brief):",
+                            label(id)
+                        ),
+                        Note::Kept { words: id },
                     ),
                 };
                 let words = words(&values(id));
                 // Words he sent empty, with only the answers he pressed.
                 if !words.is_empty() {
                     let blocks = [text(&framing)].into_iter().chain(words).collect();
-                    turn.push(Rendered::Note(Note::Kept { words: id }), blocks);
+                    turn.push(Rendered::Note(from), blocks);
                 }
             }
             Said::Told(id) => {
@@ -331,12 +375,17 @@ fn began(state: &State, values: Values, local: Local, task: &Task, turn: &mut Tu
             },
             Some(_) => Note::Brief,
         };
-        let mut said = mandated(state, values, local, first, true);
-        said.push(text(&format!(
-            "[harness] That is how you began, and it is finished. Your task now, given to you{}:",
-            on(local, given(state, task))
-        )));
-        turn.push(Rendered::Note(from), said);
+        turn.push(
+            Rendered::Note(from),
+            mandated(state, values, local, first, true),
+        );
+        turn.push(
+            Rendered::Note(Note::Compacted),
+            vec![text(&format!(
+                "[harness] That is how you began, and it is finished. Your task now, given to you{}:",
+                on(local, given(state, task))
+            ))],
+        );
     }
     if let Some(brief) = briefing(state, values, local, task) {
         turn.push(Rendered::Note(Note::Brief), brief);
@@ -357,8 +406,49 @@ fn running(state: &State, task: &Task) -> Option<String> {
     (!running.is_empty()).then(|| running.join(", "))
 }
 
+/// Whether `task`'s instructions are from before compacting took two steps,
+/// and nothing in its context has said so yet: they have it pack only its
+/// work since a checkpoint, and count on Max's words coming by themselves. Its
+/// next compaction call compacts nothing, and says what changed instead
+/// ([`guide`]). A compaction still accepted in such a context is one the build
+/// before accepted.
+///
+/// Its root says which it is: the schema it was sent requires a note.
+pub fn untold(state: &State, values: Values, task: &Task) -> bool {
+    predates(state, values, task)
+        && !spans(state, task, None).iter().any(
+            |(_, _, from)| matches!(from, Rendered::Call(call) if told_changed(state, values, *call)),
+        )
+}
+
+/// Whether the root of `task`'s context has a compaction tool that requires
+/// a note, so its instructions are from before compacting took two steps.
+pub fn predates(state: &State, values: Values, task: &Task) -> bool {
+    let root = task.head().map(|head| state.context(head));
+    let Some((_, Entry::Root(root))) = root.as_ref().and_then(|chain| chain.first()) else {
+        return false;
+    };
+    let tools: serde_json::Value = serde_json::from_slice(&values(root.tools)).unwrap_or_default();
+    tools.as_array().into_iter().flatten().any(|tool| {
+        tool["name"].as_str().is_some_and(meta::compacts)
+            && (tool["input_schema"]["required"].as_array())
+                .is_some_and(|required| required.iter().any(|field| field == "carry"))
+    })
+}
+
+/// Whether `call` asked to compact and was told how compacting changed
+/// instead, whatever it packed.
+pub fn told_changed(state: &State, values: Values, call: CallId) -> bool {
+    state.call(call).is_some_and(|record| {
+        meta::compacts(&record.call.tool)
+            && matches!(record.outcome(), Some(Outcome::Completed(output))
+                if history::said(&values(output.model)).starts_with(CHANGED))
+    })
+}
+
 /// What `tool`, called with nothing packed, says: how to pack, then what
-/// there is now to pack. Nothing has been compacted.
+/// there is now to pack. Nothing has been compacted. It opens with what
+/// changed, for a task [`untold`] it.
 pub fn guide(
     state: &State,
     values: Values,
@@ -410,11 +500,18 @@ They open dated, with what he was answering."
         );
     let mut facts = Vec::new();
     if onto.is_some() {
-        facts.push(
-            "You are a fork: what you were forked with stays in your context as it is, and so does everything up to \
-your last compaction or, if it came later, the message that began this turn. Pack only what came after that."
-                .to_owned(),
-        );
+        let mut stays = "You are a fork: what you were forked with stays in your context as it is, and so does \
+everything up to your last compaction or, if it came later, the message that began this turn. Pack only what came after \
+that."
+            .to_owned();
+        if tool == meta::COMPACT_AND_CONTINUE
+            && (state.role(task.role)).is_some_and(|r| r.works_in_a_directory())
+        {
+            stays.push_str(
+                " Unless you move with `dir`: then none of it stays, so bring what you need of that too.",
+            );
+        }
+        facts.push(stays);
     }
     let since = since(state, task, onto, false);
     facts.extend(his(state, values, local, task, onto, &since, context));
@@ -427,7 +524,21 @@ your last compaction or, if it came later, the message that began this turn. Pac
     if holds(page::PAGE_WRITE) {
         facts.push(page::standing(state, local, task));
     }
-    format!("{guide}\n\n---\n\n{}", facts.join("\n\n"))
+    let changed = untold(state, values, task).then(|| match onto {
+        Some(_) => format!(
+            "{CHANGED} You now choose which of Max's words to bring: apart from the last he said, none come by \
+themselves. What you just passed was not used."
+        ),
+        None => format!(
+            "{CHANGED} A compaction now replaces this whole context, not only your work since a checkpoint: your \
+earlier notes go too, and you choose which of Max's older words to bring. So pack for all of it, not only the last \
+step. What you just passed was not used."
+        ),
+    });
+    let facts = (!facts.is_empty()).then(|| format!("---\n\n{}", facts.join("\n\n")));
+    (changed.into_iter().chain([guide]).chain(facts))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// Max's messages in the context past `onto`, oldest first, each by its
@@ -506,8 +617,8 @@ fn his(
     found.sort_by_key(|(_, at)| *at);
     let mut comes: Vec<ValueId> = (since.said.iter())
         .filter_map(|s| match s {
-            Said::Words { words, .. } => Some(*words),
-            Said::Told(_) => None,
+            Said::Words { words, at } if state.script(*words, *at).is_none() => Some(*words),
+            _ => None,
         })
         .collect();
     if onto.is_none() {
@@ -536,13 +647,14 @@ fn his(
     };
     Some(format!(
         "Max's messages in this context, oldest first. The marked ones come by themselves, and so does anything said \
-to you from now on. {rest}\n{}",
+to you before you compact. {rest}\n{}",
         lines.join("\n")
     ))
 }
 
-/// What the task's owner told it in earlier turns, which does not come by
-/// itself.
+/// What an owner told in earlier turns, which does not come by itself: the
+/// task's own, its mandates between its first and this one included, and, in
+/// a context it was forked with, that of the agent it was forked from.
 fn owners(
     state: &State,
     values: Values,
@@ -551,25 +663,42 @@ fn owners(
     onto: Option<EntryId>,
     since: &Since,
 ) -> Option<String> {
-    let mut lines = Vec::new();
-    for (_, _, from) in spans(state, task, onto) {
-        if let Rendered::Delivery(id) = from
-            && let Some(told @ Said::Told(_)) = said_by_someone(state, *id)
-            && !since.said.contains(&told)
-            && let Some(delivered) = state.delivery(*id)
-            && let Content::Message(message) = &delivered.delivery.content
-        {
-            lines.push(format!(
-                "- {}: {}",
-                local(delivered.at.at),
-                opening(&said(values, message.words))
-            ));
+    let comes = [first(state, task).id, task.id];
+    let mut lines: Vec<String> = Vec::new();
+    for (by, _, from) in spans(state, task, onto) {
+        let (at, words) = match from {
+            Rendered::Note(Note::Mandate) if by.by.is_some() && !comes.contains(&by.id) => {
+                (given(state, by), by.mandate.text)
+            }
+            Rendered::Delivery(id) => {
+                let Some(told @ Said::Told(_)) = said_by_someone(state, *id) else {
+                    continue;
+                };
+                match state.delivery(*id) {
+                    Some(delivered) if !since.said.contains(&told) => {
+                        let Content::Message(message) = &delivered.delivery.content else {
+                            continue;
+                        };
+                        (delivered.at.at, message.words)
+                    }
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        let to = match continues(state, task, by.id) {
+            true => String::new(),
+            false => format!(", to `{}`, which you were forked from", by.name),
+        };
+        let line = format!("- {}{to}: {}", local(at), opening(&said(values, words)));
+        if !lines.contains(&line) {
+            lines.push(line);
         }
     }
     (!lines.is_empty()).then(|| {
         format!(
-            "What the agent that started you told you in earlier turns, which does not come by itself: write what \
-still holds in `carry`.\n{}",
+            "What the agent that started you told you before, which does not come by itself: write what still holds \
+in `carry`.\n{}",
             lines.join("\n")
         )
     })

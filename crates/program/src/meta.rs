@@ -114,10 +114,10 @@ to another, or it has grown long, start it again with `compact_and_continue`, in
 compacts nothing: it tells you how to pack, and what is in your context to choose from. Tidy up between the two: work \
 you do then is work well timed. Called with `carry`, it replaces your context once the other calls of that response \
 have run, and you carry on in the same turn. The new context opens with your role, how your work began, your note from \
-`carry`, each of those calls with its result, and what was said to you this turn. Nothing else comes with you, so \
+`carry`, each of those calls with its result, and the last that was said to you. Nothing else comes with you, so \
 bring plenty: you are leaving behind what you don't need, not rationing what you do. That includes what your report \
 will need: the friction you hit, your decisions and why, and the evidence. A fork also keeps the context it was \
-forked with.\n\n\
+forked with, unless it moves to another directory.\n\n\
 When your work is done, call `compact_and_report` with `carry` and your report: it compacts too, and ends your turn with \
 the report as your last message, right after what you packed, which is what you go on from if the work is picked up \
 again. Called with nothing it tells you how to pack, but go straight to your report when you know. Max reads it, or, \

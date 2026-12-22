@@ -803,7 +803,8 @@ impl Brain {
 
     /// Compact the task if the round of its compaction call is over: its
     /// context starts again where [`policy::keeps`] says, with what it
-    /// packed. False when it packed nothing.
+    /// packed. False when it packed nothing, or was told how compacting
+    /// changed instead ([`carry::untold`]).
     fn compact(&mut self, task: &Task) -> bool {
         let asked = task.pending.iter().find_map(|p| {
             let Input::Result(call) = *p else {
@@ -816,6 +817,7 @@ impl Brain {
                     self.state().call(call)?.outcome(),
                     Some(Outcome::Completed(_))
                 )
+                || carry::told_changed(self.state(), &|v| self.value(v), call)
             {
                 return None;
             }
@@ -864,8 +866,11 @@ impl Brain {
                 })
         };
         let state = self.state();
+        // A compaction the build before accepted goes back where the agent's
+        // instructions said it would.
+        let untold = task.moving.is_none() && carry::untold(state, &|v| self.value(v), task);
         let checkpoint = policy::keeps(state, task, window)
-            .or_else(|| state.checkpoint(task).filter(|_| stuck(state)));
+            .or_else(|| state.checkpoint(task).filter(|_| untold || stuck(state)));
         let (onto, values) = match checkpoint {
             Some(at) => (Onto::Checkpoint(at), Vec::new()),
             None => match self.restart(task.id) {
@@ -1489,14 +1494,19 @@ Finish tidying up and end your turn with your report."
         } else if meta::compacts(&call.tool) {
             // A compaction happens once its round is over ([`Brain::compact`]).
             // One that moves resolves its directory now, so the limb makes it
-            // ready meanwhile. One with nothing packed is told how to pack.
+            // ready meanwhile. One with nothing packed is told how to pack,
+            // and so is one that packed as instructions from before this
+            // build's say to, unless it is stopping: this is its last turn.
             let directory =
                 (self.state().role(parent.role)).is_some_and(|r| r.works_in_a_directory());
             let ask = meta::compaction(&call.tool, &input);
-            let how = matches!(ask, Ok(meta::Ask::How));
+            let read = |v| self.value(v);
+            let predates = carry::predates(self.state(), &read, &parent);
+            let untold = !parent.ends() && carry::untold(self.state(), &read, &parent);
+            let how = untold || matches!(ask, Ok(meta::Ask::How));
             let dir = ask.map(|ask| match ask {
-                meta::Ask::Compact(ask) => ask.dir,
-                meta::Ask::How => None,
+                meta::Ask::Compact(ask) if !untold => ask.dir,
+                _ => None,
             });
             let asked = dir.and_then(|dir| match dir {
                 Some(_) if !directory => {
@@ -1512,6 +1522,7 @@ Finish tidying up and end your turn with your report."
                     }
                 }),
                 None if call.tool == meta::COMPACT_AND_CONTINUE
+                    && !predates
                     && meta::repeats(self.state(), &parent) =>
                 {
                     Err("you compacted last and have made no other call since, so there is nothing to replace. \
@@ -1522,6 +1533,9 @@ Carry on with your next step, or, if your work is done, call `compact_and_report
             });
             asked
                 .map(|moving| {
+                    if untold {
+                        outln!("{:>7.1}s {}  told how compacting changed: its context began before it did", self.elapsed(), parent.name);
+                    }
                     if how {
                         return words(&self.guide(&parent, &call.tool));
                     }

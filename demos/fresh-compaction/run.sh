@@ -4,8 +4,8 @@
 # `f`: so `f` begins with `l`'s context, which holds its owner's message to
 # `l`. While `f` runs `sleep 6`, the demo edits the `chat` role, so `f`'s
 # root is stale and its `compact_and_continue` starts a fresh one. The
-# carry keeps Max's words and the owner's messages to `f` itself; it keeps
-# no message told to `l`, which the brain's own fold would refuse.
+# carry holds `f`'s own mandate, its note, and the last that was said to `f`
+# itself: no message told to `l`, which the brain's own fold would refuse.
 # Watch the last lines: `f` carried on, rather than failing with "its
 # compaction was refused, a bug in the brain".
 # Free, about 30 s; it leaves the brain up:

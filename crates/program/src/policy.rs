@@ -98,8 +98,9 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
 /// starts on its parent's response, which no parent request ever marked,
 /// and fresh siblings append the same brief to the same root, so the first
 /// request of the first sibling writes that prefix and the others read it
-/// ([`hold`]). A compaction resumes at the latest checkpoint, which each
-/// request since has kept warm by marking it. The same mark on an ordinary
+/// ([`hold`]). A fork's compaction resumes at the latest checkpoint
+/// ([`keeps`]), which each request since has kept warm by marking it; any
+/// other starts from a root its role shares. The same mark on an ordinary
 /// turn re-reads the previous request's prefix. A brief is only on a
 /// context's first request, which has no checkpoint yet, so the four are
 /// enough.
