@@ -69,4 +69,4 @@ Most of the design questions raised so far are answered, and the answers are in 
 - **Who tracks held resources.** The harness, or agents ad hoc with instructions, which he finds lighter; and what happens to a clone, which holds state, after its last holder ends ([vision](vision.md#what-agents-can-do)).
 - **Which of his instructions and skills each agent gets.** Today every role holds the `config` tool set: his whole `CLAUDE.md` and an index of the skills named in `roles/skills.txt`, one list for every role, each loaded on demand. He has said "later" to choosing which lines the harness loads and to splitting skills by role. Recommendation: decide it with the process redesign, since roles change there.
 
-The core crate's "Provisional" list ([`crates/core/src/lib.rs`](../crates/core/src/lib.rs)) marks where decisions live in the code; [todo.md](todo.md#docs-and-dev) has the item to cut it down to code-local caveats that link here.
+The core crate's "Provisional" list ([`crates/core/src/lib.rs`](../crates/core/src/lib.rs)) marks where decisions live in the code.
