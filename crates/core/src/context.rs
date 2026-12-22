@@ -55,7 +55,7 @@ impl FromStr for EntryId {
 /// Fork, fresh start, shared seed, compaction, resume, edit and going
 /// back, and aside are all a task's head moving to an entry
 /// ([`crate::task::Move`]): to the parent's response (a fork), to a new root
-/// (a fresh start), to the task's latest checkpoint or a new root with the
+/// (a fresh start), to a new root, or a fork's latest checkpoint, with the
 /// carry of a compaction appended, to a finished task's last entry (a
 /// resume), to an entry it has been at ([`crate::task::Move::Back`]), the
 /// versions of a reply being the branches the tree already holds. Fresh
@@ -302,7 +302,7 @@ pub enum Note {
     Brief,
     /// The task's mandate: at a fork, as user text after the answers to the
     /// forked response's tool uses; at a fresh start, after the shared brief;
-    /// in the carry of a compaction onto a fresh root, after the framing.
+    /// at the opening of a compaction's carry onto a fresh root.
     Mandate,
     /// The neutral answer, in a fork's first message, to a tool use in the
     /// forked response: the spawn that started the fork, the parent's other
@@ -327,16 +327,17 @@ pub enum Note {
         told: Vec<Observation>,
         shown: Vec<Observation>,
     },
-    /// The opening of a compaction's carry: the harness's framing, in the
-    /// agent's own voice ("I compacted my work since…"), the summary the
-    /// agent wrote, and the background work it still owns. What it replaced
-    /// is the branch ending at the task's head before it
+    /// The harness's framing of a compaction's carry, with the note the agent
+    /// packed: a line that says when the package was made, the note, and a
+    /// line that ends it, with the background work it still owns. What it
+    /// replaced is the branch ending at the task's head before it
     /// ([`crate::state::Compacted::from`]).
     Compacted,
-    /// Max's words, verbatim, carried by a compaction from what it replaced,
-    /// so a summary never stands in for what he said. They are one of his
-    /// [said](crate::state::State::said) values: a message, a mandate or an
-    /// answer.
+    /// Max's words, verbatim, that a compaction carries without the agent
+    /// picking them: what he said in the turn it is in, or, where a resumed
+    /// task starts again, what he began it with. Usually one of his
+    /// [said](crate::state::State::said) values; a script's, sent through
+    /// his tab, where [`crate::state::State::script`] says so.
     Kept { words: ValueId },
     /// Max moved the context here from `from` ([`crate::task::Move::Back`]),
     /// and the path it left changed the world: files its calls wrote, its

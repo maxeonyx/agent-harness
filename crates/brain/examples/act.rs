@@ -15,6 +15,9 @@
 //!                         Start a standing task in ROLE, in no directory,
 //!                         with TEXT as its mandate
 //! act PORT say CHAT TEXT  Send TEXT to the chat CHAT, as its next words
+//! act PORT notice CHAT FROM TEXT
+//!                         Send TEXT to the chat CHAT as from the program
+//!                         FROM, such as `dev/follow`, not as Max's words
 //! act PORT continue TASK TEXT
 //!                         Continue the finished task TASK with TEXT, as
 //!                         the page continues a finished chat
@@ -55,7 +58,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO"
         );
         exit(2)
     };
@@ -92,6 +95,12 @@ fn main() {
         let Ok(chat) = chat.parse() else { usage() };
         tab.pump_until(|d| d.tab.view().is_some());
         tab.message(chat, text)
+    } else if let [_, notice, chat, from, text] = &args[..]
+        && notice == "notice"
+    {
+        let Ok(chat) = chat.parse() else { usage() };
+        tab.pump_until(|d| d.tab.view().is_some());
+        tab.notice(chat, from, text)
     } else if let [_, resume, from, text] = &args[..]
         && resume == "continue"
     {

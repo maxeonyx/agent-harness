@@ -68,9 +68,9 @@ pub const TOLD_AFTER: u64 = 30_000;
 /// its label. The recipient has heard the quotes, so it can quote them on
 /// ([`crate::task::Mandate::quotes`]). The relation carries the weight
 /// ([`Kin`]): an owner's message is instructions, amending the mandate, so a
-/// compaction keeps it verbatim with its quotes, as it keeps Max's words; a
-/// member's is a report or a request, and a peer's a request it may
-/// decline. Those are summarised like the rest.
+/// compaction carries those of the turn it is made in, with their quotes, as
+/// it carries Max's words; a member's is a report or a request, and a peer's
+/// a request it may decline, which the agent notes if they matter.
 ///
 /// The call settles at once, saying whether the recipient was working, was
 /// woken or is paused: it owns nothing, and no one waits on it. Read is

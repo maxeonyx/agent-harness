@@ -34,7 +34,7 @@ use crate::role::Role;
 use crate::schema::Harness;
 use crate::task::{
     Abandoner, Compaction, Created, Drain, Draining, Input, Life, Mandate, Mode, Move, Onto,
-    Origin, Pause, Paused, Phase, Scope, Start, Step, Task, TaskEvent, ends,
+    Origin, PRESENT, Pause, Paused, Phase, Scope, Start, Step, Task, TaskEvent, ends,
 };
 use crate::value::Bytes;
 
@@ -1712,9 +1712,9 @@ impl State {
         Ok(())
     }
 
-    /// A compaction is the task's own: by its own call, onto its latest
-    /// checkpoint or a root it may have, carrying only the outputs of its
-    /// own calls and Max's words. Its entries, and how the fold keeps it.
+    /// A compaction is the task's own: by its own call, onto a checkpoint
+    /// of its context or a root it may have, carrying only the outputs of
+    /// its own calls, Max's words and its owner's. Its entries, and how the fold keeps it.
     fn check_compaction(
         &self,
         id: TaskId,
@@ -1730,7 +1730,7 @@ impl State {
         }
         match &compaction.onto {
             Onto::Checkpoint(at) => {
-                if self.checkpoint(task) != Some(*at) {
+                if !self.checkpoints(task).any(|c| c == *at) {
                     return Err(Rejected::Detached);
                 }
             }
@@ -1813,23 +1813,24 @@ impl State {
     /// stated, so a fork, a move back or a restart needs nothing kept for it.
     /// `None` until the context's first request has been sent.
     pub fn checkpoint(&self, task: &Task) -> Option<EntryId> {
-        let context = task.context()?;
-        let mut next = Some(context.head);
-        while let Some(id) = next {
-            if self.compactions.contains_key(&id) {
-                return Some(id);
-            }
-            if let Some(request) = self.request(id)
-                && (request.call.base == context.start || self.ended_turn(request.call.base))
-            {
-                return Some(id);
-            }
-            if id == context.start {
-                return None;
-            }
-            next = self.entries.get(&id).and_then(Entry::parent);
-        }
-        None
+        self.checkpoints(task).next()
+    }
+
+    /// Every checkpoint of the task's context since its start, latest first.
+    fn checkpoints<'a>(&'a self, task: &Task) -> impl Iterator<Item = EntryId> + 'a {
+        let context = task.context().map(|c| (c.start, c.head));
+        let start = context.map(|(start, _)| start);
+        let chain = std::iter::successors(context.map(|(_, head)| head), move |id| {
+            (Some(*id) != start)
+                .then(|| self.entries.get(id).and_then(Entry::parent))
+                .flatten()
+        });
+        chain.filter(move |id| {
+            self.compactions.contains_key(id)
+                || self.request(*id).is_some_and(|request| {
+                    Some(request.call.base) == start || self.ended_turn(request.call.base)
+                })
+        })
     }
 
     /// The compaction whose carry is `entry`.
@@ -1893,9 +1894,14 @@ impl State {
 
     /// Whether a model turn ended at `entry`: a response that ended it, a
     /// compaction's report, or the head an interrupt left.
-    pub(crate) fn ended_turn(&self, entry: EntryId) -> bool {
-        self.interrupted(entry).is_some()
-            || self.reported(entry)
+    fn ended_turn(&self, entry: EntryId) -> bool {
+        self.interrupted(entry).is_some() || self.finished_turn(entry)
+    }
+
+    /// Whether the agent ended its turn at `entry` with an answer: a
+    /// response that ended it, or a compaction's report.
+    fn finished_turn(&self, entry: EntryId) -> bool {
+        self.reported(entry)
             || self.response(entry).is_some_and(|m| {
                 matches!(
                     &m.ended,
@@ -1908,6 +1914,24 @@ impl State {
                     })
                 )
             })
+    }
+
+    /// Whether the agent gave the move away at `entry`: it finished its
+    /// turn with an answer, or by presenting its page. What was said to it
+    /// since, it may not have dealt with yet; where Max cut the turn short,
+    /// it may not have dealt with what he said before either, so that is
+    /// not one.
+    pub fn yielded(&self, entry: EntryId) -> bool {
+        self.finished_turn(entry) || self.presented(entry)
+    }
+
+    /// Whether the round of the response `entry` presented the page.
+    pub fn presented(&self, entry: EntryId) -> bool {
+        self.response(entry).is_some_and(|m| {
+            (m.calls.iter()).filter_map(|c| self.calls.get(c)).any(|c| {
+                c.call.tool == PRESENT && matches!(c.outcome(), Some(CallOutcome::Completed(_)))
+            })
+        })
     }
 
     /// Whether `entry` is a compaction's report: an assistant message
@@ -2830,7 +2854,7 @@ impl State {
     /// When Max first said `words`, here or elsewhere, if they are his. Each
     /// time he said them is in [`State::sayings`].
     pub fn said(&self, words: ValueId) -> Option<Timestamp> {
-        let here = self.said.get(&words).copied();
+        let here = (self.said.get(&words).copied()).filter(|at| self.script(words, *at).is_none());
         let elsewhere = self.said_elsewhere(words);
         here.into_iter().chain(elsewhere).min()
     }

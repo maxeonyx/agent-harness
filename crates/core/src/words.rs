@@ -153,7 +153,9 @@ pub const HEAD: usize = 120;
 /// me".
 ///
 /// **Fact.** Stated by Max. Kept; his newest for a session or a send wins
-/// over what any store or the record says ([`Whose`]).
+/// over what any store or the record says ([`Whose`]). A script that writes
+/// to a chat through his tab states it too, of what it sends, so its words
+/// are not taken for his ([`crate::state::State::script`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attributed {
     pub session: Thing,

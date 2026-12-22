@@ -44,7 +44,7 @@ use harness_store::Store;
 use crate::roles;
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
-use harness_program::{history, max, page, policy, render, web};
+use harness_program::{carry, history, max, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -805,10 +805,9 @@ impl Brain {
         })
     }
 
-    /// Compact the task if the round of its compaction call is over: what
-    /// it did since its latest checkpoint, or its whole context when the
-    /// policy re-roots it ([`policy::reroot`]) or it has no checkpoint, is
-    /// replaced by what it carries. False when it asked for none.
+    /// Compact the task if the round of its compaction call is over: its
+    /// context starts again where [`policy::keeps`] says, with what it
+    /// packed. False when it packed nothing.
     fn compact(&mut self, task: &Task) -> bool {
         let asked = task.pending.iter().find_map(|p| {
             let Input::Result(call) = *p else {
@@ -825,7 +824,8 @@ impl Brain {
                 return None;
             }
             match meta::compaction(&record.tool, &self.value(record.input)) {
-                Ok(ask) => Some((call, ask)),
+                Ok(meta::Ask::Compact(ask)) => Some((call, ask)),
+                Ok(meta::Ask::How) => None,
                 Err(why) => {
                     errln!("compaction call {call} was accepted but cannot compact: {why}");
                     None
@@ -857,64 +857,74 @@ impl Brain {
             }
             None => task,
         };
-        let window = (self.state().role(task.role)).map_or(0, |role| {
-            harness_provider::context_window(task.tuning.model(role))
-        });
-        // A move is a new root in the new directory.
-        let checkpoint = (self.state().checkpoint(task)).filter(|_| {
-            task.moving.is_none() && policy::reroot(self.state(), task, window).is_none()
-        });
-        let (onto, values, why) = match checkpoint {
-            Some(at) => (Onto::Checkpoint(at), Vec::new(), render::Why::Checkpoint),
+        let window = self.window(task);
+        // Where the directory it works in can no longer be made ready, a
+        // new root there would wait for ever.
+        let stuck = |state: &State| {
+            task.moving.is_none()
+                && state.workdir(task).is_some_and(|w| {
+                    (state.prepared(w.limb, &w.dir))
+                        .is_some_and(|r| matches!(r.prepared, Prepared::Failed { .. }))
+                })
+        };
+        let state = self.state();
+        let checkpoint = policy::keeps(state, task, window)
+            .or_else(|| state.checkpoint(task).filter(|_| stuck(state)));
+        let (onto, values) = match checkpoint {
+            Some(at) => (Onto::Checkpoint(at), Vec::new()),
             None => match self.restart(task.id) {
                 None => return true,
-                Some((start, values)) => (Onto::Fresh(Box::new(start)), values, render::Why::Fresh),
+                Some((start, values)) => (Onto::Fresh(Box::new(start)), values),
             },
         };
         let calls = round(task, Some(call));
-        let carry = render::Carry {
-            summary: Some(&ask.summary),
-            why,
-            words: &[],
+        let packed = Packed {
+            why: carry::Why::Packed,
+            by: Some(call),
+            note: Some(&ask.note),
             calls: &calls,
             moved: match (&unmoved, &task.moving) {
-                (Some((dir, why)), _) => Some(render::Moved::Not { dir, why }),
-                (None, Some(w)) => Some(render::Moved::To(&w.dir)),
+                (Some((dir, why)), _) => Some(carry::Moved::Not { dir, why }),
+                (None, Some(w)) => Some(carry::Moved::To(&w.dir)),
                 (None, None) => None,
             },
         };
         let report = ask.report.map(|r| words(&r));
-        if !self.compacted(task, Some(call), onto, carry, values, report) {
+        if !self.compacted(task, packed, onto, values, report) {
             // Otherwise the next send would ask for the same compaction.
             self.fail_task(task.id, "its compaction was refused, a bug in the brain");
         }
         true
     }
 
-    /// State a compaction of `task` onto `onto`, carrying `carry` with Max's
-    /// words from what it replaces.
+    /// State a compaction of `task` onto `onto`, opening with what it
+    /// `packed`.
     fn compacted(
         &mut self,
         task: &Task,
-        by: Option<CallId>,
+        packed: Packed,
         onto: Onto,
-        carry: render::Carry,
         mut values: Vec<Bytes>,
         report: Option<Bytes>,
     ) -> bool {
-        let since = match &onto {
-            Onto::Checkpoint(at) => Some(*at),
-            Onto::Fresh(_) => None,
+        let (at, binding) = match &onto {
+            Onto::Checkpoint(at) => (Some(*at), task.context().map(|c| &c.binding)),
+            Onto::Fresh(start) => (None, Some(&start.binding)),
         };
-        let words = render::kept(self.state(), task, since);
-        let carry = render::Carry {
-            words: &words,
-            ..carry
+        let binding = binding.expect("only a task with a context compacts");
+        let carry = carry::Carry {
+            why: packed.why,
+            at: now(),
+            onto: at,
+            binding,
+            note: packed.note,
+            calls: packed.calls,
+            moved: packed.moved,
         };
-        let turn = render::carry(self.state(), &|v| self.value(v), &local, task, &carry);
+        let turn = carry::carry(self.state(), &|v| self.value(v), &local, task, &carry);
         let content = render::blocks(&turn.blocks);
         let compaction = Compaction {
-            by,
+            by: packed.by,
             onto,
             carry: content.id(),
             renders: turn.renders,
@@ -924,6 +934,20 @@ impl Brain {
         values.push(content);
         values.extend(report);
         self.moved(task.id, Move::Compact(Box::new(compaction)), values)
+    }
+
+    /// How to pack for a compaction by `tool`, and what `task` has to pack.
+    fn guide(&self, task: &Task, tool: &str) -> String {
+        let state = self.state();
+        let window = self.window(task);
+        carry::guide(state, &|v| self.value(v), &local, window, task, tool)
+    }
+
+    /// How many tokens the task's model holds.
+    fn window(&self, task: &Task) -> u64 {
+        (self.state().role(task.role)).map_or(0, |role| {
+            harness_provider::context_window(task.tuning.model(role))
+        })
     }
 
     // Requests.
@@ -958,7 +982,8 @@ impl Brain {
                 },
             )) => return self.fail_task(id, "the model declined to go on"),
             // A context the provider no longer accepts starts again from a
-            // new root, with the mandate, Max's words and its calls' results.
+            // new root, with the note the agent last packed and what has
+            // been said to it since.
             Some((
                 overflowed,
                 Ending::Responded {
@@ -967,11 +992,7 @@ impl Brain {
                 },
             )) => {
                 let base = overflowed.call.base;
-                let afresh = state.compacted(base).is_some()
-                    && state
-                        .entry(base)
-                        .and_then(Entry::parent)
-                        .is_some_and(|p| matches!(state.entry(p), Some(Entry::Root(_))));
+                let afresh = state.compacted(base).is_some_and(|c| c.by.is_none());
                 if ending || afresh {
                     let reason = if ending {
                         "its context filled during its tidy-up turn"
@@ -982,15 +1003,15 @@ impl Brain {
                 }
                 if let Some((start, values)) = self.restart(id) {
                     let calls = round(&task, None);
-                    let carry = render::Carry {
-                        summary: None,
-                        why: render::Why::Full,
-                        words: &[],
+                    let packed = Packed {
+                        why: carry::Why::Full,
+                        by: None,
+                        note: None,
                         calls: &calls,
-                        moved: task.moving.as_ref().map(|w| render::Moved::To(&w.dir)),
+                        moved: task.moving.as_ref().map(|w| carry::Moved::To(&w.dir)),
                     };
                     let onto = Onto::Fresh(Box::new(start));
-                    self.compacted(&task, None, onto, carry, values, None);
+                    self.compacted(&task, packed, onto, values, None);
                 }
                 return;
             }
@@ -1005,15 +1026,15 @@ impl Brain {
                 },
             )) if task.mode == Mode::Standing && !ending => {
                 if let Some((start, values)) = self.restart(id) {
-                    let carry = render::Carry {
-                        summary: None,
-                        why: render::Why::Woke,
-                        words: &[],
+                    let packed = Packed {
+                        why: carry::Why::Woke,
+                        by: None,
+                        note: None,
                         calls: &[],
-                        moved: task.moving.as_ref().map(|w| render::Moved::To(&w.dir)),
+                        moved: task.moving.as_ref().map(|w| carry::Moved::To(&w.dir)),
                     };
                     let onto = Onto::Fresh(Box::new(start));
-                    if !self.compacted(&task, None, onto, carry, values, None) {
+                    if !self.compacted(&task, packed, onto, values, None) {
                         // Otherwise the next send would start it again.
                         self.fail_task(
                             id,
@@ -1351,6 +1372,7 @@ impl Brain {
         let said = page::run(
             self.state(),
             &|v| self.value(v),
+            &local,
             &task,
             id,
             &call.tool,
@@ -1467,10 +1489,16 @@ Finish tidying up and end your turn with your report."
         } else if meta::compacts(&call.tool) {
             // A compaction happens once its round is over ([`Brain::compact`]).
             // One that moves resolves its directory now, so the limb makes it
-            // ready meanwhile.
+            // ready meanwhile. One with nothing packed is told how to pack.
             let directory =
                 (self.state().role(parent.role)).is_some_and(|r| r.works_in_a_directory());
-            let asked = meta::compaction(&call.tool, &input).and_then(|ask| match ask.dir {
+            let ask = meta::compaction(&call.tool, &input);
+            let how = matches!(ask, Ok(meta::Ask::How));
+            let dir = ask.map(|ask| match ask {
+                meta::Ask::Compact(ask) => ask.dir,
+                meta::Ask::How => None,
+            });
+            let asked = dir.and_then(|dir| match dir {
                 Some(_) if !directory => {
                     Err("your role works in no directory, so `dir` means nothing to you".to_string())
                 }
@@ -1494,6 +1522,9 @@ Carry on with your next step, or, if your work is done, call `compact_and_report
             });
             asked
                 .map(|moving| {
+                    if how {
+                        return words(&self.guide(&parent, &call.tool));
+                    }
                     let said = match &moving {
                         Some(w) => format!(
                             "Moving to `{}` and compacting once this round is over.",
@@ -1888,16 +1919,22 @@ comes to you as a message. `stop` it to close it.",
                     None => unreachable!("a scope settles when every member is done"),
                 };
                 let late: Vec<_> = (self.state().unread_words(t).into_iter())
-                    .map(|(_, words)| words)
+                    .filter_map(|(id, words)| Some((self.state().delivery(id)?.at.at, words)))
                     .collect();
-                said.extend(render::late_words(&|v| self.value(v), &t.name, &late));
-                let told: Vec<_> = (self.state().unread_messages(t).into_iter())
-                    .filter_map(|d| match &d.delivery.content {
-                        Content::Message(message) => Some(message),
-                        _ => None,
-                    })
-                    .collect();
-                said.extend(render::late_told(&|v| self.value(v), &t.name, &told));
+                said.extend(render::late_words(
+                    &|v| self.value(v),
+                    &local,
+                    &t.name,
+                    &late,
+                ));
+                let told = self.state().unread_messages(t);
+                said.extend(render::late_told(
+                    self.state(),
+                    &|v| self.value(v),
+                    &local,
+                    &t.name,
+                    &told,
+                ));
                 said.extend(render::late_landed(
                     self.state(),
                     &|v| self.value(v),
@@ -2348,7 +2385,7 @@ pub fn next(
     let mut values = Vec::new();
     let mut appends = Vec::new();
     let mut renders = Vec::new();
-    if first && let Some(brief) = render::briefing(value, task) {
+    if first && let Some(brief) = render::briefing(state, value, &local, task) {
         appends.push(user(render::blocks(&brief), &mut values));
         renders.push(Span {
             from: Rendered::Note(Note::Brief),
@@ -2500,6 +2537,17 @@ fn settle(id: CallId, said: Result<Bytes, String>, batch: &mut Batch) {
     batch
         .facts
         .push(Fact::Call(id, CallEvent::Settled(outcome)));
+}
+
+/// What a compaction opens with, beside what comes by itself
+/// ([`carry::Carry`]): the agent's package, or none of its own.
+struct Packed<'a> {
+    why: carry::Why,
+    /// The agent's compaction call.
+    by: Option<CallId>,
+    note: Option<&'a str>,
+    calls: &'a [CallId],
+    moved: Option<carry::Moved<'a>>,
 }
 
 /// The results of a task's round that have not reached it, but `except`'s:

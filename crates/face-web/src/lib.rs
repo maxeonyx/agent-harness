@@ -1201,8 +1201,17 @@ fn sent<T>(state: &State, chain: &[(EntryId, Entry, T)], visited: &mut Visited) 
             continue;
         };
         if let Some(compacted) = state.compacted(*id) {
+            let made = compacted
+                .by
+                .and_then(|call| Some(state.call(call)?.made.at));
             let runs = compacted.renders.iter().map(|span| {
                 let author = match span.from {
+                    // The time he said them that the agent was carrying.
+                    Rendered::Note(Note::Kept { words })
+                        if let Some(at) = made.and_then(|made| state.said_by(words, made)) =>
+                    {
+                        Author::Max { words, at }
+                    }
                     Rendered::Note(Note::Compacted) => Author::Compacted {
                         from: compacted.from,
                     },
@@ -1249,9 +1258,12 @@ fn author(state: &State, task: TaskId, from: &Rendered) -> Author {
                     },
                 at,
                 ..
-            }) => Author::Max {
-                words: *words,
-                at: at.at,
+            }) => match state.script(*words, at.at) {
+                Some(_) => Author::Harness,
+                None => Author::Max {
+                    words: *words,
+                    at: at.at,
+                },
             },
             Some(Delivered {
                 delivery:

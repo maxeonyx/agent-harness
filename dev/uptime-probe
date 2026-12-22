@@ -38,7 +38,7 @@
 # transcription endpoint and back: ok/<ms>, or fail/<what the relay said>
 # (the brain's log has the whole error).
 #
-# It wakes the holder with `act PORT say`:
+# It wakes the holder with `act PORT notice`:
 # - after three failed probes in a row (a single one is usually a tunnel
 #   blip), at most once a day;
 # - at each press, once per cause: a page error, panic or provider refusal
@@ -113,7 +113,14 @@ probe() {
 # holding up the next probes.
 say() {
   [ -n "${UPTIME_WAKE:-}" ] || return 1
-  timeout 10 "$(act)" "$(port)" say "$UPTIME_WAKE" "From ${2:-dev/uptime-probe}, not Max: $1" >/dev/null 2>&1
+  local from=${2:-dev/uptime-probe} status=0
+  timeout 10 "$(act)" "$(port)" notice "$UPTIME_WAKE" "$from" "$1" >/dev/null 2>&1 || status=$?
+  # A build from before `notice`, which a rollback may bring, says how it is used.
+  if ((status == 2)); then
+    timeout 10 "$(act)" "$(port)" say "$UPTIME_WAKE" "From $from, not Max: $1" >/dev/null 2>&1
+  else
+    return "$status"
+  fi
 }
 
 # Wake the holder with the failing run, unless it was woken in the last 24 h.

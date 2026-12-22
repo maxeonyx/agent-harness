@@ -357,15 +357,40 @@ impl Sayings {
         stated.clone()
     }
 
+    /// The chat of this brain that `id` was sent to, as `event`.
+    fn chat(&self, id: SayingId) -> Option<Place> {
+        let (task, event) = self.spoken.get(&id)?;
+        Some(Place {
+            thing: Thing {
+                source: Source::here(),
+                kind: "chat".into(),
+                name: task.to_string(),
+            },
+            entry: event.to_string(),
+            cwd: None,
+            copy: false,
+        })
+    }
+
+    /// The program that sent `id` to a chat of this brain, if one did: it
+    /// attributed the send to itself, since a delivery comes from Max's tab
+    /// whoever used it.
+    fn script(&self, id: SayingId) -> Option<&str> {
+        let place = self.chat(id)?;
+        match &(self.attributed.get(&(place.thing, Some(place.entry)))?).who {
+            Who::Program(name) => Some(name),
+            Who::Max | Who::Agent | Who::Unknown => None,
+        }
+    }
+
     fn his(&self, id: SayingId) -> bool {
-        self.spoken.contains_key(&id)
+        (self.spoken.contains_key(&id) && self.script(id).is_none())
             || (self.judged.get(&id)).is_some_and(|(_, w)| w.who == Who::Max)
     }
 
     /// Every send, with its places and whose it is: a send Max said to
-    /// this brain is his whatever an importer says.
+    /// this brain is his whatever an importer says, unless a script sent it.
     fn all(&self) -> OrdMap<SayingId, Saying> {
-        let here = Source::here();
         let mut all: OrdMap<SayingId, Saying> = (self.judged.iter())
             .map(|(id, (_, whose))| {
                 let places = self.found.get(id).into_iter().flat_map(|p| p.keys());
@@ -377,16 +402,9 @@ impl Sayings {
                 (*id, saying)
             })
             .collect();
-        for (id, (task, event)) in &self.spoken {
-            let place = Place {
-                thing: Thing {
-                    source: here.clone(),
-                    kind: "chat".into(),
-                    name: task.to_string(),
-                },
-                entry: event.to_string(),
-                cwd: None,
-                copy: false,
+        for id in self.spoken.keys().filter(|id| self.script(**id).is_none()) {
+            let Some(place) = self.chat(*id) else {
+                continue;
             };
             let mut saying = all.get(id).cloned().unwrap_or(Saying {
                 id: *id,
@@ -431,6 +449,7 @@ impl State {
             .map(|(_, n)| n)
             .sum::<usize>();
         let only_here = (words.spoken.keys())
+            .filter(|id| words.script(**id).is_none())
             .filter(|id| (words.judged.get(id)).is_none_or(|(_, w)| w.who != Who::Max))
             .count();
         found + only_here
@@ -463,6 +482,39 @@ impl State {
             .collect();
         held.sort_by_key(|h| (h.since, h.saying.id));
         held
+    }
+
+    /// The program that sent `words` at `at` to a chat of this brain, if it
+    /// was one rather than Max.
+    pub fn script(&self, words: ValueId, at: Timestamp) -> Option<&str> {
+        self.outside.words.script(SayingId { at, words })
+    }
+
+    /// When Max last said `words` by `at`, here or elsewhere, or first said
+    /// them if that was after: a label stands for the same words however
+    /// often he says them, so this dates the time a quote made at `at` means.
+    pub fn said_by(&self, words: ValueId, at: Timestamp) -> Option<Timestamp> {
+        let all = &self.outside.words;
+        let elsewhere = all.elsewhere.get(&words).into_iter().flatten().copied();
+        let mut times: Vec<_> = (all.spoken.keys())
+            .filter(|id| id.words == words)
+            .map(|id| id.at)
+            .chain(elsewhere)
+            .filter(|&at| all.his(SayingId { at, words }))
+            .collect();
+        times.sort();
+        (times.iter().rfind(|t| **t <= at))
+            .or(times.first())
+            .copied()
+    }
+
+    /// When Max last said `words` to `task` itself.
+    pub fn said_to(&self, task: TaskId, words: ValueId) -> Option<Timestamp> {
+        let spoken = &self.outside.words.spoken;
+        (spoken.iter())
+            .filter(|(id, (to, _))| id.words == words && *to == task)
+            .map(|(id, _)| id.at)
+            .max()
     }
 
     /// When Max first said `words` in another tool, if he did.

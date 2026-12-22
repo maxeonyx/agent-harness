@@ -3,6 +3,8 @@
 //!
 //! - [`render`]: what a request renders beyond the results it must, and
 //!   the wording of everything the harness says to a model.
+//! - [`carry`]: a compaction: what the agent is told before it packs, and
+//!   the message its new context opens with.
 //! - [`policy`]: retries and backoff, breakpoint placement, fan-out gating
 //!   on first byte, and how long things get to stop.
 //! - [`meta`], [`max`], [`web`], [`history`]: the tool sets the brain implements itself,
@@ -19,6 +21,7 @@
 //! What the provider requires of a request (its identity line) is the
 //! provider's, and given to [`render::root`] by the caller.
 
+pub mod carry;
 pub mod history;
 pub mod max;
 pub mod meta;

@@ -5,9 +5,11 @@
 //! fresh agents in the roles its role starts, or resumes of its
 //! finished children, and which settles with every member's result once
 //! the last is done. `add_sibling` adds one task to the caller's own scope
-//! and returns at once. `compact_and_continue` compacts the caller's
-//! context once its round is over ([`harness_core::task::Compaction`]), and
-//! `compact_and_report` does too and ends its turn with its report. `attach`
+//! and returns at once. `compact_and_continue`, called with nothing, says how
+//! to pack for a compaction ([`crate::carry::guide`]); with a note, it
+//! compacts the caller's context once its round is over
+//! ([`harness_core::task::Compaction`]). `compact_and_report` does the same
+//! and ends the caller's turn with its report. `attach`
 //! gives back the recorded outputs of calls the caller names, so a
 //! compaction carries them and a report is followed by them. `background` makes a named call
 //! to one of the caller's other tools, or a `spawn`, that no round waits on:
@@ -110,38 +112,30 @@ relative to yours, absolute, or `~/…`. To give it a clone of its own, make the
         });
     }
     said.push_str(
-        "\n\nYour context keeps checkpoints: its first message, each message that began one of your turns (Max's \
-words, or whatever woke you), and each compaction. `compact_and_continue` replaces everything after the latest \
-checkpoint with what you write in `carry`, and you carry on from it in the same turn. Use it whenever you finish a step of \
-your work and move to the next: your context stays short and cheap, and nothing up to the checkpoint is lost, so \
-summarise only the step: what you did, what you found and decided and why, what is left, and anything you will need \
-to look at again. What you compact away is gone, so what you carry must also hold everything your report will need: \
-the friction you hit, the evidence you will show (attach the calls whose real output it is alongside the compaction, or keep their labels to attach later), \
-and your decisions and why, including those carried by earlier compactions. Compact when you really switch from one task to another, or when your context has grown \
-long, even if it is mostly results already. Max's words after the checkpoint, the results of the other calls in the \
-same response, and your running background work are carried with it as they are, so do not retell them: to take a \
-file into the compacted context as it is now, read it in the same response.\n\n\
-When your work is done, call `compact_and_report` instead, with what you carry and your report: it compacts and ends \
-your turn, and the report is your last message in the new context, right after what you carried. Max reads it, or, if you \
-were started by another agent, it is your result, and what you read alongside it reaches that agent with it. Put \
-everything the reader needs in the report: they never see what you carried.",
+        "\n\nYour context grows as you work, and every response reads all of it again. When you really switch from one task \
+to another, or it has grown long, start it again with `compact_and_continue`, in two calls. Called with nothing, it \
+compacts nothing: it tells you how to pack, and what is in your context to choose from. Tidy up between the two: work \
+you do then is work well timed. Called with `carry`, it replaces your context once the other calls of that response \
+have run, and you carry on in the same turn. The new context opens with your role, how your work began, your note from \
+`carry`, each of those calls with its result, and what was said to you this turn. Nothing else comes with you, so \
+bring plenty: you are leaving behind what you don't need, not rationing what you do. That includes what your report \
+will need: the friction you hit, your decisions and why, and the evidence. A fork also keeps the context it was \
+forked with.\n\n\
+When your work is done, call `compact_and_report` with `carry` and your report: it compacts too, and ends your turn with \
+the report as your last message, right after what you packed, which is what you go on from if the work is picked up \
+again. Called with nothing it tells you how to pack, but go straight to your report when you know. Max reads it, or, \
+if you were started by another agent, it is your result, and the calls you make beside it reach that agent with it. \
+Put everything the reader needs in the report: they never see what you carried.",
     );
     said.push_str(
         " Your report is the message itself, even where other instructions ask for an HTML page: say everything in \
 it, rather than building one and linking to it. An image may still be linked.",
     );
-    said.push_str(
-        "\n\nThe harness decides where a compaction starts from: your latest checkpoint, or, when your role, your \
-instructions or your model have changed or what your checkpoints keep has grown long, a new context from your role, \
-your mandate, Max's words and what you carry alone. Your turn's opening line says when your next compaction will, so \
-what you carry then holds everything else you need. A `compact_and_continue` right after another compaction, with no other \
-call since or alongside it, is refused: there is nothing to replace.",
-    );
     if dir {
         said.push_str(
             "\n\nWhen the work belongs in another directory (a clone you made, a workspace Max names, a directory he \
-tells you to work in), move there by giving `compact_and_continue` its `dir`. A move always starts a new context there, \
-from your role, that directory's instructions and what you carry, and is allowed right after another compaction.",
+tells you to work in), move there by giving `compact_and_continue` its `dir` with `carry`: your new context starts \
+there, with that directory's instructions. You can move right after another compaction.",
         );
     }
     said.push_str(
@@ -180,30 +174,28 @@ and returns at once: the agent that started you gets their results with yours.",
         "description": "Start agents to do parts of your work, together or a step at a time, and wait for all of their results.",
         "input_schema": members
     });
-    let carry = json!({ "type": "string", "description": "What you carry: what you did since the checkpoint, what you found and decided and why, and what is left: everything you need to carry on, and everything your report will need (friction, evidence, decisions), including what earlier compactions carried." });
+    let carry = json!({ "type": "string", "description": "Your note to yourself: what only you know, and no call can fetch. Left out, nothing is compacted, and you are told how to pack." });
     let mut continues = json!({ "carry": carry });
     if dir {
         continues["dir"] = json!({ "type": "string", "description": "Move to this directory: your new context starts there, with its instructions, and your shell and files work there from then on. Relative to yours, absolute, or `~/…`; made if it does not exist." });
     }
     let compact_and_continue = json!({
         "name": COMPACT_AND_CONTINUE,
-        "description": "Replace your work since your latest checkpoint with what you carry from it, and carry on from that in the same turn, with your next step. The results of other calls in the same response are carried with it: read a file alongside it to keep it as it is now.",
+        "description": "Start your context again with only what you bring, and carry on in the same turn. First call it with nothing: that compacts nothing, and tells you how to pack and what is there to bring. Then tidy up, and call it with `carry`, beside every call whose result you want to open with.",
         "input_schema": {
             "type": "object",
-            "properties": continues,
-            "required": ["carry"]
+            "properties": continues
         }
     });
     let compact_and_report = json!({
         "name": COMPACT_AND_REPORT,
-        "description": "When your work is done: replace your work since your latest checkpoint with what you carry from it, and end your turn with your report as your last message, after what you carried. The results of other calls in the same response are carried with it.",
+        "description": "When your work is done: start your context again with only what you bring, as `compact_and_continue` does, and end your turn with your report as its last message. Give `carry` and `report` together, beside every call whose result should come with them. Called with nothing, it tells you how to pack.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "carry": carry,
                 "report": { "type": "string", "description": "Your report: what the reader (Max, or the agent that started you) needs to know. It is your last message; they never see what you carried." }
-            },
-            "required": ["carry", "report"]
+            }
         }
     });
     let attach = json!({
@@ -547,8 +539,16 @@ fn instant(text: &str) -> Result<Timestamp, String> {
 }
 
 /// What a compaction call asks for.
+pub enum Ask {
+    /// To be told how to pack ([`crate::carry::guide`]): it packed nothing.
+    How,
+    Compact(Compact),
+}
+
+/// A compaction the agent has packed for.
 pub struct Compact {
-    pub summary: String,
+    /// What it carries: its note.
+    pub note: String,
     /// `compact_and_report`'s report, which ends the turn.
     pub report: Option<String>,
     /// `compact_and_continue`'s `dir`: where the new context starts, as the
@@ -581,8 +581,8 @@ pub fn repeats(state: &State, task: &Task) -> bool {
     })
 }
 
-/// A compaction call's input, or why it cannot compact.
-pub fn compaction(tool: &str, input: &[u8]) -> Result<Compact, String> {
+/// What a compaction call asks for, or why it cannot compact.
+pub fn compaction(tool: &str, input: &[u8]) -> Result<Ask, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let field = |k: &str| {
         value[k]
@@ -591,26 +591,30 @@ pub fn compaction(tool: &str, input: &[u8]) -> Result<Compact, String> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    // `summary` is what tool definitions recorded before `carry` named it.
-    let summary = field("carry")
-        .or_else(|| field("summary"))
-        .ok_or("`carry` must say what you need to carry on")?;
-    let report = if tool == COMPACT_AND_REPORT {
-        Some(field("report").ok_or("`report` must be your report")?)
-    } else {
-        None
+    let report = field("report").filter(|_| tool == COMPACT_AND_REPORT);
+    // `summary` is the note in calls recorded before `carry` named it. Every
+    // tool takes a `summary` of the call now, so one alone says no more than
+    // that the call was made.
+    let note = match field("carry") {
+        Some(note) => note,
+        None if report.is_some() => {
+            return Err("`carry` must say what you would need to go on from this report".into());
+        }
+        None => return Ok(Ask::How),
     };
+    if tool == COMPACT_AND_REPORT && report.is_none() {
+        return Err("`report` must be your report".into());
+    }
     let dir = match tool {
         COMPACT_AND_CONTINUE => field("dir"),
         _ => None,
     };
-    // A `fresh` an older root's tools offered is the agent's guess at what
-    // the harness decides ([`crate::policy::reroot`]), so it goes unread.
-    Ok(Compact {
-        summary,
-        report,
-        dir,
-    })
+    Ok(Ask::Compact(Compact { note, report, dir }))
+}
+
+/// Whether a compaction call asked how to pack, and so compacts nothing.
+pub fn asks_how(tool: &str, input: &[u8]) -> bool {
+    matches!(compaction(tool, input), Ok(Ask::How))
 }
 
 /// An `attach` call's output: each call its input names, headed by what it

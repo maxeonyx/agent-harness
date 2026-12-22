@@ -6,7 +6,7 @@ use harness_core::call::{self, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Note, Rendered, Role, Root, Span};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::Author;
-use harness_core::id::{CallId, DeliveryId, LimbId, Timestamp, ValueId};
+use harness_core::id::{CallId, LimbId, Timestamp, ValueId};
 use harness_core::limb::{Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, Message};
 use harness_core::model_call::{Ending, Stop};
@@ -19,6 +19,13 @@ use serde_json::{Value, json};
 
 use crate::history::Local;
 use crate::meta;
+
+/// When something said before was said: every word the harness gives an
+/// agent carries it, since a compaction, a fork or a resume may show it
+/// again on another day.
+pub(crate) fn on(local: Local, at: Timestamp) -> String {
+    format!(" on {}", local(at))
+}
 
 /// The bytes of a stored value.
 pub type Values<'a> = &'a dyn Fn(ValueId) -> Vec<u8>;
@@ -172,31 +179,67 @@ pub fn arguments(input: &[u8]) -> Vec<u8> {
 /// What every fresh member of a spawn shares, as its first message: the
 /// brief, then Max's quoted words verbatim, each under its label. The same
 /// bytes for every member, so the same entry and one cache prefix.
-pub fn brief(said: Option<&str>, quotes: &[(ValueId, Vec<String>)]) -> Vec<String> {
+fn brief(
+    state: &State,
+    values: Values,
+    local: Local,
+    said: Option<&str>,
+    quotes: &[ValueId],
+    at: Timestamp,
+) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(said) = said {
         out.push(text(&format!(
             "[harness] The brief every agent started with you was given:\n\n{said}"
         )));
     }
-    for (id, words) in quotes {
+    out.extend(quoted(state, values, local, quotes, at));
+    out
+}
+
+/// Max's words quoted at `at`, verbatim, each under its label with when he
+/// wrote it.
+fn quoted(
+    state: &State,
+    values: Values,
+    local: Local,
+    quotes: &[ValueId],
+    at: Timestamp,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in quotes {
+        let when = (state.said_by(*id, at)).map_or_else(String::new, |at| {
+            format!(", which he wrote{}", on(local, at))
+        });
         out.push(text(&format!(
-            "[harness] Max's own words, quoted verbatim (`{}`):",
+            "[harness] Max's own words, quoted verbatim (`{}`){when}:",
             label(*id)
         )));
-        out.extend(words.iter().cloned());
+        out.extend(words(&values(*id)));
     }
     out
+}
+
+/// The framing of words a script sent to the chat, which came as Max's own
+/// would ([`State::script`]).
+pub(crate) fn script_wrote(script: &str, when: &str) -> String {
+    format!("[harness] `{script}`, a script and not Max, wrote this{when}:")
 }
 
 /// What Max wrote to the member `name` after it was done, which it never
 /// read: each of his messages verbatim under its label, to follow its
 /// result.
-pub fn late_words(values: Values, name: &str, unread: &[ValueId]) -> Vec<String> {
+pub fn late_words(
+    values: Values,
+    local: Local,
+    name: &str,
+    unread: &[(Timestamp, ValueId)],
+) -> Vec<String> {
     let mut out = Vec::new();
-    for id in unread {
+    for (at, id) in unread {
         out.push(text(&format!(
-            "[harness] Max wrote this to `{name}` after it was done, so it never read it (`{}`):",
+            "[harness] Max wrote this to `{name}`{}, after it was done, so it never read it (`{}`):",
+            on(local, *at),
             label(*id)
         )));
         out.extend(words(&values(*id)));
@@ -206,13 +249,22 @@ pub fn late_words(values: Values, name: &str, unread: &[ValueId]) -> Vec<String>
 
 /// What the owner told the member `name` after it was done, which it
 /// never read: each message as it was told, to follow its result.
-pub fn late_told(values: Values, name: &str, unread: &[&Message]) -> Vec<String> {
+pub fn late_told(
+    state: &State,
+    values: Values,
+    local: Local,
+    name: &str,
+    unread: &[&Delivered],
+) -> Vec<String> {
     let mut out = Vec::new();
-    for message in unread {
-        out.push(text(&format!(
-            "[harness] You told `{name}` this after it was done, so it never read it:"
-        )));
-        out.extend(told_words(values, message));
+    for delivered in unread {
+        if let Content::Message(message) = &delivered.delivery.content {
+            out.push(text(&format!(
+                "[harness] You told `{name}` this{}, after it was done, so it never read it:",
+                on(local, delivered.at.at)
+            )));
+            out.extend(told_words(state, values, local, delivered, message));
+        }
     }
     out
 }
@@ -254,7 +306,7 @@ pub struct Turn {
 }
 
 impl Turn {
-    fn push(&mut self, from: Rendered, blocks: Vec<String>) {
+    pub(crate) fn push(&mut self, from: Rendered, blocks: Vec<String>) {
         self.renders.push(Span {
             from,
             blocks: blocks.len(),
@@ -379,7 +431,8 @@ pub fn turn(
                 };
                 let Delivery { content, .. } = &delivered.delivery;
                 let mut said = Vec::new();
-                let body = delivery(values, task, content, delivered.at.at);
+                let body = delivery(state, values, now.local, task, delivered);
+                let on = on(now.local, delivered.at.at);
                 // Max's words are labelled, so a brief can quote them, and
                 // say where in the agent's work he wrote them. Words he
                 // sent empty, with only the answers he pressed, which reach
@@ -395,14 +448,18 @@ pub fn turn(
                         Some(_) => when(state, task, delivered, true),
                         None => when(state, task, delivered, mid_turn),
                     };
-                    said.push(text(&format!(
-                        "[harness] Max wrote this{at} (`{}` quotes it in a brief):",
-                        label(*words)
-                    )));
+                    said.push(text(&match state.script(*words, delivered.at.at) {
+                        Some(script) => script_wrote(script, &format!("{on}{at}")),
+                        None => format!(
+                            "[harness] Max wrote this{on}{at} (`{}` quotes it in a brief):",
+                            label(*words)
+                        ),
+                    }));
                 }
                 if let Content::Message(_) = content {
                     said.push(text(&told(
                         state,
+                        now.local,
                         delivered,
                         &when(state, task, delivered, mid_turn),
                     )));
@@ -488,7 +545,7 @@ its prompt and tools take effect when you next compact.",
     if first {
         texts.push(
             Rendered::Note(Note::Mandate),
-            mandated(state, values, task, false),
+            mandated(state, values, now.local, task, false),
         );
     }
 
@@ -519,16 +576,14 @@ its prompt and tools take effect when you next compact.",
 /// ([`crate::policy::offer_at`], [`crate::policy::limit`]).
 fn clock(state: &State, task: &Task, now: &Now) -> (String, bool) {
     let used = state.context_used(task);
-    let rerooting = match crate::policy::reroot(state, task, now.window) {
-        None => "",
-        Some(crate::policy::Reroot::Stale) => {
-            " Your role, your instructions or your model have changed, so your next compaction starts a new \
-context from your role, your mandate, Max's words and what you carry: carry everything else you need."
+    let rerooting = match crate::policy::forked(state, task)
+        && crate::policy::reroot(state, task, now.window)
+    {
+        true => {
+            " Your next compaction starts a new context, which won't hold what you were forked with: bring what you \
+need of it."
         }
-        Some(crate::policy::Reroot::Long) => {
-            " What your checkpoints keep has grown long, so your next compaction starts a new context from your \
-role, your mandate, Max's words and what you carry: carry everything else you need."
-        }
+        false => "",
     };
     let Some(used) = used else {
         return (format!("[harness] {}.{rerooting}", now.time), false);
@@ -544,7 +599,7 @@ role, your mandate, Max's words and what you carry: carry everything else you ne
     if used >= limit {
         said.push_str(&format!(
             " That is past {}: call a compaction tool now, `compact_and_continue`, or `compact_and_report` if you \
-are done. If it fills, the harness compacts it for you, with no summary of yours, and what is only in your \
+are done. If it fills, the harness compacts it for you, with nothing you packed since the last time, and what is only in your \
 context is lost.",
             tokens(limit)
         ));
@@ -569,174 +624,36 @@ fn tokens(n: u64) -> String {
 
 /// The task's mandate as its first request says it, or as a carry onto a
 /// fresh root says it again (`carried`).
-fn mandated(state: &State, values: Values, task: &Task, carried: bool) -> Vec<String> {
+pub(crate) fn mandated(
+    state: &State,
+    values: Values,
+    local: Local,
+    task: &Task,
+    carried: bool,
+) -> Vec<String> {
+    let given = on(local, crate::carry::given(state, task));
     // Max's words are a block of their own after the harness's framing,
     // so a face shows them as he wrote them.
     let framing = match (task.origin.clone(), task.scope) {
         (Origin::Resume { .. }, Scope::Max) if task.by.is_none() => Some(format!(
-            "[harness] Max has reopened this chat after it finished. He wrote (`{}` quotes it in a brief):",
+            "[harness] Max has reopened this chat after it finished. He wrote{given} (`{}` quotes it in a brief):",
             label(task.mandate.text)
         )),
         (_, Scope::Max) => Some(format!(
-            "[harness] Max wrote this (`{}` quotes it in a brief):",
+            "[harness] Max wrote this{given} (`{}` quotes it in a brief):",
             label(task.mandate.text)
         )),
         (_, Scope::Spawn(_)) => None,
     };
     match framing {
         Some(framing) => vec![text(&framing), text(&said(values, task.mandate.text))],
-        None => vec![text(&mandate(state, values, task, carried))],
+        None => vec![text(&mandate(state, values, &given, task, carried))],
     }
-}
-
-/// What a compaction carries forward, and why.
-pub struct Carry<'a> {
-    /// The agent's summary; `None` for a compaction the harness made.
-    pub summary: Option<&'a str>,
-    /// Who compacted, and onto what.
-    pub why: Why,
-    /// Max's words and the owner's messages from what it replaced
-    /// ([`kept`]).
-    pub words: &'a [Kept],
-    /// Settled calls whose tool uses it replaced: the round's other results.
-    pub calls: &'a [CallId],
-    /// Where it moved with this compaction, or why it could not.
-    pub moved: Option<Moved<'a>>,
-}
-
-/// A compaction's move to another directory ([`harness_core::task::Task::moving`]).
-#[derive(Clone, Copy)]
-pub enum Moved<'a> {
-    /// The new context is rooted there.
-    To(&'a std::path::Path),
-    /// The limb could not make it, so the task stays where it was.
-    Not {
-        dir: &'a std::path::Path,
-        why: &'a str,
-    },
-}
-
-/// Who compacted, and onto what.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Why {
-    /// The agent, onto its latest checkpoint.
-    Checkpoint,
-    /// The agent, onto a fresh root.
-    Fresh,
-    /// The harness: the context no longer fit the model's window.
-    Full,
-    /// The harness: a standing task woke ([`harness_core::task::Mode::Standing`]).
-    Woke,
-}
-
-/// A compaction's carry: one user message, in the agent's own story. On a
-/// fresh root it opens with the mandate; then the framing and the summary,
-/// with the background work the task still owns; then Max's words and the
-/// owner's messages verbatim; then the outputs of the calls whose tool uses
-/// it replaced.
-pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &Carry) -> Turn {
-    let mut turn = Turn::default();
-    if carry.why != Why::Checkpoint {
-        let said = mandated(state, values, task, true);
-        if let Some(brief) = briefing(values, task) {
-            turn.push(Rendered::Note(Note::Brief), brief);
-        }
-        turn.push(Rendered::Note(Note::Mandate), said);
-    }
-    let mut framing = match carry.why {
-        Why::Checkpoint => "[harness] You compacted your work after this point.".to_owned(),
-        Why::Fresh => "[harness] You compacted your work into this new context.".to_owned(),
-        Why::Full => "[harness] Your context no longer fit the model's window, so the harness started it \
-again from your role and your mandate, without a summary. Check your workspace for what you had already done before \
-carrying on."
-            .to_owned(),
-        Why::Woke => "[harness] Something you watch changed, so you start again from your role and your \
-mandate. Your instructions show what you watch as it is now, with what you did before as it left it."
-            .to_owned(),
-    };
-    match carry.moved {
-        Some(Moved::To(dir)) => framing.push_str(&format!(
-            " You now work in `{}`: your shell and file tools run there.",
-            dir.display()
-        )),
-        Some(Moved::Not { dir, why }) => framing.push_str(&format!(
-            " You could not move to `{}` ({why}), so you work where you did.",
-            dir.display()
-        )),
-        None => {}
-    }
-    if !carry.words.is_empty() {
-        framing.push_str(
-            " Max's words and your owner's messages from that work follow, as they were written.",
-        );
-    }
-    if !carry.calls.is_empty() {
-        framing.push_str(" Then the results of your calls that had not yet reached you.");
-    }
-    let mut said = vec![text(&framing)];
-    if let Some(summary) = carry.summary {
-        said.push(text(&format!("What you carried:\n\n{summary}")));
-    }
-    let running: Vec<String> = task
-        .background
-        .iter()
-        .filter_map(|c| Some((*c, state.call(*c)?)))
-        .map(|(id, c)| match &c.call.caller {
-            Caller::Background { name, .. } => format!("`{name}` (`{}`)", c.call.tool),
-            _ => format!("`{}` (`{}`)", id.label(), c.call.tool),
-        })
-        .collect();
-    if !running.is_empty() {
-        said.push(text(&format!(
-            "[harness] Still running in the background, yours to `stop` or `pass`: {}.",
-            running.join(", ")
-        )));
-    }
-    turn.push(Rendered::Note(Note::Compacted), said);
-    for kept in carry.words {
-        match *kept {
-            Kept::Words(words) => {
-                let mut said = vec![text(&format!(
-                    "[harness] Max wrote this (`{}` quotes it in a brief):",
-                    label(words)
-                ))];
-                said.extend(self::words(&values(words)));
-                turn.push(Rendered::Note(Note::Kept { words }), said);
-            }
-            Kept::Told(id) => {
-                let Some(delivered) = state.delivery(id) else {
-                    continue;
-                };
-                let Content::Message(message) = &delivered.delivery.content else {
-                    continue;
-                };
-                let mut said = vec![text(&told(state, delivered, ""))];
-                said.extend(told_words(values, message));
-                turn.push(Rendered::Delivery(id), said);
-            }
-        }
-    }
-    // A call moved to the background is still running: its tool use is
-    // answered as it was before the compaction, by the note.
-    for &call in carry.calls {
-        if state.call(call).is_some_and(|c| c.backgrounded.is_some()) {
-            turn.push(
-                Rendered::Note(Note::Backgrounded { call }),
-                vec![backgrounded(state, values, local, call)],
-            );
-        } else {
-            turn.push(
-                Rendered::Call(call),
-                carried(state, values, "[harness] Your", call),
-            );
-        }
-    }
-    turn
 }
 
 /// The brief and Max's quoted words a fresh agent or a resume starts with,
 /// if its spawner gave any: a resume has quotes of its own, and no brief.
-pub fn briefing(values: Values, task: &Task) -> Option<Vec<String>> {
+pub fn briefing(state: &State, values: Values, local: Local, task: &Task) -> Option<Vec<String>> {
     if !matches!(task.origin, Origin::Fresh { .. } | Origin::Resume { .. })
         || (task.mandate.brief.is_none() && task.mandate.quotes.is_empty())
     {
@@ -746,14 +663,18 @@ pub fn briefing(values: Values, task: &Task) -> Option<Vec<String>> {
         .mandate
         .brief
         .map(|b| String::from_utf8_lossy(&values(b)).into_owned());
-    let quotes: Vec<_> = task
-        .mandate
-        .quotes
-        .iter()
-        .map(|q| (*q, words(&values(*q))))
-        .collect();
-    Some(brief(said.as_deref(), &quotes))
+    Some(brief(
+        state,
+        values,
+        local,
+        said.as_deref(),
+        &task.mandate.quotes,
+        task.created.at,
+    ))
 }
+
+/// How much of a call's input is shown with its output, in characters.
+const ASKED: usize = 2000;
 
 /// The output of a call whose tool use a compaction replaced, as blocks
 /// headed by what the call was, since a tool result needs its tool use: in
@@ -764,7 +685,7 @@ pub fn carried(state: &State, values: Values, whose: &str, call: CallId) -> Vec<
     let outcome = record.outcome().expect("a carried call is settled");
     let (content, error) = outcome_content(values, outcome);
     let mut input = String::from_utf8_lossy(&values(record.call.input)).into_owned();
-    if let Some((cut, _)) = input.char_indices().nth(300) {
+    if let Some((cut, _)) = input.char_indices().nth(ASKED) {
         input.truncate(cut);
         input.push('…');
     }
@@ -801,78 +722,6 @@ fn labelled(tool: &str) -> bool {
 /// A call's label as the last block of its result, if it has one.
 fn label_block(tool: &str, call: CallId) -> Option<Value> {
     labelled(tool).then(|| json!({ "type": "text", "text": format!("[{}]", call.label()) }))
-}
-
-/// What a compaction keeps verbatim: Max's words, and the messages of the
-/// task's owner to it, which amend its mandate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kept {
-    Words(ValueId),
-    Told(DeliveryId),
-}
-
-/// Max's words and the owner's messages in what a compaction replaces, in
-/// the order they came: what the requests on the task's chain after
-/// `since` rendered of them (his messages and answers), and what
-/// compactions there carried. Everything
-/// up to `since` is kept, and his words with it; with no `since` (a new
-/// root) nothing is, back to the chain's root, through the context a fork
-/// or a resumed chat began with. There the messages were told to the task
-/// it continues, amending that task's mandate, not this one's: they go.
-pub fn kept(state: &State, task: &Task, since: Option<EntryId>) -> Vec<Kept> {
-    let Some(head) = task.head() else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    let mut next = Some(head);
-    while let Some(id) = next
-        && Some(id) != since
-    {
-        let mut spans: Vec<&Rendered> = Vec::new();
-        next = state.entry(id).and_then(Entry::parent);
-        if let Some(compacted) = state.compacted(id) {
-            spans.extend(compacted.renders.iter().map(|s| &s.from).rev());
-        }
-        if let Some(request) = state.request(id)
-            && request.call.base != id
-        {
-            spans.extend(request.call.renders.iter().map(|s| &s.from).rev());
-            next = Some(request.call.base);
-        }
-        for from in spans {
-            let words = match from {
-                Rendered::Delivery(d) => state.delivery(*d).and_then(|delivered| match &delivered
-                    .delivery
-                    .content
-                {
-                    Content::Words(words) => Some(Kept::Words(*words)),
-                    Content::Message(_)
-                        if delivered.delivery.to == task.id
-                            && state
-                                .teller(delivered)
-                                .is_some_and(|(_, k)| k == Kin::Owner) =>
-                    {
-                        Some(Kept::Told(*d))
-                    }
-                    _ => None,
-                }),
-                Rendered::Call(c) => state
-                    .call(*c)
-                    .and_then(|c| c.outcome())
-                    .and_then(Outcome::output)
-                    .map(|o| o.model)
-                    .filter(|m| state.said(*m).is_some())
-                    .map(Kept::Words),
-                Rendered::Note(Note::Kept { words }) => Some(Kept::Words(*words)),
-                Rendered::Note(_) => None,
-            };
-            if let Some(words) = words.filter(|w| !found.contains(w)) {
-                found.push(words);
-            }
-        }
-    }
-    found.reverse();
-    found
 }
 
 /// What Max moving a task back left standing: what the path it left did
@@ -943,9 +792,9 @@ fn observed_now<'a>(
     })
 }
 
-/// A tool result for one of the task's own tool uses. A compaction call's
-/// result reaches the model only when the compaction did not happen: the
-/// task is stopping, or Max moved it back to before it.
+/// A tool result for one of the task's own tool uses. The result of a call
+/// that asked to compact reaches the model only when the compaction did not
+/// happen: the task is stopping, or Max moved it back to before it.
 fn result(state: &State, values: Values, task: &Task, call: CallId) -> String {
     let record = state.call(call).expect("a pending result is a known call");
     let Caller::Agent { tool_use, .. } = &record.call.caller else {
@@ -953,7 +802,10 @@ fn result(state: &State, values: Values, task: &Task, call: CallId) -> String {
     };
     let outcome = record.outcome().expect("a pending result is settled");
     let (mut content, error) = outcome_content(values, outcome);
-    if crate::meta::compacts(&record.call.tool) && matches!(outcome, Outcome::Completed(_)) {
+    if crate::meta::compacts(&record.call.tool)
+        && matches!(outcome, Outcome::Completed(_))
+        && !crate::meta::asks_how(&record.call.tool, &values(record.call.input))
+    {
         let said = if state.has_compacted(call) {
             "Max moved you back to before this compaction, so your context is as it was here. Carry on from here."
         } else if task.ends() {
@@ -992,8 +844,12 @@ pub(crate) fn writers(state: &State, task: &Task) -> Option<String> {
         let Some(delivered) = state.delivery(*d) else {
             continue;
         };
+        let script = match delivered.delivery.content {
+            Content::Words(words) => state.script(words, delivered.at.at),
+            _ => None,
+        };
         let name = match (delivered.by, state.teller(delivered)) {
-            (Author::Max, _) => "Max".to_owned(),
+            (Author::Max, _) => script.map_or("Max".to_owned(), |s| format!("`{s}`")),
             (_, Some((from, _))) => {
                 (state.task(from)).map_or("An agent".to_owned(), |t| format!("`{}`", t.name))
             }
@@ -1012,7 +868,7 @@ pub(crate) fn writers(state: &State, task: &Task) -> Option<String> {
 
 /// The answer to a tool use whose call words moved to the background: it
 /// runs on, and its result comes later as a message.
-fn backgrounded(state: &State, values: Values, local: Local, call: CallId) -> String {
+pub(crate) fn backgrounded(state: &State, values: Values, local: Local, call: CallId) -> String {
     let record = state
         .call(call)
         .expect("a backgrounded call is a known call");
@@ -1198,8 +1054,14 @@ It is yours now: its result comes to you as a message when it settles{finish}. `
     ))
 }
 
-/// What a delivery made `at` says.
-fn delivery(values: Values, task: &Task, content: &Content, at: Timestamp) -> Vec<String> {
+/// What a delivery says.
+fn delivery(
+    state: &State,
+    values: Values,
+    local: Local,
+    task: &Task,
+    delivered: &Delivered,
+) -> Vec<String> {
     // A fork works in the same directory as the agent it was forked from.
     let shared = match task.origin {
         Origin::Fork { .. } | Origin::Aside { .. } => {
@@ -1208,9 +1070,11 @@ change back only what you changed yourself."
         }
         Origin::Fresh { .. } | Origin::Resume { .. } => "",
     };
-    let said = match content {
-        Content::Words(words) => return words_of(values, *words),
-        Content::Message(message) => return told_words(values, message),
+    let said = match &delivered.delivery.content {
+        Content::Words(words) => return self::words(&values(*words)),
+        Content::Message(message) => {
+            return told_words(state, values, local, delivered, message);
+        }
         Content::Prompt(Prompt::Done) => {
             "Max has marked this chat done. Write your result: what you did, what you learned, and what is \
 left undone. This is your last message here."
@@ -1224,7 +1088,7 @@ you no longer need, and `pass` up what someone will still use after you finish."
         }
         Content::Prompt(Prompt::Tidy) => {
             let (by, left) = match task.drain() {
-                Some(Draining::Abandoning(s)) => (s.by, (s.deadline.0 - at.0).max(0) / 1000),
+                Some(Draining::Abandoning(s)) => (s.by, (s.deadline.0 - delivered.at.at.0).max(0) / 1000),
                 _ => (Abandoner::Max, 0),
             };
             let by = match by {
@@ -1244,8 +1108,8 @@ Start nothing new. This is your last turn."
         Content::Prompt(Prompt::Park) => format!(
             "Max is pausing this work for now. Bring it to a safe point: finish or undo what is half done, so \
 nothing is left broken or half-written, and start nothing new.{shared} Work you have running in the \
-background is yours to keep or stop: keep what should still be running when Max comes back. If you have \
-done much since your last checkpoint, end with `compact_and_report`, so you resume from a short context; otherwise end \
+background is yours to keep or stop: keep what should still be running when Max comes back. If your \
+context has grown long, end with `compact_and_report`, so you resume from a short one; otherwise end \
 your turn. Either way, your last message is a short note of where things stand and what you will do next. You will wait, paused, until Max \
 resumes you; this is not the end of your task."
         ),
@@ -1262,10 +1126,11 @@ aside. Tell Max; he decides when this aside is done."
 }
 
 /// The framing of a message: who told it, what they are to the reader,
-/// and `when` in its work.
-fn told(state: &State, delivered: &Delivered, when: &str) -> String {
+/// its date and `when` in its work.
+pub(crate) fn told(state: &State, local: Local, delivered: &Delivered, when: &str) -> String {
+    let on = on(local, delivered.at.at);
     let Some((from, kin)) = state.teller(delivered) else {
-        return format!("[harness] An agent wrote this{when}:");
+        return format!("[harness] An agent wrote this{on}{when}:");
     };
     let name = state.task(from).map_or("an agent", |t| t.name.as_str());
     let relation = match kin {
@@ -1273,24 +1138,26 @@ fn told(state: &State, delivered: &Delivered, when: &str) -> String {
         Kin::Member => "which you started",
         Kin::Peer => "another of Max's chats",
     };
-    format!("[harness] `{name}`, {relation}, wrote this{when}:")
+    format!("[harness] `{name}`, {relation}, wrote this{on}{when}:")
 }
 
 /// A message's words, then each of Max's it hands on under its label.
-fn told_words(values: Values, message: &Message) -> Vec<String> {
-    let mut said = vec![text(&String::from_utf8_lossy(&values(message.words)))];
-    for quote in &message.quotes {
-        said.push(text(&format!(
-            "[harness] Max's own words, quoted verbatim (`{}`):",
-            label(*quote)
-        )));
-        said.extend(words_of(values, *quote));
-    }
-    said
-}
-
-fn words_of(values: Values, id: ValueId) -> Vec<String> {
-    words(&values(id))
+pub(crate) fn told_words(
+    state: &State,
+    values: Values,
+    local: Local,
+    delivered: &Delivered,
+    message: &Message,
+) -> Vec<String> {
+    let mut out = vec![text(&said(values, message.words))];
+    out.extend(quoted(
+        state,
+        values,
+        local,
+        &message.quotes,
+        delivered.at.at,
+    ));
+    out
 }
 
 /// The neutral answer, in a fork, to one tool use of the forked response.
@@ -1321,8 +1188,8 @@ fn elsewhere(state: &State, values: Values, task: &Task, call: CallId) -> String
 }
 
 /// A spawned task's mandate, as user text: its place in the work, its part,
-/// whose its siblings' parts are, and when to stop.
-fn mandate(state: &State, values: Values, task: &Task, carried: bool) -> String {
+/// whose its siblings' parts are, and when to stop; `given` is its date.
+fn mandate(state: &State, values: Values, given: &str, task: &Task, carried: bool) -> String {
     let owner = state.owner(task.id).and_then(|o| state.task(o));
     let owner_name = owner.map_or("your owner", |o| o.name.as_str());
     let siblings: Vec<_> = state
@@ -1333,16 +1200,16 @@ fn mandate(state: &State, values: Values, task: &Task, carried: bool) -> String 
     let part = said(values, task.mandate.text);
     let mut said_ = match task.origin {
         Origin::Fork { .. } if carried => format!(
-            "You are `{}`, forked from `{owner_name}` to do one part of its work, and only that part.\n\nYour part:\n{part}",
+            "You are `{}`, forked from `{owner_name}`{given} to do one part of its work, and only that part.\n\nYour part:\n{part}",
             task.name
         ),
         Origin::Fork { .. } => format!(
-            "You are now `{}`, a fork of `{owner_name}`. Everything above is `{owner_name}`'s context; \
+            "You are now `{}`, forked from `{owner_name}`{given}. Everything above is `{owner_name}`'s context; \
              from here you do one part of its work, and only that part.\n\nYour part:\n{part}",
             task.name
         ),
         _ => format!(
-            "You are `{}`, started by `{owner_name}`.\n\nYour task:\n{part}",
+            "You are `{}`, started by `{owner_name}`{given}.\n\nYour task:\n{part}",
             task.name
         ),
     };

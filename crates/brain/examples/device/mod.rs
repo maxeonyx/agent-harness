@@ -17,10 +17,12 @@ use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, DeliveryId, LimbId, ReplicaId, RoleId, TaskId, Timestamp};
 use harness_core::limb::{Workdir, normal};
 use harness_core::live::Live;
+use harness_core::outside::{Performer, Source, Thing};
 use harness_core::task::{
     Abandoner, Created, Drain, Mandate, Mode, Move, Origin, Scope, TaskEvent,
 };
 use harness_core::value::Bytes;
+use harness_core::words::{Attributed, Who, Whose};
 use harness_face_tab::{Down, FaceKey, FaceRow, Progress, RowValue, Tab, Up};
 use harness_substrate::Status;
 use serde_json::json;
@@ -205,6 +207,35 @@ impl Device {
             facts: vec![
                 Fact::Draft(draft, DraftEvent::Opened { session, at: None }),
                 Fact::Draft(draft, DraftEvent::Send { text: words.id() }),
+            ],
+        })
+    }
+
+    /// The program `from` sends `text` to `session`: through Max's tab, as
+    /// his words come, and attributed to itself in the same batch, so
+    /// neither the agent nor the page takes them for his.
+    pub fn notice(&mut self, session: TaskId, from: &str, text: &str) -> u64 {
+        let at = self.tab.next();
+        let draft = DeliveryId(at.event(0));
+        let words = blocks(text);
+        self.say(Batch {
+            values: vec![words.clone()],
+            facts: vec![
+                Fact::Draft(draft, DraftEvent::Opened { session, at: None }),
+                Fact::Draft(draft, DraftEvent::Send { text: words.id() }),
+                Fact::Attributed(Attributed {
+                    session: Thing {
+                        source: Source::here(),
+                        kind: "chat".into(),
+                        name: session.to_string(),
+                    },
+                    entry: Some(at.event(1).to_string()),
+                    whose: Whose {
+                        who: Who::Program(from.into()),
+                        evidence: "it said so as it sent them".into(),
+                    },
+                    by: Performer::Max,
+                }),
             ],
         })
     }

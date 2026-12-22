@@ -5,7 +5,7 @@
 //! while he reads: the agent updates it and shows him again, over and over,
 //! until they are on the same page. A task has one when it holds the `max`
 //! tool set ([`crate::limb::MAX`]), whose page tools are `page_write`,
-//! `page_edit` and `present`, which shows him the page and ends the turn.
+//! `page_edit`, `page_read` and `present`, which shows him the page and ends the turn.
 //! The page has no enforced structure: what goes on it, and in what order,
 //! is the agent's, in the body language's small vocabulary
 //! ([`crate::body`]), and the design system ([`crate::design::Design`])

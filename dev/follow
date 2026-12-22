@@ -45,7 +45,7 @@
 #   {"kind":"hold","at":..,"key":..,"reason":..}
 # A stage is each step relaunch says; one over STAGE_BUDGET, a relaunch
 # that doesn't open, and each new hold wake the loop's holder, the chat
-# FOLLOW_WAKE of the brain itself (`act PORT say`), once per cause; with
+# FOLLOW_WAKE of the brain itself (`act PORT notice`), once per cause; with
 # no FOLLOW_WAKE it prints what it would say. A say that fails is retried
 # at the next tick. Its own log: journalctl --user -u harness-NAME-follow.
 set -euo pipefail
@@ -90,7 +90,14 @@ say() {
         echo "would wake the holder (FOLLOW_WAKE is not set) with: $1"
         return 1
     fi
-    timeout 10 "$data/build/bin/act" "$port" say "$FOLLOW_WAKE" "From dev/follow $name, not Max: $1" >/dev/null
+    local act=$data/build/bin/act status=0
+    timeout 10 "$act" "$port" notice "$FOLLOW_WAKE" "dev/follow $name" "$1" >/dev/null 2>&1 || status=$?
+    # A build from before `notice`, which a rollback may bring, says how it is used.
+    if ((status == 2)); then
+        timeout 10 "$act" "$port" say "$FOLLOW_WAKE" "From dev/follow $name, not Max: $1" >/dev/null
+    else
+        return "$status"
+    fi
 }
 
 # Wake the holder with $2 once for the cause $1.

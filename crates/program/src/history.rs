@@ -16,12 +16,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use harness_core::context::{Entry, EntryId};
+use harness_core::context::{Entry, EntryId, Rendered, Role};
+use harness_core::delivery::Content;
 use harness_core::id::{Digest, LimbId, TaskId, Timestamp, ValueId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::outside::Source;
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::State;
+use harness_core::task::Origin;
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Saying};
 use serde_json::{Value, json};
@@ -42,13 +44,18 @@ const AFTER: usize = 100;
 const PAGE: usize = 40_000;
 /// How much of a tool's input or result `context` shows.
 const TOOL: usize = 400;
+/// How much of the message Max was answering `context` shows with his
+/// words, from its end: enough to read a "yes" by.
+const ANSWERED: usize = 600;
+/// How many of the times Max said the same words `context` shows.
+const TIMES: usize = 3;
 
 /// What the set says of itself in an agent's `system`.
 const INSTRUCTIONS: &str = "`find` and `context` read the harness's chats: every agent's work, and Max's words in them and in other tools. \
 `find` lists where some words were said, newest first, with when: each chat with the entry they were last said at, and \
 Max's own words under their `max-…` labels; `max_only` narrows it to his words. `context` shows one chat as text, its \
-latest entries first up to a page: `at` a task for the chat as it is now, an entry for the chat up to it, or one of \
-Max's labels for those words of his in full.";
+latest entries first up to a page: `at` a task for the chat as it is now, an entry for the chat up to it, or Max's \
+labels, several at once, for those words of his in full, each with when he wrote them, where, and what he was answering.";
 
 /// A value's bytes, if the store has them.
 pub type Read<'a> = &'a dyn Fn(ValueId) -> Option<Vec<u8>>;
@@ -97,12 +104,14 @@ they were last said at and when, and Max's own words under their labels.",
             ),
             tool(
                 CONTEXT,
-                "Show one chat as text, its latest entries first up to a page, with where to read on.",
+                "Show one chat as text, its latest entries first up to a page, with where to read on; or Max's words in full, \
+dated, with what he was answering.",
                 json!({
                     "at": {
-                        "type": "string",
+                        "type": ["string", "array"],
+                        "items": { "type": "string" },
                         "description": "A task (the chat as it is now), an entry (the chat up to it), or one of \
-                Max's `max-…` labels (those words of his in full).",
+                Max's `max-…` labels (those words of his in full), or a list of labels.",
                     },
                 }),
                 &["at"],
@@ -304,24 +313,16 @@ pub fn find(
 }
 
 /// An agent's `context`: a chat as text from its end, up to a page, or
-/// Max's words under a label in full.
+/// Max's words under some labels in full.
 pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<Bytes, String> {
-    let input: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
-    let at = input["at"].as_str().unwrap_or("").trim();
-    if at.starts_with("max-") {
-        let sayings: Vec<Saying> = (state.sayings().into_iter())
-            .filter(|s| label(s.id.words) == at)
-            .collect();
-        let first = sayings
-            .first()
-            .ok_or(format!("none of Max's words are labelled `{at}`"))?;
-        let words = read(first.id.words).map(|b| said(&b)).unwrap_or_default();
-        let when: Vec<String> = (sayings.iter())
-            .map(|s| format!("{} on {}", places(state, s), local(s.id.at)))
-            .collect();
-        let head = format!("Max wrote this {} (`{at}`):", when.join("; and "));
-        return Ok(blocks(&[text(&head), text(&words)]));
+    serde_json::from_slice::<Value>(input).map_err(|e| format!("invalid input: {e}"))?;
+    let at = labels(input);
+    if at.iter().any(|at| at.starts_with("max-")) {
+        return his(state, read, local, &at);
     }
+    let [at] = &at[..] else {
+        return Err("`at` must be one task, one entry, or Max's labels".into());
+    };
     let (task, head) = match (at.parse::<TaskId>(), at.parse::<EntryId>()) {
         (Ok(task), _) => {
             let t = state.task(task).ok_or(format!("no task is `{at}`"))?;
@@ -372,6 +373,146 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
         ));
     }
     Ok(blocks(&[text(&said), text(&shown.join("\n\n"))]))
+}
+
+/// What a `context` call names in `at`: one thing, or a list of them. A
+/// list may come as the JSON text of one, as models sometimes write it.
+pub(crate) fn labels(input: &[u8]) -> Vec<String> {
+    let input: Value = serde_json::from_slice(input).unwrap_or_default();
+    let list = |v: &Value| -> Option<Vec<String>> {
+        let named = v.as_array()?.iter().filter_map(Value::as_str);
+        Some(named.map(|s| s.trim().to_owned()).collect())
+    };
+    let at = &input["at"];
+    let written = || serde_json::from_str::<Value>(at.as_str()?).ok();
+    list(at).or_else(|| list(&written()?)).unwrap_or_else(|| {
+        at.as_str()
+            .map(|s| s.trim().to_owned())
+            .into_iter()
+            .collect()
+    })
+}
+
+/// Max's words under each of `labels`, in full, after when he wrote them,
+/// where, and what he was answering. A label that names none says so in its
+/// place; none that names any is a failure.
+fn his(state: &State, read: Read, local: Local, labels: &[String]) -> Result<Bytes, String> {
+    let sayings = state.sayings();
+    let mut said = Vec::new();
+    let mut unknown = Vec::new();
+    for at in labels {
+        let times: Vec<&Saying> = (sayings.iter())
+            .filter(|s| label(s.id.words) == *at)
+            .collect();
+        let Some(last) = times.last() else {
+            let none = format!("none of Max's words are labelled `{at}`");
+            said.push(text(&none));
+            unknown.push(none);
+            continue;
+        };
+        let shown = times.len().saturating_sub(TIMES);
+        let when: Vec<String> = (times[shown..].iter())
+            .map(|s| {
+                format!(
+                    "{} on {}{}",
+                    places(state, s),
+                    local(s.id.at),
+                    answering(state, read, s).map_or_else(String::new, |a| format!(", {a}"))
+                )
+            })
+            .collect();
+        let often = match shown {
+            0 => String::new(),
+            _ => format!(", {} times, the latest {TIMES}", times.len()),
+        };
+        said.push(text(&format!(
+            "Max wrote this{often} {} (`{at}`):",
+            when.join("; and ")
+        )));
+        said.push(text(
+            &read(last.id.words)
+                .map(|b| self::said(&b))
+                .unwrap_or_default(),
+        ));
+    }
+    match unknown.len() == labels.len() {
+        true => Err(unknown.join("; ")),
+        false => Ok(blocks(&said)),
+    }
+}
+
+/// What Max was answering when he said something to a chat of this brain:
+/// the end of the agent's last message before it, and the page it had
+/// presented with it. `None` where he was answering nothing.
+fn answering(state: &State, read: Read, saying: &Saying) -> Option<String> {
+    let here = Source::here();
+    let task = (saying.places.iter())
+        .filter(|p| p.thing.source == here)
+        .find_map(|p| state.task(p.thing.name.parse().ok()?))?;
+    let words = saying.id.words;
+    let delivery = (state.deliveries())
+        .find(|d| {
+            d.delivery.to == task.id
+                && d.at.at == saying.id.at
+                && d.delivery.content == Content::Words(words)
+        })
+        .map(|d| d.delivery.id);
+    // The entry he had last been shown: what the request that read his words
+    // answers on, or the chat's head where none has yet. What began the
+    // chat answers what it continues, if anything.
+    let mut next = match (delivery, &task.origin) {
+        (Some(id), _) => (state.model_calls())
+            .find(|(_, m)| {
+                (m.call.renders.iter()).any(|s| matches!(s.from, Rendered::Delivery(d) if d == id))
+            })
+            .map(|(_, m)| m.call.base)
+            .or(task.head()),
+        (None, Origin::Resume { from } | Origin::Aside { from }) => state.task(*from)?.head(),
+        (None, _) => None,
+    };
+    let mut page = None;
+    while let Some(id) = next {
+        if state.presented(id) && page.is_none() {
+            let versions = &state.page(state.page_of(task.id))?.versions;
+            page = versions.iter().rfind(|v| v.at <= saying.id.at);
+        }
+        next = match state.compacted(id) {
+            Some(compacted) => Some(compacted.from),
+            None => state.entry(id).and_then(Entry::parent),
+        };
+        let Some(Entry::Message { message, .. }) = state.entry(id) else {
+            continue;
+        };
+        let seen = match message.role {
+            Role::Assistant => said(&read(message.content).unwrap_or_default()),
+            Role::User => continue,
+        };
+        if seen.trim().is_empty() {
+            continue;
+        }
+        let from = seen.chars().count().saturating_sub(ANSWERED);
+        let end: String = seen.trim().chars().skip(from).collect();
+        let cut = if from > 0 { "…" } else { "" };
+        let page = page.map_or_else(String::new, |v| {
+            let body = v.sheet.body.and_then(read).unwrap_or_default();
+            format!(
+                " its page “{}” (version {}), and",
+                title(&String::from_utf8_lossy(&body)),
+                v.n
+            )
+        });
+        return Some(format!("answering{page} “{cut}{end}”"));
+    }
+    None
+}
+
+/// A page's title: its first line, without its mark.
+pub(crate) fn title(markdown: &str) -> String {
+    let first = (markdown.lines())
+        .map(|l| l.trim_start_matches('#').trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("untitled");
+    cut(first, AFTER)
 }
 
 /// Where Max said some words: to each chat of this brain, and in each
@@ -460,7 +601,7 @@ fn rendered(content: &[u8]) -> String {
 }
 
 /// `s` cut to about `n` chars.
-fn cut(s: &str, n: usize) -> String {
+pub(crate) fn cut(s: &str, n: usize) -> String {
     match s.char_indices().nth(n) {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_owned(),
@@ -470,7 +611,7 @@ fn cut(s: &str, n: usize) -> String {
 /// A value's text: a message's text blocks joined, or, for words that are
 /// not blocks (a mandate Max gave, words said in another tool), the words
 /// themselves.
-fn said(bytes: &[u8]) -> String {
+pub(crate) fn said(bytes: &[u8]) -> String {
     match serde_json::from_slice::<Vec<Value>>(bytes) {
         Ok(blocks) if blocks.iter().all(|b| b["type"].is_string()) => (blocks.iter())
             .filter(|b| b["type"] == "text")

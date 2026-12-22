@@ -587,18 +587,12 @@ pub const PRESENT: &str = "present";
 /// Whether the round of the response `entry` presented the page: one of its
 /// calls is a `present` that completed, the one settling `now` included.
 fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>)) -> bool {
-    let Some(request) = world.response(entry) else {
-        return false;
+    let presents = |call: CallId| {
+        (world.response(entry)).is_some_and(|r| r.calls.contains(&call))
+            && (world.call(call)).is_some_and(|c| c.call.tool == PRESENT)
     };
-    request.calls.iter().any(|id| {
-        world.call(*id).is_some_and(|c| {
-            let outcome = match now {
-                (settling, Some(outcome)) if settling == *id => Some(outcome),
-                _ => c.settled.as_ref().map(|s| &s.outcome),
-            };
-            c.call.tool == PRESENT && matches!(outcome, Some(CallOutcome::Completed(_)))
-        })
-    })
+    world.presented(entry)
+        || matches!(now, (call, Some(CallOutcome::Completed(_))) if presents(call))
 }
 
 /// What the end of a model turn means for this task, and so whether it
@@ -1200,46 +1194,44 @@ pub enum Move {
     },
 }
 
-/// The task moves between phases of its work without losing itself: what
-/// it did since its latest [checkpoint](crate::state::State::checkpoint) is
-/// replaced by what it carries forward.
+/// The task clears its desk without losing itself: its context starts again
+/// with only what it brings.
 ///
 /// **Concept.** A compaction is a move of the head that appends. The head
-/// goes back to where the context should resume ([`Onto`]), and one user
-/// message is appended there: the carry, which holds the agent's summary,
-/// Max's words from what it replaced, verbatim, the output of every call of
-/// the round whose tool uses it replaced, and the background work the task
-/// still owns. The agent carries on from the carry in the same turn: with
-/// its next step, or, when its work is done, with its report, which ends
-/// the turn as any answer does. So a report written after a compaction
-/// follows the carry, it is what Max reads and an autonomous task's result,
-/// and it says only what the agent still knows. Nothing is deleted: what was replaced is the branch that ended at
-/// the old head, still in the tree for Max and the face to read, and the
-/// carry's renders say where each block came from.
+/// goes to where the context starts again ([`Onto`]), and one user message
+/// is appended there, the carry: how the task began, the package the agent
+/// made (its note, and the result of every other call of the round, whose
+/// tool uses go), the background work it still owns, and what was said to it
+/// this turn. The agent carries on from it in the same turn: with its next
+/// step, or, when its work is done, with its report, which ends the turn as
+/// any answer does. So a report written with a compaction follows the
+/// carry, and is what Max reads and an autonomous task's result. Nothing is
+/// deleted: what was replaced is the branch that ended at the old head,
+/// still in the tree for Max and the face to read, and the carry's renders
+/// say where each block came from.
 ///
-/// Compacting onto the latest checkpoint is the ordinary case. Every
-/// earlier checkpoint stays verbatim (the first message of the context, the
-/// message that began each model turn, each earlier carry), so in a long
-/// chat Max's messages and the agent's reports stay word for word and only
-/// the tool calls between them go; each summary covers one phase, so its
-/// cost is that phase's and it never summarises a summary; and the prefix
-/// up to the checkpoint is already cached. Compacting onto a fresh root is
-/// the reset, when even that has grown long, or to pick up a changed role,
-/// model, instructions or tool set.
+/// The agent makes the package, in its own time: a compaction tool called
+/// with nothing packed only says how to pack and what there is to pack, so
+/// the agent can tidy up first. What comes without its choosing is what it
+/// may not have dealt with yet: the mandate, and what Max and its owner said
+/// in the turn it is in. His older words come when it picks them, through
+/// `context`, since old words standing in every new context read as news.
+/// Where the harness compacts, the agent never got to pick, so everything
+/// said to it since it last did comes too, with the note it packed then.
+/// Whatever is said again is dated.
 ///
-/// The harness chooses which, never the agent: it knows whether the root
-/// is stale and how long the kept checkpoints are, and the agent knows
-/// neither. When its next compaction will start a fresh root, every turn's
-/// opening line says so before the agent writes its carry, so the carry
-/// holds what it needs. It starts one when the root is stale (the role, an
-/// instructions resource or the model moved since it was rendered) or when
-/// what the checkpoints keep is past half the context limit: a new root
-/// costs about what keeping the checkpoint does, since the new context is
-/// short and the root's own prefix is shared by every agent of the role,
-/// and a busy agent's cache never goes cold, so its compaction is where a
-/// change reaches it. **Not built yet:** an idle agent whose cache has gone
-/// cold re-rooted in place, its messages kept under a new root, which the
-/// provider accepts at no extra cost; it needs a record of its own.
+/// Every compaction starts from a new root, so nothing the agent left behind
+/// comes back, and its role, model, instructions and tools are those of now.
+/// It costs little: the new context is short, every agent of the role shares
+/// the root's prefix, and a busy agent's cache never goes cold, so its
+/// compaction is where a change to its role reaches it. Only a fork goes
+/// back to its latest [checkpoint](crate::state::State::checkpoint), since
+/// what it was forked with is what it works from, until that has gone stale
+/// or grown long. The brain chooses, never the agent. The fold takes any
+/// checkpoint of the context, so that a brain can go back past the latest.
+/// **Not built yet:** an idle agent whose cache has gone cold re-rooted in
+/// place, its messages kept under a new root, which the provider accepts at
+/// no extra cost; it needs a record of its own.
 ///
 /// **Vision.** "The agent can be considered the same despite the
 /// compaction" (Max, 2026-10-17): the carry is the agent's own note, never
@@ -1293,12 +1285,12 @@ pub struct Compaction {
 /// Where a compaction resumes the context.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Onto {
-    /// The task's latest checkpoint: everything up to it is kept verbatim.
+    /// A checkpoint of the task's context: everything up to it is kept
+    /// verbatim.
     Checkpoint(EntryId),
     /// A new root, rendered from the role's current version, where a
-    /// changed role, model, instructions or tool set takes effect: the
-    /// harness's choice when the old root is stale or the checkpoints have
-    /// grown long, and always when the task moves to another directory
+    /// changed role, model, instructions or tool set takes effect, and
+    /// where the task moves to another directory
     /// ([`Start::workdir`]). It has no attachments of its own: they are in
     /// the carry.
     Fresh(Box<Start>),

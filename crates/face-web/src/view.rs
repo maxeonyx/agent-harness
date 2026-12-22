@@ -787,7 +787,7 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                     " (by the harness)"
                 };
                 let onto = match &c.onto {
-                    Onto::Checkpoint(_) => "onto its latest checkpoint".to_string(),
+                    Onto::Checkpoint(_) => "onto a checkpoint".to_string(),
                     Onto::Fresh(start) => format!("onto a new root, on {}", start.root.model),
                 };
                 let moved = match c.onto {

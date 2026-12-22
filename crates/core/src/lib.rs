@@ -57,10 +57,9 @@
 //!   wire messages, held by the fold. A fork starts on its parent's
 //!   response; fresh siblings with the same brief and attachments append the
 //!   same entries, so a shared seed is one cache prefix with no bookkeeping;
-//!   a compaction moves the head back to the task's latest checkpoint, or to
-//!   a new root, and appends what it carries forward, so the agent moves
-//!   between phases of its work without losing itself and nothing is
-//!   deleted; a resume starts on a finished task's last entry; Max moving it
+//!   a compaction moves the head to a new root, or for a fork back to its
+//!   latest checkpoint, and appends what it brings, so the agent clears its
+//!   desk without losing itself and nothing is deleted; a resume starts on a finished task's last entry; Max moving it
 //!   back puts it at an entry it has been at and restores what the context
 //!   embodied there. A request's head is computed from its base
 //!   and its messages, so it cannot claim a context its task does not have.

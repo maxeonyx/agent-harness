@@ -10,7 +10,7 @@ use harness_core::id::Timestamp;
 use harness_core::model_call::Ending;
 use harness_core::resource::ResourceKey;
 use harness_core::state::{Ended, State};
-use harness_core::task::Task;
+use harness_core::task::{Origin, Task};
 
 /// The soft limit of context in a window of `window`, past which each
 /// request tells the agent to compact now: 300k, or 80% of a smaller window,
@@ -166,25 +166,6 @@ pub fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Why a task's next compaction starts a new root instead of keeping its
-/// latest checkpoint.
-///
-/// A new root costs about what compacting onto the checkpoint costs: the
-/// new context is the root, which every agent of the role shares in the
-/// cache, then the mandate, Max's words and the carry, written once. So the
-/// harness re-roots whenever keeping the checkpoints buys nothing: the root
-/// no longer says what the agent is, or what they keep is already long. A
-/// busy agent's cache never goes cold, so its compaction is where a change
-/// to its role reaches it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reroot {
-    /// Its role, its tool sets' or its directory's instructions, or its
-    /// model changed since its root was rendered.
-    Stale,
-    /// What its checkpoints keep is past [`keep_at`].
-    Long,
-}
-
 /// The most context a compaction keeps: half the [`limit`], so a context
 /// compacted onto its checkpoint has room to work before the next one.
 pub fn keep_at(window: u64) -> u64 {
@@ -197,10 +178,41 @@ pub fn rooted(resource: &ResourceKey) -> bool {
     resource.kind() == "role" || resource.kind() == "instructions"
 }
 
-/// Why `task`'s next compaction starts a new root, if it does, for a model
-/// whose window is `window`.
-pub fn reroot(state: &State, task: &Task, window: u64) -> Option<Reroot> {
-    let context = task.context()?;
+/// Whether `task` began as a fork, or resumes a task that did: it works
+/// from the context it was forked with.
+pub fn forked(state: &State, task: &Task) -> bool {
+    match task.origin {
+        Origin::Fork { .. } | Origin::Aside { .. } => true,
+        Origin::Resume { from } => state.task(from).is_some_and(|t| forked(state, t)),
+        Origin::Fresh { .. } => false,
+    }
+}
+
+/// The checkpoint `task`'s next compaction goes back to; `None` for a new
+/// root, in a model whose window is `window`.
+///
+/// A new root is where every compaction starts, so the new context holds the
+/// role as it is now, how the task began and what the agent brought, and
+/// nothing it left behind; and it costs little, since every agent of the
+/// role shares the root in the cache. Only a fork goes back to a checkpoint:
+/// what it was forked with is what it works from, and it was cached. It
+/// too starts from a new root once that context is no longer worth keeping
+/// ([`reroot`]), or when it moves, since a root names its directory.
+pub fn keeps(state: &State, task: &Task, window: u64) -> Option<EntryId> {
+    if !forked(state, task) || task.moving.is_some() || reroot(state, task, window) {
+        return None;
+    }
+    state.checkpoint(task)
+}
+
+/// Whether a fork's context is no longer worth keeping, for a model whose
+/// window is `window`: its role, its tool sets' or its directory's
+/// instructions, or its model changed since its root was rendered, or what
+/// its latest checkpoint keeps is past [`keep_at`].
+pub fn reroot(state: &State, task: &Task, window: u64) -> bool {
+    let Some(context) = task.context() else {
+        return false;
+    };
     let entries = state.context(context.head);
     let model = state.role(task.role).map(|role| task.tuning.model(role));
     let remodelled = match entries.first() {
@@ -214,11 +226,13 @@ pub fn reroot(state: &State, task: &Task, window: u64) -> Option<Reroot> {
                 .is_some_and(|now| now.version != known.has)
     });
     if remodelled || moved {
-        return Some(Reroot::Stale);
+        return true;
     }
     // The first request whose prompt reached the checkpoint measures what
     // compacting onto it keeps.
-    let checkpoint = state.checkpoint(task)?;
+    let Some(checkpoint) = state.checkpoint(task) else {
+        return false;
+    };
     let kept = (entries.iter())
         .skip_while(|(id, _)| *id != checkpoint)
         .find_map(|(id, _)| {
@@ -226,7 +240,9 @@ pub fn reroot(state: &State, task: &Task, window: u64) -> Option<Reroot> {
                 .into_iter()
                 .flatten()
                 .find_map(|r| r.ended.as_ref()?.usage.as_ref())
-        })?;
-    let kept = kept.input + kept.cache_read + kept.cache_write_short + kept.cache_write_long;
-    (kept > keep_at(window)).then_some(Reroot::Long)
+        });
+    kept.is_some_and(|kept| {
+        kept.input + kept.cache_read + kept.cache_write_short + kept.cache_write_long
+            > keep_at(window)
+    })
 }

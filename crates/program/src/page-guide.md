@@ -14,7 +14,7 @@ Show rather than tell: the figure of the system, the real log line, the count an
 - Headings open a section, every level drawn alike. A heading states a fact, or names the thing he answers under it, never a label for a part: not "Summary", "Next steps" or "Details". Bold marks the few words he must read first, and little else. No italic, colours, HTML or styles: the theme owns the look. What you write outside this is drawn plain, and the call's result lists it with how to write it instead.
 - Link a task you started as `[its words](task:<id>)`; a link out as a normal markdown link.
 
-`page_write` stages the whole page; `page_edit` changes text in it, as file edits do. Each returns the problems found: fix them, then `present`.
+`page_write` stages the whole page; `page_edit` changes text in it, as file edits do; `page_read` gives it back, with what Max was last shown. Writing and editing return the problems found: fix them, then `present`.
 
 ## Ending a turn
 

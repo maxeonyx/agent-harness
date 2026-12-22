@@ -20,15 +20,17 @@ use harness_core::value::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::history::Local;
 use crate::meta::under;
 use crate::render::Values;
 
 pub use harness_core::task::PRESENT;
 pub const PAGE_WRITE: &str = "page_write";
 pub const PAGE_EDIT: &str = "page_edit";
+pub const PAGE_READ: &str = "page_read";
 
 /// Every tool this module runs.
-pub const TOOLS: [&str; 3] = [PAGE_WRITE, PAGE_EDIT, PRESENT];
+pub const TOOLS: [&str; 4] = [PAGE_WRITE, PAGE_EDIT, PAGE_READ, PRESENT];
 
 /// Kinds of outside thing a live name may name, as `<source>/<kind>`: none
 /// has a reader yet, so every such link is drawn as its words.
@@ -52,6 +54,7 @@ pub fn owner(state: &State, task: &Task) -> TaskId {
 pub fn run(
     state: &State,
     values: Values,
+    local: Local,
     task: &Task,
     call: CallId,
     tool: &str,
@@ -68,6 +71,7 @@ pub fn run(
     match tool {
         PAGE_WRITE => write(state, owner, call, input, &cite),
         PAGE_EDIT => edit(state, owner, call, input, &text_of, &cite),
+        PAGE_READ => read(state, local, task, &text_of),
         PRESENT => present(state, owner, call),
         _ => Err(format!("the harness has no `{tool}`")),
     }
@@ -257,6 +261,59 @@ pub fn explain(problem: &Problem) -> String {
     }
 }
 
+/// The page as staged, and as Max was last shown it where that differs.
+fn read(
+    state: &State,
+    local: Local,
+    task: &Task,
+    text_of: &dyn Fn(ValueId) -> Option<String>,
+) -> Result<Done, String> {
+    let page = state.page(owner(state, task));
+    let stage = page
+        .and_then(|p| p.stage.as_ref())
+        .ok_or("nothing is staged yet: write the page with `page_write`")?;
+    let text = |sheet: &Sheet| sheet.body.and_then(text_of).unwrap_or_default();
+    let mut said = format!(
+        "{} As staged:\n\n{}",
+        standing(state, local, task),
+        text(&stage.sheet)
+    );
+    if let Some(shown) = page.and_then(|p| p.versions.last())
+        && shown.sheet != stage.sheet
+    {
+        said.push_str(&format!(
+            "\n\n[harness] That is the end of the staged page. Version {}, as Max was last shown it:\n\n{}",
+            shown.n,
+            text(&shown.sheet)
+        ));
+    }
+    Ok(Done {
+        values: Vec::new(),
+        facts: Vec::new(),
+        said,
+    })
+}
+
+/// Where `task`'s page stands: whether one is staged, and which version Max
+/// was last shown, and when.
+pub(crate) fn standing(state: &State, local: Local, task: &Task) -> String {
+    let page = state.page(owner(state, task));
+    let stage = page.and_then(|p| p.stage.as_ref());
+    match (stage, page.and_then(|p| p.versions.last())) {
+        (None, _) => "Your page: nothing is on it yet.".to_owned(),
+        (Some(_), None) => "Your page: staged, and Max has not been shown it.".to_owned(),
+        (Some(stage), Some(shown)) => format!(
+            "Your page: {} version {}, which Max was last shown on {}.",
+            match stage.sheet == shown.sheet {
+                true => "as staged, it is",
+                false => "staged, with changes since",
+            },
+            shown.n,
+            local(shown.held)
+        ),
+    }
+}
+
 fn present(state: &State, owner: TaskId, call: CallId) -> Result<Done, String> {
     let page = state.page(owner);
     let stage = page
@@ -313,6 +370,11 @@ pub fn tools() -> Vec<Tool> {
                 "required": ["edits"],
                 "additionalProperties": false
             }
+        }),
+        json!({
+            "name": PAGE_READ,
+            "description": "Read your page as it is staged, and as Max was last shown it if that differs.",
+            "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": PRESENT,
