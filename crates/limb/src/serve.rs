@@ -169,7 +169,11 @@ pub fn run(
     let accepted = events.clone();
     thread::spawn(move || {
         for (conn, stream) in (1..).zip(listener.incoming()) {
-            let Ok(stream) = stream else { continue };
+            let Ok(stream) = stream else {
+                // Out of descriptors, which passes.
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            };
             if accepted.send(Event::Accepted(conn, stream)).is_err() {
                 return;
             }
