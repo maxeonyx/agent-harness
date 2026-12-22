@@ -267,12 +267,13 @@ const DETAIL = 32;
 // springs moving, which would draw it every frame for as long as he talks.
 const VOICE = .12, RING_MS = 1400, VOICE_MS = 1000 / 30;
 // What a tap does where. The balls a tap acts on are the centre and the
-// controls offered; each takes the points of the blob nearer its edge than
-// any other's (where two bubbles meet, the wall between them), and a tap
-// lands on the blob within HIT.margin css px of its outline, or within a
-// finger's HIT.min px across of such a ball's middle. The ball under a
-// mouse swells by SWELL css px as shown, the centre then shows BOTTOM, and
-// the walls between them are drawn.
+// controls offered. Each ball's cell is the points of least power to it
+// (distance squared less radius squared), so cells meet in straight walls;
+// a ball no tap acts on gives its cell to the centre. A tap lands on the
+// blob within HIT.margin css px of its outline, or within a finger's HIT.min
+// px across of the middle of a ball it acts on. The ball under a mouse
+// swells by SWELL css px as shown, the centre then shows BOTTOM, and the
+// walls are drawn.
 const HIT = { margin: 6, min: 44 }, SWELL = 5;
 // A mark: centre x, y, radius and ring width in world px; fill, then ring,
 // as straight rgba 0-1; and how many dashes its ring has (0: solid).
@@ -400,12 +401,6 @@ float smin(float f, vec3 b) {
   float d = length(p - b.xy) - b.z, h = max(K - abs(f - d), 0.) / K;
   return min(f, d) - h * h * K * .25;
 }
-// The two least of m and ball b's distance from its edge, if it is there.
-vec2 nearest(vec2 m, vec3 b) {
-  if (b.z < .005) return m;
-  float e = length(p - b.xy) - b.z;
-  return e < m.x ? vec2(e, m.x) : vec2(m.x, min(m.y, e));
-}
 vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1. - a); }
 // Signed distance, in atlas pixels, at q in a cell's pixels.
 float sdf(float cell, vec2 q) {
@@ -422,14 +417,21 @@ vec4 ring(vec4 c, vec3 b, float age, float unit) {
   float d = (length(p - b.xy) - b.z - .18 * (1. - pow(1. - age, 2.))) * unit;
   return over(c, v6.rgb, .7 * (1. - age) * clamp(max(${EDGE} * unit, v0.w) + .5 - abs(d), 0., 1.));
 }
-// The walls between the balls a tap acts on (HIT), inside the blob: where
-// the two nearest edges are equally near, a line in the icons' colour.
+// The walls between what taps act on (HIT), inside the blob, in its fill
+// darkened: from the distance to the nearest wall of p's cell that parts it
+// from another action's.
 vec4 walls(vec4 c, float fpx, float unit) {
-  vec2 m = vec2(length(p) - v1.x, 1e3);
-  if (mod(v11.z, 2.) > .5) m = nearest(m, v4.xyz);
-  m = nearest(nearest(m, v12.xyz), v13.xyz);
-  float w = max(${EDGE} * unit, v0.w), d = (m.y - m.x) * .5 * unit;
-  return over(c, v7.rgb, .6 * clamp(w * .5 + .5 - d, 0., 1.) * clamp(-fpx - w, 0., 1.));
+  vec3 b[6] = vec3[6](vec3(0., 0., v1.x), v2.xyz, v3.xyz, v4.xyz, v12.xyz, v13.xyz);
+  int act[6] = int[6](0, 0, 0, mod(v11.z, 2.) > .5 ? 1 : 0, 2, 3), own = 0;
+  float pw[6], d = 1e3;
+  for (int k = 0; k < 6; k++) {
+    vec2 q = p - b[k].xy;
+    pw[k] = b[k].z < .005 ? 1e6 : dot(q, q) - b[k].z * b[k].z;
+    if (pw[k] < pw[own]) own = k;
+  }
+  for (int k = 0; k < 6; k++)
+    if (act[k] != act[own] && pw[k] < 1e6) d = min(d, (pw[k] - pw[own]) / (2. * length(b[k].xy - b[own].xy)));
+  return over(c, v5.rgb * .6, clamp(max(${EDGE} * unit, v0.w) * .5 + .5 - d * unit, 0., 1.) * clamp(.5 - fpx, 0., 1.));
 }
 // An icon, 24 units square, centred on its ball and turned by a; the atlas
 // holds it at 4 px a unit with a 4-unit margin, as the distance from its
@@ -1001,11 +1003,11 @@ export function layer(host, px = 1) {
       balls(i);
       let on = fieldAt(u, v) <= HIT.margin / unit, best = null, near = Infinity;
       for (let k = 0; k <= NS; k++) {
-        const name = k ? BALLS[k - 1] : "centre", r = ball[3 * k + 2];
-        if ((k && !s.offers.has(name)) || r < .005) continue;
-        const d = Math.hypot(u - ball[3 * k], v - ball[3 * k + 1]);
-        if (d <= HIT.min / 2 / unit) on = true;
-        if (d - r < near) { near = d - r; best = name; }
+        const r = ball[3 * k + 2];
+        if (r < .005) continue;
+        const name = k && s.offers.has(BALLS[k - 1]) ? BALLS[k - 1] : "centre", d = Math.hypot(u - ball[3 * k], v - ball[3 * k + 1]);
+        if ((!k || name !== "centre") && d <= HIT.min / 2 / unit) on = true;
+        if (d * d - r * r < near) { near = d * d - r * r; best = name; }
       }
       return on ? best : null;
     },

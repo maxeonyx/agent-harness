@@ -149,8 +149,8 @@ async function check(t) {
       for (const ball of ["centre", ...b.offers]) { const got = L.at(b.box, r[ball].x, r[ball].y); if (got !== ball) bad.push(name + ": the middle of " + ball + " resolves to " + got); }
       const md = L.at(b.box, r.model.x, r.model.y);
       if (md !== "centre") bad.push(name + ": the model's ball resolves to " + md + ", not the centre");
-      // Along the line from the centre to the microphone, where their edges are equally near.
-      const c = r.centre, mc = r.max, d = Math.hypot(mc.x - c.x, mc.y - c.y), w = (d + c.r - mc.r) / 2, ux = (mc.x - c.x) / d, uy = (mc.y - c.y) / d;
+      // Along the line from the centre to the microphone, to the straight wall between their cells (HIT).
+      const c = r.centre, mc = r.max, d = Math.hypot(mc.x - c.x, mc.y - c.y), w = (d + (c.r * c.r - mc.r * mc.r) / d) / 2, ux = (mc.x - c.x) / d, uy = (mc.y - c.y) / d;
       for (const [off, want] of [[-1.5, "centre"], [1.5, "max"]]) { const got = L.at(b.box, c.x + ux * (w + off), c.y + uy * (w + off)); if (got !== want) bad.push(name + ": " + off + " px across the centre's wall with the mic resolves to " + got); }
       const far = L.at(b.box, c.x + 200, c.y - 200);
       if (far !== null) bad.push(name + ": a point 280 px off resolves to " + far);
