@@ -19,8 +19,8 @@ drive down --wipe >/dev/null
 bin=${HARNESS_BUILD:+$HARNESS_BUILD/bin}
 bin=${bin:-$(dev/build --here)}
 rm -rf "$dir" && mkdir -p "$dir/A" "$dir/B" "$dir/work"
-cp "$bin/harness-limb" "$dir/A/"
-cp "$bin/harness-limb" "$dir/B/" && printf '\0' >>"$dir/B/harness-limb"
+install -m 755 "$bin/harness-limb" "$dir/A/"
+install -m 755 "$bin/harness-limb" "$dir/B/" && printf '\0' >>"$dir/B/harness-limb"
 cp -r roles "$dir/roles"
 cat >"$dir/roles/swap.md" <<'EOF'
 ---

@@ -66,8 +66,8 @@ abandon_words=$(label "$b")
 act say "$b" "tool abandon {\"said\": \"$abandon_words\"}
 say Stopping." >/dev/null
 drive settle "$b" >/dev/null
-said "$b" "Abandoned"
 echo "the chat: $(state "$b")"
+[[ $(state "$b") == *'"kind":"abandoned","by":"Max"'* ]] || { echo "FAIL: his word to abandon did not end the chat"; exit 1; }
 
 echo
 echo "Open http://localhost:$port/ (#$d, #$o, #$b); end it with: node dev/drive.mjs down --brain done-abandon"
