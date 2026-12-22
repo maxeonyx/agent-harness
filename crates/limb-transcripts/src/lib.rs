@@ -3,7 +3,8 @@
 //! brain as sayings ([`harness_core::words::Said`]).
 //!
 //! It has no tools. Each store is one [`store::Store`]: Claude Code
-//! ([`claude`]) and OpenCode ([`opencode`]). Its description reads one
+//! ([`claude`]) and OpenCode ([`opencode`]), read on a thread of its own, so
+//! none waits for another. Its description reads one
 //! source per store, `<tool>.<machine>` ([`Sight`]), which makes this limb
 //! the one writer of those sources' facts. Every two seconds it looks at
 //! each session of each store, and reads the complete lines past how far
@@ -35,6 +36,13 @@
 //! before it still digest to the watermark's `last`; otherwise from the
 //! start, which adds no saying the record holds, since sayings are a
 //! union keyed by when and what.
+//!
+//! **What a restart reads again.** With each sweep, each store's reader
+//! writes down in the set's state (`<tool>.json`) which logs it has read to
+//! their end, by the copy's mark, and what the store keeps of its files. A
+//! log whose copy and watermark are as they were then isn't opened again.
+//! The file is only a cache: without it, or with one that doesn't parse or
+//! is by other rules, everything is read as if for the first time.
 //!
 //! **What it states, and how often.** A batch for each run of up to 200 of
 //! Max's entries or 1 MiB of his words. A log that grew with no words of
@@ -74,7 +82,7 @@ use harness_core::outside::{
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Said};
 use harness_limb::{Opening, Outside, Ran, Report, Rows, Running, ToolSet, Voice, lock};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use store::{Copies, Copy, Not, Store};
 
@@ -189,25 +197,35 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
             rules: store.rules(),
             build,
         };
-        readers.push(Reader {
-            store,
+        let mut reader = Reader {
             source,
             by,
             logs: BTreeMap::new(),
             copies: Copies::default(),
             swept: None,
-        });
+            kept: opening.state.join(format!("{}.json", store.tool())),
+            keeps: None,
+            store,
+        };
+        if let Err(e) = reader.recall() {
+            eprintln!(
+                "transcripts: {}: {e}: its store is read as if for the first time",
+                reader.kept.display()
+            );
+        }
+        readers.push(reader);
     }
     let shared = Arc::new(Shared {
         voice: opening.voice.clone(),
-        sources: (readers.iter())
-            .map(|r| r.source.clone())
-            .collect(),
+        sources: (readers.iter()).map(|r| r.source.clone()).collect(),
         said: AtomicU64::new(0),
         standing: Mutex::new(None),
     });
     let weak = Arc::downgrade(&shared);
-    std::thread::spawn(move || import(&weak, readers));
+    for reader in readers {
+        let weak = weak.clone();
+        std::thread::spawn(move || import(&weak, reader));
+    }
     Ok(Arc::new(Transcripts(shared)))
 }
 
@@ -234,8 +252,8 @@ struct Shared {
     /// stored, so a standing taken at a count knows of every batch up to
     /// it.
     said: AtomicU64,
-    /// The newest standing the brain's rows gave, not yet taken.
-    standing: Mutex<Option<Standing>>,
+    /// The newest standing the brain's rows gave.
+    standing: Mutex<Option<Arc<Standing>>>,
 }
 
 /// Where the record holds each log, or will, as of a count of batches
@@ -268,7 +286,7 @@ impl ToolSet for Transcripts {
     fn apply(&self, rows: &Rows, _connected: bool) {
         let said = self.0.said.load(Ordering::SeqCst);
         let outside = self.0.voice.outside(rows);
-        *lock(&self.0.standing) = Some(Standing { said, outside });
+        *lock(&self.0.standing) = Some(Arc::new(Standing { said, outside }));
     }
 
     fn run(&self, _call: &Running<'_>, report: &mut Report) -> Ran {
@@ -285,6 +303,59 @@ struct Reader {
     copies: Copies,
     /// When it last swept, and whether every place could be looked in then.
     swept: Option<(Instant, bool)>,
+    /// The file of what it keeps over a restart, and the digest of what it
+    /// last wrote there.
+    kept: PathBuf,
+    keeps: Option<Digest>,
+}
+
+/// What a reader keeps over a restart.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    /// The rules it was read by.
+    rules: u32,
+    /// Each log read to its end: the copy's mark then, and its watermark.
+    done: Vec<(Thing, Digest, Prefix)>,
+    store: serde_json::Value,
+}
+
+impl Reader {
+    /// Go on from what the instance before kept, if by these rules.
+    fn recall(&mut self) -> io::Result<()> {
+        let bytes = match std::fs::read(&self.kept) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            read => read?,
+        };
+        let kept: Kept = serde_json::from_slice(&bytes)?;
+        if kept.rules != self.store.rules() {
+            return Ok(());
+        }
+        self.store.recall(kept.store)?;
+        for (thing, mark, upto) in kept.done {
+            self.logs.entry(thing).or_default().done = Some((mark, upto));
+        }
+        Ok(())
+    }
+
+    /// Keep where each log stands, if that changed since it last did.
+    fn keep(&mut self) -> io::Result<()> {
+        let kept = Kept {
+            rules: self.store.rules(),
+            done: (self.logs.iter())
+                .filter_map(|(thing, log)| log.done.map(|(mark, upto)| (thing.clone(), mark, upto)))
+                .collect(),
+            store: self.store.keep()?,
+        };
+        let bytes = serde_json::to_vec(&kept)?;
+        let digest = Digest::of(&bytes);
+        if self.keeps != Some(digest) {
+            let writing = self.kept.with_extension("writing");
+            std::fs::write(&writing, &bytes)?;
+            std::fs::rename(&writing, &self.kept)?;
+            self.keeps = Some(digest);
+        }
+        Ok(())
+    }
 }
 
 /// What the importer knows of one log.
@@ -340,24 +411,19 @@ struct Counts {
     held: u64,
 }
 
-/// Import for as long as the set is open, at the lowest priority.
-fn import(shared: &Weak<Shared>, mut readers: Vec<Reader>) {
+/// Import a store for as long as the set is open, at the lowest priority.
+fn import(shared: &Weak<Shared>, mut reader: Reader) {
     yield_to_everything();
-    let mut standing: Option<Standing> = None;
     loop {
         std::thread::sleep(PASS);
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        if let Some(newer) = lock(&shared.standing).take() {
-            standing = Some(newer);
-        }
         // Until the brain's rows say where its record holds each log,
         // every log would be read from its start.
-        if let Some(standing) = &standing {
-            for reader in &mut readers {
-                pass(&shared, standing, reader);
-            }
+        let standing = lock(&shared.standing).clone();
+        if let Some(standing) = standing {
+            pass(&shared, &standing, &mut reader);
         }
     }
 }
@@ -501,6 +567,9 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
         })],
         values: Vec::new(),
     });
+    if let Err(e) = reader.keep() {
+        eprintln!("transcripts: {}: {e}", reader.kept.display());
+    }
 }
 
 /// What of a log did not parse, as of this sweep, in counts by reason:
@@ -572,7 +641,17 @@ fn read(
         Some((base, upto)) if base == record => upto,
         _ => record.unwrap_or_else(start),
     };
+    // What the record says it could not take before `from`, which a
+    // restarted importer has not read itself.
+    let recall = |log: &mut Log| {
+        for lost in recorded.iter().flat_map(|t| &t.unreadable) {
+            if lost.at < from.len {
+                log.lost.entry(lost.at).or_insert_with(|| lost.clone());
+            }
+        }
+    };
     if log.held.is_none() && log.done == Some((copy.mark, from)) {
+        recall(log);
         return Ok(());
     }
     let body = store.open(&session.name, copy)?;
@@ -589,13 +668,7 @@ fn read(
         log.lost.clear();
         counts.restarted += 1;
     } else {
-        // What the record says it could not take before here, which a
-        // restarted importer has not read itself.
-        for lost in recorded.iter().flat_map(|t| &t.unreadable) {
-            if lost.at < from.len {
-                log.lost.entry(lost.at).or_insert_with(|| lost.clone());
-            }
-        }
+        recall(log);
     }
     let most = log.cap.map_or(BATCH_WORDS, |(n, _)| n);
     let began = store.begun(&mut *body.from(0)?);

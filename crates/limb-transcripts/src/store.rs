@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use harness_core::id::{Digest, Timestamp};
 use harness_core::outside::Prefix;
 use harness_core::words::Whose;
+use serde_json::Value;
 
 /// Words sent to an agent as its user, with where the store recorded
 /// them and whose it says they are.
@@ -84,7 +85,7 @@ pub trait Store: Send {
     /// What its source and its performer are named after: `claude-code`.
     fn tool(&self) -> &'static str;
     /// Which rules it reads lines by: bumped whenever what it makes of the
-    /// same lines changes.
+    /// same lines, or files, changes.
     fn rules(&self) -> u32;
     /// Each session's copies, by the session's id, and each place it could
     /// not look in, with why.
@@ -102,6 +103,17 @@ pub trait Store: Send {
     /// The store's own id for the entry on a line, if the line says one:
     /// how a line it could not take is named beside its offset.
     fn entry(&self, line: &[u8]) -> Option<String>;
+    /// What it knows of its files that is dear to read again, each part of
+    /// it naming the state of the file it was read from: a cache, which its
+    /// next instance is given back ([`Store::recall`]), if by the same
+    /// rules.
+    fn keep(&self) -> serde_json::Result<Value> {
+        Ok(Value::Null)
+    }
+    /// Go on from what an instance before kept.
+    fn recall(&mut self, _kept: Value) -> serde_json::Result<()> {
+        Ok(())
+    }
 }
 
 /// The string `key` of a line that is a JSON object.

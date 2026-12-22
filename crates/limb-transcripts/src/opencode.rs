@@ -60,7 +60,11 @@
 //! sends in other sessions too ([`harness_core::words`]).
 //!
 //! A session's mark is its messages' count and latest update in each
-//! layer, taken again only when the database's files change. A database
+//! layer. What a database lists, its sessions' marks and its agents'
+//! prompts, is taken again only when its files change, and is kept over a
+//! restart ([`Store::keep`]), so an archive is read once. Of a database
+//! that changed, only the rows added or updated since are looked in for
+//! prompts, which is what would read it whole. A database
 //! whose write-ahead log is empty, as OpenCode leaves it on closing, is
 //! read as immutable, so nothing is written beside it; one OpenCode has
 //! open is read as any reader reads it, which writes only SQLite's shared
@@ -73,7 +77,7 @@ use std::path::{Path, PathBuf};
 
 use harness_core::id::{Digest, Timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use harness_core::words::{Who, Whose};
@@ -85,8 +89,7 @@ pub struct OpenCode {
     places: Vec<PathBuf>,
     /// The command templates he has, as OpenCode reads them.
     templates: Vec<String>,
-    /// Each database as last listed: its files' stat, a connection to it as
-    /// of that stat, its sessions' marks and the prompts its agents gave.
+    /// Each database as last listed.
     dbs: BTreeMap<PathBuf, Db>,
     /// The prompts agents gave tools, in every database.
     prompts: Prompts,
@@ -97,11 +100,43 @@ pub struct OpenCode {
 type Prompts = BTreeMap<Digest, (i64, String)>;
 
 struct Db {
-    stat: Digest,
-    conn: Connection,
-    sessions: BTreeMap<String, Digest>,
-    prompts: Prompts,
+    listed: Listed,
+    /// A connection as of the listing, once one is needed.
+    conn: Option<Connection>,
 }
+
+/// What a database holds, as of its files' stat.
+#[derive(Clone, Serialize, Deserialize)]
+struct Listed {
+    stat: Digest,
+    /// Its file's inode: another's is another database.
+    ino: u64,
+    /// Its sessions' marks.
+    sessions: BTreeMap<String, Digest>,
+    /// The prompts its agents gave, in the rows of each layer up to a point.
+    prompts: Prompts,
+    parts: Upto,
+    messages: Upto,
+}
+
+/// How far a table's rows have been looked in: one added since has a later
+/// row id, and one updated since a later time.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Upto {
+    row: i64,
+    time: i64,
+}
+
+impl Upto {
+    const NOTHING: Upto = Upto {
+        row: i64::MIN,
+        time: i64::MIN,
+    };
+}
+
+/// How much later than its time a row may be committed, in milliseconds:
+/// rows this much older than the newest looked in are looked in again.
+const LATE: i64 = 60_000;
 
 impl OpenCode {
     pub fn new(places: Vec<PathBuf>, templates: Vec<String>) -> Self {
@@ -115,29 +150,33 @@ impl OpenCode {
 
     /// Each session in `db`, with its mark.
     fn listed(&mut self, db: &Path) -> Result<BTreeMap<String, Digest>, String> {
-        let (stat, wal) = stat(db).map_err(|e| e.to_string())?;
+        let Stat { mark, ino, wal } = stat(db).map_err(|e| e.to_string())?;
         if let Some(was) = self.dbs.get(db)
-            && was.stat == stat
+            && was.listed.stat == mark
         {
-            return Ok(was.sessions.clone());
+            return Ok(was.listed.sessions.clone());
         }
-        self.dbs.remove(db);
         let at = |e: rusqlite::Error| format!("{}: {e}", db.display());
         let conn = connect(db, wal == 0).map_err(at)?;
         let sessions = marks(&conn, db).map_err(at)?;
-        let prompts = prompts(&conn).map_err(at)?;
-        let listed = sessions.clone();
-        let db = db.to_owned();
-        self.dbs.insert(
-            db,
-            Db {
-                stat,
-                conn,
-                sessions,
-                prompts,
-            },
-        );
-        Ok(listed)
+        let mut listed = Listed {
+            stat: mark,
+            ino,
+            sessions: sessions.clone(),
+            prompts: Prompts::new(),
+            parts: Upto::NOTHING,
+            messages: Upto::NOTHING,
+        };
+        if let Some(Db { listed: was, .. }) = self.dbs.get(db)
+            && was.ino == ino
+        {
+            listed.prompts.clone_from(&was.prompts);
+            (listed.parts, listed.messages) = (was.parts, was.messages);
+        }
+        prompts(&conn, &mut listed).map_err(at)?;
+        let conn = Some(conn);
+        self.dbs.insert(db.to_owned(), Db { listed, conn });
+        Ok(sessions)
     }
 }
 
@@ -173,11 +212,8 @@ impl Store for OpenCode {
         self.dbs.retain(|db, _| files.contains(db));
         self.prompts.clear();
         for db in self.dbs.values() {
-            for (prompt, (at, tool)) in &db.prompts {
-                let given = (self.prompts.entry(*prompt)).or_insert((*at, tool.clone()));
-                if *at < given.0 {
-                    *given = (*at, tool.clone());
-                }
+            for (prompt, (at, tool)) in &db.listed.prompts {
+                give(&mut self.prompts, *prompt, *at, tool);
             }
         }
         (found, unreachable)
@@ -185,9 +221,16 @@ impl Store for OpenCode {
 
     fn open(&mut self, session: &str, copy: &Copy) -> io::Result<Body> {
         let at = copy.path.display();
-        let db = (self.dbs.get(&copy.path))
+        let db = (self.dbs.get_mut(&copy.path))
             .ok_or_else(|| io::Error::other(format!("{at}: not listed")))?;
-        render(&db.conn, session, &self.prompts)
+        let conn = match &mut db.conn {
+            Some(conn) => conn,
+            none => none.insert(
+                connect(&copy.path, stat(&copy.path)?.wal == 0)
+                    .map_err(|e| io::Error::other(format!("{at}: {e}")))?,
+            ),
+        };
+        render(conn, session, &self.prompts)
             .map(Body::Bytes)
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => {
@@ -199,6 +242,19 @@ impl Store for OpenCode {
 
     fn line(&self, bytes: &[u8], _begun: Option<Timestamp>) -> Result<His, Not> {
         line(bytes, &self.templates)
+    }
+
+    fn keep(&self) -> serde_json::Result<Value> {
+        let listed: BTreeMap<_, _> = self.dbs.iter().map(|(at, db)| (at, &db.listed)).collect();
+        serde_json::to_value(listed)
+    }
+
+    fn recall(&mut self, kept: Value) -> serde_json::Result<()> {
+        let listed: BTreeMap<PathBuf, Listed> = serde_json::from_value(kept)?;
+        self.dbs = (listed.into_iter())
+            .map(|(at, listed)| (at, Db { listed, conn: None }))
+            .collect();
+        Ok(())
     }
 
     fn entry(&self, line: &[u8]) -> Option<String> {
@@ -238,9 +294,16 @@ fn databases(place: &Path, files: &mut Vec<PathBuf>, unreachable: &mut Vec<Strin
     files.sort();
 }
 
-/// A database's files as they stand, changed whenever a write may have
-/// changed what it holds; and the length of its write-ahead log.
-fn stat(db: &Path) -> io::Result<(Digest, u64)> {
+/// A database's files as they stand.
+struct Stat {
+    /// Changes whenever a write may have changed what it holds.
+    mark: Digest,
+    ino: u64,
+    /// The length of its write-ahead log.
+    wal: u64,
+}
+
+fn stat(db: &Path) -> io::Result<Stat> {
     let mut wal = db.as_os_str().to_owned();
     wal.push("-wal");
     let mut mark = Vec::new();
@@ -251,9 +314,12 @@ fn stat(db: &Path) -> io::Result<(Digest, u64)> {
             Err(_) => mark.extend([0; 4]),
         }
     }
-    let wal = mark[5];
     let bytes: Vec<u8> = mark.iter().flat_map(|n| n.to_le_bytes()).collect();
-    Ok((Digest::of(&bytes), wal))
+    Ok(Stat {
+        mark: Digest::of(&bytes),
+        ino: mark[0],
+        wal: mark[5],
+    })
 }
 
 /// A read-only connection to `db`: immutable when nothing is in its log.
@@ -327,32 +393,39 @@ fn marks(conn: &Connection, db: &Path) -> rusqlite::Result<BTreeMap<String, Dige
         .collect())
 }
 
-/// The prompts agents gave `spin-out`, the tool that starts a session
-/// with one as its first message, in `conn`: a `tool` part's
-/// `state.input.prompt` in the older layer, a `tool` item's in an
-/// assistant message's `content` in the newer.
-fn prompts(conn: &Connection) -> rusqlite::Result<Prompts> {
+/// Note that `tool` was given `prompt` at `at`: the earliest time stands.
+fn give(prompts: &mut Prompts, prompt: Digest, at: i64, tool: &str) {
+    let given = prompts.entry(prompt).or_insert_with(|| (at, tool.into()));
+    if at < given.0 {
+        *given = (at, tool.into());
+    }
+}
+
+/// Add to `listed` the prompts agents gave `spin-out`, the tool that starts
+/// a session with one as its first message, in the rows of `conn` past how
+/// far it was looked in: a `tool` part's `state.input.prompt` in the older
+/// layer, a `tool` item's in an assistant message's `content` in the newer.
+fn prompts(conn: &Connection, listed: &mut Listed) -> rusqlite::Result<()> {
+    let _snapshot = conn.unchecked_transaction()?;
     let (legacy, v2, _) = layers(conn)?;
-    let mut sql = Vec::new();
-    if legacy {
-        sql.push(
-            "SELECT time_created, json_extract(data, '$.tool'), json_extract(data, '$.state.input.prompt') FROM part
-             WHERE data LIKE '%\"prompt\"%' AND json_valid(data) AND json_extract(data, '$.type') = 'tool'
-             AND json_extract(data, '$.tool') = 'spin-out'",
-        );
-    }
-    if v2 {
-        sql.push(
-            "SELECT m.time_created, json_extract(c.value, '$.name'), json_extract(c.value, '$.state.input.prompt')
-             FROM session_message m, json_each(m.data, '$.content') c
-             WHERE m.type = 'assistant' AND m.data LIKE '%\"prompt\"%' AND json_valid(m.data)
-             AND json_extract(c.value, '$.type') = 'tool' AND json_extract(c.value, '$.name') = 'spin-out'",
-        );
-    }
-    let mut found = Prompts::new();
-    for sql in sql {
+    let parts = "SELECT time_created, json_extract(data, '$.tool'), json_extract(data, '$.state.input.prompt') FROM part
+         WHERE (rowid > ?1 OR time_updated >= ?2)
+         AND data LIKE '%\"prompt\"%' AND json_valid(data) AND json_extract(data, '$.type') = 'tool'
+         AND json_extract(data, '$.tool') = 'spin-out'";
+    let messages = "SELECT m.time_created, json_extract(c.value, '$.name'), json_extract(c.value, '$.state.input.prompt')
+         FROM session_message m, json_each(m.data, '$.content') c
+         WHERE (m.rowid > ?1 OR m.time_updated >= ?2)
+         AND m.type = 'assistant' AND m.data LIKE '%\"prompt\"%' AND json_valid(m.data)
+         AND json_extract(c.value, '$.type') = 'tool' AND json_extract(c.value, '$.name') = 'spin-out'";
+    for (has, table, sql, upto) in [
+        (legacy, "part", parts, &mut listed.parts),
+        (v2, "session_message", messages, &mut listed.messages),
+    ] {
+        if !has {
+            continue;
+        }
         let mut rows = conn.prepare(sql)?;
-        let rows = rows.query_map([], |r| {
+        let rows = rows.query_map([upto.row, upto.time.saturating_sub(LATE)], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, rusqlite::types::Value>(1)?,
@@ -361,16 +434,24 @@ fn prompts(conn: &Connection) -> rusqlite::Result<Prompts> {
         })?;
         for row in rows {
             use rusqlite::types::Value::Text;
-            let (at, Text(tool), Text(prompt)) = row? else {
-                continue;
-            };
-            let given = (found.entry(Digest::of(prompt.as_bytes()))).or_insert((at, tool.clone()));
-            if at < given.0 {
-                *given = (at, tool);
+            if let (at, Text(tool), Text(prompt)) = row? {
+                give(
+                    &mut listed.prompts,
+                    Digest::of(prompt.as_bytes()),
+                    at,
+                    &tool,
+                );
             }
         }
+        let newest = format!("SELECT max(rowid), max(time_updated) FROM {table}");
+        *upto = conn.query_row(&newest, [], |r| {
+            Ok(Upto {
+                row: r.get::<_, Option<i64>>(0)?.unwrap_or(i64::MIN),
+                time: r.get::<_, Option<i64>>(1)?.unwrap_or(i64::MIN),
+            })
+        })?;
     }
-    Ok(found)
+    Ok(())
 }
 
 /// A session's user messages as lines, read in one transaction: as of one
