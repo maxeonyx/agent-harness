@@ -14,7 +14,7 @@ const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|
 
 // Where a panic was, from its line; undefined for any other line.
 export function panic(text) {
-  return /^(?:limb \S+: )?thread '.*' panicked at (.+?):?$/.exec(text)?.[1];
+  return /^(?:limb \S+: )?thread '.*' (?:\(\d+\) )?panicked at (.+?):?$/.exec(text)?.[1];
 }
 
 // What one line says: { kind, signature, unit?, example }, a build opening
