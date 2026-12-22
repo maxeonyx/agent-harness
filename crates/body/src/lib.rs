@@ -92,6 +92,10 @@ pub fn cited(markdown: &str, cite: impl Fn(&str) -> Option<String>) -> String {
         let Event::Start(Tag::Image { dest_url, .. }) = event else {
             continue;
         };
+        // One in the alt of an image already cited is only its words.
+        if range.start < from {
+            continue;
+        }
         let Some(to) = cite(&dest_url) else {
             continue;
         };
