@@ -20,16 +20,19 @@
 #    would stop the brain. A seed is kept while the chat goes on.
 # 5. Stopped and started: it opens from the seed its shutdown wrote, the
 #    only one left.
-# 6. That seed's file is damaged: the gate says so and passes, folding every
+# 6. `harness-brain --audit`, beside the brain as it goes on committing,
+#    says its state is what its records give. With the seed's row made to
+#    claim a record its file doesn't hold, it says what differs, and fails.
+# 7. The newest seed's file is damaged: the gate says so and passes, folding every
 #    record, where a relaunch would otherwise be refused for a cache.
-# 7. The disk is full as the first of two commands ends, and the brain is
+# 8. The disk is full as the first of two commands ends, and the brain is
 #    killed before it can store that. Started again, it has both results:
 #    the machine's limb still held the first, and sent it again.
 #
 # Counts, not times, so a loaded machine doesn't move them. It fails with
 # seeds written on the brain's loop (2 never ends), in the database (1), or
 # named by a second writer (4), and with a record that could not be stored
-# passed over (7).
+# passed over (8).
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 drive() { node dev/drive.mjs "$1" --brain seeds "${@:2}"; }
@@ -136,14 +139,29 @@ grep '^fold:' "$at/brain.log" | tail -1 | grep -Eq "from the seed at [0-9]+, fol
 (($(ask "SELECT count(*) FROM seed") == 1)) || fail "seeds it replaced are still named"
 (($(find "$seeds" -type f | wc -l) == 1)) || fail "seeds it replaced are still on disk"
 
-echo "== 6. a damaged seed costs time, not the relaunch"
+echo "== 6. an audit beside the running brain"
+audit() { "$(dirname "$(drive bin act)")/harness-brain" --audit "$at/brain.sqlite" 2>&1; }
+drive say "$chat" "slow 20 long 30" >/dev/null
+from=$(head)
+audit | tee "$at/audit"
+grep -q "^equal: the seed at " "$at/audit" || fail "the audit found a difference, or compared nothing"
+drive settle "$chat" >/dev/null
+echo "records $from to $(head) committed meanwhile"
+python3 -c 'import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("UPDATE seed SET n = ?", sys.argv[2:])
+db.commit()' "$at/brain.sqlite" "$(head)"
+if audit | tee "$at/audit"; then fail "the audit passed a seed that lacks records"; fi
+grep -q "not equal: the seed at " "$at/audit" || fail "it does not say what differs"
+
+echo "== 7. a damaged seed costs time, not the relaunch"
 drive down
 echo damage >>"$(find "$seeds" -type f)"
 "$(cat "$at/bin")/harness-brain" --check "$at/brain.sqlite" --pathways fold,decide 2>&1 | tee "$at/check.log"
 grep -q "a seed of its state does not load" "$at/check.log" || fail "the gate does not say that the seed is damaged"
 up --allow "a seed of its state does not load"
 
-echo "== 7. a full disk loses nothing a limb said"
+echo "== 8. a full disk loses nothing a limb said"
 both=$(drive chat chat "$PWD/$at/dir" 'tool bash {"command":"sleep 5; echo The first.","summary":"One"}
 tool bash {"command":"sleep 20; echo The second.","summary":"Two"}
 say Both came.')

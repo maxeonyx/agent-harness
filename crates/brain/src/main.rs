@@ -301,7 +301,7 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    the one beside this executable: a rehearsal's scratch
                    brain meeting the running build's limb
   --refold         fold every record of DB, and check that opening from the
-                   newest seed of this build gives the same, as a rehearsal
+                   newest seed of its fold gives the same, as a rehearsal
                    does (`--check`); otherwise it opens from that seed and
                    folds only the records after it
   --seed-every N   keep a seed of the state every N of its records (5000),
@@ -326,6 +326,15 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    asks the provider nothing, so it needs no network
   --serve          with --check, once it passes, keep serving read-only
                    until SIGTERM, saying `gate: passed; serving`
+  --audit DB       whether the state of the brain serving DB has drifted from
+                   its records: fold them all, and from its newest seed,
+                   and compare. It only reads, at the lowest priority, while
+                   the brain goes on; it prints `equal: ` and what it
+                   compared, or fails saying `not equal: ` and why. Run the
+                   brain's own build: another fold's has no seed to compare.
+                   To throw a wrong state away, stop the brain, move DB-seeds
+                   away and start it: it folds every record
+  --fold           print its fold ID, which its seeds are keyed by
   --version        print the commit it was built from
   --help           print this
 
@@ -437,11 +446,23 @@ fn disk_priority(thread: libc::c_int, low: bool) {
     unsafe { libc::syscall(libc::SYS_ioprio_set, ONE_THREAD, thread, priority) };
 }
 
+/// Give this thread's turns at the CPU and the disk to the machine's others.
+/// The disk's idle class would go further, but the filesystem makes a
+/// record's sync wait for a seed's bytes, which other work could then
+/// starve.
+fn yield_this_thread() {
+    // SAFETY: setpriority takes three integers and touches no memory. 0 is
+    // the calling thread.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
+    disk_priority(0, true);
+}
+
 fn run() -> Result<(), Failed> {
     let taking = handover::take()?;
     let mut args = std::env::args().skip(1);
     let (mut db, mut port, mut roles, mut sample, mut model) = (None, None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
+    let mut audit = None;
     let mut keep_serving = false;
     let mut pathways = None;
     let mut how = Open::Seeded;
@@ -467,6 +488,10 @@ fn run() -> Result<(), Failed> {
             "--sample" => sample = Some(PathBuf::from(value()?)),
             "--model" => model = Some(value()?),
             "--cap" => cap = Cap::parse(&value()?).map_err(|e| format!("--cap: {e}"))?,
+            "--fold" => {
+                outln!("{}", brain::own_fold());
+                return Ok(());
+            }
             "--version" => {
                 outln!("harness-brain {SOURCE}");
                 return Ok(());
@@ -474,6 +499,7 @@ fn run() -> Result<(), Failed> {
             "--page" => page = Some(PathBuf::from(value()?)),
             "--login" => login = Some(Login::at(PathBuf::from(value()?))),
             "--check" => check = Some(PathBuf::from(value()?)),
+            "--audit" => audit = Some(PathBuf::from(value()?)),
             "--serve" => keep_serving = true,
             "--pathways" => pathways = Some(gate_pathways(&value()?)?),
             "--refold" => how = Open::Refold,
@@ -490,6 +516,11 @@ fn run() -> Result<(), Failed> {
             }
             _ => return Err(format!("unknown argument {flag}\n{USAGE}").into()),
         }
+    }
+    if let Some(db) = audit {
+        yield_this_thread();
+        outln!("{}", gate::audit(&db).map_err(Failed)?);
+        return Ok(());
     }
     let login = match login {
         Some(login) => login,
@@ -742,10 +773,19 @@ fn install(db: &Path) -> Result<(), String> {
     link(&at, build)
 }
 
-/// The build that going back would start, as `previous` beside the
-/// database `db` links it; none if it links none, as a test brain's does.
+/// What the build that going back would start keys its seeds by, that being
+/// the one `previous` beside the database `db` links; none if it links none,
+/// as a test brain's does. It is the build's fold ID, which only the build
+/// itself knows, or for one from before those its build ID.
 fn previous(db: &Path) -> Option<String> {
     let exe = db.with_file_name("previous").join("bin/harness-brain");
+    let fold = std::process::Command::new(&exe).arg("--fold").output();
+    if let Ok(said) = fold
+        && said.status.success()
+        && let Ok(fold) = String::from_utf8(said.stdout)
+    {
+        return Some(fold.trim().to_owned());
+    }
     brain::build_of(&exe).ok().map(|build| build.to_string())
 }
 

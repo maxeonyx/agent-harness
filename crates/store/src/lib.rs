@@ -48,15 +48,18 @@
 //! there is no second writer for a record to wait for, and a seed costs the
 //! records one more commit of a row.
 //!
-//! Two builds' seeds are kept: the newest of the one that runs, and of the
-//! one that going back would start. The files are the only thing to delete
+//! The newest seed is kept of the fold that runs, and of the fold of the
+//! build that going back would start, if that is another. The files are the only thing to delete
 //! for a brain gone back for good to a build from before them, which leaves
 //! them where they are: up to two seeds, 800 MB on a long-lived brain, in
 //! `DB-seeds/`.
 //!
-//! `state` is empty. A build from before the files kept the bytes there,
-//! still does if it is run again, and never reads another build's row, so
-//! both open the same database, and keep each other's newest.
+//! `build` is the code that folded it, by its
+//! [`FoldId`](harness_core::build::FoldId), and `state` is empty. A build
+//! from before fold ids writes its own build's id there, and one from before
+//! the files the bytes in `state`; each still does if it is run again. None
+//! reads another's row and each keeps the newest of the others', so any of
+//! them opens the same database after any other.
 //!
 //! # Across builds
 //!
@@ -218,22 +221,34 @@ impl Store {
         Ok(())
     }
 
+    /// Read the database as it is at one moment, whatever another
+    /// connection commits, from the next read until [`Store::release`].
+    /// Until then the write-ahead log keeps all that is committed.
+    pub fn hold(&self) -> Result<(), Error> {
+        Ok(self.db.execute_batch("BEGIN")?)
+    }
+
+    /// End what [`Store::hold`] began.
+    pub fn release(&self) -> Result<(), Error> {
+        Ok(self.db.execute_batch("COMMIT")?)
+    }
+
     /// Where seeds' files are written, from any thread, one at a time.
     pub fn shelf(&self) -> Shelf {
         Shelf::new(&self.path)
     }
 
-    /// Make `written` `build`'s seed, in place of every seed but the newest
-    /// of `build` and of the build `back`, the one that going back would
-    /// start, or, with none, of one other build. Their files are for
-    /// [`Shelf::sweep`].
-    pub fn name(&self, written: &Written, build: &str, back: Option<&str>) -> Result<(), Error> {
+    /// Make `written` the seed of the code `fold`, in place of every seed but
+    /// the newest of `fold` and of `back`, what the build that going back
+    /// would start keys its seeds by, or, with none, of one other. Their
+    /// files are for [`Shelf::sweep`].
+    pub fn name(&self, written: &Written, fold: &str, back: Option<&str>) -> Result<(), Error> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT OR REPLACE INTO seed (n, build, digest, state) VALUES (?, ?, ?, x'')",
-            params![written.n, build, written.id.0.0],
+            params![written.n, fold, written.id.0.0],
         )?;
-        retain(&tx, build, back, false)?;
+        retain(&tx, fold, back, false)?;
         tx.commit()?;
         Ok(())
     }
@@ -242,9 +257,9 @@ impl Store {
     /// build from before the files kept in the database. Deleting one of
     /// those takes as long as it is big, so this is for before the brain
     /// serves.
-    pub fn tidy(&self, build: &str, back: Option<&str>) -> Result<(), Error> {
+    pub fn tidy(&self, fold: &str, back: Option<&str>) -> Result<(), Error> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        retain(&tx, build, back, true)?;
+        retain(&tx, fold, back, true)?;
         tx.commit()?;
         Ok(())
     }
@@ -313,12 +328,12 @@ impl Store {
 
 /// Delete the rows of the seeds that [`Store::name`] says are replaced,
 /// leaving one that holds a seed's bytes unless `whole`.
-fn retain(tx: &Transaction, build: &str, back: Option<&str>, whole: bool) -> Result<(), Error> {
+fn retain(tx: &Transaction, fold: &str, back: Option<&str>, whole: bool) -> Result<(), Error> {
     tx.execute(
         "DELETE FROM seed WHERE (length(state) = 0 OR ?3) \
          AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?1) \
          AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?2 OR (?2 IS NULL AND build != ?1))",
-        params![build, back, whole],
+        params![fold, back, whole],
     )?;
     Ok(())
 }
@@ -470,7 +485,7 @@ impl Store {
 }
 
 impl Seeds<Harness> for Store {
-    fn newest(&self, build: &str) -> Result<Option<Seed>, Error> {
+    fn newest(&self, fold: &str) -> Result<Option<Seed>, Error> {
         // A file only ever opened read-only by builds with seeds has none.
         let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
         if self
@@ -484,7 +499,7 @@ impl Seeds<Harness> for Store {
         let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
         let Some((n, id)) = self
             .db
-            .query_row(newest, [build], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_row(newest, [fold], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?
         else {
             return Ok(None);

@@ -198,8 +198,9 @@ pub struct Included<R> {
 ///
 /// What is never stored is not a durability: it is [`Live`], which has no
 /// time. "Kept until processed" at the decider is not built: a
-/// [`crate::Seed`] holds a folded record's effect, but only for the build
-/// that wrote it, and another build refolds the records, so each is kept.
+/// [`crate::Seed`] holds a folded record's effect, but only for code
+/// that folds as its writer did, and any other refolds the records, so each
+/// is kept.
 ///
 /// **Vision.** "Never stored, stored until processed, current state
 /// persisted only", declared in band; the database that grows with what
@@ -252,7 +253,7 @@ pub trait Schema: Clone + fmt::Debug + PartialEq + 'static {
     /// is folded into a clone, and the clone kept only once the record is
     /// stored; a reopening clones it every few thousand records, to go back
     /// to. Serialised whole into a [`crate::Seed`], and read back only
-    /// by the build that wrote it.
+    /// by code that folds as its writer did.
     type State: Clone + Default + PartialEq + Serialize + DeserializeOwned;
     /// What a [`Durability::Latest`] record supersedes by.
     type Key: Clone + fmt::Debug + Ord + Serialize + DeserializeOwned;

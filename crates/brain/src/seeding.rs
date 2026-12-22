@@ -28,7 +28,7 @@ use harness_core::schema;
 use harness_store::{Error, Shelf, Store, Written};
 
 /// How many of its own records the brain writes between seeds: about the
-/// most a restart of its build folds.
+/// most a restart folds.
 pub const EVERY: u64 = 5_000;
 
 /// How long after a seed failed the next is tried. Each writes the state
@@ -52,7 +52,8 @@ const LOOK: Duration = Duration::from_millis(20);
 /// Seeds of the brain's state, and the work on them in progress.
 pub struct Seeding {
     shelf: Shelf,
-    /// The build that going back would start, whose newest seed is kept.
+    /// The fold of the build that going back would start, whose newest seed
+    /// is kept.
     back: Option<String>,
     every: u64,
     /// The record the newest seed kept is as of, if there is one.
@@ -90,12 +91,12 @@ impl Job {
 
 impl Seeding {
     /// Seeds of `decider`'s state, one every `every` records from the one
-    /// it opened from, beside the newest of the build `back`. It first
+    /// it opened from, beside the newest of the fold `back`. It first
     /// deletes the seeds nothing will open, which can hold up a commit, so
     /// it comes before the brain serves.
     pub fn new(decider: &schema::Brain<Store>, back: Option<String>, every: u64) -> Seeding {
         let store = decider.storage();
-        if let Err(why) = store.tidy(decider.build(), back.as_deref()) {
+        if let Err(why) = store.tidy(decider.fold(), back.as_deref()) {
             errln!("harness-brain: old seeds of its state stay in its database: {why}");
         }
         let mut seeding = Seeding {
@@ -210,7 +211,7 @@ impl Seeding {
         };
         let store = decider.storage();
         let kept = match thread.join() {
-            Ok(Ok(written)) => (store.name(&written, decider.build(), self.back.as_deref()))
+            Ok(Ok(written)) => (store.name(&written, decider.fold(), self.back.as_deref()))
                 .map_err(|why| format!("naming it: {why}")),
             Ok(Err(why)) => Err(why.to_string()),
             Err(_) => Err("its thread panicked, as said above".into()),
@@ -255,7 +256,7 @@ impl Seeding {
             work: Work::Writing {
                 n: snapshot.n(),
                 thread: thread::spawn(move || {
-                    yield_to_the_loop();
+                    crate::yield_this_thread();
                     shelf.write(snapshot.n(), &stop, |to| snapshot.write(to))
                 }),
             },
@@ -275,22 +276,11 @@ impl Seeding {
             stop: Arc::clone(&stop),
             started: Instant::now(),
             work: Work::Sweeping(thread::spawn(move || {
-                yield_to_the_loop();
+                crate::yield_this_thread();
                 if let Err(why) = shelf.sweep(&named, &stop) {
                     errln!("harness-brain: old seeds of its state stay on disk: {why}");
                 }
             })),
         });
     }
-}
-
-/// Give this thread's turns at the CPU and the disk to the brain's others.
-/// The disk's idle class would go further, but the filesystem makes a
-/// record's sync wait for a seed's bytes, which other work could then
-/// starve.
-fn yield_to_the_loop() {
-    // SAFETY: setpriority takes three integers and touches no memory. 0 is
-    // the calling thread.
-    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
-    crate::disk_priority(0, true);
 }

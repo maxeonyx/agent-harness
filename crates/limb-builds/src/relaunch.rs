@@ -773,13 +773,9 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
 /// `db`: each record it skips, by its position and why.
 fn readback(db: &Path) -> Result<Vec<String>, String> {
     let store = Store::read(db).map_err(|e| format!("{}: {e}", db.display()))?;
-    // Folded by this executable's code, which wrote none of its seeds, so
-    // every record is folded.
-    let build = std::env::current_exe()
-        .and_then(std::fs::read)
-        .map_err(|e| format!("this executable: {e}"))?;
-    let build = BuildId::of(&build).to_string();
-    let (_, opened) = schema::Brain::open(store.replica(), store, &build, Open::Seeded)
+    // Under a fold that no seed is of, so every record is folded: a scratch
+    // brain that folds as this build does leaves seeds of this one's fold.
+    let (_, opened) = schema::Brain::open(store.replica(), store, "readback", Open::Seeded)
         .map_err(|e| format!("reading back {}: {e}", db.display()))?;
     Ok(opened
         .divergences
