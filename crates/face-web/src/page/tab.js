@@ -402,11 +402,14 @@ class Replica {
 // Web Lock, so a duplicated tab (which copies sessionStorage) becomes a
 // replica of its own. A replica is per tab per brain: IndexedDB is per origin.
 const mintReplica = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+// The lock is held until the page goes. A browser that ends before its page
+// does breaks it, which Chromium words as another request's `steal`: that
+// AbortError is the page going, not a fault.
 function hold(id) {
-  return new Promise((ok) => navigator.locks.request(`replica:${id}`, { ifAvailable: true }, (lock) => {
+  return new Promise((ok, no) => navigator.locks.request(`replica:${id}`, { ifAvailable: true }, (lock) => {
     ok(!!lock);
     return lock ? new Promise(() => {}) : null;
-  }));
+  }).catch((e) => { if (e.name !== "AbortError") no(e); }));
 }
 export let tab = null;
 // The rows kept from the last open on this device are what the tab says it
