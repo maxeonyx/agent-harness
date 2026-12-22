@@ -52,7 +52,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         tool(
             "bash",
-            "`{output, exitCode}`, the output whole, stdout and stderr together. An exit code other than 0 throws, with both on the error",
+            "`{output, exitCode}`, the output whole, stdout and stderr together. An exit code other than 0 throws, with both on the error; `pipefail` is on",
             "Run a bash command in your working directory, with stdin closed and stdout and stderr merged. \
              Ends with the exit code. Output over 8 KiB is cut to its first and last lines plus the lines matching `grep`; \
              the whole of it is kept in a file the result names.",

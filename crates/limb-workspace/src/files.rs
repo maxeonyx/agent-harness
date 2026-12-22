@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use harness_core::call::{Call, Caller, Outcome, Output};
@@ -138,9 +139,15 @@ impl Inner {
             .running(call)
             .map_err(|e| format!("cannot record the command: {e}"))?;
         let scope = self.scope(call, &running.call.caller, &input.command);
+        // A program sees a failure by its throw alone, and agents write
+        // `check | tail -30` in one, whose exit code is `tail`'s.
+        let line = match program(&running.call.caller) {
+            true => format!("set -o pipefail; {}", input.command),
+            false => input.command,
+        };
         let command = shell::start(
             call,
-            &input.command,
+            &line,
             root,
             &scope,
             timeout,
@@ -208,6 +215,7 @@ impl Inner {
         let output = if program(&running.call.caller) {
             let whole = (ran.output.whole.as_deref()).map(String::from_utf8_lossy);
             let code = match &ran.ended {
+                Ended::Exited(status) if enough(*status) => Some(0),
                 Ended::Exited(status) => status.code(),
                 Ended::TimedOut(_) | Ended::Stopped => None,
             };
@@ -231,7 +239,11 @@ impl Inner {
             }
         };
         Ok(match ran.ended {
-            Ended::Exited(status) if status.success() => Outcome::Completed(output),
+            Ended::Exited(status)
+                if status.success() || (program(&running.call.caller) && enough(status)) =>
+            {
+                Outcome::Completed(output)
+            }
             Ended::Exited(_) | Ended::TimedOut(_) => Outcome::Failed(output),
             Ended::Stopped => Outcome::Interrupted {
                 partial: Some(output),
@@ -561,6 +573,12 @@ fn names(dir: &Path) -> io::Result<Vec<String>> {
         .collect();
     names.sort();
     Ok(names)
+}
+
+/// Whether a pipe ended because its reader had enough, as `head` does
+/// (SIGPIPE's exit code), which only `pipefail` counts as a failure.
+fn enough(status: ExitStatus) -> bool {
+    status.code() == Some(128 + libc::SIGPIPE)
 }
 
 /// Whether a program made the call, so its result is data for that.
