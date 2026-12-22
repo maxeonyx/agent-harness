@@ -119,12 +119,15 @@
      edge. */
   #panel { --end: 72px; }
   .pane:has(> .dock[hidden]) { --end: 0px; }
+  /* How far above the scroll's text box the text really ends: a page's
+     bottom margin and padding, and its last block's margin (sheet.css). */
+  .lane:has(> .leaf:not([hidden])) { --blank: 52px; }
   .veil { display: none; }
   #panel.painted > .body, #panel.painted .veil > div { background: var(--ground) no-repeat 0 0 / var(--win-w) var(--win-h); }
   #panel.painted .pane:not(.loading) .veil {
     display: block; position: absolute; z-index: -1; top: 0; bottom: calc(-1 * var(--end)); left: 0; width: var(--win-w);
     overflow: clip; overflow-anchor: none; pointer-events: none; font-size: 16px;
-    --fy: 2.5em; --a: calc(1.4em - var(--fy)); --z: calc(100% - max(0px, var(--end) - var(--fy)));
+    --fy: 2.5em; --a: calc(1.4em - var(--fy)); --z: calc(100% - max(0px, var(--end) - var(--fy)) - var(--blank, 0px));
     -webkit-mask-image: var(--down); mask-image: var(--down);
     --down: linear-gradient(transparent var(--a),
       rgb(0 0 0 / .043) calc(var(--a) + var(--fy) * .125), rgb(0 0 0 / .156) calc(var(--a) + var(--fy) * .25), rgb(0 0 0 / .316) calc(var(--a) + var(--fy) * .375), rgb(0 0 0 / .5) calc(var(--a) + var(--fy) * .5),
