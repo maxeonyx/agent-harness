@@ -628,10 +628,9 @@ fn pending_words(state: &State, value: Text, t: &Task) -> Vec<Value> {
 /// The tool use an agent's call answers, directly or through the
 /// `background` call that started it.
 fn tool_use(state: &State, call: CallId) -> Option<&ToolUseId> {
-    match &state.call(call)?.call.caller {
+    match &state.call(state.agent_call(call))?.call.caller {
         Caller::Agent { tool_use, .. } => Some(tool_use),
-        Caller::Background { from, .. } => tool_use(state, *from),
-        Caller::Max { .. } | Caller::Meta { .. } => None,
+        _ => None,
     }
 }
 
@@ -729,13 +728,9 @@ pub fn describe(state: &State, fact: &Fact) -> String {
         state.call(id).map_or_else(
             || format!("call {id}"),
             |c| {
-                let by = match c.call.caller {
-                    Caller::Agent { task, .. } | Caller::Background { task, .. } => name(task),
-                    Caller::Max { .. } => "Max".into(),
-                    Caller::Meta { call, .. } => match state.call_owner(call) {
-                        Some(task) => format!("the harness for {}", name(task)),
-                        None => "the harness".into(),
-                    },
+                let by = match c.call.caller.owner() {
+                    Owner::Task(task) => name(task),
+                    Owner::Max => "Max".into(),
                 };
                 match &c.call.caller {
                     Caller::Background { name, .. } if !name.is_empty() => {

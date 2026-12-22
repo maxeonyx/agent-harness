@@ -1413,9 +1413,7 @@ impl State {
             },
             None => false,
         };
-        let (Caller::Agent { task: caller, .. } | Caller::Background { task: caller, .. }) =
-            call.call.caller
-        else {
+        let Owner::Task(caller) = call.call.caller.owner() else {
             return Err(Rejected::CannotStart);
         };
         if !meta {
@@ -1522,9 +1520,8 @@ impl State {
     }
 
     /// A task's new root must route only to the limbs hosting its tool
-    /// sets, only tools those sets offer agents, each tool once, and attach
-    /// only the harness's calls along the binding. A route to a limb from
-    /// before limbs were per machine is in a record of then, checked when
+    /// sets, only tools those sets offer agents, each tool once, and await
+    /// nothing ([`Start::awaits`]). A route to a limb from before limbs were per machine is in a record of then, checked when
     /// it was stated.
     fn check_start(&self, task: &Task, start: &Start) -> Result<(), Rejected> {
         let hosts = self.sets_of(task);
@@ -1548,16 +1545,10 @@ impl State {
                 return Err(Rejected::Unoffered);
             }
         }
-        for id in &start.awaits {
-            let call = self.calls.get(id).ok_or(Rejected::Unknown)?;
-            let Caller::Meta { limb, .. } = call.call.caller else {
-                return Err(Rejected::NotForTask);
-            };
-            if start.binding.limb(&call.call.tool) != Some(limb) {
-                return Err(Rejected::WrongEnvironment);
-            }
+        match start.awaits.is_empty() {
+            true => Ok(()),
+            false => Err(Rejected::NotForTask),
         }
-        Ok(())
     }
 
     fn task_event(
@@ -1682,7 +1673,7 @@ impl State {
                     // Its owner stopped the spawn it is a member of.
                     Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting) | None
                         if matches!(task.scope, Scope::Spawn(spawn)
-                            if self.calls.get(&spawn).is_some_and(|c| c.abandoned)) => {}
+                            if self.stopped(spawn)) => {}
                     Some(Draining::ToMax | Draining::Stopping | Draining::Interrupting) | None => {
                         return Err(Rejected::NotForTask);
                     }
@@ -1740,9 +1731,6 @@ impl State {
             }
             Onto::Fresh(start) => {
                 self.check_start(task, start)?;
-                if !start.awaits.is_empty() {
-                    return Err(Rejected::NotForTask);
-                }
                 // It moves only where it asked to.
                 if start.workdir.is_some() && start.workdir != task.moving {
                     return Err(Rejected::NotForTask);
@@ -1753,14 +1741,10 @@ impl State {
             match from {
                 Rendered::Call(call) => {
                     let made = self.calls.get(call).ok_or(Rejected::Unknown)?;
-                    let own = match made.call.caller {
-                        Caller::Agent { task, .. } | Caller::Background { task, .. } => {
-                            self.resumes(id, task)
-                        }
-                        Caller::Meta { call, .. } => Some(call) == compaction.by,
-                        Caller::Max { .. } => false,
+                    let Owner::Task(caller) = made.call.caller.owner() else {
+                        return Err(Rejected::NotForTask);
                     };
-                    if !own {
+                    if !self.resumes(id, caller) {
                         return Err(Rejected::NotForTask);
                     }
                 }
@@ -1975,14 +1959,12 @@ impl State {
     }
 
     /// The agent call whose work `call` is part of: itself, or the call
-    /// its background work or meta call runs under.
-    fn agent_call(&self, mut call: CallId) -> CallId {
-        while let Some(record) = self.calls.get(&call) {
-            match record.call.caller {
-                Caller::Background { from, .. } => call = from,
-                Caller::Meta { call: by, .. } => call = by,
-                _ => break,
-            }
+    /// its background work runs under.
+    pub fn agent_call(&self, mut call: CallId) -> CallId {
+        while let Some(Caller::Background { from, .. }) =
+            self.calls.get(&call).map(|r| &r.call.caller)
+        {
+            call = *from;
         }
         call
     }
@@ -2179,8 +2161,7 @@ impl State {
                 if !self.acting_on(id, &made.call) {
                     return Err(Rejected::Busy);
                 }
-                let readers: Vec<&Task> = self.live().filter(|t| t.awaits(id)).collect();
-                if made.abandoned || interrupts(id, &made.call, &readers) {
+                if self.stopped(id) {
                     return Err(Rejected::Draining);
                 }
                 let (first, first_to) = made
@@ -2435,16 +2416,6 @@ impl State {
                 }
                 (Some(*limb), call.expects.clone())
             }
-            Caller::Meta { call: by, limb } => {
-                let by = self.calls.get(by).ok_or(Rejected::Unknown)?;
-                if by.settled.is_some() {
-                    return Err(Rejected::Finished);
-                }
-                if self.runs(*limb).is_none() {
-                    return Err(Rejected::Unknown);
-                }
-                (Some(*limb), call.expects.clone())
-            }
         };
         if let Some(request) = thinking
             && let Some(sent) = self.model_calls.get_mut(&request)
@@ -2458,11 +2429,6 @@ impl State {
         if let Caller::Background { task, from, .. } = &call.caller {
             self.leg_work(*task, id, *from);
         }
-        let owner = match &call.caller {
-            Caller::Agent { task, .. } | Caller::Background { task, .. } => Owner::Task(*task),
-            Caller::Max { .. } => Owner::Max,
-            Caller::Meta { call: by, .. } => self.calls.get(by).map_or(Owner::Max, |c| c.owner),
-        };
         self.open.calls.insert(id);
         self.calls.insert(
             id,
@@ -2475,7 +2441,7 @@ impl State {
                 },
                 limb,
                 made: Mark::of(record),
-                owner,
+                owner: call.caller.owner(),
                 passed: Vec::new(),
                 abandoned: false,
                 dispatched: None,
@@ -2509,7 +2475,7 @@ impl State {
         let readers: Vec<&Task> = if late {
             let reader = match (made.owner, &made.call.caller) {
                 (_, Caller::Max { chat, .. }) => *chat,
-                (_, Caller::Meta { .. }) | (Owner::Max, _) => None,
+                (Owner::Max, _) => None,
                 (Owner::Task(task), _) => Some(task),
             };
             (reader.and_then(|t| self.tasks.get(&t)))
@@ -3055,11 +3021,7 @@ impl State {
             let Some(first_sent_to) = c.dispatched.and_then(|d| d.first_to) else {
                 continue;
             };
-            let caller = match c.call.caller {
-                Caller::Agent { task, .. } | Caller::Background { task, .. } => Some(task),
-                Caller::Max { chat, .. } => chat,
-                Caller::Meta { .. } => self.call_owner(*id),
-            };
+            let caller = c.call.caller.task();
             let dir = working(caller.and_then(|t| self.workdir(self.tasks.get(&t)?)), None);
             let set = caller.and_then(|t| self.set_for(limb, t, &c.call.tool));
             let row = LimbRow::Call {
@@ -3497,9 +3459,8 @@ impl State {
         Some((from, self.kin(delivered.delivery.to, from)?))
     }
 
-    /// The task a call belongs to now ([`Owner`]): its agent, the task it
-    /// was passed to, or for the harness's call, the task whose call it runs
-    /// for. `None` for Max's: his own, and what was passed to him.
+    /// The task a call belongs to now ([`Owner`]): its agent, or the task it
+    /// was passed to. `None` for Max's: his own, and what was passed to him.
     pub fn call_owner(&self, call: CallId) -> Option<TaskId> {
         match self.calls.get(&call)?.owner {
             Owner::Task(task) => Some(task),
@@ -3997,20 +3958,19 @@ impl State {
                 }
                 continue;
             }
+            let readers = readers.get(id).map_or(&[][..], Vec::as_slice);
             if self.open.scopes.contains_key(&Scope::Spawn(*id)) {
                 let owner = self
                     .call_owner(*id)
                     .and_then(|o| self.tasks.get(&o))
                     .and_then(Task::drain);
-                // Its owner is stopping, or stopped it ([`CallEvent::Abandon`]).
-                let stopping = ends(owner) || record.abandoned;
                 let live: Vec<&Task> = self
                     .members(Scope::Spawn(*id))
                     .filter(|m| !m.is_done())
                     .collect();
                 if live.is_empty() {
                     todo.push(Todo::Settle(*id));
-                } else if stopping {
+                } else if self.stopped_for(*id, readers) {
                     let due = |m: &&&Task| match (m.drain(), owner) {
                         (Some(Draining::Abandoning(m)), Some(Draining::Abandoning(o))) => {
                             !m.hard && m.deadline > o.deadline
@@ -4027,8 +3987,7 @@ impl State {
             };
             needed.insert(limb);
             let connection = self.connected(limb).map(|(_, mark)| mark.seq);
-            let readers = readers.get(id).map_or(&[][..], Vec::as_slice);
-            if record.abandoned || interrupts(*id, &record.call, readers) {
+            if self.stopped_for(*id, readers) {
                 let due = match (&record.dispatched, runs) {
                     (None, _) => true,
                     (Some(_), Runs::Process) => match connection {
@@ -4082,8 +4041,48 @@ impl State {
     /// their stops' deadlines, or `None` where one has none (an interrupt, a
     /// failure), when the brain's grace applies.
     pub fn stop_by(&self, call: CallId) -> Option<Timestamp> {
-        let readers: Vec<&Task> = self.live().filter(|t| t.awaits(call)).collect();
-        needed_by(&readers)
+        needed_by(&self.readers(call))
+    }
+
+    /// The live tasks reading a call ([`Task::awaited`]).
+    fn readers(&self, call: CallId) -> Vec<&Task> {
+        self.live().filter(|t| t.awaits(call)).collect()
+    }
+
+    /// Whether a call is stopped: nothing of it starts any more, and what
+    /// runs of it, a spawn's members included, is to end. Its owner said so
+    /// ([`CallEvent::Abandon`]), or every live task reading it is stopping
+    /// in a way that stops it. The one answer to this question.
+    pub fn stopped(&self, call: CallId) -> bool {
+        self.stopped_for(call, &self.readers(call))
+    }
+
+    /// [`State::stopped`], of a call whose readers are at hand.
+    ///
+    /// Max's stop and his interrupt end the round, not background work, and
+    /// his stop moves a round's spawn to the background
+    /// ([`Todo::Background`]) rather than end it. Abandoning a task ends
+    /// both, but for the calls of its tidy-up turn, until its deadline.
+    /// Max's own calls are never stopped for an agent.
+    fn stopped_for(&self, id: CallId, readers: &[&Task]) -> bool {
+        let Some(record) = self.calls.get(&id) else {
+            return false;
+        };
+        if record.abandoned {
+            return true;
+        }
+        if record.call.caller.owner() == Owner::Max || readers.is_empty() {
+            return false;
+        }
+        readers.iter().all(|t| match t.drain() {
+            None | Some(Draining::Interrupting) => false,
+            Some(Draining::ToMax | Draining::Stopping) => {
+                matches!(t.phase(), Some(Phase::Acting(step)) if step.outstanding.contains(&id))
+                    && !self.open.scopes.contains_key(&Scope::Spawn(id))
+            }
+            Some(Draining::Abandoning(s)) => !s.tidying || s.hard,
+            Some(Draining::Failing(_)) => true,
+        })
     }
 }
 
@@ -4093,26 +4092,6 @@ fn needed_by(readers: &[&Task]) -> Option<Timestamp> {
         _ => None,
     });
     deadlines.collect::<Option<Vec<_>>>()?.into_iter().max()
-}
-
-/// Whether every live task reading this call is draining in a way that
-/// stops it. An interrupt stops the round, not background work; a stop
-/// stops both, but for the calls of its tidy-up turn, until its deadline. A
-/// shared attachment runs on while any sibling still wants it. Max's own
-/// calls are never stopped for an agent.
-fn interrupts(id: CallId, call: &Call, readers: &[&Task]) -> bool {
-    if matches!(call.caller, Caller::Max { .. }) || readers.is_empty() {
-        return false;
-    }
-    readers.iter().all(|t| match t.drain() {
-        None => false,
-        Some(Draining::ToMax | Draining::Stopping) => {
-            matches!(t.phase(), Some(Phase::Acting(step)) if step.outstanding.contains(&id))
-        }
-        Some(Draining::Interrupting) => false,
-        Some(Draining::Abandoning(s)) => !s.tidying || s.hard,
-        Some(Draining::Failing(_)) => true,
-    })
 }
 
 /// Whether `id`, which `record` creates, is `record`'s own event: an id is
