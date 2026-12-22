@@ -1206,11 +1206,8 @@ impl Brain {
     /// the background in one batch, or failed saying why. It settles when
     /// it is due ([`Brain::ring`]).
     fn set_wake(&mut self, id: CallId, call: &Call) {
-        let task = match call.caller {
-            Caller::Agent { task, .. } | Caller::Background { task, .. } => task,
-            _ => {
-                return self.fail_call(id, "Only an agent can set a wake.");
-            }
+        let Owner::Task(task) = call.caller.owner() else {
+            return self.fail_call(id, "Only an agent can set a wake.");
         };
         if self.state().task(task).is_some_and(Task::ends) {
             return self.fail_call(id, "No wake set: you are being stopped.");
@@ -1242,11 +1239,7 @@ impl Brain {
         let wakes: Vec<(CallId, ValueId, Timestamp, bool)> = (state.open_calls())
             .filter(|(_, r)| r.call.tool == meta::WAKE && r.dispatched.is_some())
             .filter(|(_, r)| r.limb.and_then(|l| state.resolve(l)) == Some(self.brain))
-            .map(|(id, r)| {
-                let owner = state.call_owner(id).and_then(|t| state.task(t));
-                let stopped = r.abandoned || owner.is_some_and(Task::ends);
-                (id, r.call.input, r.made.at, stopped)
-            })
+            .map(|(id, r)| (id, r.call.input, r.made.at, state.stopped(id)))
             .collect();
         for (id, input, set, stopped) in wakes {
             if stopped {
@@ -1309,8 +1302,8 @@ impl Brain {
     /// Run an agent's `find` or `context`, settling it in the batch of its
     /// dispatch: it only reads the state and the store.
     fn history(&mut self, id: CallId, call: &Call) {
-        let said = match call.caller {
-            Caller::Agent { .. } | Caller::Background { .. } => {
+        let said = match call.caller.owner() {
+            Owner::Task(_) => {
                 let input = self.arguments(call.input);
                 let read = |v| self.decider.storage().value(v).ok().flatten();
                 match call.tool.as_str() {
@@ -1320,7 +1313,7 @@ impl Brain {
                     _ => history::context(self.state(), &read, &local, &input),
                 }
             }
-            _ => Err(format!("The harness offers Max no tool `{}`.", call.tool)),
+            Owner::Max => Err(format!("The harness offers Max no tool `{}`.", call.tool)),
         };
         let mut batch = Batch {
             values: Vec::new(),
@@ -1337,12 +1330,9 @@ impl Brain {
             values: Vec::new(),
             facts: vec![Fact::Call(id, CallEvent::Dispatched)],
         };
-        let task = match call.caller {
-            Caller::Agent { task, .. } => task,
-            _ => {
-                let said = format!("The harness offers Max no tool `{}`.", call.tool);
-                return self.fail_call(id, &said);
-            }
+        let Owner::Task(task) = call.caller.owner() else {
+            let said = format!("The harness offers Max no tool `{}`.", call.tool);
+            return self.fail_call(id, &said);
         };
         let task = self.state().task(task).expect("the calling task").clone();
         let input = self.arguments(call.input);
@@ -1430,18 +1420,11 @@ impl Brain {
     /// nothing done. A tool the brain does not have only fails.
     fn meta(&mut self, id: CallId, call: &Call) {
         // The state lets Max call any tool of the brain's, and `meta`
-        // offers him none. An agent's background work may be a spawn.
-        let parent = match call.caller {
-            Caller::Agent { task, .. } => task,
-            Caller::Background { task, .. }
-                if call.tool == meta::SPAWN || call.tool == max::OPEN_CHAT =>
-            {
-                task
-            }
-            _ => {
-                let said = format!("The harness offers Max no tool `{}`.", call.tool);
-                return self.fail_call(id, &said);
-            }
+        // offers him none. Of an agent's background work, only a spawn and
+        // an opened chat come here ([`meta::background_call`]).
+        let Owner::Task(parent) = call.caller.owner() else {
+            let said = format!("The harness offers Max no tool `{}`.", call.tool);
+            return self.fail_call(id, &said);
         };
         let parent = self
             .state()
