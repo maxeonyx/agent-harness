@@ -863,12 +863,7 @@ pub enum Waiting {
 /// What a `wait` by `owner` asks for: the running background calls its
 /// input names, or all of them, which may be none, when it waits for words;
 /// or, when what it names has landed already, to return at once.
-pub fn wait(
-    state: &State,
-    owner: &Task,
-    input: &[u8],
-    timed: bool,
-) -> Result<Waiting, String> {
+pub fn wait(state: &State, owner: &Task, input: &[u8], timed: bool) -> Result<Waiting, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     // `until` was `any` or `all` in contexts from before it was a time.
     let until = match value["all"] == true || value["until"] == "all" {
