@@ -10,8 +10,8 @@
 //!
 //! One that fails is tried again after [`RETRY`], and one that takes longer
 //! than [`SLOW`] is given up. Each says so on stderr, as the kind `storage`
-//! that `dev/signals` reads and `dev/uptime-probe` wakes the loop's holder
-//! for. A write the disk never answers cannot be ended, only left: until it
+//! that `dev/signals` reads and `dev/tell` tells the harness's engineer
+//! of. A write the disk never answers cannot be ended, only left: until it
 //! ends, it holds its snapshot in memory, and no other seed is written.
 //!
 //! A brain shutting down for good writes one as of its last record, and

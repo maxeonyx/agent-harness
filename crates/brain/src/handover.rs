@@ -37,7 +37,6 @@ const DICTATING: Duration = Duration::from_secs(10 * 60);
 #[derive(Deserialize)]
 struct Asked {
     argv: Vec<String>,
-    by: Option<String>,
 }
 
 /// What B was passed, read before any thread starts.
@@ -147,11 +146,7 @@ fn start(db: &Path, listener: &TcpListener) -> Result<(u32, File), String> {
     let mut command = Command::new(program);
     command
         .args(args)
-        .env(ENV, format!("{} {}", passed[0], passed[1]))
-        .env_remove(crate::brain::RELAUNCHED_BY);
-    if let Some(by) = &asked.by {
-        command.env(crate::brain::RELAUNCHED_BY, by);
-    }
+        .env(ENV, format!("{} {}", passed[0], passed[1]));
     // SAFETY: between fork and exec only fcntl runs, which is
     // async-signal-safe.
     unsafe {

@@ -3,7 +3,7 @@ name: orchestrator
 description: Holds the direction of one piece of work, launches every scope of designers and engineers, and reports to Max.
 model: opus
 effort: medium
-tools: [meta, history, config, web, builds, workspace]
+tools: [meta, history, config, web, workspace]
 starts: [designer, engineer, max-advocate]
 ---
 

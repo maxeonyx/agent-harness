@@ -196,7 +196,7 @@ for id, at, text in [(f"msg_hi{i}", t, "hi"), (f"msg_hi{i}_then", t + 500, then)
 db.commit()
 EOF
 }
-act() { target/release/examples/act "$(cat "$at/port")" "$@"; }
+act() { "$(drive bin act)" "$(cat "$at/port")" "$@"; }
 session() { echo "opencode.demo-box/session:$1"; }
 
 echo "== Every send recorded, with whose its store says it is"

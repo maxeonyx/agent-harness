@@ -18,7 +18,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain "cancel-$2" "${@:3}"; }
+bin=${HARNESS_BUILD:+$HARNESS_BUILD/bin}
+bin=${bin:-$(dev/build --here)}
+act=$bin/act
+[ -x "$act" ] || act=$bin/examples/act
 dir=target/cancel-demo
+brain=$bin/harness-brain
 model=${MODEL:-scripted}
 rm -rf "$dir"
 mkdir -p "$dir"
@@ -65,12 +70,11 @@ until_root() { # jq condition on the root task, seconds
   say "!! the root never reached: $1"
   return 1
 }
-# Start test brain cancel-NAME on a new database, whose build C and E run
-# too. Max starts the task, and once its first turn has ended, say what is running.
+# Start test brain cancel-NAME on a new database, Max starts the task, and
+# once its first turn has ended, say what is running.
 launch() { # name mandate
   drive up "$1" "$model" | sed 's/^/          /'
   port=$(cat ".drive.ignore/cancel-$1/port")
-  act=$(drive bin "$1" act) brain=$(drive bin "$1" harness-brain)
   chat=$(drive chat "$1" engineer "$dir/repo" "$2")
   echo "          the brain: chat $chat"
   until_root '.waiting.kind == "max"' 180
@@ -90,7 +94,7 @@ finish() { # name
 }
 
 say "== A. Max abandons a task whose background worker saves its state on SIGTERM"
-launch a "Start \`./worker.sh\` in the background: call the \`background\` tool to run \`bash\` with the command \`./worker.sh\` and \`timeout_ms\` 600000. Then say in one line that it is running, and end your turn.$(script \
+launch a "Start \`./worker.sh\` in the background: call \`bash\` with the command \`./worker.sh\`, \`timeout_ms\` 600000 and a \`background\` name. Then say in one line that it is running, and end your turn.$(script \
   'tool bash {"command": "./worker.sh", "timeout_ms": 600000, "background": "worker"}' \
   'say It is running.' 'say Stopping: nothing to tidy.')"
 say "Max presses Abandon: two minutes to stop and tidy up"
@@ -103,7 +107,7 @@ left
 finish a
 
 say "== B. Max abandons a task whose process ignores SIGTERM, with 6 seconds to do it"
-launch b "Start \`./stubborn.sh\` in the background: call the \`background\` tool to run \`bash\` with the command \`./stubborn.sh\` and \`timeout_ms\` 600000. Then say in one line that it is running, and end your turn.$(script \
+launch b "Start \`./stubborn.sh\` in the background: call \`bash\` with the command \`./stubborn.sh\`, \`timeout_ms\` 600000 and a \`background\` name. Then say in one line that it is running, and end your turn.$(script \
   'tool bash {"command": "./stubborn.sh", "timeout_ms": 600000, "background": "stubborn"}' \
   'say It is running.' 'slow 2000 say Stopping it now, and writing up what I did.')"
 say "Max abandons it with 6 s: its call gets three quarters of that, then SIGKILL"

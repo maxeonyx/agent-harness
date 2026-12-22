@@ -17,8 +17,7 @@
 //!
 //! The brain is a limb: at launch it defines its own limb, which offers its
 //! own tool sets (`meta`, `max`, `web`, `history`, `roles`), and the limb
-//! on its machine, which offers `workspace`, `config`, `browser` and
-//! `builds`, and states a new version of either whose offers changed. The limb on the machine is
+//! on its machine, which offers `workspace`, `config` and `browser`, and states a new version of either whose offers changed. The limb on the machine is
 //! one process however many directories its agents work in, which the
 //! brain reaches by running `harness-limb attach <limb>` from beside its
 //! own executable: that starts the limb if it is not running, and its stdin
@@ -80,7 +79,7 @@
 //!   db[("The brain's SQLite file<br/>records and values")]
 //!   subgraph limbs["The limb on each machine: harness-limb serve, one process"]
 //!     ws["workspace: shells and files<br/>in each agent's working directory"]
-//!     other["user, browser, builds"]
+//!     other["config, browser"]
 //!     ldb[("Its state directory<br/>lock, socket, SQLite records")]
 //!   end
 //!   api["Anthropic<br/>Messages API, speech-to-text"]

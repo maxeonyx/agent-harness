@@ -27,7 +27,7 @@
 //! | A task | [`task::Task`] | [`task::TaskEvent`], and the facts below that concern it | [`task::Task`]: its [`task::Life`], folded by the brain's fold ([`schema::Harness`]) |
 //! | A request | [`model_call::ModelCall`] | [`model_call::ModelCallEvent`] | [`state::ModelCallRecord`] |
 //! | A call | [`call::Call`] | [`call::CallEvent`] | [`state::CallRecord`] |
-//! | Max's message | [`id::DeliveryId`]: a [`draft::Draft`], then the [`delivery::Delivery`] it becomes | [`draft::DraftEvent`], from any of his faces | [`state::State::draft`], [`state::State::fate`], the task's pending inputs |
+//! | Max's message | [`id::DeliveryId`]: a [`draft::Draft`], then the [`delivery::Delivery`] it becomes | [`draft::DraftEvent`], from any of his faces | [`state::State::draft`], the task's pending inputs |
 //! | A role | [`role::Role`], unique by name | each new version | [`state::State::role`], [`state::State::sets_of`] |
 //! | A limb: the brain, or a process on a machine as one user | [`limb::Limb`], unique by name, one per brain and [`limb::Host`]; one from before limbs were per machine, [`legacy::Limb`] | each new version, never on another host; [`fact::Fact::Described`]; [`limb::Reach`], which names the replica speaking for it and its build | [`state::State::limb`], [`state::State::brain`], [`state::State::resolve`], [`state::State::described`], [`state::State::connected`], [`state::State::limb_rows`] |
 //! | A working directory | [`limb::Workdir`]: a limb and a directory, given with a task and moved by a compaction onto a fresh root | [`fact::Fact::Workdir`], what its limb found making it ready | [`state::State::workdir`], [`state::State::prepared`] |
@@ -158,14 +158,13 @@
 //!   it is now ([`legacy::now`]), the state resolves it to the limb that
 //!   hosts it ([`state::State::resolve`]), and its own process is linked
 //!   only while a call to it is unsettled.
-//! - **Upgrades.** An agent whose role holds the `builds` tool set
-//!   relaunches the harness onto a commit with one call: the limb
-//!   rehearses the new build beside the running brain over the gate's
+//! - **Upgrades.** A relaunch, a process of the running build, rehearses
+//!   the new build beside the running brain over the gate's
 //!   [`build::Pathway`]s (on a copy of the database, and scratch brains of
 //!   it making round trips through limbs of both builds), then the running
 //!   brain drains and the new build starts as a [`build::Start::Candidate`]
 //!   on the same database, writing nothing until its gate passes there. If
-//!   it dies within its window after opening, the limb, still the old
+//!   it dies within its window after opening, the relaunch, still the old
 //!   build, goes back to the old build's installed bytes, so a broken build
 //!   bricks nothing. Every session moves at its next step, keeping its data
 //!   and the tool definitions its root declared, and limbs follow at their
@@ -201,9 +200,7 @@
 //!   a slow link or a relink sends nothing twice. No view reads the clock:
 //!   what changes with time alone (a limit lifting, a reading going stale)
 //!   is stated as the instant it changes, and whoever shows or acts on it
-//!   wakes then, on the brain's clock. None of this is built yet: every tab
-//!   is sent every row and every stream, and the rows read the clock
-//!   (`docs/fast-page.md`).
+//!   wakes then, on the brain's clock (`docs/fast-page.md`).
 //!
 //! # Lifecycle of a task
 //!
@@ -380,7 +377,8 @@
 //!
 //! # Provisional
 //!
-//! Each of these is marked where it lives and is Max's to decide:
+//! How it behaves today where Max hasn't ruled; what is open for him is in
+//! `docs/plan.md`:
 //!
 //! - Acting in a finished chat: Max's calls there are accepted and ride
 //!   into a resume of it; his words to it are refused, and the face resumes
@@ -415,12 +413,6 @@
 //!   lingers, told once
 //!   ([`delivery::Prompt::Lingering`]), and decides whether to `wait` for
 //!   the work, stop it, or pass it up ([`call::CallEvent::Passed`]).
-//! - Where role files live (shared with Claude Code's `.claude/agents/`
-//!   during the transition, or the harness's own), and whether the
-//!   orchestrator becomes a meta role, holding only the brain's tool sets
-//!   ([`role::Role`]).
-//! - No tool is given to every agent implicitly; each comes from a tool set
-//!   its role holds.
 //! - Max's calls to the brain only read (the plan's usage), so one an
 //!   earlier brain was running is run again; an agent's call acts on the
 //!   harness, so it is run once, with its effects. The fold tells them

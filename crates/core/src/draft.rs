@@ -97,17 +97,3 @@ pub struct Sent {
     pub text: ValueId,
     pub at: Mark,
 }
-
-/// What became of one Send, read off the drafts. The same on every device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fate {
-    /// It delivered the draft.
-    Delivered,
-    /// The draft had already been sent with these words.
-    Duplicate,
-    /// Another Send had delivered the draft first; these words are a new
-    /// draft, named by this Send.
-    Successor,
-    /// It did not deliver; the draft holds the words and says why.
-    Held,
-}

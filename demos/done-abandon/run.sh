@@ -17,8 +17,7 @@ at=.drive.ignore/done-abandon
 drive down --wipe >/dev/null
 drive up >/dev/null
 port=$(cat "$at/port")
-act=$(drive bin act)
-act() { "$act" "$port" "$@"; }
+act() { "$(drive bin act)" "$port" "$@"; }
 task() { curl -s "http://127.0.0.1:$port/view" | jq --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
 state() { task "$1" | jq -c '.outcome // .waiting'; }
 # The label of Max's latest words to the chat, as its requests show it.

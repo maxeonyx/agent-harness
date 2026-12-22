@@ -1,147 +1,147 @@
 #!/usr/bin/env bash
-# The harness relaunches itself through a rehearsal and a gated opening,
-# and a broken build bricks nothing.
+# A deploy hands over with no gap, and a broken build bricks nothing.
 #
-# A throwaway long-lived brain (`dev/serve`, unit harness-relaunch-demo,
-# port 4392, the scripted model) runs this clone's HEAD, from a scratch
-# clone of a scratch upstream whose main is that commit, the brain's main
-# (demos/scratch-upstream.sh); builds come from the store (dev/build). A session calls the builds limb's
-# `relaunch` onto targets, each a commit pushed to its own branch on top
-# of main unless it says otherwise, and each call's result is printed once
-# it settles:
-#   1. `main`, after a good build is merged: rehearsed, opened as a
-#      candidate, watched for 3 min;
-#   then `previous`, back to the build before it, though that lacks some
-#   of main; then, refused at once with nothing built: a commit off main
-#   that lacks some of it, and one no branch has;
-#   2. one whose --check fails: refused at rehearsal with its gate: line;
-#   3. one whose page throws as it loads: refused at rehearsal, naming the
-#      exception headless Chrome saw;
-#   4. one whose gate fails only on the live database: it writes nothing,
-#      and the build before runs again;
-#   5. one whose brain dies 20 s after opening: the harness goes back;
-#   6. one the running build cannot read back (it renames a field of
-#      Launched): refused as one-way, then opened with `one_way: true`;
-#   7. `previous` after that: refused at rehearsal, since the build before
-#      cannot read what the one-way build wrote.
-# Each rehearsal and each candidate has the provider count tokens and
-# stream one short response: a few real requests.
+# A throwaway long-lived brain (`dev/serve`, port 4392, scripted and signed
+# out, with one live chat) runs this clone's HEAD. It is relaunched as
+# `dev/follow` does it, onto commits made on top of HEAD, while curl asks
+# for its page every 200 ms:
+#   1. a commit off its main, and a good build with a flag no build knows:
+#      refused, with the brain never stopped;
+#   2. a build whose page breaks drawing a chat: refused at rehearsal,
+#      naming the error;
+#   3. a build whose records the running one can't read back: refused as
+#      one-way;
+#   4. a build whose gate fails only on the live database: the build before
+#      runs again;
+#   5. a build whose brain dies 20 s after it opens: the harness goes back;
+#   6. the good build with a new flag: opened, and no request failed.
+# It stops at the first step that ends otherwise. The end, or Ctrl-C,
+# retires the brain, its unit, its limbs and its state.
+#
+# The commits have a fixed author and date, so a second run on the same
+# HEAD finds their builds in the store (dev/build) and builds nothing.
 set -euo pipefail
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-name=${NAME:-relaunch-demo} port=${PORT:-4392}
+cd "$repo"
+name=relaunch-demo port=${PORT:-4392}
 unit=harness-$name.service
-home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
-db=$home/$name/brain.sqlite
-work=$repo/.demo-relaunch.ignore
-step() { printf '\n== %s\n' "$*"; }
-source "$repo/demos/scratch-upstream.sh"
-runs() {
-    local exe
-    exe=$(readlink -f "/proc/$(systemctl --user show -p MainPID --value "$unit")/exe")
-    echo "$unit runs $(basename "$(dirname "$(dirname "$exe")")"); $name/build -> $(basename "$(readlink "$home/$name/build")")"
+data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness/$name
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+limbs=${XDG_STATE_HOME:-$HOME/.local/state}/harness/limbs
+work=$repo/demos/relaunch/.work.ignore
+export GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@localhost GIT_AUTHOR_DATE=2026-01-01T00:00:00Z
+export GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@localhost GIT_COMMITTER_DATE=2026-01-01T00:00:00Z
+step() { printf '\n== %s  %s\n' "$(date +%T)" "$*"; }
+die() { echo "FAILED: $*" >&2; exit 1; }
+
+[[ ! -e $data ]] || die "$data exists: a run before didn't clean up"
+[[ -z $(ss -Hltn "sport = :$port") ]] || die "something listens on port $port"
+
+builder='' asking=''
+retire() {
+    step "retire $name"
+    [[ -z $asking ]] || kill "$asking" || true
+    [[ -z $builder ]] || git -C "$builder" remote remove "$name"
+    [[ ! -e $units/$unit ]] || systemctl --user disable --now --quiet "$unit"
+    # Its limbs outlive it: each is `harness-limb serve|attach REPLICA.…`.
+    if [[ -f $data/brain.sqlite ]]; then
+        local replica pid
+        replica=$(sqlite3 -readonly "$data/brain.sqlite" "SELECT replica FROM meta")
+        for pid in $(ps -eo pid=,args= | awk -v r="$replica." '$2 ~ /harness-limb$/ && index($4, r) == 1 {print $1}'); do
+            kill "$pid" || true
+        done
+        rm -rf "$limbs/$replica".*
+    fi
+    rm -rf "${units:?}/$unit" "$data" "$work"
+    systemctl --user daemon-reload
 }
+trap retire EXIT
+trap "exit 1" INT TERM
 
-systemctl --user -q is-active "$unit" && systemctl --user stop "$unit"
-rm -rf "$work" "$home/$name"
+# An upstream of its own whose main is HEAD. The machine's builder clone
+# (dev/build) gets a remote named for the brain, which a relaunch reads the
+# brain's main from.
+rm -rf "$work"
 mkdir -p "$work/ws"
-scratch_upstream
-trap scratch_end EXIT
+git init -q --bare "$work/upstream.git"
+git push -q "$work/upstream.git" HEAD:refs/heads/main
+git clone -q "$work/upstream.git" "$work/clone"
+builder=$(dev/build fetch)
+git -C "$builder" config "remote.$name.url" "$work/upstream.git"
+git -C "$builder" config "remote.$name.fetch" "+refs/heads/*:refs/remotes/$name/*"
 
-# Commit on top of $1 the change the sed script $3 makes to the file $2
-# (none if it is empty), with the message $4, and push it to a branch of
-# its own; print the commit.
+# Push to a branch of its own a commit on top of $1 with the message $2,
+# with the sed script $4 run on the file $3 if one is given: the commit.
 variant() {
     git -C "$work/clone" checkout -q --detach "$1"
-    [[ -z $2 ]] || sed -i "$3" "$work/clone/$2"
-    git -C "$work/clone" commit -q --allow-empty -am "$4"
+    if [[ -n ${3:-} ]]; then
+        sed -i "$4" "$work/clone/$3"
+        ! git -C "$work/clone" diff --quiet || die "$2: the edit changes nothing in $3"
+    fi
+    git -C "$work/clone" commit -q --allow-empty -am "$2"
     local commit
     commit=$(git -C "$work/clone" rev-parse --short=12 HEAD)
     git -C "$work/clone" push -q origin "HEAD:refs/heads/demo-$commit"
     echo "$commit"
 }
 
-# A session calls `relaunch` onto the target $1 with the extra input $2,
-# and this prints the call's result naming $3 (the target if none) once it
-# settles, and not saying $4: its stage, then its words.
+# Relaunch onto $1, which must say $2 and leave the brain running $3; the
+# rest is the relaunch's own.
 relaunch() {
-    "$work/act" "$port" chat orchestrator "$work/ws" "tool relaunch {\"target\":\"$1\"$2}" >/dev/null
-    local said=""
-    for _ in $(seq 1800); do
-        said=$(sqlite3 "$db" "select cast(bytes as text) from value" 2>/dev/null |
-            grep -a -o -E '(refused at rehearsal|failed its gate|opened|went back): ([^"\\]|\\.)*' |
-            grep -a -F "${3:-$1}" | grep -a -v -F "${4:-no such words}" | head -1) || true
-        [[ -n $said ]] && break
-        sleep 1
-    done
-    printf '%b\n' "${said:-no result in 30 minutes}"
+    "$data/build/bin/harness-limb" relaunch "$unit" "$1" "${@:4}" 2>&1 |
+        while IFS= read -r line; do echo "$(date +%T)  $line"; done | tee "$work/said" || true
+    grep -qF -- "$2" "$work/said" || die "it never said: $2"
+    local exe
+    exe=$(readlink -f "/proc/$(systemctl --user show -p MainPID --value "$unit")/exe")
+    [[ $exe == */"$3"/bin/* ]] || die "$unit runs $exe, not $3"
 }
 
-base=$(git -C "$work/clone" rev-parse --short=12 HEAD)
-step "serve $base"
-"$work/clone/dev/serve" "$name" "$port" --model scripted
-cp "$home/$name/build/bin/act" "$work/act"
-runs
+base=$(git rev-parse --short=12 HEAD)
+step "serve $base, with a live chat"
+dev/serve "$name" "$port" --model scripted --login "$data/brain.sqlite"
+"$data/build/bin/act" "$port" chat chat "$work/ws" "say Hello."
+while sleep 0.2; do
+    curl -s -o /dev/null -m 5 -w '%{http_code} %{time_total}s\n' "http://127.0.0.1:$port/" || true
+done >"$work/requests" &
+asking=$!
 
-step "1. relaunch onto main, once a good build is merged"
-good=$(variant "$base" "" "" "demo: a good build")
+flags=(-- --db "$data/brain.sqlite" --port "$port" --roles "$data/build/roles" --login "$data/brain.sqlite" --model scripted)
+
+step "1. a commit off main, then a flag no build knows"
+off=$(variant "$base" "demo: off main")
+good=$(variant "$base" "demo: a good build")
 git -C "$work/clone" push -q origin "$good:refs/heads/main"
-relaunch main "" "$good"
-runs
+relaunch "$off" "$off is not on main" "$base"
+relaunch "$good" "refused at rehearsal: " "$base" "${flags[@]}" --no-such-flag
 
-step "back to previous"
-relaunch previous "" "took over from $good"
-runs
+step "2. a page that breaks drawing a chat"
+page=$(variant "$good" "demo: a page that breaks drawing a chat" crates/face-web/src/page/log.js \
+    's|^function drawEntry(.*{$|&\n  throw new Error("demo: drawEntry breaks");|')
+relaunch "$page" "demo: drawEntry breaks" "$base"
 
-step "refused with nothing built: a commit off main that lacks some of it, and one no branch has"
-off=$(variant "$base" "" "" "demo: off main")
-relaunch "$off" "" "$off is not on main"
-unpushed=$(git -C "$work/clone" commit-tree -m "demo: never pushed" "$good^{tree}" | cut -c1-12)
-relaunch "$unpushed" ""
+step "3. records the running build can't read"
+oneway=$(variant "$good" "demo: Launched's build renamed" crates/core/src/build.rs \
+    's|^    pub build: BuildId,$|    #[serde(rename = "build_id", alias = "build")]\n&|')
+relaunch "$oneway" "this relaunch would be one-way" "$base"
 
-step "2. onto a build whose --check fails: refused at rehearsal"
-check=$(variant "$good" crates/brain/src/main.rs \
-    's|^        gate::gate(&db, &client, roles.as_deref(), port, passed, serve)?;$|        return Err("gate: decide: the demo build fails its check".into());\n&|' \
-    "demo: a build whose check fails")
-relaunch "$check" ""
-runs
+step "4. a gate that fails only on the live database"
+live=$(variant "$good" "demo: a gate that fails live" crates/brain/src/main.rs \
+    's|^        None => {$|&\n            return Err("gate: decide: the demo build fails live".into());|')
+relaunch "$live" "failed its gate: $live did not open" "$base"
+[[ $(sqlite3 -readonly "$data/brain.sqlite" "select count(*) from record where record like '%$live%'") == 0 ]] ||
+    die "$live wrote to the database"
 
-step "3. onto a build whose page throws: refused at rehearsal"
-page=$(variant "$good" crates/face-web/src/page/builds.js \
-    's|^import { can } from "./tab.js";$|&\nthrow new Error("demo: builds.js breaks on load");|' \
-    "demo: a build whose page throws")
-relaunch "$page" ""
-runs
+step "5. a brain that dies 20 s after it opens"
+dies=$(variant "$good" "demo: a brain that dies" crates/brain/src/main.rs \
+    's|^            install(&db)?;$|&\n            thread::spawn(\|\| {\n                thread::sleep(Duration::from_secs(20));\n                std::process::exit(3);\n            });|')
+relaunch "$dies" "went back: $dies opened, then" "$base"
 
-step "4. onto a build whose gate fails only on the live database"
-live=$(variant "$good" crates/brain/src/main.rs \
-    's|^        None => {$|&\n            return Err("gate: decide: the demo build fails on the live database".into());|' \
-    "demo: a build whose gate fails on the live database")
-relaunch "$live" ""
-runs
-echo "records naming $live in the database: $(sqlite3 "$db" "select count(*) from record where record like '%$live%'")"
-
-step "5. onto a build whose brain dies 20 s after opening: the way back"
-dies=$(variant "$good" crates/brain/src/main.rs \
-    's|^            install(&db)?;$|&\n            std::thread::spawn(\|\| {\n                std::thread::sleep(Duration::from_secs(20));\n                std::process::exit(3);\n            });|' \
-    "demo: a build whose brain dies 20 s after opening")
-relaunch "$dies" ""
-runs
-
-step "6. onto a one-way build: refused, then opened with one_way"
-oneway=$(variant "$good" crates/core/src/build.rs \
-    's|^    pub build: BuildId,$|    #[serde(rename = "build_id", alias = "build")]\n&|' \
-    "demo: a build that writes Launched's build as build_id")
-relaunch "$oneway" ""
-relaunch "$oneway" ',"one_way":true' "" "refused at rehearsal"
-runs
-
-step "7. back to previous after a one-way relaunch: refused"
-relaunch previous "" "$base failed its gate"
-runs
-
-step "end: retire the brain's unit; dev/build prunes its builds after a day"
-systemctl --user disable --now --quiet "$unit"
-rm "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
-systemctl --user daemon-reload
-rm -rf "$home/$name"
-echo "its limbs end themselves 15 minutes after their brain"
+step "6. the good build, with --cap 95/95"
+wc -l <"$work/requests" >"$work/before"
+relaunch "$good" "opened: $unit runs $good" "$good" "${flags[@]}" --cap 95/95
+grep -q '"--cap" "95/95"' "$units/$unit" || die "the unit's file lacks the new flag"
+tail -n "+$(($(cat "$work/before") + 1))" "$work/requests" >"$work/asked"
+echo "$(wc -l <"$work/asked") requests during it, by status:"
+cut -d' ' -f1 "$work/asked" | sort | uniq -c
+! grep -qv '^200 ' "$work/asked" || die "a request failed"
+echo "the slowest: $(cut -d' ' -f2 "$work/asked" | sort -g | tail -1)"
