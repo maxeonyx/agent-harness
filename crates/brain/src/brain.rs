@@ -375,6 +375,7 @@ impl Brain {
     pub fn run(&mut self) {
         loop {
             if self.down() {
+                self.fetches.clear();
                 return;
             }
             self.reap();

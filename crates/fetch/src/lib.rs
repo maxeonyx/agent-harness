@@ -128,7 +128,8 @@ pub fn answer(address: &str) -> String {
 }
 
 /// End this process at the time limit, and hold it to [`MEMORY`], below
-/// the machine's other work.
+/// the machine's other work. What asks the brain's whole tree to stop is
+/// the brain's to answer: it kills this, and a later brain fetches again.
 fn confine() -> io::Result<()> {
     let limit = |what, most| {
         let limit = libc::rlimit {
@@ -143,8 +144,11 @@ fn confine() -> io::Result<()> {
     };
     limit(libc::RLIMIT_AS, MEMORY)?;
     limit(libc::RLIMIT_CORE, 0)?;
-    // SAFETY: both take integers and touch no memory.
+    // SAFETY: each takes integers and touches no memory.
     unsafe {
+        for asked in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::signal(asked, libc::SIG_IGN);
+        }
         libc::setpriority(libc::PRIO_PROCESS, 0, 10);
         libc::alarm(SECONDS);
     }

@@ -142,6 +142,6 @@ drive("say", chat, tool("background", { name: "again", ...slow }));
 drive("down");
 drive("up");
 const [came] = (await say(chat, tool("wait", { on: ["again"] }))).slice(-1);
-check("the brain stopped and started while one is fetched, it still comes", came.includes("https://httpbin.org/delay/10"), came);
+check("the brain stopped and started while one is fetched, it still comes", came.includes('"url": "https://httpbin.org/delay/10"'), came);
 console.log(`\nOpen http://localhost:${port()}; end it with: node dev/drive.mjs down --brain open`);
 process.exit(failed ? 1 : 0);

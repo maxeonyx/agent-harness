@@ -21,11 +21,12 @@ pub const FETCH: &str = "--fetch";
 
 impl Brain {
     /// Bring the fetches running here up to the record: start what is
-    /// asked for, and end what was stopped.
+    /// asked for, and end what was stopped. A brain shutting down starts
+    /// none, and ends those still running as it goes.
     pub(crate) fn run_fetches(&mut self) {
         let state = self.state().clone();
         if state.shutdown().is_some() {
-            return self.fetches.clear();
+            return;
         }
         let open: Vec<CallId> = (state.open_calls())
             .filter(|(_, r)| r.call.tool == web::FETCH && r.dispatched.is_some())
