@@ -298,7 +298,7 @@ Your instructions show what you watch as it is now, with what you did before as 
     }
     if carry.binding.limb(history::CONTEXT).is_some() {
         end.push(
-            "Whatever else Max has said, and your own work that this replaced, is in `find` and `context`."
+            "Whatever else Max has said, and your own work that this replaced, can still be found with `find`."
                 .to_owned(),
         );
     }
@@ -475,7 +475,7 @@ pub fn guide(
         .replace(
             "{page}",
             match holds(page::PAGE_READ) {
-                true => "your page (`page_read`), ",
+                true => "your page, ",
                 false => "",
             },
         )
@@ -483,8 +483,7 @@ pub fn guide(
             "{words}",
             match context {
                 true => {
-                    "**Bring Max's words that you'd go wrong without:** `context` with their labels, several at once. \
-They open dated, with what he was answering."
+                    "**Bring Max's words that you'd go wrong without:** open them by their labels. They come dated, with what he was answering."
                 }
                 false => {
                     "**Bring Max's words that you'd go wrong without,** copied exactly into `carry` with their dates."

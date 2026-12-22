@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{LimbId, ValueId};
-use crate::limb::ToolSet;
+use crate::limb::Tool;
 use crate::resource::Observation;
 
 pub use crate::id::RoleId;
@@ -167,7 +167,7 @@ pub enum Directory {
 /// Which limb runs each tool of a task's context.
 ///
 /// Made with the root's `tools` array by [`Binding::new`], from the same
-/// tool sets, so a root cannot declare a tool its binding does not route or
+/// tools, so a root cannot declare a tool its binding does not route or
 /// route one it does not declare. Carried to every fork of the root, so the
 /// same bytes (the root's tool names) mean the same limbs. Every route goes
 /// to the limb that hosts one of the task's role's sets for this task,
@@ -180,31 +180,29 @@ pub struct Binding {
 
 impl Binding {
     /// The binding of a new root and the root's exact `tools` array, from
-    /// the tool sets its task holds, each with the limb that hosts it for
-    /// the task, in the role's order. Tools only Max may call are routed
+    /// the tools it declares, in order. Tools only Max may call are routed
     /// nowhere and declared nowhere. Refused, with the name, when two sets
     /// offer the same tool name.
-    pub fn new(sets: &[(LimbId, &ToolSet)]) -> Result<(Binding, String), Duplicate> {
+    pub fn new(declared: &[Declared]) -> Result<(Binding, String), Duplicate> {
         let mut routes: Vec<Route> = Vec::new();
         let mut tools = String::from("[");
-        for (limb, set) in sets {
-            for tool in &set.tools {
-                if tool.audience == crate::limb::Audience::Max {
-                    continue;
+        for Declared { tool, runs } in declared {
+            if tool.audience == crate::limb::Audience::Max {
+                continue;
+            }
+            if !routes.is_empty() {
+                tools.push(',');
+            }
+            tools.push_str(&tool.definition);
+            for (limb, run) in runs {
+                if routes.iter().any(|r| r.tool == *run) {
+                    return Err(Duplicate { tool: run.clone() });
                 }
-                if routes.iter().any(|r| r.tool == tool.name) {
-                    return Err(Duplicate {
-                        tool: tool.name.clone(),
-                    });
-                }
-                if !routes.is_empty() {
-                    tools.push(',');
-                }
-                tools.push_str(&tool.definition);
                 routes.push(Route {
-                    tool: tool.name.clone(),
+                    tool: run.clone(),
                     limb: *limb,
                     program: tool.returns.is_some(),
+                    of: (*run != tool.name).then(|| tool.name.clone()),
                 });
             }
         }
@@ -238,6 +236,30 @@ pub struct Route {
     /// A program may call it ([`crate::limb::Tool::returns`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program: bool,
+    /// The tool the root declares it as, where that is another
+    /// ([`Declared::runs`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+}
+
+impl Route {
+    /// The name its root declares it under.
+    pub fn declared(&self) -> &str {
+        self.of.as_deref().unwrap_or(&self.tool)
+    }
+}
+
+/// One tool as a root declares it, and the offered tools its calls run, each
+/// with the limb that hosts it for the task: itself, or, for a tool that
+/// opens several kinds of thing, the tool of each kind.
+///
+/// **Concept.** An agent has one word for one idea: `read` opens a file, its
+/// page, a chat. What does each is a tool of its own set, on its own limb. A
+/// call is recorded and routed as that tool, so a kind whose set the role
+/// lacks has no route, and nothing has to refuse it.
+pub struct Declared {
+    pub tool: Tool,
+    pub runs: Vec<(LimbId, String)>,
 }
 
 /// The model and effort Max chose for one task, over its role's.

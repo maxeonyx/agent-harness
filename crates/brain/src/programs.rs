@@ -20,7 +20,7 @@ use harness_core::id::CallId;
 use harness_core::resource::Observation;
 use harness_core::state::CallRecord;
 use harness_core::value::Bytes;
-use harness_program::{render, run};
+use harness_program::{open, render, run};
 use harness_script::program::{Asked, Failed, Limits, Program};
 use serde_json::Value;
 
@@ -203,7 +203,8 @@ impl Brain {
             Err(why) => running.ended = Some(Ended::failed(why)),
             Ok(source) => {
                 let routes = record.routes.iter().flat_map(|b| &b.routes);
-                let tools: Vec<String> = routes.map(|r| r.tool.clone()).collect();
+                let tools: BTreeSet<&str> = routes.map(|r| r.declared()).collect();
+                let tools: Vec<String> = tools.into_iter().map(str::to_owned).collect();
                 let (events, stop) = (self.events.clone(), running.stop.clone());
                 thread::spawn(move || {
                     drive(&source, &tools, stop, told, |said| {
@@ -258,6 +259,12 @@ impl Brain {
         let mut batch = Batch::default();
         for (n, Asked { tool, input }) in (first..).zip(asked) {
             let input = Bytes::from(input.to_string());
+            let routes = record.routes.as_ref().ok_or("it can call no tool")?;
+            let named = tool;
+            let tool = open::runs(routes, &named, &input.0);
+            if routes.limb(&tool).is_none() {
+                return Err(open::unrouted(routes, &named, &input.0));
+            }
             if let Some(made) = record.calls.get(n).and_then(|c| state.call(*c)) {
                 if made.call.tool != tool || made.call.input != input.id() {
                     return Err(format!(
@@ -307,7 +314,8 @@ impl Brain {
                     Some(Outcome::Interrupted { .. }) => "stopped",
                     Some(Outcome::Unknown) => "cut off, so it may have run",
                 };
-                format!("{}. {} {input}: {how}", n + 1, c.call.tool)
+                let tool = open::named(&c.call, &|v| self.value(v));
+                format!("{}. {tool} {input}: {how}", n + 1)
             })
             .collect()
     }

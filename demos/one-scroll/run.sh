@@ -23,7 +23,7 @@ body=$(for n in $(seq 1 24); do printf '## Section %s\n\nParagraph %s of the pag
 paged=$(drive chat chat "$dir" "long 40")
 drive settle "$paged" --timeout 120 >/dev/null
 for _ in 1 2 3; do drive say "$paged" "long 40" >/dev/null; drive settle "$paged" --timeout 120 >/dev/null; done
-drive say "$paged" "tool page_write $(jq -cn --arg body "$body" '{body: $body}')
+drive say "$paged" "tool write $(jq -cn --arg body "$body" '{path: "page", content: $body}')
 tool present {}" >/dev/null
 drive settle "$paged" --timeout 120 >/dev/null
 plain=$(drive chat chat "$dir" "long 40")
