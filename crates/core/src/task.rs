@@ -2090,7 +2090,7 @@ impl Task {
         }
     }
 
-    fn wakes(&self) -> bool {
+    pub(crate) fn wakes(&self) -> bool {
         self.pending.iter().any(Input::wakes)
     }
 
@@ -2114,7 +2114,7 @@ impl Task {
 
     /// Whether something its context embodies has moved in a way that ends
     /// a wait: news, or anything for a standing task.
-    fn news(&self, world: &State) -> bool {
+    pub(crate) fn news(&self, world: &State) -> bool {
         world
             .stale(self)
             .iter()

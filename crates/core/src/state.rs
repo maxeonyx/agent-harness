@@ -3608,6 +3608,30 @@ impl State {
         self.pause(task.id).is_some() && !matches!(task.drain(), Some(Draining::Abandoning(_)))
     }
 
+    /// Where a live task is in its loop, to whoever acts on it or shows it:
+    /// the phase its records left it in, except that one ready with nothing
+    /// to say is waiting. Max taking his words back leaves it so, its last
+    /// turn over and nothing new since.
+    fn phase<'a>(&self, task: &'a Task) -> Option<&'a Phase> {
+        let phase = task.phase()?;
+        if *phase != Phase::Ready || task.drain().is_some() || task.wakes() || task.news(self) {
+            return Some(phase);
+        }
+        // A request is owed for a mandate not sent yet, and after a move.
+        let context = task.context()?;
+        if context.head == context.start || context.moved.is_some() {
+            return Some(phase);
+        }
+        Some(match self.interrupted(context.head) {
+            Some(Draining::Stopping) => &Phase::Stopped,
+            _ if !self.finished_turn(context.head) => phase,
+            _ if task.mode == Mode::UserFacing && !task.closes() => &Phase::AwaitingMax,
+            // Its next turn is what finishes it, once nothing it started runs.
+            _ if task.closes() && task.background.is_empty() => phase,
+            _ => &Phase::Listening,
+        })
+    }
+
     /// The limbs a task needs now: those hosting its tool sets, and its
     /// working directory's. A new root is made from these.
     fn hosts(&self, task: &Task) -> BTreeSet<LimbId> {
@@ -3927,7 +3951,7 @@ impl State {
     pub fn waiting_on(&self, task: TaskId) -> Option<Waiting> {
         let t = self.tasks.get(&task)?;
         let since = t.since;
-        let live = match &t.life {
+        let phase = match &t.life {
             Life::Starting => {
                 return Some(Waiting::Starting {
                     limbs: self.unready(t),
@@ -3935,9 +3959,9 @@ impl State {
                 });
             }
             Life::Done { .. } => return Some(Waiting::Done { since }),
-            Life::Live(live) => live,
+            Life::Live(_) => self.phase(t)?,
         };
-        Some(match &live.phase {
+        Some(match phase {
             Phase::Ready if self.gated(t) => Waiting::Paused { since },
             Phase::Ready => Waiting::Ready { since },
             Phase::Thinking(call) => {
@@ -3956,7 +3980,7 @@ impl State {
             },
             Phase::AwaitingMax => Waiting::Max {
                 background: t.background.clone(),
-                since: live.owed_since.unwrap_or(since),
+                since: t.owed_since().unwrap_or(since),
             },
             Phase::Listening => Waiting::Listening {
                 background: t.background.clone(),
@@ -3972,9 +3996,10 @@ impl State {
         let mut queued: Vec<Queued> = self
             .live()
             .filter_map(|t| {
+                let facing = matches!(self.phase(t), Some(Phase::AwaitingMax | Phase::Stopped));
                 Some(Queued {
                     task: t.id,
-                    since: t.owed_since()?,
+                    since: t.owed_since().or(facing.then_some(t.since))?,
                 })
             })
             .collect();
@@ -4046,7 +4071,7 @@ impl State {
             let lingering = task.closes()
                 && !task.background.is_empty()
                 && !self.open.lingered.contains(&task.id);
-            match (task.phase(), task.drain()) {
+            match (self.phase(task), task.drain()) {
                 (Some(Phase::Listening), None) if lingering => {
                     todo.push(Todo::Linger(task.id));
                 }
