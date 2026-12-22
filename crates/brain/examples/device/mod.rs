@@ -1,14 +1,11 @@
 //! One of Max's devices, played by the same `Tab` the page runs as wasm:
 //! a replica on the face's link, over plain HTTP on this machine.
 
-// Shared by the examples; each uses part of it.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{env, fs, thread};
+use std::{fs, thread};
 
 use harness_core::call::CallEvent;
 use harness_core::context::EntryId;
@@ -16,15 +13,13 @@ use harness_core::draft::DraftEvent;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, DeliveryId, LimbId, ReplicaId, RoleId, TaskId, Timestamp};
 use harness_core::limb::{Workdir, normal};
-use harness_core::live::Live;
 use harness_core::outside::{Performer, Source, Thing};
 use harness_core::task::{
     Abandoner, Created, Drain, Mandate, Mode, Move, Origin, Scope, TaskEvent,
 };
 use harness_core::value::Bytes;
 use harness_core::words::{Attributed, Who, Whose};
-use harness_face_tab::{Down, FaceKey, FaceRow, Progress, RowValue, Tab, Up};
-use harness_substrate::Status;
+use harness_face_tab::{Down, FaceKey, FaceRow, RowValue, Tab, Up};
 use serde_json::json;
 use tungstenite::{Message, WebSocket};
 
@@ -34,22 +29,6 @@ pub fn now() -> Timestamp {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64),
     )
-}
-
-/// The model a demo runs every role on: `MODEL` if set (`sonnet/low`,
-/// `haiku`, `scripted`), else `default`.
-pub fn model(default: &str) -> String {
-    env::var("MODEL").unwrap_or_else(|_| default.into())
-}
-
-/// The brain's `--roles` and `--model` for a demo on `model`.
-pub fn role_args(model: &str) -> Vec<String> {
-    vec![
-        "--roles".into(),
-        "roles".into(),
-        "--model".into(),
-        model.into(),
-    ]
 }
 
 /// A user message's content blocks: one text block.
@@ -150,14 +129,6 @@ fn plain(line: &str) -> String {
         .to_string()
 }
 
-pub fn status(device: &Device, n: u64) -> String {
-    match device.tab.status(n) {
-        Status::Pending => "is pending".into(),
-        Status::Included => "is included".into(),
-        Status::Refused(why) => format!("is refused, in its own standing: {why}"),
-    }
-}
-
 /// One of Max's devices: a tab, as a replica, on its own link.
 pub struct Device {
     pub name: &'static str,
@@ -185,16 +156,6 @@ impl Device {
         let socket = link_within(name, replica, port);
         println!("  {name}: tab {replica} linked");
         Device { name, tab, socket }
-    }
-
-    /// A new link after the brain restarted: ship what it has not included.
-    pub fn reconnect(&mut self, port: u16) {
-        self.socket = link_within(self.name, self.tab.here(), port);
-        self.pump_until(|d| d.tab.view().is_some());
-        for record in self.tab.unsent().expect("the tab's log is whole") {
-            self.ship(Up::Record(record));
-        }
-        println!("  {}: linked again", self.name);
     }
 
     pub fn ship(&mut self, up: Up) {
@@ -463,40 +424,6 @@ impl Device {
         }
     }
 
-    /// Take in what the brain ships for up to `time`, or until `done` holds:
-    /// the live progress that came meanwhile, which the tab only hands on.
-    pub fn listen(&mut self, time: Duration, done: impl Fn(&Device) -> bool) -> Vec<Live> {
-        let until = Instant::now() + time;
-        let mut live = Vec::new();
-        while Instant::now() < until && !done(self) {
-            match self.socket.read() {
-                Ok(Message::Text(text)) if !text.is_empty() => {
-                    let down: Down = serde_json::from_str(&text).expect("the brain's rows");
-                    let progress = self.tab.down(down).unwrap_or_else(|missed| {
-                        panic!(
-                            "{}: one socket carries every step in order, yet {missed}",
-                            self.name
-                        )
-                    });
-                    live.extend(progress.map(|progress| match progress {
-                        Progress::Chunk(chunk) => chunk,
-                        Progress::Piece(_) => {
-                            panic!(
-                                "{}: a link that states nothing it shows was sent a piece",
-                                self.name
-                            )
-                        }
-                    }));
-                }
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(e))
-                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                Err(e) => panic!("{}: the link: {e}", self.name),
-            }
-        }
-        live
-    }
-
     /// What every task it knows is called.
     fn names(&self) -> BTreeSet<String> {
         (self.rows().into_values())
@@ -516,41 +443,6 @@ impl Device {
     /// The row at `key`, read, if one is held.
     pub fn row(&self, key: FaceKey) -> Option<RowValue> {
         self.tab.view()?.rows.get(&key).map(read)
-    }
-
-    /// The chat: the only task in Max's scope.
-    pub fn session(&self) -> Option<TaskId> {
-        self.tab.view()?.rows.keys().find_map(|k| match k {
-            FaceKey::Task(id) => Some(*id),
-            _ => None,
-        })
-    }
-
-    /// The task Max started: the one no task owns.
-    pub fn root(&self) -> Option<TaskId> {
-        self.tab.view()?;
-        self.rows().into_iter().find_map(|(k, r)| match (k, r) {
-            (FaceKey::Task(id), RowValue::Task(row)) if row["owner"].is_null() => Some(id),
-            _ => None,
-        })
-    }
-
-    /// Whether the task's first request has gone: it waits on the model,
-    /// or a request of its has ended.
-    pub fn under_way(&self, task: TaskId) -> bool {
-        match self.row(FaceKey::Task(task)) {
-            Some(RowValue::Task(row)) => {
-                row["waiting"]["kind"] == "model" || !row["ended"].is_null()
-            }
-            _ => false,
-        }
-    }
-
-    pub fn draft(&self, id: DeliveryId) -> Option<String> {
-        match self.row(FaceKey::Draft(id))? {
-            RowValue::Draft(row) => Some(row.text.unwrap_or_default()),
-            _ => None,
-        }
     }
 }
 

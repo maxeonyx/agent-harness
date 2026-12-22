@@ -22,7 +22,7 @@ Max presses Abandon at a tab: `target/release/examples/act PORT abandon CHAT MS`
 {"Task": ["<task>", {"Drain": {"Abandon": {"by": "Max", "within": 120000}}}]}
 ```
 
-Every other abandon is the same fact: a parent abandoning a child, the brain abandoning the members of a task it abandons (with three quarters of the time it has left), and End now, which is an abandon due now. Max stops a single call, his own or an agent's, with `{"Call": ["<call>", "Abandon"]}`. Pausing is a different control (`demos/face-controls`): a paused task keeps its work and carries on when resumed.
+Every other abandon is the same fact: a parent abandoning a child, the brain abandoning the members of a task it abandons (with three quarters of the time it has left), and End now, which is an abandon due now. Max stops a single call, his own or an agent's, with `{"Call": ["<call>", "Abandon"]}`. Pausing is a different control: a paused task keeps its work and carries on when resumed.
 
 ## Real output
 
