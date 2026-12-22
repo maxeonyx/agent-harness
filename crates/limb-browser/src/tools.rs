@@ -32,6 +32,7 @@ pub fn tools() -> Vec<Tool> {
     let element = json!({ "type": "string", "description": "A ref (`@12`) or a CSS selector." });
     let script = json!({ "type": "string", "description": "An expression, or statements that `return`. May `await`." });
     let accept = json!({ "type": ["boolean", "string"], "description": "Accept what the page then asks (`confirm`), or answer it with this text (`prompt`). `false` expects to dismiss it. Without this it is dismissed, and the call fails saying what was asked." });
+    let as_click = json!({ "type": ["boolean", "string"], "description": "As `click`'s." });
     let tab = |properties: Json| {
         let mut all = json!({ "tab": { "type": "string" } });
         for (name, property) in properties.as_object().into_iter().flatten() {
@@ -74,7 +75,7 @@ dialog, if one is open. A ref is that very element until the page loads again.",
             GOTO,
             TEXT,
             "Go to a URL in a tab, and wait for the page to load.",
-            tab(json!({ "url": { "type": "string" }, "accept": accept })),
+            tab(json!({ "url": { "type": "string" }, "accept": as_click })),
             &["tab", "url"],
         ),
         acts(
@@ -108,7 +109,7 @@ disabled is refused with nothing clicked, and so is a selector that several visi
             PRESS,
             TEXT,
             "Press a key in whatever has focus: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Backspace`, or one character.",
-            tab(json!({ "key": { "type": "string" }, "accept": accept })),
+            tab(json!({ "key": { "type": "string" }, "accept": as_click })),
             &["tab", "key"],
         ),
         acts(

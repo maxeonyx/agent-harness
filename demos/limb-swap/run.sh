@@ -58,14 +58,15 @@ before=$(limb)
 echo "limb pid $before, exe $(readlink "/proc/$before/exe")"
 
 drive up --roles "$dir/roles" --limbs "$dir/B" >/dev/null
-for _ in $(seq 50); do
-  [[ $(readlink "/proc/$before/exe" 2>/dev/null) == "$dir/B/"* ]] && break
+log=$(echo "$repo/.drive.ignore/limb-swap/state/harness/limbs"/*/log)
+for _ in $(seq 300); do
+  grep -q 'harness-limb: moved from' "$log" && break
   sleep 0.2
 done
 after=$(limb)
 echo "after the relaunch: limb pid $after, exe $(readlink "/proc/$after/exe")"
 [[ $before == "$after" ]] || { echo "the limb's pid changed"; exit 1; }
-grep 'harness-limb:' "$repo/.drive.ignore/limb-swap/state/harness/limbs"/*/log
+grep 'harness-limb:' "$log"
 
 drive say "$chat" "$(
   cat <<'EOF'
