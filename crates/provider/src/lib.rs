@@ -40,10 +40,7 @@
 //! the identity string [`IDENTITY`] as `system[0]` (the root's, checked
 //! here, because a root without it is refused with a fake 429), and a
 //! system prompt free of a fingerprinted sentence (the root's author's to
-//! keep). Every response's billing claim is checked: anything but a plan
-//! window is reported as off the plan, and ends the request as a failure
-//! before its body is read. A 429 whose
-//! unified status is `rejected` is the plan's limit, ending
+//! keep). A 429 whose unified status is `rejected` is the plan's limit, ending
 //! [`harness_core::model_call::Ending::Limited`] until its reset; any other
 //! refusal is a failure of that request. A request with no login to send it
 //! on, or refused with 401 even after a refresh, which signs the login out,
@@ -151,13 +148,13 @@ pub fn with_effort(params: &[u8], effort: Effort) -> Option<Vec<u8>> {
     serde_json::to_vec(&params).ok()
 }
 
-/// How many tokens a model's context holds: 1M for the current Opus and
-/// Sonnet models without a beta, 200k for Haiku.
+/// How many tokens a model's context holds, as the provider's model list
+/// gives it (`max_input_tokens`): 200k for the 4.5 models, 1M for every later
+/// one.
 pub fn context_window(model: &str) -> u64 {
-    if model.contains("haiku") {
-        200_000
-    } else {
-        1_000_000
+    match model.contains("-4-5") {
+        true => 200_000,
+        false => 1_000_000,
     }
 }
 
