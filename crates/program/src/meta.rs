@@ -545,10 +545,11 @@ fn instant(text: &str) -> Result<Timestamp, String> {
         None => {
             let (clock, offset) = rest.split_at(rest.rfind(['+', '-']).ok_or_else(bad)?);
             let sign = if offset.starts_with('-') { -1 } else { 1 };
-            let (h, m) = match offset[1..].split_once(':') {
+            let offset = &offset[1..];
+            let unmarked = offset.split_at_checked(2).filter(|(_, m)| !m.is_empty());
+            let (h, m) = match offset.split_once(':').or(unmarked) {
                 Some((h, m)) => (num(h), num(m)),
-                None if offset.len() == 5 => (num(&offset[1..3]), num(&offset[3..])),
-                None => (num(&offset[1..]), Some(0)),
+                None => (num(offset), Some(0)),
             };
             (clock, sign * (h.ok_or_else(bad)? * 60 + m.ok_or_else(bad)?))
         }

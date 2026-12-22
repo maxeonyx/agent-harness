@@ -133,17 +133,17 @@ impl Program {
         runtime.set_host_promise_rejection_tracker(Some(Box::new({
             let shared = shared.clone();
             move |ctx, promise, why, handled| {
-                let mut shared = shared.borrow_mut();
                 if !handled {
+                    // Reading why it failed may run the program's own code.
                     let why = match Exception::from_value(why.clone()) {
                         Ok(thrown) => thrown.to_string(),
                         Err(_) => to_json(&ctx, why).map_or_else(|e| e, |j| j.to_string()),
                     };
-                    shared.uncaught.push((Persistent::save(&ctx, promise), why));
+                    let uncaught = (Persistent::save(&ctx, promise), why);
+                    shared.borrow_mut().uncaught.push(uncaught);
                     return;
                 }
-                shared
-                    .uncaught
+                (shared.borrow_mut().uncaught)
                     .retain(|(p, _)| p.clone().restore(&ctx).is_ok_and(|p| p != promise));
             }
         })));

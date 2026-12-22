@@ -90,7 +90,8 @@ fn eval<'js>(
         globals.set(*name, js).map_err(|e| e.to_string())?;
     }
     let log = Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<Value<'js>>| {
-        printed.borrow_mut().push(line(&ctx, args));
+        let line = line(&ctx, args);
+        printed.borrow_mut().push(line);
     })
     .map_err(|e| e.to_string())?;
     let console = rquickjs::Object::new(ctx.clone()).map_err(|e| e.to_string())?;
