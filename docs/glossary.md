@@ -13,7 +13,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Domain | A sphere of Max's obligations (home, work) with one attention: its own brain, queue, priority document and data. | Not built. |
 | Area | A mode of Max's life within a domain (hobby programming, life admin, Kibra's study), with a main agent that owns its work. | Not built. |
 | Tool set | A named set of tools and the instructions for using them, offered by a limb and held by roles: currently `workspace` (a shell and files in the working directory), `config` (Max's own instructions and skills), `web`, `meta`, `max` (the tools and instructions of a task facing Max), `browser`. A kind can have instances, each bound to one thing: `browser:max` and `browser:kibra` are the browser tools in Max's and Kibra's profiles of his Edge, and a role holds at most one of a kind. | `limb::ToolSet`, offered by a limb as a `limb::Offer`; `harness_limb::ToolSet` runs one; an instance's kind is `limb::kind`. |
-| Build | One compiled version of the harness, named by the hash of its executable. A supervisor starts a new build beside the old and rolls back if it fails. | `build::BuildId`, `crates/limb-machine/src/relaunch.rs` |
+| Build | One compiled version of the harness, named by the hash of its executable. | `build::BuildId` |
 | Program | Everything a session's behaviour depends on that can change under it: how its records fold, its policy, how its requests are written. No I/O, so it can later load as WASM. | `crates/program` |
 
 ## Data
@@ -42,7 +42,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Chat | An agent Max started or opened: user-facing. It waits on him whenever its turn ends, and only he says it is done, in words its agent marks with `done`. | `task::Mode::UserFacing`; `task::TaskEvent::Close`; `state::Waiting::Max` |
 | Request | One call to the model. | `model_call::ModelCall` |
 | Call | One tool call. | `call::Call` |
-| Scope | The set of tasks a spawn starts. In a foreground spawn the parent makes no further decision until every result is in; in a background spawn it carries on and joins later. | Partly: `task::Scope`, owned by its spawn call; every spawn is foreground. |
+| Scope | The set of tasks a spawn starts. In a foreground spawn the parent makes no further decision until every result is in; in a background spawn it carries on and joins later. | `task::Scope`, owned by its spawn call |
 | Message, watch | The two relationships between tasks that own nothing. A message is words delivered to a live task. A watch wakes a task when work it doesn't own settles or is abandoned; one that would close a circle of waits is refused. | A message is `message::Message`; a watch is not built. |
 | Hold | Using a resource (a clone, a tab, a dev server) without owning it; the resource is cleaned up after its last holder ends. | Not built. |
 | Fork | A child agent that starts from its parent's context, sharing its cache, and returns a summary. | `task::Origin::Fork` |
@@ -89,7 +89,6 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 |---|---|
 | Structure | One of the six building blocks (S1 to S6): the substrate, the task tree, contexts as values, roles, agents and limbs, replicas and versions, Max's attention. Every requirement should be an instance of one. |
 | Milestone, rung | A step in the plan, A to F, named by what Max can do when it lands. B to F are rungs: one structure each, built with full discipline. A is the feature track, built fast on what exists. |
-| Spine | The work that moved `main` onto the substrate: milestone B. Not a part of the running system. |
 | Spike | A branch that tests one thesis against a few aspects and is never merged; its result carries what it learned. |
 | Advocate | The `max-advocate` agent: answers as Max would when he is away, from its model of him. |
 | Orchestrator, designer, engineer | This project's agent roles; [`AGENTS.md`](../AGENTS.md#how-the-work-runs) says what each does. |

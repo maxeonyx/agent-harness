@@ -200,9 +200,7 @@
 //!   a slow link or a relink sends nothing twice. No view reads the clock:
 //!   what changes with time alone (a limit lifting, a reading going stale)
 //!   is stated as the instant it changes, and whoever shows or acts on it
-//!   wakes then, on the brain's clock. None of this is built yet: every tab
-//!   is sent every row and every stream, and the rows read the clock
-//!   (`docs/fast-page.md`).
+//!   wakes then, on the brain's clock (`docs/fast-page.md`).
 //!
 //! # Lifecycle of a task
 //!
@@ -379,7 +377,8 @@
 //!
 //! # Provisional
 //!
-//! Each of these is marked where it lives and is Max's to decide:
+//! How it behaves today where Max hasn't ruled; what is open for him is in
+//! `docs/plan.md`:
 //!
 //! - Acting in a finished chat: Max's calls there are accepted and ride
 //!   into a resume of it; his words to it are refused, and the face resumes
@@ -414,12 +413,6 @@
 //!   lingers, told once
 //!   ([`delivery::Prompt::Lingering`]), and decides whether to `wait` for
 //!   the work, stop it, or pass it up ([`call::CallEvent::Passed`]).
-//! - Where role files live (shared with Claude Code's `.claude/agents/`
-//!   during the transition, or the harness's own), and whether the
-//!   orchestrator becomes a meta role, holding only the brain's tool sets
-//!   ([`role::Role`]).
-//! - No tool is given to every agent implicitly; each comes from a tool set
-//!   its role holds.
 //! - Max's calls to the brain only read (the plan's usage), so one an
 //!   earlier brain was running is run again; an agent's call acts on the
 //!   harness, so it is run once, with its effects. The fold tells them
