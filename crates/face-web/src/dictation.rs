@@ -32,9 +32,10 @@
 //! `TranscriptInterim`) frames carrying the full text; and after
 //! `CloseStream`, once the text is final, `TranscriptEndpoint` if there are
 //! any words, then always `{"type":"TranscriptStreamEnd","outcome":"ok" or
-//! "empty","complete":true}` and a close. It measured the first words about 0.4 s after connecting and the final text
-//! about 0.6 s after `CloseStream`, with no server limit in 12 minutes of
-//! audio sent in real time. Audio sent faster than real time is transcribed
+//! "empty","complete":true}` and a close. It measured the first words about
+//! 0.4 s after connecting and the final text about 0.6 s after
+//! `CloseStream`, with no server limit in 12 minutes of audio sent in real
+//! time. Audio sent faster than real time is transcribed
 //! behind the upload, at about 25 times real time: 5 minutes sent as fast as
 //! the relay reads it was final 13 s later. Longer sessions and idle sockets
 //! are untested.

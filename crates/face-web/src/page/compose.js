@@ -560,9 +560,11 @@ function press() {
 // brain's log, so what he saw can be read there whole.
 let unsay = 0;
 export const say = (text, bad) => {
+  const s = $(".status", compose);
+  // Progress, which only a hover shows, doesn't hide what went wrong.
+  if (text && !bad && s?.classList.contains("bad")) return;
   clearTimeout(unsay);
   if (bad) report("showing Max", text);
-  const s = $(".status", compose);
   if (!s) return;
   s.textContent = bad ? text : ""; s.title = text; s.className = `status${bad ? " bad" : ""}`;
   if (bad) unsay = setTimeout(() => say(""), 10000);
