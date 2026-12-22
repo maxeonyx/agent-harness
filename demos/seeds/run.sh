@@ -23,6 +23,8 @@
 # 6. `harness-brain --audit`, beside the brain as it goes on committing,
 #    says its state is what its records give. With the seed's row made to
 #    claim a record its file doesn't hold, it says what differs, and fails.
+#    Of a copy whose newest record can't be read, it says that the record is
+#    skipped, which is not a difference, and fails in another way.
 # 7. The newest seed's file is damaged: the gate says so and passes, folding every
 #    record, where a relaunch would otherwise be refused for a cache.
 # 8. The disk is full as the first of two commands ends, and the brain is
@@ -140,13 +142,26 @@ grep '^fold:' "$at/brain.log" | tail -1 | grep -Eq "from the seed at [0-9]+, fol
 (($(find "$seeds" -type f | wc -l) == 1)) || fail "seeds it replaced are still on disk"
 
 echo "== 6. an audit beside the running brain"
-audit() { "$(dirname "$(drive bin act)")/harness-brain" --audit "$at/brain.sqlite" 2>&1; }
+audit() { "$(cat "$at/bin")/harness-brain" --audit "$at/brain.sqlite" 2>&1; }
 drive say "$chat" "slow 20 long 30" >/dev/null
 from=$(head)
 audit | tee "$at/audit"
 grep -q "^equal: the seed at " "$at/audit" || fail "the audit found a difference, or compared nothing"
 drive settle "$chat" >/dev/null
 echo "records $from to $(head) committed meanwhile"
+copy=$PWD/$at/copy
+mkdir "$copy"
+python3 -c 'import sqlite3, sys
+sqlite3.connect(sys.argv[1]).execute("VACUUM INTO ?", sys.argv[2:])
+db = sqlite3.connect(sys.argv[2])
+newest, = db.execute("SELECT max(n) FROM record WHERE replica = (SELECT replica FROM meta)").fetchone()
+db.execute("UPDATE record SET vals = ?, record = json_set(record, ?, json(?)) WHERE replica = (SELECT replica FROM meta) AND n = ?",
+           (b"", "$.what", "{\"Said\": 1}", newest))
+db.commit()' "$at/brain.sqlite" "$copy/brain.sqlite"
+cp -r "$seeds" "$copy/"
+exit=0
+"$(cat "$at/bin")/harness-brain" --audit "$copy/brain.sqlite" | tee "$at/audit" || exit=$?
+[[ $exit == 2 ]] && grep -q "^skipped: " "$at/audit" || fail "the audit exits $exit on a record it skips"
 python3 -c 'import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.execute("UPDATE seed SET n = ?", sys.argv[2:])

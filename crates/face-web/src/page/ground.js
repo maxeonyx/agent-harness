@@ -1,7 +1,7 @@
-import { $, ahead, el, fail, logEl, panel, scrollEl } from "./base.js";
+import { fail, logEl, panel, scrollEl } from "./base.js";
 import { paint, paints } from "./painter.js";
 import { measured } from "./health.js";
-import { hash, load, paintedInks, veilStyle, wear } from "./theme.js";
+import { load, paintedInks, veilStyle, wear } from "./theme.js";
 
 // ─── The chat window's ground: its task's painting, behind whatever it shows ───
 // A task with a look wears its theme over the whole card (theme.js `wear`, on
@@ -9,9 +9,9 @@ import { hash, load, paintedInks, veilStyle, wear } from "./theme.js";
 // page's thread (painter.js), and set as the background of the card's body, the
 // window between its header and its reply box, which holds still while the
 // chat, and any page in it, scroll over it. The window is as wide as the chat's
-// pane and as tall as the body, however short the chat in it. Every block of
-// text in the window stands on a veil (card.css) that keeps its ink at its bar
-// over the painting. Nothing here knows what the window shows: plain messages,
+// pane and as tall as the body, however short the chat in it. The text in the
+// window stands on a veil (card.css) that keeps its ink at its bar over the
+// painting. Nothing here knows what the window shows: plain messages,
 // a page, or both. Until its painting lands, or when painting it fails, or in a
 // browser that can't paint (painter.js `paints`), the window stands on its
 // theme's plain paper, or the same task's painting for the size before: never
@@ -28,9 +28,6 @@ let worn = null, wornLook = "null", dressing = 0;
 let set = [];
 // Those it set for the painting, each with the value it covered, put back when the painting goes.
 const drawn = new Map();
-// The soft veils' strength down the window, as keyframes (theme.js `veilStyle`).
-const frames = el("style");
-document.head.append(frames);
 // The window last painted for. The same width with less height is a phone's
 // keyboard coming up (the window resizes its content): the painting keeps its
 // height, its foot under the keyboard, rather than recompose.
@@ -83,7 +80,7 @@ async function dress(t) {
       const t0 = performance.now(), { theme: name, ...who } = t.look;
       const r = await paint({ theme: name, who, w: W, h: V, dpr, column, derive: "veil" });
       const yours = getComputedStyle(document.documentElement).getPropertyValue("--yours").trim();
-      g.style = veilStyle({ palette: p, ...r.derived, column, yours, name: `soft-${hash(key)}` });
+      g.style = veilStyle({ palette: p, ...r.derived, column, yours });
       g.url = URL.createObjectURL(r.blob);
       measured(`ground ${name} ${W}x${V}@${dpr} ${r.painted ? `painted, ${Math.round(r.ms)} ms in the worker` : "kept"}`, t0);
     })().catch((e) => { grounds.delete(key); fail(`painting ${t.name}'s ground (${t.look.theme}, ${W}x${V} at ${dpr}x), so its window stands on plain paper`, e); });
@@ -97,11 +94,8 @@ async function dress(t) {
   await g.ready;
   if (mine !== dressing) return;
   if (!g.url) return bare();
-  drawVar("--win-w", `${W}px`);
-  for (const [k, v] of Object.entries(g.style.vars)) drawVar(k, v);
-  frames.textContent = g.style.frames;
-  winEl.style.backgroundImage = `url(${g.url})`;
-  winEl.style.backgroundSize = `${W}px ${V}px`;
+  const ground = { "--ground": `url(${g.url})`, "--win-w": `${W}px`, "--win-h": `${V}px`, ...g.style };
+  for (const [k, v] of Object.entries(ground)) drawVar(k, v);
   panel.classList.add("painted");
 }
 // How far right of `outer` its descendant `inner` lies, as laid out: a card
@@ -123,9 +117,6 @@ function bare() {
   for (const [k, was] of drawn) if (was) panel.style.setProperty(k, was); else panel.style.removeProperty(k);
   drawn.clear();
   panel.classList.remove("painted");
-  winEl.style.removeProperty("background-image");
-  winEl.style.removeProperty("background-size");
-  frames.textContent = "";
 }
 function undress() {
   bare();
@@ -143,20 +134,3 @@ const settles = new ResizeObserver(() => {
 });
 settles.observe(scrollEl);
 settles.observe(winEl);
-// Only the blocks of the window within `ahead` screens of the view run their
-// soft veil's view timeline; the rest are `far` (card.css), so what moving
-// the log costs stays that of a few screens, however long the log grows. The
-// browser says which are near, out to `ahead` screens either side of the
-// view, for the log's blocks and the page's. A block is born near, and is
-// marked once the browser has first seen it.
-const near = new IntersectionObserver((seen) => { for (const e of seen) e.target.classList.toggle("far", !e.isIntersecting); },
-  { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
-for (const holder of [logEl, $(".sheet", panel)]) {
-  for (const b of holder.children) near.observe(b);
-  new MutationObserver((changes) => {
-    for (const c of changes) {
-      for (const b of c.addedNodes) if (b.nodeType === Node.ELEMENT_NODE) near.observe(b);
-      for (const b of c.removedNodes) if (b.nodeType === Node.ELEMENT_NODE) near.unobserve(b);
-    }
-  }).observe(holder, { childList: true });
-}

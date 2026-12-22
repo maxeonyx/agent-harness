@@ -38,14 +38,9 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// What compiles in more than a package's own files.
-const READS: [&str; 5] = [
-    "include!(",
-    "include_str!(",
-    "include_bytes!(",
-    "env!(",
-    "#[path",
-];
+/// The macros that compile in more than a package's own files; `env` also
+/// ends `option_env`'s name.
+const READS: [&str; 4] = ["include", "include_str", "include_bytes", "env"];
 
 /// The digest, as 64 lowercase hex digits, of what the workspace packages
 /// named `packages` are compiled from (the crate docs say what), for the
@@ -121,8 +116,7 @@ pub fn digest(packages: &[&str]) -> Result<String, String> {
             put(&files.len().to_le_bytes());
             for (relative, bytes) in files {
                 if relative.ends_with(".rs")
-                    && let Some(read) = (READS.iter())
-                        .find(|read| bytes.windows(read.len()).any(|at| at == read.as_bytes()))
+                    && let Some(read) = reads(&String::from_utf8_lossy(&bytes))
                 {
                     return Err(format!(
                         "{key}/{relative} has `{read}`, which can compile in what this digest does not hold"
@@ -135,6 +129,29 @@ pub fn digest(packages: &[&str]) -> Result<String, String> {
         }
     }
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// What in `source` can compile in more than a package's own files: one of
+/// [`READS`] called, with any brackets, or a module's `path` attribute. It
+/// matches text, so it finds one in a comment or a string too, and a `path`
+/// set to a string anywhere.
+fn reads(source: &str) -> Option<String> {
+    let after = |word: &str, mark: char, then: fn(&str) -> bool| {
+        source.match_indices(word).any(|(at, _)| {
+            let rest = source[at + word.len()..].trim_start();
+            rest.strip_prefix(mark)
+                .is_some_and(|rest| then(rest.trim_start()))
+        })
+    };
+    let called = READS.iter().find(|name| after(name, '!', |_| true));
+    let path = || {
+        after("path", '=', |to| {
+            ["\"", "r\"", "r#"].iter().any(|s| to.starts_with(s))
+        })
+    };
+    called
+        .map(|name| format!("{name}!"))
+        .or_else(|| path().then(|| "path = \"..\"".to_owned()))
 }
 
 /// Each package some are compiled from, by its key (a path package's

@@ -298,12 +298,13 @@ export function holdOn(colour, ground, k) {
 }
 // The tones the window marks with, held against its veil (`veil`, pageVeil's): each figure tone
 // (a done or failed state, a figure's nodes) and Max's own (`yours`, the language's) at 3:1, as marks,
-// and the accent, which sets links and the working state, at 4.5:1, as text, on code's box in a
+// and the accent, which sets links and the working state, at 4.5:1 and a little over for
+// the rounding of what is drawn, as text, on code's box in a
 // sentence (veilOf's CHIP), since a link is often a file's name set as code. Every pixel under a
 // block is at least as far from the inks as the veil's colour, so a tone that holds against it holds
 // over the whole block. As CSS custom properties: { "fig-1": colour, ..., accent, yours }.
 export function pageTones(p, veil, yours) {
-  const out = { accent: holdOn(p.accent, mix(veil.colour, p.ink, CHIP), 4.5), yours: holdOn(yours, veil.colour, 3) };
+  const out = { accent: holdOn(p.accent, mix(veil.colour, p.ink, CHIP), 4.55), yours: holdOn(yours, veil.colour, 3) };
   p.figure.forEach((c, i) => (out[`fig-${i + 1}`] = holdOn(c, veil.colour, 3)));
   return out;
 }
@@ -325,32 +326,32 @@ export function codeTones(p, root) {
 }
 // How far the soft veil goes toward the veil's colour (0: the clamp alone).
 const SOFT = 0.85;
-// Everything the window sets for its blocks' veils over a painting (card.css reads it), so the face and
-// theme-check draw the same thing: the veil at the painting's own hue where the text runs; where it
-// starts and how far it fades (`--veil-l`, the column's distance from the window's left; `--veil-g`,
-// the gutter it fades across, none under GUTTER, where it runs off the window's edges instead); the
-// marks' tones held against it; and the soft veil under it, a screen (or multiply) toward the same
+// Everything the window sets for its veils over a painting (card.css reads it), so the face and
+// theme-check draw the same thing: the veil at the painting's own hue where the text runs; the
+// gutter it fades across (`--veil-g`, none under GUTTER, where it runs off the window's edges instead);
+// the marks' tones held against it; and the soft veil under it, a screen (or multiply) toward the same
 // colour that lifts the painting's darks (or dims its lights) most of the way while keeping their
-// texture. The soft veil shows only where it has something to keep: a block's place in the window as
-// it scrolls (its view timeline, run by the compositor) sets its strength, from how much of the
-// painting at that height the clamp would flatten, as keyframes named `name`. A property of the
+// texture. The soft veil shows only where it has something to keep: `--veil-rows` is its strength down
+// the window, from how much of the painting at each height the clamp would flatten. A property of the
 // painting and the window, never of the page. `tint` and `rows` are what veilFacts read from the
-// painting; `column` is in CSS px; `yours` is the language's tone for Max. Returns { vars, frames }.
-export function veilStyle({ palette: p, tint, rows, column, yours, name }) {
+// painting; `column` is in CSS px; `yours` is the language's tone for Max. Returns the properties.
+export function veilStyle({ palette: p, tint, rows, column, yours }) {
   const veil = pageVeil(p, tint), lighten = veil.blend === "lighten";
   const vars = {
-    "--veil-l": `${column.x}px`, "--veil-g": `${column.x >= GUTTER ? column.x : 0}px`,
+    "--veil-g": `${column.x >= GUTTER ? column.x : 0}px`,
     "--veil": veil.colour, "--veil-blend": veil.blend,
     "--veil-soft": mix(lighten ? "#000000" : "#ffffff", veil.colour, SOFT), "--veil-soft-blend": lighten ? "screen" : "multiply",
-    "--soft-frames": name,
+    "--veil-rows": `linear-gradient(${strengths(rows).join(", ")})`,
   };
   for (const [k, c] of Object.entries(pageTones(p, veil, yours))) vars[`--${k}`] = c;
-  const n = rows.length, frames = [];
-  for (let i = 0; i <= 20; i++) {
-    const r = Math.round((1 - i / 20) * (n - 1)), near = rows.slice(Math.max(0, r - 2), r + 3);
-    frames.push(`${i * 5}% { opacity: ${Math.min(1, 1.6 * Math.max(...near)).toFixed(2)} }`);
-  }
-  return { vars, frames: `@keyframes ${name} { ${frames.join(" ")} }` };
+  return vars;
+}
+// The soft veil's strength down the window, as a mask's stops.
+function strengths(rows) {
+  return Array.from({ length: 21 }, (_, i) => {
+    const r = Math.round(i / 20 * (rows.length - 1)), near = rows.slice(Math.max(0, r - 2), r + 3);
+    return `rgb(0 0 0 / ${Math.min(1, 1.6 * Math.max(...near)).toFixed(2)}) ${i * 5}%`;
+  });
 }
 // What the veils need to know of a painting, read where it was painted (paint-worker.js): its mean
 // colour down the text's column (`tint`), and row by row the share the veil at that tint would flatten

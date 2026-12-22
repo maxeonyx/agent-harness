@@ -104,19 +104,11 @@ probe() {
   if [ -n "$press" ]; then signals; fi
 }
 
-# Say $1 to the holder, as from $2 (default this probe); fails if there is
-# none or the brain doesn't take it. The timeout keeps a stalled brain from
-# holding up the next probes.
+# Say $1 to the holder; fails if there is none or the brain doesn't take it.
+# The timeout keeps a stalled brain from holding up the next probes.
 say() {
   [ -n "${UPTIME_WAKE:-}" ] || return 1
-  local from=${2:-dev/uptime-probe} status=0
-  timeout 10 "$(act)" "$(port)" notice "$UPTIME_WAKE" "$from" "$1" >/dev/null 2>&1 || status=$?
-  # A build from before `notice`, which a rollback may bring, says how it is used.
-  if ((status == 2)); then
-    timeout 10 "$(act)" "$(port)" say "$UPTIME_WAKE" "From $from, not Max: $1" >/dev/null 2>&1
-  else
-    return "$status"
-  fi
+  timeout 10 "$(act)" "$(port)" notice "$UPTIME_WAKE" dev/uptime-probe "$1" >/dev/null 2>&1
 }
 
 # Wake the holder with the failing run, unless it was woken in the last 24 h.

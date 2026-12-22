@@ -548,14 +548,17 @@ async function panAway(S) {
 }
 
 // One drag of the map by dx, dy, from a point of the map's background
-// where it can go that far, then the glide's end.
+// where it can go that far. It rests before it lets go, so the map stays
+// where it was dragged: let go while moving, it coasts on, the further the
+// faster the machine sent the moves.
 async function drag(S, dx, dy) {
   const mouse = (type, x, y) => S("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
   const [x, y] = await evaluate(S, `(() => { const ok = (v, d, m) => v + d > 5 && v + d < m - 5; for (let y = 20; y < innerHeight - 20; y += 40) for (let x = 20; x < innerWidth - 20; x += 40) { const e = document.elementFromPoint(x, y); if (ok(x, ${dx}, innerWidth) && ok(y, ${dy}, innerHeight) && e && e.closest('#map') && !e.closest('.node, #panel, .offscreen, a, button')) return [x, y]; } return [innerWidth / 2, innerHeight / 2]; })()`);
   await mouse("mousePressed", x, y);
   for (let k = 1; k <= 10; k++) await mouse("mouseMoved", x + (k * dx) / 10, y + (k * dy) / 10);
+  await wait(300);
   await mouse("mouseReleased", x + dx, y + dy);
-  await wait(1500);
+  await wait(300);
 }
 
 // The map dragged until the streamers' nodes are as near the middle of the
@@ -564,6 +567,7 @@ async function drag(S, dx, dy) {
 async function panTo(S, ids) {
   const sel = JSON.stringify(ids.map((id) => `#nodes .node[href="#${id}"]`).join(", "));
   const middle = `(() => { const r = [...document.querySelectorAll(${sel})].map((n) => n.getBoundingClientRect()); if (!r.length) return [0, 0]; const x = (Math.min(...r.map((q) => q.left)) + Math.max(...r.map((q) => q.right))) / 2, y = (Math.min(...r.map((q) => q.top)) + Math.max(...r.map((q) => q.bottom))) / 2; return [innerWidth / 2 - x, innerHeight / 2 - y]; })()`;
+  await until(S, `document.querySelector(${sel}) !== null`, 60);
   for (let i = 0; i < 20; i++) {
     const [dx, dy] = (await evaluate(S, middle)).map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
     if (Math.hypot(dx, dy) < 20) break;

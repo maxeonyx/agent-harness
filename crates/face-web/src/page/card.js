@@ -138,7 +138,7 @@ async function arrive(flown) {
 // The next piece of card `c`. One that throws costs only itself.
 function build(c) {
   const [what, draw, failed] = c.todo.shift();
-  try { draw(); } catch (e) { fail(`building a card's ${what}`, e); failed?.(); }
+  try { staged("building the card", draw); } catch (e) { fail(`building a card's ${what}`, e); failed?.(); }
 }
 // The card, if a cut flight left it part-way, on to where it was going.
 async function finish() {
