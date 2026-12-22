@@ -72,13 +72,15 @@ async function dress(t) {
     g.ready = (async () => {
       // Once the window has been laid out, so its column reads without forcing a layout mid-render.
       await new Promise((ok) => requestAnimationFrame(() => setTimeout(ok)));
-      // A card closed meanwhile has no window to measure: painted when it opens again.
-      if (!winEl.offsetWidth) { grounds.delete(key); return; }
+      // A card closed meanwhile has no window to measure, and one he has left for another is not what
+      // he waits for: painted when it opens again.
+      if (!winEl.offsetWidth || worn.t.id !== t.id) { grounds.delete(key); return; }
       // The text column: the log's, whatever is in it.
       const s = getComputedStyle(logEl), pl = parseFloat(s.paddingLeft), pr = parseFloat(s.paddingRight);
       const column = { x: leftIn(logEl, winEl) + pl, w: logEl.clientWidth - pl - pr };
       const t0 = performance.now(), { theme: name, ...who } = t.look;
       const r = await paint({ theme: name, who, w: W, h: V, dpr, column, derive: "veil" });
+      if (!r) { grounds.delete(key); return; }
       const yours = getComputedStyle(document.documentElement).getPropertyValue("--yours").trim();
       g.style = veilStyle({ palette: p, ...r.derived, column, yours });
       g.url = URL.createObjectURL(r.blob);

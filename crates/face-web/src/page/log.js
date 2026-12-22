@@ -2,6 +2,7 @@ import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens
 import { act, can } from "./tab.js";
 import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy } from "./map.js";
 import { chipDot, dress, trouble } from "./draw.js";
+import { flight } from "./camera.js";
 import { go } from "./card.js";
 import { dictate, editMessage, micOn, modelName, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
@@ -195,26 +196,30 @@ function gap(of, from, to, px) {
   theLog().inSight.observe(g.el);
   return g;
 }
-// The gap of context `of` nearest the view, within NEAR screens; none if
-// none is.
+// The gap of context `of` nearest the view, within NEAR screens, and how
+// `far` out of it that is; none if none is.
 function nearestGap(of) {
   const v = scrollEl.getBoundingClientRect();
-  let best = null, least = NEAR * v.height;
+  let best = null, far = NEAR * v.height;
   for (const p of of.parts) {
     if (!p.el) continue;
-    const r = p.el.getBoundingClientRect(), far = Math.max(0, r.top - v.bottom, v.top - r.bottom);
-    if (far <= least) { best = p; least = far; }
+    const r = p.el.getBoundingClientRect(), off = Math.max(0, r.top - v.bottom, v.top - r.bottom);
+    if (off <= far) { best = p; far = off; }
   }
-  return best;
+  return best && { g: best, far };
 }
 // Context `of`'s gaps near the view read, one page at a time, nearest
-// first, until none is near.
+// first, until none is near. One he can't see waits for a card in flight to
+// land: drawing it would only hold up what moves.
 async function fill(of) {
   const s = theLog();
   if (of.busy) return;
   of.busy = true;
   try {
-    for (let g; logState === s && (g = nearestGap(of)); ) if (!await readInto(s, g)) break;
+    for (let n; logState === s && (n = nearestGap(of)); ) {
+      if (n.far > 0 && flight) await flight.landed;
+      else if (!await readInto(s, n.g)) break;
+    }
   } finally { of.busy = false; }
 }
 // The page beside gap `g` that is nearest the view: after the page above

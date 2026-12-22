@@ -7,8 +7,11 @@
 // pixels ("veil": theme.js veilFacts), or null. It resolves to { blob, derived, painted, script, ms }:
 // the picture as a PNG, what was derived, whether it was painted now (false: kept from before), and
 // for one painted now, its script's time and its time settled, in ms. It rejects when the painting
-// fails, or the worker does, which takes every job still waiting with it; the next job starts a new
-// worker. A worker holds its own heap and its canvases, so it ends once no job has waited for IDLE ms:
+// fails, the worker does, or it isn't done in DEADLINE ms, which ends the worker, and the next job
+// starts a new one. The worker has one job at a time. A picture is wanted for the window Max is on, so
+// one job waits behind it, the latest: a job it takes the place of resolves to null, never painted.
+// DEADLINE only frees a worker that will never answer, so it is far past any painting on a busy
+// machine. A worker holds its own heap and its canvases, so it ends once no job has waited for IDLE ms:
 // long enough that a card opening, resizing or flying paints on one worker, short enough that the
 // map, which paints nothing, runs none.
 //
@@ -16,35 +19,47 @@
 // `paints` is false, said once on the console, and its windows stand on their themes' plain paper.
 export const paints = canPaint();
 
-let worker = null, next = 0, idle = null;
-const waiting = new Map(), IDLE = 2000;
+let worker = null, idle = null, inHand = null, waiting = null;
+const IDLE = 2000, DEADLINE = 30000;
 
 export function paint(job) {
   if (!paints) return Promise.reject(new Error("this browser can't paint grounds: no module workers, or no OffscreenCanvas"));
-  clearTimeout(idle);
-  worker ??= start();
-  const id = ++next, w = worker;
   return new Promise((ok, no) => {
-    waiting.set(id, { ok, no, w });
-    w.postMessage({ id, job });
+    waiting?.ok(null);
+    waiting = { job, ok, no };
+    if (!inHand) next();
   });
+}
+// The worker on to the job that waits, or, with none for IDLE ms, ended.
+function next() {
+  clearTimeout(idle);
+  inHand = waiting;
+  waiting = null;
+  if (!inHand) { if (worker) idle = setTimeout(end, IDLE); return; }
+  worker ??= start();
+  inHand.late = setTimeout(() => die(`the painting wasn't done in ${DEADLINE / 1000} s`), DEADLINE);
+  worker.postMessage(inHand.job);
+}
+function end() { worker.terminate(); worker = null; }
+// The job in hand done with, as `answer` tells it, and the next begun.
+function done(answer) {
+  const was = inHand;
+  clearTimeout(was?.late);
+  if (was) answer(was);
+  next();
+}
+function die(why) {
+  end();
+  done((job) => job.no(new Error(why)));
 }
 
 function start() {
   const w = new Worker(new URL("./paint-worker.js", import.meta.url), { type: "module" });
-  w.addEventListener("message", ({ data: { id, error, ...done } }) => {
-    const job = waiting.get(id);
-    waiting.delete(id);
-    if (error) job.no(new Error(error)); else job.ok(done);
-    if (!waiting.size) idle = setTimeout(() => { if (!waiting.size && worker === w) { w.terminate(); worker = null; } }, IDLE);
-  });
-  const die = (why) => {
-    for (const [id, job] of waiting) if (job.w === w) { waiting.delete(id); job.no(new Error(why)); }
-    w.terminate();
-    if (worker === w) worker = null;
-  };
-  w.addEventListener("error", (e) => die(e.message || "the painter's worker failed to load, or stopped"));
-  w.addEventListener("messageerror", () => die("a painting came back from the painter's worker unreadable"));
+  // One already ended has nothing more to say.
+  const on = (type, f) => w.addEventListener(type, (e) => { if (w === worker) f(e); });
+  on("message", ({ data: { error, ...picture } }) => done((job) => error ? job.no(new Error(error)) : job.ok(picture)));
+  on("error", (e) => die(e.message || "the painter's worker failed to load, or stopped"));
+  on("messageerror", () => die("a painting came back from the painter's worker unreadable"));
   return w;
 }
 
