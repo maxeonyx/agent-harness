@@ -274,6 +274,7 @@ impl Calls {
         };
         let line = (*task, backgrounded, line);
         let mut latest = lock(&self.latest);
+        latest.retain(|_, end| !hung_up(end));
         if held {
             let before = latest.get(&line).map(PipeReader::try_clone);
             return (before.and_then(Result::ok), None);
@@ -537,6 +538,17 @@ fn after(before: Option<PipeReader>, cancel: &Cancel, moving: &Cancel) -> io::Re
             return Ok(After::Ended);
         }
     }
+}
+
+/// Whether the call that `end` is the end of has ended.
+fn hung_up(end: &PipeReader) -> bool {
+    let mut poll = libc::pollfd {
+        fd: end.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: poll reads and writes the one entry it is given.
+    unsafe { libc::poll(&mut poll, 1, 0) == 1 }
 }
 
 /// Whether a call is still held to its own time limit (a command's
