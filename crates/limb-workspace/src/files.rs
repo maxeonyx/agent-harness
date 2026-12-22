@@ -74,6 +74,9 @@ const LEAD: usize = 20;
 /// base64, is 5 MB.
 const IMAGE_BUDGET: usize = 3 * 1024 * 1024;
 
+/// The largest file the tools take, since each holds the whole of it.
+const FILE_LIMIT: u64 = 256 << 20;
+
 /// A path as the tools see it: where it is, canonical, and its resource
 /// name, which is that path.
 struct Place {
@@ -280,7 +283,7 @@ impl Inner {
                 Vec::new(),
             ));
         }
-        let bytes = fs::read(&place.path).map_err(|e| format!("cannot read {shown}: {e}"))?;
+        let bytes = contents(&place.path).map_err(|e| format!("cannot read {shown}: {e}"))?;
         let observes = self.observations(&place.name, Version::Is(Digest::of(&bytes)));
         if let Some(media) = image(&bytes) {
             if bytes.len() > IMAGE_BUDGET {
@@ -337,7 +340,7 @@ impl Inner {
             let said = format!("({} names, given to its program)", names.len());
             (serde_json::json!(names), said, Vec::new())
         } else {
-            let bytes = fs::read(&place.path).map_err(|e| format!("cannot read {shown}: {e}"))?;
+            let bytes = contents(&place.path).map_err(|e| format!("cannot read {shown}: {e}"))?;
             let version = Version::Is(Digest::of(&bytes));
             if harness_pdf::is(&bytes) {
                 let pages = pdf(shown, &bytes, &input, true)?;
@@ -378,7 +381,7 @@ impl Inner {
         let place = place(root, &input.path);
         let path = &input.path;
         let _files = lock(&self.files);
-        let before = match fs::read(&place.path) {
+        let before = match contents(&place.path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("cannot read {path}: {e}")),
@@ -443,7 +446,7 @@ impl Inner {
             return Err("`edits` is empty: give at least one replacement".into());
         }
         let bytes =
-            fs::read(&place.path).map_err(|e| format!("cannot read {}: {e}", place.name))?;
+            contents(&place.path).map_err(|e| format!("cannot read {}: {e}", place.name))?;
         let current = Version::Is(Digest::of(&bytes));
         let content = String::from_utf8(bytes).map_err(|_| format!("{path} is not UTF-8 text"))?;
         let mut edited = content.clone();
@@ -665,9 +668,24 @@ fn place(root: &Path, path: &str) -> Place {
     }
 }
 
+/// What is in the file at `path`. Only a file: a pipe with no writer never
+/// opens, and a device may never end.
+fn contents(path: &Path) -> io::Result<Vec<u8>> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::other("it is not a file"));
+    }
+    if meta.len() > FILE_LIMIT {
+        let (is, most) = (meta.len() >> 20, FILE_LIMIT >> 20);
+        let why = format!("it is {is} MiB, and a file is taken only up to {most} MiB");
+        return Err(io::Error::other(why));
+    }
+    fs::read(path)
+}
+
 /// A file's version on disk.
 pub(crate) fn version(path: &Path) -> io::Result<Version> {
-    match fs::read(path) {
+    match contents(path) {
         Ok(bytes) => Ok(Version::Is(Digest::of(&bytes))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Version::Gone),
         Err(e) => Err(e),
