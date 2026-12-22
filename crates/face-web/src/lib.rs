@@ -1653,29 +1653,36 @@ const TAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tab.wasm"));
 /// The face's icon, for its web app manifest (`page/manifest.webmanifest`).
 const ICON: &[u8] = include_bytes!("icon.png");
 
-/// Serve the face over plain HTTP, a thread per connection, until the
-/// listener fails or the face is closed ([`Face::close`]); then return once
-/// every open connection has ended.
+/// Serve the face over plain HTTP, a thread per connection, until the face
+/// is closed ([`Face::close`]); then return once every open connection has
+/// ended.
 ///
 /// Only this machine may connect: anyone else reaches the face through a
 /// proxy on it. The listener a handover passes on may be bound to every
 /// interface, so this is checked for each connection.
-pub fn serve<S: Source>(face: &Face<S>, listener: TcpListener) -> io::Result<()> {
+pub fn serve<S: Source>(face: &Face<S>, listener: TcpListener) {
     thread::scope(|s| {
-        loop {
-            let (tcp, peer) = listener.accept()?;
-            if !peer.ip().is_loopback() {
-                continue;
-            }
-            s.spawn(move || {
+        // The listener may be another brain's too: it takes the rest.
+        while !face.closed.load(Ordering::SeqCst) {
+            let handle = |tcp: TcpStream| {
                 tcp.set_read_timeout(Some(Duration::from_secs(10))).ok();
                 tcp.set_write_timeout(Some(Duration::from_secs(30))).ok();
                 // A closed tab ends only this connection.
                 let _ = face.handle(tcp);
+            };
+            let taken = listener.accept().and_then(|(tcp, peer)| {
+                if peer.ip().is_loopback() {
+                    thread::Builder::new().spawn_scoped(s, move || handle(tcp))?;
+                }
+                Ok(())
             });
-            // The listener may be another brain's too: it takes the rest.
-            if face.closed.load(Ordering::SeqCst) {
-                return Ok(());
+            // Out of descriptors or threads, which passes.
+            if let Err(e) = taken {
+                let _ = writeln!(
+                    io::stderr(),
+                    "harness-brain: the face cannot take a connection: {e}"
+                );
+                thread::sleep(Duration::from_secs(1));
             }
         }
     })

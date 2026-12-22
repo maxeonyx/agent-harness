@@ -676,11 +676,7 @@ fn run() -> Result<(), Failed> {
         let port = listener.local_addr().map_or(port, |a| a.port());
         outln!("face: http://127.0.0.1:{port}");
         let face = Arc::clone(&face);
-        thread::spawn(move || {
-            if let Err(e) = harness_face_web::serve(&face, listener) {
-                errln!("harness-brain: the face stopped serving: {e}");
-            }
-        });
+        thread::spawn(move || harness_face_web::serve(&face, listener));
     };
     let listen = match &taking {
         Some(t) => gate::Listen::Inherited(t.listener.try_clone().map_err(|e| e.to_string())?),
