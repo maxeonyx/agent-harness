@@ -15,12 +15,12 @@ dir=$PWD/target/pages
 mkdir -p "$shots" "$dir"
 drive down --wipe
 drive up "${MODEL:-scripted}"
-write='tool write {"path":"page","content":"The build is green on all three clones.\n\n| Clone | Build | Time |\n| --- | --- | --- |\n| ah-pageson | green | 41 s |\n| ah-ui | green | 38 s |\n| ah-graph | green | 44 s |\n\n```mermaid\nflowchart TB\n  edit[\"write\"] --> present[\"present\"] --> max[\"Max reads, dictates\"] --> edit\n```\n\n<details><summary>The log line each build ended on</summary>\n\n```\nFinished `dev` profile in 41.2s\n```\n\n</details>"}'
+write='tool write {"path":"page:staged","content":"The build is green on all three clones.\n\n| Clone | Build | Time |\n| --- | --- | --- |\n| ah-pageson | green | 41 s |\n| ah-ui | green | 38 s |\n| ah-graph | green | 44 s |\n\n```mermaid\nflowchart TB\n  edit[\"write\"] --> present[\"present\"] --> max[\"Max reads, dictates\"] --> edit\n```\n\n<details><summary>The log line each build ended on</summary>\n\n```\nFinished `dev` profile in 41.2s\n```\n\n</details>"}'
 out=$(drive page --timeout 120 chat chat "$write
 tool present {}" reply text "The build is green on all three clones." sleep 4000 shot "$shots/written.png")
 chat=$(sed -n 's/^chat //p' <<<"$out")
 echo "$out"
-drive say "$chat" 'tool run {"program":"const text = await read({ path: \"page\" }); await write({ path: \"page\", content: text.replace(\"green on all three clones\", () => \"green on all three clones, and ah-graph is 3 s slower\") });"}
+drive say "$chat" 'tool run {"program":"const text = await read({ path: \"page:staged\" }); await write({ path: \"page:staged\", content: text.replace(\"green on all three clones\", () => \"green on all three clones, and ah-graph is 3 s slower\") });"}
 tool present {}'
 drive settle "$chat" --timeout 120
 drive page --timeout 60 open "$chat" text "ah-graph is 3 s slower" sleep 4000 shot "$shots/edited.png"

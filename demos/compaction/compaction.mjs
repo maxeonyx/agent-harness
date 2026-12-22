@@ -57,7 +57,7 @@ drive("settle", chat);
 say(chat, "Settled: the log is TOML.\nsay Noted.");
 say(chat, "I'm furious today, everything is broken.\nsay I'm sorry.");
 say(chat, `Get ready to start again.
-${tool("write", { path: "page", content: "# Reading log\n\nA draft." })}
+${tool("write", { path: "page:staged", content: "# Reading log\n\nA draft." })}
 ${tool("compact_and_continue")}
 say Nothing is compacted yet.`);
 
@@ -66,7 +66,7 @@ console.log(`== The first step, compact_and_continue called with nothing, told t
 const settled = guidance.match(/`(max-\w+)`[^\n]*: Settled:/)?.[1];
 check("the first step lists Max's messages, with their labels", settled !== undefined);
 
-const second = [tool("compact_and_continue", { carry: "The second note.\nsay The log is started." }), tool("read", { path: settled }), tool("read", { path: "page" }), tool("bash", { command: "ls missing" })].join(" ");
+const second = [tool("compact_and_continue", { carry: "The second note.\nsay The log is started." }), tool("read", { path: settled }), tool("read", { path: "page:staged" }), tool("bash", { command: "ls missing" })].join(" ");
 say(chat, `Start the log, in two steps.
 ${tool("bash", { command: "echo first step" })}
 ${tool("compact_and_continue", { carry: `The first note.\n${tool("bash", { command: "echo second step" })}\n${second}` })}`);
@@ -92,7 +92,7 @@ const woken = drive("chat", "chat", dir, "Watch the deploy.\nsay What for?");
 drive("settle", woken);
 say(woken, `Tell me when it's out, and only then.
 ${tool("background", { name: "deploy", tool: "bash", input: { command: "sleep 6; echo deployed" } })}
-${tool("write", { path: "page", content: "# Deploy\n\nWaiting." })}
+${tool("write", { path: "page:staged", content: "# Deploy\n\nWaiting." })}
 ${tool("present")}
 ${tool("compact_and_continue", { carry: "say Packed after the result." })}`);
 const heard = async (text) => {

@@ -36,8 +36,12 @@ const EDIT: &str = "edit";
 /// The config set's, which a limb runs.
 const SKILL: &str = "skill";
 
-/// The page, as a `path` names it.
-pub const PAGE: &str = "page";
+/// The page as staged, as a `path` names it, and as Max was last shown it.
+pub const STAGED: &str = "page:staged";
+pub const SHOWN_PAGE: &str = "page:shown";
+/// The page as staged, in a context that holds `edit`. In any other it is a
+/// file.
+const PAGE: &str = "page";
 
 /// Each tool that opens one kind of thing, and the tool an agent calls for
 /// it. No new context holds the two that edit, which run for those that do.
@@ -87,7 +91,11 @@ pub fn runs(binding: &Binding, tool: &str, input: &[u8]) -> String {
     if kinds.is_empty() {
         return tool.to_owned();
     }
-    (path(input).and_then(|path| kind(tool, &path)))
+    let named = |path: String| match path == PAGE && binding.limb(PAGE_EDIT).is_some() {
+        true => kind(tool, STAGED),
+        false => kind(tool, &path),
+    };
+    (path(input).and_then(named))
         .filter(|kind| kinds.contains(kind))
         .unwrap_or(tool)
         .to_owned()
@@ -103,9 +111,9 @@ pub(crate) fn labelled(mark: &str, path: &str) -> bool {
 /// The tool that opens what `path` names, unless that is a file.
 fn kind(tool: &str, path: &str) -> Option<&'static str> {
     match (tool, path) {
-        (READ, PAGE) => Some(PAGE_READ),
-        (WRITE, PAGE) => Some(PAGE_WRITE),
-        (EDIT, PAGE) => Some(PAGE_EDIT),
+        (READ, STAGED | SHOWN_PAGE) => Some(PAGE_READ),
+        (WRITE, STAGED | SHOWN_PAGE) => Some(PAGE_WRITE),
+        (EDIT, STAGED | SHOWN_PAGE) => Some(PAGE_EDIT),
         (READ, _) if path.starts_with("skill:") => Some(SKILL),
         (READ, _) if labelled("call-", path) => Some(OUTPUT),
         (READ, _) if path.starts_with("https://") || path.starts_with("http://") => Some(FETCH),

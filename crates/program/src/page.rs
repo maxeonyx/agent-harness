@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::history::Local;
 use crate::meta::under;
-use crate::open::{Opened, SAME, changed, opener};
+use crate::open::{self, Opened, SAME, changed, opener};
 use crate::render::{Values, blocks, text};
 
 pub use harness_core::task::PRESENT;
@@ -70,6 +70,14 @@ pub fn run(
     let lines = input;
     let input = input_of(input)?;
     let owner = owner(state, task);
+    let shown = open::path(lines).as_deref() == Some(open::SHOWN_PAGE);
+    if shown && tool != PAGE_READ {
+        return Err(format!(
+            "`{}` is what Max was last shown, which stays as it was: write `{}`, then `present` it",
+            open::SHOWN_PAGE,
+            open::STAGED
+        ));
+    }
     let text_of = |v: ValueId| Some(String::from_utf8_lossy(&values(v)).into_owned());
     let cite = |markdown: String| {
         harness_body::cited(&markdown, |label| {
@@ -79,7 +87,7 @@ pub fn run(
     match tool {
         PAGE_WRITE => write(state, owner, call, input, &text_of, &cite),
         PAGE_EDIT => edit(state, owner, call, input, &text_of, &cite),
-        PAGE_READ => read(state, local, task, &text_of, lines),
+        PAGE_READ => read(state, local, task, shown, &text_of, lines),
         PRESENT => present(state, owner, call),
         _ => Err(format!("the harness has no `{tool}`")),
     }
@@ -295,36 +303,37 @@ pub fn explain(problem: &Problem) -> String {
     }
 }
 
-/// The page as staged, and as Max was last shown it where that differs. A
-/// program is given it as staged.
+/// The page as staged, or as Max was last `shown` it, headed by where it
+/// stands. A program is given only the page.
 fn read(
     state: &State,
     local: Local,
     task: &Task,
+    shown: bool,
     text_of: &dyn Fn(ValueId) -> Option<String>,
     lines: &[u8],
 ) -> Result<Done, String> {
     let page = state.page(owner(state, task));
-    let stage = page
-        .and_then(|p| p.stage.as_ref())
-        .ok_or("nothing is staged yet: write the page first")?;
-    let body = |sheet: &Sheet| sheet.body.and_then(text_of).unwrap_or_default();
-    let staged = body(&stage.sheet);
-    let mut said = format!("{} As staged:\n\n{staged}", standing(state, local, task));
-    if let Some(shown) = page.and_then(|p| p.versions.last())
-        && shown.sheet != stage.sheet
-    {
-        said.push_str(&format!(
-            "\n\n[harness] That is the end of the staged page. Version {}, as Max was last shown it:\n\n{}",
-            shown.n,
-            body(&shown.sheet)
-        ));
+    let last = page.and_then(|p| p.versions.last()).map(|v| &v.sheet);
+    let stage = page.and_then(|p| p.stage.as_ref()).map(|s| &s.sheet);
+    let sheet = match shown {
+        true => last.ok_or("Max has not been shown a page yet")?,
+        false => stage.ok_or("nothing is staged yet: write the page first")?,
+    };
+    let body = sheet.body.and_then(text_of).unwrap_or_default();
+    let mut head = standing(state, local, task);
+    match shown {
+        true => head.push_str(" As he was shown it:"),
+        false if last.is_some_and(|last| last != sheet) => {
+            head.push_str(&format!(" That is `{}`. As staged:", open::SHOWN_PAGE));
+        }
+        false => head.push_str(" As staged:"),
     }
     Ok(Done {
         values: Vec::new(),
         facts: Vec::new(),
-        said: Opened::of(Vec::new(), &said, lines).model,
-        value: Some(Opened::of(Vec::new(), &staged, lines).value),
+        said: Opened::of(vec![text(&head)], &body, lines).model,
+        value: Some(Opened::of(Vec::new(), &body, lines).value),
     })
 }
 
@@ -383,12 +392,12 @@ pub fn tools() -> Vec<Tool> {
             shown: Some(SAME.into()),
             ..opener(
                 PAGE_WRITE,
-                "`page`: your page for Max, staged in place of what was. `content` is the whole of it, in markdown. He sees it when you `present` it.",
+                "`page:staged`: your page for Max, in place of what was. `content` is the whole of it, in markdown. He sees it when you `present` it.",
             )
         },
         opener(
             PAGE_READ,
-            "`page`: your page for Max as staged, and as he was last shown it if that differs.",
+            "`page:staged`: your page for Max, and `page:shown`: as he was last shown it.",
         ),
         Tool {
             name: PRESENT.into(),

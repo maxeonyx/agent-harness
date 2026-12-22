@@ -42,7 +42,7 @@ Finished `dev` profile in 44.0s
 </details>
 EOF
 )
-write="tool write $(jq -cn --arg body "$body" '{path: "page", content: $body}')
+write="tool write $(jq -cn --arg body "$body" '{path: "page:staged", content: $body}')
 tool present {}"
 # Each heading's and bold run's size, weight, style and face, as drawn.
 styles='[...document.querySelectorAll(".sheet h2, .sheet strong")].map((e) => { const c = getComputedStyle(e); return `${e.tagName} ${c.fontSize} ${c.fontWeight} ${c.fontStyle} ${c.fontFamily.split(",")[0]}`; }).join("; ")'
