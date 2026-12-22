@@ -1,5 +1,5 @@
-//! The keeper on Windows: [`Windows`], its [`Platform`](crate::platform::Platform)
-//! over Max's own Edge, built from plain blocking calls: where Edge's data
+//! The keeper on Windows: [`Windows`], the [`Desktop`](crate::everyday::Desktop)
+//! Max's Edge is on, built from plain blocking calls: where Edge's data
 //! is, whether it runs and starting it ([`edge`]), clicking its Allow
 //! ([`allow`]), bringing a window forward (`raise`) and handing over to a new build ([`build`]). Clients reach
 //! it through its named pipe ([`pipe`]), and it logs to a file ([`log`]).
