@@ -57,7 +57,7 @@ drive settle "$b" >/dev/null
 finished=$(label "$b")
 act say "$b" "tool done {\"said\": \"$finished\"}
 say Waiting for the nap." >/dev/null
-sleep 3
+drive settle "$b" >/dev/null
 said "$b" "Not done"
 echo "the chat: $(state "$b")"
 act say "$b" "Abandon it, then." >/dev/null
@@ -65,7 +65,7 @@ drive settle "$b" >/dev/null
 abandon_words=$(label "$b")
 act say "$b" "tool abandon {\"said\": \"$abandon_words\"}
 say Stopping." >/dev/null
-sleep 6
+drive settle "$b" >/dev/null
 said "$b" "Abandoned"
 echo "the chat: $(state "$b")"
 

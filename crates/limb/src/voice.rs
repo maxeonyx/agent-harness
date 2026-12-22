@@ -131,12 +131,14 @@ impl Voice {
         }
     }
 
-    /// Whether the set `set`'s tool `tool`, as last described, is held;
-    /// `None` when it has no such tool.
+    /// Whether the tool `tool` of the set `set`, or of one that is part of
+    /// it, as last described, is held; `None` when they have no such tool.
     fn held(&self, set: &str, tool: &str) -> Option<bool> {
         let described = lock(&self.described);
-        let set = described.as_ref()?.set(set)?;
-        Some(set.tools.iter().find(|t| t.name == tool)?.held)
+        let sets = (described.as_ref()?.sets.iter())
+            .filter(|s| s.name == set || limb::part_of(&s.name) == Some(set));
+        let tool = sets.flat_map(|s| &s.tools).find(|t| t.name == tool)?;
+        Some(tool.held)
     }
 
     /// Ship what a running call has output so far.
@@ -488,6 +490,7 @@ impl Instance {
 
     /// Open each set its definition offers that is not open, give each
     /// open one its offer's settings, and close those no longer offered.
+    /// One that is part of another opens with it.
     /// Whether any of that changed what it offers.
     fn define(&self, definition: &Defined, connected: bool) -> bool {
         let offers: &[Offer] = match definition {
@@ -506,7 +509,7 @@ impl Instance {
         let before = sets.len();
         sets.retain(|name, _| offers.iter().any(|o| o.set == *name));
         let mut changed = sets.len() != before;
-        for offer in offers {
+        for offer in offers.iter().filter(|o| limb::part_of(&o.set).is_none()) {
             match sets.get_mut(&offer.set) {
                 Some(opened) if opened.config == offer.config => {}
                 Some(opened) => {
@@ -584,12 +587,19 @@ impl Instance {
                 .set
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|set| guard(|| set.describe()));
-            let set = match set {
-                Ok(set) => set,
-                Err(why) => self.unavailable(name, &why),
-            };
-            described.push(set);
+                .and_then(|set| guard(|| (set.describe(), set.parts())));
+            match set {
+                Ok((set, parts)) => {
+                    described.push(set);
+                    described.extend(parts);
+                }
+                Err(why) => {
+                    described.push(self.unavailable(name, &why));
+                    if limb::part_of(limb::SHELL) == Some(name) {
+                        described.push(self.unavailable(limb::SHELL, &why));
+                    }
+                }
+            }
         }
         drop(sets);
         self.voice.describe(Description { sets: described });
@@ -623,8 +633,9 @@ impl Instance {
         let tool = row.call.tool.clone();
         // The set the brain named, or the one set that has the tool: of
         // several (instances of a kind), none is guessed.
+        let named = row.set.map(|s| limb::part_of(s).unwrap_or(s));
         let found: Vec<_> = (sets.iter())
-            .filter(|(name, _)| row.set.is_none_or(|s| s == name))
+            .filter(|(name, _)| named.is_none_or(|s| s == name))
             .filter_map(|(name, set)| Some((name, set, self.voice.held(name, &tool)?)))
             .collect();
         let (name, set, held) = match found.as_slice() {
@@ -734,7 +745,9 @@ impl Instance {
         let Carrying { sets, calls } = carrying;
         {
             let mut opened = lock(&self.sets);
-            for CarriedSet { offer, state } in sets {
+            // An older build carries a part it could not open.
+            let whole = |s: &CarriedSet| limb::part_of(&s.offer.set).is_none();
+            for CarriedSet { offer, state } in sets.into_iter().filter(whole) {
                 let moved = (calls.iter())
                     .filter(|m| m.moved.set == offer.set)
                     .map(|m| m.moved.id)

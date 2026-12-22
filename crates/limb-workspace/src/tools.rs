@@ -1,5 +1,6 @@
-//! The tools the workspace offers, as a context's root declares them, and
-//! the instructions that come with them.
+//! The tools of the workspace and its shell, as a context's root declares
+//! them, and the instructions that come with each: what one says names
+//! only its own tools, since an agent may hold the files with no shell.
 
 use std::path::Path;
 
@@ -19,16 +20,30 @@ Nobody else works in it. Commit your work here and push it: `git push -u origin 
         None => String::new(),
     };
     format!(
-        "You work in the directory `{}` through the tools `bash`, `read`, `write` and `edit`. \
-Relative paths are relative to it.{own}",
+        "You work in the directory `{}`. Relative paths are relative to it.{own}",
         root.display()
     )
 }
 
-/// How to use the workspace tools, wherever an agent works.
-pub const USE: &str = "\
-Your calls to this workspace run one after another, in the order you write them, each once the one before has ended. \
-Every `bash` call starts a fresh shell there: no working directory, variables or background jobs carry over. \
+/// How to use the file tools, wherever an agent works.
+pub const FILES: &str = "\
+Your calls to this workspace run one after another, in the order you write them, each once the one before has ended.
+
+`read` returns whole numbered lines, as many as you ask for up to 64 KiB, and says where to read on; it shows an image as an image. \
+In a program, `read` gives a file's whole text, however long, so a program can search files and return only the lines you need.
+
+This directory is shared: forks of your context and other agents may work in it too. \
+When a file you have read changes, you are told at your next turn. \
+An `edit` lands whenever each `old` matches, since that is the text it changes. \
+A `write` is refused, with no effect, if the file has changed since you last saw it through `read`, `write` or `edit`, unless your own calls changed it; \
+the refusal shows the file as it is now, which counts as reading it. \
+To change several places in a file, give one `edit` several replacements: they land together or not at all.
+
+`AGENTS.md` files below this directory apply to the work inside their own directory: read one before working there.";
+
+/// How to use the shell.
+pub const SHELL: &str = "\
+Every `bash` call starts a fresh shell in your directory: no working directory, variables or background jobs carry over. \
 Each command owns every process it starts, `setsid` or not, and they are all stopped when it ends, is interrupted or reaches its time limit. \
 To keep a server running across calls, run its command in the background, if you can: it runs until that call is stopped. \
 Stop a process by its PID (`kill <pid>`) rather than by name with `pkill`, and keep track of PIDs rather than searching with `pgrep`: \
@@ -37,40 +52,35 @@ a name or pattern also matches other agents' processes.
 `bash` output up to 8 KiB is shown whole. Longer output is cut to a view: its first and last 30 lines, with markers naming the lines each gap hides, and its longest lines cut to fit about 16 KiB; binary output is not shown. \
 When anything is cut, the view ends by naming a file that holds the whole output: `read` that file, or search it with `bash`, rather than running the command again. \
 `bash` takes an optional `grep` pattern: lines matching it in the middle are shown too, with a little context, and a cut line keeps the part around its match; name what you look for (errors, a test's name) when the output may be long. \
-`read` returns whole numbered lines, as many as you ask for up to 64 KiB, and says where to read on; it shows an image as an image.
+To find lines in files, search them with `bash`; to change a file, use `edit` rather than scripting it.";
 
-This directory is shared: forks of your context and other agents may work in it too. \
-When a file you have read changes, you are told at your next turn. \
-An `edit` lands whenever each `old` matches, since that is the text it changes. \
-A `write` is refused, with no effect, if the file has changed since you last saw it through `read`, `write` or `edit`, unless your own calls changed it; \
-the refusal shows the file as it is now, which counts as reading it. \
-To change several places in a file, give one `edit` several replacements rather than scripting it in `bash`: they land together or not at all.
+/// The shell's tool.
+pub fn bash() -> Tool {
+    tool(
+        "bash",
+        "`{output, exitCode}`, the output whole, stdout and stderr together. An exit code other than 0 throws, with both on the error; `pipefail` is on",
+        "Run a bash command in your working directory, with stdin closed and stdout and stderr merged. \
+         Ends with the exit code. Output over 8 KiB is cut to its first and last lines plus the lines matching `grep`; \
+         the whole of it is kept in a file the result names.",
+        json!({
+            "command": { "type": "string", "description": "The command, run with `bash -c`." },
+            "grep": { "type": "string", "description": "A regular expression for the lines worth seeing from the middle of long output, besides its head and tail: errors, a test's name." },
+            "timeout_ms": { "type": "integer", "description": "Stop the command after this long. Default 120000, at most 600000. A command run in `background` has no time limit unless it sets one, and may set any." },
+            "background": { "type": "string", "description": BACKGROUND_SAYS }
+        }),
+        &["command"],
+    )
+}
 
-`AGENTS.md` files below this directory apply to the work inside their own directory: read one before working there.";
-
-/// The workspace's tools.
-pub fn tools() -> Vec<Tool> {
+/// The file tools.
+pub fn files() -> Vec<Tool> {
     vec![
-        tool(
-            "bash",
-            "`{output, exitCode}`, the output whole, stdout and stderr together. An exit code other than 0 throws, with both on the error; `pipefail` is on",
-            "Run a bash command in your working directory, with stdin closed and stdout and stderr merged. \
-             Ends with the exit code. Output over 8 KiB is cut to its first and last lines plus the lines matching `grep`; \
-             the whole of it is kept in a file the result names.",
-            json!({
-                "command": { "type": "string", "description": "The command, run with `bash -c`." },
-                "grep": { "type": "string", "description": "A regular expression for the lines worth seeing from the middle of long output, besides its head and tail: errors, a test's name." },
-                "timeout_ms": { "type": "integer", "description": "Stop the command after this long. Default 120000, at most 600000. A command run in `background` has no time limit unless it sets one, and may set any." },
-                "background": { "type": "string", "description": BACKGROUND_SAYS }
-            }),
-            &["command"],
-        ),
         tool(
             "read",
             "the file's text, whole and without line numbers, or the names in a directory as an array",
             "Read a file as whole numbered lines, or list a directory. Returns the lines asked for, \
              stopping before the line that would pass 64 KiB and saying the offset to read on from. \
-             A PNG, JPEG, GIF or WebP image is shown as an image. To find lines in a file, search it with `bash`.",
+             A PNG, JPEG, GIF or WebP image is shown as an image.",
             json!({
                 "path": { "type": "string" },
                 "offset": { "type": "integer", "description": "The first line to read, from 1." },

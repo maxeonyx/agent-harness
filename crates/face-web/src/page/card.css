@@ -42,7 +42,7 @@
   .x::after { content: ""; grid-area: 1 / 1; width: var(--x, 14px); height: var(--x, 14px); background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M0 0 10 10M10 0 0 10' stroke='%23000' stroke-width='1.75' stroke-linecap='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") center / contain no-repeat; }
   .x:hover { color: var(--ink); }
   .x:hover::before { background: var(--hover); }
-  .bar .x { --plate: calc(18px - .5em); position: relative; z-index: 1; width: 44px; height: 56px; padding: 7px 7px 19px; margin: -7px calc(-7px - .1em) -19px -7px; }
+  .bar .x { --plate: calc(18px - .5em); touch-action: none; position: relative; z-index: 1; width: 44px; height: 56px; padding: 7px 7px 19px; margin: -7px calc(-7px - .1em) -19px -7px; }
   #panel > .mix { border-bottom: 1px solid var(--line); padding: .7em 1.1em .8em; font-size: 12.5px; color: var(--muted); }
   .mix .sum { display: flex; flex-wrap: wrap; gap: .2em 1.6em; }
   .mix .sum b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -206,6 +206,7 @@
   .prose img, .log img { max-width: 100%; height: auto; }
   .plain { white-space: pre-wrap; }
   .said { display: flex; flex-direction: column; align-items: flex-end; }
+  .said > img { max-width: 85%; border-radius: 10px; margin-bottom: .3em; }
   .said .bubble { max-width: 85%; background: var(--hover); border-radius: 16px 16px 4px 16px; padding: .6em 1em; font: 15px/1.55 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
   .said.queued-words .bubble { background: transparent; border: 1.5px dashed var(--faint); }
   .said.prompt .bubble { font-weight: 600; padding: .45em 1em; }
@@ -318,6 +319,7 @@
   .prose.v { font: 13.5px/1.5 var(--sans); }
   .prose.v > * { margin: 0 0 .3em; }
   .io .k { color: var(--muted); }
+  .whole { flex: none; font-size: 12px; color: var(--muted); }
   /* A call's agents: pills while they work, a line each once done, opened to its part of the result. */
   .members:empty { display: none; }
   .members > .chips { display: flex; flex-wrap: wrap; gap: .4em; padding: .4em .8em; }

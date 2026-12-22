@@ -590,8 +590,9 @@ function entry(s, into, e, t, before, only) {
       }
       if (only === "results") return;
       closeGroup(s);
-      if (b.type === "image") { into.append(image(b.source)); return; }
-      if (b.type !== "text" || who.by === "label") return;
+      const his = who.by === "max" && !carry;
+      if (b.type === "image" && !his) { into.append(image(b.source)); return; }
+      if ((b.type !== "text" && !his) || who.by === "label") return;
       const text = b.text || "";
       if (who.by === "max" && carry) {
         if (run) { run.text += `\n${text}`; run.el.lastChild.replaceWith(quiet(run.text, true)); return; }
@@ -600,20 +601,28 @@ function entry(s, into, e, t, before, only) {
         w.title = `Carried from the work it replaced; he wrote it at ${clock(who.at)}`;
         run.el.append(w, quiet(text, true));
         into.append(run.el);
-      } else if (who.by === "max") {
-        if (run) { $(".bubble", run.el).textContent += `\n${text}`; return; }
-        run = { by: "max", el: said(text, clock(who.at)) };
-        // His message: edit it, unless the agent finished and is read-only,
-        // or it follows a compaction's report, which no response wrote and
-        // the brain moves no task back to (`State::been_at`).
-        const reported = before?.role === "assistant" && !before.response;
-        if (!carry && !reported && !s.past && !readOnly(t) && !$(".moves", into)) {
-          const bubble = $(".bubble", run.el);
-          run.el.append(moves([
-            ["edit", "Edit", "Edit this message: it stops if it is working, the box holds it, and sending replaces it and what followed", () => editMessage(t.id, before?.id, bubble.textContent)],
-          ]));
+      } else if (his) {
+        if (!run) {
+          const mine = run = { by: "max", el: el("div", "entry said"), bubble: null, files: [] };
+          // His message: edit it, unless the agent finished and is read-only,
+          // or it follows a compaction's report, which no response wrote and
+          // the brain moves no task back to (`State::been_at`).
+          const reported = before?.role === "assistant" && !before.response;
+          if (!reported && !s.past && !readOnly(t) && !$(".moves", into)) {
+            mine.el.append(moves([
+              ["edit", "Edit", "Edit this message: it stops if it is working, the box holds it, and sending replaces it and what followed", () => editMessage(t.id, before?.id, mine.bubble?.textContent ?? "", mine.files)],
+            ]));
+          }
+          into.append(mine.el);
         }
-        into.append(run.el);
+        const add = (node) => { const m = $(".moves", run.el); m ? m.before(node) : run.el.append(node); return node; };
+        if (b.type === "text") {
+          if (run.bubble) run.bubble.textContent += `\n${text}`;
+          else { run.bubble = add(el("div", "bubble", text)); run.bubble.title = clock(who.at); }
+        } else {
+          run.files.push(b);
+          add(b.type === "image" ? image(b.source) : el("div", "bubble", named(b)));
+        }
       } else if (who.by === "prompt") {
         into.append(prompted(who.prompt, text));
       } else if (who.by === "compacted") {
@@ -630,7 +639,12 @@ function entry(s, into, e, t, before, only) {
           into.append(run.el);
         }
         $(".body", run.el).append(markdown(text));
-      } else into.append(note(text));
+      } else {
+        const n = note(text);
+        // The end of background work, told once: no line of its own to open.
+        if (who.whole && by[k + 1]?.whole !== who.whole) n.append(openWhole(who.whole));
+        into.append(n);
+      }
     });
     return;
   }
@@ -825,12 +839,14 @@ const shrunk = () => scrollEl.getBoundingClientRect().height / scrollEl.offsetHe
 function said(text, when, cls = "") {
   const d = el("div", `entry said ${cls}`);
   const words = parse(text);
-  const body = Array.isArray(words) ? words.map((w) => w.type === "image" ? "[image]" : w.text || "").join("\n") : text;
+  const body = Array.isArray(words) ? words.map((w) => w.text ?? named(w)).join("\n") : text;
   const bubble = el("div", "bubble", body);
   if (when) bubble.title = when;
   d.append(bubble);
   return d;
 }
+// A picture or file he sent, where only its name is shown.
+const named = (b) => `[${b.title || b.type}]`;
 // A standard prompt, as the act it is: an abandon, his or the agent's
 // owner's; in records from before, his Done, and his Stop, which parked
 // it. The harness's instruction is a line under it, in full
@@ -1211,14 +1227,17 @@ async function drawWhole(s, r) {
       const bytes = +a.headers.get("content-length"), text = bytes > DRAWN ? null : await a.text();
       if (text !== null && text.length <= DRAWN) return el("div", "io res", text);
       stop.abort();
-      const open = el("a", "res", `Open all of it (${size(bytes || text.length)})`);
-      open.href = url; open.target = "_blank"; open.rel = "noopener";
-      return open;
+      return openWhole(r.whole, bytes || text.length);
     })
     .catch((err) => { if (!s.abort.signal.aborted) fail("loading all a call returned", err); return null; });
   if (!got || shown() !== cut) return;
   if (cut.classList.contains("err")) got.classList.add("err");
   keep(() => got.tagName === "A" ? cut.after(got) : cut.replaceWith(got));
+}
+function openWhole(value, bytes) {
+  const open = el("a", "whole", `Open all it returned${bytes ? ` (${size(bytes)})` : ""}`);
+  open.href = `/value/${value}`; open.target = "_blank"; open.rel = "noopener";
+  return open;
 }
 // The names of the members a spawn's input starts: its forks, resumes and
 // fresh agents by role, or, in a record from before, its one list of tasks.
@@ -1458,8 +1477,13 @@ function point(ball) {
   aim(blobBox, ball === null ? null : actions.find((a) => a.ball === ball)?.label ?? null);
   if (blobBox) blobs.hover(blobBox, ball);
 }
-panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(e)); });
-panel.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") point(null); });
+// Where the mouse is over the card, or null: a scroll moves the blob under a
+// mouse that is still, so what it is on is looked for again as one ends,
+// in that frame's turn, once the blob is where the scroll left it.
+let mouse = null;
+panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(mouse = e)); });
+panel.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") point(mouse = null); });
+scrollEl.addEventListener("scrollend", () => requestAnimationFrame(() => { if (mouse) point(ballAt(mouse)); }));
 // How small the scroll has docked the blob (`card.css`), so its controls
 // stay big enough to read: the share of the scroll's last 72 px in view.
 const docking = CSS.supports("animation-timeline: scroll()") && new IntersectionObserver(([e]) => blobSession.scaled(96 / 128 + e.intersectionRatio * (1 - 96 / 128)),

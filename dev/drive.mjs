@@ -2,7 +2,7 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--build DIR] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]
+//   node dev/drive.mjs up [MODEL] [--build DIR] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--hold] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
@@ -28,16 +28,14 @@
 // `sonnet` to keep each role's effort: the brain's `--model`). It keeps
 // the brain's port if that is free, or takes a free one in 4340-4499
 // (DRIVE_PORTS=LOW-HIGH for others), and succeeds once this launch's log
-// says it serves (`face: …`), or fails with the log's tail. The brain runs
-// as the transient user unit harness-drive-NAME-CLONE.service, handed to
-// the user manager, so it outlives the command that ran `up`, a limb's
-// call included, in the user manager's default slice or `--slice SLICE`
-// (so a demo caps the brain with what it runs); with no user manager it runs detached, in that
-// command's scope, and `up` says so. The database
-// outlives `up`, and so do its limbs, as any brain's do: the next `up`
-// relaunches a rebuilt brain on the same chats, linked to the same limbs,
+// says it serves (`face: …`), or fails with the log's tail. In a harness
+// agent's call, the brain and its limbs end with the call, as anything a
+// command leaves running does. An agent that wants them for longer runs
+// `up --hold` as a call in the background: it stays until the brain ends,
+// and ends it when stopped. Elsewhere they outlive `up`. The database
+// outlives them all: the next `up` relaunches a rebuilt brain on the same chats, linked to the same limbs,
 // so `kill -9 $(cat .drive.ignore/NAME/pid)` then `up` is a crash and a
-// relaunch; `down` stops the brain's unit and ends everything of the
+// relaunch; `down` ends everything of the
 // brain's, and `down --wipe` forgets
 // it. For this clone's own build the face serves the page from the brain's
 // watch build of crates/face-web/src/page (`--page .drive.ignore/NAME/page`),
@@ -139,7 +137,6 @@ function brainOf(name) {
     name, dir, file, read,
     // An environment variable, so only word characters: a brain may be named `log-crash`.
     mark: `HARNESS_OWNER_drive_${name}_${clone}`.replace(/\W/g, "_"),
-    unit: `harness-drive-${name}-${clone}.service`,
     recorded: () => read("port") === undefined ? undefined : Number(read("port")),
     get port() {
       return this.recorded() ?? fail(`no brain ${name}: node dev/drive.mjs up --brain ${name}`);
@@ -147,17 +144,9 @@ function brainOf(name) {
   };
 }
 
-// The user manager's word on a unit, or undefined with no user manager.
-function systemctl(...args) {
-  const r = spawnSync("systemctl", ["--user", ...args], { encoding: "utf8" });
-  return r.error || r.status === null ? undefined : r;
-}
-
 // End the brain's own process, if it still runs, and leave its limbs.
 async function stop(brain) {
   stopPage(brain);
-  // Its unit's cgroup holds the brain alone: its limbs run in scopes of their own.
-  systemctl("stop", brain.unit);
   const pid = Number(brain.read("pid"));
   const ours = () => {
     try { return fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`${brain.mark}=1`); } catch { return false; }
@@ -280,8 +269,8 @@ async function up(brain, args) {
   const flags = flag("--login", "a database");
   const cap = args.indexOf("--cap");
   if (cap >= 0) flags.push(...args.splice(cap, 2));
-  const at = args.indexOf("--slice");
-  const slice = at < 0 ? undefined : args.splice(at, 2)[1] ?? fail("--slice needs a slice");
+  const held = args.indexOf("--hold");
+  if (held >= 0) args.splice(held, 1);
   for (const repeated of ["--browser", "--offer", "--limbs", "--seed-every"])
     for (let at; (at = args.indexOf(repeated)) >= 0;) flags.push(...args.splice(at, 2));
   const stored = flag("--build", "a build's directory")[1] ?? (process.env.HARNESS_BUILD ? path.resolve(process.env.HARNESS_BUILD) : undefined);
@@ -290,7 +279,7 @@ async function up(brain, args) {
   // serves, and links itself as `build` beside its database.
   const candidate = args.indexOf("--candidate");
   if (candidate >= 0) flags.push(...args.splice(candidate, 1));
-  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]");
+  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--hold] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]");
   const model = args[0] ?? "scripted";
   // The page is served from disk only for this clone's own build.
   const build = stored
@@ -301,19 +290,20 @@ async function up(brain, args) {
   noTrouble(brain);
   await stop(brain);
   fs.mkdirSync(brain.file("state"), { recursive: true });
-  if (!stored) watchPage(brain, slice);
+  if (!stored) watchPage(brain);
   const log = brain.file("brain.log");
   const tried = new Set();
   for (const port of candidates(brain)) {
     if (tried.has(port) || !(await free(port))) continue;
     tried.add(port);
-    const launched = await launch(brain, build, model, port, log, roles, flags, slice);
+    const launched = await launch(brain, build, model, port, log, roles, flags);
     if (launched === "taken") continue;
     fs.writeFileSync(brain.file("port"), `${port}\n`);
     fs.writeFileSync(brain.file("act"), `${build.act}\n`);
     fs.writeFileSync(brain.file("bin"), `${path.dirname(build.brain)}\n`);
     fs.writeFileSync(brain.file("pid"), `${launched}\n`);
     console.log(`brain ${brain.name} on http://localhost:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\nend it with: node dev/drive.mjs down --brain ${brain.name}`);
+    if (held >= 0) await hold(brain, launched);
     return;
   }
   fail(`no free port in ${process.env.DRIVE_PORTS ?? "4340-4499"}`);
@@ -339,22 +329,20 @@ function here(brain) {
 // that does not build, then rebuilt into the same directory on each edit,
 // by a process of the brain's that `stop` and `down` end. A rebuild that
 // fails says why in page-build.log and leaves the last build served.
-function watchPage(brain, slice) {
+function watchPage(brain) {
   try { buildPage(brain.file("page"), { dev: true }); } catch (e) { fail(e.message); }
   // Rollup's watch holds about 400 MB; its heap is bounded so a leak in it
   // fails the build rather than growing beside the brains.
   const env = { ...process.env, [brain.mark]: "1", NODE_OPTIONS: "--max-old-space-size=512" };
   const log = brain.file("page-build.log");
-  const watcher = { unit: brain.unit.replace(/\.service$/, "-page.service"), name: `${brain.name}'s page build` };
   /** @type {[string, ...string[]]} */
   const watch = [process.execPath, path.join(WEB, "page.mjs"), "watch", brain.file("page")];
-  const started = service(watcher, watch, env, log, slice, WEB) ?? detached(watch, env, log, WEB);
+  const started = detached(watch, env, log, WEB);
   fs.writeFileSync(brain.file("page-build.pid"), `${started.pid}\n`);
 }
 
 // End the brain's page build, if one runs.
 function stopPage(brain) {
-  systemctl("stop", brain.unit.replace(/\.service$/, "-page.service"));
   const pid = Number(brain.read("page-build.pid"));
   if (pid && marked(brain, pid)) process.kill(pid, "SIGTERM");
   fs.rmSync(brain.file("page-build.pid"), { force: true });
@@ -362,14 +350,14 @@ function stopPage(brain) {
 
 // Start the brain on `port`: its pid once this launch's log says it
 // serves, or "taken" if another process bound the port first.
-async function launch(brain, build, model, port, log, roles, flags, slice) {
+async function launch(brain, build, model, port, log, roles, flags) {
   fs.closeSync(fs.openSync(log, "a"));
   const from = fs.statSync(log).size;
   const command = [build.brain,
     "--roles", roles, "--db", brain.file("brain.sqlite"), "--port", String(port), "--model", model,
     ...build.page, ...flags];
   const env = { ...process.env, [brain.mark]: "1", XDG_STATE_HOME: brain.file("state") };
-  const { pid, exited } = service(brain, command, env, log, slice) ?? detached(command, env, log);
+  const { pid, exited } = detached(command, env, log);
   const said = () => {
     const fd = fs.openSync(log, "r");
     const size = fs.fstatSync(fd).size;
@@ -391,30 +379,15 @@ async function launch(brain, build, model, port, log, roles, flags, slice) {
   }
 }
 
-// The brain as a transient user service, handed to the user manager as
-// any long-lived server is, so it outlives the command that started it
-// (a limb's call ends everything in its scope), in `slice` if given.
-// Undefined with no user manager.
-function service(brain, [program, ...args], env, log, slice, cwd) {
-  systemctl("reset-failed", brain.unit);
-  // Not what the manager sets itself, for the unit's own run, nor names
-  // it refuses, such as a limb's call mark (HARNESS_OWNER_<call>).
-  const own = /^(INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|MANAGERPID|NOTIFY_SOCKET|LISTEN_\w+|WATCHDOG_\w+)$|\W/;
-  const r = spawnSync("systemd-run", ["--user", "--quiet", `--unit=${brain.unit}`, "--collect", cwd ? `--working-directory=${cwd}` : "--same-dir", ...(slice ? [`--slice=${slice}`] : []),
-    `--description=drive brain ${brain.name} (${repo})`, "-p", "TimeoutStopSec=10",
-    "-p", `StandardOutput=append:${log}`, "-p", `StandardError=append:${log}`,
-    ...Object.entries(env).filter(([k]) => !own.test(k)).map(([k, v]) => `--setenv=${k}=${v}`),
-    program, ...args], { encoding: "utf8" });
-  if (r.error || r.status !== 0) {
-    console.error(`no user manager (${(r.error?.message ?? r.stderr).trim()}): the brain runs detached, and ends with this command's scope`);
-    return undefined;
-  }
-  const pid = Number(systemctl("show", "-p", "MainPID", "--value", brain.unit)?.stdout);
-  const exited = () => pid && fs.existsSync(`/proc/${pid}`) ? null : "its unit stopped";
-  return { pid, exited };
+// Until the brain ends, or another `up` takes its place. Told to stop, it
+// ends the brain and everything of its.
+async function hold(brain, pid) {
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"])
+    process.on(signal, () => down(brain, false).then(() => process.exit(0), (e) => { console.error(e.message); process.exit(1); }));
+  while (Number(brain.read("pid")) === pid && marked(brain, pid)) await sleep(500);
 }
 
-// The brain as a child of no one, in this command's scope.
+// A process of the brain's, a child of no one, in this command's scope.
 function detached([program, ...args], env, log, cwd) {
   const out = fs.openSync(log, "a");
   const child = spawn(program, args, { detached: true, stdio: ["ignore", out, out], env, cwd });
@@ -432,8 +405,7 @@ function detached([program, ...args], env, log, cwd) {
 // brain an earlier run left, whose trouble is that run's, not this one's.
 async function down(brain, wipe) {
   const wrong = await defunct(brain);
-  stopPage(brain);
-  systemctl("stop", brain.unit);
+  await stop(brain);
   wrong.push(...end(brain).map((line) => `left behind: ${line}`));
   const found = trouble(brain);
   if (found.length > 0 && wipe) console.error(`brain ${brain.name}, wiped: ${saidInLog(brain, found)}`);

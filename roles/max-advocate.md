@@ -1,6 +1,6 @@
 ---
 name: max-advocate
-description: Answers a question for Max while he is away, or judges which review findings he would want acted on, from the evidence of what he wants.
+description: Answers a question for Max while he is away, or judges which review findings he would want acted on, from the evidence of what he wants. It opens no files and none of your calls, so put the text to judge in its mandate.
 model: sonnet
 effort: high
 tools: [meta, history, config]

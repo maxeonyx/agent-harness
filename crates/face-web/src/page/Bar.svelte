@@ -80,8 +80,9 @@
   }
   async function endRename(keep) {
     const name = title.textContent.trim(), task = t;
-    title.removeAttribute("contenteditable");
+    // Before the name stops being editable, which blurs it, and a blur keeps it.
     editing = false;
+    title.removeAttribute("contenteditable");
     if (keep && task && name && name !== task.name) await rename(task, name, () => { title.textContent = task.name; });
   }
   function renameKeys(e) {
@@ -89,12 +90,16 @@
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endRename(false); }
   }
 
-  // Closed when a touch that is a tap lifts, not at its click: a tap that
-  // stops the log's fling gets no click. A touch that moved is no tap. A
-  // mouse or a key closes it with its click.
-  let down = null, lifted = -Infinity;
+  // Closed when a touch that began on it lifts on it or just beside it,
+  // however far a thumb slid between (its `touch-action` keeps the browser
+  // from taking that for a scroll), not at its click: a tap that stops the
+  // log's fling gets no click. A mouse or a key closes it with its click.
+  const BESIDE = 10;  // px
+  let lifted = -Infinity;
   const tapUp = (e) => {
-    if (e.pointerType === "mouse" || !down) return;
+    if (e.pointerType === "mouse") return;
+    const r = e.currentTarget.getBoundingClientRect();
+    if (e.clientX < r.left - BESIDE || e.clientX > r.right + BESIDE || e.clientY < r.top - BESIDE || e.clientY > r.bottom + BESIDE) return;
     lifted = e.timeStamp;
     closeNode();
   };
@@ -138,8 +143,6 @@
     <i><b style:width="{Math.max(2, Math.round(full * 100))}%"></b></i>
   </button>
   <button class="x" type="button" aria-label="Close" title="Close (Esc)"
-    onpointerdown={(e) => { down = { x: e.clientX, y: e.clientY }; }}
-    onpointermove={(e) => { if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) down = null; }}
     onpointerup={tapUp}
     onclick={(e) => { if (e.timeStamp - lifted > 1000) closeNode(); }}></button>
 </div>

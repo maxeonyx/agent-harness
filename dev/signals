@@ -5,9 +5,9 @@
 //   dev/signals NAME|UNIT [--json]
 //
 // NAME is a long-lived brain (the unit harness-NAME.service); a UNIT is
-// named in full, as a test brain's harness-drive-NAME-CLONE.service is.
-// The log is the unit's output file when it writes to one (a test brain's
-// brain.log), else its journal, which outlives the brain, so this works
+// named in full.
+// The log is the unit's output file when it writes to one (as
+// demos/signals has it), else its journal, which outlives the brain, so this works
 // in a crash loop or with the brain down.
 //
 // A build opens with the line `harness-brain BUILD`, and runs until a line

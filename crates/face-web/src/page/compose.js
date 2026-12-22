@@ -258,18 +258,27 @@ export async function takeBack(session, delivery, content) {
   change(session, { staged: [...blocks, ...draftContent(session).staged] });
   if (box?.dataset.key === session) { renderParts(); keepEnd(); renderComposeState(byId[session]); box.focus(); }
 }
-export async function editMessage(session, at, text) {
+export async function editMessage(session, at, text, files) {
   if (box?.dataset.key !== session || !at) return;
   const blocked = unmovable(byId[session]);
   if (blocked) return say(`Edit: ${blocked}`, true);
-  const value = JSON.stringify({ staged: [], text });
+  // The log holds a picture by where it is served; the draft holds it whole.
+  const whole = async (b) => {
+    if (!b.source?.url) return b;
+    const r = await fetch(b.source.url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return blockOf(await r.blob());
+  };
+  const staged = await Promise.all(files.map(whole)).catch((e) => fail("reading the pictures of a message to edit", e));
+  if (!staged) return say("Edit: its pictures did not load", true);
+  const value = JSON.stringify({ staged, text });
   const before = { text: box.value, bound: bound.get(session) };
   let id = null;
   // The box holds the words as the draft is written, so when its row comes
   // the box already matches it, and it is not taken as another device's.
   const why = await act((now) => {
     id = `${now}.0`;
-    local.set(id, { staged: [], text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
+    local.set(id, { staged, text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
     editing.set(id, at);
     bound.set(session, id);
     shown(text);
@@ -553,17 +562,18 @@ function press() {
 }
 // Only what went wrong is said; what went right shows as itself. What went
 // wrong clears itself on his next edit, or after a while, and reaches the
-// brain's log, so what he saw can be read there whole.
+// brain's log, so what he saw can be read there whole. A state that `lasts`
+// is no error of the page's: it isn't logged, and whoever said it clears it.
 let unsay = 0;
-export const say = (text, bad) => {
+export const say = (text, bad, lasts) => {
   const s = $(".status", compose);
   // Progress, which only a hover shows, doesn't hide what went wrong.
   if (text && !bad && s?.classList.contains("bad")) return;
   clearTimeout(unsay);
-  if (bad) report("showing Max", text);
+  if (bad && !lasts) report("showing Max", text);
   if (!s) return;
   s.textContent = bad ? text : ""; s.title = text; s.className = `status${bad ? " bad" : ""}`;
-  if (bad) unsay = setTimeout(() => say(""), 10000);
+  if (bad && !lasts) unsay = setTimeout(() => say(""), 10000);
 };
 // Whether the field's end was in view when the browser last looked.
 let following = true;
@@ -734,19 +744,25 @@ export async function dictate() {
   // Dictation goes in at the caret, a space from the word before it.
   let at = box.selectionEnd;
   if (at > 0 && !/\s/.test(box.value[at - 1])) { box.setRangeText(" ", at, at, "end"); at += 1; prev = box.value; }
-  const l = dictation = { ws: null, mic: null, key: box.dataset.key, T: "", P: 0, start: at };
+  const l = dictation = { ws: null, mic: null, key: box.dataset.key, T: "", P: 0, start: at, deaf: null };
   micShows(true);
   say("Connecting");
+  let stream;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     // It plays nothing: asked for the speakers, it holds the page's thread
     // until the machine has opened them (0.7 s of Max's).
     const ctx = new AudioContext({ sinkId: { type: "none" } });
     await ctx.audioWorklet.addModule(WORKLET);
     const node = new AudioWorkletNode(ctx, "pcm");
     ctx.createMediaStreamSource(stream).connect(node);
-    l.mic = { stream, ctx, node };
+    const [track] = stream.getAudioTracks();
+    l.mic = { stream, ctx, node, track };
+    track.onmute = track.onunmute = () => heeds(l);
+    track.onended = () => { stopDictation(); say("Dictation: The microphone was taken away, so it stopped.", true); };
+    ctx.onstatechange = () => { if (ctx.state === "suspended") ctx.resume(); heeds(l); };
   } catch (e) {
+    for (const track of stream?.getTracks() ?? []) track.stop();
     finishDictation(l);
     return say(`No microphone: ${e}`, true);
   }
@@ -757,16 +773,21 @@ export async function dictate() {
   // first once it is open: Max talks from the press, and on his phone the
   // socket takes a moment to open.
   const held = [];
+  let waiting = 0; // its bytes
+  l.unsent = () => waiting + ws.bufferedAmount;
   l.mic.node.port.onmessage = (m) => {
     if (!m.data) return endSound(l);
-    if (ws.readyState === WebSocket.CONNECTING) held.push(m.data);
+    if (ws.readyState === WebSocket.CONNECTING) { held.push(m.data); waiting += m.data.byteLength; }
     else if (ws.readyState === WebSocket.OPEN) ws.send(m.data);
     if (!l.stopping) hear(level(new Int16Array(m.data)));
+    heeds(l);
   };
   hear(0);
   ws.onopen = () => {
     for (const pcm of held.splice(0)) ws.send(pcm);
+    waiting = 0;
     if (!l.mic) ws.send(STOP);
+    heeds(l);
   };
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
@@ -777,12 +798,34 @@ export async function dictate() {
     if (d.final) finishDictation(l);
   };
   ws.onclose = () => {
+    undeaf(l);
     if (dictation === l && !$(".status", compose)?.classList.contains("bad")) say("Dictation: The connection to the harness dropped, so some words may be missing.", true);
     finishDictation(l);
   };
   // The box takes the words without the focus, which on a phone would put
   // its keyboard up over them.
   if (!matchMedia("(pointer: coarse)").matches) box.focus();
+}
+// Why the page isn't hearing Max though its microphone shows on, or null.
+const STALLED = 4;  // seconds of sound not sent
+function deafTo({ mic, unsent }) {
+  if (mic.track.muted) return "Dictation: The microphone is silent. A call or another app may have it.";
+  if (mic.ctx.state !== "running") return "Dictation: The browser paused the microphone.";
+  if (unsent() > STALLED * 2 * mic.ctx.sampleRate) return "Dictation: The connection has stalled. What you say is kept, and goes once it is back.";
+  return null;
+}
+// Says so for as long as it is so: he would talk on to nothing.
+function heeds(l) {
+  if (dictation !== l || l.stopping || !l.unsent) return;
+  const why = deafTo(l);
+  if (why === l.deaf) return;
+  undeaf(l);
+  if (why) say(l.deaf = why, true, true); else say("Listening");
+}
+// Clears only its own words, not an error said since.
+function undeaf(l) {
+  if (l.deaf && $(".status", compose)?.textContent === l.deaf) say("");
+  l.deaf = null;
 }
 function micShows(on) {
   micOn = on;
@@ -802,7 +845,7 @@ function level(pcm) {
 }
 function releaseMic(l) {
   if (!l.mic) return;
-  l.mic.node.port.onmessage = null;
+  l.mic.node.port.onmessage = l.mic.ctx.onstatechange = l.mic.track.onmute = l.mic.track.onunmute = l.mic.track.onended = null;
   l.mic.stream.getTracks().forEach((t) => t.stop());
   l.mic.ctx.close();
   l.mic = null;
@@ -827,6 +870,7 @@ export function stopDictation() {
   micShows(false);
   if (l.stopping) return;
   l.stopping = true;
+  undeaf(l);
   hear(null);
   l.mic?.node.port.postMessage(null);
   setTimeout(() => endSound(l), FLUSH);

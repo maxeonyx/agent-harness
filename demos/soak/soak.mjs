@@ -195,7 +195,7 @@
 //
 // On GitHub's machine, which is its own, it runs as it is. On any other the
 // quick and long runs run capped, as Max's machine needs: the run, its
-// Chromium and its brain (`drive.mjs up --slice`) together in
+// Chromium and its brain (`drive.mjs up`) together in
 // harness-soak.slice, at one core (CPUQuota=100%), the lowest IO weight,
 // idle IO priority and nice 19, with no session bus, over which Chromium
 // would move itself out to app.slice. Only the build before it runs outside the
@@ -330,7 +330,7 @@ async function brain() {
     });
   }
   fs.mkdirSync(path.join(at, "work"), { recursive: true });
-  await drive("up", "scripted", ...(slice ? ["--slice", slice] : []));
+  await drive("up", "scripted");
   link0 = await proxy(port);
 }
 
