@@ -27,11 +27,11 @@
 //! comes before this one's own, so what several say is written once. Claude
 //! Code ignores the keys it does not know.
 //!
-//! A role file is a resource of the brain's limb: each version of a role
-//! records the file's version it was read from ([`Role::source`]), and the
-//! brain states each new version with a change to the file, so a task whose
-//! root embodies the old one is told. A role is restated only when its file
-//! says something else.
+//! A role is a resource of the brain's limb ([`source`]), by its name, as
+//! each build brings its role files in a directory of its own. Each version
+//! of a role records which it is ([`Role::source`]), and the brain states
+//! each new one as a change, so a task whose root embodies the old one is
+//! told. A role is restated only when its file says something else.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -127,7 +127,8 @@ pub fn watch(dir: &Path, offered: &Offered, read: impl Fn(Result<Vec<File>, Stri
 
 /// One role file, parsed.
 pub struct File {
-    /// The file it was read from, and its version.
+    /// The file it was read from, and its version, with that of the file
+    /// it extends.
     pub path: String,
     /// The line each frontmatter key is on.
     pub lines: BTreeMap<&'static str, usize>,
@@ -347,11 +348,27 @@ pub fn refused<'a>(files: &[File], offered: impl IntoIterator<Item = &'a Offer>)
     whys
 }
 
+/// The role `file` defines as its agents' roots embody it: its version moves
+/// only with what a root holds of it, its prompt, its tools and the roles it
+/// starts. The model and effort are each request's, and the description is
+/// for whoever starts one.
+fn source(file: &File, owner: LimbId) -> Observation {
+    let embodied = serde_json::json!([file.prompt, file.tools, file.starts]);
+    Observation {
+        resource: ResourceKey::Limb {
+            limb: owner,
+            kind: "role".into(),
+            name: file.name.clone(),
+        },
+        version: Version::Is(Digest::of(embodied.to_string().as_bytes())),
+    }
+}
+
 /// The batch that brings the roles up to the role files: each role that
-/// is new or says something else, as a new version, with the change to its
-/// file. Ids are kept by name from `current`; a new role's is its fact's
+/// is new or says something else, as a new version, with the change to
+/// what its agents hold of it. Ids are kept by name from `current`; a new role's is its fact's
 /// event at `at`, the record the batch is said in. `owner` is the brain's
-/// limb, whose resources the files are; the tool sets the roles name are
+/// limb, whose resources the roles are; the tool sets the roles name are
 /// of the kinds the limbs `offered`. Refused as [`refused`] says.
 pub fn batch<'a>(
     files: &[File],
@@ -392,14 +409,7 @@ pub fn batch<'a>(
             "output_config": {"effort": effort},
         });
         let params = Bytes::from(params.to_string());
-        let source = Observation {
-            resource: ResourceKey::Limb {
-                limb: owner,
-                kind: "role".into(),
-                name: f.path.clone(),
-            },
-            version: f.version,
-        };
+        let source = source(f, owner);
         let old = existing(&f.name);
         let role = Role {
             id: ids[f.name.as_str()],
@@ -423,7 +433,7 @@ pub fn batch<'a>(
         if old.and_then(|r| r.source.as_ref()) != Some(&source) {
             changes.push(Fact::Change(Change {
                 resource: source.resource,
-                version: f.version,
+                version: source.version,
                 by: None,
                 content: None,
                 wakes: false,

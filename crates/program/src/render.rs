@@ -89,6 +89,8 @@ pub fn root(
     sets: &[(LimbId, &ToolSet)],
     workdir: &[Instruction],
 ) -> Result<NewRoot, String> {
+    // [`opened_with`] reads the role from where it is here, in contexts that
+    // stay open for days: move it, and that must still find it in those.
     let mut system = vec![
         text(identity),
         text(&harness(model)),
@@ -127,6 +129,46 @@ pub fn root(
         observes,
         values: vec![system, tools],
     })
+}
+
+/// The role prompt `task`'s context opened with, as [`root`] placed it.
+fn opened_with(state: &State, values: Values, task: &Task) -> Option<String> {
+    let entries = state.context(task.context()?.head);
+    let (_, Entry::Root(root)) = entries.first()? else {
+        return None;
+    };
+    let system: Value = serde_json::from_slice(&values(root.system)).ok()?;
+    Some(system[2]["text"].as_str()?.to_owned())
+}
+
+/// What an agent is told when its role is no longer the one its context
+/// opened with: the paragraphs (a line each) that came and went, since
+/// nothing it can read holds them and its context can't be opened again.
+fn role_changed(had: &str, has: &str) -> String {
+    if had == has {
+        return "[harness] The tools your role holds, or the roles it can start, have changed since this context opened. \
+You keep what you hold until you next compact."
+            .to_owned();
+    }
+    let only = |these: &str, those: &str| -> Vec<String> {
+        (these.lines().filter(|l| !l.trim().is_empty()))
+            .filter(|l| !those.lines().any(|t| t == *l))
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut said =
+        vec!["[harness] Your role has changed since this context opened with it.".to_owned()];
+    for (of, lines) in [
+        ("From now on its instructions also say:", only(has, had)),
+        ("They no longer say:", only(had, has)),
+    ] {
+        if !lines.is_empty() {
+            said.push(of.to_owned());
+            said.extend(lines);
+        }
+    }
+    said.push("The tools you hold stay as they are until you next compact.".to_owned());
+    said.join("\n\n")
 }
 
 /// What follows the identity the provider requires, which names Claude Code:
@@ -505,10 +547,11 @@ pub fn turn(
         let (rooted, names): (Vec<_>, Vec<_>) = stale.iter().partition(in_root);
         let mut said = Vec::new();
         if rooted.iter().any(|s| s.resource.kind() == "role") {
-            said.push(text(
-                "[harness] Your role's definition changed. Your request parameters follow it now; \
-its prompt and tools take effect when you next compact.",
-            ));
+            let had = opened_with(state, values, task).unwrap_or_default();
+            let has = (state.role(task.role))
+                .map(|role| self::said(values, role.prompt))
+                .unwrap_or_default();
+            said.push(text(&role_changed(&had, &has)));
         }
         // Of the instructions, the files that people write: a tool set's own
         // text moves with the harness's build, and asks nothing of an agent
