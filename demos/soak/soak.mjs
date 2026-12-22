@@ -89,9 +89,14 @@
 //                          progress (5000)
 //   hidden-bytes           what reaches a hidden tab over a turn of
 //                          another chat, after the step answering its
-//                          hiding (0; pings are not messages)
+//                          hiding, beside steps of Max's queue alone (0;
+//                          pings are not messages)
+//   hidden-queue-repeats   those of the steps of his queue that say what
+//                          the tab holds already (0); the run fails if
+//                          none came, as the chat left it and came back
 //   hidden-store-writes    the page's writes to its stores (IndexedDB),
-//                          from hiding it through that turn (0): it keeps
+//                          from hiding it through that turn, beside one
+//                          keep of each of those steps (0): it keeps
 //                          each row as it changes, at most every 5 s, the
 //                          hide waits for the last write, and the run
 //                          fails if it kept none (`harness-rows`) over the
@@ -419,6 +424,7 @@ function link(browser, session) {
         const d = JSON.parse(text)[f.kind];
         const set = f.kind === "View" ? Object.entries(d.rows) : d.set;
         f.sizes = set.map(([k, v]) => [k, Buffer.byteLength(JSON.stringify(v))]);
+        f.queue = set.filter(([k]) => k === "queue").map(([, v]) => JSON.stringify(v))[0];
         f.changes = changed(set, d.gone ?? []).size;
       } catch (e) {
         unread.push(`the soak could not read a ${f.kind}: ${e.message}`);
@@ -855,9 +861,14 @@ async function shown(browser, t, probe) {
   await settle(probe, 120);
   await grow(work / 10); // a tenth more work while away, as a night's would
   await wait(3000);
-  budget("hidden-bytes", bytesOf(t.l.since(t0)), "bytes", 0);
+  const away = t.l.since(t0), queued = away.filter((f) => f.kind === "Step" && f.sizes?.length === 1 && f.sizes[0][0] === "queue");
+  budget("hidden-bytes", bytesOf(away.filter((f) => !queued.includes(f))), "bytes", 0);
+  if (queued.length === 0) throw new Error("a hidden tab heard nothing of his queue over a chat's turn, so it can't notify him");
+  const queues = t.l.frames.filter((f) => f.queue !== undefined);
+  budget("hidden-queue-repeats", queued.filter((f) => queues[queues.indexOf(f) - 1]?.queue === f.queue).length, "steps", 0);
+  console.log(`  each step of his queue: ${queued.map((f) => kb(f.bytes)).join(", ")}`);
   console.log(`  the page kept rows ${keptVisible} times over the turn while visible`);
-  budget("hidden-store-writes", t.l.stored(hid), "writes", 0);
+  budget("hidden-store-writes", Math.max(0, t.l.stored(hid) - 2 * queued.length), "writes", 0); // a keep writes both of its stores
   t0 = Date.now();
   const { events } = await traced(browser, async () => { await evaluate(t.S, visibility(false)); await wait(3000); });
   const after = t.l.since(t0), caught = after.findIndex((f) => f.sizes?.some(([k]) => k === `task:${probe}`));
