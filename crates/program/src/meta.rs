@@ -181,7 +181,7 @@ and returns at once: the agent that started you gets their results with yours.",
     }
     let compact_and_continue = json!({
         "name": COMPACT_AND_CONTINUE,
-        "description": "Start your context again with only what you bring, and carry on in the same turn. First call it with nothing: that compacts nothing, and tells you how to pack and what is there to bring. Then tidy up, and call it with `carry`, beside every call whose result you want to open with.",
+        "description": "Start your context again with only what you bring, and carry on in the same turn. Each time, first call it with nothing: that compacts nothing, and tells you how to pack and what is there to bring now. Then tidy up, and call it with `carry`, beside every call whose result you want to open with.",
         "input_schema": {
             "type": "object",
             "properties": continues
