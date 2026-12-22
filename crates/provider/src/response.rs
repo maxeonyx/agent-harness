@@ -63,14 +63,19 @@ impl Assembly {
     }
 
     /// The `content` array of the assistant message, the first and only
-    /// time these bytes are written, and the name of the tool use the
-    /// output limit cut partway through its input, which it leaves out
+    /// time these bytes are written, and the name of the tool use the output
+    /// limit, a full context or a refusal cut partway through its input,
+    /// which it leaves out
     /// ([`harness_core::model_call::Ending::Responded`]). `Err` is a
     /// response this build cannot read.
     pub(crate) fn content(&self) -> Result<(Vec<u8>, Option<String>), String> {
         let mut blocks = self.blocks.as_slice();
         let mut dropped = None;
-        if self.stop == Some(Stop::MaxTokens)
+        let cut = matches!(
+            self.stop,
+            Some(Stop::MaxTokens | Stop::ContextWindow | Stop::Refused)
+        );
+        if cut
             && let Some((last, before)) = blocks.split_last()
             && (last.input.as_deref()).is_some_and(|i| serde_json::from_str::<Value>(i).is_err())
         {
