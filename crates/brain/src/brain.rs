@@ -1024,6 +1024,33 @@ impl Brain {
         state.compacted(base).is_some_and(|c| c.by.is_some())
     }
 
+    /// Whether the harness has already started `task` again for a request the
+    /// provider refused, [`policy::STARTED_AGAIN`] responses or fewer before
+    /// `head` in the same turn: what filled its context, or was refused in
+    /// it, is likely back, and would be each time.
+    fn started_again(&self, task: TaskId, head: EntryId) -> bool {
+        let state = self.state();
+        let (mut at, mut responses) = (Some(head), 0);
+        while let Some(entry) = at
+            && responses <= policy::STARTED_AGAIN
+        {
+            if let Some(c) = state.compacted(entry).filter(|c| c.task == task) {
+                let woke = state.yielded(c.from);
+                if c.by.is_none() || woke {
+                    return !woke;
+                }
+                at = Some(c.from);
+                continue;
+            }
+            if state.yielded(entry) {
+                return false;
+            }
+            responses += u32::from(state.response(entry).is_some());
+            at = state.entry(entry).and_then(Entry::parent);
+        }
+        false
+    }
+
     /// How to pack for a compaction by `tool`, and what `task` has to pack.
     fn guide(&self, task: &Task, tool: &str) -> String {
         let state = self.state();
@@ -1057,7 +1084,9 @@ impl Brain {
         match last.and_then(|e| policy::resend(e, failures)) {
             // Only what it brought can be to blame, since its role's root is
             // everyone's: it goes on without that, once.
-            Some(Resend::Fail(_)) if !ending && self.just_packed(head) => {
+            Some(Resend::Fail(_))
+                if !ending && self.just_packed(head) && !self.started_again(id, head) =>
+            {
                 return self.afresh(&task, carry::Why::Refused);
             }
             Some(Resend::Fail(why)) => return self.fail_task(id, why),
@@ -1082,19 +1111,17 @@ impl Brain {
             // new root, with the note the agent last packed and what has
             // been said to it since.
             Some((
-                overflowed,
+                _,
                 Ending::Responded {
                     stop: Stop::ContextWindow,
                     ..
                 },
             )) => {
-                let base = overflowed.call.base;
-                let afresh = state.compacted(base).is_some_and(|c| c.by.is_none());
-                if ending || afresh {
+                if ending || self.started_again(id, head) {
                     let reason = if ending {
                         "its context filled during its tidy-up turn"
                     } else {
-                        "its context does not fit the model's window even started afresh"
+                        "its context filled again soon after the harness had started it afresh"
                     };
                     return self.fail_task(id, reason);
                 }
