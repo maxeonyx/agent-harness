@@ -67,9 +67,12 @@ impl Voice {
         self.store(batch);
     }
 
+    /// The log is held until the record is on its way, so records leave in
+    /// the order of their times: the brain takes one that follows a gap,
+    /// and would skip one that came after a later one.
     fn store(&self, batch: Batch) {
-        let record = lock(&self.log).say(now(), |_| batch);
-        match record {
+        let mut log = lock(&self.log);
+        match log.say(now(), |_| batch) {
             Ok(record) => (self.out)(Up::Record(record)),
             // A call left unsettled is found started and cut off by the
             // next instance, which is still true.

@@ -530,9 +530,10 @@ impl Brain {
     /// Finish with its seeds, once it has shut down: the last one if it
     /// stops for good, none if it hands over.
     pub fn finish_seeding(&mut self) {
-        match self.handing_over {
-            true => self.seeding.give_up(),
-            false => self.seeding.finish(&self.decider),
+        if self.handing_over {
+            self.seeding.give_up();
+        } else {
+            self.seeding.finish(&self.decider);
         }
     }
 
@@ -2127,7 +2128,10 @@ comes to you as a message. `stop` it to close it.",
                 }
                 None => self.changed(from, &facts),
             },
-            Err(e) => errln!("harness-brain: cannot store the record at {from}: {e}"),
+            // The next record from there would be taken over the gap, and
+            // this one counted as in with it. Its sender still holds it,
+            // and sends it to the brain that starts next.
+            Err(e) => panic!("harness-brain: cannot store the record at {from}: {e}"),
         }
     }
 
@@ -2635,10 +2639,14 @@ pub fn own_fold() -> FoldId {
 
 /// The build of this brain's own executable.
 pub fn own_build() -> Result<BuildId, String> {
-    let exe = std::env::current_exe()
-        .and_then(std::fs::read)
-        .map_err(|e| format!("the brain's own executable: {e}"))?;
-    Ok(BuildId::of(&exe))
+    std::env::current_exe()
+        .and_then(|exe| build_of(&exe))
+        .map_err(|e| format!("the brain's own executable: {e}"))
+}
+
+/// The build whose executable is at `exe`.
+pub fn build_of(exe: &Path) -> std::io::Result<BuildId> {
+    std::fs::read(exe).map(|bytes| BuildId::of(&bytes))
 }
 
 fn offer(set: &str, config: &str) -> Offer {

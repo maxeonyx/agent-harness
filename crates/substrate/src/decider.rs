@@ -87,7 +87,7 @@ pub enum Open {
     /// after it; from scratch if there is none.
     Seeded,
     /// From scratch, folding every record held, and from a seed too, to
-    /// show the two agree: the newest of its fold, or else one taken
+    /// show the two agree: the newest of its fold that loads, or else one taken
     /// halfway through the records and read back as a stored one is. If
     /// they disagree, it opens to the refold and says so
     /// ([`Diverged::Seed`]).
@@ -151,9 +151,13 @@ pub enum Diverged<R> {
     /// This build cannot read it, or the receipt that included it
     /// ([`crate::Unread`]).
     Unread(String),
-    /// The seed as of it does not load, or opening from it does not give
-    /// what folding every record gives: the decider opened from the
-    /// records instead.
+    /// The seed as of it (of record 0 if that is not known) does not load.
+    /// A seed is a cache of the records, so the decider opened as if there
+    /// were none, and nothing is wrong with its state.
+    Unloaded(String),
+    /// Opening from the seed as of it does not give what folding every
+    /// record gives, or it does not round-trip: a bug in the build. The
+    /// decider opened from the records instead.
     Seed(String),
 }
 
@@ -162,6 +166,7 @@ impl<R: std::fmt::Display> std::fmt::Display for Diverged<R> {
         match self {
             Diverged::Refused(why) => write!(f, "this build refuses it: {why}"),
             Diverged::Unread(why) => write!(f, "this build cannot read it: {why}"),
+            Diverged::Unloaded(why) => write!(f, "its seed is not used: {why}"),
             Diverged::Seed(why) => write!(f, "its seed: {why}"),
         }
     }
@@ -535,16 +540,26 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
         let seed = match storage.newest(fold) {
             Ok(seed) => seed,
             Err(why) => {
-                let why = format!("it does not load: {why:?}");
-                divergences.push(seed_diverged(here, 0, why));
+                divergences.push(Divergence {
+                    at: Time {
+                        replica: here,
+                        n: 0,
+                    },
+                    why: Diverged::Unloaded(format!("{why:?}")),
+                });
                 None
             }
         };
         let seed = seed.and_then(|seed| match decode::<S>(&seed.bytes) {
             Ok(working) => Some((seed.n, working)),
             Err(why) => {
-                let why = format!("this build cannot read it: {why}");
-                divergences.push(seed_diverged(here, seed.n, why));
+                divergences.push(Divergence {
+                    at: Time {
+                        replica: here,
+                        n: seed.n,
+                    },
+                    why: Diverged::Unloaded(format!("this build cannot read it: {why}")),
+                });
                 None
             }
         });

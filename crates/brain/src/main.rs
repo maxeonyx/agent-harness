@@ -334,6 +334,7 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    brain's own build: another fold's has no seed to compare.
                    To throw a wrong state away, stop the brain, move DB-seeds
                    away and start it: it folds every record
+  --fold           print its fold ID, which its seeds are keyed by
   --version        print the commit it was built from
   --help           print this
 
@@ -487,6 +488,10 @@ fn run() -> Result<(), Failed> {
             "--sample" => sample = Some(PathBuf::from(value()?)),
             "--model" => model = Some(value()?),
             "--cap" => cap = Cap::parse(&value()?).map_err(|e| format!("--cap: {e}"))?,
+            "--fold" => {
+                outln!("{}", brain::own_fold());
+                return Ok(());
+            }
             "--version" => {
                 outln!("harness-brain {SOURCE}");
                 return Ok(());
@@ -671,6 +676,8 @@ fn run() -> Result<(), Failed> {
             let (decider, opened) = gate::open(store, how)?;
             for d in &opened.divergences {
                 match d.why {
+                    // Said as it opened.
+                    Diverged::Unloaded(_) => {}
                     Diverged::Seed(_) => errln!("harness-brain: the seed at {}: {}", d.at, d.why),
                     _ => errln!("harness-brain: skipping the record at {}: {}", d.at, d.why),
                 }
@@ -715,7 +722,7 @@ fn run() -> Result<(), Failed> {
     inbox.signals()?;
     face.open(inbox.include());
     login.keep_fresh();
-    let seeding = Seeding::new(&decider, seed_every);
+    let seeding = Seeding::new(&decider, previous(&db), seed_every);
     let mut brain = Brain::launch(
         gate::Passed { decider, opening },
         seeding,
@@ -764,6 +771,22 @@ fn install(db: &Path) -> Result<(), String> {
         link(&db.with_file_name("previous"), &before)?;
     }
     link(&at, build)
+}
+
+/// What the build that going back would start keys its seeds by, that being
+/// the one `previous` beside the database `db` links; none if it links none,
+/// as a test brain's does. It is the build's fold ID, which only the build
+/// itself knows, or for one from before those its build ID.
+fn previous(db: &Path) -> Option<String> {
+    let exe = db.with_file_name("previous").join("bin/harness-brain");
+    let fold = std::process::Command::new(&exe).arg("--fold").output();
+    if let Ok(said) = fold
+        && said.status.success()
+        && let Ok(fold) = String::from_utf8(said.stdout)
+    {
+        return Some(fold.trim().to_owned());
+    }
+    brain::build_of(&exe).ok().map(|build| build.to_string())
 }
 
 /// Point `at` to `to`, in one step.

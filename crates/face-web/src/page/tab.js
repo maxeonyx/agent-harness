@@ -267,6 +267,10 @@ class Replica {
     if (out.errors.length) this.unreadable = true;
     const fresh = out.rows && !this.answered;
     if (out.rows) this.answered = true;
+    // The brain's answer is the first word of how far it holds this replica.
+    // Past what this browser does, anything said here from now on would take
+    // times the brain has, and be skipped as sent before.
+    if (fresh && tabCall("unsent", undefined, this.h).out.restored) return restored(this);
     if (this === tab) {
       if (fresh) liveReset(!this.focusing);
       for (const l of out.live) if (!liveArrived(l)) { count("reconnects: a gap in live text"); return this.relink(); }

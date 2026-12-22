@@ -213,7 +213,7 @@ async function defunct(brain) {
 // What its log says went wrong since the last look, by this command or
 // another: each line once, as `kind: line`, a panic with its message. A
 // line is trouble when it is a page error, a panic, the provider's
-// refusal or an error line (`dev/log-lines.mjs`), and no `--allow` matches
+// refusal, storage trouble or an error line (`dev/log-lines.mjs`), and no `--allow` matches
 // it. A task's failure is `settle`'s to report, and the provider's 5xx a
 // demo's to drive. A test brain is signed out, so the dictation + starts
 // may be refused for that, and say so to Max, before `chat` stops it.
@@ -221,7 +221,7 @@ async function defunct(brain) {
 // succeeds, so a demo that ignores a command's failure (`|| true`) meets
 // the same trouble at its next command. `allowed` stays one line, so
 // dev/check reports a change to it as weakening.
-const TROUBLE = new Set(["page error", "panic", "refusal", "error line"]);
+const TROUBLE = new Set(["page error", "panic", "refusal", "storage", "error line"]);
 const allowed = [/while showing Max: Dictation: login: the harness is not signed in to claude\.ai/];
 let checked;
 function trouble(brain) {
