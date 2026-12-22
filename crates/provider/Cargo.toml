@@ -8,6 +8,7 @@ description = "The Anthropic Messages API on a Claude subscription login, in ter
 [dependencies]
 harness-core = { path = "../core" }
 harness-http = { path = "../http" }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 harness-runtime = { path = "../runtime" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

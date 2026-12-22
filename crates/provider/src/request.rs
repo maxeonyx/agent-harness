@@ -4,7 +4,7 @@ use harness_core::context::{Entry, EntryId, Root};
 use harness_core::id::ValueId;
 use harness_core::model_call::ModelCall;
 
-use crate::content::acceptable;
+use crate::content::{acceptable, paired};
 use crate::contract::{MAX_BREAKPOINTS, UNMARKABLE};
 use crate::server_tool::answerable;
 use serde_json::Value;
@@ -44,7 +44,9 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 /// was stored is what is sent, except a message holding a block the API would
 /// refuse, which is sent [`acceptable`], and a response holding a server
 /// tool use the provider will not answer, which is sent without it
-/// ([`answerable`]), and a response with no blocks, which is left out.
+/// ([`answerable`]), a tool result whose tool use is gone, which is sent as
+/// what it says ([`paired`]), and a response with no blocks, which is left
+/// out.
 pub fn body(
     call: &ModelCall,
     base: &[(EntryId, &Entry)],
@@ -120,6 +122,7 @@ pub fn body(
         .map(|(_, m)| Ok((m.role, bytes(m.content)?)))
         .collect::<Result<Vec<_>, RequestError>>()?;
     answerable(&mut contents);
+    paired(&mut contents);
     for (_, content) in &mut contents {
         *content = acceptable(std::mem::take(content));
     }

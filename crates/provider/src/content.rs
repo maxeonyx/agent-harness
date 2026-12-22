@@ -6,7 +6,9 @@
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use harness_core::context::Role;
 use harness_core::id::ValueId;
+use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
@@ -49,6 +51,57 @@ pub(crate) fn acceptable(content: Vec<u8>) -> Vec<u8> {
         return content;
     }
     format!("[{}]", kept.join(",")).into_bytes()
+}
+
+/// `contents`, each message's blocks in order with its role, with every tool
+/// result that answers no tool use of the message before it told as what it
+/// says: the API takes no other. Every other block keeps its bytes.
+pub(crate) fn paired(contents: &mut [(Role, Vec<u8>)]) {
+    /// What pairs a block with another.
+    #[derive(Deserialize)]
+    struct Named {
+        r#type: String,
+        id: Option<String>,
+        tool_use_id: Option<String>,
+    }
+    let named = |block: &RawValue| serde_json::from_str::<Named>(block.get()).ok();
+    let mut asked = HashSet::new();
+    for (role, content) in contents {
+        let Ok(blocks) = serde_json::from_slice::<Vec<&RawValue>>(content) else {
+            continue;
+        };
+        if *role == Role::Assistant {
+            asked = (blocks.iter().filter_map(|b| named(b)))
+                .filter(|b| b.r#type == "tool_use")
+                .filter_map(|b| b.id)
+                .collect();
+            continue;
+        }
+        let stray = |block: &RawValue| {
+            named(block).is_some_and(|b| {
+                b.r#type == "tool_result" && !b.tool_use_id.is_some_and(|id| asked.contains(&id))
+            })
+        };
+        if !blocks.iter().any(|b| stray(b)) {
+            continue;
+        }
+        let told: Vec<String> = (blocks.iter())
+            .flat_map(|block| match stray(block) {
+                false => vec![block.get().to_owned()],
+                true => {
+                    match &serde_json::from_str::<Value>(block.get()).unwrap_or_default()["content"]
+                    {
+                        Value::Array(said) => said.iter().map(Value::to_string).collect(),
+                        Value::String(said) => {
+                            vec![json!({ "type": "text", "text": said }).to_string()]
+                        }
+                        _ => Vec::new(),
+                    }
+                }
+            })
+            .collect();
+        *content = format!("[{}]", told.join(",")).into_bytes();
+    }
 }
 
 /// Whether `block` is a text the API refuses as empty. It takes one inside a

@@ -993,6 +993,35 @@ impl Brain {
         self.moved(task.id, Move::Compact(Box::new(compaction)), values)
     }
 
+    /// Start `task`'s context again from a new root, for the harness's own
+    /// reason `why`.
+    fn afresh(&mut self, task: &Task, why: carry::Why) {
+        let Some((start, values)) = self.restart(task.id) else {
+            return;
+        };
+        let calls = round(task, None);
+        let packed = Packed {
+            why,
+            by: None,
+            note: None,
+            calls: &calls,
+            moved: task.moving.as_ref().map(|w| carry::Moved::To(&w.dir)),
+        };
+        let onto = Onto::Fresh(Box::new(start));
+        if !self.compacted(task, packed, onto, values, None) {
+            // Otherwise the next send would start it again.
+            self.fail_task(task.id, "its new root was refused, a bug in the brain");
+        }
+    }
+
+    /// Whether `head`, a request's, is the first since its agent compacted.
+    fn just_packed(&self, head: EntryId) -> bool {
+        let state = self.state();
+        // One that appended nothing ended at the carry itself.
+        let base = state.request(head).map_or(head, |r| r.call.base);
+        state.compacted(base).is_some_and(|c| c.by.is_some())
+    }
+
     /// How to pack for a compaction by `tool`, and what `task` has to pack.
     fn guide(&self, task: &Task, tool: &str) -> String {
         let state = self.state();
@@ -1020,6 +1049,11 @@ impl Brain {
         // Nothing is in flight for a ready task, so every turn has ended.
         let last = self.state().last_turn(id);
         match last.and_then(|e| policy::resend(e, failures)) {
+            // Only what it brought can be to blame, since its role's root is
+            // everyone's: it goes on without that, once.
+            Some(Resend::Fail(_)) if !ending && self.just_packed(head) => {
+                return self.afresh(&task, carry::Why::Refused);
+            }
             Some(Resend::Fail(why)) => return self.fail_task(id, why),
             Some(Resend::At(at)) if now < at => return,
             _ => {}
@@ -1058,25 +1092,7 @@ impl Brain {
                     };
                     return self.fail_task(id, reason);
                 }
-                if let Some((start, values)) = self.restart(id) {
-                    let calls = round(&task, None);
-                    let packed = Packed {
-                        why: carry::Why::Full,
-                        by: None,
-                        note: None,
-                        calls: &calls,
-                        moved: task.moving.as_ref().map(|w| carry::Moved::To(&w.dir)),
-                    };
-                    let onto = Onto::Fresh(Box::new(start));
-                    if !self.compacted(&task, packed, onto, values, None) {
-                        // Otherwise the next send would start it again.
-                        self.fail_task(
-                            id,
-                            "its new root on filling its context was refused, a bug in the brain",
-                        );
-                    }
-                }
-                return;
+                return self.afresh(&task, carry::Why::Full);
             }
             // A standing task woken after its turn ended starts again from
             // a new root, which shows what it watches as it is now
@@ -1088,24 +1104,7 @@ impl Brain {
                     ..
                 },
             )) if task.mode == Mode::Standing && !ending => {
-                if let Some((start, values)) = self.restart(id) {
-                    let packed = Packed {
-                        why: carry::Why::Woke,
-                        by: None,
-                        note: None,
-                        calls: &[],
-                        moved: task.moving.as_ref().map(|w| carry::Moved::To(&w.dir)),
-                    };
-                    let onto = Onto::Fresh(Box::new(start));
-                    if !self.compacted(&task, packed, onto, values, None) {
-                        // Otherwise the next send would start it again.
-                        self.fail_task(
-                            id,
-                            "its new root on waking was refused, a bug in the brain",
-                        );
-                    }
-                }
-                return;
+                return self.afresh(&task, carry::Why::Woke);
             }
             _ => {}
         }

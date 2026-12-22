@@ -753,11 +753,6 @@ pub fn carried(state: &State, values: Values, whose: &str, call: CallId) -> Vec<
     let record = state.call(call).expect("a carried call is known");
     let outcome = record.outcome().expect("a carried call is settled");
     let (content, error) = outcome_content(values, outcome);
-    let mut input = String::from_utf8_lossy(&values(record.call.input)).into_owned();
-    if let Some((cut, _)) = input.char_indices().nth(ASKED) {
-        input.truncate(cut);
-        input.push('…');
-    }
     let blocks = content
         .as_array()
         .into_iter()
@@ -768,17 +763,30 @@ pub fn carried(state: &State, values: Values, whose: &str, call: CallId) -> Vec<
         return blocks.collect();
     }
     let failed = if error { " failed" } else { "" };
-    let named = if labelled(&record.call.tool) {
-        format!(" (`{}`)", call.label())
-    } else {
-        String::new()
-    };
     let mut said = vec![text(&format!(
-        "{whose} `{}` call{named} {input}{failed}:",
-        open::named(&record.call, values)
+        "{}{failed}:",
+        asked(state, values, whose, call)
     ))];
     said.extend(blocks);
     said
+}
+
+/// What a call whose tool use is gone was: its tool, its label and its input.
+pub(crate) fn asked(state: &State, values: Values, whose: &str, call: CallId) -> String {
+    let made = &state.call(call).expect("a carried call is known").call;
+    let mut input = String::from_utf8_lossy(&values(made.input)).into_owned();
+    if let Some((cut, _)) = input.char_indices().nth(ASKED) {
+        input.truncate(cut);
+        input.push('…');
+    }
+    let label = match labelled(&made.tool) {
+        true => format!(" (`{}`)", call.label()),
+        false => String::new(),
+    };
+    format!(
+        "{whose} `{}` call{label} {input}",
+        open::named(made, values)
+    )
 }
 
 /// Whether a call's result is worth naming in a report, and so shows its label:
@@ -938,30 +946,33 @@ pub(crate) fn writers(state: &State, task: &Task) -> Option<String> {
 
 /// The answer to a tool use whose call words moved to the background: it
 /// runs on, and its result comes later as a message.
-pub(crate) fn backgrounded(state: &State, values: Values, local: Local, call: CallId) -> String {
+fn backgrounded(state: &State, values: Values, local: Local, call: CallId) -> String {
+    let Some(Caller::Agent { tool_use, .. }) = state.call(call).map(|c| &c.call.caller) else {
+        unreachable!("only a round's call is backgrounded")
+    };
+    json!({
+        "type": "tool_result",
+        "tool_use_id": tool_use.0,
+        "content": [{ "type": "text", "text": format!("[harness] {}", runs_on(state, values, local, call)) }],
+    })
+    .to_string()
+}
+
+/// Why a call of the agent's runs on in the background, and as what: the
+/// answer to its tool use, or, where a compaction replaced that, words.
+pub(crate) fn runs_on(state: &State, values: Values, local: Local, call: CallId) -> String {
     let record = state
         .call(call)
         .expect("a backgrounded call is a known call");
-    let Caller::Agent { tool_use, .. } = &record.call.caller else {
-        unreachable!("only a round's call is backgrounded")
-    };
-    let answer = |said: &str| {
-        json!({
-            "type": "tool_result",
-            "tool_use_id": tool_use.0,
-            "content": [{ "type": "text", "text": said }],
-        })
-        .to_string()
-    };
     if record.call.tool == meta::WAKE
         && let Ok(wake) = meta::wake(&values(record.call.input), record.made.at)
     {
-        return answer(&format!(
-            "[harness] Your wake `{}` is set for {}. Until then it is your background work: `stop` it to \
+        return format!(
+            "Your wake `{}` is set for {}. Until then it is your background work: `stop` it to \
 cancel it.",
             call.label(),
             local(wake.due)
-        ));
+        );
     }
     let listening: Vec<String> = (state.listening(call).iter())
         .map(|t| format!("`{}`", t.name))
@@ -984,12 +995,11 @@ cancel it.",
             )
         }
     };
-    let said = format!(
-        "[harness] {why}. It keeps running in the background as `{}`. \
+    format!(
+        "{why}. It keeps running in the background as `{}`. \
 Its result comes to you as a message when it settles.",
         call.label()
-    );
-    answer(&said)
+    )
 }
 
 /// A tool result's content, and whether it is an error.

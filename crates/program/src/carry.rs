@@ -24,7 +24,7 @@ use crate::meta;
 use crate::page;
 use crate::policy;
 use crate::render::{
-    Turn, Values, backgrounded, briefing, carried, label, mandated, on, said, script_wrote, text,
+    Turn, Values, asked, briefing, carried, label, mandated, on, runs_on, said, script_wrote, text,
     told, told_words, words,
 };
 
@@ -76,6 +76,9 @@ pub enum Why {
     Packed,
     /// The harness: the context no longer fit the model's window.
     Full,
+    /// The harness: the provider refused the context the agent had just
+    /// compacted to.
+    Refused,
     /// The harness: a standing task woke ([`harness_core::task::Mode::Standing`]).
     Woke,
 }
@@ -221,7 +224,7 @@ pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &C
     // What it last packed is all it has of the work before, where the
     // harness compacts it with no warning.
     let last = (since.packed)
-        .filter(|_| carry.why == Why::Full)
+        .filter(|_| matches!(carry.why, Why::Full | Why::Refused))
         .and_then(|call| {
             let record = state.call(call)?;
             match meta::compaction(&record.call.tool, &values(record.call.input)) {
@@ -239,9 +242,18 @@ ends it: your note, then each call you made beside it, with its result as it was
                 None => "",
             }
         ),
-        (Why::Full, last) => format!(
-            "[harness] Your context no longer fit the model's window{when}, so the harness started it again before \
-you could pack. {} Check your workspace for what you had already done before carrying on.",
+        (Why::Full | Why::Refused, last) => format!(
+            "[harness] {}. {} Check your workspace for what you had already done before carrying on.",
+            match carry.why {
+                Why::Refused => format!(
+                    "The provider refused the context you had compacted to{when}, so the harness started it again \
+without the results you brought"
+                ),
+                _ => format!(
+                    "Your context no longer fit the model's window{when}, so the harness started it again before you \
+could pack"
+                ),
+            },
             match last {
                 Some((_, at)) => format!(
                     "Here is your note from your last compaction, made{}: your work since is not in it, and the \
@@ -272,13 +284,17 @@ Your instructions show what you watch as it is now, with what you did before as 
         opening.push(text(&format!("What you carried:\n\n{note}")));
     }
     turn.push(Rendered::Note(Note::Compacted), opening);
-    // A call moved to the background is still running: its tool use is
-    // answered as it was before the compaction, by the note.
+    // A call moved to the background is still running. Its tool use is
+    // gone, so what would have answered it is told.
     for &call in carry.calls {
         if state.call(call).is_some_and(|c| c.backgrounded.is_some()) {
             turn.push(
                 Rendered::Note(Note::Backgrounded { call }),
-                vec![backgrounded(state, values, local, call)],
+                vec![text(&format!(
+                    "{}: {}",
+                    asked(state, values, "[harness] Your", call),
+                    runs_on(state, values, local, call)
+                ))],
             );
         } else {
             turn.push(
@@ -289,7 +305,7 @@ Your instructions show what you watch as it is now, with what you did before as 
     }
     let mut end = match carry.why {
         Why::Packed => vec!["That is the end of your package.".to_owned()],
-        Why::Full | Why::Woke => Vec::new(),
+        Why::Full | Why::Refused | Why::Woke => Vec::new(),
     };
     if let Some(running) = running(state, task) {
         end.push(format!(
@@ -308,7 +324,7 @@ Your instructions show what you watch as it is now, with what you did before as 
                 Why::Packed => {
                     "Next is the last that was said to you before you compacted, which you may not have dealt with yet:"
                 }
-                Why::Full | Why::Woke => {
+                Why::Full | Why::Refused | Why::Woke => {
                     "Next is what has been said to you since you last packed, some of which you may have dealt with:"
                 }
             }
