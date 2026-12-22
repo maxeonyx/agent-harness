@@ -1,4 +1,4 @@
-import { $, el, getJson, panel } from "./base.js";
+import { $, capital, el, getJson, panel } from "./base.js";
 import { byId, view } from "./map.js";
 import { fit } from "./camera.js";
 import { drawMap } from "./draw.js";
@@ -21,13 +21,13 @@ export function buildNew() {
   // `chat` first: the everyday one.
   const roles = [...view.roles].sort((a, b) => (b.name === "chat") - (a.name === "chat"));
   const tabs = roles.map((r) => {
-    const b = el("button", "pick role", r.name); b.type = "button";
+    const b = el("button", "pick role", capital(r.name)); b.type = "button"; b.dataset.role = r.name;
     b.onpointerdown = (e) => e.preventDefault();
     b.onclick = () => { drafts.set("new:role", r.name); mark(); renderTune(null); };
     return b;
   });
   const mark = () => tabs.forEach((b) => {
-    const on = b.textContent === newRole()?.name;
+    const on = b.dataset.role === newRole()?.name;
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", on);
   });
@@ -42,11 +42,12 @@ export function buildNew() {
 // The role a new chat starts in: the one Max last tapped, or `chat`.
 export const newRole = () => roleNamed(drafts.get("new:role")) || roleNamed("chat") || view.roles[0];
 const roleNamed = (name) => view.roles.find((r) => r.name === name);
-// A name from a mandate: its first line with words, as plain text (no
-// heading, quote or list mark, code ticks, emphasis or link target), to its
-// first clause's end, at most six words. A clause ends at punctuation
-// before a space, so `./run.sh` and 3.5 stay whole. The test tab's
-// `name_from` (crates/brain/examples/device) is the same rule.
+// A name from a mandate: a clause of it, as plain text (no heading, quote or
+// list mark, code ticks, emphasis or link target), at most six words: the
+// first that names no other chat, so chats that start alike are told apart;
+// or, when each does, the first and a number. A clause ends at a line's end
+// or punctuation before a space, so `./run.sh` and 3.5 stay whole. The test
+// tab's `name_from` (crates/brain/examples/device) is the same rule.
 const plain = (line) => line
   .replace(/^\s*(#+|>|[-*+]|\d+[.)])\s+/, "")
   .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -54,9 +55,16 @@ const plain = (line) => line
   .replace(/(^|\s)[*_]+|[*_]+(?=\s|$)/g, "$1")
   .trim();
 const nameFrom = (text) => {
-  const line = text.split("\n").map(plain).find((l) => l) ?? "";
-  const words = line.split(/[.,;:!?](?=\s|$)/)[0].split(/\s+/).filter(Boolean).slice(0, 6).join(" ");
-  return words.length > 40 ? `${words.slice(0, 39)}…` : words;
+  const taken = new Set(view.tasks.map((t) => t.name));
+  const names = text.split("\n").map(plain).flatMap((line) => line.split(/[.,;:!?](?=\s|$)/)).map((clause) => {
+    const words = clause.split(/\s+/).filter(Boolean).slice(0, 6).join(" ");
+    return words.length > 40 ? `${words.slice(0, 39)}…` : words;
+  }).filter(Boolean);
+  const free = names.find((n) => !taken.has(n));
+  if (free || !names.length) return free ?? "";
+  let k = 2;
+  while (taken.has(`${names[0]} ${k}`)) k++;
+  return `${names[0]} ${k}`;
 };
 export async function startNew(text, files) {
   const role = newRole();
@@ -78,7 +86,7 @@ export async function startNew(text, files) {
 // (`/find`), which holds every context; the page holds only the open one.
 const findEl = $("#find"), foundEl = $("#found");
 export let finding = "", found = new Set();
-let hits = [], chosen = 0, asking = 0;
+let hits = [], chosen = 0, asking = 0, answer = "";
 export function startFind() { findEl.hidden = false; findEl.focus(); findEl.select(); }
 function endFind() {
   findEl.hidden = foundEl.hidden = true; findEl.value = ""; finding = ""; found = new Set(); hits = [];
@@ -91,15 +99,17 @@ findEl.addEventListener("input", () => {
   // included, follows.
   hits = q ? [...view.tasks].filter((t) => t.name.toLowerCase().includes(q))
     .map((t) => ({ task: t.id })) : [];
+  answer = "Searching what was said…";
   showFound();
   if (!q) return;
   setTimeout(() => {
     if (ask !== asking) return;
-    getJson(`/find?q=${encodeURIComponent(q)}`, `finding chats that said ${JSON.stringify(q)}`, []).then((said) => {
+    getJson(`/find?q=${encodeURIComponent(q)}`, `finding chats that said ${JSON.stringify(q)}`, null).then((said) => {
       if (ask !== asking) return;
       const named = new Map(hits.map((h) => [h.task, h]));
-      for (const h of said) named.set(h.task, { ...named.get(h.task), ...h });
+      for (const h of said ?? []) named.set(h.task, { ...named.get(h.task), ...h });
       hits = [...named.values()];
+      answer = said ? "Nothing said matches" : "The search failed: type again to retry";
       showFound();
     });
   }, 150);
@@ -125,7 +135,7 @@ function showFound() {
     return row;
   }));
   foundEl.hidden = !finding;
-  if (finding && !hits.length) foundEl.append(el("div", "none", "Nothing said matches"));
+  if (finding && !hits.length) foundEl.append(el("div", "none", answer));
   choose(0);
   drawMap();
 }

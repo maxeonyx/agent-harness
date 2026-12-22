@@ -10,7 +10,7 @@ use harness_core::id::{CallId, LimbId, Timestamp, ValueId};
 use harness_core::limb::{Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, Message};
 use harness_core::model_call::{Ending, Stop};
-use harness_core::resource::Observation;
+use harness_core::resource::{Observation, Version};
 use harness_core::role::{Binding, Declared};
 use harness_core::state::{Delivered, Stale, State};
 use harness_core::task::{Abandoner, Draining, Input, Origin, Scope, Task};
@@ -489,33 +489,41 @@ pub fn turn(
 its prompt and tools take effect when you next compact.",
             ));
         }
-        let mut limbs: Vec<_> = rooted
+        // Of the instructions, the files that people write: a tool set's own
+        // text moves with the harness's build, and asks nothing of an agent
+        // whose tools work as it was told.
+        let mut files: Vec<_> = rooted
             .iter()
             .filter(|s| s.resource.kind() == "instructions")
-            .filter_map(|s| s.resource.limb())
-            .map(|limb| {
-                state
-                    .limb(limb)
-                    .map_or_else(|| limb.to_string(), |l| format!("`{}`", l.name))
-            })
+            .map(|s| s.resource.name())
+            .filter(|name| name.ends_with(".md"))
+            .map(|name| format!("`{name}`"))
             .collect();
-        limbs.sort();
-        limbs.dedup();
-        if !limbs.is_empty() {
+        files.sort();
+        if !files.is_empty() {
             said.push(text(&format!(
-                "[harness] The instructions of {} changed. They take effect when you next compact.",
-                limbs.join(", ")
+                "[harness] Changed since this context opened with them: {}. Your next compaction brings them as they \
+are then.",
+                files.join(", ")
             )));
         }
         // What comes with its content is shown below, not announced.
-        let names: Vec<_> = (names.iter())
-            .filter(|s| s.content.is_none())
-            .map(|s| s.resource.name())
-            .collect();
-        if !names.is_empty() {
+        let named = |gone: bool| {
+            (names.iter())
+                .filter(|s| s.content.is_none() && (s.now == Version::Gone) == gone)
+                .map(|s| s.resource.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (changed, gone) = (named(false), named(true));
+        if !changed.is_empty() {
             said.push(text(&format!(
-                "[harness] Changed since you last saw them: {}. Read them again before relying on what you saw.",
-                names.join(", ")
+                "[harness] Changed since you last saw them: {changed}. Read them again before relying on what you saw."
+            )));
+        }
+        if !gone.is_empty() {
+            said.push(text(&format!(
+                "[harness] Deleted since you last saw them: {gone}."
             )));
         }
         // What a limb said to show of a change, rather than announce it.

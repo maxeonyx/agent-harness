@@ -36,12 +36,12 @@ OffscreenCanvas.prototype.getContext = function (type, options) {
   return context.call(this, type, type === "2d" ? { willReadFrequently: true, ...options } : options);
 };
 
-self.onmessage = async ({ data: { id, job } }) => {
+self.onmessage = async ({ data: job }) => {
   try {
     if (job.derive && !DERIVE[job.derive]) throw new Error(`no way to derive "${job.derive}" from a painting`);
     const key = JSON.stringify([BUILD, job.theme, job.who, job.w, job.h, job.dpr, job.column, job.derive]);
     const was = await kept(key);
-    if (was) return self.postMessage({ id, ...was, painted: false });
+    if (was) return self.postMessage({ ...was, painted: false });
     const theme = await load(job.theme), lettered = await face(theme);
     const canvas = new OffscreenCanvas(1, 1);
     lettering = [];
@@ -50,11 +50,11 @@ self.onmessage = async ({ data: { id, job } }) => {
     if (stray) throw new Error(`${job.theme} letters in "${stray}": a ground letters only in its display face, ${theme.display.family}`);
     const derived = job.derive ? DERIVE[job.derive](canvas, theme, job) : null;
     const blob = await canvas.convertToBlob({ type: "image/png" });
-    self.postMessage({ id, blob, derived, painted: true, script, ms });
+    self.postMessage({ blob, derived, painted: true, script, ms });
     // A painting lettered in a fallback face is shown, but not kept: the next one may have the face.
     if (lettered) await keep(key, { blob, derived });
   } catch (e) {
-    self.postMessage({ id, error: e?.stack || String(e) });
+    self.postMessage({ error: e?.stack || String(e) });
   }
 };
 

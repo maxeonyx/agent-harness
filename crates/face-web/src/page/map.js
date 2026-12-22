@@ -1,4 +1,4 @@
-import { ago, fail, when, windowSize } from "./base.js";
+import { ago, fail, fetched, when, windowSize } from "./base.js";
 import { keepOnlyLayouts, keptLayouts } from "./kept.js";
 import { carried, heardLayout, toldInput } from "./layout.js";
 import { past } from "./clock.js";
@@ -116,19 +116,16 @@ export function takeChange(change) {
 // Text the rows name rather than hold, read when it is shown: `text` once
 // `ready`. Each URL names what it serves for good (a mandate by its value,
 // as an edit of the first message is a new one; a call's input by the
-// call); a read that failed leaves `text` unset, and the next ask reads it
-// again. Only what is shown is held: the hover's and the open card's, so
-// the last few asked for.
-const texts = new Map(); // url -> { text, ready }, the last asked for last
+// call). Only what is shown is held: the hover's and the open card's, so
+// the last few asked for; one let go before it came is `ready` with no text.
+const texts = new Map(); // url -> { text, ready, abort }, the last asked for last
 const TEXTS = 4;
 function textAt(url, what) {
   let m = texts.get(url);
   if (m) { texts.delete(url); texts.set(url, m); return m; }
-  if (texts.size >= TEXTS) texts.delete(texts.keys().next().value);
-  m = { text: undefined };
-  m.ready = fetch(url, { cache: "no-store" })
-    .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
-    .then((text) => { m.text = text; }, (e) => { texts.delete(url); fail(`reading ${what}`, e); });
+  if (texts.size >= TEXTS) { const [oldest, { abort }] = texts.entries().next().value; abort.abort(); texts.delete(oldest); }
+  m = { text: undefined, abort: new AbortController() };
+  m.ready = fetched(url, `reading ${what}`, m.abort.signal, "text").then((text) => { m.text = text ?? undefined; });
   texts.set(url, m);
   return m;
 }
@@ -137,7 +134,7 @@ export const mandateOf = (id) => textAt(`/mandate/${id}/${byId[id].mandate}`, `t
 // A call's input, as JSON text.
 export const inputOf = (call) => textAt(`/input/${call}`, `the input of call ${call}`);
 // The tab's rows came from another replica, which knew none of these.
-export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); legRows.clear(); details.clear(); started.clear(); texts.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
+export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); legRows.clear(); details.clear(); started.clear(); for (const m of texts.values()) m.abort.abort(); texts.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
 
 // nodes: id -> node; comps: the projects, in the order their roots began.
 // A node's `t` and a project's `root` and `tasks` are the current rows.
@@ -493,7 +490,7 @@ function projectsOf(tasks) {
     n.id = rename.get(n.id) ?? n.id;
     n.deps = n.deps.map((d) => rename.get(d) ?? d);
     if (n.big) n.pips = get(n.task).legs.filter((l) => l.began === "carry" && nodes.get(l.key)?.carry).length;
-    n.label = n.big ? shortName(get(n.task), get) : n.fold ? foldLabel(get(n.task), get) : n.kind === "chip" && n.running ? n.work.name || "background" : "";
+    n.label = n.big ? shortName(get(n.task), get) : n.fold ? foldLabel(get(n.task), get) : n.kind === "chip" && n.running ? n.work.name || "Background" : "";
     out.set(n.id, new Node(n));
   }
   // Projects: the connected pieces.
@@ -520,7 +517,7 @@ function projectsOf(tasks) {
 }
 // A fold's name: its root's, how many tasks it folds when that is more,
 // and `new` while Max hasn't seen it.
-const foldLabel = (t, get) => `${shortName(t, get)}${t.fold.tasks > 1 ? ` · ${t.fold.tasks}` : ""}${t.fold.new ? " · new" : ""}`;
+const foldLabel = (t, get) => `${shortName(t, get)}${t.fold.tasks > 1 ? ` · ${t.fold.tasks}` : ""}${t.fold.new ? " · New" : ""}`;
 export const cardStatus = (c) => `Finished ${ago(c.last)} ago`;
 
 // ─── Layout: laid out again only where the shape changes ──────────────────

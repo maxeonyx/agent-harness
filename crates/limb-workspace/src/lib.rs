@@ -30,9 +30,10 @@
 //! first, reading only what moved), so a command's writes, or Max's in his
 //! editor, reach the contexts that read them; per agent, what its own calls
 //! did ([`Own`]); and one lock held across a file tool's check and its
-//! write. A change the rescan finds is a command's only if the file's time
-//! falls inside the command's run; otherwise it is a notice to everyone who
-//! saw the file, the command's caller too.
+//! write. A change a rescan finds is the work of a command that was running
+//! at the file's time ([`Command`]), whichever call's
+//! rescan finds it, and its caller has seen what it made. To everyone else
+//! who saw the file, it is a notice.
 //!
 //! Every command runs in a systemd scope of its own in its agent's slice
 //! ([`harness_limb::scope`]), and ends, with everything it started, when
@@ -71,7 +72,7 @@ mod shell;
 mod tools;
 mod trunc;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::os::fd::OwnedFd;
@@ -114,6 +115,7 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
         dirs: Mutex::default(),
         agents: Mutex::default(),
         own: Mutex::new(own),
+        commands: Mutex::default(),
         watched: Mutex::default(),
         files: Mutex::default(),
     };
@@ -162,10 +164,12 @@ fn carried_own(state: &str) -> Result<HashMap<TaskId, Own>, String> {
 }
 
 /// What a workspace call carries onto another build: when it began, and
-/// what its command carried.
+/// what it had made and its command carried.
 #[derive(Serialize, Deserialize)]
 struct MovedCall {
     started: SystemTime,
+    #[serde(default)]
+    made: Vec<Observation>,
     command: String,
 }
 
@@ -184,6 +188,8 @@ struct Inner {
     agents: Mutex<BTreeMap<TaskId, String>>,
     /// What each task's own calls did, so that it is not refused for it.
     own: Mutex<HashMap<TaskId, Own>>,
+    /// The commands running now.
+    commands: Mutex<HashMap<CallId, Command>>,
     /// The resources the brain asked to hear about, as last seen.
     watched: Mutex<HashMap<ResourceKey, Seen>>,
     /// Held across a file tool's check and its write, so two calls cannot
@@ -211,9 +217,28 @@ struct Seen {
     version: Version,
     /// The file's identity and times, which unchanged mean its bytes are.
     stat: Option<Stat>,
-    /// When it last changed, as far as the disk says: the file's time, or
-    /// its directory's once it is gone.
-    modified: Option<SystemTime>,
+    changed: Option<Changed>,
+}
+
+/// When a file last changed, and the name of what changed ([`changed`]).
+#[derive(Clone)]
+struct Changed {
+    at: SystemTime,
+    name: String,
+}
+
+/// A command running, for what it makes ([`makers`]).
+struct Command {
+    started: SystemTime,
+    /// Its input, whose words name the files it means to change.
+    input: String,
+    /// Its caller waits on it: it is not in the background.
+    waited_on: bool,
+    /// The resources its caller has seen: only of these is what it made
+    /// anything to tell its caller.
+    knows: HashSet<ResourceKey>,
+    /// What it has made so far, latest last.
+    made: Vec<Observation>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -454,6 +479,7 @@ impl Inner {
     fn run(&self, root: &Path, running: &Running<'_>, report: &mut Report) -> Ran {
         let started = SystemTime::now();
         let written = self.as_written(running.id, running.call.clone());
+        self.begun(running, &written, started, Vec::new());
         let ran = self.execute(root, running, &written, report);
         self.ran(running, started, ran, report)
     }
@@ -470,6 +496,8 @@ impl Inner {
             Ok(moved) => moved,
             Err(e) => return report.failed(&format!("what the call carried: {e}")).into(),
         };
+        let written = self.as_written(running.id, running.call.clone());
+        self.begun(running, &written, moved.started, moved.made);
         let ran = (self.resume_bash(running, &moved.command, fds, report))
             .unwrap_or_else(|message| report.failed(&message).into());
         self.ran(running, moved.started, ran, report)
@@ -487,8 +515,10 @@ impl Inner {
         let outcome = match ran {
             Ran::Settled(outcome) => outcome,
             Ran::Moved { state, fds } => {
+                let command = lock(&self.commands).remove(&running.id);
                 let moved = MovedCall {
                     started,
+                    made: command.map(|c| c.made).unwrap_or_default(),
                     command: state,
                 };
                 return match serde_json::to_string(&moved) {
@@ -512,9 +542,12 @@ impl Inner {
         mut outcome: Outcome,
         report: &mut Report,
     ) -> Outcome {
-        let command = running.call.tool == "bash";
         let ran = (started, SystemTime::now());
-        let made = self.rescan(report, command.then_some(ran));
+        self.rescan(report, running.id);
+        let made = lock(&self.commands)
+            .remove(&running.id)
+            .map(|c| c.made)
+            .unwrap_or_default();
         if let Outcome::Completed(output)
         | Outcome::Failed(output)
         | Outcome::Interrupted {
@@ -601,12 +634,16 @@ impl Inner {
         let text = |text: &str| Seen {
             version: Version::Is(Digest::of(text.as_bytes())),
             stat: None,
-            modified: None,
+            changed: None,
         };
         match resource.kind() {
             INSTRUCTIONS if resource.name() == WORKSPACE => Some(text(tools::USE)),
             FILE | INSTRUCTIONS if resource.name().starts_with('/') => {
                 let path = canonical(Path::new(&resource.name()));
+                // A whole output is written once, then dropped for newer ones.
+                if self.outputs.holds(&path) {
+                    return None;
+                }
                 if resource.kind() == INSTRUCTIONS
                     && let Some(Dir::Ready { root, branch, .. }) = lock(&self.dirs)
                         .values()
@@ -627,20 +664,36 @@ impl Inner {
         }
     }
 
-    /// After a call: add every watched resource that moved, which is how a
-    /// command's writes, and anyone's outside the harness, reach the
-    /// contexts that read them. A change is the command's (`ran` is when it
-    /// ran) only if the file's time falls inside its run: then it names the
-    /// call, and is returned as what the command's caller has seen, since it
-    /// made it, so its context is not told of its own writes. Any other
-    /// change is a notice to everyone who saw the file. A sibling's command
-    /// that wrote the same file at the same moment is attributed to both.
-    fn rescan(
+    /// A command began: what it changes is its caller's from now on.
+    fn begun(
         &self,
-        report: &mut Report,
-        ran: Option<(SystemTime, SystemTime)>,
-    ) -> Vec<Observation> {
-        let mut made = Vec::new();
+        running: &Running<'_>,
+        written: &Call,
+        started: SystemTime,
+        made: Vec<Observation>,
+    ) {
+        if written.tool != "bash" {
+            return;
+        }
+        let command = Command {
+            started,
+            input: String::from_utf8_lossy(running.input).into_owned(),
+            waited_on: !matches!(written.caller, Caller::Background { .. }),
+            knows: (written.expects.iter())
+                .map(|o| o.resource.clone())
+                .collect(),
+            made,
+        };
+        lock(&self.commands).insert(running.id, command);
+    }
+
+    /// After call `id`: add every watched resource that moved, which is how
+    /// a command's writes, and anyone's outside the harness, reach the
+    /// contexts that read them. Each [`Command`] that made a change is
+    /// credited with it, whichever call found it, so its caller is not told
+    /// of its own writes; a change names the call that found it if that
+    /// made it.
+    fn rescan(&self, report: &mut Report, id: CallId) {
         let mut watched = lock(&self.watched);
         for change in report.changes() {
             if let Some(seen) = watched.get_mut(&change.resource) {
@@ -653,21 +706,81 @@ impl Inner {
                 continue;
             };
             if now.version != before.version {
-                let by = ran.is_some_and(|(start, end)| {
-                    now.modified
-                        .is_some_and(|m| (start - COARSE..=end).contains(&m))
-                });
-                report.changed(resource.clone(), now.version, by);
-                if by {
-                    made.push(Observation {
-                        resource: resource.clone(),
-                        version: now.version,
-                    });
+                let mut commands = lock(&self.commands);
+                let by = makers(&commands, id, &now);
+                report.changed(resource.clone(), now.version, by.contains(&id));
+                for command in by {
+                    if let Some(command) = commands.get_mut(&command)
+                        && command.knows.contains(resource)
+                    {
+                        command.made.push(Observation {
+                            resource: resource.clone(),
+                            version: now.version,
+                        });
+                    }
                 }
             }
             *before = now;
         }
-        made
+    }
+}
+
+/// The commands that made a change `finder`'s rescan found: of those running
+/// at the file's time, the ones that name the file. Commands also change
+/// files they don't name (`git pull`, a script): where none names it, it is
+/// the only one running that an agent waits on, or of several, the finder's
+/// own. A command in the background may run for hours beside other people's
+/// changes, so it makes only what it names.
+fn makers(commands: &HashMap<CallId, Command>, finder: CallId, now: &Seen) -> Vec<CallId> {
+    let Some(changed) = &now.changed else {
+        return Vec::new();
+    };
+    let ran = |c: &Command| c.started - COARSE <= changed.at;
+    let running: Vec<(CallId, &Command)> = (commands.iter())
+        .filter(|(_, c)| ran(c))
+        .map(|(id, c)| (*id, c))
+        .collect();
+    let named: Vec<CallId> = (running.iter())
+        .filter(|(_, c)| c.input.contains(&changed.name))
+        .map(|(id, _)| *id)
+        .collect();
+    if !named.is_empty() {
+        return named;
+    }
+    let waited: Vec<CallId> = (running.iter())
+        .filter(|(_, c)| c.waited_on)
+        .map(|(id, _)| *id)
+        .collect();
+    match waited.as_slice() {
+        [one] => vec![*one],
+        several if several.contains(&finder) => vec![finder],
+        _ => Vec::new(),
+    }
+}
+
+/// When the file at `path` last changed, as far as the disk says, and the
+/// name a command that changed it would use: its inode's time, which a
+/// rename moves too, or once it is gone that of the nearest directory left,
+/// which lost the part of its path named.
+fn changed(path: &Path) -> Option<Changed> {
+    let mut at = path;
+    let mut name = at.file_name()?;
+    loop {
+        match fs::symlink_metadata(at) {
+            Ok(meta) => {
+                let nanos = u32::try_from(meta.ctime_nsec()).ok()?;
+                let since = Duration::new(u64::try_from(meta.ctime()).ok()?, nanos);
+                return Some(Changed {
+                    at: SystemTime::UNIX_EPOCH + since,
+                    name: name.to_string_lossy().into_owned(),
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                name = at.file_name()?;
+                at = at.parent()?;
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -683,15 +796,13 @@ fn seen(path: &Path, before: Option<&Seen>) -> Option<Seen> {
             Some(Seen {
                 version,
                 stat: Some(stat),
-                modified: meta.modified().ok(),
+                changed: changed(path),
             })
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Seen {
             version: Version::Gone,
             stat: None,
-            modified: path
-                .parent()
-                .and_then(|p| fs::metadata(p).and_then(|m| m.modified()).ok()),
+            changed: changed(path),
         }),
         Err(_) => None,
     }
@@ -798,8 +909,8 @@ impl Inner {
     /// made, updated by what those calls observed: an agent's `write` of a
     /// file after its `edit` of it in one response is not refused for it.
     fn as_written(&self, id: CallId, mut call: Call) -> Call {
-        // Only these check what their caller has seen.
-        if !["write", "edit"].contains(&call.tool.as_str()) {
+        // A read asks nothing of what its caller has seen.
+        if call.tool == "read" {
             return call;
         }
         let Some((task, by)) = Written::of(id, &call.caller) else {
@@ -883,13 +994,13 @@ impl Inner {
         let (Caller::Agent { task, .. } | Caller::Program { task, .. }) = caller else {
             return false;
         };
-        let Ok(modified) = fs::metadata(path).and_then(|m| m.modified()) else {
+        let Some(changed) = changed(path) else {
             return false;
         };
         lock(&self.own).get(task).is_some_and(|own| {
             own.commands
                 .iter()
-                .any(|(start, end)| (*start - COARSE..=*end).contains(&modified))
+                .any(|(start, end)| (*start - COARSE..=*end).contains(&changed.at))
         })
     }
 

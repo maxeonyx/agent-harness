@@ -26,11 +26,11 @@
 // frame. Only the compaction dots and the dashes need the CPU: marching
 // squares traces the track or the outline, and a draw each puts a dot or a
 // dash's segment per quad. A blob
-// off its canvas is neither animated nor drawn; while every spring in view
-// is at rest, the blobs are drawn only as often as their liveness moves a
-// css px (a streaming 64 px blob about 7 times a second, at most 20); and
-// while every blob shown is still and its springs at rest, nothing runs at
-// all.
+// off its canvas is neither animated nor drawn; the blobs are drawn only as
+// often as their liveness moves a css px (a streaming 64 px blob about 7
+// times a second, at most 20) or a spring half of one, every frame at its
+// fastest and less and less as it settles; and while every blob shown is
+// still and its springs at rest, nothing runs at all.
 //
 // A layer draws again only once what it shows has changed by more than
 // the eye can see: a ball, a turn or the box moved STEP device px, a colour
@@ -234,9 +234,12 @@ const DISK_PACE = .73; // a disk's edge as it leaves its ball, in blob units a s
 // of blobs whose springs are at rest: less smooth than every frame, for a
 // fraction of the frames. And the fewest ms between those frames: at most
 // 20 a second, where a card's 128 px spinner, by the pixel, takes 32 while
-// it sends out disks. The springs of a starting or a loading blob chase a
-// moving goal, so those two still draw every frame.
+// it sends out disks.
 const PACE_PX = 1, PACE_MS = 50;
+// How far a spring moves between frames, in css px, and a colour on its way,
+// in levels: a frame costs the browser the same however little moved, and a
+// spring spends most of its time in the last pixel.
+const SPRING_PX = .5, FADE = 3, FADE_S = .18;
 const INST = 56; // floats per blob instance: 14 vec4
 // What change in an instance's float is drawn: in device px, any above
 // STEP (the box's place and size, and in blob units the balls, the mark
@@ -286,21 +289,21 @@ export const MARK = 16;
 // distance (as Mapbox's tiny-sdf does). Each layer uploads it when it grows.
 const CELL = 128, COLS = 8, glyphs = new Map(); // an icon or a text: its cell
 let atlas = new Float32Array(0), atlasRows = 0, atlasVersion = 0;
+let pen = null; // the canvas each cell is drawn on
 function addCell(draw, n = glyphs.size) {
   const row = Math.floor(n / COLS);
   if (row >= atlasRows) {
     const grown = new Float32Array(COLS * CELL * CELL * (row + 1)).fill(1e3);
     grown.set(atlas); atlas = grown; atlasRows = row + 1;
   }
-  const c = document.createElement("canvas");
-  c.width = c.height = CELL;
-  const g = c.getContext("2d", { willReadFrequently: true });
-  draw(g);
-  const a = g.getImageData(0, 0, CELL, CELL).data, N = CELL * CELL, out = new Float64Array(N), inn = new Float64Array(N);
+  pen ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  pen.canvas.width = pen.canvas.height = CELL; // cleared, its state as new
+  draw(pen);
+  const a = pen.getImageData(0, 0, CELL, CELL).data, N = CELL * CELL, out = new Float64Array(N), inn = new Float64Array(N);
   for (let j = 0; j < N; j++) {
-    const v = a[4 * j + 3] / 255;
-    out[j] = v === 1 ? 0 : v === 0 ? 1e20 : Math.max(0, .5 - v) ** 2;
-    inn[j] = v === 1 ? 1e20 : v === 0 ? 0 : Math.max(0, v - .5) ** 2;
+    const v = a[4 * j + 3] / 255, e = v - .5;
+    out[j] = v === 0 ? FAR : e < 0 ? e * e : 0;
+    inn[j] = v === 1 ? FAR : e > 0 ? e * e : 0;
   }
   edt(out); edt(inn);
   const x0 = (n % COLS) * CELL, y0 = row * CELL;
@@ -311,40 +314,48 @@ function addCell(draw, n = glyphs.size) {
   atlasVersion++;
   return n;
 }
-// Squared Euclidean distance transform, in place, of a CELL x CELL grid.
-const eF = new Float64Array(CELL), eD = new Float64Array(CELL), eV = new Int32Array(CELL), eZ = new Float64Array(CELL + 1);
+// Squared Euclidean distance transform, in place, of a CELL x CELL grid: its
+// columns, then its rows, each the lowest of the parabolas standing on its
+// points, but for those FAR from anything.
+const FAR = 1e20, eF = new Float64Array(CELL), eV = new Int32Array(CELL), eZ = new Float64Array(CELL + 1);
 function edt(grid) {
-  for (let pass = 0; pass < 2; pass++) for (let a = 0; a < CELL; a++) {
-    const at = (b) => (pass ? a * CELL + b : b * CELL + a);
-    for (let b = 0; b < CELL; b++) eF[b] = grid[at(b)];
-    let k = 0;
-    eV[0] = 0; eZ[0] = -1e20; eZ[1] = 1e20;
-    for (let q = 1; q < CELL; q++) {
-      let s;
-      while ((s = (eF[q] + q * q - eF[eV[k]] - eV[k] * eV[k]) / (2 * q - 2 * eV[k])) <= eZ[k]) k--;
-      k++; eV[k] = q; eZ[k] = s; eZ[k + 1] = 1e20;
+  for (const [step, next] of [[CELL, 1], [1, CELL]]) for (let a = 0; a < CELL; a++) {
+    const o = a * next;
+    let k = -1;
+    for (let q = 0; q < CELL; q++) {
+      const f = eF[q] = grid[o + q * step];
+      if (f === FAR) continue;
+      let s = -FAR;
+      while (k >= 0 && (s = (f - eF[eV[k]] + q * q - eV[k] * eV[k]) / (2 * (q - eV[k]))) <= eZ[k]) k--;
+      eV[++k] = q; eZ[k] = k ? s : -FAR;
     }
-    k = 0;
-    for (let q = 0; q < CELL; q++) { while (eZ[k + 1] < q) k++; eD[q] = (q - eV[k]) ** 2 + eF[eV[k]]; }
-    for (let b = 0; b < CELL; b++) grid[at(b)] = eD[b];
+    if (k < 0) continue;
+    eZ[k + 1] = FAR;
+    for (let q = 0, j = 0; q < CELL; q++) { while (eZ[j + 1] < q) j++; grid[o + q * step] = (q - eV[j]) ** 2 + eF[eV[j]]; }
   }
 }
 // The satellites' icons take the first cells, in ICON's order; a mark gets
 // its cell when first shown.
 // Roles that share an icon share its cell.
+const SATELLITES = Object.values(ICON);
 function glyph(mark) {
-  if (!glyphs.size) for (const ic of Object.values(ICON)) glyphs.set(ic, addCell(drawIcon(ic)));
-  const key = isRole(mark) ? ROLE[mark] : mark;
-  if (!glyphs.has(key)) glyphs.set(key, addCell(typeof key === "string" ? text(key, serif()) : drawIcon(key, ROLE_W)));
+  for (let k = glyphs.size; k < SATELLITES.length; k++) cellOf(SATELLITES[k]);
+  return cellOf(isRole(mark) ? ROLE[mark] : mark);
+}
+function cellOf(key) {
+  if (!glyphs.has(key)) glyphs.set(key, addCell(typeof key === "string" ? text(key, serif()) : drawIcon(key, SATELLITES.includes(key) ? 2 : ROLE_W)));
   return glyphs.get(key);
 }
 const isRole = (mark) => typeof mark === "string" && Object.hasOwn(ROLE, mark);
-const drawIcon = (ic, stroke = 2) => (g) => {
+const drawIcon = (ic, stroke) => (g) => {
   const path = new Path2D(ic.path);
   g.setTransform(4, 0, 0, 4, 16, 16);
   if (ic.fill) g.fill(path);
   else { g.lineWidth = stroke; g.lineCap = g.lineJoin = "round"; g.stroke(path); }
 };
+// Every icon is drawn while the page loads, a task each (some 5 ms), so the
+// first frame of the map, which needs most of them, doesn't draw them all.
+for (const ic of [...SATELLITES, ...Object.values(ROLE)]) setTimeout(() => cellOf(ic));
 // Read once: asked in a frame, it has the browser restyle the page there.
 let face = null;
 const serif = () => face ??= getComputedStyle(document.body).getPropertyValue("--serif");
@@ -729,12 +740,16 @@ function pointAt(L, np, j, v) {
 const TRACK_PX = 260, TRACK_LEVEL = .05 + 8 * 2 * SPAN / TRACK_PX, TRACK_PITCH = Math.max(.2, 9 * 2 * SPAN / TRACK_PX);
 
 // A spring with a little give, so balls overshoot and settle like liquid;
-// critically damped (26), it settles without overshooting. Returns whether
-// it is still moving.
+// critically damped (26), it settles without overshooting. Returns how fast
+// it moves, or soon will, in units a second: 0 once it is at rest. A long
+// `dt` is taken in steps it stays stable in.
 function pull(v, vel, i, goal, dt, damp, stiff = 170) {
-  vel[i] += ((goal - v[i]) * stiff - vel[i] * damp) * dt;
-  v[i] += vel[i] * dt;
-  return Math.abs(goal - v[i]) > 1e-3 || Math.abs(vel[i]) > 1e-2;
+  for (let n = Math.ceil(dt * 30), h = dt / n; n > 0; n--) {
+    vel[i] += ((goal - v[i]) * stiff - vel[i] * damp) * h;
+    v[i] += vel[i] * h;
+  }
+  const off = Math.abs(goal - v[i]), speed = Math.abs(vel[i]);
+  return off > 1e-3 || speed > 1e-2 ? Math.max(speed, off * Math.sqrt(stiff)) : 0;
 }
 
 // A program, compiled while the page goes on: asking anything of one that is
@@ -761,10 +776,10 @@ function ready(gl, q) {
 }
 
 // ─── The frame loop, shared by every layer ─────────────────────────────────
-// It runs every frame while a spring moves or a step runs; while only
-// liveness moves (a spin, a wobble, a disk), it sleeps between frames as
-// long as the fastest of it in view takes to move PACE_PX; and it stops
-// when nothing in view moves. A session that changes wakes it at once, but
+// It runs every frame while a step runs; else it sleeps between frames as
+// long as the fastest motion in view takes to show: PACE_PX for liveness (a
+// spin, a wobble, a disk), SPRING_PX for a spring; and it stops when
+// nothing in view moves. A session that changes wakes it at once, but
 // only where one of its blobs is in view: a blob off its canvas is drawn
 // afresh as it comes into view, which moving the camera or the box wakes
 // the loop for. A hidden page runs no frames, so the loop waits there.
@@ -772,13 +787,14 @@ const layers = [], steps = new Set();
 let running = false, last = 0, nap = null; // nap: the timer to the next frame
 function wake(s) {
   if ((running && !nap) || (s !== undefined && !layers.some((l) => l.shows(s)))) return;
-  if (nap) { clearTimeout(nap); nap = null; } else { running = true; last = performance.now(); }
+  // What woke it starts now, so no more of the sleep than a frame counts.
+  if (nap) { clearTimeout(nap); nap = null; last = Math.max(last, performance.now() - 1000 / 30); } else { running = true; last = performance.now(); }
   requestAnimationFrame(frame);
 }
 function frame(now) {
   // A frame's time can come before the wake that asked for it, by as long as
   // the task that woke the loop ran: never a step back, which flings the springs.
-  const dt = clamp((now - last) / 1000, 0, 1 / 30);
+  const dt = clamp((now - last) / 1000, 0, 1);
   last = now;
   let next = Infinity; // ms until a frame is needed
   try {
@@ -1044,10 +1060,9 @@ export function layer(host, px = 1) {
         if (shown !== null) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); shown = null; }
         return Infinity;
       }
-      // ms until this layer next needs a frame: PACE_PX css px at the
-      // fastest pace in view, or the next frame while a spring moves.
+      // ms until this layer next needs a frame.
       let drawn = 0, next = Infinity, changed = false;
-      const kc = 1 - Math.exp(-dt / .18);
+      const kc = 1 - Math.exp(-dt / FADE_S);
       for (let i = 0; i < count; i++) {
         if (!placed(i, dpr)) continue;
         const x = xy[0], y = xy[1], size = a.SIZE[i] * dpr;
@@ -1055,7 +1070,7 @@ export function layer(host, px = 1) {
         const pace = sessions[i].pace(now) * a.SIZE[i] / (2 * SPAN);
         if (pace > 0) next = Math.min(next, Math.max(PACE_MS, 1000 * PACE_PX / pace));
         const o = drawn++;
-        if (this.blob(i, o, now, dt, kc, x, y, size)) next = sessions[i].voice === null ? 0 : Math.min(next, VOICE_MS);
+        next = Math.min(next, Math.max(sessions[i].voice === null ? 0 : VOICE_MS, this.blob(i, o, now, dt, kc, x, y, size)));
         if (order[o] !== i) { order[o] = i; changed = true; }
         if (!changed && this.changed(i, o)) changed = true;
       }
@@ -1130,8 +1145,8 @@ export function layer(host, px = 1) {
       return next;
     },
     // Blob i, animated to `now` and written as instance `o`, its box at x, y:
-    // centred in it, unless it is in the world; returns whether its springs
-    // or colours are still moving.
+    // centred in it, unless it is in the world; returns the ms until its
+    // springs or colours have moved enough to draw: Infinity at rest.
     blob(i, o, now, dt, kc, x, y, size) {
       const { R, RV, G, GV, X, Y, COL, SPIN, GEAR, DISK, DISKAT, LASTDISK, SEEN, MID, MIDV } = a;
       const s = sessions[i], name = s.shown(now), st = STATES[name], t = (now - s.since) / 1000, px = a.SIZE[i];
@@ -1140,9 +1155,10 @@ export function layer(host, px = 1) {
       // The balls: each radius and gap springs towards the state's; Max's
       // voice swells the microphone, on a stiffer spring that keeps up with it.
       const units = 2 * SPAN / (px * s.scale), least = CONTROL.px * units, swell = SWELL * units, on = a.HOVER[i] - 2; // on: the hovered ball k, -1 the centre
-      let stirring = pull(R, RV, (1 + NS) * i, st.centre + (on === -1 ? swell : 0), dt, 17);
+      let speed = pull(R, RV, (1 + NS) * i, st.centre + (on === -1 ? swell : 0), dt, 17), fading = 0;
+      const spring = (...p) => { speed = Math.max(speed, pull(...p)); };
       const c0 = R[(1 + NS) * i];
-      for (let k = 0; k < 2; k++) if (pull(MID, MIDV, 2 * i + k, st.mid[k], dt, 26)) stirring = true;
+      for (let k = 0; k < 2; k++) spring(MID, MIDV, 2 * i + k, st.mid[k], dt, 26);
       for (let k = 0; k < 3; k++) {
         let gr = satR(st, k), gg = satG(st, k);
         if (name === "first" && k === 0) gr = .36; // and swelling, in time (below)
@@ -1160,12 +1176,12 @@ export function layer(host, px = 1) {
         // moved every frame would keep the spring, and the loop, at work.
         // It keeps the clock's phase, so it doesn't jump as the state goes.
         if (k === 0) R[r] -= a.PULSED[i];
-        if (heard ? pull(R, RV, r, gr, dt, 28, 400) : pull(R, RV, r, gr, dt, 17)) stirring = true;
+        if (heard) spring(R, RV, r, gr, dt, 28, 400); else spring(R, RV, r, gr, dt, 17);
         if (k === 0) {
-          if (pull(a.PULSE, a.PULSEV, i, name === "first" ? .06 : 0, dt, 17)) stirring = true;
+          spring(a.PULSE, a.PULSEV, i, name === "first" ? .06 : 0, dt, 17);
           a.PULSED[i] = a.PULSE[i] * Math.sin(now / 200); R[r] += a.PULSED[i];
         }
-        if (pull(G, GV, g, gg, dt, 26)) stirring = true;
+        spring(G, GV, g, gg, dt, 26);
         if (R[r] < 0) R[r] = 0;
         const d = c0 + R[r] + G[g] + (st.still ? 0 : WOB * Math.sin(now / 700 + an * 3));
         X[g] = Math.cos(an) * d; Y[g] = Math.sin(an) * d;
@@ -1173,7 +1189,7 @@ export function layer(host, px = 1) {
       // The controls, out of the microphone's ball.
       for (let k = SAT_KEYS.length; k < NS; k++) {
         const r = (1 + NS) * i + 1 + k, g = NS * i + k, mic = NS * i + MIC, an = CONTROLS[BALLS[k]];
-        if (pull(R, RV, r, s.offers.has(BALLS[k]) ? Math.max(CONTROL.r, least) + (on === k ? swell : 0) : 0, dt, 17)) stirring = true;
+        spring(R, RV, r, s.offers.has(BALLS[k]) ? Math.max(CONTROL.r, least) + (on === k ? swell : 0) : 0, dt, 17);
         if (R[r] < 0) R[r] = 0;
         const d = R[(1 + NS) * i + 1 + MIC] + R[r] + CONTROL.g;
         X[g] = X[mic] + Math.cos(an) * d; Y[g] = Y[mic] + Math.sin(an) * d;
@@ -1181,7 +1197,7 @@ export function layer(host, px = 1) {
       for (let k = 0; k < 9; k++) {
         const off = col[k / 3 | 0][k % 3] - COL[9 * i + k];
         COL[9 * i + k] += off * kc;
-        if (Math.abs(off) > .5) stirring = true;
+        if (Math.abs(off) > .5) fading = Math.max(fading, Math.abs(off));
       }
       // The spin follows the clock, not the frames, which come further apart
       // while nothing else moves.
@@ -1221,7 +1237,7 @@ export function layer(host, px = 1) {
       let reach = c0;
       for (let k = 0; k < NS; k++) reach = Math.max(reach, Math.max(Math.abs(X[NS * i + k]), Math.abs(Y[NS * i + k])) + R[(1 + NS) * i + 1 + k]);
       inst[b0 + 47] = Math.max(1, (reach + K) / SPAN);
-      return stirring;
+      return Math.min(1000 * SPRING_PX * 2 * SPAN / (px * speed), 1000 * FADE_S * FADE / fading);
     },
     // Whether blob i's instance `o` differs from what was last drawn of it
     // by more than the eye can see (KIND), or its dots, the one thing it

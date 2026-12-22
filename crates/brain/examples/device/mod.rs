@@ -4,7 +4,7 @@
 // Shared by the examples; each uses part of it.
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -58,27 +58,49 @@ pub fn blocks(text: &str) -> Bytes {
 }
 
 /// A chat's name from its mandate, by the page's rule (`nameFrom` in
-/// crates/face-web/src/page/newchat.js): its first line with words, as
-/// plain text, to its first clause's end, at most six words.
-pub fn name_from(text: &str) -> String {
-    let line = text.lines().map(plain).find(|l| !l.is_empty());
-    let line = line.unwrap_or_default();
-    let chars: Vec<char> = line.chars().collect();
-    let end = (0..chars.len())
-        .find(|&i| {
-            ".,;:!?".contains(chars[i]) && chars.get(i + 1).is_none_or(|c| c.is_whitespace())
+/// crates/face-web/src/page/newchat.js): a clause of it, as plain text, at
+/// most six words: the first not `taken` by another chat, or, when each is,
+/// the first and a number.
+pub fn name_from(text: &str, taken: &BTreeSet<String>) -> String {
+    let names: Vec<String> = (text.lines().map(plain))
+        .flat_map(|line| clauses(&line))
+        .filter(|name| !name.is_empty())
+        .collect();
+    let Some(first) = names.first() else {
+        return String::new();
+    };
+    (names.iter().find(|n| !taken.contains(*n)).cloned())
+        .or_else(|| {
+            (2..)
+                .map(|k| format!("{first} {k}"))
+                .find(|n| !taken.contains(n))
         })
-        .unwrap_or(chars.len());
-    let clause: String = chars[..end].iter().collect();
-    let words = clause
-        .split_whitespace()
-        .take(6)
-        .collect::<Vec<_>>()
-        .join(" ");
-    match words.chars().count() > 40 {
-        true => format!("{}…", words.chars().take(39).collect::<String>()),
-        false => words,
+        .unwrap_or_default()
+}
+
+/// A line's clauses, each at most six words and 40 characters: one ends at
+/// punctuation before a space.
+fn clauses(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let ends = |i: usize| {
+        ".,;:!?".contains(chars[i]) && chars.get(i + 1).is_none_or(|c| c.is_whitespace())
+    };
+    let mut out = vec![String::new()];
+    for (i, c) in chars.iter().enumerate() {
+        match (ends(i), out.last_mut()) {
+            (false, Some(clause)) => clause.push(*c),
+            _ => out.push(String::new()),
+        }
     }
+    let short = |clause: String| {
+        let words = clause.split_whitespace().take(6).collect::<Vec<_>>();
+        let words = words.join(" ");
+        match words.chars().count() > 40 {
+            true => format!("{}…", words.chars().take(39).collect::<String>()),
+            false => words,
+        }
+    };
+    out.into_iter().map(short).collect()
 }
 
 /// A markdown line as plain text: no heading, quote or list mark, code
@@ -331,7 +353,7 @@ impl Device {
             facts: vec![Fact::Task(
                 task,
                 TaskEvent::Created(Box::new(Created {
-                    name: name_from(text),
+                    name: name_from(text, &self.names()),
                     by: None,
                     scope: Scope::Max,
                     origin: Origin::Fresh {
@@ -363,7 +385,7 @@ impl Device {
             facts: vec![Fact::Task(
                 task,
                 TaskEvent::Created(Box::new(Created {
-                    name: name_from(text),
+                    name: name_from(text, &self.names()),
                     by: None,
                     scope: Scope::Max,
                     origin: Origin::Resume { from },
@@ -473,6 +495,16 @@ impl Device {
             }
         }
         live
+    }
+
+    /// What every task it knows is called.
+    fn names(&self) -> BTreeSet<String> {
+        (self.rows().into_values())
+            .filter_map(|row| match row {
+                RowValue::Task(t) => t["name"].as_str().map(str::to_string),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The rows held, each read.

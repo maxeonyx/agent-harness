@@ -408,27 +408,18 @@ impl Skills {
                 "The skills file offers no skills, since it cannot be read: {why}"
             ));
         }
-        let names = |somewhere: bool| -> Vec<String> {
-            (self.missing.iter())
-                .filter(|l| l.somewhere == somewhere)
-                .map(|l| format!("`{}` ({})", l.name, l.at))
-                .collect()
-        };
-        let (typo, elsewhere) = (names(false), names(true));
-        let mut lines = Vec::new();
-        if !typo.is_empty() {
-            lines.push(format!(
+        // One marked as only on some machines is not missed, so it is no
+        // fault.
+        let names: Vec<String> = (self.missing.iter())
+            .filter(|l| !l.somewhere)
+            .map(|l| format!("`{}`", l.name))
+            .collect();
+        (!names.is_empty()).then(|| {
+            format!(
                 "Max's skills file offers skills this machine does not have, and that it does not mark as only on some machines, so you cannot read them: {}.",
-                typo.join(", ")
-            ));
-        }
-        if !elsewhere.is_empty() {
-            lines.push(format!(
-                "These skills are only on some of Max's machines, not this one, so you cannot read them here: {}.",
-                elsewhere.join(", ")
-            ));
-        }
-        (!lines.is_empty()).then(|| lines.join("\n"))
+                names.join(", ")
+            )
+        })
     }
 }
 

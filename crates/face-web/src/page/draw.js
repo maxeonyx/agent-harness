@@ -36,8 +36,15 @@ export function dress(s, t, jump = false, state = stateFor(t)) {
   const n = graph.nodes.get(t.id);
   s.set(state, jump);
   const hollow = n?.kind === "planned" && !n.solid;
-  s.dress(hollow ? String(waitingOn(t).n) : Object.hasOwn(ROLE, t.role) ? t.role : glyph(t), hollow, n?.pips ?? 0);
+  s.dress(hollow ? String(waitingOn(t).n) : hasIcon(t) ? t.role : glyph(t), hollow, n?.pips ?? 0);
   return s;
+}
+const hasIcon = (t) => Object.hasOwn(ROLE, t.role);
+// Task t on a pill: its blob's colours and centre, small.
+export function chipDot(t) {
+  const d = paint(el("span", "d", hasIcon(t) ? null : glyph(t)), t);
+  if (hasIcon(t)) d.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ROLE[t.role].path}"/></svg>`;
+  return d;
 }
 function stateFor(t) { return trouble(t) ? "held" : stateOf(t); }
 // The colours of task t's blob, for what shows its state as a dot: its fill,

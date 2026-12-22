@@ -593,7 +593,7 @@ function settle() {
 // opened or this one closed, which ends it where it is, the card where the
 // browser had it (`cutFlight`).
 // It resolves to whether it landed.
-let flight = null;
+export let flight = null;
 export async function fly(to, opts) {
   const f = { cut: false, to };
   flight = f;
