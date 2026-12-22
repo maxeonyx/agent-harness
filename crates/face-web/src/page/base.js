@@ -146,6 +146,8 @@ purify.addHook("uponSanitizeAttribute", (node, a) => {
 });
 purify.addHook("afterSanitizeAttributes", (node) => {
   if (node.nodeName === "A") { node.setAttribute("target", "_blank"); node.setAttribute("rel", "noopener"); }
+  // A task list's box, the only input Markdown makes: ticked or not says the rest.
+  if (node.nodeName === "INPUT") node.setAttribute("aria-label", "Done");
 });
 // Before that, what the agent meant as text shows as text: any other tag,
 // like the `<name>` in `pages/<name>/` or a `<style>`, keeps its `<`. Only
