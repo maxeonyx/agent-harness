@@ -154,7 +154,9 @@ mkdir "$copy"
 python3 -c 'import sqlite3, sys
 sqlite3.connect(sys.argv[1]).execute("VACUUM INTO ?", sys.argv[2:])
 db = sqlite3.connect(sys.argv[2])
-db.execute("UPDATE record SET record = json_set(record, \"$.what\", json(\"{\\\"Unheard\\\":1}\")) WHERE replica = (SELECT replica FROM meta) AND n = (SELECT max(n) FROM record WHERE replica = (SELECT replica FROM meta))")
+newest, = db.execute("SELECT max(n) FROM record WHERE replica = (SELECT replica FROM meta)").fetchone()
+db.execute("UPDATE record SET vals = ?, record = json_set(record, ?, json(?)) WHERE replica = (SELECT replica FROM meta) AND n = ?",
+           (b"", "$.what", "{\"Said\": 1}", newest))
 db.commit()' "$at/brain.sqlite" "$copy/brain.sqlite"
 cp -r "$seeds" "$copy/"
 exit=0
