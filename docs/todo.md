@@ -93,7 +93,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **From 6 Jan 2027, delete what only contexts from before 24 Dec use:**
   - The browser's `browser` and `page`: `crates/limb-browser/src/script.rs`, with `BROWSER`, `PAGE` and `before()` in `tools.rs`, and then `harness-script` as a dependency of that crate if nothing else uses it.
   - `edit`: in `crates/limb-workspace/src/tools.rs` and `files.rs` (with what its `lib.rs` says of it), and `EDIT` and `PAGE_EDIT` in `crates/program/src/open.rs` and `page.rs`. `crates/core/src/page.rs` still names it in a comment.
-  - The path `page`, which only a context that holds `edit` has for `page:staged`: `PAGE` in `crates/program/src/open.rs`.
+  - The path `page`, which only a context that holds `edit` has for `page:staged`: `PAGE` in `crates/program/src/open.rs`; and what a package from such a context is told of both names: `renamed` in `crates/program/src/carry.rs`.
   - What a context that last read or wrote its page before the page was a resource has seen of it: the `None` of `On::knows` in `crates/program/src/page.rs`, which can then refuse.
 - **Browser limb.** A tab doesn't survive a limb that crashes (it does one that moves onto a new build), and its Chromium is left running with no limb; no downloads or live output; a child can't use a tab passed to its parent.
 - **MCP client and plugins.** No runtime for either.

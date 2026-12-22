@@ -94,7 +94,7 @@ pub fn files() -> Vec<Tool> {
                 "write",
                 TEXT,
                 "Write a whole file, creating it and its directories if needed, and say what that changed. \
-                 Refused if the file has changed since you last saw it.",
+                 To change part of one, use `run`. Refused if the file has changed since you last saw it.",
                 json!({
                     "path": { "type": "string" },
                     "content": { "type": "string" }

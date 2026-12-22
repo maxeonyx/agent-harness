@@ -32,7 +32,7 @@ use crate::web::FETCH;
 
 const READ: &str = "read";
 pub(crate) const WRITE: &str = "write";
-const EDIT: &str = "edit";
+pub(crate) const EDIT: &str = "edit";
 /// The config set's, which a limb runs.
 const SKILL: &str = "skill";
 
@@ -227,27 +227,32 @@ pub fn changed(old: &str, new: &str) -> Option<String> {
     if old == new {
         return None;
     }
-    let mut lines: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
     new.split_inclusive('\n')
-        .for_each(|l| *lines.entry(l).or_default() += 1);
+        .for_each(|l| *counts.entry(l).or_default() += 1);
     old.split_inclusive('\n')
-        .for_each(|l| *lines.entry(l).or_default() -= 1);
-    let added: i64 = lines.values().filter(|n| **n > 0).sum();
-    let removed: i64 = -lines.values().filter(|n| **n < 0).sum::<i64>();
-    let s = |n: i64| if n == 1 { "" } else { "s" };
+        .for_each(|l| *counts.entry(l).or_default() -= 1);
+    let added: i64 = counts.values().filter(|n| **n > 0).sum();
+    let removed: i64 = -counts.values().filter(|n| **n < 0).sum::<i64>();
+    let said = |n: i64| lines(n.unsigned_abs() as usize);
     Some(match (added, removed) {
         (0, 0) => "the same lines in another order".into(),
-        (n, 0) => format!("{n} line{} added", s(n)),
-        (0, n) => format!("{n} line{} removed", s(n)),
-        (n, m) => format!("{n} line{} added, {m} removed", s(n)),
+        (n, 0) => format!("{} added", said(n)),
+        (0, n) => format!("{} removed", said(n)),
+        (n, m) => format!("{} added, {m} removed", said(n)),
     })
+}
+
+/// `n` lines, in words.
+pub fn lines(n: usize) -> String {
+    format!("{n} line{}", if n == 1 { "" } else { "s" })
 }
 
 /// `name`'s definition where it opens no file.
 fn bare(name: &str) -> Value {
     let (description, more, required) = match name {
         WRITE => (
-            "Write the whole of something.",
+            "Write the whole of something. To change part of it, use `run`.",
             json!({ "content": { "type": "string" } }),
             json!(["path", "content"]),
         ),

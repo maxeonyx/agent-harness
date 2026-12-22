@@ -6,7 +6,9 @@
 // way it has. Then each does the same from a program. A page slow to come is
 // stopped, and another is waited for across a restart. A program changes part of
 // a file and of the page, is told when it changed nothing, and is refused when
-// the file changed under it. The demo prints the definitions as each agent has
+// the file changed under it. A page is refused the same way to whoever has not
+// seen what a program, a fork or their source wrote on it. A `blank` agent is
+// given its words and nothing else. The demo prints the definitions as each agent has
 // them, and checks what each call came to.
 //
 //   node demos/open/open.mjs [--before DIR]
@@ -15,7 +17,7 @@
 // that build first: it goes on calling it on this one, directly and in a
 // program, and naming its page `page`, and loses both when it compacts.
 //
-// Free (scripted), about 2 min, and needs the internet (example.com, httpbin.org); it leaves the brain up.
+// Free (scripted), about 3 min, and needs the internet (example.com, httpbin.org); it leaves the brain up.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -31,7 +33,17 @@ const before = process.argv[process.argv.indexOf("--before") + 1 || process.argv
 
 const port = () => readFileSync(join(at, "port"), "utf8").trim();
 const get = async (path) => (await fetch(`http://127.0.0.1:${port()}${path}`)).json();
-const read = async (chat) => (await get(`/context/${chat}?after=`)).entries;
+// The chat's whole context: one answer holds only so many bytes of it.
+const read = async (chat) => {
+  const all = [];
+  for (let length = 1; all.length < length;) {
+    const more = await get(`/context/${chat}?after=${all.at(-1)?.id ?? ""}`);
+    if (!more.entries.length) break;
+    all.push(...more.entries);
+    length = more.length;
+  }
+  return all;
+};
 // What the chat's calls came to, in order.
 const results = async (chat) => (await read(chat)).flatMap((e) => (e.content ? JSON.parse(e.content) : []))
   .filter((b) => b.type === "tool_result")
@@ -65,38 +77,47 @@ writeFileSync(join(dir, "page"), "a file called page\n");
 let old;
 if (before) {
   drive("up", "--build", before);
-  old = start("chat", dir, "Begin on the build before.\nsay Begun.");
+  old = start("chat", dir, `${tool("write", { path: "page", content: "# Before\n" })}\nsay Begun.`);
 }
 drive("up");
 
 if (old) {
   const edit = (path, old, now) => ({ path, edits: [{ old, new: now }] });
-  const [, page, file, program] = await say(old,
+  const [first, page, file, program] = await say(old,
     tool("write", { path: "page", content: "# Old\n" }),
     tool("edit", edit("page", "Old", "Older")),
     tool("edit", edit("notes.txt", "three", "four")),
     tool("run", { program: `return await edit(${JSON.stringify(edit("notes.txt", "four", "three"))}) + await edit(${JSON.stringify(edit("page", "Older", "Oldest"))})` }));
-  check("a chat from the build before still edits its page", page.startsWith("Staged: 1 line added, 1 removed."), page);
+  check("a chat from the build before writes over the page it wrote there", first.startsWith("Staged: "), first);
+  check("and still edits its page", page.startsWith("Staged: 1 line added, 1 removed."), page);
   check("and a file", file.startsWith("Replaced 1"), file);
   check("and both in a program", program.includes("Replaced 1") && program.includes("Staged: 1 line"), program);
   const whole = async () => JSON.stringify(await read(old));
   await say(old, `${tool("compact_and_continue", { carry: "say Compacted." })} ${tool("read", { path: "page" })}`);
   check("a read of `page` it packs opens its new context", (await whole()).includes("# Oldest"), await whole());
+  const told = (await whole()).match(/Your tools have changed: [^\n]*?now a file\./)?.[0];
+  console.log(`      ${told}`);
+  check("and it is told which of its names are gone", told, await whole());
   const names = (await tools(old)).map((t) => t.name);
   check("once it compacts it has the new tools", !names.includes("edit") && names.includes("write"), names.join(" "));
 }
 
+// A program that changes part of what `path` names, by the form `run` teaches.
+const form = `const swap = (text, old, now) => { const parts = text.split(old); if (parts.length !== 2) throw Error(\`\${parts.length - 1} matches: \${old}\`); return parts.join(now); };`;
+const swap = (path, old, now) => tool("run", { program: `${form}\nconst path = ${JSON.stringify(path)};\nawait write({ path, content: swap(await read({ path }), ${JSON.stringify(old)}, ${JSON.stringify(now)}) });` });
 const words = "The hull is Resene Bluey.";
 for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", false]]) {
   console.log(`\n== ${role}, ${files ? "in a workspace" : "with none"}`);
   const chat = start(role, where, `${words}\nsay Noted.`);
   for (const t of (await tools(chat)).filter((t) => ["read", "write", "run"].includes(t.name))) console.log(JSON.stringify(t));
+  const run = (await tools(chat)).find((t) => t.name === "run").description;
+  check("run teaches the form this uses, for what it can write", run.includes(form) && run.includes(files ? "a file or your page" : "your page,"), run);
   // The oldest of his words that hold it: this search is itself the newest.
   const label = (await say(chat, tool("find", { words: words, max_only: true })))[0].match(/max:\w+/g).at(-1);
   const [wrote, edited, page, said, other, skill, missing] = await say(
     chat,
     tool("write", { path: "page:staged", content: "# Hull\n\nBlue, blue." }),
-    tool("run", { program: `const text = await read({ path: "page:staged" }); await write({ path: "page:staged", content: text.replace("Blue, blue.", () => "Bluey, $& all.") });` }),
+    swap("page:staged", "Blue, blue.", "Bluey, $& all."),
     tool("read", { path: "page:staged" }),
     tool("read", { path: label }),
     tool("read", { path: `chat:${chat}` }),
@@ -153,14 +174,14 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
     writeFileSync(join(dir, "call:x"), "a file called call:x");
     const [mine, unknown] = await say(chat, tool("read", { path: "./call:x" }), tool("read", { path: "call:x" }));
     check("./call:x is a file, and call:x is not", mine.includes("a file called call:x") && unknown.includes("labelled `call:x`"), `${mine}\n${unknown}`);
-    const swap = (path, old, now) => tool("run", { program: `const text = await read({ path: "${path}" }); await write({ path: "${path}", content: text.replace("${old}", () => "${now}") });` });
-    const said = await say(chat, swap("notes.txt", "two", "2"), swap("notes.txt", "a hull", "2"), swap("page:staged", "a hull", "2"),
+    const said = await say(chat, swap("notes.txt", "two", "2"), swap("notes.txt", "a hull", "2"),
+      tool("run", { program: 'const path = "page:staged"; await write({ path, content: (await read({ path })).replace("a hull", "2") });' }),
       tool("write", { path: "new.txt", content: "one\ntwo\n" }), tool("write", { path: "new.txt", content: "two\none\n" }));
     said.forEach((s) => console.log(`      ${s.replace(/\s+/g, " ")}`));
     const [part, none, unstaged, made, turned] = said;
     check("a program changes part of a file, and its agent is told", part.includes("Wrote notes.txt: 1 line added, 1 removed."), part);
-    check("one whose words are not there says so", none.includes("Nothing changed: notes.txt"), none);
-    check("nor on the page", unstaged.includes("Nothing changed: the page"), unstaged);
+    check("one whose words are not there throws", none.includes("0 matches: a hull"), none);
+    check("one that uses `replace` instead is told it changed nothing", unstaged.includes("Nothing changed: the page"), unstaged);
     check("a new file says it is new", made.includes("a new file: 2 lines added"), made);
     check("lines that only moved are not a change of lines", turned.includes("another order"), turned);
     drive("say", chat, tool("run", { program: 'const text = await read({ path: "notes.txt" }); await write({ path: "ready", content: "" }); await wait({ after: "8s" }); await write({ path: "notes.txt", content: text + "mine\\n" });' }));
@@ -173,6 +194,11 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
     writeFileSync(join(dir, "notes.txt"), "theirs too\n");
     const [stale] = await say(chat, tool("run", { program: 'await write({ path: "notes.txt", content: "mine" });' }));
     check("and over what changed since its agent saw it", stale.includes("has changed since you last saw it"), stale);
+    writeFileSync(join(dir, "bytes"), Buffer.from([0xff, 0xfe, 0x0a]));
+    const [bytes, blank] = await say(chat, tool("write", { path: "bytes", content: "\ufffd\ufffd\n" }), tool("write", { path: "blank.txt", content: "" }));
+    [bytes, blank].forEach((s) => console.log(`      ${s}`));
+    check("a write over what is not text says so", bytes.includes("over what was not text") && bytes.includes("(3 bytes)"), bytes);
+    check("an empty file is empty", blank.includes("a new file: it is empty"), blank);
   } else {
     const [none] = await say(chat, tool("run", { program: 'return await read({ path: "notes.txt" })' }));
     check("a program's read of a file says so too", none.includes("no file tools"), none);
@@ -205,6 +231,69 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
       check(`${how} of https://… is refused`, refused[i]?.includes("opens only what its `path` lists"), refused[i]);
   }
   await say(chat, tool("compact_and_continue", { carry: `Packed.\nsay Done. ${tool("read", { path: "page:staged" })} ${tool("read", { path: call })}` }));
+}
+
+console.log("\n== a page written by more than one");
+{
+  const path = "page:staged";
+  const content = (...paragraphs) => ["# Hull", ...paragraphs].join("\n\n");
+  const chat = start("chat", dir, `${tool("write", { path, content: content("One.") })}\nsay Staged.`);
+  const page = async () => (await say(chat, tool("run", { program: `return await read({ path: "${path}" })` })))[0];
+  // A program that read the page, then waits while its agent writes it.
+  drive("say", chat, [
+    tool("run", { background: "slow", program: `const text = await read({ path: "${path}" }); await write({ path: "read", content: "" }); await wait({ after: "8s" }); await write({ path: "${path}", content: text + "\\n\\nThe program's." });` }),
+    tool("wait", { after: "3s" }),
+    tool("write", { path, content: content("One.", "The agent's.") }),
+    tool("write", { path, content: content("One.", "The agent's.", "Again.") }),
+    tool("wait", { on: ["slow"] }),
+  ].join("\n"));
+  drive("settle", chat);
+  const slow = await results(chat);
+  slow.slice(-3).forEach((s) => console.log(`      ${s.replace(/\s+/g, " ")}`));
+  check("its own write after its own is taken", slow.at(-2).startsWith("Staged: "), slow.at(-2));
+  check("its program's write over it is refused", slow.at(-1).includes("changed since you last saw it"), slow.at(-1));
+  check("and the page is as the agent left it", (await page()).includes("Again.") && !(await page()).includes("The program's."), await page());
+
+  const fork = (name, ...lines) => ({ name, mandate: [...lines, "say Done."].join("\n") });
+  drive("say", chat, tool("spawn", { fork: [
+    fork("first", tool("write", { path, content: content("The first fork's.") })),
+    fork("second", tool("wait", { after: "4s" }), tool("write", { path, content: content("The second fork's.") }), tool("write", { path, content: content("The first fork's.", "The second fork's.") })),
+  ] }));
+  drive("settle", chat);
+  const second = await results(drive("log", chat).match(/child (\S+) "second"/)[1]);
+  second.slice(-2).forEach((s) => console.log(`      ${s.replace(/\s+/g, " ")}`));
+  check("a fork's write over another's is refused, showing it the page", second.at(-2).includes("page:staged changed since you last saw it") && second.at(-2).includes("The first fork's."), second.at(-2));
+  check("and then taken", second.at(-1).startsWith("Staged: "), second.at(-1));
+  const [source, again] = await say(chat, tool("write", { path, content: content("The source's.") }), tool("write", { path, content: content("The source's.") }));
+  console.log(`      ${source.replace(/\s+/g, " ")}`);
+  check("so is their source's over theirs", source.includes("Refused") && source.includes("The second fork's."), source);
+  check("and then taken", again.startsWith("Staged: "), again);
+  check("the source was told that the page changed", JSON.stringify(await read(chat)).includes("Changed since you last saw them: page:staged"), "it was not");
+  const [whole] = await say(chat, `${tool("write", { path, content: content("One response.") })} ${tool("write", { path, content: content("One response, twice.") })} ${tool("run", { program: `await write({ path: "${path}", content: "# Hull\\n\\nOne program." }); await write({ path: "${path}", content: "# Hull\\n\\nOne program, twice." });` })}`);
+  check("one response writes it as often as it likes", whole.startsWith("Staged: ") && (await page()).includes("One program, twice."), await page());
+  const [after] = await say(chat, tool("write", { path, content: content("After its program.") }));
+  check("and its agent writes after its program", after.startsWith("Staged: "), after);
+  await say(chat, tool("compact_and_continue", { carry: "say Compacted." }));
+  const [packed] = await say(chat, tool("write", { path, content: content("After compacting.") }));
+  check("and after it compacts", packed.startsWith("Staged: "), packed);
+}
+
+console.log("\n== a model alone");
+{
+  const chat = start("chat", dir, `${words}\nsay Noted.`);
+  const label = (await say(chat, tool("find", { words, max_only: true })))[0].match(/max:\w+/g).at(-1);
+  await say(chat, "He says it in a message.\nsay Noted.");
+  const message = (await say(chat, tool("find", { words: "He says it in a message", max_only: true })))[0].match(/max:\w+/g).at(-1);
+  drive("say", chat, tool("spawn", { start: { brief: "A brief.", quotes: [label, message], blank: [{ name: "alone", mandate: "say Alone." }] } }));
+  drive("settle", chat);
+  const entries = await read(drive("log", chat).match(/child (\S+) "alone"/)[1]);
+  const texts = entries.flatMap((e) => (e.content && e.role === "user" ? JSON.parse(e.content) : [])).map((b) => b.text);
+  console.log(`      ${JSON.stringify(texts)}`);
+  check("it is given its brief, his words as he wrote them, and its mandate", texts.length === 4 && texts[1].startsWith(words) && texts[2].startsWith("He says it in a message.") && !texts.some((t) => t.startsWith("[")), JSON.stringify(texts));
+  const spawn = (await tools(chat)).find((t) => t.name === "spawn").input_schema.properties;
+  check("`spawn` starts one, and opens no chat with it", spawn.start.properties.blank && !spawn.chat.properties.role.enum.includes("blank"), JSON.stringify(spawn.chat));
+  const [refused] = await say(chat, tool("spawn", { chat: { name: "talk", role: "blank", mandate: "say Hello." } }));
+  check("asked to anyway, it says why not", refused.includes("no chat for Max"), refused);
 }
 
 console.log("\n== a page that takes 10 seconds");

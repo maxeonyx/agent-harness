@@ -7,11 +7,13 @@ pub use harness_core::call::RUN;
 use harness_core::call::{Outcome, Output};
 use harness_core::id::CallId;
 use harness_core::limb::{Audience, TEXT, Tool};
+use harness_core::role::Declared;
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
 use crate::meta::background_field;
 use crate::open::WRITE;
+use crate::page::PAGE_WRITE;
 use crate::render::Values;
 
 /// How many calls one program may make.
@@ -31,21 +33,32 @@ const LINE: usize = 2 << 10;
 /// where its parts allow.
 const WIDTH: usize = 160;
 
-/// How a program changes part of what `write` writes. A string in place of
-/// the function would have its `$&` and `$1` expanded.
-const PART: &str = "To change part of a file or your page, put back what you read: \
-`await write({ path, content: text.replace(\"the old words\", () => \"the new\") })`. \
-It is the function that keeps a `$` as written.\n\n";
+/// How a program changes part of `what` it can write: a way that throws where
+/// `replace` would leave the text as it was without a word, change the first
+/// of several matches, or expand a `$&`.
+fn part(what: &str) -> String {
+    format!(
+        "To change part of {what}, swap words that are in it once, and write it back whole. This throws if they \
+aren't, where `replace` says nothing:\n\
+```js\n\
+const swap = (text, old, now) => {{ const parts = text.split(old); if (parts.length !== 2) throw Error(`${{parts.length - 1}} matches: ${{old}}`); return parts.join(now); }};\n\
+await write({{ path, content: swap(await read({{ path }}), \"the old words\", \"the new\") }});\n\
+```\n\n"
+    )
+}
 
-/// The tool, for a context that has `tools`: those that say what they
-/// [return](Tool::returns) are its programs' functions.
-pub fn tool<'a>(tools: impl Iterator<Item = &'a Tool>) -> Tool {
+/// The tool, for a context that has what is `declared`: the tools that say
+/// what they [return](Tool::returns) are its programs' functions.
+pub fn tool(declared: &[Declared]) -> Tool {
     let (mut data, mut texts, mut act) = (String::new(), Vec::new(), Vec::new());
-    let mut part = "";
-    for tool in tools {
-        if tool.name == WRITE {
-            part = PART;
-        }
+    let runs = |tool: &str| (declared.iter().flat_map(|d| &d.runs)).any(|(_, t)| t == tool);
+    let part = match (runs(WRITE), runs(PAGE_WRITE)) {
+        (true, true) => part("a file or your page"),
+        (true, false) => part("a file"),
+        (false, true) => part("your page"),
+        (false, false) => String::new(),
+    };
+    for tool in declared.iter().map(|d| &d.tool) {
         if tool.shown.is_some() {
             act.push(format!("`{}`", tool.name));
         }

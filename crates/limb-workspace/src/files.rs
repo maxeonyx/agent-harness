@@ -14,7 +14,7 @@ use harness_core::live::Live;
 use harness_core::resource::{Change, Observation, Version};
 use harness_core::value::Bytes;
 use harness_pdf::{Pages, Part};
-use harness_program::open::{SAME, changed};
+use harness_program::open::{SAME, changed, lines};
 use regex::Regex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -355,13 +355,13 @@ impl Inner {
             }
             let text = String::from_utf8(bytes)
                 .map_err(|_| format!("{shown} is not text: a program is given only text"))?;
-            let lines: Vec<&str> = (text.split_inclusive('\n'))
+            let given: Vec<&str> = (text.split_inclusive('\n'))
                 .skip(input.offset.unwrap_or(1).max(1) - 1)
                 .take(input.limit.unwrap_or(usize::MAX))
                 .collect();
-            let said = format!("({} lines, given to its program)", lines.len());
+            let said = format!("({}, given to its program)", lines(given.len()));
             let observes = self.observations(&place.name, version);
-            (serde_json::json!(lines.concat()), said, observes)
+            (serde_json::json!(given.concat()), said, observes)
         };
         Ok(Outcome::Completed(Output {
             model: report.text(&said),
@@ -409,16 +409,22 @@ impl Inner {
         replace(&place.path, input.content.as_bytes())
             .map_err(|e| format!("cannot write {}: {e}", input.path))?;
         self.changed(report, &place.name, target);
-        let before = before.as_deref().map(String::from_utf8_lossy);
-        let what = changed(before.as_deref().unwrap_or_default(), &input.content);
-        let what = what.unwrap_or_else(|| "it is empty".into());
-        // Over a file the caller never saw, a collision shows at once.
-        let said = match before {
-            None => format!("Wrote {path}, a new file: {what}."),
-            Some(before) if seen.is_none() && !mine => format!(
-                "Wrote {path}: {what}. You had not seen what was there ({} lines).",
-                before.lines().count()
+        let new = &input.content;
+        let made = |old: &str| changed(old, new).unwrap_or_else(|| "it is empty".into());
+        let (what, was) = match before.as_deref().map(std::str::from_utf8) {
+            None => (format!("a new file: {}", made("")), None),
+            Some(Ok(old)) => (made(old), Some(lines(old.lines().count()))),
+            Some(Err(_)) => (
+                format!("{}, over what was not text", made("")),
+                before.as_ref().map(|b| format!("{} bytes", b.len())),
             ),
+        };
+        // Over a file the caller never saw, a collision shows at once.
+        let said = match was {
+            None => format!("Wrote {path}, {what}."),
+            Some(was) if seen.is_none() && !mine => {
+                format!("Wrote {path}: {what}. You had not seen what was there ({was}).")
+            }
             Some(_) => format!("Wrote {path}: {what}."),
         };
         Ok(report.completed(&said, self.observations(&place.name, target)))

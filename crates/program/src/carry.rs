@@ -23,6 +23,7 @@ use harness_core::task::{Origin, Task};
 
 use crate::history::{self, Local};
 use crate::meta;
+use crate::open;
 use crate::page;
 use crate::policy;
 use crate::render::{
@@ -304,6 +305,9 @@ Your instructions show what you watch as it is now, with what you did before as 
         )),
         None => {}
     }
+    if let Some(renamed) = renamed(task, carry.binding) {
+        framing.push_str(renamed);
+    }
     let mut opening = vec![text(&framing)];
     if let Some(note) = carry.note.or(last.as_ref().map(|(note, _)| note.as_str())) {
         opening.push(text(&format!("What you carried:\n\n{note}")));
@@ -421,6 +425,25 @@ to you earlier is left out:"
         }
     }
     turn
+}
+
+/// What a context with `binding`, opened from one that held `edit`, is told
+/// of the names that its package, or its note, may still use.
+fn renamed(task: &Task, binding: &Binding) -> Option<&'static str> {
+    let gone = |tool: &str| {
+        task.context()?
+            .binding
+            .limb(tool)
+            .filter(|_| binding.limb(tool).is_none())
+    };
+    match gone(page::PAGE_EDIT) {
+        Some(_) => Some(
+            " Your tools have changed: `edit` is gone, so `write` whole what you change, and your page is \
+`page:staged`, where `page` is now a file.",
+        ),
+        None => gone(open::EDIT)
+            .map(|_| " Your tools have changed: `edit` is gone, so `write` whole what you change."),
+    }
 }
 
 /// How the task began, onto a new root: the brief and Max's quoted words
