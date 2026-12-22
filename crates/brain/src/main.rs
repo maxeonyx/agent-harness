@@ -217,19 +217,20 @@ mod programs;
 mod roles;
 mod seeding;
 
+use std::io::{ErrorKind, Read};
 use std::net::TcpListener;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use harness_core::build::{Pathway, Start};
+use harness_core::build::{FoldId, Pathway, Start};
 use harness_core::schema;
 
-use harness_core::id::ValueId;
+use harness_core::id::{Digest, ValueId};
 use harness_core::model_call::Cap;
 use harness_core::role::UnknownEffort;
 use harness_face_web::{Dictation, Face, Feed, Folded, Source, Storing, Wiring};
@@ -335,11 +336,18 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
   --audit DB       whether the state of the brain serving DB has drifted from
                    its records: fold them all, and from its newest seed,
                    and compare. It only reads, at the lowest priority, while
-                   the brain goes on; it prints `equal: ` and what it
-                   compared, or fails saying `not equal: ` and why. Run the
-                   brain's own build: another fold's has no seed to compare.
-                   To throw a wrong state away, stop the brain, move DB-seeds
-                   away and start it: it folds every record
+                   the brain goes on; it prints one of these:
+                   `equal: ` and what it compared (exit 0);
+                   `not equal: ` and why: drift (exit 1). To throw the
+                   state away, stop the brain, move DB-seeds away and start
+                   it: it folds every record;
+                   `skipped: ` and the record this build can't fold (exit 2).
+                   The state is what the others give, so folding them again
+                   changes nothing: only a build that folds it does;
+                   `compared nothing: ` and why (exit 1): no seed of this
+                   build's fold, or `build` beside DB links a build of
+                   another. A seed of this one's is then an old one: run
+                   the audit with the build linked
   --fold           print its fold ID, which its seeds are keyed by
   --version        print the commit it was built from
   --help           print this
@@ -527,8 +535,9 @@ fn run() -> Result<(), Failed> {
     }
     if let Some(db) = audit {
         yield_this_thread();
-        outln!("{}", gate::audit(&db).map_err(Failed)?);
-        return Ok(());
+        let audited = gate::audit(&db)?;
+        outln!("{}", audited.said);
+        std::process::exit(audited.exit);
     }
     let login = match login {
         Some(login) => login,
@@ -748,7 +757,7 @@ fn run() -> Result<(), Failed> {
     inbox.signals()?;
     face.open(inbox.include());
     login.keep_fresh();
-    let seeding = Seeding::new(&decider, previous(&db), seed_every);
+    let seeding = Seeding::new(&decider, way_back(&db), seed_every);
     let mut brain = Brain::launch(
         gate::Passed { decider, opening },
         seeding,
@@ -803,20 +812,72 @@ fn install(db: &Path) -> Result<(), String> {
     link(&at, build)
 }
 
-/// What the build that going back would start keys its seeds by, that being
-/// the one `previous` beside the database `db` links; none if it links none,
-/// as a test brain's does. It is the build's fold ID, which only the build
-/// itself knows, or for one from before those its build ID.
-fn previous(db: &Path) -> Option<String> {
-    let exe = db.with_file_name("previous").join("bin/harness-brain");
-    let fold = std::process::Command::new(&exe).arg("--fold").output();
-    if let Ok(said) = fold
-        && said.status.success()
-        && let Ok(fold) = String::from_utf8(said.stdout)
+/// What the build that going back would start keys its seeds by; none if
+/// there is no such build, or it doesn't say, which this does.
+fn way_back(db: &Path) -> Option<String> {
+    linked_fold(db, "previous").unwrap_or_else(|why| {
+        errln!("harness-brain: other builds' seeds stay, since any may be the way back's: {why}");
+        None
+    })
+}
+
+/// What the build that `name` beside the database `db` links keys its seeds
+/// by; none if there is no such link, as beside a test brain's. It is the
+/// build's fold ID, which only the build itself knows, or for one from
+/// before those its build ID.
+fn linked_fold(db: &Path, name: &str) -> Result<Option<String>, String> {
+    let at = db.with_file_name(name);
+    if at
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == ErrorKind::NotFound)
     {
-        return Some(fold.trim().to_owned());
+        return Ok(None);
     }
-    brain::build_of(&exe).ok().map(|build| build.to_string())
+    let exe = at.join("bin/harness-brain");
+    let failed = |e| format!("{}: {e}", exe.display());
+    let mut asked = Command::new(&exe)
+        .arg("--fold")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let (out, err) = (asked.stdout.take(), asked.stderr.take());
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tell.send((start_of(out), start_of(err)));
+    });
+    let told = told.recv_timeout(ASKING);
+    // It has said all it will, or is too late.
+    let _ = asked.kill();
+    let _ = asked.wait();
+    let (out, err) = told.map_err(|_| {
+        let limit = ASKING.as_secs();
+        format!("{} --fold: no answer in {limit}s", exe.display())
+    })?;
+    match out.trim().parse::<Digest>() {
+        Ok(fold) => Ok(Some(FoldId(fold).to_string())),
+        Err(_) if err.contains("unknown argument --fold") => {
+            let build = brain::build_of(&exe).map_err(failed)?;
+            Ok(Some(build.to_string()))
+        }
+        Err(_) => Err(format!("{} --fold printed no fold ID", exe.display())),
+    }
+}
+
+/// How long another build has to say its fold: it only prints it, and a
+/// brain that has taken over waits for it.
+const ASKING: Duration = Duration::from_secs(3);
+
+/// The start of what a process writes to `pipe`, far more than a fold ID or
+/// a refusal of the flag.
+fn start_of(pipe: Option<impl Read>) -> String {
+    let mut said = Vec::new();
+    if let Some(pipe) = pipe {
+        // What was read before an error is judged as it is.
+        let _ = pipe.take(64 << 10).read_to_end(&mut said);
+    }
+    String::from_utf8_lossy(&said).into_owned()
 }
 
 /// Point `at` to `to`, in one step.

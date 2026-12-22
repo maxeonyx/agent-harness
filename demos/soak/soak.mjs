@@ -564,6 +564,7 @@ async function drag(S, dx, dy) {
 async function panTo(S, ids) {
   const sel = JSON.stringify(ids.map((id) => `#nodes .node[href="#${id}"]`).join(", "));
   const middle = `(() => { const r = [...document.querySelectorAll(${sel})].map((n) => n.getBoundingClientRect()); if (!r.length) return [0, 0]; const x = (Math.min(...r.map((q) => q.left)) + Math.max(...r.map((q) => q.right))) / 2, y = (Math.min(...r.map((q) => q.top)) + Math.max(...r.map((q) => q.bottom))) / 2; return [innerWidth / 2 - x, innerHeight / 2 - y]; })()`;
+  await until(S, `document.querySelector(${sel}) !== null`, 60);
   for (let i = 0; i < 20; i++) {
     const [dx, dy] = (await evaluate(S, middle)).map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
     if (Math.hypot(dx, dy) < 20) break;

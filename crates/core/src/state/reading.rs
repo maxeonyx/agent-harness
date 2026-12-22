@@ -282,7 +282,7 @@ impl State {
 
     /// What `limb`'s description in force says it reads of `source`, every
     /// how many milliseconds.
-    fn offers(&self, limb: LimbId, source: &Source) -> Option<u64> {
+    pub(super) fn offers(&self, limb: LimbId, source: &Source) -> Option<u64> {
         let described = self.described(limb)?;
         (described.description.sets.iter()).find_map(|set| set.sight.of(source).map(|r| r.every))
     }

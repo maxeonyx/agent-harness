@@ -742,7 +742,9 @@ export async function dictate(sample) {
   try {
     if (!sample) {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-      const ctx = new AudioContext();
+      // It plays nothing: asked for the speakers, it holds the page's thread
+      // until the machine has opened them (0.7 s of Max's).
+      const ctx = new AudioContext({ sinkId: { type: "none" } });
       await ctx.audioWorklet.addModule(WORKLET);
       const node = new AudioWorkletNode(ctx, "pcm");
       ctx.createMediaStreamSource(stream).connect(node);
