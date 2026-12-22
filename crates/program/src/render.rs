@@ -73,7 +73,7 @@ fn when(state: &State, task: &Task, delivered: &Delivered, mid_turn: bool) -> St
 /// root holds that set too), then the working directory's, in `system`; the tools its
 /// binding routes, each taking a [`summary`](summarised) last. The `meta`
 /// set brings `run`, whose description says which of them a program can call
-/// and what each returns. An agent with no tools is [`bare`].
+/// and what each returns. An agent [`bare`] of tools has its role prompt alone.
 pub struct NewRoot {
     pub root: Root,
     pub binding: Binding,
@@ -90,17 +90,29 @@ pub fn root(
     sets: &[(LimbId, &ToolSet)],
     workdir: &[Instruction],
 ) -> Result<NewRoot, String> {
+    let mut declared = open::declared(sets);
+    if let Some((limb, _)) = sets.iter().find(|(_, s)| s.name == crate::meta::SET) {
+        let tool = run::tool(&declared);
+        declared.push(Declared {
+            runs: vec![(*limb, tool.name.clone())],
+            tool,
+        });
+    }
+    for one in &mut declared {
+        one.tool = summarised(&one.tool);
+    }
+    let (binding, tools) = Binding::new(&declared).map_err(|d| d.to_string())?;
     // [`opened_with`] reads the role from where it is here, in contexts that
     // stay open for days: move it, and that must still find it in those.
     let mut system = vec![text(identity)];
-    if !sets.is_empty() {
+    if !bare(&binding) {
         system.push(text(&harness(model)));
     }
     // The provider refuses an empty block.
     if !role.is_empty() {
         system.push(text(role));
     }
-    if !sets.is_empty() {
+    if !bare(&binding) {
         system.push(text(SUMMARY));
     }
     let mut observes = Vec::new();
@@ -111,18 +123,6 @@ pub fn root(
         system.push(text(&instruction.text));
         observes.push(instruction.observes.clone());
     }
-    let mut declared = open::declared(sets);
-    if let Some((limb, _)) = sets.iter().find(|(_, s)| s.name == crate::meta::SET) {
-        let tool = run::tool(declared.iter().map(|d| &d.tool));
-        declared.push(Declared {
-            runs: vec![(*limb, tool.name.clone())],
-            tool,
-        });
-    }
-    for one in &mut declared {
-        one.tool = summarised(&one.tool);
-    }
-    let (binding, tools) = Binding::new(&declared).map_err(|d| d.to_string())?;
     let system = blocks(&system);
     let tools = Bytes::from(tools);
     Ok(NewRoot {
@@ -137,14 +137,22 @@ pub fn root(
     })
 }
 
-/// Whether `task` holds no tools. It can act on nothing the harness says,
-/// so it is given its role prompt and what it was asked, and no word of the
-/// harness's own: what a model says to that alone, as `blank` is for.
-fn bare(task: &Task) -> bool {
-    (task.context()).is_some_and(|c| c.binding.routes.is_empty())
+/// Whether an agent with `binding` holds no tools. It can act on nothing the
+/// harness says, so it opens with its role prompt and what it was asked, and
+/// no word of the harness's own, nor a clock or a notice later: what a model
+/// says to that alone, as `blank` is for. A message to it, or a stop, still
+/// comes in the harness's words.
+fn bare(binding: &Binding) -> bool {
+    binding.routes.is_empty()
 }
 
-/// The role prompt `task`'s context opened with, as [`root`] placed it.
+/// [`bare`], of `task`'s context.
+fn alone(task: &Task) -> bool {
+    task.context().is_some_and(|c| bare(&c.binding))
+}
+
+/// The role prompt `task`'s context opened with, as [`root`] placed it for
+/// an agent that is not [`bare`].
 fn opened_with(state: &State, values: Values, task: &Task) -> Option<String> {
     let entries = state.context(task.context()?.head);
     let (_, Entry::Root(root)) = entries.first()? else {
@@ -552,7 +560,7 @@ pub fn turn(
         .stale(task)
         .into_iter()
         .filter(|s| !observed_now(state, turn.rendered().chain(texts.rendered()), s))
-        .filter(|_| !bare(task))
+        .filter(|_| !alone(task))
         .collect();
     if !stale.is_empty() {
         // A role and a limb's instructions are in the root: they change
@@ -651,7 +659,7 @@ are then.",
     // The clock starts what the harness says; mid-turn, it comes alone
     // only to say the context is nearly full.
     let (clock, full) = clock(state, task, now);
-    if (!texts.blocks.is_empty() || full) && !bare(task) {
+    if (!texts.blocks.is_empty() || full) && !alone(task) {
         turn.push(Rendered::Note(Note::Now), vec![text(&clock)]);
     }
     turn.extend(texts);
@@ -767,7 +775,7 @@ pub(crate) fn mandated(
     task: &Task,
     carried: bool,
 ) -> Vec<String> {
-    if bare(task) {
+    if alone(task) {
         return vec![text(&said(values, task.mandate.text))];
     }
     let given = on(local, crate::carry::given(state, task));
@@ -804,9 +812,9 @@ pub fn briefing(state: &State, values: Values, local: Local, task: &Task) -> Opt
         .mandate
         .brief
         .map(|b| String::from_utf8_lossy(&values(b)).into_owned());
-    if bare(task) {
-        let quotes = task.mandate.quotes.iter().map(|q| self::said(values, *q));
-        return Some(said.into_iter().chain(quotes).map(|s| text(&s)).collect());
+    if alone(task) {
+        let quotes = (task.mandate.quotes.iter()).flat_map(|q| words(&values(*q)));
+        return Some(said.iter().map(|s| text(s)).chain(quotes).collect());
     }
     Some(brief(
         state,

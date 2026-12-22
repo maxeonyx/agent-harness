@@ -2012,6 +2012,9 @@ you as a message when it settles. {finish}"
                             own.name
                         )
                     })?;
+                    if spawn.chat && role.tools.is_empty() {
+                        return Err(format!("a `{}` is no chat for Max", role.name));
+                    }
                     let workdir = match (role.works_in_a_directory(), dir) {
                         (true, dir) => Some(self.workdir(parent, dir)?),
                         (false, None) => None,

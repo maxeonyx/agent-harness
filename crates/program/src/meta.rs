@@ -316,7 +316,8 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
 /// cannot apply cannot be written. `start` has one key per role in
 /// `roles`, and a `dir` only for a role whose agents work in a directory,
 /// required when the caller has none of its own to give them. `chat` is
-/// there only for a caller that `chats`.
+/// there only for a caller that `chats`, and of no role that holds nothing:
+/// that is a model alone, and a chat holds the page.
 fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
     let name =
         json!({ "type": "string", "description": "Short and descriptive, such as `wordcount`." });
@@ -382,9 +383,10 @@ fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
         });
     }
     if chats {
+        let able = roles.iter().filter(|r| !r.tools.is_empty());
         let mut chat = json!({
             "name": name,
-            "role": { "type": "string", "enum": roles.iter().map(|r| &r.name).collect::<Vec<_>>() },
+            "role": { "type": "string", "enum": able.map(|r| &r.name).collect::<Vec<_>>() },
             "mandate": { "type": "string", "description": "What this agent is for and what Max needs from it: everything it needs, since it starts fresh." },
             "quotes": quotes("it"),
             "effort": effort_field("its role's")
