@@ -3,6 +3,7 @@ import { byId, centre, graph, isDone, radius, shown, view } from "./map.js";
 import { cam, cardShown } from "./camera.js";
 import { openId } from "./card.js";
 import { now, waker } from "./clock.js";
+import { staged } from "./health.js";
 import { act, can, tab } from "./tab.js";
 
 // ─── What Max has seen ─────────────────────────────────────────────────────
@@ -27,7 +28,7 @@ let saidChanged = 0;      // bumped on each change to `said`
 // not at each frame or key while the same brain would refuse it again.
 const refused = new Set();
 let refusedOn = null;
-const dwelt = waker(watch);
+const dwelt = waker(() => staged("watching what is on screen", watch));
 for (const type of ["pointerdown", "keydown", "wheel", "touchstart"]) {
   addEventListener(type, () => { usedAt = now(); if (pending.length) watch(); }, { capture: true, passive: true });
 }

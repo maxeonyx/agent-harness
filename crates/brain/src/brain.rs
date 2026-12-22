@@ -35,12 +35,12 @@ use harness_core::task::{
     Outcome as TaskOutcome, Scope, Start as TaskStart, Task, TaskEvent,
 };
 use harness_core::value::Bytes;
-use harness_face_web::{Feed, Folded, Running};
+use harness_face_web::{Feed, Folded, Running, Storing};
 use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Said};
 
 use crate::gate::Passed;
 use crate::link::{self, Conn, Wire};
-use crate::process::Process;
+use crate::process::{Ended, Process};
 use harness_provider::{Client, Finished, LoginError, Progress, ToolUse};
 use harness_runtime::{Cancel, signals};
 use harness_store::Store;
@@ -131,6 +131,8 @@ pub struct Face {
     /// The text of what was said, which its `/find` and agents' `history`
     /// calls search alike.
     pub index: Arc<history::Index>,
+    /// Told while a record is being stored.
+    pub storing: Storing,
 }
 
 /// One brain: the decider of everything its replicas say.
@@ -609,22 +611,26 @@ impl Brain {
         }
     }
 
-    /// Let go of the links whose `attach` has exited, recording why of
-    /// each that failed: the limb could not start, or ended.
+    /// Let go of the links whose `attach` has ended, recording why of each
+    /// that failed. A limb moving onto a new build is attached to again at
+    /// once, but for one whose link would end the same way.
     fn reap(&mut self) {
-        let exited: Vec<(LimbId, bool)> = self
+        let ended: Vec<(LimbId, Ended)> = self
             .limbs
             .iter_mut()
-            .filter_map(|(id, p)| p.exited().map(|status| (*id, status.success())))
+            .filter_map(|(id, p)| Some((*id, p.ended()?)))
             .collect();
-        for (limb, success) in exited {
-            let Some(process) = self.limbs.remove(&limb) else {
-                continue;
-            };
-            if self.moving.remove(&limb) {
-                self.connect(limb);
-            } else if !success && self.state().shutdown().is_none() {
-                self.unreached(limb, process.last_words());
+        for (limb, ended) in ended {
+            self.limbs.remove(&limb);
+            let moving = self.moving.remove(&limb);
+            match ended {
+                Ended::Left | Ended::Failed(_) if moving => self.connect(limb),
+                Ended::Left => {}
+                Ended::Failed(why) | Ended::Refused(why) => {
+                    if self.state().shutdown().is_none() {
+                        self.unreached(limb, why);
+                    }
+                }
             }
         }
     }
@@ -1169,7 +1175,7 @@ impl Brain {
             quota: None,
         });
         if let (Ending::Responded { .. }, Some(content)) = (&ending, &value) {
-            for (call, input) in self.tool_uses(task, content) {
+            for (call, input) in Self::tool_uses(task, content) {
                 batch.values.push(input);
                 let id = CallId(at.event(batch.facts.len() as u32));
                 batch.facts.push(Fact::Call(id, CallEvent::Made(call)));
@@ -1190,22 +1196,19 @@ impl Brain {
     /// A call for each tool use of a response, with its input's bytes. Its
     /// limb is the task's binding's; a tool it does not route is answered
     /// as unroutable.
-    fn tool_uses(&self, task: TaskId, content: &[u8]) -> Vec<(Call, Bytes)> {
-        let state = self.state();
-        let task = state.task(task).expect("the responding task");
-        let context = task.context().expect("a responding task has a context");
+    fn tool_uses(task: TaskId, content: &[u8]) -> Vec<(Call, Bytes)> {
         harness_provider::tool_uses(content)
             .into_iter()
             .map(|ToolUse { id, name, input }| {
                 let input = Bytes::from(input.as_str());
                 let call = Call {
                     caller: Caller::Agent {
-                        task: task.id,
+                        task,
                         tool_use: ToolUseId(id),
                     },
-                    expects: meta::expects(state, context, context.binding.limb(&name)),
                     tool: name,
                     input: input.id(),
+                    expects: Vec::new(),
                 };
                 (call, input)
             })
@@ -1243,11 +1246,8 @@ impl Brain {
     /// the background in one batch, or failed saying why. It settles when
     /// it is due ([`Brain::ring`]).
     fn set_wake(&mut self, id: CallId, call: &Call) {
-        let task = match call.caller {
-            Caller::Agent { task, .. } | Caller::Background { task, .. } => task,
-            _ => {
-                return self.fail_call(id, "Only an agent can set a wake.");
-            }
+        let Owner::Task(task) = call.caller.owner() else {
+            return self.fail_call(id, "Only an agent can set a wake.");
         };
         if self.state().task(task).is_some_and(Task::ends) {
             return self.fail_call(id, "No wake set: you are being stopped.");
@@ -1279,11 +1279,7 @@ impl Brain {
         let wakes: Vec<(CallId, ValueId, Timestamp, bool)> = (state.open_calls())
             .filter(|(_, r)| r.call.tool == meta::WAKE && r.dispatched.is_some())
             .filter(|(_, r)| r.limb.and_then(|l| state.resolve(l)) == Some(self.brain))
-            .map(|(id, r)| {
-                let owner = state.call_owner(id).and_then(|t| state.task(t));
-                let stopped = r.abandoned || owner.is_some_and(Task::ends);
-                (id, r.call.input, r.made.at, stopped)
-            })
+            .map(|(id, r)| (id, r.call.input, r.made.at, state.stopped(id)))
             .collect();
         for (id, input, set, stopped) in wakes {
             if stopped {
@@ -1346,8 +1342,8 @@ impl Brain {
     /// Run an agent's `find` or `context`, settling it in the batch of its
     /// dispatch: it only reads the state and the store.
     fn history(&mut self, id: CallId, call: &Call) {
-        let said = match call.caller {
-            Caller::Agent { .. } | Caller::Background { .. } => {
+        let said = match call.caller.owner() {
+            Owner::Task(_) => {
                 let input = self.arguments(call.input);
                 let read = |v| self.decider.storage().value(v).ok().flatten();
                 match call.tool.as_str() {
@@ -1357,7 +1353,7 @@ impl Brain {
                     _ => history::context(self.state(), &read, &local, &input),
                 }
             }
-            _ => Err(format!("The harness offers Max no tool `{}`.", call.tool)),
+            Owner::Max => Err(format!("The harness offers Max no tool `{}`.", call.tool)),
         };
         let mut batch = Batch {
             values: Vec::new(),
@@ -1374,12 +1370,9 @@ impl Brain {
             values: Vec::new(),
             facts: vec![Fact::Call(id, CallEvent::Dispatched)],
         };
-        let task = match call.caller {
-            Caller::Agent { task, .. } => task,
-            _ => {
-                let said = format!("The harness offers Max no tool `{}`.", call.tool);
-                return self.fail_call(id, &said);
-            }
+        let Owner::Task(task) = call.caller.owner() else {
+            let said = format!("The harness offers Max no tool `{}`.", call.tool);
+            return self.fail_call(id, &said);
         };
         let task = self.state().task(task).expect("the calling task").clone();
         let input = self.arguments(call.input);
@@ -1468,18 +1461,11 @@ impl Brain {
     /// nothing done. A tool the brain does not have only fails.
     fn meta(&mut self, id: CallId, call: &Call) {
         // The state lets Max call any tool of the brain's, and `meta`
-        // offers him none. An agent's background work may be a spawn.
-        let parent = match call.caller {
-            Caller::Agent { task, .. } => task,
-            Caller::Background { task, .. }
-                if call.tool == meta::SPAWN || call.tool == max::OPEN_CHAT =>
-            {
-                task
-            }
-            _ => {
-                let said = format!("The harness offers Max no tool `{}`.", call.tool);
-                return self.fail_call(id, &said);
-            }
+        // offers him none. Of an agent's background work, only a spawn and
+        // an opened chat come here ([`meta::background_call`]).
+        let Owner::Task(parent) = call.caller.owner() else {
+            let said = format!("The harness offers Max no tool `{}`.", call.tool);
+            return self.fail_call(id, &said);
         };
         let parent = self
             .state()
@@ -2145,7 +2131,8 @@ comes to you as a message. `stop` it to close it.",
             self.feed.start(*running);
         }
         let facts = batch.facts.clone();
-        match self.decider.say(now(), |_| batch) {
+        let said = (self.face.storing).during(|| self.decider.say(now(), |_| batch));
+        match said {
             Ok(at) => {
                 self.changed(at, &facts);
                 Ok(())
@@ -2176,7 +2163,8 @@ comes to you as a message. `stop` it to close it.",
             }
             Said::Included(_) => Vec::new(),
         };
-        match self.decider.include(now(), record) {
+        let included = (self.face.storing).during(|| self.decider.include(now(), record));
+        match included {
             Ok(None) => {}
             Ok(Some(_)) => match self.decider.standing(from.replica).refused.get(&from.n) {
                 Some(why) => {

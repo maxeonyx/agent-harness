@@ -18,9 +18,7 @@
 //
 // `up` builds this clone, uncommitted work and all (dev/build --here, which
 // waits its turn for the machine's build lock), or with --build DIR, or
-// HARNESS_BUILD=DIR in its environment (dev/long sets it to its commit's
-// build), runs a stored build (dev/build COMMIT prints one) and its roles/:
-// `dev/check --scenarios --build DIR` runs every demo on one build that way.
+// HARNESS_BUILD=DIR in its environment (as `dev/scenarios --build` sets it), runs a stored build (dev/build COMMIT prints one) and its roles/.
 // `bin EXE` prints where the brain's build keeps EXE (`harness-api`, `act`),
 // so a demo runs the build its brain runs rather than naming target/release.
 // It ends the
@@ -219,8 +217,7 @@ async function defunct(brain) {
 // may be refused for that, and say so to Max, before `chat` stops it.
 // Where the look stopped is kept for the next command only once this one
 // succeeds, so a demo that ignores a command's failure (`|| true`) meets
-// the same trouble at its next command. `allowed` stays one line, so
-// dev/check reports a change to it as weakening.
+// the same trouble at its next command.
 const TROUBLE = new Set(["page error", "panic", "refusal", "storage", "error line"]);
 const allowed = [/while showing Max: Dictation: login: the harness is not signed in to claude\.ai/];
 let checked;

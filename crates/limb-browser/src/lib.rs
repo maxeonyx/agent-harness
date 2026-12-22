@@ -680,10 +680,9 @@ impl Inner {
             Ok(input) => input,
             Err(e) => return report.failed(&format!("the input is not JSON: {e}")).into(),
         };
-        let who = match call.caller {
-            Caller::Agent { task, .. } | Caller::Background { task, .. } => Who::Task(task),
-            Caller::Max { .. } => Who::Max,
-            Caller::Meta { .. } => return report.failed("the browser runs no meta call").into(),
+        let who = match call.caller.owner() {
+            Owner::Task(task) => Who::Task(task),
+            Owner::Max => Who::Max,
         };
         let mut touched = Vec::new();
         let done = match call.tool.as_str() {
@@ -722,7 +721,7 @@ impl Inner {
         let (task, name) = match &call.caller {
             Caller::Background { task, name, .. } => (*task, name.clone()),
             Caller::Agent { task, .. } => (*task, id.label()),
-            Caller::Max { .. } | Caller::Meta { .. } => {
+            Caller::Max { .. } => {
                 return report
                     .failed("a tab is an agent's: Max opens his own in the browser")
                     .into();

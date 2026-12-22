@@ -234,6 +234,9 @@ pub struct Wiring {
     /// The text of what was said, which `/find` searches, shared with the
     /// brain's `history` set.
     pub index: Arc<harness_program::history::Index>,
+    /// Whether the brain is storing a record, which a full disk or a locked
+    /// database can hold up for as long as it lasts.
+    pub storing: Storing,
     /// The models on offer, newest first ([`harness_provider::Client::models`]),
     /// which Max chooses a chat's from.
     pub models: Vec<harness_provider::Model>,
@@ -246,6 +249,29 @@ pub struct Wiring {
     pub page: Option<PathBuf>,
     /// Where each report from the page goes.
     pub report: Box<dyn Fn(PageReport) + Send + Sync>,
+}
+
+/// Since when the brain has been storing a record, while it is. Everything
+/// else it does waits meanwhile, so only the face can say so.
+#[derive(Clone, Default)]
+pub struct Storing(Arc<Mutex<Option<Instant>>>);
+
+impl Storing {
+    /// Do `store`, which stores a record.
+    pub fn during<T>(&self, store: impl FnOnce() -> T) -> T {
+        *self.since() = Some(Instant::now());
+        let stored = store();
+        *self.since() = None;
+        stored
+    }
+
+    fn seconds(&self) -> Option<u64> {
+        self.since().map(|since| since.elapsed().as_secs())
+    }
+
+    fn since(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// What a tab reported, stamped with the face's clock as it arrived: all
@@ -589,6 +615,7 @@ impl<S: Source> Face<S> {
                     "focus": true,
                     "folds": true,
                     "checking": checking,
+                    "storing_for": self.wiring.storing.seconds(),
                     "dictation": dictation.is_some(),
                     "sample": dictation.is_some_and(Dictation::has_sample),
                 });
@@ -1451,7 +1478,7 @@ fn now() -> Timestamp {
 }
 
 /// The page's files, built in: every file in `page/`, by name, as
-/// `build.rs` lists them. [`Wiring::page`] reads them from disk instead.
+/// `build.rs` lists them. A debug build has none. [`Wiring::page`] reads them from disk instead.
 const PAGE: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/page.rs"));
 /// The page's document and its style sheet, joined from these files in this
 /// order, with `{build}` in them the build they make. Its script is the

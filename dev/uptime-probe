@@ -41,11 +41,12 @@
 # It wakes the holder with `act PORT notice`:
 # - after three failed probes in a row (a single one is usually a tunnel
 #   blip), at most once a day;
-# - at each press, once per cause: a page error, panic, provider refusal or
-#   storage trouble (a record waiting to be stored, a seed not kept) whose
-#   signature is new to the brain's build (dev/signals), more than 5 defunct
-#   children, the disk over 85%, or a command of this script's own writing
-#   to stderr (kept in uptime-probe.err until then).
+# - at each press, once per cause: a page error, panic or provider refusal
+#   whose signature is new to the brain's build (dev/signals), more than 5
+#   defunct children, or a command of this script's own writing to stderr
+#   (kept in uptime-probe.err until then); and once per cause and day:
+#   storage trouble (a record waiting to be stored, a seed not kept), old or
+#   new, and the disk over 85%.
 # A say that fails (the brain is down) is retried at the next chance.
 set -euo pipefail
 
@@ -160,8 +161,11 @@ signals() {
   {
     jq -r --arg brain "$brain" --arg day "$(date +%F)" '
       .build as $build
-      | (.signals[] | select(.new and (.kind == "page error" or .kind == "panic" or .kind == "refusal" or .kind == "storage"))
+      | (.signals[] | select(.new and (.kind == "page error" or .kind == "panic" or .kind == "refusal"))
         | "\($brain) \(.kind) \(.signature)\ta \(.kind) new to build \($build) of \($brain): \(.example)"),
+      (.signals[] | select(.kind == "storage")
+        | (if .last then .last / 1000 | strflocaltime("%F") else $day end) as $last
+        | "\($brain) storage \($last) \(.signature)\tstorage trouble of \($brain), last on \($last): \(.example)"),
       (select((.now.defunct // 0) > 5)
         | "\($brain) defunct \(.build)\t\(.now.defunct) defunct children of \($brain) on build \(.build)"),
       (select(.disk.used > 85)

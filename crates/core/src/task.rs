@@ -364,6 +364,18 @@ impl Context {
         context
     }
 
+    /// What a call to `limb` expects ([`Call::expects`](crate::call::Call::expects)):
+    /// the version this context embodies of each resource the limb owns.
+    pub(crate) fn expects(&self, limb: Option<LimbId>) -> Vec<Observation> {
+        (self.knows.iter())
+            .filter(|(resource, _)| resource.limb() == limb)
+            .map(|(resource, known)| Observation {
+                resource: resource.clone(),
+                version: known.has,
+            })
+            .collect()
+    }
+
     /// Whether `change` moves something this context embodies that it has
     /// not been told of.
     fn moved_by(&self, change: &Change) -> bool {
@@ -543,10 +555,9 @@ pub struct Start {
     /// and the working directory's instructions (an `AGENTS.md`, the skills index), each tool's
     /// schema.
     pub observes: Vec<Observation>,
-    /// Attachments to run before the first request, shown to the task as
-    /// tool calls it made: calls made by the harness ([`Caller::Meta`]),
-    /// shared by every member that names them, so N siblings share one read
-    /// and one cache prefix.
+    /// Empty: nothing runs before a first request, and the fold refuses a
+    /// call here. Written because builds before this one cannot read a start
+    /// without it.
     pub awaits: Vec<CallId>,
     /// The directory a compaction moves the task to, which the root's
     /// instructions describe: its [`Task::moving`]. `None` keeps the one it

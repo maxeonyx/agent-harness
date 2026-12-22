@@ -103,6 +103,7 @@ function byBuild(lines) {
     const key = `${c.kind}\t${c.unit ?? ""}\t${c.signature}`;
     const s = run.seen.get(key) ?? { ...c, count: 0, first: at };
     s.count += 1;
+    s.last = at;
     run.seen.set(key, s);
   }
   const [now, before] = [runs.at(-1), runs.at(-2)];
@@ -119,6 +120,7 @@ function byBuild(lines) {
       count: now.seen.get(key)?.count ?? 0,
       before: before?.seen.get(key)?.count ?? 0,
       new: now.seen.has(key) && !earlier.has(key),
+      last: s.last,
     };
   });
   return {

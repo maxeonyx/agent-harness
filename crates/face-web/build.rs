@@ -1,5 +1,8 @@
-//! Builds the tab (`harness-face-tab`) for `wasm32`, for the page to run,
+//! In a release build, builds the tab (`harness-face-tab`) for `wasm32`, for the page to run,
 //! and builds the page (`page`), listing its files for the face to build in.
+//!
+//! A debug build has neither: nothing serves one, and the two take longer
+//! than all the rest of a `cargo clippy` or `cargo check`.
 //!
 //! The tab is a cargo of its own, into a target directory of its own under
 //! `OUT_DIR`, so it never waits on the lock of the build that runs this
@@ -10,6 +13,12 @@ use std::process::Command;
 
 fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    println!("cargo::rerun-if-changed=build.rs");
+    if std::env::var("PROFILE").expect("cargo sets PROFILE") != "release" {
+        std::fs::write(out.join("page.rs"), "&[]").expect("OUT_DIR is writable");
+        std::fs::write(out.join("tab.wasm"), "").expect("OUT_DIR is writable");
+        return;
+    }
     page(&out);
     let tab = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../face-tab");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

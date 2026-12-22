@@ -34,7 +34,7 @@ use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
-use harness_core::task::{Context, Outcome, Phase, Task};
+use harness_core::task::{Outcome, Phase, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
@@ -1248,22 +1248,6 @@ pub fn result(members: &[(String, Vec<String>)]) -> Bytes {
     blocks(&body)
 }
 
-/// What a call to `limb` expects: the versions the context knows of the
-/// resources of the limb the call is sent to, which for a limb of before
-/// is the one hosting it now.
-pub fn expects(state: &State, context: &Context, limb: Option<LimbId>) -> Vec<Observation> {
-    let limb = limb.map(|l| state.resolved(l));
-    context
-        .knows
-        .iter()
-        .filter(|(r, _)| r.limb() == limb)
-        .map(|(resource, known)| Observation {
-            resource: resource.clone(),
-            version: known.has,
-        })
-        .collect()
-}
-
 /// A `background` call's input as the call it starts, with its input's
 /// bytes: routed by the caller's binding, never to the brain's own limb,
 /// whose calls act on the harness at once.
@@ -1294,9 +1278,9 @@ pub fn background_call(
             from,
             name,
         },
-        expects: expects(state, context, Some(limb)),
         tool,
         input: input.id(),
+        expects: Vec::new(),
     };
     Ok((call, input))
 }

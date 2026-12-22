@@ -34,7 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use harness_core::attention::Focus;
-use harness_core::call::{Caller, Owner};
+use harness_core::call::Owner;
 use harness_core::id::{ReplicaId, TaskId};
 use harness_core::live::Live as Chunk;
 use harness_core::state::State;
@@ -452,9 +452,8 @@ fn folded(shown: &Shown, focus: &Focus, open: &BTreeSet<TaskId>) -> BTreeMap<Fac
         .collect()
 }
 
-/// The task whose card shows a stream: a request's task; a call's caller,
-/// or its owner once passed up, or for the harness's own call, the task of
-/// the call it ran for.
+/// The task whose card shows a stream: a request's task; the task a call was
+/// made in, or its owner once passed up.
 fn task_of(state: &State, running: Running) -> Option<TaskId> {
     match running {
         Running::Model(call) => state.model_call(call).map(|r| r.call.task),
@@ -462,9 +461,7 @@ fn task_of(state: &State, running: Running) -> Option<TaskId> {
             let record = state.call(call)?;
             match (&record.owner, &record.call.caller) {
                 (Owner::Task(task), _) if !record.passed.is_empty() => Some(*task),
-                (_, Caller::Agent { task, .. } | Caller::Background { task, .. }) => Some(*task),
-                (_, Caller::Max { chat, .. }) => *chat,
-                (_, Caller::Meta { call, .. }) => task_of(state, Running::Call(*call)),
+                (_, caller) => caller.task(),
             }
         }
     }
