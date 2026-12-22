@@ -881,7 +881,7 @@ const steps = {
     if (r === null) fail(`${css}: nothing visible matches`);
     console.log(`box ${css}: x ${r[0]} y ${r[1]} width ${r[2]} height ${r[3]}`);
   },
-  text: (b, words) => b.until(JSON.stringify(words), `document.body.innerText.includes(${JSON.stringify(words)})`),
+  text: (b, words) => b.until(JSON.stringify(words), `document.body?.innerText.includes(${JSON.stringify(words)})`),
   reply: async (b) => { await settle(b.brain, (await b.eval("location.hash")).slice(1)); b.check(); },
   shot: async (b, file) => { await b.shot(file); console.log(`shot ${path.resolve(file)}`); },
   eval: async (b, js) => console.log(JSON.stringify(await b.eval(js)) ?? "undefined"),
