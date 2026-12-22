@@ -61,6 +61,11 @@ impl Outputs {
         Ok(Outputs { dir })
     }
 
+    /// Whether `path` is one of these.
+    pub fn holds(&self, path: &Path) -> bool {
+        path.starts_with(&self.dir)
+    }
+
     /// Keep `call`'s whole output, and say where.
     pub fn keep(&self, call: CallId, bytes: &[u8]) -> io::Result<PathBuf> {
         let path = self.dir.join(format!("{call}.txt"));

@@ -44,7 +44,6 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Root tasks held after a long outage** ([vision](vision.md#a-harness-that-keeps-going-and-improves-itself)). A restart carries every task on however long the brain was down; how long counts as long is open. He wrote "Perhaps if it's been more than an hour", then "Actually - I don't think that's so clear. Probably this should be optional too."
 - **Rough edges.** `Rejected::CannotStart` carries no names (`core/src/fact.rs:274`); passed calls can clash by name; `end(mark)` is duplicated (`limb-builds/src/relaunch.rs:362`); an unexplained 180 s pause was seen once.
 - **A `wait` has no deadline.** Nothing shows how long one has held, so one that lost its wake would look live until someone writes. Every input that `Input::wakes` now ends a wait (`State::wait_due`), and none of the late-outcome path (`Input::Late`) has been run end to end: no scripted brain makes a call settle as unknown and then for real.
-- **Words written during a `wait` don't come back in its output.** Max's first test chat on the work brain (8 Dec): a fork waiting got only "`<chat>` wrote to you: answer, then `wait` again." without the text; the words came as a new turn marked "written before your last 2 tool calls", though they were queued before the fork's `bash` call. The role prompt says words end a wait and its output carries them. Max: "I don't see why wait on any tool call shouldn't work the same as that tool call."
 
 ## Contexts (S3)
 
