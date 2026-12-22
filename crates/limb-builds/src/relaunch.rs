@@ -889,10 +889,10 @@ fn moves(
     let new = std::fs::read(onto.join("harness-limb"))
         .map(|bytes| BuildId::of(&bytes).to_string())
         .map_err(|e| format!("{}: {e}", onto.display()))?;
-    let call = json!({ "name": "moving", "tool": "bash", "input": {
-        "command": "echo > begun; sleep 5 && echo done > ended" } });
+    let call =
+        json!({ "command": "echo > begun; sleep 5 && echo done > ended", "background": "moving" });
     let log_path = scratch.dir.join("scratch.log");
-    scratch.chat(port, ws, &format!("tool background {call}\nsay started"))?;
+    scratch.chat(port, ws, &format!("tool bash {call}\nsay started"))?;
     awaits(&mut brain, &log_path, "before its bash began", || {
         ws.join("begun").exists()
     })?;

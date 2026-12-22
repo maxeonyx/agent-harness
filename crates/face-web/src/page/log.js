@@ -920,7 +920,7 @@ function toolRow(s, b, t) {
     input = { ...rest, carry };
   }
   const inner = b.name === "background" ? input.input || {} : input;
-  const name = b.name === "background" ? `${input.tool} ↷` : b.name;
+  const name = b.name === "background" ? `${input.tool} ↷` : input.background ? `${b.name} ↷` : b.name;
   const said = input.summary ?? inner.summary;
   const summary = typeof said === "string" ? said : "";
   // Opened: its input, then what came of it as far as it has come.

@@ -97,6 +97,11 @@ pub struct Call {
 /// no tool knows about it, and a parser that refuses unknown fields is safe.
 pub const SUMMARY: &str = "summary";
 
+/// The option by which an agent's call runs in the background, under the
+/// name it gives. The brain takes it off: it makes the call as
+/// [`Caller::Background`], and the agent's own settles at once, saying so.
+pub const BACKGROUND: &str = "background";
+
 impl Call {
     pub(crate) fn values(&self, out: &mut Vec<ValueId>) {
         let Call {

@@ -4,8 +4,8 @@
 //! on the same limb have ended, whichever of its tool sets they went to: a model writes one response's tool uses in
 //! the order it means them to happen (write a file, then commit it), so
 //! they run in that order. A call of a held tool
-//! ([`harness_core::limb::Tool::held`]) runs after them too, but nothing
-//! waits on it: it runs for as long as it holds something open. Other
+//! ([`harness_core::limb::Tool::held`]) or one in the background runs after
+//! them too, but nothing waits on it. Other
 //! tasks' calls run alongside.
 //!
 //! Each call is marked on disk as started before it has any effect, and
@@ -240,10 +240,12 @@ impl Calls {
     }
 
     /// What a call of a task runs after, and its own end: the task's later
-    /// calls wait on it unless its tool is `held`.
+    /// calls wait on it unless its tool is `held` or it runs in the background.
     fn order(&self, call: &Call, held: bool) -> (Option<PipeReader>, Option<PipeWriter>) {
-        let Caller::Agent { task, .. } = &call.caller else {
-            return (None, None);
+        let (task, held) = match &call.caller {
+            Caller::Agent { task, .. } => (task, held),
+            Caller::Background { task, .. } => (task, true),
+            Caller::Program { .. } | Caller::Max { .. } => return (None, None),
         };
         let mut latest = lock(&self.latest);
         if held {
