@@ -261,6 +261,15 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// `shown` after `heads`, and `words` for a program.
+    pub fn blocks(mut heads: Vec<String>, shown: &[Value], words: &str) -> Opened {
+        heads.extend(shown.iter().map(Value::to_string));
+        Opened {
+            model: blocks(&heads),
+            value: Bytes::from(Value::from(words).to_string()),
+        }
+    }
+
     /// `whole`, from the line `input` asks for, after `heads`.
     pub fn of(heads: Vec<String>, whole: &str, input: &[u8]) -> Opened {
         let input: Value = serde_json::from_slice(input).unwrap_or_default();

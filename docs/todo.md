@@ -151,7 +151,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 
 ## Provider and cache
 
-- **A PDF the API refuses fails its chat, and every later message in it.** Max can attach one that is damaged, password-protected or over the page limit (100 on Haiku), each a 400 (asked of the API, 23 Dec). `mend` in `provider/src/content.rs` should turn it into a text saying why, as it does an image; telling these apart takes a PDF parser.
+- **A PDF the API refuses fails its chat, and every later message in it.** Max can attach one that is damaged, password-protected or over the page limit (100 on Haiku), each a 400 (asked of the API, 23 Dec). `mend` in `provider/src/content.rs` should turn it into a text saying why, as it does an image; `crates/pdf` tells these apart, in a confined process.
 - **`crates/core` says a fork compacts onto its "latest checkpoint"** (`context.rs`, `lib.rs`). It is the one it was forked with (`program::policy::checkpoint`): put the words right with the next change to core.
 - **An unreadable `tool_use` id** becomes an empty string (`tool_uses` in `provider/src/response.rs`) rather than an error.
 - **Unmeasured provider questions:** whether the previous assistant turn is charged as a write; TTL behaviour and whether expiry is observable; which tool-array changes keep the prefix ("is it ever possible to change anything about tools _without_ involving the cached prefix"); late system-section changes; whether a smaller model reads a larger model's prefix.

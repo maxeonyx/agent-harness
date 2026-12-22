@@ -3,13 +3,14 @@ name = "harness-fetch"
 version = "0.0.0"
 edition.workspace = true
 license.workspace = true
-description = "Reads one page of the public web as text, in a process of its own."
+description = "Reads one page of the public web as text, or a PDF there, in a process of its own."
 
 [dependencies]
 flate2 = "1"
+harness-confined = { path = "../confined" }
 harness-http = { path = "../http" }
+harness-pdf = { path = "../pdf" }
 htmd = "0.8"
-libc = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

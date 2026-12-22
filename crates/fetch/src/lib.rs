@@ -1,4 +1,4 @@
-//! One page of the public web, as text a model reads.
+//! One page of the public web, as text a model reads, or a PDF there.
 //!
 //! **What it can reach.** Only what anyone on the internet could. An agent
 //! can hold this and no shell, and it runs on Max's machine, where the
@@ -9,153 +9,82 @@
 //! credential, and follows no proxy setting, so nothing stands between the
 //! check and the connection.
 //!
-//! **What a page can do.** It is parsed in a process of its own with no
-//! environment and little memory ([`answer`]), which ends at the time
-//! limit whether or not the brain is there to end it. So a page that
-//! crashes, floods or stalls its reader costs one failed call, and a stop
-//! is a kill, wherever the fetch is.
+//! **What a page can do.** It is fetched and parsed in a confined process
+//! ([`harness_confined`]), so a stop is a kill, wherever the fetch is.
 
 mod address;
 mod text;
 
 use std::io::{self, Read};
 use std::net::{SocketAddr, TcpStream};
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::process::Command;
 use std::time::Duration;
 
 use flate2::read::MultiGzDecoder;
+use harness_confined::Confined;
 use harness_http::{Body, Connection, Response};
+use harness_pdf::{Pages, Part};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConnection, StreamOwned};
 use serde::{Deserialize, Serialize};
 
 use address::Address;
 
-/// How long a fetch may take, from its start to its text.
-const SECONDS: u32 = 60;
 /// How long each address of a server gets to answer.
 const CONNECT: Duration = Duration::from_secs(5);
-/// The most of a page that is read, unpacked.
+/// The most of a page that is read, unpacked, unless it is a PDF.
 const BYTES: usize = 5 << 20;
 const REDIRECTS: usize = 10;
 /// How much of what an error page says is told.
 const WHY: usize = 1000;
-const MEMORY: libc::rlim_t = 1 << 30;
 
 /// A page read.
 #[derive(Serialize, Deserialize)]
 pub struct Page {
     /// Where it came from, after any redirects.
     pub from: String,
-    /// What its reader should know of how its text was made.
+    /// What its reader should know of how it was read.
     pub notes: Vec<String>,
-    pub text: String,
+    pub content: Content,
 }
 
-/// A fetch running in its own process. Dropped, it is killed.
-pub struct Fetch(Arc<Mutex<Child>>);
+#[derive(Serialize, Deserialize)]
+pub enum Content {
+    /// The whole of it.
+    Text(String),
+    /// The part asked for.
+    Pdf(Pages),
+}
 
-impl Fetch {
-    /// Read `address` in `program`, which must do nothing but
-    /// [`answer`] it, and hand `done` the page or why there is none.
-    pub fn start(
-        mut program: Command,
-        address: &str,
-        done: impl FnOnce(Result<Page, String>) + Send + 'static,
-    ) -> io::Result<Fetch> {
-        program.arg(address).env_clear();
-        // Where the certificate store is, on a machine that says.
-        for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
-            if let Some(value) = std::env::var_os(name) {
-                program.env(name, value);
-            }
+/// Read `address` in `program`, a [`harness_confined::command`] which must
+/// do nothing but [`answer`] it, and hand `done` the page or why there is
+/// none.
+pub fn start(
+    mut program: Command,
+    address: &str,
+    part: Part,
+    done: impl FnOnce(Result<Page, String>) + Send + 'static,
+) -> io::Result<Confined> {
+    program.arg(address).arg(serde_json::to_string(&part)?);
+    // Where the certificate store is, on a machine that says.
+    for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        if let Some(value) = std::env::var_os(name) {
+            program.env(name, value);
         }
-        let mut child = program
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut said = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-        let child = Arc::new(Mutex::new(child));
-        let fetch = Fetch(Arc::clone(&child));
-        thread::spawn(move || {
-            let mut answer = Vec::new();
-            let read = said.read_to_end(&mut answer);
-            let ended = lock(&child).wait();
-            let page = match (read, ended) {
-                (Ok(_), Ok(ended)) => {
-                    serde_json::from_slice(&answer).unwrap_or_else(|_| Err(unsaid(ended)))
-                }
-                (Err(e), _) | (_, Err(e)) => Err(e.to_string()),
-            };
-            done(page);
-        });
-        Ok(fetch)
     }
+    Confined::start(program, done)
 }
 
-impl Drop for Fetch {
-    fn drop(&mut self) {
-        let mut child = lock(&self.0);
-        // Refused only once it has ended.
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+/// What the process [`start`] runs does: read the page at `address`, and of
+/// a PDF the `part`, and return what to print.
+pub fn answer(address: &str, part: &str) -> String {
+    harness_confined::answer(|| {
+        let part = serde_json::from_str(part).map_err(|e| format!("the part asked for: {e}"))?;
+        page(address, part)
+    })
 }
 
-fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
-    child.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Why a fetch's process that `ended` said nothing.
-fn unsaid(ended: ExitStatus) -> String {
-    match ended.signal() {
-        Some(libc::SIGALRM) => format!("it took more than {SECONDS} seconds"),
-        _ => format!("reading it failed ({ended})"),
-    }
-}
-
-/// What the process a [`Fetch`] starts does: confine itself, read the page
-/// at `address`, and return what to print.
-pub fn answer(address: &str) -> String {
-    let page = confine()
-        .map_err(|e| format!("its reader could not be confined: {e}"))
-        .and_then(|()| page(address));
-    serde_json::to_string(&page).expect("a page is strings")
-}
-
-/// End this process at the time limit, and hold it to [`MEMORY`], below
-/// the machine's other work. What asks the brain's whole tree to stop is
-/// the brain's to answer: it kills this, and a later brain fetches again.
-fn confine() -> io::Result<()> {
-    let limit = |what, most| {
-        let limit = libc::rlimit {
-            rlim_cur: most,
-            rlim_max: most,
-        };
-        // SAFETY: setrlimit reads one rlimit.
-        match unsafe { libc::setrlimit(what, &raw const limit) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
-    };
-    limit(libc::RLIMIT_AS, MEMORY)?;
-    limit(libc::RLIMIT_CORE, 0)?;
-    // SAFETY: each takes integers and touches no memory.
-    unsafe {
-        for asked in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            libc::signal(asked, libc::SIG_IGN);
-        }
-        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-        libc::alarm(SECONDS);
-    }
-    Ok(())
-}
-
-fn page(asked: &str) -> Result<Page, String> {
+fn page(asked: &str, part: Part) -> Result<Page, String> {
     let mut address = Address::parse(asked)?;
     for _ in 0..=REDIRECTS {
         let mut response = ask(&address)?;
@@ -169,18 +98,26 @@ fn page(asked: &str) -> Result<Page, String> {
             .unwrap_or_default()
             .to_owned();
         let (bytes, mut notes) = body(&mut response).map_err(|e| format!("{address}: {e}"))?;
+        let failed = |why: String| format!("{address}: {why}");
+        if (200..300).contains(&response.status) && harness_pdf::is(&bytes) {
+            return Ok(Page {
+                from: address.to_string(),
+                notes,
+                content: Content::Pdf(harness_pdf::read(bytes, part).map_err(failed)?),
+            });
+        }
         let read = text::text(&address, &kind, &bytes);
         if !(200..300).contains(&response.status) {
             let said = read.map(|(text, _)| text).unwrap_or_default();
             let said: String = said.chars().take(WHY).collect();
             return Err(format!("{address} answered {}: {said}", response.status));
         }
-        let (text, more) = read.map_err(|why| format!("{address}: {why}"))?;
+        let (text, more) = read.map_err(failed)?;
         notes.extend(more);
         return Ok(Page {
             from: address.to_string(),
             notes,
-            text,
+            content: Content::Text(text),
         });
     }
     Err(format!("{asked} redirects more than {REDIRECTS} times"))
@@ -232,7 +169,8 @@ fn connect(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
     Err(last)
 }
 
-/// A response's body, unpacked, up to [`BYTES`], and what is missing of it.
+/// A response's body, unpacked, and what is missing of it: up to [`BYTES`],
+/// or for a PDF, which is no use in part, just past what is read of one.
 fn body(response: &mut Response) -> io::Result<(Vec<u8>, Vec<String>)> {
     let packed = response
         .header("content-encoding")
@@ -249,13 +187,21 @@ fn body(response: &mut Response) -> io::Result<(Vec<u8>, Vec<String>)> {
         }
     };
     let mut bytes = Vec::new();
-    let read = body.by_ref().take(BYTES as u64 + 1).read_to_end(&mut bytes);
+    let mut read = body.by_ref().take(BYTES as u64 + 1).read_to_end(&mut bytes);
+    let most = match harness_pdf::is(&bytes) {
+        true => harness_pdf::BYTES + 1,
+        false => BYTES,
+    };
+    if read.is_ok() && bytes.len() > BYTES && most > BYTES {
+        let rest = (most - bytes.len()) as u64;
+        read = body.take(rest).read_to_end(&mut bytes);
+    }
     let mut notes = Vec::new();
     match read {
         Err(e) if bytes.is_empty() => return Err(e),
         Err(_) => notes.push("The connection ended before the whole of it came.".to_owned()),
-        Ok(_) if bytes.len() > BYTES => {
-            bytes.truncate(BYTES);
+        Ok(_) if bytes.len() > most => {
+            bytes.truncate(most);
             notes.push(format!("Only its first {} MiB were read.", BYTES >> 20));
         }
         Ok(_) => {}

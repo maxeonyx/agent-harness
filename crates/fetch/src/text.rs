@@ -36,7 +36,7 @@ pub fn text(
 ) -> Result<(String, Vec<String>), String> {
     let mut parts = declared.split(';').map(str::trim);
     let kind = parts.next().unwrap_or_default().to_ascii_lowercase();
-    if bytes.starts_with(b"%PDF") || bytes.contains(&0) {
+    if bytes.contains(&0) {
         let kind = match kind.as_str() {
             "" => "a file of no stated type",
             kind => kind,

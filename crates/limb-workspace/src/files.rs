@@ -1,7 +1,7 @@
 //! Running each tool.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -11,6 +11,7 @@ use harness_core::call::{Call, Caller, Outcome, Output};
 use harness_core::id::{CallId, Digest, ValueId};
 use harness_core::live::Live;
 use harness_core::resource::{Observation, Version};
+use harness_pdf::{Pages, Part};
 use regex::Regex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -271,6 +272,16 @@ impl Inner {
                 observes,
             }));
         }
+        if harness_pdf::is(&bytes) {
+            let pages = pdf(shown, &bytes, &input, false)?;
+            let blocks = serde_json::json!(pages.model);
+            return Ok(Outcome::Completed(Output {
+                model: report.value(blocks.to_string().into_bytes()),
+                full: None,
+                value: None,
+                observes,
+            }));
+        }
         if bytes.is_empty() {
             return Ok(report.completed("(empty file)", observes));
         }
@@ -299,6 +310,16 @@ impl Inner {
         } else {
             let bytes = fs::read(&place.path).map_err(|e| format!("cannot read {shown}: {e}"))?;
             let version = Version::Is(Digest::of(&bytes));
+            if harness_pdf::is(&bytes) {
+                let pages = pdf(shown, &bytes, &input, true)?;
+                let words = serde_json::json!(pages.words);
+                return Ok(Outcome::Completed(Output {
+                    model: report.value(serde_json::json!(pages.model).to_string().into_bytes()),
+                    full: None,
+                    value: Some(report.value(words.to_string().into_bytes())),
+                    observes: self.observations(&place.name, version),
+                }));
+            }
             let text = String::from_utf8(bytes)
                 .map_err(|_| format!("{shown} is not text: a program is given only text"))?;
             let lines: Vec<&str> = (text.split_inclusive('\n'))
@@ -546,6 +567,37 @@ impl Inner {
             .map(|resource| Observation { resource, version })
             .collect()
     }
+}
+
+/// The flag that makes a limb's executable the process that reads one PDF
+/// ([`read_pdf`]).
+pub const PDF: &str = "--pdf";
+
+/// The pages `input` asks for of the PDF `bytes`, which is at `path`.
+fn pdf(path: &str, bytes: &[u8], input: &Read, program: bool) -> Result<Pages, String> {
+    let part = Part {
+        offset: input.offset,
+        limit: input.limit,
+        program,
+    };
+    let part = serde_json::to_string(&part).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let mut reader =
+        harness_confined::command(PDF).map_err(|e| format!("cannot read {path}: {e}"))?;
+    reader.arg(part);
+    harness_confined::ask(reader, bytes).map_err(|why| format!("cannot read {path}: {why}"))
+}
+
+/// What that process does with its input, a PDF: read the `part` of it, and
+/// return what to print.
+pub fn read_pdf(part: &str) -> String {
+    harness_confined::answer(|| {
+        let part = serde_json::from_str(part).map_err(|e| format!("the part asked for: {e}"))?;
+        let mut bytes = Vec::new();
+        (io::stdin().lock().take(harness_pdf::BYTES as u64 + 1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        harness_pdf::read(bytes, part)
+    })
 }
 
 /// What is in a directory, sorted, each directory's name ending in `/`.

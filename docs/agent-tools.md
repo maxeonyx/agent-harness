@@ -34,6 +34,8 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 
 **Names `read` opens.** `path` is a file or directory, or: `page` (the agent's own), `max-…` (Max's words), `call-…` (an earlier call's whole output), `chat:NAME` or a task id, `skill:NAME`, an `https://` address (our own fetch). A file called `page` is `./page`. Each kind comes from a tool set, so an agent can open only the kinds its role gives it, and the description names only those.
 
+**A PDF**, a file or on the web, opens as its pages, which `offset` and `limit` count: each as its text and then a picture, since the text has the figures exactly and the picture has the layout, the drawings and what was scanned. That is about 3,000 tokens a page (4,000 for a dense one, December 2026), so one `read` shows 10. A program gets every page's text and no picture. `crates/pdf` does it for both readers, in a confined process (`crates/confined`), rather than sending the provider's own `document` block: a page the provider refuses would be refused again on every later request of that context.
+
 **`background: "name"`** is an option on `bash`, `run` and `spawn`. `wait` returns what the call itself would have.
 
 **`chat` in `spawn`** opens a chat with Max, always in the background. It is in the definition only for an agent that already talks with him: for any other it doesn't exist, rather than being refused. Overloading a start tool once made agents resume by accident, so a fresh model tries the bare definition before it lands; if it gets `resume` wrong, `resume` becomes its own tool.

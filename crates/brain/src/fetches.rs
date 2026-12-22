@@ -2,13 +2,13 @@
 //! the record and dropped without loss: one an earlier brain was running is
 //! started again, since it only reads.
 
-use std::process::Command;
-
+use harness_confined::Confined;
 use harness_core::call::{CallEvent, Outcome};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::CallId;
-use harness_fetch::{Fetch, Page};
-use harness_program::{open, web};
+use harness_fetch::{Content, Page};
+use harness_program::open::{self, Opened};
+use harness_program::web;
 
 use crate::brain::{Brain, Event, settled};
 
@@ -50,13 +50,16 @@ impl Brain {
         }
     }
 
-    fn start_fetch(&self, id: CallId) -> std::io::Result<Fetch> {
+    fn start_fetch(&self, id: CallId) -> std::io::Result<Confined> {
         let record = self.state().call(id).expect("an open fetch");
-        let address = web::asked(&self.value(record.call.input));
-        let mut program = Command::new(std::env::current_exe()?);
-        program.arg(FETCH);
+        let input = self.value(record.call.input);
+        let part = harness_pdf::Part {
+            program: open::programs(&record.call),
+            ..serde_json::from_slice(&input).unwrap_or_default()
+        };
+        let program = harness_confined::command(FETCH)?;
         let events = self.events.clone();
-        Fetch::start(program, &address, move |page| {
+        harness_fetch::start(program, &web::asked(&input), part, move |page| {
             let _ = events.send(Event::Fetched(id, page));
         })
     }
@@ -70,7 +73,11 @@ impl Brain {
         let input = self.arguments(call.input);
         let mut value = None;
         let said = page.map(|page| {
-            let opened = web::fetched(&page.from, &page.notes, &page.text, &input);
+            let head = web::head(&page.from, &page.notes, &input);
+            let opened = match page.content {
+                Content::Text(words) => Opened::of(vec![head], &words, &input),
+                Content::Pdf(pages) => Opened::blocks(vec![head], &pages.model, &pages.words),
+            };
             value = open::programs(call).then_some(opened.value);
             opened.model
         });

@@ -84,6 +84,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+pub use files::{PDF, read_pdf};
 use harness_core::call::{Call, Caller, Outcome, Owner};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, Digest, TaskId};

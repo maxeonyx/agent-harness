@@ -350,8 +350,10 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    build's fold, or `build` beside DB links a build of
                    another. A seed of this one's is then an old one: run
                    the audit with the build linked
-  --fetch ADDRESS  read one page of the public web and print it as JSON, or
-                   why it can't be: what a brain runs for a `read` of one
+  --fetch ADDRESS PART
+                   read one page of the public web and print it as JSON, or
+                   why it can't be: what a brain runs for a `read` of one.
+                   PART is which pages of a PDF, as JSON: `offset` and `limit`
   --fold           print its fold ID, which its seeds are keyed by
   --version        print the commit it was built from
   --help           print this
@@ -368,8 +370,10 @@ Max starts a chat as he does at a tab: at the page, or from a script with
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    if let (Some(fetches::FETCH), Some(address)) = (args.next().as_deref(), args.next()) {
-        outln!("{}", harness_fetch::answer(&address));
+    if let (Some(fetches::FETCH), Some(address), Some(part)) =
+        (args.next().as_deref(), args.next(), args.next())
+    {
+        outln!("{}", harness_fetch::answer(&address, &part));
         return ExitCode::SUCCESS;
     }
     match run() {

@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use harness_confined::Confined;
 use harness_core::build::{BuildId, FoldId, Launch, Launched};
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Message, Note, Rendered, Role, Span};
@@ -37,7 +38,7 @@ use harness_core::task::{
 };
 use harness_core::value::Bytes;
 use harness_face_web::{Feed, Folded, Running, Storing};
-use harness_fetch::{Fetch, Page};
+use harness_fetch::Page;
 use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Said};
 
 use crate::gate::Passed;
@@ -153,7 +154,7 @@ pub struct Brain {
     /// The programs running here, by their `run` call.
     pub(crate) programs: HashMap<CallId, programs::Running>,
     /// The pages being fetched here, by the call that asked.
-    pub(crate) fetches: HashMap<CallId, Fetch>,
+    pub(crate) fetches: HashMap<CallId, Confined>,
     /// Each request's streamed events, for the face.
     feed: Feed,
     /// The limb the brain is, which runs the calls of its own tool sets.

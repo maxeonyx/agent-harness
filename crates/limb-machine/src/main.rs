@@ -77,6 +77,10 @@ fn main() -> ExitCode {
             let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
             relaunch::start(unit, &argv, &argv).map(|()| ExitCode::SUCCESS)
         }
+        [harness_limb_workspace::PDF, part] => {
+            println!("{}", harness_limb_workspace::read_pdf(part));
+            return ExitCode::SUCCESS;
+        }
         ["relaunch" | "start", ..] => Err(USAGE.into()),
         _ => return harness_limb::main(&args, SETS),
     };

@@ -6,8 +6,10 @@ license.workspace = true
 description = "The workspace tool set: a shell and file tools in any directory on the limb's machine; and the config set, Max's own instructions and skills."
 
 [dependencies]
+harness-confined = { path = "../confined" }
 harness-core = { path = "../core" }
 harness-limb = { path = "../limb" }
+harness-pdf = { path = "../pdf" }
 harness-runtime = { path = "../runtime" }
 harness-substrate = { path = "../substrate" }
 libc = "0.2"

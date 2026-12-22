@@ -29,7 +29,7 @@ Nobody else works in it. Commit your work here and push it: `git push -u origin 
 pub const FILES: &str = "\
 Your calls to this workspace run one after another, in the order you write them, each once the one before has ended.
 
-`read` returns whole numbered lines, as many as you ask for up to 64 KiB, and says where to read on; it shows an image as an image. \
+`read` returns whole numbered lines, as many as you ask for up to 64 KiB, and says where to read on; it shows an image as an image, and a PDF as its pages. \
 In a program, `read` gives a file's whole text, however long, so a program can search files and return only the lines you need.
 
 This directory is shared: forks of your context and other agents may work in it too. \
@@ -77,10 +77,11 @@ pub fn files() -> Vec<Tool> {
     vec![
         tool(
             "read",
-            "the file's text, whole and without line numbers, or the names in a directory as an array",
+            "the file's text, whole and without line numbers (a PDF's under a `[page N]` line for each), or the names in a directory as an array",
             "Read a file as whole numbered lines, or list a directory. Returns the lines asked for, \
              stopping before the line that would pass 64 KiB and saying the offset to read on from. \
-             A PNG, JPEG, GIF or WebP image is shown as an image.",
+             A PNG, JPEG, GIF or WebP image is shown as an image, and a PDF as text and pictures, 10 pages at most, \
+             with `offset` and `limit` counting pages.",
             json!({
                 "path": { "type": "string" },
                 "offset": { "type": "integer", "description": "The first line to read, from 1." },
