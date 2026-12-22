@@ -1,7 +1,9 @@
-//! Whether this machine's keyring is locked, as it is after each boot until
-//! Max types its password. `gh`, and any program that keeps a password
-//! there, waits for that, saying nothing.
+//! Whether `gh` waits on this machine's keyring: it keeps its login there,
+//! and the keyring is locked, as it is after each boot until Max types its
+//! password. `gh` then hangs, saying nothing. On a machine whose `gh` keeps
+//! its login in a file, a keyring nobody unlocks holds nothing up.
 
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,7 +27,7 @@ impl Keyring {
         let locked = match *asked {
             Some((at, locked)) if at.elapsed() < ASK => locked,
             _ => {
-                let locked = locked();
+                let locked = in_keyring() && locked();
                 *asked = Some((Instant::now(), locked));
                 locked
             }
@@ -38,6 +40,16 @@ impl Keyring {
                 .to_owned()
         })
     }
+}
+
+/// Whether `gh` keeps its login in the keyring: its file names an account
+/// and holds no token.
+fn in_keyring() -> bool {
+    let Some(home) = std::env::var_os("HOME") else {
+        return false;
+    };
+    std::fs::read_to_string(Path::new(&home).join(".config/gh/hosts.yml"))
+        .is_ok_and(|hosts| hosts.contains("user:") && !hosts.contains("oauth_token:"))
 }
 
 /// Whether the default keyring says it is locked. Asking never starts a

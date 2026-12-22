@@ -164,8 +164,9 @@ window.__lines = (bars) => {
     let clip = { l: 0, t: 0, r: innerWidth, b: innerHeight };
     for (let e = n.parentElement; e && !e.classList.contains("scroll"); e = e.parentElement) {
       if (getComputedStyle(e).overflowX === "visible") continue;
-      const c = e.getBoundingClientRect();
-      clip = { l: Math.max(clip.l, c.left), t: Math.max(clip.t, c.top), r: Math.min(clip.r, c.right), b: Math.min(clip.b, c.bottom) };
+      // Inside its border, which cuts what it scrolls.
+      const c = e.getBoundingClientRect(), x = c.left + e.clientLeft, y = c.top + e.clientTop;
+      clip = { l: Math.max(clip.l, x), t: Math.max(clip.t, y), r: Math.min(clip.r, x + e.clientWidth), b: Math.min(clip.b, y + e.clientHeight) };
     }
     for (const b of r.getClientRects()) {
       const l = Math.max(clip.l, b.left), t = Math.max(clip.t, b.top), rt = Math.min(clip.r, b.right), bt = Math.min(clip.b, b.bottom);

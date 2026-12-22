@@ -113,6 +113,6 @@ grep -qv "?after=" <<<"$fetched" && fail "the page fetched more than ranges afte
 echo "  on the reply the page fetched only ranges after what it held, and the root's values when opened"
 compacted=$(sed -n 5p "$at/fetched.txt" | jq -c 'fromjson')
 echo "  compacted while open: $compacted"
-jq -e '(.fetched | length) > 0 and all(.fetched[]; startswith("?after=")) and (.divider | test("Compacted"))' <<<"$compacted" >/dev/null \
-  || fail "a compaction while the chat was open did not read on and draw the new context afresh"
+jq -e '(.fetched | length) > 0 and all(.fetched[]; test("[?&]limit=[0-9]+&")) and (.divider | test("Compacted"))' <<<"$compacted" >/dev/null \
+  || fail "a compaction while the chat was open read a context without a limit, or drew no divider"
 echo "PASS"
