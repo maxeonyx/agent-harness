@@ -220,8 +220,19 @@ impl Voice {
         outside
     }
 
-    /// Say how the report's call ended.
-    pub fn settle(&self, report: Report, outcome: Outcome) {
+    /// Say how the report's call ended: failed, if what it gave is more
+    /// than a record can hold, since the brain would refuse that record and
+    /// the call would never settle.
+    pub fn settle(&self, mut report: Report, mut outcome: Outcome) {
+        let most = report.values.iter().map(|v| v.0.len()).max();
+        if let Some(most) = most.filter(|&n| n > Bytes::LIMIT) {
+            report.values.clear();
+            outcome = report.failed(&format!(
+                "It ran, but its result is {} MiB, and a call can give at most {} MiB: ask for less of it.",
+                most.div_ceil(1 << 20),
+                Bytes::LIMIT >> 20,
+            ));
+        }
         match report.call {
             Some(call) => {
                 self.say(report.batch(vec![Fact::Call(call, CallEvent::Settled(outcome))]))
