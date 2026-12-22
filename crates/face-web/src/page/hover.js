@@ -91,8 +91,8 @@ function drawTip() {
   if (id?.startsWith("w:")) {
     const n = graph.nodes.get(id);
     if (!n) return hideTip();
-    const c = call = callOf(n);
-    lines.push(el("b", null, c.name ? `${c.name}: ${c.tool}` : c.tool), el("div", "now", c.made ? `Started ${ago(c.made)} ago` : c.status === "running" ? "Running" : "Finished"));
+    const c = call = callOf(n), w = n.work;
+    lines.push(el("b", null, [c.name, c.tool].filter(Boolean).join(": ")), el("div", "now", c.made ? `Started ${ago(c.made)} ago` : !w.ended ? "Running" : `${w.failed ? "Failed" : w.stopped ? "Stopped" : "Finished"} ${ago(w.ended)} ago`));
     if (c.owner === "max" && c.passed) lines.push(el("div", null, `Passed to you by ${byId[c.passed.by]?.name || "an agent"}: ${c.passed.why}`));
     // Its input, read when it is first shown.
     const input = inputOf(c.id);
@@ -140,7 +140,7 @@ function callOf(n) {
   const w = n.work;
   const calls = w.holder === "max" ? Object.values(byId).flatMap((t) => t.handed || []) : byId[w.holder]?.background || [];
   return calls.find((c) => c.id === w.call)
-    || { id: w.call, name: w.name, tool: "background", status: w.running ? "running" : "settled", owner: w.holder };
+    || { id: w.call, name: w.name ?? "Background work", tool: null, status: w.running ? "running" : "settled", owner: w.holder };
 }
 // The task it belongs to, its actions, and Open: drawn again only when
 // they change, so an armed action stays armed.
