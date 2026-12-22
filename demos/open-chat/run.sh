@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# An orchestrator opens a chat for Max with `open_chat`: a fresh engineer
+# An orchestrator opens a chat for Max with `spawn`'s `chat`: a fresh engineer
 # that is his, in his queue and waiting on him, owned by the orchestrator
 # as background work. Max talks to it, marks it done, and its last
 # message reaches the orchestrator as a message. Scripted: no model call.
@@ -35,7 +35,7 @@ echo "== the orchestrator hears"
 node dev/drive.mjs log --brain $b "$opener"
 echo
 echo "== the orchestrator opens another chat, then stops it"
-node dev/drive.mjs say --brain $b "$opener" $'tool open_chat {"name":"spare","role":"designer","mandate":"say Hi."}\ntool stop {"call":"spare"}\nsay Stopped spare.'
+node dev/drive.mjs say --brain $b "$opener" $'tool spawn {"chat":{"name":"spare","role":"designer","mandate":"say Hi."}}\ntool stop {"call":"spare"}\nsay Stopped spare.'
 node dev/drive.mjs settle --brain $b "$opener" >/dev/null
 until node dev/drive.mjs log --brain $b "$opener" | grep -q "spare.*has settled"; do sleep 0.2; done
 node dev/drive.mjs log --brain $b "$opener" | sed -n '/Stopped spare/,$p'

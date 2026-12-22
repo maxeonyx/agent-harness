@@ -37,8 +37,8 @@ drive up --roles "$dir/roles" --limbs "$dir/A" >/dev/null
 page='data:text/html,<title>Kept</title>'
 chat=$(drive chat swap "$dir/work" "$(
   cat <<EOF
-tool background {"name":"b","tool":"bash","input":{"command":"sleep 30; echo finished"},"summary":"Sleep, then finish"}
-tool background {"name":"t","tool":"tab","input":{"url":"$page"},"summary":"Open a tab"}
+tool bash {"command":"sleep 30; echo finished", "background": "b", "summary": "Sleep, then finish"}
+tool tab {"url":"$page", "background": "t", "summary": "Open a tab"}
 tool browser {"script":"for (let i = 0; i < 1e8 && !tabs().some(t => t.tab == 't'); i++); return 'open'","summary":"Wait for the tab"}
 say started
 EOF

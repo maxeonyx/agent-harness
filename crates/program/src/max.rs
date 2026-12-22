@@ -3,16 +3,13 @@
 //! him, and the instructions for talking with him.
 //!
 //! Its tools are the page tools ([`crate::page`]), with the guide to
-//! writing a page, and `open_chat`, which opens a user-facing chat for
-//! him as background work of its caller: a background call whose scope's
-//! one member is that chat. And `done` and `abandon`, with which the agent
+//! writing a page, and `done` and `abandon`, with which the agent
 //! ends its work when he says so ([`TaskEvent::Close`], [`Drain::Abandon`]).
 
 use harness_core::call::Caller;
 use harness_core::id::{Digest, LimbId};
 use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
 use harness_core::resource::{Observation, ResourceKey, Version};
-use harness_core::role::Role;
 use harness_core::state::State;
 use harness_core::task::{Abandoner, Drain, Scope, Task, TaskEvent};
 use serde_json::{Value, json};
@@ -20,7 +17,6 @@ use serde_json::{Value, json};
 use crate::meta;
 
 pub use harness_core::limb::MAX as SET;
-pub use harness_core::task::OPEN_CHAT;
 
 /// How a task facing Max talks with him.
 const FACING: &str = "This chat is Max's. End your turn when you have answered him or need something only he knows. \
@@ -33,13 +29,6 @@ doing next. That's for him to follow along, not a report: keep it short.";
 
 /// How to write a page for Max and show it to him.
 const GUIDE: &str = include_str!("page-guide.md");
-
-/// What `open_chat` adds to the instructions, for a task that can start
-/// fresh agents.
-const OPENS: &str = "`open_chat` opens a chat for Max with a fresh agent in a role you can start, and returns at once \
-with its label. It is his chat: it appears in his queue and waits on him whenever its turn ends, and you own it as \
-background work, so you can `stop` it, and when he marks it done, its last message comes to you as a message. Open \
-one when Max should talk to an agent himself, rather than through you.";
 
 /// The tool with which the agent marks its work done on Max's word.
 pub const DONE: &str = "done";
@@ -57,10 +46,8 @@ label (`max-…`), and is refused unless he said them to you here. Never call ei
 this turn your last, its last message your result, and it is refused while work you own still runs. `abandon` stops \
 you and everything you started, and gives you one turn to tidy up.";
 
-/// The `max` set the brain `limb` gives a root facing Max in a role that
-/// starts `roles`; `dir` when the task has a working directory, which a
-/// chat it opens works in unless told otherwise.
-pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
+/// The `max` set the brain `limb` gives a root facing Max.
+pub fn set(limb: LimbId) -> ToolSet {
     let mut said = format!("{FACING}\n\n{GUIDE}");
     said.push_str("\n\n");
     said.push_str(ENDS);
@@ -73,11 +60,6 @@ pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
         ABANDON,
         "Abandon this work and everything you started, as Max said.",
     ));
-    if !roles.is_empty() {
-        said.push_str("\n\n");
-        said.push_str(OPENS);
-        tools.push(open_chat_tool(roles, dir));
-    }
     ToolSet {
         sight: Default::default(),
         name: SET.into(),
@@ -95,37 +77,6 @@ pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
             text: said,
         }],
         tools,
-    }
-}
-
-fn open_chat_tool(roles: &[&Role], dir: bool) -> Tool {
-    let mut properties = json!({
-        "name": { "type": "string", "description": "Short and descriptive, such as `wordcount`." },
-        "mandate": { "type": "string", "description": "What this agent is for and what Max needs from it: everything it needs, since it starts fresh." },
-        "role": { "type": "string", "enum": roles.iter().map(|r| &r.name).collect::<Vec<_>>(), "description": "The role of the agent Max talks to." },
-        "quotes": { "type": "array", "items": { "type": "string" }, "description": "Labels of Max's words (`max-…`) to give it verbatim." },
-        "effort": meta::effort_field("its role's")
-    });
-    if roles.iter().any(|r| r.works_in_a_directory()) {
-        properties["dir"] =
-            meta::dir_field(dir, "Where it works, if its role works in a directory");
-    }
-    let definition = json!({
-        "name": OPEN_CHAT,
-        "description": "Open a chat for Max with a fresh agent, as background work of yours, and return at once.",
-        "input_schema": {
-            "type": "object",
-            "properties": properties,
-            "required": ["name", "mandate", "role"],
-            "additionalProperties": false
-        }
-    });
-    Tool {
-        name: OPEN_CHAT.into(),
-        definition: definition.to_string(),
-        audience: Audience::Agent,
-        held: false,
-        returns: None,
     }
 }
 

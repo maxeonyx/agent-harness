@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use harness_core::call::BACKGROUND_SAYS;
 use harness_core::limb::{Audience, Branch, TEXT, Tool};
 use serde_json::json;
 
@@ -59,7 +60,8 @@ pub fn tools() -> Vec<Tool> {
             json!({
                 "command": { "type": "string", "description": "The command, run with `bash -c`." },
                 "grep": { "type": "string", "description": "A regular expression for the lines worth seeing from the middle of long output, besides its head and tail: errors, a test's name." },
-                "timeout_ms": { "type": "integer", "description": "Stop the command after this long. Default 120000, at most 600000. A command run in `background` has no time limit unless it sets one, and may set any." }
+                "timeout_ms": { "type": "integer", "description": "Stop the command after this long. Default 120000, at most 600000. A command run in `background` has no time limit unless it sets one, and may set any." },
+                "background": { "type": "string", "description": BACKGROUND_SAYS }
             }),
             &["command"],
         ),

@@ -19,7 +19,7 @@ port=$(cat .drive.ignore/$b/port)
 view() { curl -s "http://127.0.0.1:$port/view"; }
 id() { view | jq -r --arg n "$1" '.rows | to_entries[] | select(.value.Task.name? == $n) | .value.Task.id'; }
 script='tool spawn {"fork":[{"name":"quick","mandate":"say Done quickly.","effort":"low"},{"name":"plain","mandate":"say Done."}],"start":{"designer":[{"name":"cheap","mandate":"say Designed cheaply.","effort":"low"}]}}
-tool open_chat {"name":"talk","role":"designer","mandate":"say Hello Max.","effort":"low"}
+tool spawn {"chat":{"name":"talk","role":"designer","mandate":"say Hello Max.","effort":"low"}}
 say Started them.'
 chat=$(node dev/drive.mjs chat --brain $b orchestrator "$dir" "$script")
 node dev/drive.mjs settle --brain $b "$chat" >/dev/null

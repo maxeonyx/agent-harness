@@ -2,7 +2,7 @@
 # An orchestrator acts on each piece of its background work as it lands,
 # and Max is answered while that work runs. A scripted orchestrator starts three
 # background spawns (forks that sleep 3, 14 and 22 s), then `wait`s
-# (`until: any`, the default): each wait returns the next fork's whole
+# (the default): each wait returns the next fork's whole
 # result, and it reviews that one. Max writes 8 s in, during its second
 # wait: his words end the wait at once, listing what still runs, and it
 # answers him and ends its turn. b and c each start a new turn as they
@@ -22,10 +22,10 @@ mandate=$(python3 - <<'PY'
 import json
 def fork(name, secs):
     bash = json.dumps({"command": f"sleep {secs}; echo {name} checked"})
-    return json.dumps({"name": name, "tool": "spawn", "input": {"fork": [
-        {"name": name, "mandate": f"tool bash {bash}\nsay {name}: all green after {secs} s."}]}})
+    return json.dumps({"background": name, "fork": [
+        {"name": name, "mandate": f"tool bash {bash}\nsay {name}: all green after {secs} s."}]})
 print("\n".join([
-    " ".join(f"tool background {fork(n, s)}" for n, s in [("a", 3), ("b", 14), ("c", 22)]),
+    " ".join(f"tool spawn {fork(n, s)}" for n, s in [("a", 3), ("b", 14), ("c", 22)]),
     "tool wait {}",
     'tool bash {"command": "echo reviewing a"}',
     "tool wait {}",

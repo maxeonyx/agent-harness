@@ -728,8 +728,8 @@ impl Brain {
         };
         let dir = state.workdir(task).is_some();
         Some(match name {
-            meta::SET => meta::set(self.brain, &starts()?, dir),
-            max::SET => max::set(self.brain, &starts()?, dir),
+            meta::SET => meta::set(self.brain, &starts()?, dir, state.faces_max(task.id)),
+            max::SET => max::set(self.brain),
             web::SET => web::set(),
             history::SET => history::set(self.brain),
             // A set with nothing for an agent, such as `roles`.

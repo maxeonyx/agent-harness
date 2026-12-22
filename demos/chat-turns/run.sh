@@ -31,7 +31,7 @@ act() { "$(drive bin act)" "$port" "$@"; }
 told() { drive log "$1" --full | sed -n "/${2:-.}/,\$p" | grep -o '\[harness\] Max wrote to you[^"]*\|Started `[^`]*` ([^)]*) in the background[^"]*\|Your turn ended, but[^"]*' | sort -u; }
 repo=$PWD/.drive.ignore/chat-turns/repo
 demos/brain/scratch.sh "$repo" >/dev/null
-bg() { printf 'tool background {"name": "%s", "tool": "bash", "input": {"command": "sleep %s; echo %s done"}}' "$1" "$2" "$1"; }
+bg() { printf 'tool bash {"command": "sleep %s; echo %s done", "background": "%s"}' "$2" "$1" "$1"; }
 
 chat=$(drive chat orchestrator "$repo" "$(bg job 10)
 say job runs in the background; I will tell you when it lands.

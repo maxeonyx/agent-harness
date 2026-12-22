@@ -28,7 +28,7 @@ drive settle "$a" >/dev/null
 drive say "$a" "say Second words." >/dev/null
 drive settle "$a" >/dev/null
 # Max edits his second message, as he does on the page.
-edited='tool background {"name": "nap", "tool": "bash", "input": {"command": "sleep 5"}}
+edited='tool bash {"command": "sleep 5", "background": "nap"}
 say Napping.
 tool spawn {"fork": [{"name": "f", "mandate": "say A fork of A."}]}
 say Forked.'
@@ -40,7 +40,7 @@ drive settle "$a" >/dev/null
 
 work='tool bash {"command": "sleep 600", "timeout_ms": 600000, "summary": "work for ten minutes"}
 say Done.'
-w=$(drive chat chat "$PWD/$at/b" "tool background {\"name\": \"watch\", \"tool\": \"bash\", \"input\": {\"command\": \"sleep 600\", \"timeout_ms\": 600000}}
+w=$(drive chat chat "$PWD/$at/b" "tool bash {\"command\": \"sleep 600\", \"timeout_ms\": 600000, \"background\": \"watch\"}
 tool spawn {\"fork\": [{\"name\": \"one\", \"mandate\": $(jq -Rs . <<<"$work")}, {\"name\": \"two\", \"mandate\": $(jq -Rs . <<<"$work")}, {\"name\": \"three\", \"mandate\": $(jq -Rs . <<<"$work")}]}
 say All three are done.")
 sleep 3
