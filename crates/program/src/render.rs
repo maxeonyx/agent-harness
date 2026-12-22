@@ -1163,11 +1163,16 @@ you no longer need, and `pass` up what someone will still use after you finish."
                 .to_owned()
         }
         Content::Prompt(Prompt::Tidy) => {
-            let (by, left) = match task.drain() {
-                Some(Draining::Abandoning(s)) => (s.by, (s.deadline.0 - delivered.at.at.0).max(0) / 1000),
-                _ => (Abandoner::Max, 0),
+            let Some(Draining::Abandoning(s)) = task.drain() else {
+                // Its time ran out before this could be sent.
+                return vec![text(
+                    "[harness] This task was abandoned, and everything you had running, and every agent you \
+started, was stopped where it was. It has been taken up again since: check your workspace for what was left \
+half done, then carry on with what you are told next.",
+                )];
             };
-            let by = match by {
+            let left = (s.deadline.0 - delivered.at.at.0).max(0) / 1000;
+            let by = match s.by {
                 Abandoner::Max => "Max has abandoned this task: the work is no longer needed",
                 Abandoner::Owner => {
                     "The agent that started you has stopped this work, or has been abandoned: the work is no longer needed"
