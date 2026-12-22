@@ -3677,14 +3677,14 @@ impl State {
     }
 
     /// The members of the spawn `call` that wait to hear from its task: each
-    /// in a `wait` naming nothing. A wait on them, or a round on the spawn,
-    /// would close a circle, so it ends at once instead.
+    /// in a `wait` naming nothing, not even a time. A wait on them, or a round
+    /// on the spawn, would close a circle, so it ends at once instead.
     pub fn listening(&self, call: CallId) -> Vec<&Task> {
         let waits_for_words = |t: &&Task| match t.phase() {
             Some(Phase::Acting(step)) => step.outstanding.iter().any(|c| {
                 (self.calls.get(c))
                     .and_then(|r| r.waits.as_ref())
-                    .is_some_and(|w| w.on.is_empty())
+                    .is_some_and(|w| w.on.is_empty() && !w.timed)
             }),
             _ => false,
         };
