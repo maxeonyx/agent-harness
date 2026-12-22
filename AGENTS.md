@@ -14,6 +14,7 @@ The repo was reset on 2026-10-16 (NZT). The earlier attempt is the unconnected t
 - [`docs/underview-stories.html`](docs/underview-stories.html): read before designing the graph, questions, user actions, the attention scheduler or anything else that decides what reaches Max. The needs behind Underview, his work dashboard and its agents, as user stories with the episode that showed each need; its last section lists the tensions a design has to settle.
 - [`docs/fast-page.md`](docs/fast-page.md): read before changing what the page, the face or the link costs (CPU, memory, bytes, layout). The series of versions that makes the page fast, its budgets and its build tasks.
 - [`docs/opencode-fork.md`](docs/opencode-fork.md): read before building a feature his OpenCode fork had, so the behaviour matches.
+- [`docs/agent-tools.md`](docs/agent-tools.md): read before adding a tool, or changing one or what a program can do. The set agreed with Max, and why.
 - [`docs/themes.md`](docs/themes.md): read before making a new theme (the art painted behind an area's chat windows) or changing one: how a theme gets made and judged, and what was tried and not taken.
 
 ## What is settled

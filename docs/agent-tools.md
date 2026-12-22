@@ -1,0 +1,88 @@
+# The tools an agent holds
+
+The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says what its tools are and why.
+
+## What Max wants
+
+- **One idea is one tool.** "We've got read, edit, write tools for files, and read, edit, write tools for pages. Seems kind of dumb to me."
+- **Code mode is one tool that calls the others:** "a JavaScript sandbox with access to tools to be called as JavaScript as opposed to as tools". "There should be a set of tools, right? There should also be code mode. Code mode is just one tool, but it lets you call any tools within the JavaScript sandbox."
+- **Programs without a shell.** "The fact that agents write small programs in Bash is just kind of frustrating to me because I don't always want to give agents Bash. And as you say, Bash can't call tools."
+- **Running in the background is not a tool:** "An option on the call itself for most, but not all tools, I guess", and not on `wait`. "Wait can take a time. Sounds great."
+- **Starting an agent and opening a chat being different** "is a bit weird to me". But a flag on `spawn` that any agent could set "is not capability-based security" ([vision](vision.md)), and an "agent shan't manufacture an obligation for me without consent" (3 Aug 2026).
+- **Broad tools go only where they're needed:** "An orchestrator agent doesn't need Bash. It has access to other agents that then have Bash" (12 Nov 2026).
+- **`wait` gives what the call would have:** "I don't see why wait on any tool call shouldn't work the same as that tool call" (8 Dec 2026).
+- **Old tools don't linger:** "We don't want to keep around old tool code versions forever, this might mean we have to force rebuild" (12 Aug 2026).
+- **`present` stays:** "There's a page that's shown to me, and there's an in-progress page."
+- **A report cites a call** rather than calling a tool: "I don't get why there's a tool called attach."
+
+## The set
+
+| Tool | What it does |
+|---|---|
+| `read` | Opens anything with a name (below) |
+| `write`, `edit` | A file, or the agent's page |
+| `find` | Searches what was said |
+| `bash` | Runs a command |
+| `run` | Runs a JavaScript program that calls the agent's other tools |
+| `spawn` | Starts agents: `fork`, `resume`, `start`, and `chat` for an agent that talks with Max |
+| `wait` | For running work, for words, or for a time |
+| `stop`, `pass`, `message` | As they are |
+| `web_search` | As it is (the provider's) |
+| `present`, `done`, `abandon` | As they are, for an agent that talks with Max |
+
+The compact tools belong to the compaction design. A role still gets tool sets, and files and the shell are separate sets, so a role can work on files, and run programs, without a shell.
+
+**Names `read` opens.** `path` is a file or directory, or: `page` (the agent's own), `max-…` (Max's words), `call-…` (an earlier call's whole output), `chat:NAME` or a task id, `skill:NAME`, an `https://` address (our own fetch). A file called `page` is `./page`. Each kind comes from a tool set, so an agent can open only the kinds its role gives it, and the description names only those.
+
+**`background: "name"`** is an option on `bash`, `run` and `spawn`. `wait` returns what the call itself would have.
+
+**`chat` in `spawn`** opens a chat with Max, always in the background. It is in the definition only for an agent that already talks with him: for any other it doesn't exist, rather than being refused. Overloading a start tool once made agents resume by accident, so a fresh model tries the bare definition before it lands; if it gets `resume` wrong, `resume` becomes its own tool.
+
+**Citing a call:** a report cites `[call-…]`, in brackets, and that call's real output goes to whoever reads the report. Without the brackets a label only names the call: a fresh agent's passing mentions brought 16 KiB nobody wanted. To bring an earlier call's output across a compaction, an agent `read`s `call-…` beside the compaction, like anything else it wants to open with.
+
+**Bash output is cut by size alone:** up to 8 KB is shown whole.
+
+## `run`
+
+- One definition per tool gives both the direct tool and the function: same name, same arguments. The direct tool returns text for a model, the function a typed value, and the description says what each function returns.
+- A program reaches exactly the tools its agent holds, routed by the same binding. The sandbox has no network and no files of its own, and nothing filters what a program may say: what it can reach is the limit. Every role gets `run`. Each call in it is an ordinary recorded call whose caller is the program.
+- What the program returns or prints is its result, under the usual limit. In the chat it is one closed line that opens to its calls, reads included.
+- A call that fails throws, a `bash` command with a non-zero exit included, with its output and exit code on the error. Uncaught, it ends the program, its other calls are stopped, and the result says what ran and keeps what was printed. Calls run side by side with `Promise.all`, and a program ends when all its calls have.
+- After a restart the program runs again from the start, fed the recorded results of the calls it had made, in the order they settled. So the sandbox has no clock, no randomness and nothing that shows garbage collection; `Date` takes arguments only, in UTC, and the limit on a program that loops counts instructions, not seconds. A replay that asks for something else, or for fewer calls than the record holds, ends the program and says what ran. This lets a program wait for days, which is how an agent is woken later: `run({ background: "check", program: "await wait({ until: … })" })`.
+- Not callable from a program: `web_search`, which the provider runs inside the response (a program could have it later by one small request to a small model that holds the provider's search, as OpenCode does, with no new key or company), and what ends a turn (`present`, `done`, `abandon`, the compact tools).
+- A `run` waits for the calls written before it in the same response, and later ones wait for it. `present` waits for the calls before it too: one rule, in the core.
+- A program's `wait` ends only on what it names, never on Max's words. `spawn` returns each agent's outcome, stopped told apart from done.
+- A running program can't be handed over with `pass`. One program makes at most 1,000 calls.
+
+What a program is, in the code: `Caller::Program` in the core, `crates/script` for the sandbox, `crates/brain/src/programs.rs` for the thread each open run has, `crates/program/src/run.rs` for what agents read. A tool whose definition says what it `returns` is a function in it. In a program `bash` runs with `pipefail`: real models piped a check into `tail` and reported no failures, warned or not.
+
+## The browser
+
+What Max agreed: the browser is functions inside `run`, not a second sandbox with rules of its own ("Reasonable, yes. Definitely").
+
+**Its actions are ordinary tools.** Each has one definition, so an agent can call it directly or as a function in a program, with the same name and the same one object of arguments as every other tool. There is one sandbox.
+
+| Tool | What it does |
+|---|---|
+| `tab` | Opens a tab under a `background` name, and it is open for as long as that runs. A `run` written after it in the same response finds it open, so opening one costs no extra round |
+| `tabs` | The tabs the agent can use |
+| `look` | A tab's page as text, with a ref on each control |
+| `goto`, `click`, `fill`, `type`, `press` | Act, and say what happened. `accept` answers what the page asks; unanswered, the call fails |
+| `wait_for` | Until a selector matches or a script says so |
+| `evaluate` | JavaScript in the tab's page, for a table as rows |
+| `screenshot` | A picture |
+| `front` | Shows Max the tab |
+
+**Each action waits for the page to settle and says what it did:** what it landed on and what that is in, what the page sent its own site, a dialog and how it was answered, what text went and came. So cause sits beside effect, and little waiting is written by hand.
+
+**What a program can't keep from its agent.** An action's words, and any picture a call showed, come after the program's result whether or not it returned them, each with its call's label. Without that, a program that clicked the wrong row would say it had finished. This is one rule for every tool: a tool says in its definition that its words are always shown, and a picture always is, `read`'s included. The words are cut to a few KiB, failures and what was sent to the site kept first, and the whole is opened as any cut result is.
+
+**What it cost:** the same chore on Sonnet at medium effort (seven look-alike rows saved, two deleted, one archived) took 16 requests, 493k cached tokens read and 4,096 written as a script in a sandbox of its own, and 14 to 17, 325k to 424k and 3,109 to 3,709 as tools (`demos/browser-rows`).
+
+## Changing the set
+
+An open chat keeps the tools its context was built with, and they keep running; it has the new ones when it next compacts. So a tool that goes is no longer offered, but stays served for two weeks, and is then deleted with its code ([todo](todo.md) says which and when).
+
+## Measured before
+
+From 8 to 22 Dec 2026, 42,045 calls. 36 stretches of ten rounds, sampled by spend, and judged by two models (72% agreement): 61–72% of rounds needed the model to read and think, 13–24% could have gone with the round before using the tools of the day, 1–4% needed a program, 9–10% went back for output that had been cut. 84% of responses held one call. The same measurement runs a week after `run` is live.
