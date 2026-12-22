@@ -3,8 +3,10 @@
 //! contexts for Max's and Kibra's profiles. There is no Allow prompt to click.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -21,11 +23,12 @@ const PROFILES: [(&str, &str, &str); 2] = [
 ];
 
 /// chrome-headless-shell at `program`, with its user data in `dir`,
-/// started only when a client asks.
+/// started only when a client asks. It ends with the keeper, however the
+/// keeper ends: the kernel kills it (`setpriv --pdeathsig`).
 pub struct StandIn {
     program: PathBuf,
     dir: PathBuf,
-    child: Mutex<Option<Child>>,
+    running: Arc<AtomicBool>,
 }
 
 impl StandIn {
@@ -33,21 +36,12 @@ impl StandIn {
         StandIn {
             program,
             dir,
-            child: Mutex::new(None),
+            running: Arc::default(),
         }
     }
 
     fn sighting(&self) -> Sighting {
-        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        let running = match child.as_mut().map(Child::try_wait) {
-            Some(Ok(None)) => true,
-            Some(Ok(Some(_)) | Err(_)) => {
-                *child = None;
-                false
-            }
-            None => false,
-        };
-        if !running {
+        if !self.running.load(Ordering::SeqCst) {
             return Sighting::NotRunning;
         }
         match port_file(&self.dir.join("DevToolsActivePort")) {
@@ -78,19 +72,42 @@ impl Platform for StandIn {
     }
 
     fn start(&self) -> Result<(), String> {
-        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
         let _ = std::fs::remove_file(self.dir.join("DevToolsActivePort"));
-        let started = Command::new(&self.program)
+        let mut browser = Command::new("setpriv");
+        browser
+            .args(["--pdeathsig", "KILL", "--"])
+            .arg(&self.program)
             .arg("--remote-debugging-port=0")
             .arg(format!("--user-data-dir={}", self.dir.display()))
             .arg("--no-first-run")
+            // Neither the machine's keyring, which is Max's, nor its session
+            // bus, by which it would leave the scope that ends it.
+            .arg("--password-store=basic")
+            .env("DBUS_SESSION_BUS_ADDRESS", "disabled")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("starting {}: {e}", self.program.display()))?;
-        *child = Some(started);
-        Ok(())
+            .stderr(Stdio::null());
+        // The kernel takes the thread that starts it for its parent, so that
+        // thread lasts as long as it does.
+        let (started, starts) = mpsc::channel();
+        let running = self.running.clone();
+        thread::spawn(move || {
+            let mut child = match browser.spawn() {
+                Ok(child) => child,
+                Err(e) => return started.send(Err(e)),
+            };
+            running.store(true, Ordering::SeqCst);
+            let told = started.send(Ok(()));
+            if let Err(e) = child.wait() {
+                eprintln!("waiting on the stand-in's browser: {e}");
+            }
+            running.store(false, Ordering::SeqCst);
+            told
+        });
+        match starts.recv() {
+            Ok(started) => started.map_err(|e| format!("setpriv: {e}")),
+            Err(e) => Err(format!("the thread that starts the browser ended: {e}")),
+        }
     }
 
     fn allow(&self) -> Result<(), String> {

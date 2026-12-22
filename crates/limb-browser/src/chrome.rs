@@ -48,6 +48,8 @@ pub fn open(
         format!("--user-data-dir={}", profile.display()).into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
+        // Never the machine's keyring, which is Max's.
+        "--password-store=basic".into(),
         "--window-size=1280,900".into(),
     ];
     if headless {

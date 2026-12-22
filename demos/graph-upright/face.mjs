@@ -10,6 +10,9 @@
 import fs from "node:fs";
 
 export async function playwright() {
+  // With a session bus, Chromium reaches the keyring's daemon and leaves its
+  // scope. Playwright itself keeps its passwords out of the keyring.
+  process.env.DBUS_SESSION_BUS_ADDRESS = "disabled";
   if (process.env.PLAYWRIGHT) return import(process.env.PLAYWRIGHT);
   const npx = `${process.env.HOME}/.npm/_npx`, browsers = `${process.env.HOME}/.cache/ms-playwright`;
   const found = (fs.existsSync(npx) ? fs.readdirSync(npx) : []).map((d) => `${npx}/${d}/node_modules/playwright-core`).filter((pw) => {

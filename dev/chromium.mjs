@@ -51,7 +51,10 @@ export async function start(dir, flags = [], { page = "about:blank", headed = fa
   const proc = spawn("setpriv", ["--pdeathsig", "KILL", "--", executable(shell), ...(headed ? [] : ["--headless=new"]),
     "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
     // Without it Chromium waits on the system keyring, and may never start.
-    "--password-store=basic", ...flags, page], { stdio: "ignore", env: { ...process.env, ...env } });
+    "--password-store=basic", ...flags, page],
+  // With a session bus, it reaches the keyring's daemon, and moves itself out
+  // of its scope into one of its own in app.slice.
+  { stdio: "ignore", env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: "disabled", ...env } });
   let failed = null;
   proc.on("error", (e) => { failed = e.message; }).on("exit", (code, signal) => { failed = `it ended (${signal ?? code})`; });
   // Each of its processes names the profile, and the profile goes once they
