@@ -369,7 +369,9 @@ fn began(state: &State, values: Values, local: Local, task: &Task, turn: &mut Tu
         }
         // The page draws a mandate as the compacted task's own, so another
         // task's is told by whoever wrote it.
+        let script = state.script(first.mandate.text, first.created.at);
         let from = match first.by {
+            None if script.is_some() => Note::Compacted,
             None => Note::Kept {
                 words: first.mandate.text,
             },

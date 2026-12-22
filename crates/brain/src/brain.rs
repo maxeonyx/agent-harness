@@ -2030,6 +2030,7 @@ message when it settles. {}",
                     .filter_map(|(id, words)| Some((self.state().delivery(id)?.at.at, words)))
                     .collect();
                 said.extend(render::late_words(
+                    self.state(),
                     &|v| self.value(v),
                     &local,
                     &t.name,
