@@ -364,7 +364,7 @@ impl Tab {
             let view = View {
                 as_of,
                 standing: Standing::default(),
-                rows,
+                rows: rows.into(),
             };
             mirror
                 .apply::<Progress>(Down::View(view))

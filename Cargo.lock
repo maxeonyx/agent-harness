@@ -565,6 +565,7 @@ dependencies = [
  "harness-program",
  "harness-provider",
  "harness-substrate",
+ "imbl",
  "pulldown-cmark",
  "regex",
  "rustls",
@@ -765,6 +766,7 @@ name = "harness-substrate"
 version = "0.0.0"
 dependencies = [
  "ciborium",
+ "imbl",
  "serde",
  "serde_json",
  "xxhash-rust",

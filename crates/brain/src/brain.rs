@@ -32,7 +32,7 @@ use harness_core::message;
 use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Window};
 use harness_core::role::Tuning;
 use harness_core::schema::{self, Record};
-use harness_core::state::{State, Todo};
+use harness_core::state::{State, TailRows, Todo};
 use harness_core::task::{
     Abandoner, Compaction, Created, Drain, Draining, Input, Mandate, Mode, Move, Onto, Origin,
     Outcome as TaskOutcome, Scope, Start as TaskStart, Task, TaskEvent,
@@ -127,6 +127,8 @@ struct Link {
     replica: ReplicaId,
     wire: Wire,
     publisher: Publisher<LimbKey, LimbRow, Refusal>,
+    /// Its watermark rows as last published, which the next share.
+    tails: TailRows,
     /// How it connected, until it first speaks: recorded then, so a limb
     /// that says hello and fails before it can serve (its directory cannot
     /// be made) leaves only why.
@@ -737,6 +739,7 @@ impl Brain {
                 replica,
                 wire,
                 publisher: Publisher::default(),
+                tails: TailRows::default(),
                 unsaid,
             },
         );
@@ -2489,7 +2492,7 @@ you as a message when it settles. {finish}"
         });
         let store = self.decider.storage();
         for (limb, link) in &mut self.links {
-            let mut rows = state.limb_rows(*limb);
+            let mut rows = state.limb_rows(*limb, &mut link.tails);
             let inputs: Vec<ValueId> = rows
                 .values()
                 .filter_map(|r| match r {

@@ -41,7 +41,7 @@ use crate::value::Bytes;
 mod reading;
 mod sayings;
 
-pub use reading::Refused;
+pub use reading::{Refused, TailRows};
 
 /// Everything the brain's records say is true now.
 ///
@@ -1596,7 +1596,7 @@ impl State {
                 // A directory its limb is not asked for now, it has forgotten,
                 // and makes ready afresh: what it found there before is stale.
                 let key = LimbKey::Workdir(workdir.dir.clone());
-                if !self.limb_rows(workdir.limb).contains_key(&key) {
+                if !self.wanted_of(workdir.limb).contains_key(&key) {
                     unasked = Some((workdir.limb, workdir.dir.clone()));
                 }
             }
@@ -3078,7 +3078,20 @@ impl State {
     /// its old definition and its calls.
     /// The bytes of the values the call rows name ([`LimbRow::Value`]) are
     /// the store's, so the brain adds them.
-    pub fn limb_rows(&self, limb: LimbId) -> BTreeMap<LimbKey, LimbRow> {
+    ///
+    /// `tails` is what this limb's last rows left there, or nothing: the
+    /// watermarks, thousands that seldom change, are shared with those rows.
+    pub fn limb_rows(&self, limb: LimbId, tails: &mut TailRows) -> OrdMap<LimbKey, LimbRow> {
+        let mut rows = match self.legacy.contains_key(&limb) {
+            true => OrdMap::new(),
+            false => self.tail_rows(limb, tails),
+        };
+        rows.extend(self.wanted_of(limb));
+        rows
+    }
+
+    /// [`State::limb_rows`] but the watermarks.
+    fn wanted_of(&self, limb: LimbId) -> BTreeMap<LimbKey, LimbRow> {
         let mut workdirs: BTreeMap<PathBuf, LimbRow> = BTreeMap::new();
         let mut working = |workdir: Option<Workdir>, task: Option<&Task>| {
             let workdir = workdir.filter(|w| w.limb == limb)?;
@@ -3166,23 +3179,6 @@ impl State {
         }
         if !known.is_empty() {
             rows.insert(LimbKey::Watch, LimbRow::Watch { known });
-        }
-        // Each log's watermark, to the limb that holds its source's grant:
-        // where it resumes. While none does, to each that reads it: a limb
-        // is granted only once it counts as connected, after the view its
-        // link begins with, and an importer that found no watermark there
-        // would read every log again from its start.
-        for tail in (self.tails()).filter(|t| {
-            let source = &t.thing.source;
-            match self.writer(source) {
-                Some(granted) => granted == limb,
-                None => self.offers(limb, source).is_some(),
-            }
-        }) {
-            rows.insert(
-                LimbKey::Tail(tail.thing.clone()),
-                LimbRow::Tail(tail.clone()),
-            );
         }
         if let Some(by) = self.superseded(limb) {
             rows.insert(LimbKey::Superseded, LimbRow::Superseded { by });

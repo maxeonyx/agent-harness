@@ -2,7 +2,7 @@
 //! shipped; the brain's rows for it, as they stand; and its tool sets.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -175,49 +175,27 @@ impl Voice {
             .collect()
     }
 
-    /// Where the brain's record stands on the outside things this limb
-    /// reads, as it will once what the limb has said is in: the brain's
-    /// `Watch` row (each thing at the version of its newest reading) and its
-    /// `Tail` rows (each log's watermark), each overtaken by a newer reading
-    /// or watermark the limb has said and the brain has not included. Those
-    /// will land or be refused, and a refusal counts as included, so this
-    /// never runs ahead of the record. Every reader takes its rows through
-    /// this, so a fact on its way is never stated twice, nor a log read
-    /// again from behind it.
+    /// Where the brain's record holds each log this limb reads, as it will
+    /// once what the limb has said is in: the brain's `Tail` rows (each
+    /// log's watermark), each overtaken by a newer watermark the limb has
+    /// said and the brain has not included. Those will land or be refused,
+    /// and a refusal counts as included, so this never runs ahead of the
+    /// record. An importer takes its rows through this, so no log is read
+    /// again from behind what is on its way. It shares the rows, so it
+    /// costs what is on its way.
     pub fn outside(&self, rows: &Rows) -> Outside {
-        let mut outside = Outside::default();
-        for (key, row) in &rows.rows {
-            match (key, row) {
-                (LimbKey::Watch, LimbRow::Watch { known }) => {
-                    for seen in known {
-                        if let ResourceKey::Outside(thing) = &seen.resource {
-                            (outside.versions).insert(thing.clone(), seen.version);
-                        }
-                    }
-                }
-                (LimbKey::Tail(thing), LimbRow::Tail(tail)) => {
-                    outside.tails.insert(thing.clone(), tail.clone());
-                }
-                _ => {}
-            }
-        }
+        let mut said = BTreeMap::new();
         for batch in self.unincluded(rows) {
             for fact in batch.facts {
-                match fact {
-                    Fact::Reading(reading) => {
-                        let version = Version::Is(reading.says.0);
-                        outside.pending.insert(reading.thing.clone());
-                        outside.versions.insert(reading.thing, version);
-                    }
-                    Fact::Tail(tail) => {
-                        outside.pending.insert(tail.thing.clone());
-                        outside.tails.insert(tail.thing.clone(), tail);
-                    }
-                    _ => {}
+                if let Fact::Tail(tail) = fact {
+                    said.insert(tail.thing.clone(), tail);
                 }
             }
         }
-        outside
+        Outside {
+            rows: rows.clone(),
+            said,
+        }
     }
 
     /// Say how the report's call ended: failed, if what it gave is more
@@ -276,17 +254,30 @@ impl Voice {
     }
 }
 
-/// Where the record stands, or will, on a limb's outside things
+/// Where the record holds, or will, each log a limb reads
 /// ([`Voice::outside`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Outside {
-    /// Each thing at the version of its newest reading.
-    pub versions: BTreeMap<Thing, Version>,
-    /// Each log's watermark.
-    pub tails: BTreeMap<Thing, Tail>,
-    /// The things a reading or watermark on its way is about: neither
-    /// included nor refused yet.
-    pub pending: BTreeSet<Thing>,
+    rows: Rows,
+    /// Each watermark on its way, neither included nor refused yet.
+    said: BTreeMap<Thing, Tail>,
+}
+
+impl Outside {
+    /// `log`'s watermark.
+    pub fn tail(&self, log: &Thing) -> Option<&Tail> {
+        self.said
+            .get(log)
+            .or_else(|| match self.rows.rows.get(&LimbKey::Tail(log.clone()))? {
+                LimbRow::Tail(tail) => Some(tail),
+                _ => None,
+            })
+    }
+
+    /// Whether a watermark of `log` is on its way.
+    pub fn pending(&self, log: &Thing) -> bool {
+        self.said.contains_key(log)
+    }
 }
 
 /// One call row, as a kind runs it.

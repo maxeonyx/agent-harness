@@ -218,6 +218,7 @@ use harness_face_tab::{FaceKey, FaceRow};
 use harness_program::history;
 use harness_provider::image;
 use harness_substrate::Standing;
+use imbl::OrdMap;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use tungstenite::WebSocket;
@@ -391,7 +392,7 @@ struct Shown {
     as_of: Time,
     state: State,
     folds: Folds,
-    rows: OnceLock<BTreeMap<FaceKey, FaceRow>>,
+    rows: OnceLock<OrdMap<FaceKey, FaceRow>>,
     standing: BTreeMap<ReplicaId, Standing<Refusal>>,
 }
 
@@ -496,7 +497,7 @@ impl<S: Source> Face<S> {
 
     /// The rows of `shown` with each folded root's summary in place of the
     /// rows it folds.
-    fn derive(&self, shown: &Shown) -> BTreeMap<FaceKey, FaceRow> {
+    fn derive(&self, shown: &Shown) -> OrdMap<FaceKey, FaceRow> {
         let deriving = Instant::now();
         let (state, value) = (&shown.state, |id| self.source.value(id));
         let mut rows = view::tasks(state, &value, |t| !shown.folds.of.contains_key(&t));
@@ -520,11 +521,7 @@ impl<S: Source> Face<S> {
 
     /// The rows of `shown` with the folded roots in `open` unfolded, or with
     /// every one if it is `None`.
-    fn unfolded(
-        &self,
-        shown: &Shown,
-        open: Option<&BTreeSet<TaskId>>,
-    ) -> BTreeMap<FaceKey, FaceRow> {
+    fn unfolded(&self, shown: &Shown, open: Option<&BTreeSet<TaskId>>) -> OrdMap<FaceKey, FaceRow> {
         let opens = |root: &TaskId| open.is_none_or(|open| open.contains(root));
         let mut rows = shown.rows.get_or_init(|| self.derive(shown)).clone();
         if shown.folds.roots.keys().any(opens) {
@@ -902,7 +899,7 @@ impl<S: Source> Face<S> {
         #[derive(serde::Serialize)]
         struct Rows {
             as_of: Time,
-            rows: BTreeMap<FaceKey, FaceRow>,
+            rows: OrdMap<FaceKey, FaceRow>,
             /// Each folded root: how many tasks it folds, and whether it
             /// folded unshown.
             folds: BTreeMap<String, Value>,

@@ -73,7 +73,7 @@ use harness_core::outside::{
 };
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Said};
-use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, lock};
+use harness_limb::{Opening, Outside, Ran, Report, Rows, Running, ToolSet, Voice, lock};
 use serde::Deserialize;
 
 use store::{Copies, Copy, Not, Store};
@@ -201,7 +201,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
     let shared = Arc::new(Shared {
         voice: opening.voice.clone(),
         sources: (readers.iter())
-            .map(|r| (r.source.clone(), r.store.rules()))
+            .map(|r| r.source.clone())
             .collect(),
         said: AtomicU64::new(0),
         standing: Mutex::new(None),
@@ -213,11 +213,23 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
 
 struct Transcripts(Arc<Shared>);
 
+impl Standing {
+    /// Where the record holds `log`, read by the rules `by` reads it by: a
+    /// log read by other rules is read again from its start.
+    fn tail(&self, log: &Thing, by: &Performer) -> Option<&Tail> {
+        let rules = |by: &Performer| match by {
+            Performer::Code { rules, .. } => Some(*rules),
+            _ => None,
+        };
+        (self.outside.tail(log)).filter(|tail| rules(&tail.by) == rules(by))
+    }
+}
+
 /// What the set and its importer share.
 struct Shared {
     voice: Arc<Voice>,
-    /// Each source read, and the version of the rules it is read by.
-    sources: BTreeMap<Source, u32>,
+    /// Each source read.
+    sources: BTreeSet<Source>,
     /// How many batches the importer has said: counted once each is
     /// stored, so a standing taken at a count knows of every batch up to
     /// it.
@@ -230,9 +242,7 @@ struct Shared {
 /// said.
 struct Standing {
     said: u64,
-    tails: BTreeMap<Thing, Tail>,
-    /// The logs with a batch on its way.
-    pending: BTreeSet<Thing>,
+    outside: Outside,
 }
 
 impl ToolSet for Transcripts {
@@ -242,7 +252,7 @@ impl ToolSet for Transcripts {
             instructions: Vec::new(),
             tools: Vec::new(),
             sight: Sight {
-                reads: (self.0.sources.keys())
+                reads: (self.0.sources.iter())
                     .map(|source| Reads {
                         source: source.clone(),
                         every: EVERY,
@@ -258,20 +268,7 @@ impl ToolSet for Transcripts {
     fn apply(&self, rows: &Rows, _connected: bool) {
         let said = self.0.said.load(Ordering::SeqCst);
         let outside = self.0.voice.outside(rows);
-        let ours = |thing: &Thing| self.0.sources.contains_key(&thing.source);
-        // A log read by older rules is read again from its start.
-        let current = |tail: &Tail| match &tail.by {
-            Performer::Code { rules, .. } => self.0.sources.get(&tail.thing.source) == Some(rules),
-            _ => false,
-        };
-        let standing = Standing {
-            said,
-            tails: (outside.tails.into_iter())
-                .filter(|(thing, tail)| ours(thing) && current(tail))
-                .collect(),
-            pending: outside.pending.into_iter().filter(ours).collect(),
-        };
-        *lock(&self.0.standing) = Some(standing);
+        *lock(&self.0.standing) = Some(Standing { said, outside });
     }
 
     fn run(&self, _call: &Running<'_>, report: &mut Report) -> Ran {
@@ -467,7 +464,7 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
     let outcome = if ok {
         let mut unread = BTreeMap::new();
         for (thing, log) in reader.logs.iter_mut() {
-            let record = standing.tails.get(thing).map(|t| t.upto);
+            let record = standing.tail(thing, &reader.by).map(|t| t.upto);
             if let (None, None, Some((base, upto))) = (&log.sent, log.held, log.ahead)
                 && base == record
             {
@@ -550,10 +547,10 @@ fn read(
     log: &mut Log,
     counts: &mut Counts,
 ) -> io::Result<()> {
-    let recorded = standing.tails.get(thing);
+    let recorded = standing.tail(thing, by);
     let record = recorded.map(|t| t.upto);
     if let Some(sent) = &log.sent {
-        if sent.said > standing.said || standing.pending.contains(thing) {
+        if sent.said > standing.said || standing.outside.pending(thing) {
             return Ok(());
         }
         if record != Some(sent.upto) {

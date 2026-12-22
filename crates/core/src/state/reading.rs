@@ -12,10 +12,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use imbl::OrdMap;
+use imbl::ordmap::DiffItem;
 
 use super::{Mark, State};
 use crate::fact::{Author, Fact, Rejected, Stated};
 use crate::id::{EventId, LimbId, TaskId, Timestamp, ValueId};
+use crate::limb::{LimbKey, LimbRow};
 use crate::outside::{
     Handle, Health, Known, Outcome, Performer, Person, PersonId, Reading, Says, Source, Stale,
     Sweep, Tail, Thing, Unread, Unseen,
@@ -100,6 +102,16 @@ impl Swept {
             Outcome::Unseen(_) => None,
         }
     }
+}
+
+/// One limb's watermark rows ([`LimbRow::Tail`]) as last derived, and what
+/// from, so that the next time only the logs that moved are derived again.
+/// Only a cache: whatever it holds, the rows derived with it are the same.
+#[derive(Debug, Default)]
+pub struct TailRows {
+    sources: BTreeSet<Source>,
+    tails: OrdMap<Thing, Tail>,
+    rows: OrdMap<LimbKey, LimbRow>,
 }
 
 /// A reader fact the brain refused, for the face.
@@ -451,6 +463,47 @@ impl State {
     /// Every log's watermark.
     pub fn tails(&self) -> impl Iterator<Item = &Tail> {
         self.outside.tails.values()
+    }
+
+    /// Each log's watermark, to the limb that holds its source's grant:
+    /// where it resumes. While none does, to each that reads it: a limb
+    /// is granted only once it counts as connected, after the view its
+    /// link begins with, and an importer that found no watermark there
+    /// would read every log again from its start.
+    pub(super) fn tail_rows(&self, limb: LimbId, last: &mut TailRows) -> OrdMap<LimbKey, LimbRow> {
+        let granted = (self.outside.writers.iter())
+            .filter(|(_, writer)| **writer == limb)
+            .map(|(source, _)| source);
+        let read = (self.described(limb).into_iter())
+            .flat_map(|d| &d.description.sets)
+            .flat_map(|set| &set.sight.reads)
+            .map(|reads| &reads.source)
+            .filter(|source| self.writer(source).is_none());
+        let sources: BTreeSet<Source> = granted.chain(read).cloned().collect();
+        if sources != last.sources {
+            *last = TailRows {
+                sources,
+                ..TailRows::default()
+            };
+        }
+        for moved in last.tails.diff(&self.outside.tails) {
+            match moved {
+                DiffItem::Add(log, tail)
+                | DiffItem::Update {
+                    new: (log, tail), ..
+                } => {
+                    if last.sources.contains(&log.source) {
+                        let row = LimbRow::Tail(tail.clone());
+                        last.rows.insert(LimbKey::Tail(log.clone()), row);
+                    }
+                }
+                DiffItem::Remove(log, _) => {
+                    last.rows.remove(&LimbKey::Tail(log.clone()));
+                }
+            }
+        }
+        last.tails = self.outside.tails.clone();
+        last.rows.clone()
     }
 
     /// The times after which what the brain shows changes with no new fact:

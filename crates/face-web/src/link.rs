@@ -40,6 +40,7 @@ use harness_core::live::Live as Chunk;
 use harness_core::state::State;
 use harness_face_tab::{Down, FaceKey, FaceRow, Piece, Progress, Running, Stream, Up, View};
 use harness_substrate::{Hold, Live, Publisher};
+use imbl::OrdMap;
 use serde_json::{Value, json};
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
@@ -314,16 +315,22 @@ impl<S: Source> Face<S> {
             let mut rows;
             if hidden {
                 let queue = FaceRow::new(&crate::view::queue(&shown.state));
-                rows = BTreeMap::from([(FaceKey::Queue, queue)]);
+                rows = OrdMap::unit(FaceKey::Queue, queue);
             } else {
                 let open = (link.focus.as_ref().filter(|_| link.folds))
                     .map(|focus| shown.folds.reopened(&shown.state, focus));
                 rows = self.unfolded(&shown, open.as_ref());
                 // A task's detail goes only to the tab with its card open.
                 if let Some(focus) = &link.focus {
-                    rows.retain(
-                        |key, _| !matches!(key, FaceKey::Detail(task) if focus.task != Some(*task)),
-                    );
+                    let others: Vec<FaceKey> = (rows.keys())
+                        .filter(
+                            |key| matches!(key, FaceKey::Detail(task) if focus.task != Some(*task)),
+                        )
+                        .copied()
+                        .collect();
+                    for key in others {
+                        rows.remove(&key);
+                    }
                 }
                 link.cost.rows.store(rows.len() as u64, Ordering::Relaxed);
             }

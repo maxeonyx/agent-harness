@@ -74,7 +74,9 @@
 //!   derived part can run on any client"): the follower would hold the
 //!   decider's records rather than its rows. The types allow it; nothing
 //!   uses it.
-//! - Incremental views: a [`Publisher`] diffs whole row sets.
+//! - Incremental views: a [`Publisher`] is given whole row sets. It passes
+//!   over what two of them share, which is only what the embedding kept from
+//!   one to the next.
 
 mod decider;
 mod log;

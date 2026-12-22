@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use imbl::OrdMap;
+use imbl::ordmap::DiffItem;
 use serde::{Deserialize, Serialize};
 
 use crate::decider::Standing;
@@ -19,6 +21,10 @@ use crate::time::Time;
 /// he acted is the `as_of` of the view on his screen, which his face states
 /// as a fact of its own.
 ///
+/// Two views share the rows the later was made from the earlier's with, so
+/// telling what changed between them costs what is not shared
+/// ([`Publisher`]).
+///
 /// **Vision.** The face as a replica that renders derived state; "the
 /// result is replicated back out to the clients"; "I don't count my newly
 /// submitted state as valid [...] until I've received the results of my
@@ -26,12 +32,12 @@ use crate::time::Time;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(bound(
     serialize = "K: Serialize, R: Serialize, F: Serialize",
-    deserialize = "K: Ord + Deserialize<'de>, R: Deserialize<'de>, F: Deserialize<'de>"
+    deserialize = "K: Ord + Clone + Deserialize<'de>, R: Clone + Deserialize<'de>, F: Deserialize<'de>"
 ))]
 pub struct View<K: Ord, R, F> {
     pub as_of: Time,
     pub standing: Standing<F>,
-    pub rows: BTreeMap<K, R>,
+    pub rows: OrdMap<K, R>,
 }
 
 /// A view moving on: the rows that changed since the follower's last
@@ -121,7 +127,7 @@ pub struct Hold<K: Ord>(pub BTreeMap<K, RowDigest>);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(bound(
     serialize = "K: Serialize, R: Serialize, F: Serialize, L: Serialize",
-    deserialize = "K: Ord + Deserialize<'de>, R: Deserialize<'de>, F: Deserialize<'de>, L: Deserialize<'de>"
+    deserialize = "K: Ord + Clone + Deserialize<'de>, R: Clone + Deserialize<'de>, F: Deserialize<'de>, L: Deserialize<'de>"
 ))]
 pub enum Down<K: Ord, R, F, L> {
     View(View<K, R, F>),
@@ -266,11 +272,6 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
             Holds::Shipped(shipped) => shipped,
         };
         let (set, gone) = diff(&shipped.rows, &view.rows);
-        let set: Vec<(K, R)> = set
-            .into_iter()
-            .map(|(k, r)| (k.clone(), r.clone()))
-            .collect();
-        let gone: Vec<K> = gone.into_iter().cloned().collect();
         let standing = (view.standing != shipped.standing).then(|| view.standing.clone());
         let step = Step {
             as_of: view.as_of,
@@ -412,7 +413,7 @@ impl std::fmt::Display for Missed {
 
 impl std::error::Error for Missed {}
 
-impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
+impl<K: Ord + Clone, R: Clone + PartialEq, F> Mirror<K, R, F> {
     /// Take in what the decider shipped, and say which rows changed: each
     /// key whose row differs from the one held before, set or gone, once,
     /// in key order. For a view, that is each key whose row it holds with
@@ -434,12 +435,8 @@ impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
                     None => view.rows.keys().cloned().collect(),
                     Some(held) => {
                         let (set, gone) = diff(&held.rows, &view.rows);
-                        let mut keys: Vec<K> = set
-                            .into_iter()
-                            .map(|(k, _)| k)
-                            .chain(gone)
-                            .cloned()
-                            .collect();
+                        let mut keys: Vec<K> =
+                            set.into_iter().map(|(k, _)| k).chain(gone).collect();
                         keys.sort();
                         keys
                     }
@@ -460,7 +457,7 @@ impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
                 let view = self.view.get_or_insert_with(|| View {
                     as_of: step.as_of,
                     standing: Standing::default(),
-                    rows: BTreeMap::new(),
+                    rows: OrdMap::new(),
                 });
                 view.as_of = step.as_of;
                 if let Some(standing) = step.standing {
@@ -488,14 +485,19 @@ impl<K: Ord + Clone, R: PartialEq, F> Mirror<K, R, F> {
 /// How `new` differs from `old`: each key whose row `new` holds with
 /// another value than `old` (or that `old` lacks), with that row; and each
 /// key `old` holds that `new` lacks. Both in key order, each key once.
-fn diff<'a, K: Ord, R: PartialEq>(
-    old: &'a BTreeMap<K, R>,
-    new: &'a BTreeMap<K, R>,
-) -> (Vec<(&'a K, &'a R)>, Vec<&'a K>) {
-    let set = new
-        .iter()
-        .filter(|(k, r)| old.get(*k) != Some(*r))
-        .collect();
-    let gone = old.keys().filter(|k| !new.contains_key(*k)).collect();
+/// What the two share is passed over, not compared.
+fn diff<K: Ord + Clone, R: Clone + PartialEq>(
+    old: &OrdMap<K, R>,
+    new: &OrdMap<K, R>,
+) -> (Vec<(K, R)>, Vec<K>) {
+    let (mut set, mut gone) = (Vec::new(), Vec::new());
+    for item in old.diff(new) {
+        match item {
+            DiffItem::Add(k, r) | DiffItem::Update { new: (k, r), .. } => {
+                set.push((k.clone(), r.clone()));
+            }
+            DiffItem::Remove(k, _) => gone.push(k.clone()),
+        }
+    }
     (set, gone)
 }
