@@ -2,7 +2,7 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]
+//   node dev/drive.mjs up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N]
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
@@ -52,7 +52,8 @@
 // defines its roles from DIR rather than this clone's roles/, so a demo can
 // change one while it runs. `--browser SET=REACH`, repeatable, is the
 // brain's: a browser tool set of its limb; so are `--offer SET=CONFIG`,
-// any other set, and `--limbs DIR`, the harness-limb its limb runs. `--cap FIVE_HOUR/WEEK` is the brain's: how full
+// any other set, `--limbs DIR`, the harness-limb its limb runs, and
+// `--seed-every N`, how often it keeps a seed of its state. `--cap FIVE_HOUR/WEEK` is the brain's: how full
 // the plan's windows may get before every task waits.
 //
 // Every command fails, printing the lines, on trouble in the brain's log
@@ -212,7 +213,7 @@ async function defunct(brain) {
 // What its log says went wrong since the last look, by this command or
 // another: each line once, as `kind: line`, a panic with its message. A
 // line is trouble when it is a page error, a panic, the provider's
-// refusal or an error line (`dev/log-lines.mjs`), and no `--allow` matches
+// refusal, storage trouble or an error line (`dev/log-lines.mjs`), and no `--allow` matches
 // it. A task's failure is `settle`'s to report, and the provider's 5xx a
 // demo's to drive. A test brain is signed out, so the dictation + starts
 // may be refused for that, and say so to Max, before `chat` stops it.
@@ -220,7 +221,7 @@ async function defunct(brain) {
 // succeeds, so a demo that ignores a command's failure (`|| true`) meets
 // the same trouble at its next command. `allowed` stays one line, so
 // dev/check reports a change to it as weakening.
-const TROUBLE = new Set(["page error", "panic", "refusal", "error line"]);
+const TROUBLE = new Set(["page error", "panic", "refusal", "storage", "error line"]);
 const allowed = [/while showing Max: Dictation: login: the harness is not signed in to claude\.ai/];
 let checked;
 function trouble(brain) {
@@ -282,11 +283,11 @@ async function up(brain, args) {
   if (cap >= 0) flags.push(...args.splice(cap, 2));
   const at = args.indexOf("--slice");
   const slice = at < 0 ? undefined : args.splice(at, 2)[1] ?? fail("--slice needs a slice");
-  for (const repeated of ["--browser", "--offer", "--limbs"])
+  for (const repeated of ["--browser", "--offer", "--limbs", "--seed-every"])
     for (let at; (at = args.indexOf(repeated)) >= 0;) flags.push(...args.splice(at, 2));
   const stored = flag("--build", "a build's directory")[1] ?? (process.env.HARNESS_BUILD ? path.resolve(process.env.HARNESS_BUILD) : undefined);
   const roles = flag("--roles", "a directory")[1] ?? path.join(stored ?? repo, "roles");
-  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR]");
+  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N]");
   const model = args[0] ?? "scripted";
   // The page is served from disk only for this clone's own build.
   const build = stored

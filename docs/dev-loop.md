@@ -209,7 +209,7 @@ It removes: the agent turn spent deploying, the "is another chat relaunching?" c
 **3.5.2 The fold id.** Region: `crates/core/src/build.rs` (the type, with its doc), `crates/brain/build.rs` (computing it), `crates/substrate` and `crates/store` (a seed's `build` becomes `fold`), `crates/brain` (opening by it, and its open's log line naming it), `crates/limb-builds` (`readback`). Can be built at once.
 - The fold id as above. 5.1 keys the tab's wasm by the same kind of digest: whichever lands first writes the one function both build scripts call.
 - The readback opens the scratch databases with `Open::Refold`, not `Open::Seeded` with the live build's id. Today that id matches no seed there, so it folds every record; with fold ids, a page-only deploy's scratch brains leave seeds of the live brain's own fold id, and the readback would read only their tails.
-- On today's flow this already opens a page-only deploy's candidate from the live brain's seed (decoding 330 MB, 3 to 31 s, rather than folding for 90 to 221 s), and the rehearsal's `--check` on the copy compares that seed with a full fold, as the audit will.
+- On today's flow this already opens a page-only deploy's candidate from the live brain's seed (decoding 330 MB, 3 to 31 s, rather than folding for 90 to 221 s). The rehearsal's copy is of the database alone, so it holds no seeds (3.5.7) and its `--check` compares a full fold with a cut taken halfway; only the audit, on the live database, compares the live brain's seed.
 - Done when: a test brain relaunched onto a commit that changes only the page logs at takeover that it opened from the live brain's seed, by fold id; a comment edit in `crates/core` changes the fold id, and so does a feature added to `serde_json` in `crates/brain/Cargo.toml`; the readback still folds every scratch record.
 
 **3.5.3 A full fold at the machine's speed.** Region: `crates/substrate` (`decider.rs`), `crates/core` (`state`), `crates/store` (`after`, a record's values).
@@ -232,9 +232,14 @@ It removes: the agent turn spent deploying, the "is another chat relaunching?" c
 - `demos/handover-window` gains a standby that dies before the switch: the live brain carries on and the relaunch holds (the step [`todo.md`](todo.md#replicas-and-versions-s5) asks for).
 - Done when: on the work brain, a page-only deploy and one that changes the fold each show a switch window of seconds and write no `copy.sqlite`, the page-only one with no full fold; the demo passes onto, and back from, a build that predates the standby.
 
-**3.5.7 Seeds off the loop.** Region: `crates/substrate` (`decider.rs`), `crates/brain`. After 3.5.4, since both change `decider.rs`.
-- The loop clones its working state (cheap: the state is imbl) and a thread encodes it; the bytes commit in a transaction of their own, as of the record they were taken at, so a seed is never ahead of its records.
-- Done when: on the work brain, no record after a multiple of 5,000 logs a stall over 1 s (12 to 162 s on 17 Dec).
+**3.5.7 Seeds off the loop.** Built. `harness-store`'s crate docs say how a seed is kept, and `crates/brain/src/seeding.rs` when one is written.
+- The loop takes a `Snapshot` (it shares the state, 0.2 ms at work's size) and a thread encodes it, a few bytes at a time, into a file beside the database, `brain.sqlite-seeds/DIGEST`. Once the file is synced, the brain's own connection commits the row of the `seed` table that names it by digest, a commit as small as a record's; the row is what makes the file a seed. The thread has no connection to the database: SQLite has one writer, so whatever is slow while it holds that lock holds up every record's commit.
+- A seed is due 5,000 records after the last one kept, and at once for a build that opened with none, so a restart in the watch window opens from it. One is written at a time. A plain shutdown writes one more and waits up to 2 minutes for it; a handover gives up the one being written, waiting 5 s at most.
+- One that fails leaves no file behind, says what a restart now folds, and is tried again 10 minutes on. One still being written after 10 minutes is given up. Both are the kind `storage` in the log, which `dev/signals` reads and `dev/uptime-probe` wakes the loop's holder for. A write the disk never answers can only be left: until it ends, its snapshot stays in memory and no other seed is written.
+- Kept: the brain's newest seed, and the newest of the build that `previous`, beside the database, links: the one going back would start. So failed deploys in a row don't take the way back's seed with them. Going back for good to a build from before seeds were files leaves up to two of them, 800 MB on work, in `brain.sqlite-seeds/`, which that build doesn't know of: delete the folder by hand then.
+- A seed that doesn't load costs a full fold, never the relaunch: the gate says so and goes on.
+- What 3.5.2 and 3.5.4 change here: the build that names a seed (`Store::name`, `Store::tidy` and the row's `build`) becomes the fold id, and so must the way back's: `previous` gives a build, so its fold id has to be read from it, and where both builds fold alike there is one seed to keep, not two. A standby writes its first seed as any brain does, once it takes over.
+- `demos/seeds` hangs, slows, damages and fills the disk under a brain, and counts what commits and arrives past it.
 
 **3.5.8 Follow every green merge, and audit.** Region: `dev/follow`, `docs/dev-loop.md` (3.1, the ladder's Deploy row, this section), `AGENTS.md` (Deploys follow main), [`todo.md`](todo.md#substrate-s1)'s seeds item, the crate docs of `harness-substrate`, `crates/core/src/build.rs`'s "Where it goes next". After 3.5.2 and 3.5.6.
 - The audit as above. The hourly limit goes, and the pause becomes 3.2's 2 minutes.
@@ -244,7 +249,7 @@ It removes: the agent turn spent deploying, the "is another chat relaunching?" c
 - Delete the copy, `--check` in the relaunch, the candidate the live brain starts, and its handover file.
 - Done when: the relaunch has one flow, and `demos/handover-window` passes.
 
-Order within 3.5: 3.5.1 and 3.5.2 at once; 3.5.4 after 3.5.2; 3.5.5 after 3.5.1 and 3.5.4; 3.5.6 after 3.5.5; 3.5.7 after 3.5.4; 3.5.8 after 3.5.6; 3.5.9 last.
+Order within 3.5: 3.5.1 and 3.5.2 at once; 3.5.4 after 3.5.2; 3.5.5 after 3.5.1 and 3.5.4; 3.5.6 after 3.5.5; 3.5.7 is built; 3.5.8 after 3.5.6; 3.5.9 last.
 
 Not taken, and why:
 - **Seeds keyed by the fold alone** (the plan's second direction): a page-only deploy still decodes a 330 MB seed in the window (3 to 31 s on work), and one that changes the fold, a quarter of them, still folds there.

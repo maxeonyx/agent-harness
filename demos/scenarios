@@ -26,6 +26,9 @@ composer
 # The face answers only its own page.
 face-refuses
 
+# Declared: a seed of the brain's state never stops it, and a disk in trouble
+# loses no record, for a change to who writes, keeps or acknowledges either.
+seeds crates/store/ crates/substrate/ crates/brain/src/seeding.rs crates/brain/src/main.rs crates/brain/src/gate.rs crates/brain/src/link.rs crates/limb/src/voice.rs
 # Declared: the fast page's quick soak, for a change to the page.
 soak --quick crates/face-web/src/page/ timeout 20
 # Two-step compaction and the opening it makes.

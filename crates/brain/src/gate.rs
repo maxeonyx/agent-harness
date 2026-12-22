@@ -151,7 +151,7 @@ pub fn gate(
 /// The fold of the database at `db`, opened without writing as `how`
 /// says, and whether it skipped any record: of those, the first, in fold
 /// order, since the rest may follow from it. A seed that disagrees with the
-/// records fails it too.
+/// records fails it too; one that does not load only costs the time.
 #[allow(clippy::type_complexity)]
 fn fold(
     db: &Path,
@@ -159,8 +159,9 @@ fn fold(
 ) -> Result<(schema::Brain<Store>, Result<(), Vec<String>>), Vec<String>> {
     let store = Store::read(db).map_err(|e| vec![format!("the database opens: {e}")])?;
     let (decider, opened) = open(store, how).map_err(|why| vec![why])?;
-    let (seeds, skipped): (Vec<_>, Vec<_>) =
-        (opened.divergences.iter()).partition(|d| matches!(d.why, Diverged::Seed(_)));
+    let (seeds, skipped): (Vec<_>, Vec<_>) = (opened.divergences.iter())
+        .filter(|d| !matches!(d.why, Diverged::Unloaded(_)))
+        .partition(|d| matches!(d.why, Diverged::Seed(_)));
     let mut whys: Vec<String> = (seeds.iter())
         .map(|d| format!("the seed at {}: {}", d.at, d.why))
         .collect();
@@ -197,6 +198,13 @@ pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Ref
             outln!("fold: folded all {folded} records, and from the seed at {n}, in {took:.1}s")
         }
         (Open::Refold, None) => outln!("fold: folded all {folded} records in {took:.1}s"),
+    }
+    for d in &opened.divergences {
+        if let Diverged::Unloaded(why) = &d.why {
+            errln!(
+                "harness-brain: a seed of its state does not load, so it folded every record: {why}"
+            );
+        }
     }
     let unknown = decider.state().unknown();
     if unknown > 0 {
