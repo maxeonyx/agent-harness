@@ -181,7 +181,7 @@ function render(r) {
     out.push(`${r.unit}: build ${r.build}${when(r.since)}, opened ${r.opened.length} time${r.opened.length === 1 ? "" : "s"}`);
     out.push(r.before === null ? "  no build before it in the log" : `  the build before: ${r.before.build}${when(r.before.since)}`);
   }
-  const kinds = ["page error", "panic", "refusal", "provider error", "task failure", "error line"];
+  const kinds = ["page error", "panic", "refusal", "provider error", "task failure", "storage", "error line"];
   for (const kind of kinds) {
     const of = r.signals.filter((s) => s.kind === kind).sort((a, b) => b.count - a.count || b.before - a.before);
     if (of.length === 0) continue;
