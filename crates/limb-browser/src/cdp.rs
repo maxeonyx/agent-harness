@@ -242,10 +242,17 @@ impl Cdp {
         lock(&self.pending).answers.remove(&id);
         match got {
             Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => Err(format!(
-                "the browser did not answer {method} within {}s",
-                within.as_secs()
-            )),
+            Err(RecvTimeoutError::Timeout) => Err(match session {
+                Some(_) => format!(
+                    "the page did not answer {method} within {}s: a script of its own keeps it \
+                     busy, or a dialog that opened before anything was attached to it holds it",
+                    within.as_secs()
+                ),
+                None => format!(
+                    "the browser did not answer {method} within {}s",
+                    within.as_secs()
+                ),
+            }),
             Err(RecvTimeoutError::Disconnected) => Err("the browser's connection closed".into()),
         }
     }

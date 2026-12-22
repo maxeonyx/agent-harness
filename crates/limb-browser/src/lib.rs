@@ -34,6 +34,14 @@
 //! see it. Calls in one tab run one at a time, in the order made. `browser`
 //! and `page` ([`script`]) serve contexts from before.
 //!
+//! A dialog holds its page, and every page that opened it or that it
+//! opened, until it is answered. One that opens while a call uses any of
+//! them is answered as that call said to, and a question it said nothing
+//! of is dismissed and fails it, quoted. One that opens while none does
+//! waits, since Max may be there to answer it in his own Edge; the next
+//! call that needs the page, or the limb moving onto another build,
+//! dismisses it, and the call says what was asked.
+//!
 //! Beside the tool set, a [`Page`] in a headless browser of its own is
 //! opened at one address after another, saying what is wrong at each (an
 //! exception, a control with no accessible name): a relaunch's rehearsal
@@ -178,6 +186,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         loads: Mutex::default(),
         worlds: Mutex::default(),
         seen: Mutex::default(),
+        told: Mutex::new(carried.told),
         turns: Mutex::default(),
         held: Mutex::default(),
         watched: Mutex::default(),
@@ -217,6 +226,9 @@ pub fn check(_offer: &Offer, state: &str, moved: &[&Moved]) -> Result<(), String
 struct CarriedBrowser {
     #[serde(default)]
     launched: Option<i32>,
+    /// [`Inner::told`].
+    #[serde(default)]
+    told: HashMap<String, Vec<String>>,
 }
 
 fn carried_browser(state: &str) -> Result<CarriedBrowser, String> {
@@ -276,6 +288,9 @@ struct Inner {
     worlds: Mutex<HashMap<String, i64>>,
     /// What the page of each session a call is using has done.
     seen: Mutex<HashMap<String, Seen>>,
+    /// What each tab's page asked that was dismissed as the set moved onto
+    /// this build, for the next call there to say, by target id.
+    told: Mutex<HashMap<String, Vec<String>>>,
     /// Whose turn it is in each tab, by the name it is called by: a call has
     /// it to itself while it acts.
     turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -357,13 +372,24 @@ impl ToolSet for Browser {
         Some(format!("{}/{}", self.inner.set, input["tab"].as_str()?))
     }
 
-    /// The browser it launched. Its connection closes, the keeper's `ssh`
+    /// The browser it launched, and what its pages asked that no call has
+    /// said yet. Its connection closes, the keeper's `ssh`
     /// with it, so the keeper holds the tabs for the same client's return.
     fn carry(&self) -> Result<String, String> {
         let inner = &self.inner;
+        // The browser lets only the connection that heard a question answer
+        // it.
+        let attached: Vec<String> = lock(&inner.sessions).keys().cloned().collect();
+        for target in attached {
+            let asked = inner.free(&target);
+            if !asked.is_empty() {
+                lock(&inner.told).insert(target, asked);
+            }
+        }
+        let told = std::mem::take(&mut *lock(&inner.told));
         *lock(&inner.cdp) = None;
         let launched = lock(&inner.process).take().map(|g| g.leader());
-        serde_json::to_string(&CarriedBrowser { launched })
+        serde_json::to_string(&CarriedBrowser { launched, told })
             .map_err(|e| format!("what the browser set carries: {e}"))
     }
 
@@ -563,6 +589,7 @@ impl Inner {
                 let id = event.params["targetId"].as_str().unwrap_or_default();
                 lock(&self.targets).remove(id);
                 lock(&self.sessions).remove(id);
+                lock(&self.told).remove(id);
                 Some(id.to_string())
             }
             "Target.detachedFromTarget" => {
@@ -578,7 +605,7 @@ impl Inner {
             }
             "Page.javascriptDialogOpening" => {
                 if let Some(session) = &event.session {
-                    self.dialog(session, Some(&event.params));
+                    self.asked(session, &event.params);
                 }
                 None
             }
@@ -592,10 +619,13 @@ impl Inner {
             }
             method if method.starts_with("Network.") => {
                 let mut all = lock(&self.seen);
+                // A page held by a question would not answer that it is no
+                // longer watched.
+                let held = all.values().any(|seen| seen.open.is_some());
                 if let Some(session) = &event.session
                     && let Some(seen) = all.get_mut(session)
                 {
-                    if seen.idle(WATCHED) {
+                    if seen.idle(WATCHED) && !held {
                         all.remove(session);
                         drop(all);
                         self.unwatch(session);
@@ -654,33 +684,47 @@ impl Inner {
         }
     }
 
-    /// Answer the dialog a page opened (`params`) while a call uses its tab,
-    /// which holds the page until then, as the call said to. One in a tab no
-    /// call is using is Max's, or waits for the next call there (`None`).
-    fn dialog(&self, session: &str, params: Option<&Json>) {
+    /// A page opened a dialog. While a call uses its tab, or one whose page
+    /// it holds too, it is answered as the call said to; otherwise it waits.
+    fn asked(&self, session: &str, params: &Json) {
+        let kind = params["type"].as_str().unwrap_or("dialog");
+        let words = params["message"].to_string();
+        let target = (lock(&self.sessions).iter())
+            .find(|(_, s)| *s == session)
+            .map(|(target, _)| target.clone());
+        let (kin, page) = match &target {
+            Some(target) => (self.kin(target), self.tab_name(target)),
+            None => Default::default(),
+        };
         let answer = {
-            let mut seen = lock(&self.seen);
-            let Some(seen) = seen.get_mut(session) else {
-                return;
-            };
-            let opened = params.map(|p| {
-                let kind = p["type"].as_str().unwrap_or("dialog");
-                (kind.to_owned(), p["message"].to_string())
-            });
-            match opened {
-                Some(opened) if !seen.using => {
-                    seen.open = Some(opened);
+            let mut all = lock(&self.seen);
+            let using = |s: &&str| all.get(*s).is_some_and(|seen| seen.using);
+            let mut held = [session].into_iter().chain(kin.iter().map(|(_, s)| &**s));
+            let by = held.find(using);
+            match by.and_then(|by| Some((by, all.get_mut(by)?))) {
+                Some((by, seen)) => {
+                    let page = if by == session {
+                        "the page".to_owned()
+                    } else {
+                        format!("the tab `{page}`")
+                    };
+                    seen.dialog(&page, kind, &words)
+                }
+                None => {
+                    let seen = all.entry(session.to_owned()).or_default();
+                    seen.open = Some((kind.to_owned(), words));
                     return;
                 }
-                Some((kind, words)) => seen.dialog(&kind, &words),
-                None => match seen.open.take() {
-                    Some((kind, words)) => seen.dialog(&kind, &words),
-                    None => return,
-                },
             }
         };
+        self.answer(session, answer);
+    }
+
+    /// Answer the dialog `session`'s page has open: accept it with this
+    /// text, or dismiss it.
+    fn answer(&self, session: &str, accept: Option<String>) {
         let answer =
-            json!({ "accept": answer.is_some(), "promptText": answer.unwrap_or_default() });
+            json!({ "accept": accept.is_some(), "promptText": accept.unwrap_or_default() });
         let answered = self.connect().and_then(|cdp| {
             cdp.call(
                 Some(session),
@@ -691,6 +735,91 @@ impl Inner {
         });
         if let Err(e) = answered {
             eprintln!("the page's dialog: {e}");
+        }
+    }
+
+    /// The attached tabs that a dialog in one of them may hold, `target`
+    /// among them, each with its session: pages that opened one another may
+    /// share a process.
+    fn kin(&self, target: &str) -> Vec<(String, String)> {
+        let targets = lock(&self.targets);
+        let first = |target: &str| {
+            let mut at = target.to_owned();
+            for _ in 0..targets.len() {
+                match targets.get(&at).and_then(|t| t.opener.clone()) {
+                    Some(opener) if targets.contains_key(&opener) => at = opener,
+                    _ => break,
+                }
+            }
+            at
+        };
+        let of = first(target);
+        (lock(&self.sessions).iter())
+            .filter(|(other, _)| first(other) == of)
+            .map(|(other, session)| (other.clone(), session.clone()))
+            .collect()
+    }
+
+    /// Dismiss every question that waits and holds the tab's page, so that a
+    /// call can use it: what was asked, in words. From here on the tab, if
+    /// it is attached, is in use, so that what it asks next is answered.
+    fn free(&self, target: &str) -> Vec<String> {
+        let mut said = lock(&self.told).remove(target).unwrap_or_default();
+        let kin = self.kin(target);
+        let mut waiting = Vec::new();
+        {
+            let mut all = lock(&self.seen);
+            for (other, session) in kin {
+                let seen = all.entry(session.clone()).or_default();
+                seen.using |= other == target;
+                waiting.extend(seen.open.take().map(|asked| (other, session, asked)));
+            }
+        }
+        for (other, session, (kind, words)) in waiting {
+            let page = if other == target {
+                "the page".to_owned()
+            } else {
+                format!("the tab `{}`", self.tab_name(&other))
+            };
+            let how = match &*kind {
+                "alert" => "closed",
+                _ => {
+                    "dismissed, as no call was there to accept it: make it ask again and \
+                     `wait_for` what follows, with `accept`"
+                }
+            };
+            said.push(format!("{page} asked ({kind}) {words}, which was {how}"));
+            self.answer(&session, None);
+        }
+        said
+    }
+
+    /// Begin to use a tab, with nothing it asked holding its page: its
+    /// session, and what it had asked.
+    fn enter(&self, target: &str) -> Result<(String, Vec<String>), String> {
+        let cdp = self.connect()?;
+        let asked = self.free(target);
+        let session = (self.session(&cdp, target)).map_err(|e| with(e, &asked))?;
+        lock(&self.seen).entry(session.clone()).or_default().using = true;
+        Ok((session, asked))
+    }
+
+    /// What `read` gives of a tab's page, and what the page asked, in words.
+    fn reading<T>(
+        &self,
+        target: &str,
+        read: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(T, String), String> {
+        let (session, mut asked) = self.enter(target)?;
+        let got = read();
+        asked.extend(lock(&self.seen).entry(session).or_default().leave());
+        match got {
+            Ok(got) if asked.is_empty() => Ok((got, String::new())),
+            Ok(got) => Ok((
+                got,
+                format!("Since the last call there, {}.", asked.join("; ")),
+            )),
+            Err(e) => Err(with(e, &asked)),
         }
     }
 
@@ -720,13 +849,18 @@ impl Inner {
         key.name().strip_prefix(&*self.set)?.strip_prefix('/')
     }
 
+    /// The name a tab is called by.
+    fn tab_name(&self, target: &str) -> String {
+        (lock(&self.held).values())
+            .find(|h| h.target.as_deref() == Some(target))
+            .map_or_else(|| target.chars().take(8).collect(), |h| h.name.clone())
+    }
+
     /// Tabs that moved or closed, in words.
     fn changes(&self, tabs: Vec<(String, Version)>) -> Batch {
         let mut batch = Batch::default();
         for (target, version) in tabs {
-            let name = (lock(&self.held).values())
-                .find(|h| h.target.as_ref() == Some(&target))
-                .map_or_else(|| target.chars().take(8).collect(), |h| h.name.clone());
+            let name = self.tab_name(&target);
             let said = match lock(&self.targets).get(&target) {
                 Some(t) => format!("the tab `{name}` is now at {}", t.url),
                 None => format!("the tab `{name}` is closed"),
@@ -824,9 +958,13 @@ impl Inner {
             PAGE => self.page(who, &input, &mut touched),
             SCREENSHOT => {
                 return Ran::Settled(match self.screenshot(who, &input, &mut touched) {
-                    Ok(jpeg) => {
-                        let content = json!([{ "type": "image", "source": {
-                            "type": "base64", "media_type": "image/jpeg", "data": jpeg } }]);
+                    Ok((jpeg, asked)) => {
+                        let mut content = vec![json!({ "type": "image", "source": {
+                            "type": "base64", "media_type": "image/jpeg", "data": jpeg } })];
+                        if !asked.is_empty() {
+                            content.push(json!({ "type": "text", "text": asked }));
+                        }
+                        let content = Json::from(content);
                         Outcome::Completed(Output {
                             model: report.value(content.to_string().into_bytes()),
                             full: None,
@@ -1221,35 +1359,34 @@ impl Inner {
     /// here on, what its page does is seen, and dialogs get `answer`.
     fn begin(&self, who: Who, name: &str, answer: Option<Answer>) -> Result<Used, String> {
         let target = self.find(who, name)?;
-        let cdp = self.connect()?;
-        let session = self.session(&cdp, &target)?;
-        let (watched, open) = match lock(&self.seen).get_mut(&session) {
-            Some(seen) => (true, seen.open.is_some()),
-            None => (false, false),
-        };
-        if open {
-            // It holds the page until it is answered.
-            self.dialog(&session, None);
+        let (session, asked) = self.enter(&target)?;
+        let heard = (lock(&self.seen).get(&session)).is_some_and(|seen| seen.heard);
+        let ready = self.loaded(&target).and_then(|()| {
+            if !heard {
+                self.command(&target, "Network.enable", json!({}))?;
+            }
+            Ok(self.ask(&target, "changed()"))
+        });
+        let mut all = lock(&self.seen);
+        let seen = all.entry(session.clone()).or_default();
+        let changed = ready.map_err(|e| with(with(e, &asked), &seen.leave()))?;
+        let mut before = Happened::default();
+        if heard {
+            before = step::report(&[], seen, &changed, true);
+        } else {
+            before.said = seen.leave();
+            *seen = Seen::default();
+            seen.heard = true;
         }
-        self.loaded(&target)?;
-        let mut used = Used {
+        before.said.splice(0..0, asked);
+        seen.begin(answer);
+        Ok(Used {
             name: name.into(),
             target,
             session,
             did: Vec::new(),
-            before: Happened::default(),
-        };
-        if !watched {
-            self.command(&used.target, "Network.enable", json!({}))?;
-        }
-        let changed = self.ask(&used.target, "changed()");
-        let mut all = lock(&self.seen);
-        let seen = all.entry(used.session.clone()).or_default();
-        if watched {
-            used.before = step::report(&[], seen, &changed, true);
-        }
-        seen.begin(answer);
-        Ok(used)
+            before,
+        })
     }
 
     /// The call is done with `tab`: once its page has been quiet for
@@ -1329,25 +1466,38 @@ impl Inner {
         }
     }
 
+    /// Whose turn it is in the tab `name`.
+    fn turn(&self, name: &str) -> Arc<Mutex<()>> {
+        lock(&self.turns).entry(name.into()).or_default().clone()
+    }
+
     /// The tabs `who` may use, by target.
     fn targets_of(&self, who: Who) -> Vec<String> {
         self.tabs(who).into_iter().map(|t| t.1).collect()
     }
 
+    /// A picture of a tab, as base64, and what its page asked, in words.
     fn screenshot(
         &self,
         who: Who,
         input: &Json,
         touched: &mut Vec<String>,
-    ) -> Result<String, String> {
-        let target = self.find(who, input["tab"].as_str().unwrap_or_default())?;
+    ) -> Result<(String, String), String> {
+        let name = input["tab"].as_str().unwrap_or_default();
+        let turn = self.turn(name);
+        let _turn = lock(&turn);
+        let target = self.find(who, name)?;
         touched.push(target.clone());
-        let metrics = self.command(&target, "Page.getLayoutMetrics", json!({}))?;
+        self.reading(&target, || self.picture(&target))
+    }
+
+    fn picture(&self, target: &str) -> Result<String, String> {
+        let metrics = self.command(target, "Page.getLayoutMetrics", json!({}))?;
         let view = &metrics["cssVisualViewport"];
         let width = view["clientWidth"].as_f64().unwrap_or(1280.0);
         let height = view["clientHeight"].as_f64().unwrap_or(900.0);
         let shot = self.command(
-            &target,
+            target,
             "Page.captureScreenshot",
             json!({
                 "format": "jpeg",
@@ -1384,15 +1534,22 @@ impl Inner {
             return Ok(self.listed(who));
         }
         let name = need("tab")?;
-        let turn = lock(&self.turns).entry(name.into()).or_default().clone();
+        let turn = self.turn(name);
         let _turn = lock(&turn);
         match tool {
             LOOK => {
                 let target = self.find(who, name)?;
                 touched.push(target.clone());
-                self.loaded(&target)?;
-                let looked = self.ask(&target, &format!("look({}, {LOOKED})", input["element"]))?;
-                return Ok(looked.as_str().unwrap_or_default().to_owned().into());
+                let (looked, asked) = self.reading(&target, || {
+                    self.loaded(&target)?;
+                    self.ask(&target, &format!("look({}, {LOOKED})", input["element"]))
+                })?;
+                let looked = looked.as_str().unwrap_or_default().to_owned();
+                return Ok(match asked.is_empty() {
+                    true => looked,
+                    false => format!("{asked}\n\n{looked}"),
+                }
+                .into());
             }
             FRONT => {
                 let params = json!({ "targetId": self.find(who, name)? });
@@ -1553,6 +1710,11 @@ impl Inner {
             if cancel.is_requested() {
                 return Err("stopped".into());
             }
+            // The page asks something as it loads, with no call there yet: the
+            // first one answers it, and the page goes on.
+            if (lock(&self.seen).get(&session)).is_some_and(|seen| seen.open.is_some()) {
+                return Ok(());
+            }
             if Instant::now() >= deadline {
                 return self.loaded(target);
             }
@@ -1671,6 +1833,11 @@ impl Inner {
             thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// `error`, then what was `asked` in the tab.
+fn with(error: String, asked: &[String]) -> String {
+    [&[error], asked].concat().join("; ")
 }
 
 /// An error of `page.js`, whose words say it all, without its stack.

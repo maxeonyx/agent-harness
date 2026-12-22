@@ -119,6 +119,7 @@ disabled is refused with nothing clicked, and so is a selector that several visi
             tab(json!({
                 "element": element,
                 "script": script,
+                "accept": as_click,
                 "timeout_ms": { "type": "integer", "description": "Fail after this long. Default 10000." },
             })),
             &["tab"],
@@ -128,7 +129,7 @@ disabled is refused with nothing clicked, and so is a selector that several visi
             "what the script gave, as data",
             "Run JavaScript in a tab's page and get what it gives, as JSON: for what `look` doesn't show as you need it, \
 such as a table as rows. Act with `click`, `fill` and `type`: a site can tell a script's click from a person's, and many ignore it.",
-            tab(json!({ "script": script })),
+            tab(json!({ "script": script, "accept": as_click })),
             &["tab", "script"],
         ),
         tool(

@@ -66,6 +66,8 @@ impl Report {
 pub struct Seen {
     /// A call is using the tab now.
     pub using: bool,
+    /// The browser tells of its requests.
+    pub heard: bool,
     /// When one last did.
     used: Instant,
     /// What a call that is settling waits for: the requests in flight that
@@ -81,7 +83,8 @@ pub struct Seen {
     sent: Vec<Sent>,
     /// Each dialog the page opened, and how it was answered.
     dialogs: Vec<String>,
-    /// A dialog that opened with no call to answer it.
+    /// A dialog that opened with no call to answer it: its kind and words.
+    /// It holds the page until one does.
     pub open: Option<(String, String)>,
     pub answer: Option<Answer>,
     /// A question was dismissed that no one had said how to answer.
@@ -101,6 +104,7 @@ impl Default for Seen {
         let now = Instant::now();
         Seen {
             using: false,
+            heard: false,
             used: now,
             flying: HashMap::new(),
             began: HashMap::new(),
@@ -202,9 +206,9 @@ impl Seen {
         self.endless.extend(reads.cloned());
     }
 
-    /// A dialog the page opened, of this kind and with these words, and how
-    /// it is answered: with this text, or dismissed.
-    pub fn dialog(&mut self, kind: &str, words: &str) -> Option<String> {
+    /// A dialog `page` opened while a call uses the tab, of this kind and with
+    /// these words, and how it is answered: with this text, or dismissed.
+    pub fn dialog(&mut self, page: &str, kind: &str, words: &str) -> Option<String> {
         let (answer, how) = match &self.answer {
             Some(Answer::Accept(_)) => match self.answer.take() {
                 Some(Answer::Accept(text)) => (Some(text), "accepted"),
@@ -221,8 +225,16 @@ impl Seen {
             }
         };
         self.dialogs
-            .push(format!("the page asked ({kind}) {words}, which was {how}"));
+            .push(format!("{page} asked ({kind}) {words}, which was {how}"));
         answer
+    }
+
+    /// The call is done with the tab: the dialogs no report has told yet.
+    pub fn leave(&mut self) -> Vec<String> {
+        self.using = false;
+        self.answer = None;
+        self.used = Instant::now();
+        std::mem::take(&mut self.dialogs)
     }
 
     /// Whether it sent anything that may have changed something.
@@ -233,10 +245,7 @@ impl Seen {
     /// What no report has told yet: the dialogs and the requests, with an
     /// answer that has come since one said there was none.
     fn tell(&mut self) -> Vec<String> {
-        self.using = false;
-        self.answer = None;
-        self.used = Instant::now();
-        let mut lines = std::mem::take(&mut self.dialogs);
+        let mut lines = self.leave();
         let mut sent: Vec<(String, usize)> = Vec::new();
         for s in &mut self.sent {
             if s.told && s.outcome.is_none() {
