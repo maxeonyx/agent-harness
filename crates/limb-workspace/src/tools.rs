@@ -18,7 +18,7 @@ Nobody else works in it. Commit your work here and push it: `git push -u origin 
         None => String::new(),
     };
     format!(
-        "You work in the directory `{}` through the tools `bash`, `read`, `write`, `edit` and `grep`. \
+        "You work in the directory `{}` through the tools `bash`, `read`, `write` and `edit`. \
 Relative paths are relative to it.{own}",
         root.display()
     )
@@ -33,8 +33,8 @@ To keep a server running across calls, run its command in the background, if you
 Stop a process by its PID (`kill <pid>`) rather than by name with `pkill`, and keep track of PIDs rather than searching with `pgrep`: \
 a name or pattern also matches other agents' processes.
 
-Long `bash` and `grep` output is cut to a view: its first and last 30 lines, with markers naming the lines each gap hides, and its longest lines cut to fit about 16 KiB; binary output is not shown. \
-When anything is cut, the view ends by naming a file that holds the whole output: `read` or `grep` that file rather than running the command again. \
+Long `bash` output is cut to a view: its first and last 30 lines, with markers naming the lines each gap hides, and its longest lines cut to fit about 16 KiB; binary output is not shown. \
+When anything is cut, the view ends by naming a file that holds the whole output: `read` that file, or search it with `bash`, rather than running the command again. \
 `bash` takes an optional `grep` pattern: lines matching it in the middle are shown too, with a little context, and a cut line keeps the part around its match; name what you look for (errors, a test's name) when the output may be long. \
 `read` returns whole numbered lines, as many as you ask for up to 64 KiB, and says where to read on; it shows an image as an image.
 
@@ -66,7 +66,7 @@ pub fn tools() -> Vec<Tool> {
             "read",
             "Read a file as whole numbered lines, or list a directory. Returns the lines asked for, \
              stopping before the line that would pass 64 KiB and saying the offset to read on from. \
-             A PNG, JPEG, GIF or WebP image is shown as an image. To find lines in a file, `grep` it.",
+             A PNG, JPEG, GIF or WebP image is shown as an image. To find lines in a file, search it with `bash`.",
             json!({
                 "path": { "type": "string" },
                 "offset": { "type": "integer", "description": "The first line to read, from 1." },
@@ -107,17 +107,6 @@ pub fn tools() -> Vec<Tool> {
             }),
             &["path", "edits"],
         ),
-        tool(
-            "grep",
-            "Search a file, or the text files under a directory, for a regular expression, skipping `.git` and what git ignores. \
-             Prints `path:line:text`; a long line shows the part around its match. \
-             Many matches are cut like `bash` output, the whole list kept in a file the result names.",
-            json!({
-                "pattern": { "type": "string" },
-                "path": { "type": "string", "description": "Where to search. Default: your working directory." }
-            }),
-            &["pattern"],
-        ),
     ]
 }
 
@@ -136,9 +125,9 @@ fn tool(name: &str, description: &str, properties: serde_json::Value, required: 
 }
 
 /// Whether running `tool` again, after an instance was cut off while running
-/// it, is the same as running it once: a read, a search, or a write of
-/// whole content, which completes as a no-op once it has landed. A command
-/// or an edit may not be.
+/// it, is the same as running it once: a read, or a write of whole content,
+/// which completes as a no-op once it has landed. A command or an edit may
+/// not be.
 pub fn rerun(tool: &str) -> bool {
-    matches!(tool, "read" | "grep" | "write" | "skill")
+    matches!(tool, "read" | "write" | "skill")
 }

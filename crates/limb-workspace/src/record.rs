@@ -45,7 +45,7 @@ impl Marks {
 }
 
 /// The whole outputs of the latest calls whose view left some out, a file
-/// per call, where the agent can `read` or `grep` them.
+/// per call, where the agent can `read` or search them.
 pub struct Outputs {
     dir: PathBuf,
 }

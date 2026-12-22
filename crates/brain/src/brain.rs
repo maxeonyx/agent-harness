@@ -1189,6 +1189,9 @@ impl Brain {
         let Some(limb) = record.limb else {
             return self.fail_call(id, "The harness routed this call nowhere.");
         };
+        if let Some(instead) = removed(&call.tool) {
+            return self.fail_call(id, instead);
+        }
         // The brain's own sets are told apart by tool name: Max's reading of
         // the plan's usage, `history`'s reads, and every other is `meta`'s
         // or `max`'s `open_chat`, which make members.
@@ -2481,6 +2484,15 @@ fn limb_builds() -> BTreeMap<String, BuildId> {
 /// One text block saying `said`: what a call the brain runs answers.
 fn words(said: &str) -> Bytes {
     render::blocks(&[render::text(said)])
+}
+
+/// What to do instead of a tool the harness no longer has, for a context
+/// whose root still declares it.
+fn removed(tool: &str) -> Option<&'static str> {
+    match tool {
+        "grep" => Some("There is no `grep` tool any more: search with `bash`."),
+        _ => None,
+    }
 }
 
 /// Settle a call the brain runs in `batch`: completed, saying what `said`

@@ -1,6 +1,6 @@
 # The workspace limb
 
-The coding tools an engineer agent works with (`bash`, `read`, `write`, `edit`, `grep`) running as calls of the core model, in a scratch directory. The demo plays the brain: it keeps the limb's rows (a call row and an input value row per call, and a watch row), ships them to the limb as views, and takes the limb's records by advancing its standing, dropping a call's rows once it has the call's settlement. Two agents' contexts each carry the file versions they have seen.
+The coding tools an engineer agent works with (`bash`, `read`, `write`, `edit`) running as calls of the core model, in a scratch directory. The demo plays the brain: it keeps the limb's rows (a call row and an input value row per call, and a watch row), ships them to the limb as views, and takes the limb's records by advancing its standing, dropping a call's rows once it has the call's settlement. Two agents' contexts each carry the file versions they have seen.
 
 ```sh
 cargo run --locked -q -p harness-limb-workspace --example demo

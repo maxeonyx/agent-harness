@@ -91,7 +91,6 @@ fn main() {
         "edit",
         json!({ "path": "src/lib.rs", "edits": [{ "old": "a: i32, b: i32", "new": "a: i64, b: i64" }] }),
     );
-    brain.call(&mut b, "grep", json!({ "pattern": "fn \\w+" }));
 
     title("A edits on its old view: the text it names is still there, so it lands");
     brain.call(
