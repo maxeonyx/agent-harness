@@ -29,8 +29,11 @@ const WIDTH: usize = 160;
 /// The tool, for a context that has `tools`: those that say what they
 /// [return](Tool::returns) are its programs' functions.
 pub fn tool<'a>(tools: impl Iterator<Item = &'a Tool>) -> Tool {
-    let (mut data, mut texts) = (String::new(), Vec::new());
+    let (mut data, mut texts, mut act) = (String::new(), Vec::new(), Vec::new());
     for tool in tools {
+        if tool.shown.is_some() {
+            act.push(format!("`{}`", tool.name));
+        }
         match tool.returns.as_deref() {
             None => {}
             Some(TEXT) => texts.push(format!("`{}`", tool.name)),
@@ -40,6 +43,13 @@ pub fn tool<'a>(tools: impl Iterator<Item = &'a Tool>) -> Tool {
     if !texts.is_empty() {
         data.push_str(&format!("\n- {}: text.", texts.join(", ")));
     }
+    let act = match act.is_empty() {
+        true => String::new(),
+        false => format!(
+            "What {} did, and any picture a call showed, follows the program's result, returned or not.\n\n",
+            act.join(", ")
+        ),
+    };
     let description = format!(
         "Run a JavaScript program that calls your other tools as functions: one response in place of many. Reach for it \
 when you can already say what your next calls are: the same thing over several files or directories, steps that each \
@@ -48,7 +58,7 @@ prints comes back to you, and past 16 KiB only its two ends, so have it pick out
 Each function takes its tool's arguments as one object, without `summary` or `background`, and is awaited: \
 `const text = await read({{ path }})`. Calls you start together, as with `Promise.all`, run at the same time. \
 They give:{data}\n\n\
-A call that fails throws, and what the program doesn't catch ends it, stops its other calls and tells you what had run. \
+{act}A call that fails throws, and what the program doesn't catch ends it, stops its other calls and tells you what had run. \
 It has nothing but these functions and the language: no modules, timers or clock. It survives a restart of the harness, \
 so in `background` it can wait for days."
     );

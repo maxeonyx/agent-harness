@@ -1508,17 +1508,13 @@ impl Inner {
     /// `script` as an expression to evaluate in a tab's page: itself, called
     /// if it is a function, or, where it is statements, the body of one.
     fn scripted(&self, target: &str, script: &str) -> Result<String, String> {
-        let expression = format!(
-            "(async () => {{ const it = (\n{script}\n); return typeof it === 'function' ? it() : it; }})()"
+        let it = format!(
+            "(async () => {{ const it = (\n{script}\n); return typeof it === 'function' ? it() : it; }})"
         );
-        let compiled = self.command(
-            target,
-            "Runtime.compileScript",
-            json!({ "expression": expression, "sourceURL": "", "persistScript": false }),
-        )?;
-        Ok(match compiled.get("exceptionDetails") {
-            None => expression,
-            Some(_) => format!("(async () => {{\n{script}\n}})()"),
+        // A function made and not called is only compiled.
+        Ok(match self.evaluate(target, &format!("{it}, 0")) {
+            Ok(_) => format!("{it}()"),
+            Err(_) => format!("(async () => {{\n{script}\n}})()"),
         })
     }
 

@@ -17,10 +17,10 @@ use std::thread;
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::CallId;
-use harness_core::resource::Observation;
+use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::CallRecord;
 use harness_core::value::Bytes;
-use harness_program::{open, render, run};
+use harness_program::{open, render, run, shown};
 use harness_script::program::{Asked, Failed, Limits, Program};
 use serde_json::Value;
 
@@ -297,14 +297,77 @@ impl Brain {
             .map_err(|why| format!("its calls were refused: {why}"))
     }
 
-    /// A line for each call a program made.
-    fn program_ran(&self, record: &CallRecord) -> Vec<String> {
-        let calls = record.calls.iter().filter_map(|c| self.state().call(*c));
+    /// The words of the program's calls that are always shown, each once.
+    fn program_did(&self, record: &CallRecord, ended: &Ended) -> Vec<shown::Did> {
+        let mut told = ended.printed.join("\n");
+        match &ended.value {
+            Ok(Value::String(text)) | Err(text) => told.push_str(text),
+            Ok(_) => {}
+        }
+        let words = |routed: &str| {
+            let routes = record.routes.iter().flat_map(|b| &b.routes);
+            (routes.filter(|r| r.tool == routed)).find_map(|r| r.shown.clone())
+        };
+        let calls = (record.calls.iter()).filter_map(|c| Some((*c, self.state().call(*c)?)));
         calls
+            .filter_map(|(call, c)| {
+                let first = words(&c.call.tool)?;
+                let settled = c.settled.as_ref()?;
+                if c.dispatched.is_none() {
+                    return None;
+                }
+                let (failed, said) = match &settled.outcome {
+                    Outcome::Completed(o) => (false, run::text(&self.value(o.model))),
+                    other => match run::settled(other, &|v| self.value(v)) {
+                        Ok(_) => return None,
+                        Err((why, _)) => (true, why),
+                    },
+                };
+                if said.is_empty() || told.contains(&said) {
+                    return None;
+                }
+                Some(shown::Did {
+                    call,
+                    failed,
+                    first,
+                    said: match failed {
+                        true => format!("{}: {said}", self.asked(&c.call)),
+                        false => said,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// The pictures its calls showed.
+    fn program_pictures(&self, record: &CallRecord) -> Vec<(CallId, Value)> {
+        let calls = (record.calls.iter()).filter_map(|c| Some((*c, self.state().call(*c)?)));
+        calls
+            .filter_map(|(call, c)| match &c.settled.as_ref()?.outcome {
+                Outcome::Completed(o) => serde_json::from_slice(&self.value(o.model))
+                    .ok()
+                    .map(|blocks: Vec<Value>| (call, blocks)),
+                _ => None,
+            })
+            .flat_map(|(call, blocks)| blocks.into_iter().map(move |b| (call, b)))
+            .filter(|(_, block)| block["type"] == "image")
+            .collect()
+    }
+
+    /// A call as its program made it, cut short.
+    fn asked(&self, call: &Call) -> String {
+        let input = String::from_utf8_lossy(&self.value(call.input)).into_owned();
+        let input: String = input.chars().take(120).collect();
+        format!("{} {input}", open::named(call, &|v| self.value(v)))
+    }
+
+    /// A line for each call a program made that isn't in `did`.
+    fn program_ran(&self, record: &CallRecord, did: &[shown::Did]) -> Vec<String> {
+        let calls = (record.calls.iter()).filter_map(|c| Some((*c, self.state().call(*c)?)));
+        let mut ran: Vec<String> = calls
             .enumerate()
-            .map(|(n, c)| {
-                let input = String::from_utf8_lossy(&self.value(c.call.input)).into_owned();
-                let input: String = input.chars().take(120).collect();
+            .filter(|(_, (id, _))| did.iter().all(|d| d.call != *id))
+            .map(|(n, (_, c))| {
                 let how = match c.settled.as_ref().map(|s| &s.outcome) {
                     None => "still running",
                     Some(Outcome::Completed(_)) => "done",
@@ -314,10 +377,13 @@ impl Brain {
                     Some(Outcome::Interrupted { .. }) => "stopped",
                     Some(Outcome::Unknown) => "cut off, so it may have run",
                 };
-                let tool = open::named(&c.call, &|v| self.value(v));
-                format!("{}. {tool} {input}: {how}", n + 1)
+                format!("{}. {}: {how}", n + 1, self.asked(&c.call))
             })
-            .collect()
+            .collect();
+        if !did.is_empty() {
+            ran.push(format!("and {} more, told of below", did.len()));
+        }
+        ran
     }
 
     /// Settle a run whose program has ended and whose calls all have.
@@ -359,13 +425,36 @@ impl Brain {
     /// What a program's end says to its agent, which has seen what its
     /// calls made of anything it knew: they were its own.
     fn program_output(&self, id: CallId, record: &CallRecord, ended: &Ended) -> (Batch, Output) {
-        let (view, whole) = run::said(id, &ended.value, &ended.printed, &self.program_ran(record));
-        let model = render::blocks(&[render::text(&view)]);
+        let did = self.program_did(record, ended);
+        let ran = self.program_ran(record, &did);
+        let (mut view, mut whole) = run::said(id, &ended.value, &ended.printed, &ran);
+        let (shown, all) = shown::did(id, &did);
+        if !did.is_empty() {
+            let words = |did: &str| format!("\n\nWhat its calls did:{did}");
+            if shown != all || whole.is_some() {
+                let said = whole.unwrap_or_else(|| view.clone());
+                whole = Some(said + &words(&all));
+            }
+            view.push_str(&words(&shown));
+        }
+        let mut content = vec![render::text(&view)];
+        content.extend(shown::pictures(&self.program_pictures(record)));
+        let model = render::blocks(&content);
         let whole = whole.map(Bytes::from);
+        // A tab one of them sent elsewhere is where that call left it.
+        let saw = |resource: &ResourceKey, now: Version| {
+            let calls = record.calls.iter().filter_map(|c| self.state().call(*c));
+            calls.filter_map(|c| c.outcome()).any(|outcome| match outcome {
+                Outcome::Completed(o) => {
+                    (o.observes.iter()).any(|o| o.resource == *resource && o.version == now)
+                }
+                _ => false,
+            })
+        };
         let task = (record.call.caller.task()).and_then(|t| self.state().task(t));
         let observes = (task.into_iter())
             .flat_map(|t| self.state().stale(t))
-            .filter(|s| s.by.is_some_and(|by| record.calls.contains(&by)))
+            .filter(|s| s.by.is_some_and(|by| record.calls.contains(&by)) || saw(&s.resource, s.now))
             .map(|s| Observation {
                 resource: s.resource,
                 version: s.now,
