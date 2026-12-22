@@ -142,7 +142,10 @@
 //! `package-lock.json`, installed with their scripts off) are bundled into
 //! files beside the modules, one a package. The page loads from no other host:
 //! mermaid, the largest, is one file of the build, loaded the first time a
-//! chat draws a diagram (`diagram` in `page/base.js`).
+//! chat draws a diagram (`diagram` in `page/base.js`). The modules import one
+//! another in circles, so one's top-level code may use only `base.js`, the
+//! packages it imports and other modules' `function` declarations: anything
+//! else is not initialised yet (`Cannot access 'x' before initialization`).
 //!
 //! # Dictation
 //!

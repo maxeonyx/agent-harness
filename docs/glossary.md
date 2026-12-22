@@ -1,18 +1,18 @@
 # Glossary
 
-The words the vision, the plan and Max use. Where the code names a thing differently, the last column says so; the difference is the vision's naming waiting to reach the code, unless the row says otherwise. A cell starting `Differs:`, `Partly:` or `Not built` is a gap, and the dashboard lists it.
+The words the vision, the plan and Max use, and what the code calls each. A cell starting `Differs:`, `Partly:` or `Not built` is a gap between the two that the code should close, and the dashboard lists it.
 
 ## The running system
 
 | Term | Meaning | In code |
 |---|---|---|
 | Brain | The one process that owns model calls, storage and decisions for a domain. Faces and limbs connect to it. It is a limb too: it hosts the harness's own tool sets. | `crates/brain` |
-| Limb | A process the harness gets onto a machine, as one user, so that agents can do things there: one per brain, machine and user, whatever directories its agents work in. What it does varies with the tool sets it offers. Infrastructure, not part of the agent model. It outlives a brain restart. | `limb::Limb`; one `harness-limb serve` per brain, machine and user (`crates/limb`, `crates/limb-machine`) |
-| Edge keeper | The one process on Max's PC, in his desktop session, that holds the harness's connection to his everyday Edge, clicking Edge's Allow prompt itself once per Edge start, and shares it with the browser tool sets of every brain, each seeing one profile. Infrastructure like a limb, but one per Windows user, outliving harness builds. | `crates/edge`: a Windows task on his home PC, the user unit `harness-edge.service` in the VM of his work PC. |
+| Limb | A process the harness gets onto a machine, as one user, so that agents can do things there: one per brain, machine and user, whatever directories its agents work in. Infrastructure, not part of the agent model. It outlives a brain restart. | `limb::Limb`; one `harness-limb serve` per brain, machine and user (`crates/limb`, `crates/limb-machine`) |
+| Edge keeper | The one process on Max's PC, in his desktop session, that holds the harness's connection to his everyday Edge, clicking Edge's Allow prompt itself once per Edge start, and shares it with the browser tool sets of every brain, each seeing one profile. Infrastructure like a limb, but one per Windows user, outliving harness builds. | `crates/edge`: a Windows task on his home PC, in the VM of his work PC, the user unit `harness-edge.service`, started by the first client. |
 | Face | What Max sees and acts through: the page, on the PC or the phone. Each tab is a replica. | `crates/face-web`, `crates/face-tab` |
 | Domain | A sphere of Max's obligations (home, work) with one attention: its own brain, queue, priority document and data. | Not built. |
 | Area | A mode of Max's life within a domain (hobby programming, life admin, Kibra's study), with a main agent that owns its work. | Not built. |
-| Tool set | A named set of tools and the instructions for using them, offered by a limb and held by roles: currently `workspace` (files in the working directory), `shell` (a shell there), `config` (Max's own instructions and skills), `web`, `meta`, `max` (the tools and instructions of a task facing Max), `browser`. A kind can have instances, each bound to one thing: `browser:max` and `browser:kibra` are the browser tools in Max's and Kibra's profiles of his Edge, and a role holds at most one of a kind. | `limb::ToolSet`, offered by a limb as a `limb::Offer`; `harness_limb::ToolSet` runs one; an instance's kind is `limb::kind`. |
+| Tool set | A named set of tools and the instructions for using them, offered by a limb and held by roles. The brain offers `meta` (agents and calls), `web`, `history` (what was said in every chat) and `max` (for a task facing Max); a machine's limb offers `workspace` (files), `shell`, `config` (Max's instructions and skills), `browser`, and two readers no role holds, `github` and `transcripts`. A kind can have instances, each bound to one thing: `browser:max` and `browser:kibra` are the browser tools in Max's and Kibra's profiles of his Edge, and a role holds at most one of a kind. | `limb::ToolSet`, offered by a limb as a `limb::Offer`; `harness_limb::ToolSet` runs one; an instance's kind is `limb::kind`. |
 | Build | One compiled version of the harness, named by the hash of its executable. | `build::BuildId` |
 | Program | Everything a session's behaviour depends on that can change under it: how its records fold, its policy, how its requests are written. No I/O, so it can later load as WASM. | `crates/program` |
 
@@ -24,7 +24,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Replica | Anything that keeps its own log of records and syncs it with the others: a brain, a limb, a browser tab. One process can host several. | `id::ReplicaId` |
 | Record, fact | One thing that happened, stored in a replica's log: a message sent, a tool call ended, a draft edited. A record carries a fact. | `schema::Record`, `fact::Fact` |
 | Value | Immutable bytes named by their hash: a system prompt, a tool result, a pasted image. Facts name values. | `id::ValueId`, `value::Bytes` |
-| View | Rows derived from records, such as the task tree a tab shows. Everything a person or an agent sees is a view. | `state::State` and its methods; the face's `/view` |
+| View | Rows derived from records, such as the task tree a tab shows. Everything a person or an agent sees is one. | `state::State` and its methods; the face's `/view` |
 | Fold | Reading records in order to build the current state. | `schema::Harness` |
 | Durability | How long a kind of fact is kept: never, until processed, current state only, for a context or session, or forever. | Partly: `substrate::Durability` has only `Latest` (current state only) and `Kept` (forever); never-stored data is `Live`. |
 
@@ -45,17 +45,16 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Scope | The set of tasks a spawn starts. In a foreground spawn the parent makes no further decision until every result is in; in a background spawn it carries on and joins later. | `task::Scope`, owned by its spawn call |
 | Message, watch | The two relationships between tasks that own nothing. A message is words delivered to a live task. A watch wakes a task when work it doesn't own settles or is abandoned; one that would close a circle of waits is refused. | A message is `message::Message`; a watch is not built. |
 | Hold | Using a resource (a clone, a tab, a dev server) without owning it; the resource is cleaned up after its last holder ends. | Not built. |
-| Fork | A child agent that starts from its parent's context, sharing its cache, and returns a summary. | `task::Origin::Fork` |
-| Aside | A user-facing child Max opened while its parent waited on other children, before his words reached a waiting task directly. | In records from before only: `task::Origin::Aside`. |
-| Compaction | An agent starting its context again from a new root with only what it brings, and carrying on as the same agent. Not "handover": Max, "It is too othering". | `task::Compaction` |
+| Fork | A child agent that starts from its parent's context, sharing its cache, and returns its last message. | `task::Origin::Fork` |
+| Compaction | An agent starting its context again from a new root with only what it brings, and carrying on as the same agent, or ending its turn with its report. Not "handover": Max, "It is too othering". | `task::Compaction` |
 | Package | What an agent brings through a compaction: its note, and the calls it makes beside it with their results. How the task began and the last that was said to it come by themselves. | `program::carry` |
 | Initialise, refurbish | With compaction, the three things done to a context. Initialising writes its system prompt: for a new task, a compaction or a refurbishment. Refurbishing transforms the existing context to use fewer tokens without compacting it, with code and perhaps a utility model. Not "rebuild". | Partly: initialising is `program::render::root`; refurbishing is not built. |
 | Context | The immutable, content-addressed tree of exactly what was sent to the model. | `context::Entry`, `context::EntryId` |
 | Notice | A dated message telling an agent that something in its context changed after a turn. | `resource::Change`, `state::State::stale` |
 | Pause, stop, interrupt, abandon | Max's ways to get in the way of work. Pause freezes a subtree at once and spends nothing, cutting nothing. Stop cuts one agent's response and running calls and holds it for him. Interrupt cuts them and sends at once with his waiting words. Abandon says the work is no longer needed, then tidies up and ends, reaching everything below. | `task::Pause`; `task::Drain::Stop` (records name it `Halt`); `task::Drain::Interrupt`; `task::Drain::Abandon`; `core/src/cancel.rs` |
 | Take back | Max withdrawing words he sent that no request has read yet; they return to his box. | `task::TaskEvent::Unsent` |
-| Tidy-up turn | One last request to a stopped agent, asking it to report and clean up. | |
-| Drain | On shutdown, waiting for requests already streaming before exiting, so they aren't paid for twice. Ctrl-C once drains; twice kills. | |
+| Tidy-up turn | One last request to an abandoned agent, asking it to report and clean up. | `task::Abandoning` |
+| Drain | On shutdown, waiting for requests already streaming before exiting, so they aren't paid for twice. Ctrl-C once drains; twice cuts them. | `program::policy::DRAIN` |
 
 ## Max
 
@@ -63,7 +62,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 |---|---|---|
 | Staging box | The box Max types and dictates into. Send with words in it stages them, as a part above a divider; Send with it empty sends every staged part, at the agent's next request. | `draft::Draft`, then `delivery::Delivery` |
 | The user turn | Max contributing to a chat the way an agent does: what he opens, runs or edits is attached to the conversation. | Partly: `fact::Fact::Seen` |
-| Map, card | The page's top level is a map of every agent and chat; a card is a chat opened in place on it. Finished work folds once Max has seen it: a folded subtree is one node, a folded project an archive card. | `crates/face-web/src/page` |
+| Map, card | The page's top level is a map of every agent and chat; a card is a chat opened in place on it. Finished work folds half an hour after it ended if Max has seen it, or a day after if he hasn't: a folded subtree is one node, a folded project an archive card. | `crates/face-web/src/page`; `attention::Folds` |
 | Question, user action | What an agent needs from Max, as a page it presents plus a node on the graph that the agent depends on, answered by talking. An action asks him to do something, often through a link out, and is implicitly a question. | Not built. |
 | Attention scheduler | A standing agent per domain that orders Max's queue, says why, and learns from his disagreement. | Not built: the queue is oldest first (`state::State::queue`). |
 | Action lock | Max acts on one tree at a time in each domain; the scheduler moves it. | `attention::Focus` |
@@ -72,14 +71,12 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 
 | Term | Meaning | In code |
 |---|---|---|
-| Home brain | The long-lived brain Max uses every day, on an installed build. | A `dev/serve` unit |
-| Dogfood brain | A long-lived brain this project's own agents work on, so the harness is used to build itself. | `dev/serve dogfood 4327` |
+| Long-lived brain | The brain Max uses every day on a machine: `home` on his home machine, `work` on his work one. Its build follows `main`. | A `dev/serve` unit, `harness-NAME.service` |
 | Test brain | A throwaway brain, on the scripted model unless told, for trying a change. | `dev/drive.mjs` |
-| Round | One batch of feature work run on the dogfood brain by an orchestrator there, ending in changes merged into main and a report. | |
 | Mandate | The first message a task starts with: what it is for. | |
-| `act` | A command that does what Max does at a tab (start a chat, Done, stop, abandon), for scripts and demos. | `crates/brain/examples/act.rs` |
-| Relaunch | Replacing a running brain with a new build: drain, start the new build on the same database, roll back if it fails. | `crates/limb-machine/src/relaunch.rs` |
-| Rehearsal | Trying the new build beside the running one before a relaunch, only reading the database, so a build that won't start changes nothing. | `rehearse` in `relaunch.rs` |
+| `act` | A command that does what Max does at a tab (start a chat, write to one, stop, abandon), for scripts and demos. | `crates/brain/examples/act.rs` |
+| Relaunch | Replacing a running brain with a new build without dropping the page: rehearse it, drain, hand over on the same database, go back if it fails. | `crates/limb-machine/src/relaunch.rs`; `crates/brain/src/handover.rs` |
+| Rehearsal | Trying the new build beside the running one, only reading the database, so a build that won't start changes nothing. | `rehearse` in `relaunch.rs` |
 | Candidate | A relaunch's one start of a new build on the live database: it writes nothing until its gate passes. | `build::Start`, `crates/brain/src/gate.rs` |
 | Gate | What a new build checks before it is trusted: all of it in the rehearsal, and what opening takes again as it takes over. | `build::Pathway`, `crates/brain/src/gate.rs` |
 
@@ -89,6 +86,6 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 |---|---|
 | Structure | One of the six building blocks (S1 to S6): the substrate, the task tree, contexts as values, roles, agents and limbs, replicas and versions, Max's attention. Every requirement should be an instance of one. |
 | Milestone, rung | A step in the plan, A to F, named by what Max can do when it lands. B to F are rungs: one structure each, built with full discipline. A is the feature track, built fast on what exists. |
-| Spike | A branch that tests one thesis against a few aspects and is never merged; its result carries what it learned. |
+| Spike | A branch that tests one thesis against a few aspects and is never merged. |
 | Advocate | The `max-advocate` agent: answers as Max would when he is away, from its model of him. |
-| Orchestrator, designer, engineer | This project's agent roles; [`AGENTS.md`](../AGENTS.md#how-the-work-runs) says what each does. |
+| Orchestrator, designer, engineer | The agent that holds the direction, the one that decides a model, and the one that builds: roles, in `roles/`. |

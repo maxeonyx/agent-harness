@@ -3,8 +3,8 @@
 #
 #   dev/snapshot NAME OUT
 #
-# Copies ~/.local/share/agent-harness/NAME/brain.sqlite (NAME is `home`,
-# `dogfood`, ...) to OUT, a new file, as one consistent snapshot: a single
+# Copies ~/.local/share/agent-harness/NAME/brain.sqlite (NAME is `home`
+# or `work`) to OUT, a new file, as one consistent snapshot: a single
 # read transaction (`VACUUM INTO`), at the lowest CPU and IO priority. It
 # never blocks the brain's writes, and its writes never make it start
 # over, as they make sqlite3's `.backup` do: a `.backup` of the home

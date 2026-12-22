@@ -1,21 +1,31 @@
 # The development loop
 
-How a change gets from your clone to Max, and what catches it if it's wrong. It should stay short enough that every agent reads it. Before adding anything here, say what risk it retires and what it costs each change.
+How to try a change, and what happens to it after the push that [`AGENTS.md`](../AGENTS.md#landing-a-change) describes. It should stay short enough that every agent reads it. Before adding anything here, say what risk it retires and what it costs each change.
 
-1. **Edit, and see it work.** One small thing that shows the change does what it should: a page from `node dev/drive.mjs up`, which rebuilds as you edit, or one demo.
-2. **`dev/check`.** Format, lint, types and compile, for what you changed. Seconds for the page, about a minute for the core.
-3. **Push to main.** `git pull --rebase`, `git push origin HEAD:main`. No branch, no pull request, no review, nothing to wait for. A branch is for work that several agents share, or that isn't ready.
-4. **It goes live by itself.** GitHub builds the release, and within minutes `dev/follow` relaunches the brain onto the newest one, at most every 15 minutes. Max's agents stop for seconds, whatever changed. By hand, for a brain nothing follows: `dev/serve NAME PORT` relaunches it onto your clone's pushed HEAD. To go back to the build before: `~/.local/share/agent-harness/NAME/build/bin/harness-limb relaunch harness-NAME.service previous`.
-5. **The slow checks run after, on GitHub** (`dev/scenarios`, by `.github/workflows/check.yml`): one run at a time, on the newest commit. They hold nothing up. When they fail, the harness's engineer is told, and fixes it on main or reverts it.
+## Trying it
 
-## When to ask for a review
+One small thing that shows the change does what it should.
 
-Only for a risk that can't be undone: a change to how Max's stored data is written or read back, or one that could stop his agents with no way back. One agent reads the diff, with one sentence per concern, and answers. It runs nothing. Everything else is fixed on main.
+- **A test brain.** `node dev/drive.mjs up` builds your clone, uncommitted work included, and starts a throwaway brain on the scripted model, which costs nothing; `chat`, `log` and `page` drive it as Max would. It ends with the call that started it: to keep it for your next calls, run `node dev/drive.mjs up --hold` in the background, and `down` ends it. The top of the script has the rest.
+- **The page.** On that brain, an edit in `crates/face-web/src/page` shows on a full reload, with no cargo build. A page that fails to build says why in `.drive.ignore/NAME/page-build.log`.
+- **A demo.** [`demos/README.md`](../demos/README.md) says which shows what you changed.
+- **Without building.** Release builds take turns on one lock for the machine, and the first in a clone takes minutes. `HARNESS_BUILD=DIR` runs a test brain or a demo on a build that exists, where `dev/build COMMIT` prints DIR: enough for a change to a script, a role or a demo.
+- **On the real model:** `up sonnet/low`. For one API call on Max's login: `cargo run -q -p harness-provider --bin harness-api -- GET /v1/models`.
+- **On his real data:** `dev/snapshot NAME OUT` copies a running brain's database, once per task, never `cp` or sqlite3's `.backup`.
+
+`dev/check` then does format, lint, types and compile for what you changed. If it says a tool is missing, it says how to install it.
+
+## After the push
+
+1. **It goes live by itself.** GitHub builds the release, and `dev/follow` relaunches each brain that follows `main` onto the newest one, at most every 15 minutes. Max's agents stop for seconds. A push that changes only docs builds nothing. Any change to the source of `crates/core`, `crates/substrate` or `crates/store`, a comment included, makes the next relaunch read all his records again, so batch those.
+2. **The slow checks run on GitHub** (`.github/workflows/check.yml`): the whole tree's `dev/check`, then the demos in `demos/scenarios`. They hold nothing up. When they fail, the harness's engineer is told, and fixes it on `main` or reverts it.
+
+Which commit a brain runs is the first line of its log, and `harness-brain --version`. Its deploys, and what each said, are in `~/.local/state/agent-harness/NAME/deploys.jsonl`; why one waits is in `journalctl --user -u harness-NAME-follow`. A brain nothing follows is started, and relaunched onto your clone's pushed HEAD, by `dev/serve NAME PORT`. To go back to the build before: `~/.local/share/agent-harness/NAME/build/bin/harness-limb relaunch harness-NAME.service previous`.
 
 ## What protects Max
 
 - **Before the switch**, the relaunch rehearses the new build beside the running one, only reading his database: it folds his records, his provider answers it, and its page draws his chats.
 - **At the switch**, if the new build doesn't open, or dies in its first 3 minutes, the build before takes over again by itself. His records are only ever added to.
-- **After it**, the harness's engineer is told of what went wrong, by `dev/uptime-probe` (the harness stopped answering, or its log says an error: `dev/signals`) and `dev/follow` (a relaunch or `main` failed).
+- **After it**, a timer looks at whether the harness answers (`dev/uptime-probe`) and what its log says by build (`dev/signals`), and tells the harness's engineer of each new cause, as `dev/follow` does of a failed relaunch or a red `main`. The engineer is a standing task in the brain, or runs outside it when the brain is down (`dev/tell`), so nobody waits for an error, and none is handed to Max.
 
-The harness's engineer is a standing task in the brain, which wakes for each cause it is told of, once, and fixes it on main: `dev/tell` says how, and `dev/errors.md` is its mandate. If the brain itself is down, it runs outside it. So nobody waits for an error, and none is handed to Max.
+So a mistake is fixed on `main`, and a review is only for what can't be undone: a change to how his stored data is written or read back, or one that could stop his agents with no way back. One agent that didn't make it reads the diff, with one sentence per concern, and runs nothing.
