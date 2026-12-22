@@ -98,16 +98,21 @@ async function save(session) {
     bound.set(session, id);
     return [{ Draft: [id, { Opened: { session } }] }, { Draft: [id, { Text: digest(value) }] }];
   }, none ? [] : [value]);
-  if (!why && none && !local.has(id)) bound.delete(session);
+  if (!why && none && !local.has(id) && bound.get(session) === id) bound.delete(session);
   // Another device edited it first: these words are a draft of their own
   // now, and this box goes on with them.
   if (why && rowsOf(session).some((d) => d.id === raced)) {
     if (local.get(id) === c) { local.delete(id); local.set(raced, c); }
-    bound.set(session, raced);
+    if (bound.get(session) === id) bound.set(session, raced);
     if (box?.dataset.key === session) syncCompose();
   }
   if (box?.dataset.key === session) renderOthers();
   renderSaved(session);
+}
+// What waits to be saved, saved now: before the box goes to another of the
+// session's drafts, since the save is of whichever draft the box is on.
+function saveNow(session) {
+  if (saving.has(session)) { clearTimeout(saving.get(session)); save(session); }
 }
 // Forget what this tab changed once the brain holds it: then the draft's
 // row is the truth, whichever device changed it last.
@@ -226,7 +231,7 @@ export function renderOthers() {
     card.append(el("span", "said", gist), el("span", "why", why));
     if (over) {
       if (heir) card.append(useIn(d, heir.id, `Take to ${shortName(heir)}`, () => { location.hash = heir.id; }));
-    } else if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); fill(contentOf(d.id).text); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
+    } else if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { saveNow(session); bound.set(session, d.id); fill(contentOf(d.id).text); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
     else card.append(useIn(d, session, "Use these words"));
     return card;
   }));
@@ -297,6 +302,7 @@ export async function editMessage(session, at, text, files) {
   const staged = await Promise.all(files.map(whole)).catch((e) => fail("reading the pictures of a message to edit", e));
   if (!staged) return say("Edit: its pictures did not load", true);
   const value = JSON.stringify({ staged, text });
+  saveNow(session);
   const before = { text: box.value, bound: bound.get(session) };
   let id = null;
   // The box holds the words as the draft is written, so when its row comes
@@ -655,11 +661,12 @@ async function submit() {
   if (continues && !text.trim()) return inform("Write something to go with what is attached");
   // An edit of the first message gives the chat a new mandate, which is text.
   const at = view.drafts.find((d) => d.id === draftOf(key))?.at ?? editing.get(draftOf(key));
-  const root = at && t.head ? await rootOf(t.head) : null;
-  if (root === undefined) return say("Not sent: the brain did not say which message this is. Send it again", true);
-  const mandate = !!root && root.id === at;
-  if (mandate && files.length) return say("Not sent: the first message takes words, not attachments", true);
   let draft = takeWords(key);
+  const root = at && t.head ? await rootOf(t.head) : null;
+  const mandate = !!root && root.id === at;
+  const wrong = root === undefined ? "the brain did not say which message this is. Send it again"
+    : mandate && files.length ? "the first message takes words, not attachments" : null;
+  if (wrong) { returnWords(key, draft, blocks); return say(`Not sent: ${wrong}`, true); }
   // Words to a task Max paused carry it on.
   const release = t.pause?.by === t.id && !isDone(t) ? [{ Task: [t.id, { Pause: "Off" }] }] : [];
   const discard = [...(draft ? [{ Draft: [draft, "Discarded"] }] : []), ...release];
@@ -709,11 +716,11 @@ export function takeWords(key) {
   if (box?.dataset.key === key) { fill(""); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
   return draft;
 }
-// Refused, what was staged comes back to its draft, before anything
-// staged since.
+// Refused, what was staged comes back: its draft still holds it, or, with
+// none, it goes before anything staged since.
 function returnWords(key, draft, blocks) {
-  if (draft) { leaving.delete(draft); bound.set(key, draft); }
-  giveBlocks(key, blocks);
+  if (!draft) return giveBlocks(key, blocks);
+  saveNow(key); leaving.delete(draft); bound.set(key, draft); redraw(key, contentOf(draft).text);
 }
 function redraw(key, text) {
   if (box?.dataset.key === key) { fill(text); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
