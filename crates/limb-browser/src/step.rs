@@ -138,7 +138,10 @@ impl Seen {
                 let request = &params["request"];
                 let url = request["url"].as_str().unwrap_or_default();
                 let place = place(url).map_or(url.to_owned(), |(host, path)| {
-                    format!("{} {host}{path}", request["method"].as_str().unwrap_or("GET"))
+                    format!(
+                        "{} {host}{path}",
+                        request["method"].as_str().unwrap_or("GET")
+                    )
                 });
                 if let Some(what) = write(params) {
                     self.sent.push(Sent {

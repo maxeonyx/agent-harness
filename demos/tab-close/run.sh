@@ -26,4 +26,4 @@ EOF
 )
 chat=$(drive chat browser - "$script")
 drive settle "$chat" --timeout 60 >/dev/null || true
-drive log "$chat" --full | sed -n "/→ background/,\$p"
+drive log "$chat" --full | sed -n "/→ tab/,\$p"

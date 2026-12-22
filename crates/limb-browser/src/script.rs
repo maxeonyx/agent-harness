@@ -205,13 +205,21 @@ impl Inner {
         reported(said, &happened)
     }
 
-    pub(crate) fn page(&self, who: Who, input: &Json, touched: &mut Vec<String>) -> Result<String, String> {
+    pub(crate) fn page(
+        &self,
+        who: Who,
+        input: &Json,
+        touched: &mut Vec<String>,
+    ) -> Result<String, String> {
         let used = self.begin(who, input["tab"].as_str().unwrap_or_default(), None)?;
         touched.push(used.target.clone());
         let tabs = self.targets_of(who);
         let body = input["script"].as_str().unwrap_or_default();
         let value = self.evaluate(&used.target, &format!("(async () => {{\n{body}\n}})()"));
-        reported(value.map(|v| shown(&v)), &self.happened(who, &tabs, &[used]))
+        reported(
+            value.map(|v| shown(&v)),
+            &self.happened(who, &tabs, &[used]),
+        )
     }
 
     /// What happened in the tabs a call `used`, having had `tabs` when it
@@ -224,7 +232,11 @@ impl Inner {
             let report = self.end(tab, QUIET, false);
             if !report.said.is_empty() {
                 let lines = [report.said, report.more].concat();
-                reports.push(format!("What happened in `{}`:\n- {}", tab.name, lines.join("\n- ")));
+                reports.push(format!(
+                    "What happened in `{}`:\n- {}",
+                    tab.name,
+                    lines.join("\n- ")
+                ));
             }
         }
         reports.extend((self.opened(who, tabs).iter()).map(|tab| format!("Opened the tab {tab}")));

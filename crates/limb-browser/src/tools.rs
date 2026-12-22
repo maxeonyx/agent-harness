@@ -65,7 +65,9 @@ written after it in the same response finds it open. `stop` closes the tab; `pas
             TEXT,
             "A tab's page as text, with a ref on each control where it stands (`[@12 button \"Delete\"]`); only the \
 dialog, if one is open. A ref is that very element until the page loads again.",
-            tab(json!({ "element": { "type": "string", "description": "Only this part of the page." } })),
+            tab(
+                json!({ "element": { "type": "string", "description": "Only this part of the page." } }),
+            ),
             &["tab"],
         ),
         acts(
@@ -142,7 +144,11 @@ such as a table as rows. Act with `click`, `fill` and `type`: a site can tell a 
             tab(json!({})),
             &["tab"],
         ),
-        before(BROWSER, json!({ "script": { "type": "string" } }), &["script"]),
+        before(
+            BROWSER,
+            json!({ "script": { "type": "string" } }),
+            &["script"],
+        ),
         before(PAGE, tab(json!({ "script": script })), &["tab", "script"]),
     ]
 }

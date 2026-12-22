@@ -1,5 +1,5 @@
-//! The browser tool set: a real browser that agents drive with scripts, as
-//! calls of the harness's core model.
+//! The browser tool set: a real browser that agents drive, as calls of the
+//! harness's core model.
 //!
 //! **Concept.** A limb that offers a browser set shares one browser
 //! profile among the agents whose roles hold it, as forks share a
@@ -18,21 +18,21 @@
 //! when its owner stops the call, it keeps an agent from finishing until
 //! it decides, and `pass` hands it, open, to the task that started its
 //! owner or to Max. The brain says who owns each call in its row, so the
-//! limb lets a script use only its own task's tabs and Max's: the tabs
+//! limb lets an agent use only its own task's tabs and Max's: the tabs
 //! passed to him, and those he opened himself, which no call holds and no
-//! script can close. A popup a held tab opened (its opener, through any
+//! agent can close. A popup a held tab opened (its opener, through any
 //! popups between) is that tab's holder's. A tab is a resource of kind
 //! `tab`, named by its target id, whose version is its URL: a result that
 //! read a tab observes it, so Max navigating the tab is a notice at the
 //! agent's next turn.
 //!
-//! The tools read pages with scripts rather than pictures: `browser` runs
-//! a script that drives tabs in a QuickJS sandbox ([`harness_script`]),
-//! `page` runs JavaScript in one tab, and `screenshot` is the costly
-//! exception ([`tools`]). `page.js` reads a page as text with a ref on each
-//! control, and finds the one element an action means, or refuses. Every
-//! `browser` and `page` result ends with what happened in the tabs it used
-//! ([`step`]), so an agent needs no call of its own to see what it hit.
+//! Each action is a tool ([`tools`]), called directly or as a function of
+//! the brain's `run`. `page.js` reads a page as text with a ref on each
+//! control, and finds the one element an action means, or refuses. An
+//! action waits for the page to settle, then its result says what it hit
+//! and what that caused ([`step`]), so an agent needs no call of its own to
+//! see it. Calls in one tab run one at a time, in the order made. `browser`
+//! and `page` ([`script`]) serve contexts from before.
 //!
 //! Beside the tool set, a [`Page`] in a headless browser of its own is
 //! opened at one address after another, saying what is wrong at each (an
@@ -1268,10 +1268,12 @@ impl Inner {
         let mut report = step::report(&tab.did, seen, &changed, quietly);
         if !tab.before.said.is_empty() {
             let before = tab.before.said.join("; ");
-            (report.said).push(format!("since the last call there and before this one, {before}"));
-            report.more.extend(
-                (tab.before.more.iter()).map(|more| format!("before this call, {more}")),
-            );
+            (report.said).push(format!(
+                "since the last call there and before this one, {before}"
+            ));
+            report
+                .more
+                .extend((tab.before.more.iter()).map(|more| format!("before this call, {more}")));
         }
         report
     }
@@ -1450,7 +1452,11 @@ impl Inner {
                         _ => return Err("give `element` or `script`".into()),
                     };
                     self.wait(&target, &what, Duration::from_millis(within), cancel)?;
-                    Some(format!("it came after {:.1} s", start.elapsed().as_secs_f32()))
+                    Some(format!(
+                        "waited {:.1} s for {}",
+                        start.elapsed().as_secs_f32(),
+                        word("element").unwrap_or("the script")
+                    ))
                 }
                 EVALUATE => {
                     let script = self.scripted(&target, need("script")?)?;
@@ -1472,9 +1478,9 @@ impl Inner {
             _ => QUIET,
         };
         let mut report = self.end(&used, quiet, quietly);
-        (report.said).extend((self.opened(who, &tabs).iter()).map(|t| format!("opened the tab {t}")));
-        let unanswered =
-            (lock(&self.seen).get(&used.session)).is_some_and(|seen| seen.unanswered);
+        (report.said)
+            .extend((self.opened(who, &tabs).iter()).map(|t| format!("opened the tab {t}")));
+        let unanswered = (lock(&self.seen).get(&used.session)).is_some_and(|seen| seen.unanswered);
         match failed {
             Some(why) => {
                 report.said.insert(0, why);

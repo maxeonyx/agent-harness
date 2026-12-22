@@ -2,11 +2,10 @@
 //!
 //! A script reaches nothing but the functions its host hands it: no files,
 //! no network, no processes, no clock to sleep on. So a limb that runs an
-//! agent's JavaScript
-//! decides exactly what it can do by what it hands over, which is the
-//! harness's access control: an environment either holds the limb or does
-//! not. One whose calls are settled from outside, and which can be made
-//! again from the record of them, is a [`program::Program`].
+//! agent's JavaScript decides exactly what it can do by what it hands over,
+//! which is the harness's access control: an environment either holds the
+//! limb or does not. One whose calls are settled from outside, and which
+//! can be made again from the record of them, is a [`program::Program`].
 //!
 //! A script is the body of an async function: it may `await` (the host's
 //! functions return at once, so awaiting them is harmless and habit-proof)

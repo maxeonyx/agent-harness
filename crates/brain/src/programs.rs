@@ -313,9 +313,7 @@ impl Brain {
             .filter_map(|(call, c)| {
                 let first = words(&c.call.tool)?;
                 let settled = c.settled.as_ref()?;
-                if c.dispatched.is_none() {
-                    return None;
-                }
+                c.dispatched?;
                 let (failed, said) = match &settled.outcome {
                     Outcome::Completed(o) => (false, run::text(&self.value(o.model))),
                     other => match run::settled(other, &|v| self.value(v)) {
@@ -444,17 +442,21 @@ impl Brain {
         // A tab one of them sent elsewhere is where that call left it.
         let saw = |resource: &ResourceKey, now: Version| {
             let calls = record.calls.iter().filter_map(|c| self.state().call(*c));
-            calls.filter_map(|c| c.outcome()).any(|outcome| match outcome {
-                Outcome::Completed(o) => {
-                    (o.observes.iter()).any(|o| o.resource == *resource && o.version == now)
-                }
-                _ => false,
-            })
+            calls
+                .filter_map(|c| c.outcome())
+                .any(|outcome| match outcome {
+                    Outcome::Completed(o) => {
+                        (o.observes.iter()).any(|o| o.resource == *resource && o.version == now)
+                    }
+                    _ => false,
+                })
         };
         let task = (record.call.caller.task()).and_then(|t| self.state().task(t));
         let observes = (task.into_iter())
             .flat_map(|t| self.state().stale(t))
-            .filter(|s| s.by.is_some_and(|by| record.calls.contains(&by)) || saw(&s.resource, s.now))
+            .filter(|s| {
+                s.by.is_some_and(|by| record.calls.contains(&by)) || saw(&s.resource, s.now)
+            })
             .map(|s| Observation {
                 resource: s.resource,
                 version: s.now,

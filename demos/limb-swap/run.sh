@@ -6,7 +6,7 @@
 # its limbs on build B, the same binary with one byte appended, so a
 # different build. The limb keeps its pid, its exe names B, its log says
 # it moved, and the chat carries on: the bash call settles `finished`
-# with `[exit code 0]`, `tabs()` still lists the tab, and stopping it
+# with `[exit code 0]`, `tabs` still lists the tab, and stopping it
 # says "Closed the tab". It prints each of those and the limb's children,
 # none of them a zombie. Scripted, free, about 1 min.
 set -euo pipefail
