@@ -22,7 +22,7 @@ view() { curl -s "http://127.0.0.1:$port/view"; }
 id_of() { view | jq -r --arg n "$1" '.rows[] | .Task? // empty | select(.name == $n) | .id'; }
 repo=$PWD/.drive.ignore/report-stands/repo
 demos/brain/scratch.sh "$repo" >/dev/null
-bg() { printf 'tool background {\\"name\\": \\"job\\", \\"tool\\": \\"bash\\", \\"input\\": {\\"command\\": \\"sleep %s\\"}, \\"summary\\": \\"job\\"}' "$1"; }
+bg() { printf 'tool bash {\\"command\\": \\"sleep %s\\", \\"background\\": \\"job\\", \\"summary\\": \\"job\\"}' "$1"; }
 report() { printf 'slow 1500 tool compact_and_report {\\"carry\\": \\"Nothing to carry.\\", \\"report\\": \\"%s\\", \\"summary\\": \\"report\\"}' "$1"; }
 stopper="$(bg 60)\ntool stop {\\\"call\\\": \\\"job\\\", \\\"summary\\\": \\\"stop job\\\"}\n$(report 'Stopper report: the result.')"
 lander="$(bg 1)\n$(report 'Lander report: the result.')"

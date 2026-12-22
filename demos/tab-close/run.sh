@@ -15,7 +15,7 @@ drive up "$@" >/dev/null
 page='data:text/html,<title>Opener</title>'
 script=$(
   cat <<EOF
-tool background {"name":"t","tool":"tab","input":{"url":"$page"},"summary":"Open a tab"}
+tool tab {"url":"$page", "background": "t", "summary": "Open a tab"}
 tool browser {"script":"for (let i = 0; i < 1e8 && !tabs().some(t => t.tab == 't'); i++); return 'open'","summary":"Wait for the tab"}
 tool page {"tab":"t","script":"window.open().document.title = 'Popup'; return 'opened'","summary":"Open a popup"}
 tool page {"tab":"t","script":"return document.title","summary":"Read the opener"}

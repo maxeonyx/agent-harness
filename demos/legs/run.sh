@@ -24,7 +24,7 @@ drive settle "$a" >/dev/null
 drive say "$a" "say Second words." >/dev/null
 drive settle "$a" >/dev/null
 # Max edits his second message, as he does on the page.
-edited='tool background {"name": "nap", "tool": "bash", "input": {"command": "sleep 5"}}
+edited='tool bash {"command": "sleep 5", "background": "nap"}
 say Napping.
 tool spawn {"fork": [{"name": "f", "mandate": "say A fork of A."}]}
 say Forked.'

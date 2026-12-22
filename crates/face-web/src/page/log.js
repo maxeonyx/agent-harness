@@ -1196,7 +1196,7 @@ export function result(s, b, stopped, e) {
 // fresh agents by role, or, in a record from before, its one list of tasks.
 function memberNames(input) {
   const { brief: _brief, quotes: _quotes, ...roles } = input.start || {};
-  return [...(input.tasks || []), ...(input.fork || []), ...Object.values(roles).flat()].map((x) => x.name)
+  return [...(input.tasks || []), ...(input.fork || []), ...(input.chat ? [input.chat] : []), ...Object.values(roles).flat()].map((x) => x.name)
     .concat((input.resume || []).map((x) => x.agent));
 }
 // An image of the log, from where the face serves it, sized before it

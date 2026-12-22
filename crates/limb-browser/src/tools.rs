@@ -1,6 +1,7 @@
 //! What the browser limb offers: its tools, the instructions for them, and
 //! the JavaScript a `browser` script runs on.
 
+use harness_core::call::BACKGROUND_SAYS;
 use harness_core::limb::{Audience, Tool};
 use serde_json::json;
 
@@ -19,9 +20,9 @@ pub fn tools() -> Vec<Tool> {
         tool(
             TAB,
             "Open a tab of your own: it runs in the background, and the tab stays open for as long as it runs. \
-Its background name is the tab's name in your scripts: its label (`call-…`) when called directly, or the `name` you give \
-`background`. Stopping it closes the tab; `pass` hands the tab, still open, to whoever started you.",
-            json!({ "url": { "type": "string", "description": "Where it opens; about:blank if absent." } }),
+Its background name is the tab's name in your scripts: its label (`call-…`) when called directly, or the \
+`background` name you give it. Stopping it closes the tab; `pass` hands the tab, still open, to whoever started you.",
+            json!({ "url": { "type": "string", "description": "Where it opens; about:blank if absent." }, "background": { "type": "string", "description": BACKGROUND_SAYS } }),
             &[],
         ),
         tool(

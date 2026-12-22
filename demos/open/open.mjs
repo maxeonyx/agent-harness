@@ -141,7 +141,7 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
       tool("read", address),
       tool("run", { program: `return await read(${JSON.stringify(address)})` }),
       tool("spawn", { fork: [{ name: "fork", mandate: `${tool("read", address)}\nsay Done.` }] }),
-      tool("background", { name: "aside", tool: "read", input: address }),
+      tool("read", { ...address, background: "aside" }),
     );
     const fork = drive("log", chat).match(/child (\S+) "fork"/)[1];
     refused[2] = (await results(fork)).at(-1);
@@ -152,11 +152,11 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
 }
 
 console.log("\n== a page that takes 10 seconds");
-const slow = { tool: "run", input: { program: 'return await read({ path: "https://httpbin.org/delay/10" })' } };
+const slow = { program: 'return await read({ path: "https://httpbin.org/delay/10" })' };
 const chat = start("chat", dir, "Begin.\nsay Begun.");
-const stopped = (await say(chat, `${tool("background", { name: "slow", ...slow })} ${tool("stop", { call: "slow" })}`)).join("\n");
+const stopped = (await say(chat, `${tool("run", { ...slow, background: "slow" })} ${tool("stop", { call: "slow" })}`)).join("\n");
 check("stopped, it ends at once", stopped.includes("Stopp") || stopped.includes("stop"), stopped);
-drive("say", chat, tool("background", { name: "again", ...slow }));
+drive("say", chat, tool("run", { ...slow, background: "again" }));
 drive("down");
 drive("up");
 const [came] = (await say(chat, tool("wait", { on: ["again"] }))).slice(-1);

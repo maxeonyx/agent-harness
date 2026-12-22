@@ -29,9 +29,9 @@ $(tool compact_and_continue '{carry: "say f carried on.", summary: "carry on afr
 l="$(tool spawn '{summary: "fork f", fork: [{name: "f", mandate: $f}]}' --arg f "$f")
 say l is done."
 lead=$(drive chat chat "$at/dir" "Lead
-$(tool background '{name: "l", tool: "spawn", summary: "start l", input: {summary: "l", fork: [{name: "l", mandate: "tool wait {\"summary\": \"wait to be told\"}"}]}}')
+$(tool spawn '{fork: [{name: "l", mandate: "tool wait {\"summary\": \"wait to be told\"}"}], background: "l", summary: "start l"}')
 $(tool message '{to: "l", words: $l, summary: "tell l to fork f"}' --arg l "$l")
-$(tool wait '{until: "all", summary: "wait for l"}')
+$(tool wait '{all: true, summary: "wait for l"}')
 say Lead is done.")
 
 task() { view | jq -r --arg n "$1" '.rows[] | .Task? | select(.name? == $n) | .id'; }

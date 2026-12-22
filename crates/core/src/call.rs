@@ -101,6 +101,8 @@ pub const SUMMARY: &str = "summary";
 /// name it gives. The brain takes it off: it makes the call as
 /// [`Caller::Background`], and the agent's own settles at once, saying so.
 pub const BACKGROUND: &str = "background";
+/// What a tool that offers [`BACKGROUND`] says of it.
+pub const BACKGROUND_SAYS: &str = "A name, such as `dev-server`: it runs in the background under it, and the call returns at once.";
 
 impl Call {
     pub(crate) fn values(&self, out: &mut Vec<ValueId>) {

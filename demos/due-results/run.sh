@@ -36,13 +36,13 @@ git init -q "$at/a/repo" && git -C "$at/a/repo" commit -q --allow-empty -m init
 
 # A spawn's input, its forks as JSON.
 spawn() { echo "{\"fork\": [$1]}"; }
-bg() { echo "tool background {\"name\": \"$1\", \"tool\": \"$2\", \"input\": $3}"; }
+bg() { echo "tool $2 $(jq -c --arg name "$1" '. + {background: $name}' <<< "$3")"; }
 quick="{\"name\": \"quick\", \"mandate\": \"say Quick is done.\"}"
 sleep600='{"command": "sleep 600", "timeout_ms": 600000}'
 
 a=$(drive chat chat "$PWD/$at/a" "Abandon
 $(bg two spawn "{\"fork\": [{\"name\": \"fine\", \"mandate\": \"say Fine is done.\"}], \"start\": {\"chat\": [{\"name\": \"victim\", \"dir\": \"victim\", \"mandate\": \"say Victim is done.\"}]}}")
-tool wait {\"until\": \"all\"}
+tool wait {\"all\": true}
 say Read them both.")
 victim=""
 for _ in $(seq 200); do
