@@ -1147,10 +1147,11 @@ async function moveBack(to) {
 }
 
 // How a call ended, on its row: stopped on request is quiet, not a failure.
+// Background work may be running still.
 export function ended(row, how) {
   const st = $(".st", row);
   st.className = `st${how === "failed" ? " bad" : ""}`;
-  st.textContent = { completed: "✓", stopped: "Stopped" }[how] ?? "Failed";
+  st.textContent = { completed: "✓", stopped: "Stopped", running: "Running" }[how] ?? "Failed";
   // Its output stays open as far as it got, but no longer as live.
   row.classList.replace("live", "watched");
 }
@@ -1312,6 +1313,11 @@ function showCalls(s, t) {
   for (const c of detailOf(t.id).settled) {
     const r = s.rows.get(c.use);
     if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
+  }
+  // Background work's row answers at once: it says how the work itself goes.
+  for (const w of t.work ?? []) {
+    const r = w.use && s.rows.get(w.use);
+    if (r) ended(r.row, w.running ? "running" : w.failed ? "failed" : w.stopped ? "stopped" : "completed");
   }
 }
 
