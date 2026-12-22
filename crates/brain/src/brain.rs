@@ -32,12 +32,12 @@ use harness_core::task::{
     Outcome as TaskOutcome, Scope, Start as TaskStart, Task, TaskEvent,
 };
 use harness_core::value::Bytes;
-use harness_face_web::{Feed, Folded, Running};
+use harness_face_web::{Feed, Folded, Running, Storing};
 use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Said};
 
 use crate::gate::Passed;
 use crate::link::{self, Conn, Wire};
-use crate::process::Process;
+use crate::process::{Ended, Process};
 use harness_provider::{Client, Finished, LoginError, Progress, ToolUse};
 use harness_runtime::{Cancel, signals};
 use harness_store::Store;
@@ -128,6 +128,8 @@ pub struct Face {
     /// The text of what was said, which its `/find` and agents' `history`
     /// calls search alike.
     pub index: Arc<history::Index>,
+    /// Told while a record is being stored.
+    pub storing: Storing,
 }
 
 /// One brain: the decider of everything its replicas say.
@@ -606,22 +608,26 @@ impl Brain {
         }
     }
 
-    /// Let go of the links whose `attach` has exited, recording why of
-    /// each that failed: the limb could not start, or ended.
+    /// Let go of the links whose `attach` has ended, recording why of each
+    /// that failed. A limb moving onto a new build is attached to again at
+    /// once, but for one whose link would end the same way.
     fn reap(&mut self) {
-        let exited: Vec<(LimbId, bool)> = self
+        let ended: Vec<(LimbId, Ended)> = self
             .limbs
             .iter_mut()
-            .filter_map(|(id, p)| p.exited().map(|status| (*id, status.success())))
+            .filter_map(|(id, p)| Some((*id, p.ended()?)))
             .collect();
-        for (limb, success) in exited {
-            let Some(process) = self.limbs.remove(&limb) else {
-                continue;
-            };
-            if self.moving.remove(&limb) {
-                self.connect(limb);
-            } else if !success && self.state().shutdown().is_none() {
-                self.unreached(limb, process.last_words());
+        for (limb, ended) in ended {
+            self.limbs.remove(&limb);
+            let moving = self.moving.remove(&limb);
+            match ended {
+                Ended::Left | Ended::Failed(_) if moving => self.connect(limb),
+                Ended::Left => {}
+                Ended::Failed(why) | Ended::Refused(why) => {
+                    if self.state().shutdown().is_none() {
+                        self.unreached(limb, why);
+                    }
+                }
             }
         }
     }
@@ -2085,7 +2091,8 @@ comes to you as a message. `stop` it to close it.",
             self.feed.start(*running);
         }
         let facts = batch.facts.clone();
-        match self.decider.say(now(), |_| batch) {
+        let said = (self.face.storing).during(|| self.decider.say(now(), |_| batch));
+        match said {
             Ok(at) => {
                 self.changed(at, &facts);
                 Ok(())
@@ -2116,7 +2123,8 @@ comes to you as a message. `stop` it to close it.",
             }
             Said::Included(_) => Vec::new(),
         };
-        match self.decider.include(now(), record) {
+        let included = (self.face.storing).during(|| self.decider.include(now(), record));
+        match included {
             Ok(None) => {}
             Ok(Some(_)) => match self.decider.standing(from.replica).refused.get(&from.n) {
                 Some(why) => {

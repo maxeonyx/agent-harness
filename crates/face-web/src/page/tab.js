@@ -225,7 +225,7 @@ class Replica {
     ws.onmessage = (m) => {
       if (this.ws !== ws) return;
       this.link.received();
-      if (!m.data) return; // the brain's keepalive
+      if (!m.data) { if (this === tab) this.unstored(); return; } // the brain's keepalive
       count("bytes in", m.data.length);
       if (!this.frames.length) {
         this.arrived = performance.now();
@@ -278,6 +278,7 @@ class Replica {
     if (out.answers !== null && out.answers >= this.asked) this.answer();
     if (out.rows) {
       if (fresh) count("resyncs");
+      if (this === tab) this.link.unstored(false);
       this.keep();
       this.persist();
       this.waiting = this.waiting.filter((w) => {
@@ -332,6 +333,14 @@ class Replica {
     clearTimeout(this.behind); clearTimeout(this.lost);
     this.behind = setTimeout(() => { if (this.ws === ws) this.link.behind?.(true); }, 1000);
     this.lost = setTimeout(() => { if (this.ws === ws) { count("reconnects: focus unanswered"); this.relink(); } }, 5000);
+  }
+  // The brain has been quiet for a while. If what this tab said is not in by
+  // now, ask whether the brain is held up storing a record, as a full disk
+  // holds it up; only its face still answers then.
+  async unstored() {
+    if (this.settled()) return this.link.unstored(false);
+    const wiring = await fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).catch(() => null);
+    this.link.unstored(wiring?.storing_for >= 4 && !this.settled());
   }
   answer() {
     this.asked = null;

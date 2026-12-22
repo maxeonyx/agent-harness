@@ -45,8 +45,8 @@
 //! [`Shelf`] writes and deletes the files, from any thread, and never
 //! touches the database. The rows are the store's ([`Store::name`]): the
 //! connection that commits the records commits them, between two records, so
-//! there is no second writer for a record to wait for, and a seed costs the
-//! records one more commit of a row.
+//! no record waits for a seed's writer, and a seed costs the records one
+//! more commit of a row.
 //!
 //! Two builds' seeds are kept: the newest of the one that runs, and of the
 //! one that going back would start. The files are the only thing to delete
@@ -77,10 +77,14 @@
 //! survives a crash of the process or the machine, and one that had not is
 //! wholly there or wholly absent. A second connection that only reads the
 //! file (a face reading value bytes, the `sqlite3` shell) never blocks the
-//! writer, and nothing in the harness opens one that writes.
+//! writer. Two others may write, each holding the lock for no more than a
+//! row: the login, where a brain keeps it in its own file, and a relaunch's
+//! rehearsal, which opens the live brain's file with [`Store::open`], to
+//! see that the tables are there, then only reads as it copies it
+//! ([`Store::copy_to`]).
 //!
-//! [`Storage::commit`] outwaits what passes: a full disk, or another
-//! process holding the file's lock. A replica can do nothing it cannot
+//! [`Storage::commit`] outwaits what passes: a full disk, whichever of the
+//! database's files finds it so, or another process holding the lock. A replica can do nothing it cannot
 //! store, and what reached it while it waits is still its sender's to send.
 //! Any other failure is an error, and does not pass by trying again.
 
@@ -96,6 +100,7 @@ use harness_core::id::{Digest, ReplicaId, Time, ValueId};
 use harness_core::schema::{Harness, Record};
 use harness_core::value::Bytes;
 use harness_substrate::{Seed, Seeds, Storage, What};
+use rusqlite::ffi::SQLITE_IOERR_SHMSIZE;
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -564,12 +569,14 @@ pub enum Error {
 
 impl Error {
     /// Whether what failed can pass with no one touching this process: a
-    /// full disk, or a lock another process holds.
+    /// full disk, or a lock another process holds. A write that finds no room
+    /// in the log's index (`-shm`) is an I/O error to SQLite, but one of its
+    /// own, said of nothing else.
     fn passes(&self) -> bool {
         matches!(self, Error::Sqlite(e) if matches!(
             e.sqlite_error_code(),
             Some(ErrorCode::DiskFull | ErrorCode::DatabaseBusy)
-        ))
+        ) || e.sqlite_error().is_some_and(|e| e.extended_code == SQLITE_IOERR_SHMSIZE))
     }
 }
 

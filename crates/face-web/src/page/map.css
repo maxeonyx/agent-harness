@@ -4,6 +4,8 @@
   #link.down::after { content: "reconnecting"; }
   #link.behind:not(.down) { display: block; }
   #link.behind:not(.down)::after { content: "behind"; }
+  #link.unstored:not(.down) { display: block; width: max-content; max-width: 90vw; }
+  #link.unstored:not(.down)::after { content: "The harness can't save: its disk may be full"; }
   @keyframes late { from { opacity: 0; } to { opacity: 1; } }
 
   /* The map: an endless dotted ground, the world on it. The camera alone
