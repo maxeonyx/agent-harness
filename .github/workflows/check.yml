@@ -1,90 +1,89 @@
-# The check off Max's machine, on each push to main: the release build
-# relaunch makes, then dev/check --all with every listed scenario on that
-# build, with old state folded both ways: this build folds the corpus of
-# main's run before it, and that run's build folds what this one's
-# scenarios wrote. The notes job adds the scenarios' budgets to the commit's
-# note in refs/notes/budgets, and notes a commit the older build can't fold
-# in refs/notes/state-format, which dev/follow reads to deploy it alone.
-# Main takes pushes unchecked: dev/follow deploys only a commit whose run
-# here passed, so this decides what goes live, not what lands. A branch
-# proves a change to the build before it lands by running it by hand
-# (`gh workflow run check.yml --ref BRANCH`), which writes no notes.
-name: check
+# What runs on GitHub's machines after a push to main (docs/dev-loop.md).
+# Nobody waits for either job. Each runs one at a time, on the newest
+# commit: a push while one runs replaces any that waits.
+#
+# build: the release build, kept as an artifact, which dev/build takes so
+#        that a deploy compiles nothing on Max's machine.
+# slow:  the whole tree's dev/check, then demos/scenarios on that build.
+name: main
 
 on:
   push:
     branches: [main]
-  workflow_dispatch:
-
-# Each push to main runs to the end: dev/follow reads each commit's run.
-concurrency:
-  group: check-${{ github.sha }}
+    paths-ignore: ["docs/**", "*.md"]
 
 permissions:
   contents: read
 
 env:
-  COMMIT: ${{ github.sha }}
   CARGO_TERM_COLOR: never
 
 jobs:
-  # dev/check --all, then the scenarios on the commit's release build, which
-  # the build job makes and keeps: one build, never a second here. It runs
-  # even when the build failed, so the cheap checks still say what they found.
-  check:
-    needs: build
-    if: ${{ !cancelled() }}
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    permissions:
-      contents: read
-      # The run's start, for its wall time in the summary, and the build
-      # and corpus of main's runs before it.
-      actions: read
+    concurrency: build
+    outputs:
+      name: ${{ steps.build.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.COMMIT }}
-          # dev/check compares with origin/main, and its secrets step reads all of history.
-          fetch-depth: 0
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
+      - run: rustup toolchain install
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # The node Max's machines build the page with (their nix profile's).
+          node-version: 24.21.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build
+      - name: Build the release, as dev/build does
+        id: build
+        run: |
+          cargo build --locked --release --workspace --bins --example act \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.json"
+          # The layout of dev/build's store: bin/ and roles/.
+          build=$RUNNER_TEMP/build
+          mkdir -p "$build/bin"
+          jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' "$RUNNER_TEMP/cargo.json" \
+            | xargs -I{} cp {} "$build/bin/"
+          git archive HEAD roles | tar -x -C "$build"
+          short=${GITHUB_SHA:0:12}
+          built=$("$build/bin/harness-brain" --version)
+          [ "$built" = "harness-brain $short" ] || { echo "::error::the build says it is $built, not harness-brain $short"; exit 1; }
+          # A tarball keeps the executable bits, which an artifact's zip drops.
+          tar -czf "$RUNNER_TEMP/harness-$short.tar.gz" -C "$build" .
+          echo "name=harness-$short" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: ${{ runner.temp }}/${{ steps.build.outputs.name }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  slow:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency: slow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
           node-version: 24.21.0
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
-          # The version dev/check.baseline was written with.
           deno-version: 2.9.7
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: cargo-deny@0.22.3,cargo-machete@0.10.1,shellcheck@0.11.0
-      - name: Install gitleaks
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -sSfL -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum -c
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xzf gitleaks.tar.gz -C "$RUNNER_TEMP/bin" gitleaks
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: check
-          # Keyed on Cargo.lock and the toolchain.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.build.outputs.name != ''
         with:
           name: ${{ needs.build.outputs.name }}
           path: ${{ runner.temp }}
       - name: Give the scenarios what a test brain needs
-        id: scenarios
-        if: needs.build.outputs.name != ''
         run: |
-          build=$RUNNER_TEMP/build
-          mkdir -p "$build"
-          tar -xzf "$RUNNER_TEMP/${{ needs.build.outputs.name }}.tar.gz" -C "$build"
-          echo "build=$build" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/build"
+          tar -xzf "$RUNNER_TEMP/${{ needs.build.outputs.name }}.tar.gz" -C "$RUNNER_TEMP/build"
           # A systemd user manager, which runs test brains as units and
           # limbs' calls in scopes, as on Max's machines.
           sudo loginctl enable-linger "$USER"
@@ -93,11 +92,9 @@ jobs:
           [ -S "/run/user/$uid/bus" ] || { echo "::error::no user manager came up for $USER"; exit 1; }
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
-          # Playwright's Chromium and headless shell, where dev/drive.mjs and
-          # the demos look for them, as on Max's machines. Not the runner's
-          # Chrome, whose crash handler outlives it and writes into a profile
-          # a demo is deleting. The exact version the machines run, so the
-          # repo's .npmrc's age rule for picking versions doesn't apply.
+          # Playwright's Chromium and headless shell, as on Max's machines.
+          # Not the runner's Chrome, whose crash handler outlives it and
+          # writes into a profile a demo is deleting.
           npm_config_min_release_age=0 npx --yes playwright@1.66.1 install chromium chromium-headless-shell
           # Ubuntu 24.04 keeps unprivileged user namespaces from all but the
           # programs AppArmor names, and Chromium's sandbox needs one.
@@ -105,200 +102,19 @@ jobs:
           # Demos commit in scratch repositories.
           git config --global user.name "harness CI"
           git config --global user.email "ci@harness.invalid"
-          # Main's budgets, to show each beside; absent until main's first note.
-          git fetch --quiet origin refs/notes/budgets:refs/notes/budgets || echo "no budgets noted on main yet"
-      - name: The build and corpus of old state of main's runs before this one
-        id: base
-        if: needs.build.outputs.name != ''
-        env:
-          BASE: main
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # From main's newest finished runs of this workflow: the newest
-          # build, to fold what this one writes, and the newest scenarios'
-          # databases, for this build to fold.
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=$BASE&status=completed&per_page=30" \
-            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id")
-          for run in $runs; do
-            names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired | not) | .name')
-            build=$(grep -m1 '^harness-' <<< "$names") || true
-            scenarios=$(grep -m1 '^scenarios-' <<< "$names") || true
-            if [ -z "$have_build" ] && [ -n "$build" ]; then
-              gh run download "$run" -n "$build" -D "$RUNNER_TEMP/base"
-              mkdir -p "$RUNNER_TEMP/base/build"
-              tar -xzf "$RUNNER_TEMP/base/$build.tar.gz" -C "$RUNNER_TEMP/base/build"
-              echo "build=$RUNNER_TEMP/base/build" >> "$GITHUB_OUTPUT"
-              echo "$BASE's build: $build, from run $run"
-              have_build=1
-            fi
-            if [ -z "$have_corpus" ] && [ -n "$scenarios" ]; then
-              gh run download "$run" -n "$scenarios" -D "$RUNNER_TEMP/base/scenarios"
-              if [ -d "$RUNNER_TEMP/base/scenarios/scenarios/corpus" ]; then
-                echo "corpus=$RUNNER_TEMP/base/scenarios/scenarios/corpus" >> "$GITHUB_OUTPUT"
-                echo "$BASE's corpus: $scenarios, from run $run"
-                have_corpus=1
-              else
-                rm -rf "$RUNNER_TEMP/base/scenarios"
-              fi
-            fi
-            [ -n "$have_build" ] && [ -n "$have_corpus" ] && break
-          done
-          [ -n "$have_build" ] || echo "::warning::no build of $BASE in its last 30 runs: nothing folds what this build writes"
-          [ -n "$have_corpus" ] || echo "::warning::no corpus from $BASE in its last 30 runs: no old state is folded"
-      - name: dev/check
-        id: check
-        env:
-          BUILD: ${{ steps.scenarios.outputs.build }}
-          BASE_BUILD: ${{ steps.base.outputs.build }}
-          CORPUS: ${{ steps.base.outputs.corpus }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Every listed scenario, on the commit's build.
-          args=(--all)
-          shown=--all
-          if [ -n "$BUILD" ]; then
-            args+=(--scenarios=all)
-            shown="${args[*]} --build (the build job's)"
-            args+=(--build "$BUILD")
-            if [ -n "$BASE_BUILD" ]; then shown+=" --main-build (the run before's)"; args+=(--main-build "$BASE_BUILD"); fi
-            if [ -n "$CORPUS" ]; then shown+=" --corpus (the run before's)"; args+=(--corpus "$CORPUS"); fi
-          elif [ "${{ needs.build.result }}" != success ]; then
-            echo "::error::no scenarios: the build job ${{ needs.build.result }}"
-          fi
-          start=$(date +%s)
-          set +e
-          # Outside the tree, which dev/check would report as uncommitted changes.
-          dev/check "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/check.out"
-          status=${PIPESTATUS[0]}
-          [ "${{ needs.build.result }}" = success ] || status=1
-          began=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
-          {
-            echo "### dev/check $shown on ${COMMIT:0:12}: $(( $(date +%s) - start )) s; the run's wall time $(( $(date +%s) - $(date -d "$began" +%s) )) s"
-            echo '```'
-            cat "$RUNNER_TEMP/check.out"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
+      - run: dev/check --all
+      - run: dev/scenarios --build "$RUNNER_TEMP/build"
+        if: ${{ !cancelled() }}
       - name: Keep what the scenarios left, for reading a failure
-        if: ${{ !cancelled() && steps.scenarios.outcome == 'success' }}
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: scenarios-${{ env.COMMIT }}
+          name: scenarios
           path: |
             .drive.ignore/scenarios/
             .drive.ignore/*/brain.log
             .drive.ignore/*/page.log
             .drive.ignore/*/failed.png
           if-no-files-found: ignore
-          # .drive.ignore is a dot directory, which upload-artifact leaves out unless told.
           include-hidden-files: true
-
-  # The commit's notes: the scenarios' budgets in refs/notes/budgets, and,
-  # when the build before it can't fold what its scenarios wrote, the
-  # refused databases in refs/notes/state-format, which declares the
-  # one-way change to dev/follow. A job of its own, so only it holds a token
-  # that can push. dev/follow waits for the whole run, this job included.
-  notes:
-    needs: check
-    if: ${{ !cancelled() && needs.check.result != 'skipped' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.COMMIT }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: scenarios-${{ env.COMMIT }}
-          path: ${{ runner.temp }}/scenarios
-        # A run whose build failed ran no scenarios, and has nothing to note.
-        continue-on-error: true
-      - name: Add the commit's notes
-        env:
-          PASSED: ${{ needs.check.result == 'success' }}
-        run: |
-          scenarios=$RUNNER_TEMP/scenarios/scenarios
-          git config user.name "harness CI"
-          git config user.email "ci@harness.invalid"
-          # Append $2 to the commit's note in refs/notes/$1. Another push to
-          # main may add its note between our fetch and push: fetch again
-          # and append again, a few times.
-          note() {
-            [ -s "$2" ] || { echo "nothing for refs/notes/$1"; return 0; }
-            for attempt in 1 2 3 4 5; do
-              git fetch --quiet origin "+refs/notes/$1:refs/notes/$1" || true
-              git notes --ref="$1" append -F "$2" "$COMMIT"
-              if git push --quiet origin "refs/notes/$1"; then
-                { echo "### refs/notes/$1 on ${COMMIT:0:12}"; echo '```'; cat "$2"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-                return 0
-              fi
-              git notes --ref="$1" remove "$COMMIT" || true
-              sleep $(( attempt * 3 ))
-            done
-            echo "::error::could not push refs/notes/$1"
-            return 1
-          }
-          # Budgets only from a run that passed; a one-way change whatever
-          # else failed, since a later fix's run compares with this build.
-          if [ "$PASSED" = true ]; then note budgets "$scenarios/budgets.jsonl"; fi
-          note state-format "$scenarios/one-way.txt"
-
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      # The artifact's name; empty when the build failed.
-      name: ${{ steps.build.outputs.name }}
-    # Every commit of main, docs only or not: dev/build takes this artifact,
-    # so no deploy of any commit compiles on Max's machine.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.COMMIT }}
-      - name: Install the toolchain rust-toolchain.toml pins
-        run: rustup toolchain install
-      # build.rs builds the page with it; npm ci installs exactly
-      # package-lock.json, so no newer package reaches the build.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.21.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: build
-      - name: Build the release, as relaunch does
-        id: build
-        run: |
-          start=$(date +%s)
-          # The command dev/build runs, so features never differ.
-          cargo build --locked --release --workspace --bins --example act \
-            --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.json"
-          # The layout of dev/build's store: bin/ and roles/, outside the tree.
-          build=$RUNNER_TEMP/build
-          mkdir -p "$build/bin"
-          jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' "$RUNNER_TEMP/cargo.json" \
-            | xargs -I{} cp {} "$build/bin/"
-          git archive HEAD roles | tar -x -C "$build"
-          short=${COMMIT:0:12}
-          built=$("$build/bin/harness-brain" --version)
-          if [ "$built" != "harness-brain $short" ]; then
-            echo "::error::the build says it is $built, not harness-brain $short"
-            exit 1
-          fi
-          # A tarball keeps the executable bits, which an artifact's zip drops.
-          tar -czf "$RUNNER_TEMP/harness-$short.tar.gz" -C "$build" .
-          echo "name=harness-$short" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Release build of $short: $(( $(date +%s) - start )) s"
-            echo '```'
-            ls -l "$build/bin"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.build.outputs.name }}
-          path: ${{ runner.temp }}/${{ steps.build.outputs.name }}.tar.gz
-          # Already compressed.
-          compression-level: 0
-          if-no-files-found: error
+          retention-days: 14

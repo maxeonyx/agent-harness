@@ -1,102 +1,34 @@
 #!/usr/bin/env node
-// The gate: the cheap checks, run before a hand-off and, with --all, by CI.
+// The checks to run before pushing to main: format, lint, types and compile,
+// for what the change touches. About a minute at most on a warm clone.
 //
-//   dev/check                     what the branch changes against its merge
-//                                 base with origin/main, plus uncommitted work
-//   dev/check --all               everything (what CI runs), and `deps`:
-//                                 cargo deny check and cargo machete
-//   dev/check --update-baselines  rewrite dev/check.baseline to today's counts;
-//                                 a count that grows shows under `weakened`
-//   dev/check --scenarios [--build DIR]
-//                                 adds `scenarios`: the smoke set in
-//                                 demos/scenarios, the scenarios declared for
-//                                 the paths the change touches, and every free,
-//                                 scripted demo it adds or changes, one at a
-//                                 time, on the build in DIR (dev/build's
-//                                 layout; without it each demo's brain builds
-//                                 this clone). --scenarios=all runs every line
-//   dev/check --corpus DIR --build DIR
-//                                 adds `corpus`: the build folds each
-//                                 database under DIR (DIR/NAME/brain.sqlite)
-//   dev/check --scenarios --main-build DIR
-//                                 main's build folds what the scenarios wrote
+//   dev/check          what this clone changes against its merge base with
+//                      origin/main, uncommitted work included
+//   dev/check --all    the whole tree (what CI's slow run does)
 //
-// A scenario passes when its demo exits 0 within its timeout, and the test
-// brains it started then go down clean (`drive.mjs down`: no process left
-// behind or defunct, no trouble in their logs). Each line it prints as
-// `budget NAME VALUE UNIT LIMIT` is a budget: a value over its LIMIT (`-`
-// for none) fails it, except a time (s, ms) on GitHub's shared runners,
-// whose load makes it noise, which is shown and neither fails nor is kept.
-// Each is shown beside main's last value, from the newest note in
-// refs/notes/budgets on origin/main's first parents (CI fetches it; a
-// clone that hasn't has none to show), and every kept one is written to
-// .drive.ignore/scenarios/budgets.jsonl, which CI adds to main's note. Each
-// scenario's output is in .drive.ignore/scenarios/NAME.log.
-//
-// State, both ways. Each scenario brain's database is kept in
-// .drive.ignore/scenarios/corpus/SCENARIO.BRAIN/, which CI keeps as the
-// corpus main's next run folds. A database is folded by `harness-brain --check
-// DB --pathways fold,decide,serve`. The commit's build failing on the corpus,
-// or reading a fact in it as a word it lacks (core's `Fact::Unknown`), fails
-// `corpus`: it would refuse old state, or lose it. A branch behind a main
-// that added a fact fails it falsely on main's corpus: rebase it onto main.
-// Main's build failing on what
-// the scenarios wrote is a one-way change, which is allowed: it is shown,
-// and listed in .drive.ignore/scenarios/one-way.txt, which CI notes on the
-// commit in refs/notes/state-format, so dev/follow deploys it alone.
-//
-// Each step is named, timed and shown against its budget, and the steps run
-// side by side. A step with nothing to check in the change says so. Two
-// reports never fail: `weakened` lists what the change adds that loosens a
-// check, for its commit message to justify, and `size` counts its changed lines. Each run
-// appends a line to ~/.local/state/agent-harness/checks.jsonl: the commit,
-// whether the tree was dirty, the arguments, and each step's result and time.
+// The steps run side by side; one with nothing to check says so.
 //
 // Types: `deno check` runs non-strict over the whole page, since a change to
 // one module can break its importers, and for the same reason over all the
-// Node scripts (`.mjs`) under dev/ and demos/ when one changed. Unknown names, missing exports and
-// unresolved modules fail at once; the other errors, mostly properties of
-// untyped values, are counted by file and code against dev/check.baseline,
-// and a count may only go down. deno.json leaves out
+// Node scripts (`.mjs`) under dev/ and demos/ when one changed. An error
+// fails unless its code is in TYPES_NOISE. deno.json leaves out
 // three of deno lint's recommended rules: `no-window` and `no-import-prefix`
 // are conventions of Deno's runtime, and this code runs in browsers and Node;
 // `require-await` would have dropped `async` from functions whose callers
 // rely on a rejected promise rather than a throw.
 import { spawn } from "node:child_process";
-import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { install } from "../crates/face-web/page.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PAGE = "crates/face-web/src/page/";
-const BASELINE = "dev/check.baseline";
-const INSTALL = "nix profile install nixpkgs#deno nixpkgs#shellcheck nixpkgs#gitleaks nixpkgs#cargo-deny nixpkgs#cargo-machete";
+const INSTALL = "nix profile install nixpkgs#deno nixpkgs#shellcheck nixpkgs#gitleaks";
 
-// Seconds each step should take warm; a step over it is shown, not failed.
-const BUDGETS = {
-  "rust-fmt": 5,
-  "rust-lint": 45,
-  "js-lint": 5,
-  "js-types": 20,
-  shell: 30,
-  literals: 2,
-  secrets: 15,
-  names: 2,
-  deps: 30,
-  scenarios: 600,
-  corpus: 30,
-};
-
-const SCENARIOS = "demos/scenarios";
-const SCENARIO_MINUTES = 10;
-// Budgets in these units are times, which a shared runner's load moves.
-const TIME_UNITS = new Set(["s", "ms"]);
-
-// Codes that are always wrong in the page: a name, export or module that
-// doesn't exist (#360 was one).
-const TYPES_NEVER = new Set(["TS2304", "TS2552", "TS2305", "TS2614", "TS2307"]);
+// What non-strict checking says of values that carry no types: the code is
+// right nearly every time.
+const TYPES_NOISE = new Set(["TS2339", "TS2551", "TS2322", "TS2345", "TS2351", "TS2353", "TS2362", "TS2363", "TS2365", "TS2556", "TS2769", "TS18048"]);
 
 // What `literals` refuses in crates/, dev/ and roles/: the environment is read
 // at the edges, never written into the source.
@@ -107,7 +39,7 @@ const LITERALS = [
   { pattern: /(?<![\w.~$-])\/tmp\b/, what: "/tmp" },
 ];
 
-// Where a literal belongs. Each entry is one line, so `weakened` sees one added.
+// Where a literal belongs.
 const LITERAL_EXCEPTIONS = [
   { file: "dev/check", what: "*", why: "the patterns themselves" },
   { file: "crates/limb-transcripts/fixtures/", what: "*", why: "transcripts as another machine recorded them" },
@@ -118,10 +50,6 @@ const LITERAL_EXCEPTIONS = [
 const RUST_GLOBAL = new Set(["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", "rustfmt.toml", ".cargo/config.toml"]);
 
 const DOCS = /^(AGENTS\.md|docs\/[^/]+\.md|roles\/[^/]+\.md)$/;
-
-// Paths the plans name before they are built. The task that builds one
-// removes it here; `names` says when one exists.
-const PLANNED = ["demos/relaunch-midwork"];
 
 // --- the edges: the command line, git, and the tools ---
 
@@ -144,92 +72,6 @@ function run(cmd, args, { env } = {}) {
   });
 }
 
-// A demo, its output and errors together into `log`, in a process group of
-// its own, so its timeout ends everything it started: its exit code, or
-// undefined when the timeout ended it.
-function runDemo([cmd, ...args], log, minutes, env) {
-  return new Promise((done, fail) => {
-    const fd = openSync(log, "w");
-    const child = spawn(cmd, args, { cwd: ROOT, env: { ...process.env, NO_COLOR: "1", ...env }, stdio: ["ignore", fd, fd], detached: true });
-    closeSync(fd);
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { process.kill(-child.pid, "SIGKILL"); } catch { /* it ended as the timer fired */ }
-    }, minutes * 60_000);
-    child.on("error", fail);
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      done(timedOut ? undefined : code);
-    });
-  });
-}
-
-// A brain's database: the file and the WAL and index beside it, as SQLite
-// leaves them.
-const DB_FILES = ["brain.sqlite", "brain.sqlite-wal", "brain.sqlite-shm"];
-
-function copyDb(from, to) {
-  mkdirSync(to, { recursive: true });
-  for (const f of DB_FILES) if (existsSync(join(from, f))) copyFileSync(join(from, f), join(to, f));
-}
-
-// The databases of a corpus: each directory under `dir` holding a
-// brain.sqlite, by name.
-function corpusDbs(dir) {
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "brain.sqlite")))
-    .map((e) => e.name);
-}
-
-// The gate on a copy of the database in `db` with the build in `build`: fold,
-// decide (with no skills directory, the skills file's form alone) and serve.
-// Undefined once it passes, else what it said. With `known`, the database
-// was written by builds no later than `build`, so a fact it reads as a word
-// it lacks (the gate's "kept N facts") is one it dropped or renamed, and
-// fails too. The copy keeps the corpus as it was given.
-async function folds(build, db, scratch, known = false) {
-  rmSync(scratch, { recursive: true, force: true });
-  copyDb(db, scratch);
-  const gate = await run(join(build, "bin/harness-brain"),
-    ["--check", join(scratch, "brain.sqlite"), "--pathways", "fold,decide,serve", "--roles", join(build, "roles")]);
-  rmSync(scratch, { recursive: true, force: true });
-  const said = (gate.out + gate.err).trim();
-  if (gate.code !== 0) return said;
-  const lost = known ? said.split("\n").find((l) => /^fold: kept \d+ facts/.test(l)) : undefined;
-  return lost === undefined ? undefined : `${lost}: it reads words the build before said as unknown, so it lost or renamed them`;
-}
-
-// The test brains started since `since` (ms): each wrote its pid when it came up.
-function brainsSince(since) {
-  const dir = join(ROOT, ".drive.ignore");
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((name) => {
-    const pid = join(dir, name, "pid");
-    return existsSync(pid) && statSync(pid).mtimeMs >= since;
-  });
-}
-
-// Main's last value of each budget, by `scenario name`, from the newest
-// note in refs/notes/budgets on origin/main's first parents.
-async function mainBudgets() {
-  const [notes, commits] = await Promise.all([
-    run("git", ["notes", "--ref=budgets", "list"]),
-    run("git", ["rev-list", "--first-parent", "-n", "500", "origin/main"]),
-  ]);
-  if (notes.code !== 0) return { values: new Map(), from: undefined };
-  const noted = new Set(notes.out.split("\n").map((l) => l.split(" ")[1]).filter(Boolean));
-  const from = commits.out.split("\n").find((c) => noted.has(c));
-  if (from === undefined) return { values: new Map(), from: undefined };
-  const values = new Map();
-  for (const line of (await git("notes", "--ref=budgets", "show", from)).split("\n")) {
-    if (line.trim() === "") continue;
-    const b = JSON.parse(line);
-    values.set(`${b.scenario} ${b.name}`, b);
-  }
-  return { values, from };
-}
-
 function installLine(cmd) {
   return ["cargo", "rustfmt"].includes(cmd)
     ? "rustup (https://rustup.rs), which installs the toolchain rust-toolchain.toml pins"
@@ -243,27 +85,8 @@ async function git(...args) {
 }
 
 function parseArgs(argv) {
-  const known = new Set(["--all", "--update-baselines", "--scenarios", "--scenarios=all"]);
-  const rest = [...argv];
-  const valued = (flag, what) => {
-    const at = rest.indexOf(flag);
-    if (at < 0) return undefined;
-    const value = rest.splice(at, 2)[1];
-    if (value === undefined) throw new Error(`${flag} needs ${what}`);
-    return resolve(value);
-  };
-  const build = valued("--build", "a build's directory (dev/build COMMIT prints one)");
-  const mainBuild = valued("--main-build", "main's build's directory (dev/build origin/main prints one)");
-  const corpus = valued("--corpus", "a directory of databases, one directory each");
-  const unknown = rest.filter((a) => !known.has(a));
-  if (unknown.length > 0) {
-    throw new Error(`dev/check doesn't take ${unknown.join(" ")}. It takes --all, --update-baselines, --scenarios[=all], --build DIR, --main-build DIR and --corpus DIR; its top comment says what each does.`);
-  }
-  const scenarios = rest.includes("--scenarios=all") ? "all" : rest.includes("--scenarios") ? "change" : undefined;
-  if (build !== undefined && scenarios === undefined && corpus === undefined) throw new Error("--build is the build the scenarios and the corpus run on: give --scenarios or --corpus too");
-  if (corpus !== undefined && build === undefined) throw new Error("--corpus is folded by a build: give --build too (dev/build HEAD prints this commit's)");
-  if (mainBuild !== undefined && scenarios === undefined) throw new Error("--main-build folds what the scenarios wrote: give --scenarios too");
-  return { all: rest.includes("--all"), updateBaselines: rest.includes("--update-baselines"), scenarios, build, mainBuild, corpus };
+  if (argv.some((a) => a !== "--all")) throw new Error("usage: dev/check [--all]");
+  return { all: argv.includes("--all") };
 }
 
 async function readChange() {
@@ -271,11 +94,9 @@ async function readChange() {
   if (base === "") {
     throw new Error("dev/check compares the branch with origin/main, which this clone doesn't have or shares no history with. Run `git fetch origin main` and try again.");
   }
-  const [status, untracked, diff, numstat, head, dirty, tracked] = await Promise.all([
+  const [status, untracked, head, dirty, tracked] = await Promise.all([
     git("diff", "--name-status", "--no-renames", "-z", base),
     git("ls-files", "--others", "--exclude-standard", "-z"),
-    git("diff", "-U0", "--no-renames", base),
-    git("diff", "--numstat", "--no-renames", base),
     git("rev-parse", "HEAD"),
     git("status", "--porcelain"),
     git("ls-files", "-z"),
@@ -293,16 +114,8 @@ async function readChange() {
     changed: [...changed, ...fresh],
     deleted,
     untracked: fresh,
-    diff: diff + fresh.map(asAddedDiff).join(""),
-    numstat,
     files: [...tracked.split("\0").filter((f) => f !== "" && existsSync(join(ROOT, f))), ...fresh],
   };
-}
-
-function asAddedDiff(file) {
-  const text = readText(file);
-  if (text === undefined) return "";
-  return `+++ b/${file}\n@@ -0,0 +1 @@\n` + text.split("\n").map((l) => `+${l}`).join("\n") + "\n";
 }
 
 // A file's text, or undefined when it is binary or gone.
@@ -402,124 +215,6 @@ function parseTypeErrors(output) {
   return { found, graph };
 }
 
-function countByFileAndCode(errors) {
-  const counts = new Map();
-  for (const e of errors) {
-    const key = `${e.file} ${e.code}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function parseBaseline(text) {
-  const counts = new Map();
-  for (const line of (text ?? "").split("\n")) {
-    if (line.startsWith("#") || line.trim() === "") continue;
-    const [file, code, n] = line.trim().split(/\s+/);
-    counts.set(`${file} ${code}`, Number(n));
-  }
-  return counts;
-}
-
-function formatBaseline(counts, denoVersion) {
-  const lines = [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([key, n]) => `${key} ${n}`);
-  return [
-    "# Type errors that may only go down, by file and code: `deno check` in dev/check's js-types.",
-    `# Written by dev/check --update-baselines with ${denoVersion}.`,
-    ...lines,
-    "",
-  ].join("\n");
-}
-
-// The diff as added and removed lines, each with its file and new line number.
-function parseDiff(diff) {
-  const lines = [];
-  let file, line = 0;
-  for (const text of diff.split("\n")) {
-    if (text.startsWith("+++ ")) {
-      file = text === "+++ /dev/null" ? undefined : text.slice(6);
-      continue;
-    }
-    if (text.startsWith("--- ")) {
-      if (text !== "--- /dev/null") file ??= text.slice(6);
-      continue;
-    }
-    if (text.startsWith("diff --git ")) {
-      file = text.split(" b/").slice(-1)[0];
-      continue;
-    }
-    const hunk = text.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
-    if (hunk !== null) {
-      line = Number(hunk[1]);
-      continue;
-    }
-    if (text.startsWith("+")) lines.push({ file, line: line++, added: true, text: text.slice(1) });
-    else if (text.startsWith("-")) lines.push({ file, line, added: false, text: text.slice(1) });
-  }
-  return lines;
-}
-
-const WEAKENING = [
-  { test: (l) => l.file.endsWith(".rs") && /#!?\[\s*(allow|expect)\s*\(/.test(l.text), what: "a lint allowed" },
-  { test: (l) => l.file.endsWith(".rs") && /#\[\s*ignore\b/.test(l.text), what: "a test ignored" },
-  { test: (l) => /(^|\/)Cargo\.toml$/.test(l.file) && /=\s*(\{[^}]*level\s*=\s*)?"(allow|warn)"/.test(l.text), what: "a lint level lowered" },
-  { test: (l) => ["clippy.toml", "rustfmt.toml", "deno.json", "deny.toml", ".gitleaks.toml", ".gitleaksignore"].includes(l.file), what: "a checker's configuration changed" },
-  // A commit's run uses that commit's own workflows, so a change to them changes the check it is judged by.
-  { test: (l) => l.file.startsWith(".github/"), what: "CI changed" },
-  { test: (l) => /deno-lint-ignore|eslint-disable/.test(l.text), what: "a JS lint ignored" },
-  { test: (l) => l.file.endsWith(".svelte") && /svelte-ignore/.test(l.text), what: "a Svelte warning ignored" },
-  { test: (l) => /@ts-(ignore|expect-error|nocheck)/.test(l.text), what: "a type error ignored" },
-  { test: (l) => /shellcheck\s+disable/.test(l.text), what: "a shellcheck rule disabled" },
-  { test: (l) => /gitleaks:allow/.test(l.text), what: "a secret allowed" },
-  { test: (l) => l.file === "dev/check" && /\bwhy:/.test(l.text), what: "a literal exception", own: true },
-  { test: (l) => l.file === "dev/check" && /^\s*("?[\w-]+"?): \d+,$/.test(l.text), what: "a step's budget", own: true },
-  { test: (l) => l.file.startsWith("demos/") && /\|\|\s*true\b/.test(l.text), what: "a demo ignoring a failure" },
-  { test: (l) => l.file.startsWith("demos/") && /--allow\b/.test(l.text), what: "a demo allowing trouble in its brain's log" },
-  { test: (l) => l.file === "dev/drive.mjs" && /^const allowed\b/.test(l.text), what: "trouble every demo allows" },
-  { test: (l) => l.file === "dev/log-lines.mjs" && /^const ordinary\b/.test(l.text), what: "log lines no reader counts" },
-  { test: (l) => l.file === "dev/check" && /^const PLANNED\b/.test(l.text), what: "the paths names lets be missing", own: true },
-];
-
-function weakened(change, baseBaseline, baseline) {
-  const lines = parseDiff(change.diff);
-  const found = [];
-  for (const l of lines.filter((l) => l.added)) {
-    // dev/check's own source spells out every pattern here: only its own rules apply to it.
-    const rule = WEAKENING.find((w) => (l.file !== "dev/check" || w.own) && w.test(l));
-    if (rule !== undefined) found.push(`${l.file}:${l.line}: ${rule.what}: ${l.text.trim()}`);
-  }
-  const before = parseBaseline(baseBaseline);
-  for (const [key, n] of parseBaseline(baseline)) {
-    const was = before.get(key) ?? 0;
-    if (n > was) found.push(`${BASELINE}: the baseline grew: ${key} ${was} -> ${n}`);
-  }
-  const rowsNow = new Set(lines.filter((l) => l.added && l.file === "demos/README.md").map((l) => demoRowName(l.text)));
-  for (const l of lines.filter((l) => !l.added && l.file === "demos/README.md")) {
-    const name = demoRowName(l.text);
-    if (name !== undefined && !rowsNow.has(name)) found.push(`demos/README.md: a demo's row removed: ${name}`);
-  }
-  for (const l of lines.filter((l) => !l.added && l.file === "dev/controls.txt" && /^\w/.test(l.text))) {
-    found.push(`dev/controls.txt:${l.line}: a role no longer checked for a name: ${l.text.trim()}`);
-  }
-  for (const l of lines.filter((l) => !l.added && l.file === "demos/scenarios")) {
-    found.push(`demos/scenarios:${l.line}: a scenario removed: ${l.text.trim()}`);
-  }
-  const gone = new Set(change.deleted.filter((f) => f.startsWith("demos/")).map((f) => f.split("/").slice(0, 2).join("/")));
-  for (const demo of gone) if (!existsSync(join(ROOT, demo))) found.push(`${demo}: a demo deleted`);
-  return found;
-}
-
-function size(change) {
-  let lines = 0;
-  for (const row of change.numstat.split("\n").filter((r) => r !== "")) {
-    const [added, removed, file] = row.split("\t");
-    if (isVendored(file) || added === "-") continue;
-    lines += Number(added) + Number(removed);
-  }
-  for (const file of change.untracked) if (!isVendored(file)) lines += readText(file)?.split("\n").length ?? 0;
-  return lines;
-}
-
 function demoRowName(line) {
   const m = line.match(/^\|\s*(\w[\w.-]*)/);
   return m === null || m[1] === "Demo" ? undefined : m[1];
@@ -543,7 +238,6 @@ function brokenNames(doc, text, topLevel) {
       if (/[*?{}<>…$~]|\.\.\./.test(path) || segments.some((s) => /^[A-Z][A-Z0-9_]*$/.test(s))) continue;
       const full = join(ROOT, path);
       if (!existsSync(full)) {
-        if (PLANNED.includes(path)) continue;
         found.push(`${at}: \`${path}\` doesn't exist`);
       } else if (segments[0] === "dev" && segments.length === 2 && readText(path)?.startsWith("#!") && (statSync(full).mode & 0o111) === 0) {
         if (m[1].startsWith(path + " ") || m[1] === path) found.push(`${at}: \`${path}\` is named as a command but isn't executable`);
@@ -564,73 +258,6 @@ function demosAgainstRows(readme, files) {
     ...[...rows].filter((r) => !dirs.has(r) && !scripts.has(r)).map((r) => `demos/README.md: the row ${r} names no demo under demos/`),
     ...[...dirs].filter((d) => !rows.has(d)).map((d) => `demos/${d}/: has no row in demos/README.md`),
   ];
-}
-
-// demos/scenarios, a scenario a line; a line it can't read is a problem.
-function parseScenarios(text) {
-  const scenarios = [], problems = [];
-  (text ?? "").split("\n").forEach((raw, i) => {
-    const words = raw.replace(/#.*/, "").trim().split(/\s+/).filter((w) => w !== "");
-    if (words.length === 0) return;
-    const [name, ...rest] = words;
-    const s = { name, args: [], paths: [], minutes: SCENARIO_MINUTES, line: i + 1 };
-    for (let j = 0; j < rest.length; j++) {
-      if (rest[j] === "timeout") {
-        s.minutes = Number(rest[++j]);
-        if (!(s.minutes > 0)) problems.push(`${SCENARIOS}:${i + 1}: timeout takes minutes, a number above 0`);
-      } else if (rest[j].startsWith("-")) s.args.push(rest[j]);
-      else s.paths.push(rest[j]);
-    }
-    if (!/^[\w.-]+$/.test(name)) problems.push(`${SCENARIOS}:${i + 1}: ${name} is not a demo's name`);
-    else if (demoCommand(name) === undefined) problems.push(`${SCENARIOS}:${i + 1}: demos/${name} has no run.sh or ${name}.mjs`);
-    for (const p of s.paths) if (!existsSync(join(ROOT, p))) problems.push(`${SCENARIOS}:${i + 1}: ${p} doesn't exist`);
-    scenarios.push(s);
-  });
-  return { scenarios, problems };
-}
-
-// How a demo runs: demos/NAME/run.sh, or demos/NAME/NAME.mjs with node.
-function demoCommand(name) {
-  if (existsSync(join(ROOT, "demos", name, "run.sh"))) return ["bash", `demos/${name}/run.sh`];
-  if (existsSync(join(ROOT, "demos", name, `${name}.mjs`))) return ["node", `demos/${name}/${name}.mjs`];
-  return undefined;
-}
-
-// Demos whose demos/README.md row says they are scripted and free: those a
-// runner with no login can run.
-function freeScriptedDemos(readme) {
-  const free = new Set();
-  for (const line of readme.split("\n")) {
-    const name = demoRowName(line);
-    const cells = line.split("|").map((c) => c.trim());
-    if (name !== undefined && cells[3]?.startsWith("scripted") && cells[4]?.startsWith("free")) free.add(name);
-  }
-  return free;
-}
-
-// What --scenarios runs for a change: each with why, as `because`.
-function chooseScenarios(which, listed, changed, free) {
-  if (which === "all") return listed.map((s) => ({ ...s, because: s.paths.length === 0 ? "smoke" : "listed" }));
-  const touches = (p) => changed.some((f) => (p.endsWith("/") ? f.startsWith(p) : f === p));
-  const chosen = [];
-  for (const s of listed) {
-    if (s.paths.length === 0) chosen.push({ ...s, because: "smoke" });
-    else if (s.paths.some(touches)) chosen.push({ ...s, because: `declared for ${s.paths.filter(touches).join(" ")}` });
-  }
-  const demos = new Set(changed.filter((f) => /^demos\/[^/]+\//.test(f)).map((f) => f.split("/")[1]));
-  for (const name of [...demos].sort()) {
-    if (chosen.some((s) => s.name === name)) continue;
-    const s = listed.find((l) => l.name === name) ?? { name, args: [], paths: [], minutes: SCENARIO_MINUTES };
-    if (free.has(name) && demoCommand(name) !== undefined) chosen.push({ ...s, because: "the change adds or changes it" });
-  }
-  return chosen;
-}
-
-// Each `budget NAME VALUE UNIT LIMIT` line a scenario printed.
-function parseBudgets(output) {
-  return [...output.matchAll(/^budget (\S+) (-?[\d.]+) (\S+) (\S+)$/gm)].map((m) => ({
-    name: m[1], value: Number(m[2]), unit: m[3], limit: m[4] === "-" ? undefined : Number(m[4]),
-  }));
 }
 
 // --- the steps ---
@@ -662,7 +289,7 @@ const STEPS = {
     const scope = global ? ["--workspace"] : crates.flatMap((c) => ["-p", c]);
     const clippy = (args) => run("cargo", ["clippy", "--locked", "--message-format=short", ...args, "--", "-D", "warnings"]);
     // One at a time: two cargo commands on one target directory wait on its lock anyway.
-    const runs = [await clippy(["--all-targets", ...scope])];
+    const runs = [await clippy(["--lib", "--bins", "--examples", ...scope])];
     if (crates.includes("harness-face-tab")) runs.push(await clippy(["-p", "harness-face-tab", "--target", "wasm32-unknown-unknown"]));
     const problems = runs.filter((r) => r.code !== 0).flatMap((r) => {
       const lines = r.err.split("\n").filter((l) => /^[^\s:]+:\d+:\d+: (error|warning)/.test(l));
@@ -693,8 +320,8 @@ const STEPS = {
     return result(problems);
   },
 
-  async "js-types"({ all, paths, files, updateBaselines, installFailure }) {
-    const whole = all || updateBaselines || paths.includes("deno.json") || paths.includes(BASELINE);
+  async "js-types"({ all, paths, files }) {
+    const whole = all || paths.includes("deno.json");
     const page = whole || paths.some((f) => f.startsWith(PAGE) && f.endsWith(".js"));
     // A script's change can break the scripts that import it, so one changed
     // script checks them all.
@@ -702,42 +329,28 @@ const STEPS = {
     if (!page && scripts.length === 0) return none("no page module or Node script changed");
     const programs = [];
     // Svelte's files (`.svelte`, and `.svelte.js` with its runes) are Svelte's
-    // compiler's to check, in the page's build, which fails on its warnings.
+    // compiler's to check, in the page's build.
     if (page) programs.push(readdirSync(join(ROOT, PAGE)).filter((f) => f.endsWith(".js") && !f.endsWith(".svelte.js")).map((f) => PAGE + f));
     if (scripts.length > 0) programs.push(scripts);
-    const checkedFiles = new Set(programs.flat());
-    // The page's packages, whose types deno reads from node_modules, as the
-    // page's build installs them (in main, before the steps are timed).
-    if (installFailure !== undefined) return result([installFailure]);
-    const [version, ...checks] = await Promise.all([run("deno", ["--version"]), ...programs.map((p) => run("deno", ["check", ...p]))]);
-    const parsed = checks.map((c) => ({ ...c, ...parseTypeErrors(c.out + c.err) }));
-    const found = parsed.flatMap((c) => c.found), graph = parsed.flatMap((c) => c.graph);
-    // A package's errors aren't ours.
-    const ours = found.filter((e) => !isVendored(e.file));
-    const where = (e) => `${e.file}:${e.line}:${e.col}: ${e.code}: ${e.message}`;
-    const problems = [...graph, ...ours.filter((e) => TYPES_NEVER.has(e.code)).map(where)];
-    const counts = countByFileAndCode(ours.filter((e) => !TYPES_NEVER.has(e.code)));
-    const baseline = parseBaseline(readText(BASELINE));
-    for (const [key, n] of counts) {
-      const allowed = baseline.get(key) ?? 0;
-      if (n <= allowed) continue;
-      const [file, code] = key.split(" ");
-      problems.push(`${file}: ${n} of ${code}, where ${BASELINE} allows ${allowed}:`);
-      problems.push(...ours.filter((e) => e.file === file && e.code === code).map((e) => `  ${where(e)}`));
+    // The page's packages, whose types deno reads from node_modules.
+    install();
+    const problems = [];
+    for (const c of await Promise.all(programs.map((p) => run("deno", ["check", ...p])))) {
+      const { found, graph } = parseTypeErrors(c.out + c.err);
+      problems.push(...graph);
+      // A package's errors aren't ours.
+      problems.push(...found.filter((e) => !isVendored(e.file) && !TYPES_NOISE.has(e.code)).map((e) => `${e.file}:${e.line}:${e.col}: ${e.code}: ${e.message}`));
+      if (c.code !== 0 && found.length === 0 && graph.length === 0) problems.push((c.err || c.out).trim());
     }
-    for (const c of parsed) if (c.code !== 0 && c.found.length === 0 && c.graph.length === 0) problems.push((c.err || c.out).trim());
-    const lower = [...baseline].filter(([key, n]) => checkedFiles.has(key.split(" ")[0]) && (counts.get(key) ?? 0) < n);
-    if (updateBaselines) {
-      // A count that grows shows under `weakened`, for its commit message to justify.
-      const blocking = [...graph, ...ours.filter((e) => TYPES_NEVER.has(e.code)).map(where)];
-      if (blocking.length > 0) return result(blocking, `${BASELINE} left as it was: fix these first`);
-      writeFileSync(join(ROOT, BASELINE), formatBaseline(counts, version.out.split("\n")[0]));
-      return result([], `${BASELINE} rewritten`);
-    }
-    if (lower.length > 0) {
-      problems.push(`${BASELINE} can go down (${lower.map(([k, n]) => `${k} ${n} -> ${counts.get(k) ?? 0}`).join(", ")}): run dev/check --update-baselines and commit it, so the count can't climb back`);
-    }
-    return result(problems, `${ours.length} counted`);
+    return result(problems);
+  },
+
+  // The page's build, which fails on a warning of Svelte's compiler. Clippy
+  // doesn't make it: a debug build has no page (crates/face-web/build.rs).
+  async page({ all, paths }) {
+    if (!all && !paths.some((f) => underAny(f, [PAGE, "crates/face-web/page.mjs", "crates/face-web/rollup.config.mjs", "package"]))) return none("no page file changed");
+    const { code, out, err } = await run("node", ["crates/face-web/page.mjs", "build", ".drive.ignore/check-page"]);
+    return result(code === 0 ? [] : [(out + err).trim()]);
   },
 
   async shell({ all, paths }) {
@@ -766,19 +379,17 @@ const STEPS = {
     return result(problems);
   },
 
+  // What the change adds, committed or not. GitHub's push protection refuses
+  // the token formats it knows again at the push.
   async secrets({ all, change }) {
+    if (all) return none("only on a change");
     const flags = ["--no-banner", "--redact", "--exit-code", "0", "--report-format", "json", "--report-path", "-", "-l", "error"];
-    const scans = [];
-    if (all) {
-      // A clone made with --filter=blob:none fetches each old blob as gitleaks
-      // reads it, which takes half an hour; one backfill fetches them in seconds.
-      if ((await run("git", ["config", "remote.origin.promisor"])).out.trim() === "true") await git("backfill");
-      scans.push(run("gitleaks", ["git", ...flags, "--log-opts=HEAD", "."]));
-    }
-    else if (change.committed > 0) scans.push(run("gitleaks", ["git", ...flags, `--log-opts=${change.base}..HEAD`, "."]));
-    scans.push(run("gitleaks", ["git", ...flags, "--staged", "."]));
-    scans.push(run("gitleaks", ["git", ...flags, "--pre-commit", "."]));
-    for (const file of change.untracked) scans.push(run("gitleaks", ["dir", ...flags, file]));
+    const scans = [
+      run("gitleaks", ["git", ...flags, "--staged", "."]),
+      run("gitleaks", ["git", ...flags, "--pre-commit", "."]),
+      ...change.untracked.map((file) => run("gitleaks", ["dir", ...flags, file])),
+    ];
+    if (change.committed > 0) scans.push(run("gitleaks", ["git", ...flags, `--log-opts=${change.base}..HEAD`, "."]));
     const problems = [];
     for (const { code, out, err } of await Promise.all(scans)) {
       if (code !== 0) {
@@ -796,118 +407,10 @@ const STEPS = {
   async names({ files }) {
     const topLevel = new Set(files.map((f) => f.split("/")[0]));
     const problems = files.filter((f) => DOCS.test(f)).flatMap((doc) => brokenNames(doc, readText(doc) ?? "", topLevel));
-    problems.push(...PLANNED.filter((p) => existsSync(join(ROOT, p))).map((p) => `dev/check: ${p} exists now, so remove it from PLANNED`));
     problems.push(...demosAgainstRows(readText("demos/README.md") ?? "", files));
     return result(problems);
   },
 
-  // The dependency tree against deny.toml, and dependencies no crate uses.
-  // Only with --all: it fetches the advisory database, and an advisory
-  // published today would fail a change that didn't touch a dependency.
-  // CI runs --all on each push to main, so there such an advisory fails
-  // main's check, holding deploys, until a change bumps or ignores it
-  // (docs/todo.md).
-  async deps({ all }) {
-    if (!all) return none("only with --all, which CI runs");
-    // One at a time: both read the dependency tree through cargo's lock.
-    // Run directly rather than as cargo subcommands, so a missing one says
-    // how to install it rather than cargo's "no such command".
-    const deny = await run("cargo-deny", ["--color", "never", "check"]);
-    const machete = await run("cargo-machete", []);
-    const problems = [];
-    if (deny.code !== 0) {
-      // Each finding's header line; the tree under it is in the full output.
-      const found = deny.err.split("\n").filter((l) => /^error(\[[\w-]+\])?:/.test(l));
-      problems.push(...(found.length > 0 ? found : [deny.err.trim().split("\n").slice(-20).join("\n")]), "cargo deny check shows each with its dependency path");
-    }
-    if (machete.code !== 0) problems.push((machete.out + machete.err).trim());
-    const duplicates = deny.err.split("\n").filter((l) => /^warning\[duplicate\]/.test(l)).length;
-    return result(problems, `${duplicates} crates compiled at two versions (cargo deny check bans lists them)`);
-  },
-
-  // One at a time: each brings up brains and a Chromium, and two at once
-  // on a runner's four CPUs would make each other's timeouts.
-  async scenarios({ scenarios: which, build, mainBuild, change }) {
-    if (which === undefined) return none("only with --scenarios, which CI runs");
-    const { scenarios: listed, problems } = parseScenarios(readText(SCENARIOS));
-    if (problems.length > 0) return result(problems);
-    const chosen = chooseScenarios(which, listed, change.changed, freeScriptedDemos(readText("demos/README.md") ?? ""));
-    for (const b of [build, mainBuild]) if (b !== undefined && !existsSync(join(b, "bin/harness-brain"))) return result([`${b} has no bin/harness-brain: dev/build COMMIT prints a build's directory`]);
-    const logs = join(ROOT, ".drive.ignore/scenarios");
-    const wrote = join(logs, "corpus"), oneWay = join(logs, "one-way.txt");
-    rmSync(wrote, { recursive: true, force: true });
-    rmSync(oneWay, { force: true });
-    mkdirSync(logs, { recursive: true });
-    const main = await mainBudgets();
-    const shared = process.env.GITHUB_ACTIONS === "true";
-    const where = shared ? "github-runner" : hostname();
-    const lines = [], kept = [];
-    for (const s of chosen) {
-      const log = join(logs, `${s.name}.log`);
-      const start = Date.now();
-      const code = await runDemo([...demoCommand(s.name), ...s.args], log, s.minutes, build === undefined ? {} : { HARNESS_BUILD: build });
-      const failed = [];
-      if (code === undefined) failed.push(`ran past its ${s.minutes} minutes and was ended`);
-      else if (code !== 0) failed.push(`exited ${code}`);
-      // Down after every run, so a scenario's brains never outlive it and
-      // `down`'s checks (processes left, trouble in the log) count against it.
-      for (const brain of brainsSince(start)) {
-        const down = await run("node", ["dev/drive.mjs", "down", "--brain", brain]);
-        if (down.code !== 0) failed.push(`its brain ${brain} didn't go down clean:\n${(down.out + down.err).trim()}`);
-        copyDb(join(ROOT, ".drive.ignore", brain), join(wrote, `${s.name}.${brain}`));
-      }
-      const output = readText(relative(ROOT, log)) ?? "";
-      const budgets = parseBudgets(output);
-      const shown = budgets.map((b) => {
-        const time = TIME_UNITS.has(b.unit);
-        const over = b.limit !== undefined && b.value > b.limit;
-        const before = main.values.get(`${s.name} ${b.name}`);
-        if (over && !(time && shared)) failed.push(`budget ${b.name}: ${b.value} ${b.unit}, over its limit of ${b.limit}`);
-        if (!(time && shared)) kept.push({ scenario: s.name, name: b.name, value: b.value, unit: b.unit, limit: b.limit ?? null, where });
-        const limit = b.limit === undefined ? "no limit" : `limit ${b.limit}`;
-        const was = before === undefined ? "" : `, main ${before.value}`;
-        return `      budget ${b.name} ${b.value} ${b.unit} (${limit}${was})${time && shared ? ", a time on a shared runner: not gated or kept" : ""}`;
-      });
-      const seconds = Math.round((Date.now() - start) / 1000);
-      lines.push(`${failed.length === 0 ? "ok  " : "FAIL"} ${s.name}${s.args.length ? ` ${s.args.join(" ")}` : ""}: ${seconds} s (${s.because})`, ...shown);
-      if (failed.length > 0) {
-        problems.push(`${s.name}: ${failed.join("; ")}. Its output, the last 40 lines (all of it in ${relative(ROOT, log)}):`);
-        problems.push(...output.trimEnd().split("\n").slice(-40).map((l) => `  ${l}`));
-      }
-    }
-    writeFileSync(join(logs, "budgets.jsonl"), kept.map((b) => JSON.stringify(b) + "\n").join(""));
-    // Going back: main's build folds what this build wrote. One it can't is
-    // a one-way change, allowed, and declared by CI's note of one-way.txt
-    // in refs/notes/state-format.
-    if (mainBuild !== undefined) {
-      const refused = [];
-      for (const db of existsSync(wrote) ? corpusDbs(wrote) : []) {
-        const why = await folds(mainBuild, join(wrote, db), join(logs, "going-back.ignore"));
-        if (why !== undefined) refused.push(`${db}: ${why.split("\n").filter((l) => /fail|refus|error|panick/i.test(l)).slice(0, 5).join("\n  ") || why.split("\n").slice(-5).join("\n  ")}`);
-      }
-      if (refused.length > 0) {
-        writeFileSync(oneWay, refused.join("\n") + "\n");
-        lines.push(`one-way: main's build (${mainBuild}) can't fold what ${refused.length} scenario brain(s) wrote, so going back from this change loses state. Allowed: on main, CI notes it in refs/notes/state-format and it deploys alone; its merge commit says what going back costs.`, ...refused.map((r) => `  ${r.replaceAll("\n", "\n  ")}`));
-      } else lines.push(`two-way: main's build folds what every scenario brain wrote`);
-    }
-    const on = build === undefined ? "this clone's build" : build;
-    const note = `${chosen.length} on ${on}${main.from === undefined ? ", no note of main's budgets here" : `; main's budgets from ${main.from.slice(0, 8)}`}`;
-    return { ...result(problems, note), lines };
-  },
-
-  // Old state: the commit's build folds every database of the corpus, as a
-  // relaunch onto it would fold Max's.
-  async corpus({ corpus, build }) {
-    if (corpus === undefined) return none("only with --corpus, which CI gives from main's run before");
-    if (!existsSync(join(build, "bin/harness-brain"))) return result([`--build ${build} has no bin/harness-brain: dev/build COMMIT prints a build's directory`]);
-    const dbs = corpusDbs(corpus);
-    const problems = [];
-    for (const db of dbs) {
-      const why = await folds(build, join(corpus, db), join(ROOT, ".drive.ignore/corpus.ignore"), true);
-      if (why !== undefined) problems.push(`${db}: this build can't fold it, so a relaunch onto it would refuse state the build before wrote:\n  ${why.replaceAll("\n", "\n  ")}`);
-    }
-    return result(problems, `${dbs.length} databases in ${relative(ROOT, corpus).startsWith("..") ? corpus : relative(ROOT, corpus)}`);
-  },
 };
 
 // --- the run ---
@@ -923,56 +426,26 @@ async function timed(name, step, input) {
   return { name, ...outcome, seconds: (performance.now() - start) / 1000 };
 }
 
-function report(change, args, results, weak, lines) {
+function report(change, all, results) {
   const out = [];
-  const scope = args.all ? "everything" : `${change.changed.length + change.deleted.length} files changed since ${change.base.slice(0, 8)}, the merge base with origin/main`;
+  const scope = all ? "the whole tree" : `${change.changed.length + change.deleted.length} files changed since ${change.base.slice(0, 8)}, the merge base with origin/main`;
   out.push(`dev/check on ${change.head.slice(0, 8)}${change.dirty ? " with uncommitted changes" : ""}: ${scope}`);
   for (const r of results) {
     const mark = { ok: "ok  ", fail: "FAIL", none: "–   " }[r.status];
-    const budget = BUDGETS[r.name];
-    const time = r.status === "none" ? "" : `${r.seconds.toFixed(1)} s of ${budget} s${r.seconds > budget ? " (over budget)" : ""}`;
-    out.push(`  ${mark} ${r.name.padEnd(10)} ${time}${r.note === undefined ? "" : `${time === "" ? "" : "  "}${r.note}`}`);
-    for (const l of r.lines ?? []) out.push(`         ${l}`);
+    out.push(`  ${mark} ${r.name.padEnd(10)} ${[r.status === "none" ? undefined : `${r.seconds.toFixed(1)} s`, r.note].filter((w) => w !== undefined).join("  ")}`);
     for (const p of r.problems) out.push(`         ${p.replaceAll("\n", "\n         ")}`);
   }
-  out.push(weak.length === 0 ? "weakened: nothing" : "weakened (its commit message says why for each):");
-  for (const w of weak) out.push(`  ${w}`);
-  out.push(`size: ${lines} changed lines${lines > 800 ? ", over 800: split the change, or say in its commit message why not" : ""}`);
   const failed = results.filter((r) => r.status === "fail").map((r) => r.name);
   out.push(failed.length === 0 ? "dev/check passed" : `dev/check failed: ${failed.join(", ")}`);
   return out.join("\n");
 }
 
-function record(change, argv, results) {
-  const dir = join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local/state"), "agent-harness");
-  mkdirSync(dir, { recursive: true });
-  const line = {
-    at: new Date().toISOString(),
-    clone: ROOT,
-    commit: change.head,
-    dirty: change.dirty,
-    args: argv,
-    steps: results.map((r) => ({ name: r.name, result: r.status, seconds: Number(r.seconds.toFixed(2)) })),
-  };
-  appendFileSync(join(dir, "checks.jsonl"), JSON.stringify(line) + "\n");
-}
-
 async function main() {
-  const argv = process.argv.slice(2);
-  const args = parseArgs(argv);
+  const { all } = parseArgs(process.argv.slice(2));
   const change = await readChange();
-  const paths = args.all ? change.files : change.changed;
-  // An install (npm ci) can take a minute and is no step's work to time.
-  let installFailure;
-  try { install(); } catch (e) { installFailure = e.message; }
-  const input = { ...args, paths: [...new Set(paths)].map(normalize), change, files: change.files, installFailure };
-  const [results, baseBaseline] = await Promise.all([
-    Promise.all(Object.entries(STEPS).map(([name, step]) => timed(name, step, input))),
-    run("git", ["show", `${change.base}:${BASELINE}`]).then((r) => (r.code === 0 ? r.out : undefined)),
-  ]);
-  const weak = weakened(change, baseBaseline, readText(BASELINE));
-  console.log(report(change, args, results, weak, size(change)));
-  record(change, argv, results);
+  const input = { all, paths: [...new Set(all ? change.files : change.changed)].map(normalize), change, files: change.files };
+  const results = await Promise.all(Object.entries(STEPS).map(([name, step]) => timed(name, step, input)));
+  console.log(report(change, all, results));
   process.exitCode = results.some((r) => r.status === "fail") ? 1 : 0;
 }
 

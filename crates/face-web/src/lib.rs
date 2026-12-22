@@ -1466,7 +1466,7 @@ fn now() -> Timestamp {
 }
 
 /// The page's files, built in: every file in `page/`, by name, as
-/// `build.rs` lists them. [`Wiring::page`] reads them from disk instead.
+/// `build.rs` lists them. A debug build has none. [`Wiring::page`] reads them from disk instead.
 const PAGE: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/page.rs"));
 /// The page's document and its style sheet, joined from these files in this
 /// order, with `{build}` in them the build they make. Its script is the

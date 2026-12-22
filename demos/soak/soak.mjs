@@ -199,10 +199,8 @@
 // idle IO priority and nice 19, with no session bus, over which Chromium
 // would move itself out to app.slice. Only the build before it runs outside the
 // cap, as any `drive.mjs up` builds. Run where something already caps it at
-// a core or less, as the long-run slot does (`dev/long soak -- node
-// demos/soak/soak.mjs --long`), it runs there as it is, its brain in the
-// slice it runs in, on the build `drive.mjs up` takes (dev/long's
-// HARNESS_BUILD). The agents' tool calls would run in their own
+// a core or less, it runs there as it is, its brain in the
+// slice it runs in, on the build `drive.mjs up` takes. The agents' tool calls would run in their own
 // slices in harness.slice, outside the cap, but the soak's agents call no
 // tool except spawn. `--tab`
 // runs no brain or browser, so it runs as it is started.
