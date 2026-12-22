@@ -44,13 +44,22 @@
 //                          bytes the rows outside the answering chat's own
 //                          carry over a turn whose response reports usage,
 //                          less the same turn's without (1000)
-//   cards-heap-left        50 cards, the probe's and five streamers', each
+//   cards-heap-left        50 cards, the probe's, the biggest project's
+//                          first chat's and four streamers', each
 //                          opened by a click on its node (or its link, off
 //                          screen) and closed by Escape (cards.mjs): the JS heap after
 //                          GC, less the same before them (2 MB); the DOM
 //                          nodes counted the same way, reported
 //                          (cards-nodes-left); the painter's workers alive
-//                          once they closed (cards-painter-idle, 0); from
+//                          once they closed (cards-painter-idle, 0); while
+//                          they fly, the moves the page itself made
+//                          (cards-flight-moves, 0) and the most of the map's
+//                          lines one writes (cards-flight-lines, 100 kB);
+//                          those whose words came only once they landed
+//                          (cards-words-landed, half); flights cut short by
+//                          another click that didn't end as one whole card,
+//                          or none (cards-cut-broken, 0), or moved it
+//                          (cards-cut-jumps, 0); from
 //                          click to log drawn, p95, reported (cards-open-ms)
 //   chat-open-bytes        a long chat (longchat.mjs: about 1150 entries
 //                          since its compaction, built before the
@@ -645,7 +654,7 @@ async function quick(browser, t, probe, longest, streamers) {
   budget("usage-tick-bytes", Math.max(0, used - plain), "bytes", 1000);
   // Before the stages that open a card and leave it open.
   console.log("cards opened and closed:");
-  await cards(t.S, await workers(browser, t.S, t.s), [probe, ...chats.filter((c) => c !== probe).slice(-5)], 50, budget);
+  await cards(t.S, await workers(browser, t.S, t.s), [probe, chats[0], ...chats.filter((c) => c !== probe).slice(-4)], 50, budget);
   console.log("a long chat opened and scrolled through:");
   await screenful(t.S, contextBytes(browser, t.s), longest, budget);
   console.log("a turn on the long chat, open:");

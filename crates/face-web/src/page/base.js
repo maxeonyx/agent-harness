@@ -49,6 +49,13 @@ export const getJson = (url, doing, fallback, init) => fetch(url, init)
 export const parse = (s) => { try { return JSON.parse(s); } catch { return undefined; } };
 export const phone = () => matchMedia("(max-width: 760px)").matches;
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+// The next task after a frame: what a flight's click leaves for later is
+// done so, a piece in each frame. In a page the browser draws no frames of,
+// it comes a little later all the same.
+export const nextFrame = () => new Promise((done) => {
+  const late = setTimeout(done, 100);
+  requestAnimationFrame(() => { clearTimeout(late); setTimeout(done); });
+});
 // Exact at either end, so a glide lands on its goal.
 export const lerp = (a, b, e) => (e >= 1 ? b : a + (b - a) * e);
 // The open card's fixed parts in the document, which every area writes into.
