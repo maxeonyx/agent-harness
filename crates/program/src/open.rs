@@ -175,7 +175,7 @@ fn one(name: &str, tools: &[(LimbId, &Tool)]) -> Tool {
         .filter(|(_, t)| t.name != name)
         .filter_map(|(_, t)| {
             let definition: Value = serde_json::from_str(&t.definition).ok()?;
-            Some(format!("\n- {}", definition["description"].as_str()?))
+            Some(definition["description"].as_str()?.to_owned())
         })
         .collect();
     if let (Some(file), []) = (file, &lines[..]) {
@@ -185,11 +185,13 @@ fn one(name: &str, tools: &[(LimbId, &Tool)]) -> Tool {
         Some(file) => serde_json::from_str(&file.definition).unwrap_or_else(|_| bare(name)),
         None => bare(name),
     };
-    let list = lines.concat();
-    definition["input_schema"]["properties"]["path"]["description"] = Value::from(match file {
-        Some(_) => format!("A file (one with a name from this list is `./NAME`), or:{list}"),
-        None => format!("One of:{list}"),
-    });
+    let list = format!("\n- {}", lines.join("\n- "));
+    definition["input_schema"]["properties"]["path"]["description"] =
+        Value::from(match (file, &lines[..]) {
+            (Some(_), _) => format!("A file (`./NAME` for one named as below), or:{list}"),
+            (None, [line]) => line.clone(),
+            (None, _) => format!("One of:{list}"),
+        });
     Tool {
         name: name.into(),
         definition: definition.to_string(),
@@ -338,7 +340,9 @@ pub fn output(
             .collect::<Vec<_>>()
             .join("\n"),
     };
-    let heads = [head].into_iter().chain(others.iter().map(Value::to_string));
+    let heads = [head]
+        .into_iter()
+        .chain(others.iter().map(Value::to_string));
     Ok(Opened::of(heads.collect(), &whole, input))
 }
 

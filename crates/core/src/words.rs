@@ -6,7 +6,7 @@
 //! the record as [`Said`] facts stated by an importer on the limb where the
 //! transcripts are; words said in the harness are already in the record as
 //! the deliveries that carried them. Both fold into one view, so `find`,
-//! `context` and quoting by label (`max-` and the words' digest) cover all
+//! `read` and quoting by label (`max-` and the words' digest) cover all
 //! of it.
 //!
 //! **Identity.** A saying is its words and its time, `(at, words)`: a

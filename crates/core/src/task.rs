@@ -1228,7 +1228,7 @@ pub enum Move {
 /// the agent can tidy up first. What comes without its choosing is what it
 /// may not have dealt with yet: the mandate, and what Max and its owner said
 /// in the turn it is in. His older words come when it picks them, through
-/// `context`, since old words standing in every new context read as news.
+/// `read`, since old words standing in every new context read as news.
 /// Where the harness compacts, the agent never got to pick, so everything
 /// said to it since it last did comes too, with the note it packed then.
 /// Whatever is said again is dated.

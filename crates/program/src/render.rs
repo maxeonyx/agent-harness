@@ -47,9 +47,10 @@ fn when(state: &State, task: &Task, delivered: &Delivered, mid_turn: bool) -> St
     let mut unseen: Vec<_> = state
         .calls()
         .filter_map(|(id, c)| match &c.call.caller {
-            Caller::Agent { task: t, .. } if *t == task.id && c.made.seq.n > seen => {
-                Some((c.made.seq, format!("`{}` (`{}`)", open::whole(&c.call.tool), id.label())))
-            }
+            Caller::Agent { task: t, .. } if *t == task.id && c.made.seq.n > seen => Some((
+                c.made.seq,
+                format!("`{}` (`{}`)", open::whole(&c.call.tool), id.label()),
+            )),
             _ => None,
         })
         .collect();

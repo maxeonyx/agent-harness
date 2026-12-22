@@ -105,7 +105,7 @@ they were last said at and when, and Max's own words under their labels.",
             ),
             opener(
                 CONTEXT,
-                "`max-1c37b28b`, a label of Max's words: those words in full, with when he wrote them, where, and what he was answering.\n\
+                "`max-…`, a label of Max's words: those words in full, with when he wrote them, where, and what he was answering.\n\
 - `chat:NAME`, or a task's or an entry's id: that chat as text, its latest entries up to a page, and where to read on.",
             ),
         ],

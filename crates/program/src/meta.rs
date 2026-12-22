@@ -301,7 +301,7 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
         tool(WAKE, Some("its `why`, once it is due"), wake),
         crate::open::opener(
             OUTPUT,
-            "`call-3fa2c1`, the label of an earlier call of yours or of an agent you started: its whole output.",
+            "`call-…`, the label of an earlier call of yours or of an agent you started: its whole output.",
         ),
     ];
     ToolSet {
@@ -1332,7 +1332,9 @@ pub fn background_call(
     let limb = (context.binding.limb(&tool))
         .ok_or_else(|| crate::open::unrouted(&context.binding, &named, &input.0))?;
     if state.resolve(limb) == Some(brain) && ![SPAWN, RUN].contains(&tool.as_str()) {
-        return Err(format!("this `{named}` cannot run in the background: call it directly"));
+        return Err(format!(
+            "this `{named}` cannot run in the background: call it directly"
+        ));
     }
     let call = Call {
         caller: Caller::Background {

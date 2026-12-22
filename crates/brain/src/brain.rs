@@ -2637,12 +2637,7 @@ fn settle(id: CallId, said: Result<Bytes, String>, batch: &mut Batch) {
 }
 
 /// [`settle`], giving the program that made the call `value`.
-fn settled(
-    id: CallId,
-    said: Result<Bytes, String>,
-    value: Option<Bytes>,
-    batch: &mut Batch,
-) {
+fn settled(id: CallId, said: Result<Bytes, String>, value: Option<Bytes>, batch: &mut Batch) {
     let (model, outcome) = match said {
         Ok(model) => {
             let output = Output {

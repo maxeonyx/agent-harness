@@ -27,8 +27,8 @@ const drive = (command, ...args) =>
 const tool = (name, input = {}) => `tool ${name} ${JSON.stringify(input)}`;
 const before = process.argv[process.argv.indexOf("--before") + 1 || process.argv.length];
 
-let port;
-const get = async (path) => (await fetch(`http://127.0.0.1:${port}${path}`)).json();
+const port = () => readFileSync(join(at, "port"), "utf8").trim();
+const get = async (path) => (await fetch(`http://127.0.0.1:${port()}${path}`)).json();
 const read = async (chat) => (await get(`/context/${chat}?after=`)).entries;
 // What the chat's calls came to, in order.
 const results = async (chat) => (await read(chat)).flatMap((e) => (e.content ? JSON.parse(e.content) : []))
@@ -66,7 +66,6 @@ if (before) {
   old = start("chat", dir, "Begin on the build before.\nsay Begun.");
 }
 drive("up");
-port = readFileSync(join(at, "port"), "utf8").trim();
 
 if (old) {
   const [wrote, back, file, skill] = await say(old, tool("page_write", { body: "# Old" }), tool("page_read"), tool("read", { path: "page" }), tool("skill", { name: "tools" }));
@@ -84,7 +83,8 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
   console.log(`\n== ${role}, ${files ? "in a workspace" : "with none"}`);
   const chat = start(role, where, `${words}\nsay Noted.`);
   for (const t of (await tools(chat)).filter((t) => ["read", "write", "edit"].includes(t.name))) console.log(JSON.stringify(t));
-  const label = (await say(chat, tool("find", { words: "Resene", max_only: true })))[0].match(/max-\w+/)[0];
+  // The oldest of his words that hold it: this search is itself the newest.
+  const label = (await say(chat, tool("find", { words: words, max_only: true })))[0].match(/max-\w+/g).at(-1);
   const [wrote, edited, page, said, other, skill, missing] = await say(
     chat,
     tool("write", { path: "page", content: "# Hull\n\nBlue, blue." }),
@@ -120,5 +120,5 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
   }
   await say(chat, tool("compact_and_continue", { carry: `Packed.\nsay Done. ${tool("read", { path: "page" })} ${tool("read", { path: call })}` }));
 }
-console.log(`\nOpen http://localhost:${port}; end it with: node dev/drive.mjs down --brain open`);
+console.log(`\nOpen http://localhost:${port()}; end it with: node dev/drive.mjs down --brain open`);
 process.exit(failed ? 1 : 0);

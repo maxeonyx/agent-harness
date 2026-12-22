@@ -162,7 +162,7 @@ impl Kin {
 /// close a circle of waits, so it settles at once and says why: the
 /// watcher is inside the watched task's work, or something inside it
 /// watches the watcher, directly or through others. A finished task is
-/// read, with `context`, rather than watched.
+/// read, with `read`, rather than watched.
 ///
 /// **Vision.** "The watch isn't ownership, so the watch just gets told it
 /// was abandoned"; "deadlock prevention by directed acyclic graph" (Max,

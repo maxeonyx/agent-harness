@@ -2893,7 +2893,7 @@ impl State {
     /// Whether `task` has heard Max say `words`: sent to it, given to it as
     /// its mandate, answered to its question, or quoted in its mandate; or
     /// said in another tool, which reaches an agent only by `find` and
-    /// `context`, open to any agent that holds them, as all of his words
+    /// `read`, open to any agent that holds them, as all of his words
     /// are. What it may quote on.
     pub fn heard(&self, task: TaskId, words: ValueId) -> bool {
         self.heard.get(&task).is_some_and(|w| w.contains(&words))

@@ -36,7 +36,7 @@ when you can already say what your next calls are: the same thing over several f
 need only the last one's result, or a lot of output of which you need a little. Only what the program returns or \
 prints comes back to you.\n\n\
 Each function takes its tool's arguments as one object, without `summary`, and is awaited: \
-`const text = await read({{ path: \"a.txt\" }})`. Calls you start together, as with `Promise.all`, run at the same time. \
+`const text = await read({{ path }})`. Calls you start together, as with `Promise.all`, run at the same time. \
 They give:{data}\n\n\
 A call that fails throws, and what the program doesn't catch ends it, stops its other calls and tells you what had run. \
 It has nothing but these functions and the language: no modules, timers or clock. It survives a restart of the harness, \
