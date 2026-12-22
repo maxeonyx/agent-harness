@@ -1,6 +1,6 @@
 import { mount } from "svelte";
 import { $, fail, icon } from "./base.js";
-import { byId, holdOf, view } from "./map.js";
+import { holdOf, view } from "./map.js";
 import { fit, setNewPoint } from "./camera.js";
 import { go, NEW } from "./card.js";
 import { startFind } from "./newchat.js";
@@ -13,22 +13,24 @@ import Usage from "./Usage.svelte";
 // When something newly waits on him and this tab is not in front, the
 // system says so, through the page's service worker (`sw.js`): a phone's
 // browser shows a notification from nowhere else. A click brings the tab
-// forward with that chat open. The browser asks his permission at his first
-// touch of the page.
+// forward with that chat open. One goes once its chat no longer waits on him,
+// wherever he answered it. The browser asks his permission at his first touch
+// of the page.
 let notified = null;
 const worker = navigator.serviceWorker?.register("/page/sw.js").catch((e) => fail("registering the service worker that shows notifications", e));
-navigator.serviceWorker?.addEventListener("message", (e) => { if (byId[e.data?.open]) go(e.data.open); });
+navigator.serviceWorker?.addEventListener("message", (e) => { if (e.data?.open) go(e.data.open); });
 navigator.serviceWorker?.startMessages();
 addEventListener("pointerdown", () => { if (window.Notification?.permission === "default") Notification.requestPermission(); }, { once: true });
 export async function notify(queue) {
   const before = notified;
   notified = new Set(queue.map((q) => q.task));
-  if (!before || !document.hidden || window.Notification?.permission !== "granted") return;
+  if (!before || window.Notification?.permission !== "granted") return;
   const reg = await worker;
+  if (reg && [...before].some((id) => !notified.has(id))) for (const n of await reg.getNotifications()) if (!notified.has(n.tag)) n.close();
+  if (!document.hidden) return;
   for (const q of queue) {
-    const t = byId[q.task];
-    if (before.has(q.task) || !t || !reg) continue;
-    reg.showNotification(t.name, { body: "Your turn", tag: t.id, data: t.id }).catch((e) => fail(`notifying that ${t.name} waits on Max`, e));
+    if (before.has(q.task) || !reg) continue;
+    reg.showNotification(q.name, { body: "Your turn", tag: q.task, data: q.task }).catch((e) => fail(`notifying that ${q.name} waits on Max`, e));
   }
 }
 

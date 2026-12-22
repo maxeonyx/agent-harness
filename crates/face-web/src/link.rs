@@ -8,8 +8,8 @@
 //! step naming it ([`Publisher::answer`]), so a tab that hears no answer
 //! links again. Its rows are cut to it ([`Face::ship`]): a task's detail goes only
 //! to the tab with that task's card open. While Max can't see the tab it is
-//! sent only its standing, so it still learns what became of its records,
-//! and on showing a step of what changed while it was hidden. Live progress
+//! sent only its standing and his queue, so it still learns what became of its
+//! records and can notify him of what newly waits on him, and on showing a step of what changed while it was hidden. Live progress
 //! goes only to a visible tab, for the streams of its open card, each piece
 //! from the byte offset its tab holds. A link that states nothing (a tab on
 //! a build before) is sent every row and every stream, as chunks.
@@ -308,10 +308,14 @@ impl<S: Source> Face<S> {
             .as_ref()
             .is_some_and(|p| Arc::ptr_eq(p, &shown));
         if moved || link.wanted.is_some() {
-            // A tab Max can't see is sent no rows, so none are derived for it.
+            // A tab Max can't see is sent his queue alone, so only that is
+            // derived for it.
             let hidden = link.focus.as_ref().is_some_and(|f| !f.visible);
-            let mut rows = BTreeMap::new();
-            if !hidden {
+            let mut rows;
+            if hidden {
+                let queue = FaceRow::new(&crate::view::queue(&shown.state));
+                rows = BTreeMap::from([(FaceKey::Queue, queue)]);
+            } else {
                 let open = (link.focus.as_ref().filter(|_| link.folds))
                     .map(|focus| shown.folds.reopened(&shown.state, focus));
                 rows = self.unfolded(&shown, open.as_ref());

@@ -137,6 +137,19 @@ pub fn tasks(
     rows
 }
 
+/// Max's queue. It names each task, for a hidden tab holds no row for one
+/// made since it was last seen.
+pub fn queue(state: &State) -> RowValue {
+    let queue = state.queue().into_iter().map(|q| {
+        json!({
+            "task": q.task.to_string(),
+            "name": state.task(q.task).map(|t| &t.name),
+            "since": q.since.0,
+        })
+    });
+    RowValue::Queue(queue.collect())
+}
+
 /// The rows that are no task's: Max's queue, the harness as a whole, the
 /// subscription's use, and his drafts that can still be sent or were held.
 /// `models` are the ones on offer, newest first.
@@ -150,18 +163,7 @@ pub fn chrome(
     models: &[Model],
     source: &str,
 ) -> BTreeMap<FaceKey, RowValue> {
-    let mut rows = BTreeMap::new();
-    let queue: Vec<Value> = state
-        .queue()
-        .iter()
-        .map(|q| {
-            json!({
-                "task": q.task.to_string(),
-                "since": q.since.0,
-            })
-        })
-        .collect();
-    rows.insert(FaceKey::Queue, RowValue::Queue(Value::Array(queue)));
+    let mut rows = BTreeMap::from([(FaceKey::Queue, queue(state))]);
     let roles: Vec<Value> = state
         .roles()
         .map(|r| {

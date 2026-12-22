@@ -293,11 +293,12 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
         Some(Down::Step(step))
     }
 
-    /// What to ship for `view` to a follower that is not reading its rows
-    /// (a tab Max can't see): only its standing, if that changed, so it
-    /// still learns what became of its own records. Its rows wait for the
+    /// What to ship for `view` to a follower that is reading few of its rows
+    /// (a tab Max can't see): its standing, if that changed, so it still
+    /// learns what became of its own records, and what changed of the rows
+    /// `view` has, which are only those it reads. The others wait for the
     /// next [`Publisher::publish`], which ships what differs from those it
-    /// holds. The step is as of the rows it holds where known, and of
+    /// holds. A follower that has said nothing it holds is sent no rows. The step is as of the rows it holds where known, and of
     /// `view` otherwise.
     pub fn stand<L>(&mut self, view: View<K, R, F>) -> Option<Down<K, R, F, L>> {
         let (as_of, since, last) = match &mut self.holds {
@@ -319,12 +320,29 @@ impl<K: Ord + Clone, R: Clone + PartialEq, F: Clone + PartialEq> Publisher<K, R,
                 Some(view.standing)
             }
         };
+        let mut set = Vec::new();
+        for (key, row) in view.rows {
+            let moved = match &mut self.holds {
+                Holds::Shipped(shipped) => {
+                    shipped.rows.insert(key.clone(), row.clone()).as_ref() != Some(&row)
+                }
+                Holds::Claimed(Hold(held), digest) => {
+                    let digest = digest(&row);
+                    held.insert(key.clone(), digest) != Some(digest)
+                }
+                Holds::Unsaid => false,
+            };
+            if moved {
+                set.push((key, row));
+            }
+        }
         let answers = self.answer.take();
-        (standing.is_some() || answers.is_some()).then_some(Down::Step(Step {
+        let ships = standing.is_some() || answers.is_some() || !set.is_empty();
+        ships.then_some(Down::Step(Step {
             as_of,
             since,
             standing,
-            set: Vec::new(),
+            set,
             gone: Vec::new(),
             answers,
         }))

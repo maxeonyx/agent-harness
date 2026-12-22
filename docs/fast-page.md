@@ -203,7 +203,7 @@ At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten a
 | A usage tick on the wire | < 1 KB | V1 | quick |
 | Longest task, anywhere (boot, catch-up, append, update, applying a frame) | reported with its stage from V1; < 50 ms from V4 | V1, V4 | long |
 | Live bytes with no card open | 0 | V2 | quick |
-| A hidden tab | no bytes but pings, no writes; one Step when shown | V2 | quick |
+| A hidden tab | no bytes but pings and a change of his queue; one Step when shown | V2 | quick |
 | A model response, no card open | < 5 KB | V2 | quick |
 | A relink mid-stream; a dropped, duplicated or delayed frame | no text resent; afterwards the rows equal a fresh tab's | V2 | quick |
 | A `Focus` statement with no answer | shown as behind from 1 s; relinked by 5 s | V2 | quick (not yet asserted; T5's Left) |
