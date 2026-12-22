@@ -62,7 +62,7 @@ export const lerp = (a, b, e) => (e >= 1 ? b : a + (b - a) * e);
 // The chat scrolls in `scrollEl`, and its page, below its history, is `leafEl`.
 export const panel = $("#panel"), logEl = $(".log", panel), scrollEl = $(".scroll", panel), leafEl = $(".leaf", panel);
 // How many screens either side of the chat's view count as about to be seen:
-// what lies there gets ready to be (log.js images, ground.js soft veils).
+// what lies there gets ready to be (log.js images).
 export const ahead = 1;
 // Icons, drawn in the colour of the text around them.
 export const ICONS = {

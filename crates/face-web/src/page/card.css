@@ -76,10 +76,10 @@
   .gap { overflow-anchor: none; }
   /* The chat window's ground (ground.js): its task's painting, set as the
      body's background, which holds still while everything in it scrolls.
-     The body is its own group, so the veils blend with the painting alone,
-     and nothing between it and a veil may start another. */
-  #panel > .body { isolation: isolate; background: no-repeat 0 0; }
-  .lane { overflow-x: clip; }
+     The body is its own stacking context, so the veil lies between its
+     background and the text. */
+  #panel > .body { isolation: isolate; }
+  .lane { position: relative; overflow-x: clip; }
   /* A chat's page ends its chat, in the same scroll (sheet.js), and its
      top is a stop going up: the leaf holding it is a snap area that the
      browser must stop on, but only while its top is at or above the
@@ -96,54 +96,55 @@
     .leaf { scroll-margin-bottom: 100vh; animation: stop linear; animation-timeline: view(); animation-range: contain 0% cover 100%; }
   } }
   @keyframes stop { from, to { scroll-snap-align: start; scroll-snap-stop: always; } }
-  /* Each block of text in the window, whatever it is (a turn of the chat, a
-     part of a page), stands on a veil over the painting (theme.js
-     `pageVeil`): a lighten or darken with a colour that keeps every ink the
-     window uses at its bar on every pixel inside the block's box. It changes
-     only the pixels that would break the bar, and only as far as the bar
-     asks. A block needs nothing to get it: its box holds its content, and
-     the space around it is margin, where the painting shows at full
-     strength. Where a narrow gap lets two blocks' eases overlap, their veils
-     add up there: the clamp never past its colour, the soft veil a few
-     percent more than one, and either only ever toward more contrast.
-     The veil spans the window from edge to edge (--veil-l is the column's
-     distance from the window's left). Where the gutters are wide enough to
-     fade across (--veil-g, ground.js), it is full over the column and eases
-     to nothing at the window's edge; on a narrow window it runs off both
-     edges, with no sides. Above and below the block it eases in over a line
-     and a half. Both eases are smoothsteps, so their strength never turns a
-     corner a reader sees as an edge. Under the clamp (::after), the soft
-     veil (::before) keeps the painting's texture (theme.js `veilStyle`). */
-  #panel { --veil: transparent; --veil-blend: normal; }
-  #panel.painted :is(.log > :not(:empty), .sheet > *) { position: relative; --fy: 2.5em; }
-  #panel.painted :is(.log > :not(:empty), .sheet > *)::after,
-  #panel.painted :is(.log > :not(:empty), .sheet > *)::before {
-    content: ""; position: absolute; z-index: -1; pointer-events: none;
-    top: calc(-1 * var(--fy)); bottom: calc(-1 * var(--fy)); left: calc(-1 * var(--veil-l, 0px)); width: var(--win-w, 100%);
-    --fx: calc(var(--veil-g, 0px) - .4em);
+  /* The text in the window, whatever it is (the chat's log, a page), stands
+     on a veil over the painting (theme.js `pageVeil`): a lighten or darken
+     with a colour that keeps every ink the window uses at its bar on every
+     pixel under it. It changes only the pixels that would break the bar, and
+     only as far as the bar asks. Under it a soft veil keeps the painting's
+     texture (theme.js `veilStyle`).
+     What is veiled at a height of the window never changes as the log
+     moves, only where the text begins and ends does. So `.veil > div` is the
+     painting again with its veils laid on it, one picture the browser draws
+     once: it holds still in the scroll (sticky, taking no height), exactly
+     over the body's. And `.veil`, all the scroll holds from edge to edge,
+     moves with the text and shows that picture from a line and a half above
+     its start to a line and a half past its end. The browser moves those two
+     as it scrolls and redraws neither, however long the log and however
+     fast it grows: a veil a block, blended with the painting as each frame
+     was put together, had the GPU take longer over a frame than the frame.
+     Where the gutters are wide enough to fade across (--veil-g), the veils
+     are full over the column and ease to nothing at the window's edge; on a
+     narrow window they run off both edges, with no sides. Both eases are
+     smoothsteps, so their strength never turns a corner a reader sees as an
+     edge. */
+  #panel { --end: 72px; }
+  .pane:has(> .dock[hidden]) { --end: 0px; }
+  .veil { display: none; }
+  #panel.painted > .body, #panel.painted .veil > div { background: var(--ground) no-repeat 0 0 / var(--win-w) var(--win-h); }
+  #panel.painted .pane:not(.loading) .veil {
+    display: block; position: absolute; z-index: -1; top: 0; bottom: calc(-1 * var(--end)); left: 0; width: var(--win-w);
+    overflow: clip; overflow-anchor: none; pointer-events: none; font-size: 16px;
+    --fy: 2.5em; --a: calc(1.4em - var(--fy)); --z: calc(100% - max(0px, var(--end) - var(--fy)));
+    -webkit-mask-image: var(--down); mask-image: var(--down);
+    --down: linear-gradient(transparent var(--a),
+      rgb(0 0 0 / .043) calc(var(--a) + var(--fy) * .125), rgb(0 0 0 / .156) calc(var(--a) + var(--fy) * .25), rgb(0 0 0 / .316) calc(var(--a) + var(--fy) * .375), rgb(0 0 0 / .5) calc(var(--a) + var(--fy) * .5),
+      rgb(0 0 0 / .684) calc(var(--a) + var(--fy) * .625), rgb(0 0 0 / .844) calc(var(--a) + var(--fy) * .75), rgb(0 0 0 / .957) calc(var(--a) + var(--fy) * .875), #000 calc(var(--a) + var(--fy)),
+      #000 calc(var(--z) - var(--fy)), rgb(0 0 0 / .957) calc(var(--z) - var(--fy) * .875), rgb(0 0 0 / .844) calc(var(--z) - var(--fy) * .75), rgb(0 0 0 / .684) calc(var(--z) - var(--fy) * .625),
+      rgb(0 0 0 / .5) calc(var(--z) - var(--fy) * .5), rgb(0 0 0 / .316) calc(var(--z) - var(--fy) * .375), rgb(0 0 0 / .156) calc(var(--z) - var(--fy) * .25), rgb(0 0 0 / .043) calc(var(--z) - var(--fy) * .125), transparent var(--z));
+  }
+  .veil > div { position: sticky; top: 0; height: var(--win-h); margin-bottom: calc(-1 * var(--win-h)); isolation: isolate; }
+  .veil > div::before, .veil > div::after {
+    content: ""; position: absolute; inset: 0;
+    --fx: calc(var(--veil-g) - .4em);
     --across: linear-gradient(90deg, transparent,
       rgb(0 0 0 / .043) calc(var(--fx) * .125), rgb(0 0 0 / .156) calc(var(--fx) * .25), rgb(0 0 0 / .316) calc(var(--fx) * .375), rgb(0 0 0 / .5) calc(var(--fx) * .5),
       rgb(0 0 0 / .684) calc(var(--fx) * .625), rgb(0 0 0 / .844) calc(var(--fx) * .75), rgb(0 0 0 / .957) calc(var(--fx) * .875), #000 var(--fx),
       #000 calc(100% - var(--fx)), rgb(0 0 0 / .957) calc(100% - var(--fx) * .875), rgb(0 0 0 / .844) calc(100% - var(--fx) * .75), rgb(0 0 0 / .684) calc(100% - var(--fx) * .625),
       rgb(0 0 0 / .5) calc(100% - var(--fx) * .5), rgb(0 0 0 / .316) calc(100% - var(--fx) * .375), rgb(0 0 0 / .156) calc(100% - var(--fx) * .25), rgb(0 0 0 / .043) calc(100% - var(--fx) * .125), transparent);
-    --down: linear-gradient(transparent,
-      rgb(0 0 0 / .043) calc(var(--fy) * .125), rgb(0 0 0 / .156) calc(var(--fy) * .25), rgb(0 0 0 / .316) calc(var(--fy) * .375), rgb(0 0 0 / .5) calc(var(--fy) * .5),
-      rgb(0 0 0 / .684) calc(var(--fy) * .625), rgb(0 0 0 / .844) calc(var(--fy) * .75), rgb(0 0 0 / .957) calc(var(--fy) * .875), #000 var(--fy),
-      #000 calc(100% - var(--fy)), rgb(0 0 0 / .957) calc(100% - var(--fy) * .875), rgb(0 0 0 / .844) calc(100% - var(--fy) * .75), rgb(0 0 0 / .684) calc(100% - var(--fy) * .625),
-      rgb(0 0 0 / .5) calc(100% - var(--fy) * .5), rgb(0 0 0 / .316) calc(100% - var(--fy) * .375), rgb(0 0 0 / .156) calc(100% - var(--fy) * .25), rgb(0 0 0 / .043) calc(100% - var(--fy) * .125), transparent);
-    -webkit-mask-image: var(--down), var(--across); -webkit-mask-composite: source-in;
-    mask-image: var(--down), var(--across); mask-composite: intersect;
   }
-  #panel.painted :is(.log > :not(:empty), .sheet > *)::after { background: var(--veil); mix-blend-mode: var(--veil-blend); }
-  /* The soft veil's strength follows its block's place in the window (its
-     view timeline). Each timeline is restyled whenever the log moves, as a
-     batch of its history drawn above does, so one per block of a long log
-     would grow that cost with the log: a block far from the view (`.far`,
-     from ground.js's intersection observers) stops its timeline and stands
-     at full strength, unseen. */
-  #panel.painted :is(.log > :not(:empty), .sheet > *)::before { background: var(--veil-soft, transparent); mix-blend-mode: var(--veil-soft-blend, normal);
-    animation: var(--soft-frames, none) linear both; animation-timeline: view(); animation-range: cover; }
-  #panel.painted :is(.log > :not(:empty), .sheet > *).far::before { animation: none; }
+  .veil > div::before { background: var(--veil-soft); mix-blend-mode: var(--veil-soft-blend);
+    -webkit-mask-image: var(--veil-rows), var(--across); -webkit-mask-composite: source-in; mask-image: var(--veil-rows), var(--across); mask-composite: intersect; }
+  .veil > div::after { background: var(--veil); mix-blend-mode: var(--veil-blend); -webkit-mask-image: var(--across); mask-image: var(--across); }
   /* The log is a whole number of pixels tall. The browser scrolls to the
      end of a scroll only to a whole pixel, so a log that grew by a fraction
      would move what ends the scroll, the page or the log's last line, by
@@ -342,9 +343,8 @@
      tap on the blob is its ball's (`log.js`), and the pointer shows it. */
   #panel { timeline-scope: --chat; }
   .pane > .scroll { scroll-timeline: --chat y; }
-  .end { height: 72px; }
+  .end { height: var(--end); }
   .pane:not(:has(> .dock[hidden])) .log { padding-bottom: 0; }
-  .pane:has(> .dock[hidden]) .end { display: none; }
   .pane > .dock {
     position: absolute; left: 50%; bottom: 0; z-index: 3; display: grid; place-items: center; width: 192px; height: 192px; margin-left: -96px; pointer-events: none;
     transform: translateY(calc(50% - 52px));

@@ -1372,7 +1372,8 @@ export function showKeys() {
       return b;
     }));
   }
-  actions.forEach((a, k) => { keys.children[k].textContent = a.label; });
+  // Written only when it changes: a chat at work comes here at every word.
+  actions.forEach((a, k) => { if (keys.children[k].textContent !== a.label) keys.children[k].textContent = a.label; });
 }
 // Its layer (a GL context) costs ~20 ms on a phone slowed 4x: made while the page idles
 // (Safari has no requestIdleCallback: soon after it starts), not on the first tap.

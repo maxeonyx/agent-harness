@@ -11,7 +11,7 @@
 // - the cover ink: against every pixel of the ground behind the first text's box, at phone
 //   and desktop size, for every identity slot: 7:1 or better for 95% of it, never under 4.5:1;
 // - the art under the text: the painting stays still while the text scrolls over all of
-//   kit.textBox, the box the text covers, and each block's veil flattens there whatever would break
+//   kit.textBox, the box the text covers, and the veil flattens there whatever would break
 //   its ink's bar, in lightness or in colour. Over PAGE_CHANGED of that box flattened misses: the
 //   art is loud where the text runs, and the reader sees a pale band slide over it as he scrolls;
 // - the window as drawn: a sample page (headings, bold, a link, a table, a quote, a task list and
@@ -129,7 +129,7 @@ canvas.ground { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; v
 .thumbs { display: grid; grid-template-columns: repeat(4, 300px); gap: 6px; padding: 6px; background: #888; }
 .thumbs canvas { display: block; width: 300px; height: 200px; }
 </style>
-<section id="panel" class="worn painted"><div class="body"><div class="pane"><div class="scroll"><div class="lane"><div class="log"><article class="sheet">${SAMPLE}</article>${CHAT}</div></div></div></div></div></section>
+<section id="panel" class="worn painted"><div class="body"><div class="pane"><div class="scroll"><div class="lane"><div class="veil"><div></div></div><div class="log"><article class="sheet">${SAMPLE}</article>${CHAT}</div></div><div class="end"></div></div></div></div></section>
 <canvas class="ground"></canvas>
 <script type="module">
 import { load, wear, quietOf, textBox, veilStyle, paintedInks, beyond, pageVeil } from "/page/theme.js";
@@ -147,7 +147,6 @@ const digest = (c) => { const d = c.getContext("2d").getImageData(0, 0, c.width,
 const sheet = document.querySelector(".sheet"), panel = document.querySelector("#panel");
 await wear(panel, theme);
 for (const [k, v] of Object.entries(paintedInks(theme.palette))) panel.style.setProperty(k, v);
-panel.style.setProperty("--win-w", innerWidth + "px");
 // Every line of text in the window now: its box, its colour and the bar it keeps.
 const rgbOf = (c) => c.match(/[\\d.]+/g).slice(0, 3).map(Number);
 window.__lines = (bars) => {
@@ -297,10 +296,8 @@ const COVER = (who, bars) => `(async () => {
   const changed = rows.reduce((s, r) => s + r, 0) / rows.length;
   const same = digest(canvas) === digest(await draw((await paint(job)).blob, new OffscreenCanvas(1, 1)));
   const yours = getComputedStyle(document.documentElement).getPropertyValue("--yours").trim() || "#d4691c";
-  const style = veilStyle({ palette: p, ...r.derived, column, yours, name: "soft" });
-  for (const [k, v] of Object.entries(style.vars)) panel.style.setProperty(k, v);
-  Object.assign(document.querySelector("#panel > .body").style, { backgroundImage: "url(" + URL.createObjectURL(r.blob) + ")", backgroundSize: w + "px " + h + "px" });
-  const frames = document.createElement("style"); frames.textContent = style.frames; document.head.append(frames);
+  const ground = { "--ground": "url(" + URL.createObjectURL(r.blob) + ")", "--win-w": w + "px", "--win-h": h + "px", ...veilStyle({ palette: p, ...r.derived, column, yours }) };
+  for (const [k, v] of Object.entries(ground)) panel.style.setProperty(k, v);
   const lines = window.__lines(${JSON.stringify(bars)});
   const hide = document.createElement("style"); hide.className = "hide-ink";
   hide.textContent = ".log, .log *, .log *::marker { color: transparent !important; -webkit-text-fill-color: transparent !important; text-decoration-color: transparent !important; border-color: transparent !important }";
@@ -309,7 +306,7 @@ const COVER = (who, bars) => `(async () => {
   const s = document.querySelector(".scroll");
   return { script, ms, min: cover5[0], p5: cover5[Math.floor(cover5.length * 0.05)], changed, same, scroll: s.scrollHeight - s.clientHeight, lines: lines.length };
 })()`;
-// In the page: scrolled to y, every line of text in the window, once the soft veils have caught up.
+// In the page: scrolled to y, every line of text in the window.
 const LINES = (y, bars) => `(async () => {
   document.querySelector(".hide-ink").disabled = true;
   document.querySelector(".scroll").scrollTop = ${y};
