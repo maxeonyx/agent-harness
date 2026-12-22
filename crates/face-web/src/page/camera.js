@@ -24,7 +24,7 @@ export let framed = true;  // follows the map's growth until Max moves it himsel
 // detail than it shows fills the memory. The ground's dots are scaled with
 // them, and painted again at their spacing at rest and past 2x.
 let resting = 0, shownK = 1, zooming = false, drawnK = 1, gridAt = 1, camMoves = 0;
-function applyCamera() {
+function applyCamera(cover = coverCheck) {
   // Whole pixels, so the open card's text stays sharp.
   const x = Math.round(cam.x), y = Math.round(cam.y);
   world.style.transform = under.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${cam.k})`;
@@ -47,7 +47,7 @@ function applyCamera() {
   const s = cam.k / gridAt, g = 24 * cam.k;
   grid.style.transform = `translate3d(${Math.round((x % g + g) % g - g)}px, ${Math.round((y % g + g) % g - g)}px, 0) scale(${s})`;
   placeMarks();
-  coverCheck();
+  cover();
   sleepCheck();
   if (!flight) watch();
 }
@@ -428,11 +428,15 @@ export function coverCheck() {
 }
 
 // The card fits the window it is in, a phone's keyboard opening shrinks it,
-// and a new chat's card grows and shrinks with what it holds.
+// and a new chat's card grows and shrinks with what it holds. What it then
+// covers follows a frame later: hiding the bottom bar and docking the corner
+// change sizes the page observes, the reply box's own among them, and changed
+// in the observer they come too late for its frame, which the browser reports
+// as an error.
 addEventListener("resize", () => { reseat(); refresh(); });
-new ResizeObserver(reseat).observe($(".compose", panel));
-function reseat() {
-  if (flight) { flight.landed.then(reseat); return; }
+new ResizeObserver(() => reseat(() => requestAnimationFrame(coverCheck))).observe($(".compose", panel));
+function reseat(cover = coverCheck) {
+  if (flight) { flight.landed.then(() => reseat()); return; }
   const next = openId && seam && seamFor(openId);
   if (!next || (next.W === seam.W && next.H === seam.H)) return;
   const was = cardShown;
@@ -441,7 +445,7 @@ function reseat() {
   sizeCard(seam);
   cardShown = r;
   cam = camFor(r, was && { x: r.x + r.w / 2, y: r.y, sx: cam.x + (was.x + was.w / 2) * cam.k, sy: cam.y + was.y * cam.k });
-  applyCamera();
+  applyCamera(cover);
   refresh();
 }
 
