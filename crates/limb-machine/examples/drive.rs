@@ -112,6 +112,7 @@ fn main() {
                 owner: None,
                 dir: Some(dir.clone()),
                 set: None,
+                backgrounded: None,
             },
         );
         calls.push((*name, id));

@@ -378,6 +378,10 @@ pub enum LimbRow {
     /// that has the tool: instances of a kind (`browser`, `browser:max`)
     /// have the same tools, so the tool's name alone does not say. `None`
     /// from a brain that did not say, or for a caller with no role.
+    ///
+    /// `backgrounded`: the brain's record at which its round stopped waiting
+    /// on it ([`crate::call::CallEvent::Backgrounded`]). Those moved together keep
+    /// their order, and the task's later calls don't wait for them.
     Call {
         call: Call,
         stopping: Option<Timestamp>,
@@ -387,6 +391,8 @@ pub enum LimbRow {
         dir: Option<PathBuf>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         set: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backgrounded: Option<u64>,
     },
     /// Watch these resources: what live contexts embody. Report, as a
     /// [`crate::resource::Change`], each whose version is none of these,
@@ -699,6 +705,9 @@ pub struct Moved {
     /// so the new image doesn't stop it at its old deadline.
     #[serde(default)]
     pub lifted: bool,
+    /// As its row had it ([`LimbRow::Call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backgrounded: Option<u64>,
     /// The descriptors it holds across the exec, such as its command's
     /// output pipe. The new image takes them with the limb's own, and closes
     /// those of a call its set cannot run on, which then settles as failed,

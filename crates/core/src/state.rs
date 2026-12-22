@@ -323,6 +323,12 @@ impl CallRecord {
             .or(self.settled.as_ref())
             .map(|s| &s.outcome)
     }
+
+    /// The record that moved it to the background, the same for every call
+    /// moved with it.
+    fn moved_at(&self) -> Option<u64> {
+        self.backgrounded.map(|m| m.seq.n)
+    }
 }
 
 /// A call's stop under way ([`CallEvent::Stopping`]).
@@ -3108,6 +3114,7 @@ impl State {
                 owner: Some(c.owner),
                 dir,
                 set,
+                backgrounded: c.moved_at(),
             };
             rows.insert(LimbKey::Call(*id), row);
         }
@@ -3879,7 +3886,7 @@ impl State {
             .filter(|c| whole || c.call.tool == RUN)
             .any(|c| {
                 c.settled.is_none()
-                    && (c.backgrounded.is_none() || c.backgrounded == record.backgrounded)
+                    && (c.backgrounded.is_none() || c.moved_at() == record.moved_at())
             })
     }
 

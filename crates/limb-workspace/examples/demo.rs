@@ -609,6 +609,7 @@ impl Brain {
                 owner: None,
                 dir: Some(work(&self.scratch)),
                 set: None,
+                backgrounded: None,
             },
         );
         self.publish();
