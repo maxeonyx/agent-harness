@@ -268,7 +268,7 @@
   .fold.folded:not(.one) > :not(.head):not(.live), .fold.one > .head { display: none; }
   .fold.folded > .head { border-radius: 10px; }
   .fold.one > .row { border-top: 0; }
-  .fold:has(.st.bad) > .head .n { color: var(--red); }
+  .fold:has(.st.bad, .ran > .bad) > .head .n { color: var(--red); }
   .fold .line { display: flex; align-items: baseline; gap: .6em; padding: .4em .8em; cursor: pointer; min-width: 0; }
   .fold .line:hover { background: var(--hover); }
   .fold .tool { flex: none; font: 600 12px var(--mono); color: var(--ink); }
@@ -276,6 +276,13 @@
   .fold .gist { flex: 1 1 0; font: 12px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .fold .st { flex: none; font-size: 12px; color: var(--faint); white-space: nowrap; }
   .fold .st.bad { color: var(--red); }
+  /* How far a program has got; opened, its calls, a block in its row. A press is on the line: what
+     this says is drawn again as it changes, which would lose the click. */
+  .fold .ran { pointer-events: none; flex: none; display: flex; align-items: baseline; gap: .6em; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .fold .ran > .bad { color: var(--red); }
+  .detail > .fold { margin: .5em 0; }
+  .fold > .more { font-size: 12px; color: var(--muted); cursor: default; }
+  .fold > .more:empty { display: none; }
   /* A running call: the blob's gear, turning a tooth at a time (it has six,
      so each step lands where the last began). */
   .fold:has(.st.run) > .head .n::before, .fold .st.run::before { content: ""; display: inline-block; width: .95em; height: .95em; background: var(--ink); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0'/%3E%3C/svg%3E") center / contain no-repeat; animation: tooth .6s infinite; vertical-align: -.15em; }

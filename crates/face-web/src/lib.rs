@@ -51,6 +51,8 @@
 //! is `/context/<task>`. Its mandate is `/mandate/<task>/<value>`, as
 //! text: its row names the value, which an edit of the first message
 //! changes. A call's input is `/input/<call>`: the rows name the call. The
+//! calls a program made are `/calls/<run>`, and one of them whole
+//! `/call/<call>` ([`ran`]). The
 //! rows read no clock: a limit or a cap ships as the instant it lifts, and
 //! the page's clock reads it. What the harness knows of outside things,
 //! which no tab reads, is `/outside`.
@@ -181,6 +183,7 @@ mod find;
 mod http;
 mod link;
 mod live;
+mod ran;
 mod range;
 mod sheet;
 mod view;
@@ -215,6 +218,7 @@ pub use dictation::Dictation;
 use dictation::Socket;
 use http::Body;
 pub use live::{Feed, Running};
+use ran::Ran;
 use range::Range;
 pub use view::{describe, rows};
 
@@ -776,6 +780,12 @@ impl<S: Source> Face<S> {
                         None => http::not_found(&mut stream),
                     };
                 }
+                if let Some(at) = path.strip_prefix("/calls/") {
+                    return self.calls(&mut stream, at, &request);
+                }
+                if let Some(at) = path.strip_prefix("/call/") {
+                    return self.call(&mut stream, at);
+                }
                 // A tab on a build before versions came inline reads them
                 // here on each head move: it is told none, rather than
                 // failing, until it reloads onto this build. Deleted once
@@ -936,7 +946,7 @@ impl<S: Source> Face<S> {
         let first = span.entries.start;
         let served = |id: EntryId, role: Role, content: ValueId| {
             (self.cut).served(id, role, || {
-                Some(by_reference(id, self.source.value(content)?))
+                Some(by_reference(&image_of(id), self.source.value(content)?))
             })
         };
         let mut contents: Vec<Option<Option<bound::Served>>> = vec![None; held.len()];
@@ -1053,7 +1063,7 @@ impl<S: Source> Face<S> {
             Some(bytes) => http::respond(
                 stream,
                 "text/plain; charset=utf-8",
-                by_reference(id, bytes).as_bytes(),
+                by_reference(&image_of(id), bytes).as_bytes(),
                 Body::Output,
             ),
             None => http::not_found(stream),
@@ -1061,13 +1071,19 @@ impl<S: Source> Face<S> {
     }
 
     /// `/picture/VALUE`: a page's picture ([`harness_core::body::Image`]),
-    /// the one image in the value of the call result that showed it.
+    /// the one image in the value of the call result that showed it; and
+    /// `/picture/VALUE/N`, the `N`th of a call's result, as
+    /// [`by_reference`] numbers them.
     fn picture(&self, stream: &mut impl Write, at: &str) -> io::Result<()> {
-        let blocks = (at.parse::<ValueId>().ok())
+        let (value, n) = at.split_once('/').unwrap_or((at, "0"));
+        let Ok(n) = n.parse::<usize>() else {
+            return http::not_found(stream);
+        };
+        let blocks = (value.parse::<ValueId>().ok())
             .and_then(|v| self.source.value(v))
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         match blocks {
-            Some(blocks) => nth_image(stream, blocks, 0),
+            Some(blocks) => nth_image(stream, blocks, n),
             None => http::not_found(stream),
         }
     }
@@ -1139,10 +1155,11 @@ fn json_size(text: &str) -> usize {
 
 /// A message's content as the page reads it: its JSON blocks as text, with
 /// each base64 image's data left out for where the page fetches it
-/// (`url`, `/image/ENTRY/N`), and its `width` and `height`, so the log
-/// keeps an image's room before it comes. An image is most of the bytes of
-/// the context it is in, and every context it is carried into.
-fn by_reference(entry: EntryId, content: Vec<u8>) -> String {
+/// (`url`, `AT/N`, `at` being where its images are served), and its `width`
+/// and `height`, so the log keeps an image's room before it comes. An image
+/// is most of the bytes of the context it is in, and every context it is
+/// carried into.
+fn by_reference(at: &str, content: Vec<u8>) -> String {
     let blocks = content
         .windows(7)
         .any(|w| w == b"\"image\"")
@@ -1158,7 +1175,7 @@ fn by_reference(entry: EntryId, content: Vec<u8>) -> String {
                 source["width"] = width.into();
                 source["height"] = height.into();
             }
-            source["url"] = format!("/image/{entry}/{n}").into();
+            source["url"] = format!("{at}/{n}").into();
             source.as_object_mut().map(|s| s.remove("data"));
         }
         n += 1;
@@ -1166,14 +1183,20 @@ fn by_reference(entry: EntryId, content: Vec<u8>) -> String {
     blocks.to_string()
 }
 
+/// Where the images of an entry's content are served.
+fn image_of(entry: EntryId) -> String {
+    format!("/image/{entry}")
+}
+
 /// Who wrote a run of blocks the harness sent.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Author {
     /// The harness's own words.
     Harness,
     /// A tool's result, or a background call's settlement; `stopped` when
-    /// the call was stopped on request, which is not a failure.
-    Call { stopped: bool },
+    /// the call was stopped on request, which is not a failure; `run`, for a
+    /// program's.
+    Call { stopped: bool, run: Option<Ran> },
     /// The mandate an agent gave the task. A mandate Max gave is his words.
     Mandate,
     /// The brief a spawn's members share.
@@ -1307,6 +1330,7 @@ fn author(state: &State, task: TaskId, from: &Rendered) -> Author {
         Rendered::Call(call) => Author::Call {
             stopped: (state.call(*call).and_then(|r| r.outcome()))
                 .is_some_and(|o| matches!(o, harness_core::call::Outcome::Interrupted { .. })),
+            run: ran::ran(state, *call),
         },
         // A task Max started, an aside or a resume, opens with his words.
         Rendered::Note(Note::Mandate) => match state.task(task) {
@@ -1345,7 +1369,7 @@ fn authors(
                 Author::Max { words, .. } => blocks(*words).len().max(1),
                 _ => 0,
             };
-            (0..n).map(move |i| (author, n - i <= words))
+            (0..n).map(move |i| (author.clone(), n - i <= words))
         });
         for (id, content) in messages {
             let by: Vec<Value> = (0..blocks(content).len())
@@ -1355,7 +1379,12 @@ fn authors(
                         Author::Max { at, .. } if said => json!({"by": "max", "at": at.0}),
                         Author::Max { .. } => json!({"by": "label"}),
                         Author::Harness => json!({"by": "harness"}),
-                        Author::Call { stopped } => json!({"by": "call", "stopped": stopped}),
+                        Author::Call { stopped, run: None } => {
+                            json!({"by": "call", "stopped": stopped})
+                        }
+                        Author::Call { stopped, run } => {
+                            json!({"by": "call", "stopped": stopped, "run": run})
+                        }
                         Author::Mandate => json!({"by": "mandate"}),
                         Author::Brief => json!({"by": "brief"}),
                         Author::Prompt(p) => json!({"by": "prompt", "prompt": format!("{p:?}")}),
