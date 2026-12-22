@@ -213,13 +213,14 @@ function read(events, wrote) {
     if (e.ph === "b") begun.set(id, e); else if (e.ph === "e" && begun.has(id)) { const b = begun.get(id); frames.push({ from: b.ts, to: e.ts, ...(b.args.chrome_frame_reporter ?? b.args.frame_reporter ?? {}) }); begun.delete(id); }
   }
   const within = (a, b) => tops.filter((t) => t.end > a && t.ts < b);
-  const due = frames.filter((f) => f.from >= t0 && f.from < t1);
-  const state = (f) => f.state.replace("STATE_", "");
-  const shown = due.filter((f) => state(f).startsWith("PRESENTED"));
+  // One frame may be reported twice: when the compositor showed it, and when
+  // what the page drew for it followed. It is shown at the first.
+  const due = new Map(), at = (f) => f.state.startsWith("STATE_PRESENTED") ? (f.to - t0) / 1000 : Infinity;
+  for (const f of frames) if (f.from >= t0 && f.from < t1 && f.state !== "STATE_NO_UPDATE_DESIRED") due.set(f.frame_sequence, Math.min(at(f), due.get(f.frame_sequence) ?? Infinity));
+  const shown = [...new Set([...due.values()].filter(Number.isFinite))].sort((a, b) => a - b);
   const longest = (l) => Math.max(0, ...l.map((t) => t.cpu));
   return {
-    first: shown.length ? (Math.min(...shown.map((f) => f.to)) - t0) / 1000 : NaN,
-    due: due.length, dropped: due.filter((f) => state(f) === "DROPPED").length, partial: due.filter((f) => state(f) === "PRESENTED_PARTIAL").length,
+    first: shown[0] ?? NaN, due: due.size, dropped: due.size - shown.length, still: Math.max(0, ...shown.slice(1).map((t, i) => t - shown[i])),
     longest: longest(within(t0, t1)), after: longest(within(t1, t1 + 3e5)), main: within(t0, t1 + 3e5).reduce((s, t) => s + t.cpu, 0), took: (t1 - t0) / 1000,
     built: wrote.entries, wrote: wrote.attributes,
   };
@@ -234,7 +235,7 @@ async function measure(t, fly) {
   const w = await evaluate(t.S, "({ ...wrote, input: window.input })");
   const m = read(events, w);
   for (const k of ["longest", "after", "main"]) m[k] /= slowed;
-  return { ...m, slowed, how, events };
+  return { ...m, slowed, load: load(), how, events };
 }
 
 // How a flight looks: SHOTS moments of it, the clocks slowed, side by side.
@@ -287,9 +288,9 @@ for (const dev of [DESKTOP, PHONE]) {
     if (name === "spawn") { await evaluate(t.S, "M.takeChange({ as_of: window.asOf, set: [], gone: ['task:' + spawned, 'legs:' + spawned] }), D.refresh().then(() => 1)"); await wait(800); }
   }
   for (const [name, ms] of by) {
-    const m = Object.fromEntries(["first", "due", "dropped", "partial", "longest", "after", "main", "took", "built", "wrote", "slowed"].map((k) => [k, med(ms.map((x) => x[k]))]));
+    const m = Object.fromEntries(["first", "due", "dropped", "still", "longest", "after", "main", "took", "built", "wrote", "slowed"].map((k) => [k, med(ms.map((x) => x[k]))]));
     results.push({ device: dev.name, flight: name, how: ms[0].how, ...m, runs: ms });
-    console.log(`  ${name.padEnd(12)} first ${(Number.isNaN(m.first) ? "-" : m.first.toFixed(0)).padStart(4)} ms  dropped ${m.dropped} (${m.partial} in part) of ${m.due}  longest ${m.longest.toFixed(1).padStart(6)} ms, after ${m.after.toFixed(1)}  main ${m.main.toFixed(0).padStart(4)} ms  took ${m.took.toFixed(0)}  built ${m.built}, wrote ${m.wrote}, slowed ${m.slowed.toFixed(1)}x${ms[0].how ? `  (by ${ms[0].how})` : ""}`);
+    console.log(`  ${name.padEnd(12)} first ${(Number.isNaN(m.first) ? "-" : m.first.toFixed(0)).padStart(4)} ms  dropped ${m.dropped} of ${m.due}, still ${m.still.toFixed(0)} ms at most  longest ${m.longest.toFixed(1).padStart(6)} ms, after ${m.after.toFixed(1)}  main ${m.main.toFixed(0).padStart(4)} ms  took ${m.took.toFixed(0)}  built ${m.built}, wrote ${m.wrote}, slowed ${m.slowed.toFixed(1)}x${ms[0].how ? `  (by ${ms[0].how})` : ""}`);
   }
   if (t.errors.length) console.log(`  page errors: ${[...new Set(t.errors)].slice(0, 5).join("; ")}`);
   await t.close();
