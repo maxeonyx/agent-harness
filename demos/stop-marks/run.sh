@@ -31,7 +31,7 @@ row='(() => { const s = [...document.querySelectorAll(".log .fold .st")].at(-1);
 cut='`reply: ${document.querySelector(".log").innerText.includes("Line 3 of 30") ? "kept" : "gone"}`'
 
 echo "== mid-stream: Stop while the reply streams"
-out=$(drive page chat chat "slow 300 long 30" sleep 6000 press Stop sleep 1200 \
+out=$(drive page chat chat "slow 300 long 30" text "Line 3 of 30" press Stop sleep 1200 \
   shot "$at/1-stopped-mid-stream.png" eval "$cut")
 id=$(echo "$out" | sed -n 's/^chat //p')
 check "$out" reply kept
