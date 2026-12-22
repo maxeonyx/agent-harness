@@ -4,10 +4,12 @@
 // against what is already there by per-row contours (Reingold-Tilford over
 // rows). They nest: the one that starts last goes innermost, and of those
 // from one dot the one read first, so an older or longer one passes outside
-// it. Each takes the side where its result crosses fewer of the others,
-// then the side where it sits nearer the line, or, when neither is, the
-// side its life's bag deals it (`bag`). A life that carries on from
-// another's last dot stands right below it.
+// it. Each takes the side where it sits nearer the line, a crossing of its
+// result with another's counting as CROSS further out, or, when neither is
+// nearer, the side its life's bag deals it (`bag`). One whose start or
+// result goes by others stands out as far as they do (`out`), so its line
+// runs out to it and back, and never past it and in again. A life that
+// carries on from another's last dot stands right below it.
 //
 // A line that crosses rows (a child's start, from the dot it grew from to
 // its first dot; its result, down to the life above that reads it, its
@@ -225,7 +227,7 @@ export class Composer {
     const e = this.end(k);
     key.push(e.band ? 1e6 + e.r : e.r, k.reads ? this.code(k, k.reads) : 2e6);
     const at = new Map(k.own.map((v, i) => [v, i]));
-    for (const c of k.kids) key.push(c.serial, c.ver, c.top === BAND ? -1 : c.top - k.top, at.get(c.from), c.reads ? this.code(k, c.reads) : 2e6, c.reads && c.reads.life !== k ? 1 : 0);
+    for (const c of k.kids) key.push(c.serial, c.ver, c.top === BAND ? -1 : c.top - k.top, at.get(c.from), c.reads ? this.code(k, c.reads) : 2e6, c.reads && c.reads.life !== k ? 1 : 0, this.code(k, c.last));
     return key;
   }
 
@@ -293,20 +295,42 @@ export class Composer {
     }
     for (const q of kids) {
       if (q === on) continue;
-      const { c, top, e, away } = q, C = c.memo;
-      const r = A.clear(C[1].contour, top, 1), l = A.clear(C[-1].contour, top, -1);
+      const { c, e, away } = q, r = this.out(A, k, q, 1), l = this.out(A, k, q, -1);
       let cr = 0, cl = 0;
       for (const o of put) if (o.s < e && o.e > e) { if (o.d > 0) cr++; else cl++; }
       // A result for a life further up crosses nothing from the outside if
       // it leaves after this one's does, or from the inside if before.
       if (away) { turns = true; if ((e > gone ? out : -out) > 0) cl++; else cr++; }
-      const d = cr !== cl ? (cr < cl ? r : l) : r < -l - MIN_DX ? r : -l < r - MIN_DX ? l : deal.get(c) > 0 ? r : l;
+      const w = r + cr * CROSS + l - cl * CROSS, d = w < -MIN_DX ? r : w > MIN_DX ? l : deal.get(c) > 0 ? r : l;
       add(q, d, d > 0 ? 1 : -1);
     }
     const head = !k.parent ? null : first.band ? (k.top !== BAND || first.r > 0 ? { band: true, r: first.r - 1 } : null) : first.r > 0 ? { band: false, r: first.r - 1 } : null;
     if (head && head.band && head.r < 0) { head.band = false; head.r = Infinity; }
     const heads = head ? [{ of: k, foot: false, a: k.top === BAND ? { band: true, r: 0 } : { band: false, r: 0 }, b: head }] : [];
     return { contour: A, dx, placed, lanes: [...heads, ...left.reverse(), ...right], turns };
+  }
+
+  // How far across a child of k sits on `side` of what is there already
+  // (`A`): clear of it, and out as far as the rows its start and its result
+  // go by, or as far as they need to run straight past those, if that is
+  // nearer. A wide child stops where it would stick out more than SPARE past
+  // what its line does.
+  out(A, k, { c, top, away }, side) {
+    const C = c.memo[side].contour, near = A.clear(C, top, side);
+    if (c.first.band) return near;
+    let straight = 0, most = 0;
+    // The rows from a line's far end at row a to the child's dot at row b.
+    const by = (a, b) => {
+      for (let r = Math.min(a, b) + 1; r < Math.max(a, b); r++) {
+        const x = A.reach(r, side) + LANE_HALF;
+        if (x > 0) { most = Math.max(most, x); straight = Math.max(straight, (x * (b - a)) / (r - a)); }
+      }
+    };
+    by(top - 1, c.first.rank - k.top);
+    if (c.reads && !away && !c.reads.band) by(c.reads.rank - k.top, c.last.rank - k.top);
+    let wide = 0;
+    for (let r = 0; r < C.K; r++) { wide = Math.max(wide, C.reach(r, side)); most = Math.max(most, A.reach(top + r, side) - LANE_HALF); }
+    return side * Math.max(side * near, Math.min(straight, most, most + LANE_HALF + SPARE - wide));
   }
 
   // Each node's x: its block's, which is its parent's plus its offset;
@@ -352,7 +376,8 @@ const BAND = -1;
 // px apart and lines 6 made it 1.35× wider and 1.14× taller than this.
 const PAD = 3, LINE_HALF = 2, MIN_DX = 8;
 // A line that goes by other blocks takes LANE_HALF either side.
-const LANE_HALF = 3;
+const LANE_HALF = 4;
+const CROSS = 16, SPARE = 10;
 function sameBlock(a, b) {
   return sameContour(a.contour, b.contour) && a.lanes.length === b.lanes.length && a.lanes.every((l, i) => { const m = b.lanes[i]; return l.of === m.of && l.foot === m.foot && l.a.band === m.a.band && l.a.r === m.a.r && l.b.band === m.b.band && l.b.r === m.b.r; });
 }
@@ -409,6 +434,8 @@ class Contour {
     this.tail(a.r, lo, hi);
     if (b.band) for (let r = 0; r <= b.r; r++) this.band(r, lo, hi);
   }
+  // How far row r of the past reaches on `side`.
+  reach(r, side) { return side > 0 ? (r < this.K ? this.R[r] : this.tR) : -(r < this.K ? this.L[r] : this.tL); }
   get open() { return this.tR > -Infinity || this.bL.length > 0; }
   // A line from slot a to slot b, on each row just past what is on its
   // `side`: its x from row a on (`xs`), below the rows filled (`tail`), and
@@ -832,7 +859,7 @@ function taut(order, E, ys) {
   }
   for (const e of E) if (e.kind !== "life" && e.way.length) pull(e, ys);
 }
-const NO_WAY = new Float64Array(0), APART = 10;
+const NO_WAY = new Float64Array(0), APART = 2 * LANE_HALF;
 // The shortest way from a line's upper dot to its lower through its gaps:
 // from each corner on to the furthest row in sight, turning at the gap's
 // edge that closed the view.
