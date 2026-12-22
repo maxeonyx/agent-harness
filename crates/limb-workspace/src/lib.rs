@@ -220,16 +220,20 @@ struct Seen {
     changed: Option<Changed>,
 }
 
-/// When a file last changed, and the name of what changed ([`changed`]).
+/// When a file last changed, and where and by what name ([`changed`]).
 #[derive(Clone)]
 struct Changed {
     at: SystemTime,
     name: String,
+    /// The root of the repository it is in, if it is in one.
+    repo: Option<PathBuf>,
 }
 
 /// A command running, for what it makes ([`makers`]).
 struct Command {
     started: SystemTime,
+    /// Its agent's directory, where it starts.
+    dir: Option<PathBuf>,
     /// Its input, whose words name the files it means to change.
     input: String,
     /// Its caller waits on it: it is not in the background.
@@ -677,6 +681,7 @@ impl Inner {
         }
         let command = Command {
             started,
+            dir: running.dir.and_then(|dir| absolute(dir).ok()),
             input: String::from_utf8_lossy(running.input).into_owned(),
             waited_on: !matches!(written.caller, Caller::Background { .. }),
             knows: (written.expects.iter())
@@ -725,8 +730,18 @@ impl Inner {
     }
 }
 
+impl Command {
+    /// Whether it works in `repo`: it starts there, or names its directory.
+    /// Clones of one repository hold files of the same names, so a file's
+    /// name alone doesn't say whose a change is.
+    fn works_in(&self, repo: &Path) -> bool {
+        self.dir.as_ref().is_some_and(|dir| dir.starts_with(repo))
+            || (repo.file_name()).is_some_and(|name| self.input.contains(&*name.to_string_lossy()))
+    }
+}
+
 /// The commands that made a change `finder`'s rescan found: of those running
-/// at the file's time, the ones that name the file. Commands also change
+/// in the file's repository at its time, the ones that name the file. Commands also change
 /// files they don't name (`git pull`, a script): where none names it, it is
 /// the only one running that an agent waits on, or of several, the finder's
 /// own. A command in the background may run for hours beside other people's
@@ -735,7 +750,10 @@ fn makers(commands: &HashMap<CallId, Command>, finder: CallId, now: &Seen) -> Ve
     let Some(changed) = &now.changed else {
         return Vec::new();
     };
-    let ran = |c: &Command| c.started - COARSE <= changed.at;
+    let ran = |c: &Command| {
+        c.started - COARSE <= changed.at
+            && (changed.repo.as_ref()).is_none_or(|repo| c.works_in(repo))
+    };
     let running: Vec<(CallId, &Command)> = (commands.iter())
         .filter(|(_, c)| ran(c))
         .map(|(id, c)| (*id, c))
@@ -773,6 +791,8 @@ fn changed(path: &Path) -> Option<Changed> {
                 return Some(Changed {
                     at: SystemTime::UNIX_EPOCH + since,
                     name: name.to_string_lossy().into_owned(),
+                    repo: (at.ancestors().find(|dir| dir.join(".git").exists()))
+                        .map(Path::to_path_buf),
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
