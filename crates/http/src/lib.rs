@@ -1,7 +1,12 @@
-//! One HTTP/1.1 exchange over TLS, on a socket a stop cuts: all the HTTP
-//! the provider needs, so that a request is cancellable wherever it is
-//! blocked (connecting, in the handshake, waiting for the first byte,
-//! mid-stream) without a client library that hides its socket.
+//! One HTTP/1.1 exchange: all the HTTP the harness sends, without a client
+//! library that hides its socket. The provider's requests run over TLS on a
+//! socket a stop cuts ([`exchange`]), so one is cancellable wherever it is
+//! blocked: connecting, in the handshake, waiting for the first byte,
+//! mid-stream. Whoever decides for itself what it connects to brings its
+//! own connection ([`over`]).
+//!
+//! It adds nothing its caller did not ask for: it keeps no cookies, follows
+//! no redirect and reads no proxy from the environment.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::Arc;
@@ -17,7 +22,15 @@ const CONNECT: Duration = Duration::from_secs(30);
 /// still sends pings well inside this.
 const IDLE: Duration = Duration::from_secs(300);
 
-type Stream = BufReader<StreamOwned<ClientConnection, Socket>>;
+/// The most bytes of one line, and lines of one head, a server may send.
+const LINE: u64 = 64 << 10;
+const LINES: usize = 1000;
+
+/// What an exchange runs over.
+pub trait Connection: Read + Write + Send {}
+impl<T: Read + Write + Send> Connection for T {}
+
+type Stream = BufReader<Box<dyn Connection>>;
 
 /// A response whose head has arrived; its body is read as it streams.
 pub struct Response {
@@ -54,7 +67,7 @@ impl std::fmt::Display for TrustError {
 
 impl std::error::Error for TrustError {}
 
-/// TLS for every connection to Anthropic: it trusts what the operating
+/// TLS for every connection the harness makes: it trusts what the operating
 /// system's certificate store trusts when this is called.
 pub fn tls() -> Result<Arc<ClientConfig>, TrustError> {
     let found = rustls_native_certs::load_native_certs();
@@ -72,7 +85,7 @@ pub fn tls() -> Result<Arc<ClientConfig>, TrustError> {
     if !found.errors.is_empty() {
         let errors: Vec<String> = found.errors.iter().map(|e| format!("  {e}")).collect();
         return Err(TrustError(format!(
-            "Cannot reach Anthropic: the operating system's certificate store could not \
+            "Cannot reach any server over TLS: the operating system's certificate store could not \
              be read, so the harness cannot tell which servers to trust. {} certificates \
              were read, and these failed:\n{}\n{fix}",
             found.certs.len(),
@@ -83,7 +96,7 @@ pub fn tls() -> Result<Arc<ClientConfig>, TrustError> {
     roots.add_parsable_certificates(found.certs);
     if roots.is_empty() {
         return Err(TrustError(format!(
-            "Cannot reach Anthropic: the operating system's certificate store is missing \
+            "Cannot reach any server over TLS: the operating system's certificate store is missing \
              or holds no certificate, so the harness trusts no server. {fix}"
         )));
     }
@@ -117,11 +130,24 @@ pub fn exchange(
     let socket = Socket::connect(name, port, cancel, CONNECT, IDLE)?;
     let name = ServerName::try_from(name.to_owned()).map_err(io::Error::other)?;
     let connection = ClientConnection::new(Arc::clone(tls), name).map_err(io::Error::other)?;
-    let mut stream = StreamOwned::new(connection, socket);
-    let mut head = format!(
-        "{method} {path} HTTP/1.1\r\nhost: {host}\r\ncontent-length: {}\r\nconnection: close\r\n",
-        body.len()
-    );
+    let stream = Box::new(StreamOwned::new(connection, socket));
+    over(stream, method, host, path, headers, body)
+}
+
+/// [`exchange`], on a connection already made: `host` is what its `host`
+/// header says.
+pub fn over(
+    mut stream: Box<dyn Connection>,
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<Response> {
+    let mut head = format!("{method} {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n");
+    if method != "GET" {
+        head.push_str(&format!("content-length: {}\r\n", body.len()));
+    }
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -131,22 +157,13 @@ pub fn exchange(
     stream.flush()?;
 
     let mut stream = BufReader::new(stream);
-    let status_line = line(&mut stream)?;
-    let status = status_line
-        .split(' ')
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| invalid(format!("not a status line: {status_line:?}")))?;
-    let mut headers = Vec::new();
-    loop {
-        let header = line(&mut stream)?;
-        if header.is_empty() {
-            break;
+    let (status, headers) = loop {
+        let (status, headers) = head_of(&mut stream)?;
+        // An interim head (100, 103) comes before the response's own.
+        if status >= 200 {
+            break (status, headers);
         }
-        if let Some((name, value)) = header.split_once(':') {
-            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
-        }
-    }
+    };
     let header = |name: &str| find(&headers, name).map(str::to_owned);
     let chunked = header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked"));
     let length = header("content-length").and_then(|v| v.parse::<u64>().ok());
@@ -160,6 +177,25 @@ pub fn exchange(
         headers,
         body,
     })
+}
+
+/// A status and the headers under it.
+fn head_of(stream: &mut Stream) -> io::Result<(u16, Vec<(String, String)>)> {
+    let status_line = line(stream)?;
+    let status = (status_line.split(' ').nth(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| invalid(format!("not a status line: {status_line:?}")))?;
+    let mut headers = Vec::new();
+    for _ in 0..LINES {
+        let header = line(stream)?;
+        if header.is_empty() {
+            return Ok((status, headers));
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+        }
+    }
+    Err(invalid(format!("more than {LINES} headers")))
 }
 
 /// A response body, framed as its head said.
@@ -228,13 +264,16 @@ impl Read for Body {
 
 /// One CRLF-terminated line, without its ending.
 fn line(stream: &mut impl BufRead) -> io::Result<String> {
-    let mut line = String::new();
-    if stream.read_line(&mut line)? == 0 {
+    let mut line = Vec::new();
+    stream.take(LINE).read_until(b'\n', &mut line)?;
+    if line.is_empty() {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    let end = line.trim_end_matches(['\r', '\n']).len();
-    line.truncate(end);
-    Ok(line)
+    if line.len() as u64 == LINE {
+        return Err(invalid(format!("a line over {LINE} bytes")));
+    }
+    let line = String::from_utf8_lossy(&line);
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 fn invalid(message: String) -> io::Error {

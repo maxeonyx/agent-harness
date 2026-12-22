@@ -2,7 +2,7 @@
 //! names. What opens each kind of thing is a tool of its own set ([`KINDS`]),
 //! on its own limb: a file is the workspace's, the agent's page the `max`
 //! set's, a chat `history`'s, a skill the config's, an earlier call's output
-//! `meta`'s.
+//! `meta`'s, a web address the `web` set's.
 //!
 //! A root declares one definition made from those its agent's sets offer
 //! ([`declared`]), so it names only the kinds that agent can open. A call is
@@ -28,6 +28,7 @@ use crate::history::{CONTEXT, Read};
 use crate::meta::{OUTPUT, under};
 use crate::page::{PAGE_EDIT, PAGE_READ, PAGE_WRITE};
 use crate::render::{Values, blocks, carried, text};
+use crate::web::FETCH;
 
 const READ: &str = "read";
 const WRITE: &str = "write";
@@ -39,12 +40,13 @@ const SKILL: &str = "skill";
 pub const PAGE: &str = "page";
 
 /// Each tool that opens one kind of thing, and the tool an agent calls for it.
-const KINDS: [(&str, &str); 9] = [
+const KINDS: [(&str, &str); 10] = [
     (READ, READ),
     (PAGE_READ, READ),
     (CONTEXT, READ),
     (OUTPUT, READ),
     (SKILL, READ),
+    (FETCH, READ),
     (WRITE, WRITE),
     (PAGE_WRITE, WRITE),
     (EDIT, EDIT),
@@ -69,7 +71,7 @@ pub fn named<'a>(call: &'a Call, values: Values) -> &'a str {
     }
 }
 
-fn path(input: &[u8]) -> Option<String> {
+pub(crate) fn path(input: &[u8]) -> Option<String> {
     let input: Value = serde_json::from_slice(input).ok()?;
     Some(input["path"].as_str()?.trim().to_owned())
 }
@@ -102,6 +104,7 @@ fn kind(tool: &str, path: &str) -> Option<&'static str> {
         (EDIT, PAGE) => Some(PAGE_EDIT),
         (READ, _) if path.starts_with("skill:") => Some(SKILL),
         (READ, _) if labelled("call-") => Some(OUTPUT),
+        (READ, _) if path.starts_with("https://") || path.starts_with("http://") => Some(FETCH),
         (READ, _)
             if labelled("max-")
                 || path.starts_with("chat:")

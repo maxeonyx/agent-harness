@@ -10,11 +10,11 @@ use harness_core::id::{Timestamp, ValueId};
 use harness_core::model_call::{Ending, ModelCall, Quota, Usage, Window};
 use harness_runtime::{Cancel, Cancelled};
 
-use crate::http::Response;
 use crate::login::{Login, Token};
 use crate::response::Assembly;
 use crate::scripted::{self, SCRIPTED, scripted};
-use crate::{Error, Model, TrustError, http, request};
+use crate::{Error, Model, TrustError, request};
+use harness_http::Response;
 
 const HOST: &str = "api.anthropic.com";
 const PATH: &str = "/v1/messages";
@@ -80,7 +80,7 @@ pub struct Finished {
 impl Client {
     pub fn new(login: Login) -> Result<Client, TrustError> {
         Ok(Client {
-            tls: http::tls()?,
+            tls: harness_http::tls()?,
             login,
             seen: Mutex::default(),
         })
@@ -111,7 +111,8 @@ impl Client {
                 ("content-type", "application/json"),
                 ("user-agent", concat!("harness/", env!("CARGO_PKG_VERSION"))),
             ];
-            http::exchange(&self.tls, method, HOST, path, &headers, body, cancel).map_err(Error::Io)
+            harness_http::exchange(&self.tls, method, HOST, path, &headers, body, cancel)
+                .map_err(Error::Io)
         };
         let token = self.login.token()?;
         let response = send(&token)?;

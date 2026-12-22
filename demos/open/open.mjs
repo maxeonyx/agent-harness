@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // One `read`, one `write` and one `edit`, whatever their `path` names. A chat
-// with a workspace reads a file, its page, Max's words, another chat, a skill
-// and an earlier call; a chat with none reads all but a file, and is told so
-// when it asks for one. Then each does the same from a program. The demo
-// prints the three definitions as each agent has them, and checks what each
-// call came to.
+// with a workspace reads a file, its page, Max's words, another chat, a skill,
+// a web page and an earlier call; a chat with none reads all but a file, and is
+// told so when it asks for one. Then each does the same from a program. Neither
+// can read the brain's own port. A page slow to come is stopped, and another is
+// waited for across a restart. The demo prints the three definitions as each
+// agent has them, and checks what each call came to.
 //
 //   node demos/open/open.mjs [--before DIR]
 //
@@ -12,7 +13,7 @@
 // a chat on that build first: it goes on calling `page_write`, `context` and
 // `skill` on this one, and is given the new tools when it compacts.
 //
-// Free (scripted), about 1 min; it leaves the brain up: end it with
+// Free (scripted), about 2 min, and needs the internet (example.com, httpbin.org); it leaves the brain up: end it with
 // `node dev/drive.mjs down --brain open`.
 
 import { execFileSync } from "node:child_process";
@@ -73,9 +74,11 @@ if (old) {
   check("and page_read", back.includes("# Old"), back);
   check("its read of a file called page is still that file", file.includes("a file called page"), file);
   check("and its skill loads", skill.length > 200, skill);
+  const had = (await tools(old)).map((t) => t.name);
+  check("and it has the web_fetch it was given", had.includes("web_fetch"), had.join(" "));
   await say(old, tool("compact_and_continue", { carry: "say Compacted." }));
   const names = (await tools(old)).map((t) => t.name);
-  check("once it compacts it has the new tools", !names.includes("page_write") && names.includes("read"), names.join(" "));
+  check("once it compacts it has the new tools", !names.includes("page_write") && !names.includes("web_fetch") && names.includes("read"), names.join(" "));
 }
 
 const words = "The hull is Resene Bluey.";
@@ -118,7 +121,27 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
     const [none] = await say(chat, tool("run", { program: 'return await read({ path: "notes.txt" })' }));
     check("a program's read of a file says so too", none.includes("no file tools"), none);
   }
+  const [web, own, coded] = await say(
+    chat,
+    tool("read", { path: "https://example.com/" }),
+    tool("read", { path: `http://127.0.0.1:${port()}/view` }),
+    tool("run", { program: `const page = await read({ path: "https://example.com/" }); let own; try { own = await read({ path: "http://localhost:${port()}/view" }); } catch (e) { own = e.message; } return [page.split("\\n")[0], own];` }),
+  );
+  check("read https://… gives the page, saying whose words it is", web.startsWith("[harness] From https://example.com/.") && web.includes("# Example Domain"), web);
+  check("read of the brain's own port is refused", own.includes("not on the public internet"), own);
+  check("and in a program", coded.includes('"# Example Domain"') && coded.includes("not on the public internet"), coded);
   await say(chat, tool("compact_and_continue", { carry: `Packed.\nsay Done. ${tool("read", { path: "page" })} ${tool("read", { path: call })}` }));
 }
+
+console.log("\n== a page that takes 10 seconds");
+const slow = { tool: "run", input: { program: 'return await read({ path: "https://httpbin.org/delay/10" })' } };
+const chat = start("chat", dir, "Begin.\nsay Begun.");
+const stopped = (await say(chat, `${tool("background", { name: "slow", ...slow })} ${tool("stop", { call: "slow" })}`)).join("\n");
+check("stopped, it ends at once", stopped.includes("Stopp") || stopped.includes("stop"), stopped);
+drive("say", chat, tool("background", { name: "again", ...slow }));
+drive("down");
+drive("up");
+const [came] = (await say(chat, tool("wait", { on: ["again"] }))).slice(-1);
+check("the brain stopped and started while one is fetched, it still comes", came.includes('"url": "https://httpbin.org/delay/10"'), came);
 console.log(`\nOpen http://localhost:${port()}; end it with: node dev/drive.mjs down --brain open`);
 process.exit(failed ? 1 : 0);

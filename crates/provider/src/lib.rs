@@ -72,7 +72,6 @@
 
 mod client;
 pub mod contract;
-mod http;
 pub mod image;
 mod login;
 pub mod request;
@@ -81,7 +80,7 @@ mod scripted;
 mod server_tool;
 
 pub use client::{Client, Counted, Finished, PING, Progress};
-pub use http::{Body, Response, TrustError, exchange, tls};
+pub use harness_http::{Body, Response, TrustError, exchange, tls};
 pub use login::{Login, LoginError, Token};
 pub use request::{IDENTITY, RequestError};
 pub use response::{ToolUse, tool_uses};

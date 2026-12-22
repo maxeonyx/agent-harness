@@ -53,8 +53,6 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use crate::http;
-
 const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const AUTHORIZE: &str = "https://claude.com/cai/oauth/authorize";
 const TOKEN_HOST: &str = "platform.claude.com";
@@ -505,13 +503,13 @@ fn post(body: &Value) -> Result<Value, Refused> {
         why: format!("the claude.ai token endpoint: {why}"),
         rejected: false,
     };
-    let tls = http::tls().map_err(|e| fail(e.0))?;
+    let tls = harness_http::tls().map_err(|e| fail(e.0))?;
     let body = body.to_string();
     let headers = [
         ("content-type", "application/json"),
         ("user-agent", concat!("harness/", env!("CARGO_PKG_VERSION"))),
     ];
-    let mut response = http::exchange(
+    let mut response = harness_http::exchange(
         &tls,
         "POST",
         TOKEN_HOST,
