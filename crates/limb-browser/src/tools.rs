@@ -93,7 +93,7 @@ Max opened himself is his, named by its id in `tabs()`; work in it only when you
   - `.url()`, `.title()`, `.text(selector?)`: the URL, the title, an element's (or the page's) text.\n\
 Each call returns when it is done, so `await` is optional. A script may run for 2 minutes. \
 A result ends with what happened in each tab you used, once the page has settled: what each click, key and field was, the \
-requests the page sent its own site that weren't just reads, dialogs, new tabs, and the text that went and came. Read it instead of \
+requests the page sent its own site that weren't just reads, dialogs, new tabs, and what went from the page and came, new controls with their refs. Read it instead of \
 checking with another call, and `return tab(name).look()` last when you need the page for your next step. \
 Click and type with these, not in `.eval`: a site can tell `el.click()` or a dispatched event from a person's, and many ignore it.\n"
     )
