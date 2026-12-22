@@ -4,6 +4,7 @@
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -452,7 +453,14 @@ impl Brain {
                     quota: None,
                 },
             )),
-            Todo::Dispatch(call) => self.dispatch(call),
+            Todo::Dispatch(call) => {
+                let dispatched = panic::catch_unwind(AssertUnwindSafe(|| self.dispatch(call)));
+                if let Err(panicked) = dispatched {
+                    // Left open, it would end every brain after this one too.
+                    self.fail_call(call, "The harness broke on this call, a bug in it. Don't make the same call again.");
+                    panic::resume_unwind(panicked);
+                }
+            }
             Todo::Unroutable(call) => {
                 let made = self.call(call).clone();
                 let task = made.caller.task().and_then(|t| self.state().task(t));
