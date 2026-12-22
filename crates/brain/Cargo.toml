@@ -12,6 +12,7 @@ harness-limb-workspace = { path = "../limb-workspace" }
 harness-program = { path = "../program" }
 harness-provider = { path = "../provider" }
 harness-runtime = { path = "../runtime" }
+harness-script = { path = "../script" }
 harness-store = { path = "../store" }
 harness-substrate = { path = "../substrate" }
 libc = "0.2"

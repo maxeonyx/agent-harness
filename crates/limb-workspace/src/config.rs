@@ -21,7 +21,7 @@ use std::time::Duration;
 use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::Digest;
-use harness_core::limb::{self, Audience, Instruction, LimbKey, LimbRow, Offer, Tool};
+use harness_core::limb::{self, Audience, Instruction, LimbKey, LimbRow, Offer, TEXT, Tool};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
 use serde::{Deserialize, Serialize};
@@ -536,5 +536,6 @@ fn tool(skills: &[(String, String)]) -> Option<Tool> {
         definition: definition.to_string(),
         audience: Audience::Both,
         held: false,
+        returns: Some(TEXT.into()),
     })
 }

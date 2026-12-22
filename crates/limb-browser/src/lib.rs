@@ -697,6 +697,7 @@ impl Inner {
                         Outcome::Completed(Output {
                             model: report.value(content.to_string().into_bytes()),
                             full: None,
+                            value: None,
                             observes: touched.iter().map(|t| self.observe(t)).collect(),
                         })
                     }
@@ -720,7 +721,7 @@ impl Inner {
         // Called directly, it runs in the background named by its label.
         let (task, name) = match &call.caller {
             Caller::Background { task, name, .. } => (*task, name.clone()),
-            Caller::Agent { task, .. } => (*task, id.label()),
+            Caller::Agent { task, .. } | Caller::Program { task, .. } => (*task, id.label()),
             Caller::Max { .. } => {
                 return report
                     .failed("a tab is an agent's: Max opens his own in the browser")

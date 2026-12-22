@@ -329,6 +329,7 @@ impl Report {
         Output {
             model: self.text(said),
             full: None,
+            value: None,
             observes,
         }
     }

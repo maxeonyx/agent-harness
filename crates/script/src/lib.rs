@@ -5,12 +5,15 @@
 //! agent's JavaScript (the browser limb's `browser` tool, a later sandbox)
 //! decides exactly what it can do by what it hands over, which is the
 //! harness's access control: an environment either holds the limb or does
-//! not.
+//! not. One whose calls are settled from outside, and which can be made
+//! again from the record of them, is a [`program::Program`].
 //!
 //! A script is the body of an async function: it may `await` (the host's
 //! functions return at once, so awaiting them is harmless and habit-proof)
 //! and `return` what it wants back. What it returns, and what it printed
 //! with `console.log`, are JSON.
+
+pub mod program;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -88,16 +91,7 @@ fn eval<'js>(
         globals.set(*name, js).map_err(|e| e.to_string())?;
     }
     let log = Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<Value<'js>>| {
-        let line = args
-            .0
-            .into_iter()
-            .map(|a| match a.as_string() {
-                Some(s) => s.to_string().unwrap_or_default(),
-                None => to_json(&ctx, a).map(|j| j.to_string()).unwrap_or_default(),
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        printed.borrow_mut().push(line);
+        printed.borrow_mut().push(line(&ctx, args));
     })
     .map_err(|e| e.to_string())?;
     let console = rquickjs::Object::new(ctx.clone()).map_err(|e| e.to_string())?;
@@ -110,6 +104,15 @@ fn eval<'js>(
     let promise: Promise = ctx.eval(source).catch(ctx).map_err(caught)?;
     let value: Value = promise.finish().catch(ctx).map_err(caught)?;
     to_json(ctx, value)
+}
+
+/// What `console.log` prints of its arguments.
+fn line<'js>(ctx: &Ctx<'js>, args: Rest<Value<'js>>) -> String {
+    let words = args.0.into_iter().map(|a| match a.as_string() {
+        Some(s) => s.to_string().unwrap_or_default(),
+        None => to_json(ctx, a).map(|j| j.to_string()).unwrap_or_default(),
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 fn to_json<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Json, String> {

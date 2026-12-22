@@ -25,11 +25,12 @@
 //! in the same batch as the `Dispatched`, so a crash leaves both or
 //! neither, and a restart never spawns twice.
 
-use harness_core::call::{Call, Caller, Owner, Until, Wait};
+use harness_core::call::Outcome as CallOutcome;
+use harness_core::call::{Call, Caller, Owner, RUN, Until, Wait};
 use harness_core::context::Rendered;
 use harness_core::delivery::Content;
 use harness_core::id::{CallId, Digest, LimbId, TaskId, Timestamp, ValueId};
-use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
+use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
 use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
@@ -70,7 +71,8 @@ pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
         "All the calls of one response start together, and you get all of their results together, once the last \
 has finished. So no call sees another's result from the same response: a call that needs one goes in your next \
 response. Calls to your workspace or your browser are the exception: each starts once the calls you wrote before it \
-to the same place have ended, so you can write a file and commit it in one response.\n\n\
+to the same place have ended, so you can write a file and commit it in one response. So is `run`: it starts once \
+every call before it has ended, and the calls after it wait for it.\n\n\
 You can start other agents with `spawn`. One call starts a scope: a list of tasks that run at the same time, \
 and its result is each one's result (its last message), once every one of them has finished. Your other calls in \
 the same response run alongside it, and their results wait with its. While they run you wait, so put everything \
@@ -273,16 +275,28 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
         }
     });
     let tools = vec![
-        tool(SPAWN, spawn),
-        tool(COMPACT_AND_CONTINUE, compact_and_continue),
-        tool(COMPACT_AND_REPORT, compact_and_report),
-        tool(ATTACH, attach),
-        tool(BACKGROUND, background),
-        tool(WAIT, wait),
-        tool(MESSAGE, message),
-        tool(STOP, stop),
-        tool(PASS, pass),
-        tool(WAKE, wake),
+        tool(
+            SPAWN,
+            Some(
+                "`[{name, outcome, result}]`, one for each agent, its `outcome` `done`, `failed` or `stopped`",
+            ),
+            spawn,
+        ),
+        tool(COMPACT_AND_CONTINUE, None, compact_and_continue),
+        tool(COMPACT_AND_REPORT, None, compact_and_report),
+        tool(ATTACH, None, attach),
+        tool(BACKGROUND, None, background),
+        tool(
+            WAIT,
+            Some(
+                "`{NAME: {ok, result}}` for each named that has landed. Name what it waits `on`; words don't end it",
+            ),
+            wait,
+        ),
+        tool(MESSAGE, Some(TEXT), message),
+        tool(STOP, Some(TEXT), stop),
+        tool(PASS, Some(TEXT), pass),
+        tool(WAKE, Some("its `why`, once it is due"), wake),
     ];
     ToolSet {
         sight: Default::default(),
@@ -405,12 +419,13 @@ pub(crate) fn dir_field(dir: bool, what: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
 
-fn tool(name: &str, definition: Value) -> Tool {
+fn tool(name: &str, returns: Option<&str>, definition: Value) -> Tool {
     Tool {
         name: name.into(),
         definition: definition.to_string(),
         audience: Audience::Agent,
         held: false,
+        returns: returns.map(str::to_owned),
     }
 }
 
@@ -805,6 +820,47 @@ pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String
         said.push_str(&format!(" Still running: {}.", names(&on)));
     }
     Ok(Waiting::Holds(said))
+}
+
+/// What a program's `wait` for `owner` waits on: what its input names and
+/// still runs, or `None` when enough of it has landed.
+pub fn program_wait(state: &State, owner: &Task, input: &[u8]) -> Result<Option<Wait>, String> {
+    let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
+    if value["on"].as_array().is_none_or(Vec::is_empty) {
+        return Err("in a program, `wait` must name what it waits `on`".into());
+    }
+    let landed = !landed(state, owner, &value).is_empty();
+    Ok(match wait(state, owner, input)? {
+        Waiting::On(wait) if !wait.on.is_empty() && !(landed && wait.until == Until::Any) => {
+            Some(wait)
+        }
+        _ => None,
+    })
+}
+
+/// What a program's `wait` for `owner` gives it: under each name its input
+/// gives that has landed, whether it completed and what it said.
+pub fn program_waited(state: &State, values: Values, owner: &Task, input: &[u8]) -> Value {
+    let value: Value = serde_json::from_slice(input).unwrap_or_default();
+    let given = landed(state, owner, &value)
+        .into_iter()
+        .filter_map(|(name, call)| {
+            let outcome = &state.call(call)?.settled.as_ref()?.outcome;
+            let ok = matches!(outcome, CallOutcome::Completed(_));
+            let result =
+                crate::run::settled(outcome, values).unwrap_or_else(|(said, _)| said.into());
+            Some((name, json!({ "ok": ok, "result": result })))
+        });
+    Value::Object(given.collect())
+}
+
+/// Of the calls a wait's input names, by name, those that have settled.
+fn landed(state: &State, owner: &Task, input: &Value) -> Vec<(String, CallId)> {
+    (input["on"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .filter(|name| named(state, owner, name).is_none())
+        .filter_map(|name| Some((name.to_owned(), settled(state, owner, name)?)))
+        .collect()
 }
 
 /// What a `message` asks for: the task it tells, its words, the Max's words
@@ -1269,7 +1325,7 @@ pub fn background_call(
         .binding
         .limb(&tool)
         .ok_or(format!("you have no tool `{tool}`"))?;
-    if state.resolve(limb) == Some(brain) && tool != SPAWN {
+    if state.resolve(limb) == Some(brain) && ![SPAWN, RUN].contains(&tool.as_str()) {
         return Err(format!("`{tool}` cannot run in the background"));
     }
     let call = Call {

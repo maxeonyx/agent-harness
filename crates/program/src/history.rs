@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use harness_core::context::{Entry, EntryId, Rendered, Role};
 use harness_core::delivery::Content;
 use harness_core::id::{Digest, LimbId, TaskId, Timestamp, ValueId};
-use harness_core::limb::{Audience, Instruction, Tool, ToolSet};
+use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
 use harness_core::outside::Source;
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::State;
@@ -74,6 +74,7 @@ pub fn set(limb: LimbId) -> ToolSet {
         .to_string(),
         audience: Audience::Agent,
         held: false,
+        returns: Some(TEXT.into()),
     };
     ToolSet {
         sight: Default::default(),
