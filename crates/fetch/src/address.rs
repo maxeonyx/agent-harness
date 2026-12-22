@@ -61,7 +61,7 @@ impl Address {
         })
     }
 
-    /// Where a redirect from here to `location` leads.
+    /// Where a redirect or a link from here to `location` leads.
     pub fn join(&self, location: &str) -> Result<Address, String> {
         let location = location.trim();
         let scheme = if self.tls { "https" } else { "http" };
@@ -89,6 +89,16 @@ impl Address {
         Ok(Address {
             path: tidy(&path),
             ..self.clone()
+        })
+    }
+
+    /// What to open to follow a link from here to `href`, with the place in
+    /// that page it names; nothing for what is not a page, as `mailto:` is.
+    pub fn follow(&self, href: &str) -> Option<String> {
+        let to = self.join(href).ok()?;
+        Some(match href.trim().split_once('#') {
+            Some((_, place)) => format!("{to}#{}", escaped(place)),
+            None => to.to_string(),
         })
     }
 
@@ -132,8 +142,7 @@ impl fmt::Display for Address {
     }
 }
 
-/// `path` with its `.` and `..` steps taken, and every byte a request line
-/// can't hold escaped.
+/// `path` with its `.` and `..` steps taken, and [`escaped`].
 fn tidy(path: &str) -> String {
     let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
     let mut steps: Vec<&str> = Vec::new();
@@ -149,14 +158,19 @@ fn tidy(path: &str) -> String {
     if path.ends_with("/.") || path.ends_with("/..") {
         steps.push("");
     }
-    let mut tidy = String::new();
-    for b in format!("/{}{query}", steps.join("/")).bytes() {
+    escaped(&format!("/{}{query}", steps.join("/")))
+}
+
+/// `text` with every byte a request line can't hold escaped.
+fn escaped(text: &str) -> String {
+    let mut escaped = String::new();
+    for b in text.bytes() {
         match b {
-            b'!'..=b'~' if !b"\"<>\\^`{|}".contains(&b) => tidy.push(char::from(b)),
-            _ => tidy.push_str(&format!("%{b:02X}")),
+            b'!'..=b'~' if !b"\"<>\\^`{|}".contains(&b) => escaped.push(char::from(b)),
+            _ => escaped.push_str(&format!("%{b:02X}")),
         }
     }
-    tidy
+    escaped
 }
 
 /// Whether `ip` is one the internet routes to a single machine: every block

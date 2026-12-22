@@ -169,7 +169,7 @@ fn page(asked: &str) -> Result<Page, String> {
             .unwrap_or_default()
             .to_owned();
         let (bytes, mut notes) = body(&mut response).map_err(|e| format!("{address}: {e}"))?;
-        let read = text::text(&kind, &bytes);
+        let read = text::text(&address, &kind, &bytes);
         if !(200..300).contains(&response.status) {
             let said = read.map(|(text, _)| text).unwrap_or_default();
             let said: String = said.chars().take(WHY).collect();
