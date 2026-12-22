@@ -76,7 +76,7 @@
 // background work) blue, waiting on other agents purple, done green (failed red, an
 // agent's or an abandoned one faint), paused grey, stuck red.
 const C = { ink: [20, 20, 19], paper: [250, 249, 245], yours: [212, 105, 28], working: [58, 109, 176], others: [139, 90, 166],
-  green: [79, 138, 85], red: [179, 53, 44], faint: [161, 159, 150], muted: [107, 106, 100] };
+  green: [79, 138, 85], red: [179, 53, 44], faint: [161, 159, 150] };
 const tint = (c, k) => C.paper.map((p, i) => p + (c[i] - p) * k);
 
 // The balls, in field units (a blob's box spans -SPAN..SPAN). Satellites sit
@@ -130,7 +130,7 @@ export const STATES = {
   held:      { active: "model", centre: .32, size: .36, still: true, col: [tint(C.red, .12), C.red, C.red] },
   starting:  { active: null, centre: .4, pace: 1, col: [C.working, C.working, C.paper] },
   loading:   { active: null, centre: .4, bare: true, pace: 1.3, col: [C.faint, C.faint, C.paper] },
-  paused:    { active: "centre", centre: .54, gap: -.15, still: true, bare: true, col: [[233, 229, 217], C.faint, C.muted] },
+  paused:    { active: "centre", centre: .54, gap: -.15, still: true, bare: true, col: [[233, 229, 217], C.faint, C.ink] },
   done:      { active: null, centre: .48, merged: true, still: true, col: [C.green, C.green, C.paper] },
   failed:    { active: null, centre: .48, merged: true, still: true, col: [C.red, C.red, C.paper] },
   ended:     { active: null, centre: .48, merged: true, still: true, col: [C.faint, C.faint, C.paper] },
@@ -1211,12 +1211,8 @@ export function layer(host, px = 1) {
       for (let k = 0; k < 9; k++) inst[b0 + 20 + 4 * (k / 3 | 0) + k % 3] = COL[9 * i + k] / 255;
       inst[b0 + 23] = SPIN[i]; inst[b0 + 27] = GEAR[i];
       inst[b0 + 31] = s.voice === null ? 0 : Math.max(1e-3, ((now - s.heard) / RING_MS) % 1);
-      // The mark: ink on a light blob, paper on a dark one, and in a
-      // hollow one its icons' colour.
-      const light = (COL[9 * i] * .3 + COL[9 * i + 1] * .59 + COL[9 * i + 2] * .11) / 255;
-      const lc = light > .6 ? C.ink : C.paper;
-      for (let k = 0; k < 3; k++) inst[b0 + 32 + k] = (s.hollow ? COL[9 * i + 6 + k] : lc[k]) / 255;
-      inst[b0 + 35] = .92 * show;
+      for (let k = 0; k < 3; k++) inst[b0 + 32 + k] = COL[9 * i + 6 + k] / 255; // the mark, in its icons' colour
+      inst[b0 + 35] = show;
       for (let k = 0; k < DISKS; k++) {
         const t1 = DISK[DISKS * i + (DISKAT[i] + k) % DISKS], age = (now - t1) / DISK_MS; // oldest first
         inst[b0 + 36 + k] = t1 > 0 && age < 1 ? age : -1;

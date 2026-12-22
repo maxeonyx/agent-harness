@@ -8,7 +8,7 @@
 // crates/face-web/src/page/blobs.js (default the merge base with
 // origin/main) and from the working tree's, in each state whose blob
 // differs: waiting on Max (the microphone), streaming with Stop, a tool
-// with Stop and Interrupt, and paused. Columns: main; the working tree
+// with Stop and Interrupt, paused, and held by the provider. Columns: main; the working tree
 // with no mouse; then the mouse on each ball a click acts on, with the
 // walls between their regions drawn (as built), and again without them;
 // and the working tree with the walls drawn whatever the mouse does. The
@@ -53,7 +53,7 @@ const versions = { [MAIN]: git("show", `${base}:${FILE}`), branch: tree, "no wal
 fs.mkdirSync(out, { recursive: true });
 
 // The states whose docked blob differs, and the controls each offers.
-const ROWS = [["max", "On Max", ["max"]], ["streaming", "Streaming", ["max", "stop"]], ["tools", "A tool, words unread", ["max", "stop", "interrupt"]], ["paused", "Paused", ["max"]]];
+const ROWS = [["max", "On Max", ["max"]], ["streaming", "Streaming", ["max", "stop"]], ["tools", "A tool, words unread", ["max", "stop", "interrupt"]], ["paused", "Paused", ["max"]], ["held", "Held", ["max"]]];
 const BALLS = ["centre", "max", "stop", "interrupt"];
 const COLS = [[MAIN, null, "Main"], ["branch", null, "No mouse"], ...BALLS.map((b) => ["branch", b, `Over ${b === "max" ? "the mic" : b}`]),
   ...BALLS.map((b) => ["no walls", b, `Over ${b === "max" ? "the mic" : b}, no walls`]), ["walls always", null, "Walls always"]];
