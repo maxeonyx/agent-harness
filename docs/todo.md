@@ -159,8 +159,6 @@ What the page, the face and the link cost: [fast-page.md](fast-page.md) has the 
 - **What a cut request costs is unmeasured,** and its usage isn't recorded for statistics. Six cut requests cost less than three full ones (15 Dec), so stop and interrupt keep cutting the response.
 - **Is the 1-hour cache TTL worth it?** It cost about 19M input-token equivalents extra last week (0.75x on 25.4M long writes); Max's replies alone save ~3.9M of that. Measure the gaps before agents' wakes that aren't Max's replies (spawns, long tool calls) before changing it.
 - **Dictation recognition hints.** The speech endpoint takes `x-config-keyterms` (comma-separated, at most 1024 characters), which could carry project words like "limb" and "brain". Only `linear16` audio returned text.
-- **An image the harness can't decode is sent as is:** a `read` of a `.png` that is a PNG header and random bytes was refused, `400: messages.1.content.1.image.source.base64.data: At least one of the image dimensions exceed max allowed size: 8000 pixels`, failing the task (`provider/src/image.rs`).
-- **An image over 10 MB of base64 is still sent as is,** and the API refuses it: `provider/src/image.rs` shrinks by dimensions only.
 - **Agent-run tuning.** Tunables as settings with recorded outcomes, so a background agent could tune them by A/B test, compaction instructions included (Max, 2026-08).
 
 ## Docs and dev

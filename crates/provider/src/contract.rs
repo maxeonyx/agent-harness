@@ -1,13 +1,14 @@
 //! What the provider's API is known to refuse: each rule a request must
 //! keep, with the 400 it came from. The request builder keeps them
-//! ([`UNMARKABLE`], [`MAX_BREAKPOINTS`], [`crate::image`], the server tool
-//! uses it leaves out); the scripted model refuses a request that breaks
+//! ([`UNMARKABLE`], [`MAX_BREAKPOINTS`], the blocks [`crate::content`] mends,
+//! the server tool uses it leaves out); the scripted model refuses a request that breaks
 //! one, in the API's words, so every demo checks the requests it drives.
 //! A new 400 seen live adds its rule here, in the PR that fixes it.
 
 use serde_json::Value;
 
-use crate::image::{decoded, dimensions, each_image};
+use crate::content::blank;
+use crate::image::{each_image, fit};
 
 /// The blocks the provider refuses a `cache_control` on: "messages.N.
 /// content.M.thinking.cache_control: Extra inputs are not permitted", which
@@ -19,11 +20,19 @@ pub const UNMARKABLE: [&str; 2] = ["thinking", "redacted_thinking"];
 /// of 4 blocks with cache_control may be provided. Found N."
 pub const MAX_BREAKPOINTS: usize = 4;
 
-/// The most images a request may hold before every one must fit
-/// [`MANY_IMAGES_EDGE`]: a 3600 px image read on Max's home brain stuck its
-/// task, every resend refused (7e1511d).
-const MANY_IMAGES: usize = 20;
-const MANY_IMAGES_EDGE: u32 = 3000;
+/// Whether the API's refusal, `status` and its `message`, is of a context
+/// that is over what one request may hold: more tokens than the model's
+/// window ("prompt is too long: 280039 tokens > 200000 maximum"), more bytes
+/// ("too many total text bytes: 33600057 > 32000000", or a 413), or more
+/// images ("too many images and documents: 601 + 0 > 600").
+pub(crate) fn overflows(status: u16, message: &str) -> bool {
+    let said = |words: &str| message.contains(words);
+    status == 413
+        || status == 400
+            && (said("prompt is too long")
+                || said("too many total text bytes")
+                || said("too many images and documents"))
+}
 
 /// The API's words for the first rule `request` (a request's JSON body)
 /// breaks, or none.
@@ -55,6 +64,9 @@ pub fn refusal(request: &Value) -> Option<String> {
                 return Some(format!(
                     "messages.{i}.content.{j}.{kind}.cache_control: Extra inputs are not permitted"
                 ));
+            }
+            if blank(block) {
+                return Some("messages: text content blocks must be non-empty".into());
             }
         }
     }
@@ -133,21 +145,14 @@ pub fn refusal(request: &Value) -> Option<String> {
         }
     }
 
-    let mut edges = Vec::new();
-    let mut all = Value::Array(messages.to_vec());
-    each_image(&mut all, &mut |source| {
-        edges.push(
-            decoded(source)
-                .and_then(|b| dimensions(&b))
-                .map_or(0, |(w, h)| w.max(h)),
-        );
-    });
-    if edges.len() > MANY_IMAGES
-        && let Some(edge) = edges.iter().find(|e| **e > MANY_IMAGES_EDGE)
-    {
-        return Some(format!(
-            "messages: an image's edge is {edge} px, over the {MANY_IMAGES_EDGE} px allowed in a request of more than {MANY_IMAGES} images"
-        ));
-    }
-    None
+    let mut unfit = None;
+    each_image(
+        &mut Value::Array(messages.to_vec()),
+        &mut |source| match fit(source) {
+            Ok(false) => {}
+            Ok(true) => unfit = Some("it is too large, or not what its media type says".to_owned()),
+            Err(why) => unfit = Some(why),
+        },
+    );
+    unfit.map(|why| format!("Could not process image: {why}"))
 }
