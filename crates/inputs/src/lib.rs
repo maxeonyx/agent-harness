@@ -19,8 +19,9 @@
 //!   of the build running the script, and the compiler's `rustc -vV`;
 //! - this file, and the names asked for.
 //!
-//! Source that reads a file or variable as it compiles ([`READS`]) could
-//! take in what none of those hold, so a package with any is refused.
+//! A path package that could compile in what none of those hold is refused:
+//! one whose source reads a file or variable as it compiles ([`READS`]),
+//! with a build script, or with a target outside its directory.
 //!
 //! It can't see which of the workspace's packages are built with the ones
 //! named, and so which of the features unified onto a dependency are really
@@ -111,11 +112,14 @@ pub fn digest(packages: &[&str]) -> Result<String, String> {
     }
     for (key, (dir, features)) in closure(&metadata, &root, packages)? {
         put(key.as_bytes());
+        put(&features.len().to_le_bytes());
         for feature in features {
             put(feature.as_bytes());
         }
         if let Some(dir) = dir {
-            for (relative, bytes) in files(&dir)? {
+            let files = files(&dir)?;
+            put(&files.len().to_le_bytes());
+            for (relative, bytes) in files {
                 if relative.ends_with(".rs")
                     && let Some(read) = (READS.iter())
                         .find(|read| bytes.windows(read.len()).any(|at| at == read.as_bytes()))
@@ -171,6 +175,16 @@ fn closure(metadata: &Value, root: &Path, packages: &[&str]) -> Result<Closure, 
             let relative = dir
                 .strip_prefix(root)
                 .map_err(|_| format!("{id} is outside the workspace at {}", root.display()))?;
+            for target in array(&package["targets"])? {
+                let at = text(&target["src_path"])?;
+                if array(&target["kind"])?.iter().any(|k| k == "custom-build")
+                    || !Path::new(at).starts_with(&dir)
+                {
+                    return Err(format!(
+                        "{id} is built from {at}, which can take in what this digest does not hold"
+                    ));
+                }
+            }
             (relative.display().to_string(), Some(dir))
         } else {
             (id.to_owned(), None)

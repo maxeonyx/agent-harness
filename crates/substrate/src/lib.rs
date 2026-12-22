@@ -39,8 +39,8 @@
 //!   [`Snapshot`], which costs no more than sharing the state, and writes it
 //!   where and when it likes while the decider goes on. Code that
 //!   folds as the code that wrote it did reopens from the newest and folds
-//!   only the records after it; any other folds every record. [`Open::Refold`] does both and compares them, so
-//!   a rehearsal shows that a seed opens to what the records say.
+//!   only the records after it; any other folds every record.
+//!   [`Open::Refold`] does both and compares them, so a rehearsal shows that a seed opens to what the records say.
 //!
 //! The substrate knows nothing of tasks or calls: a [`Schema`] supplies what
 //! a replica says, how it folds, why a fold refuses, and how long a record

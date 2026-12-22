@@ -25,8 +25,8 @@ const GO_BACK_EVERY: usize = 4_096;
 /// recorded, so a restart, a relaunch onto a new build, and collection
 /// leave the state the same. A reopening by code that folds as the code that
 /// wrote a [`crate::Seed`] did starts from the newest one and folds only the
-/// records after it, which leaves the same state as folding them all ([`Open::Refold`]
-/// shows it).
+/// records after it, which leaves the same state as folding them all
+/// ([`Open::Refold`] shows it).
 ///
 /// **Vision.** One decider per object (the overview's aspect 3), and on
 /// main the brain owns every shared object; a brain that "picks up where it

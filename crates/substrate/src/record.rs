@@ -199,7 +199,8 @@ pub struct Included<R> {
 /// What is never stored is not a durability: it is [`Live`], which has no
 /// time. "Kept until processed" at the decider is not built: a
 /// [`crate::Seed`] holds a folded record's effect, but only for code
-/// that folds as its writer did, and any other refolds the records, so each is kept.
+/// that folds as its writer did, and any other refolds the records, so each
+/// is kept.
 ///
 /// **Vision.** "Never stored, stored until processed, current state
 /// persisted only", declared in band; the database that grows with what
