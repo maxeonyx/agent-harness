@@ -363,7 +363,9 @@ impl Client {
             && header(&format!("{UNIFIED}status")).as_deref() == Some("rejected"))
         .then(|| header(&format!("{UNIFIED}reset"))?.parse::<i64>().ok())
         .flatten()
-        .map(|s| Timestamp(s * 1000));
+        // A reset already past, by a clock that runs ahead, would be sent
+        // again at once, for ever.
+        .map(|s| Timestamp((s * 1000).max(now_ms() + 10_000)));
 
         let mut reader = response.body;
         if status != 200 {
