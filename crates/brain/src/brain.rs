@@ -22,7 +22,7 @@ use harness_core::id::{
 };
 use harness_core::legacy::LimbKind;
 use harness_core::limb::{
-    BROWSER, Defined, Hello, Host, Limb, LimbKey, LimbRow, Offer, Prepared, Reach, ToolSet,
+    BROWSER, Defined, Hello, Host, Limb, LimbKey, LimbRow, Offer, Prepared, Reach, SHELL, ToolSet,
     WORKSPACE, Workdir, kind, normal,
 };
 use harness_core::live::Live;
@@ -2839,7 +2839,8 @@ fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
 }
 
 /// The limb on the brain's machine, as its user, named for the machine,
-/// with the tool sets it offers and their settings: `workspace`; `config`
+/// with the tool sets it offers and their settings: `workspace` and the
+/// `shell` in it; `config`
 /// over Max's config directory, with the skills `skills.txt` beside the
 /// role files names; the sets `offered` (`--browser`, `--offer`), with
 /// `browser` launching Playwright's headless shell unless they name it; and
@@ -2859,7 +2860,11 @@ fn local_limb(
         Some(unit) => serde_json::json!({ "unit": unit }).to_string(),
         None => "{}".to_owned(),
     };
-    let mut offers = vec![offer(WORKSPACE, "{}"), offer("config", &config.to_string())];
+    let mut offers = vec![
+        offer(WORKSPACE, "{}"),
+        offer(SHELL, "{}"),
+        offer("config", &config.to_string()),
+    ];
     if !offered.iter().any(|o| o.set == BROWSER) {
         offers.push(offer(
             BROWSER,

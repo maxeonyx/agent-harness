@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{LimbId, ValueId};
-use crate::limb::Tool;
+use crate::limb::{SHELL, Tool, WORKSPACE};
 use crate::resource::Observation;
 
 pub use crate::id::RoleId;
@@ -97,8 +97,8 @@ pub struct Role {
     /// version applies from each task's next request.
     pub params: ValueId,
     /// The tool sets every agent in it holds, by name, in the order their
-    /// tools are declared: `meta`, `web`, `config`, `workspace`, `browser`,
-    /// `builds`, currently, or an instance of one (`browser:max`, see
+    /// tools are declared: `meta`, `web`, `config`, `workspace`, `shell`,
+    /// `browser`, `builds`, currently, or an instance of one (`browser:max`, see
     /// [`crate::limb::kind`]), at most one of each kind. Whether its agents
     /// work in a directory follows from them ([`Role::directory`]). Never
     /// [`crate::limb::MAX`], which facing Max adds.
@@ -114,9 +114,9 @@ pub struct Role {
 
 impl Role {
     /// Whether its agents always have a working directory: it holds
-    /// [`crate::limb::WORKSPACE`] ([`Directory::Always`]).
+    /// [`WORKSPACE`] or [`SHELL`] ([`Directory::Always`]).
     pub fn works_in_a_directory(&self) -> bool {
-        self.tools.iter().any(|t| t == crate::limb::WORKSPACE)
+        self.tools.iter().any(|t| t == WORKSPACE || t == SHELL)
     }
 
     /// Whether its agents work in a directory, from the tool sets it holds.
@@ -141,8 +141,8 @@ impl Role {
 /// instructions are that directory's.
 ///
 /// **Concept.** The directory is where an agent's files are: for a
-/// [`crate::limb::WORKSPACE`] holder, where its shell and file tools work;
-/// for an agent with a browser and no shell, where what it downloads lands,
+/// [`WORKSPACE`] or [`SHELL`] holder, where its file tools and its shell
+/// work; for an agent with a browser and neither, where what it downloads lands,
 /// so the agent that started it can read the file there. Max's first case
 /// (1 Dec): his financial planning chat starts a browser agent in Kibra's
 /// profile to export her ChatGPT data, and needs the zip in its own
@@ -153,7 +153,7 @@ impl Role {
 /// downloads without a shell or file tools, which it does not need.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Directory {
-    /// It holds a shell and files there: given its parent's directory, or
+    /// It works on files there, or has a shell there: given its parent's directory, or
     /// the one its spawn names, and it must have one.
     Always,
     /// It keeps files there but has no shell or file tools: given its

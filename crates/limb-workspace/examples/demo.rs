@@ -22,7 +22,7 @@ use harness_core::fact::{Batch, Fact, Refusal};
 use harness_core::id::{CallId, EventId, LimbId, TaskId, Time, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{
     Defined, Description, Host, Limb, LimbDown, LimbKey, LimbRow, LimbUp, Offer, Prepared,
-    WORKSPACE,
+    SHELL, WORKSPACE,
 };
 use harness_core::live::Live;
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
@@ -64,17 +64,16 @@ fn main() {
 
     title("The tools, as a context's root declares them");
     let description = brain.description.clone().expect("described");
-    let set = &description.sets[0];
-    for tool in &set.tools {
+    for tool in description.sets.iter().flat_map(|s| &s.tools) {
         let definition: Value = serde_json::from_str(&tool.definition).unwrap();
         let required = &definition["input_schema"]["required"];
         println!("  {:<6} required={required}", tool.name);
     }
     println!(
         "\n  bash, exactly as rendered into the root:\n  {}",
-        set.tools[0].definition
+        description.set(SHELL).expect("a shell").tools[0].definition
     );
-    let text = &set.instructions[0].text;
+    let text = &description.set(WORKSPACE).expect("files").instructions[0].text;
     println!(
         "\n  the instructions beside them begin: {:?} ...",
         &text[..text.find(". ").unwrap() + 1]

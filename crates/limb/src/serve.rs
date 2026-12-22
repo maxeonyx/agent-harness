@@ -402,6 +402,10 @@ fn arrive(limb: LimbId, file: &Path) -> Result<(State, File, UnixListener, Arriv
 pub fn check(sets: &'static [Kind], file: &Path) -> Result<ExitCode, String> {
     let carried = read_carried(file)?;
     for CarriedSet { offer, state } in &carried.sets {
+        // Part of another, which an older build could not open.
+        if harness_core::limb::part_of(&offer.set).is_some() {
+            continue;
+        }
         let kind = harness_core::limb::kind(&offer.set);
         let Some(known) = sets.iter().find(|k| k.name == kind) else {
             return Err(format!("this build has no tool set `{}`", offer.set));

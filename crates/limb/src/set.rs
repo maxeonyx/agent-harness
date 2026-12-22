@@ -28,6 +28,11 @@ pub trait ToolSet: Send + Sync {
     /// tools it last described.
     fn describe(&self) -> limb::ToolSet;
 
+    /// The sets it runs besides its own ([`limb::part_of`] it).
+    fn parts(&self) -> Vec<limb::ToolSet> {
+        Vec::new()
+    }
+
     /// Take a new version of its offer's settings, which may still be
     /// those it has.
     fn define(&self, _config: &str) -> Result<(), String> {

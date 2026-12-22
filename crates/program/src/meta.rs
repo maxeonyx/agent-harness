@@ -162,7 +162,7 @@ evidence (the log line, the command's output), name its label rather than retell
 of an agent you started.",
     );
     said.push_str(
-        "\n\nGive `bash`, `run` or `spawn` a `background` name and it returns at once, while the work goes on. Say what you \
+        "\n\nWhere a tool takes a `background` name, give one and the call returns at once, while the work goes on. Say what you \
 are starting. When you have nothing to do until it lands, `wait`: each result comes whole and is given you only there. \
 Never `sleep` on your own work. A result that lands while you are not waiting reaches you as a message, and starts a new \
 turn if yours has ended. Words, Max's or another agent's message, end a wait, saying what still runs.\n\n\
@@ -181,7 +181,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
     let carry = json!({ "type": "string", "description": "Your note to yourself: what only you know, and no call can fetch. Left out, nothing is compacted, and you are told how to pack." });
     let mut continues = json!({ "carry": carry });
     if dir {
-        continues["dir"] = json!({ "type": "string", "description": "Move to this directory: your new context starts there, with its instructions, and your shell and files work there from then on. Relative to yours, absolute, or `~/…`; made if it does not exist." });
+        continues["dir"] = json!({ "type": "string", "description": "Move to this directory: your new context starts there, with its instructions, and your tools work there from then on. Relative to yours, absolute, or `~/…`; made if it does not exist." });
     }
     let compact_and_continue = json!({
         "name": COMPACT_AND_CONTINUE,
@@ -416,9 +416,9 @@ pub(crate) fn effort(value: &Value) -> Result<Option<Effort>, String> {
 pub(crate) fn dir_field(dir: bool, what: &str) -> Value {
     let description = match dir {
         true => format!(
-            "{what}: relative to your directory, absolute, or `~/…`. Default: your directory."
+            "{what}: relative to your directory, absolute, or `~/…`. Default: your directory. Made if it doesn't exist."
         ),
-        false => format!("{what}: absolute, or `~/…`."),
+        false => format!("{what}: absolute, or `~/…`. Made if it doesn't exist."),
     };
     json!({ "type": "string", "description": description })
 }
