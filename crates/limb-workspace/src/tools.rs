@@ -49,7 +49,7 @@ To keep a server running across calls, run its command in the background, if you
 Stop a process by its PID (`kill <pid>`) rather than by name with `pkill`, and keep track of PIDs rather than searching with `pgrep`: \
 a name or pattern also matches other agents' processes.
 
-`bash` output up to 8 KiB is shown whole. Longer output is cut to a view: its first and last 30 lines, with markers naming the lines each gap hides, and its longest lines cut to fit about 16 KiB; binary output is not shown. \
+`bash` output up to 16 KiB is shown whole. Longer output is cut to a view: its first and last 30 lines, with markers naming the lines each gap hides, and its longest lines shortened; binary output is not shown. \
 When anything is cut, the view ends by naming a file that holds the whole output: `read` that file, or search it with `bash`, rather than running the command again. \
 `bash` takes an optional `grep` pattern: lines matching it in the middle are shown too, with a little context, and a cut line keeps the part around its match; name what you look for (errors, a test's name) when the output may be long. \
 To find lines in files, search them with `bash`; to change a file, use `edit` rather than scripting it.";
@@ -60,12 +60,12 @@ pub fn bash() -> Tool {
         "bash",
         "`{output, exitCode}`, the output whole, stdout and stderr together. An exit code other than 0 throws, with both on the error; `pipefail` is on",
         "Run a bash command in your working directory, with stdin closed and stdout and stderr merged. \
-         Ends with the exit code. Output over 8 KiB is cut to its first and last lines plus the lines matching `grep`; \
+         Ends with the exit code. Output over 16 KiB is cut to its first and last lines plus the lines matching `grep`; \
          the whole of it is kept in a file the result names.",
         json!({
             "command": { "type": "string", "description": "The command, run with `bash -c`." },
             "grep": { "type": "string", "description": "A regular expression for the lines worth seeing from the middle of long output, besides its head and tail: errors, a test's name." },
-            "timeout_ms": { "type": "integer", "description": "Stop the command after this long. Default 120000, at most 600000. A command run in `background` has no time limit unless it sets one, and may set any." },
+            "timeout_ms": { "type": "integer", "description": "Stop the command after this long. Default 120000; none in `background`." },
             "background": { "type": "string", "description": BACKGROUND_SAYS }
         }),
         &["command"],

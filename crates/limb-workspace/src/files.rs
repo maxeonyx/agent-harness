@@ -20,10 +20,9 @@ use harness_limb::{Ran, Report, Running, lock};
 use crate::record::replace;
 use crate::shell::{self, Ended, Watched};
 use crate::trunc::{Truncated, Truncator};
-use crate::{Inner, canonical};
+use crate::{Inner, absolute, canonical};
 
 const DEFAULT_TIMEOUT: u64 = 120_000;
-const MAX_TIMEOUT: u64 = 600_000;
 
 #[derive(Deserialize)]
 struct Bash {
@@ -118,20 +117,9 @@ impl Inner {
         // A time limit is for whoever waits on the result, and nobody waits
         // on a background call: it has none unless it sets one.
         let background = matches!(running.call.caller, Caller::Background { .. });
-        // A program's may be as long as it says, since it may itself run in
-        // the background.
-        let capped = !background && !program(&running.call.caller);
-        let timeout = match (input.timeout_ms, background) {
-            (Some(ms), false) if capped && ms > MAX_TIMEOUT => {
-                return Err(format!(
-                    "`timeout_ms` is at most {MAX_TIMEOUT} for a call you wait on, and this one is {ms}; \
-                     in `background` a command has no time limit unless it sets one"
-                ));
-            }
-            (ms, false) => Some(ms.unwrap_or(DEFAULT_TIMEOUT)),
-            (ms, true) => ms,
-        }
-        .map(Duration::from_millis);
+        let timeout = (input.timeout_ms)
+            .or((!background).then_some(DEFAULT_TIMEOUT))
+            .map(Duration::from_millis);
         let truncator = Truncator::new(pattern(input.grep.as_deref())?);
         // Without this record, an instance killed now would leave the tree
         // running with nobody to end it.
@@ -254,7 +242,7 @@ impl Inner {
 
     fn read(&self, root: &Path, input: Read, report: &mut Report) -> Result<Outcome, String> {
         let place = place(root, &input.path);
-        let shown = &input.path;
+        let shown = &place.name;
         if place.path.is_dir() {
             let names = names(&place.path).map_err(|e| format!("cannot list {shown}: {e}"))?;
             return Ok(report.completed(
@@ -303,7 +291,7 @@ impl Inner {
     /// directory's names.
     fn give(&self, root: &Path, input: Read, report: &mut Report) -> Result<Outcome, String> {
         let place = place(root, &input.path);
-        let shown = &input.path;
+        let shown = &place.name;
         let (value, said, observes) = if place.path.is_dir() {
             let names = names(&place.path).map_err(|e| format!("cannot list {shown}: {e}"))?;
             let said = format!("({} names, given to its program)", names.len());
@@ -404,7 +392,8 @@ impl Inner {
         if input.edits.is_empty() {
             return Err("`edits` is empty: give at least one replacement".into());
         }
-        let bytes = fs::read(&place.path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let bytes =
+            fs::read(&place.path).map_err(|e| format!("cannot read {}: {e}", place.name))?;
         let current = Version::Is(Digest::of(&bytes));
         let content = String::from_utf8(bytes).map_err(|_| format!("{path} is not UTF-8 text"))?;
         let mut edited = content.clone();
@@ -586,9 +575,9 @@ fn program(caller: &Caller) -> bool {
     matches!(caller, Caller::Program { .. })
 }
 
-/// `path` as the tools see it, relative to `root` unless absolute.
+/// `path` as the tools see it, relative to `root` unless absolute or `~/…`.
 fn place(root: &Path, path: &str) -> Place {
-    let path = canonical(&root.join(path));
+    let path = canonical(&absolute(Path::new(path)).unwrap_or_else(|_| root.join(path)));
     Place {
         name: path.to_string_lossy().into_owned(),
         path,

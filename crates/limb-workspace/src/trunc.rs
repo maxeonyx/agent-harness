@@ -2,7 +2,7 @@
 //! (github.com/maxeonyx/trunc), with the whole output kept beside it.
 //!
 //! Output is fed in as it arrives and memory stays bounded however much
-//! arrives. Up to [`SHORT`] is shown whole. Of more, the view keeps the first lines, the last lines, and the first
+//! arrives. Up to [`BUDGET`] is shown whole. Of more, the view keeps the first lines, the last lines, and the first
 //! and last lines matching an optional pattern with a few lines of context
 //! around each; a pattern only adds lines, it never hides them. Each gap is
 //! marked with the line numbers it hides and how many of them match. Lines
@@ -19,9 +19,6 @@ use harness_core::value::Bytes;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-/// Bytes of output shown whole, however many lines they make: cutting less
-/// than this saves less than the agent spends going back for it.
-const SHORT: usize = 8 * 1024;
 /// Lines kept from the start.
 const FIRST: usize = 30;
 /// Lines kept from the end.
@@ -30,9 +27,12 @@ const LAST: usize = 30;
 const MATCHES: usize = 3;
 /// Lines of context before and after each kept match.
 const CONTEXT: usize = 3;
-/// Characters the kept lines may have between them, about 4k tokens:
-/// a few paragraphs whole, or a build's errors.
-pub const BUDGET: usize = 16 * 1024;
+/// Bytes of output shown whole, however many lines they make, and
+/// characters the kept lines of a longer one may have between them: about
+/// 4k tokens. Of 329 `sed -n A,Bp` views cut at 8 KiB, 192 were followed by
+/// another call for the lines the cut hid. The tokens a view of 16 KiB adds
+/// are about what those calls cost.
+const BUDGET: usize = 16 * 1024;
 /// Characters no line is cut below, however many share the budget.
 const NARROWEST: usize = 120;
 /// Bytes of one line held; the rest of a longer line is only counted, so
@@ -207,7 +207,7 @@ impl Truncator {
                 whole: Some(self.whole.finish()),
             };
         }
-        if self.bytes <= SHORT {
+        if self.bytes <= BUDGET {
             let mut text = String::from_utf8_lossy(&self.whole.finish()).into_owned();
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');

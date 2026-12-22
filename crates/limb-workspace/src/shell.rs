@@ -156,6 +156,13 @@ pub fn start(
     let spawn = |scope: Option<&Scope>| -> io::Result<(Group, scope::Spawn)> {
         let mut spawn = scope::command("bash".as_ref(), &args, scope, Some(out.try_clone()?))?;
         spawn.command.current_dir(dir);
+        // Git's upkeep of a repository, which it leaves running after a
+        // commit, would be stopped with the command, and begun again by the
+        // next one.
+        (spawn.command)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "maintenance.autoDetach")
+            .env("GIT_CONFIG_VALUE_0", "false");
         Ok((Group::spawn(&mut spawn.command, &mark(call))?, spawn))
     };
     let (mut group, spawned) = spawn(Some(scope))?;
@@ -374,32 +381,25 @@ pub fn describe(ran: &Ran, shutdown: bool) -> String {
             (None, None) => "[ended]".into(),
         },
         Ended::TimedOut(timeout) => format!(
-            "[stopped after {}s, the call's time limit]",
+            "[stopped after {}s, the call's time limit; `timeout_ms` sets a longer one]",
             timeout.as_secs()
         ),
         Ended::Stopped if shutdown => "[interrupted: the harness shut down]".into(),
         Ended::Stopped => "[interrupted]".into(),
     };
     let tree = &ran.tree;
-    let left = match (&ran.ended, tree.asked.is_empty(), tree.killed) {
-        (Ended::Exited(_), false, false) => {
-            format!(
-                " [what it left running was stopped: {}]",
-                members(&tree.asked)
-            )
+    let left = match (&ran.ended, members(&tree.asked), tree.killed) {
+        (Ended::Exited(_), Some(left), false) => {
+            format!(" [what it left running was stopped: {left}]")
         }
-        (Ended::Exited(_), false, true) => format!(
-            " [what it left running did not exit on SIGTERM and was killed: {}]",
-            members(&tree.asked)
-        ),
+        (Ended::Exited(_), Some(left), true) => {
+            format!(" [what it left running did not exit on SIGTERM and was killed: {left}]")
+        }
         _ => String::new(),
     };
-    let survivors = match tree.survivors.is_empty() {
-        true => String::new(),
-        false => format!(
-            " [still running after SIGKILL: {}]",
-            members(&tree.survivors)
-        ),
+    let survivors = match members(&tree.survivors) {
+        Some(left) => format!(" [still running after SIGKILL: {left}]"),
+        None => String::new(),
     };
     let unscoped = match &ran.unscoped {
         Some(why) => format!(" [it ran without a systemd scope of its own: {why}]"),
@@ -408,9 +408,11 @@ pub fn describe(ran: &Ran, shutdown: bool) -> String {
     format!("{ended}{left}{survivors}{unscoped}")
 }
 
-/// Processes as PID and command line, each cut to a line.
-fn members(members: &[Member]) -> String {
+/// Processes as PID and command line, each cut to a line: the first few, and
+/// how many more. One with no command line had already gone. `None` if all had.
+fn members(members: &[Member]) -> Option<String> {
     const WIDTH: usize = 120;
+    const NAMED: usize = 3;
     let member = |m: &Member| {
         let command = match m.command.char_indices().nth(WIDTH) {
             Some((cut, _)) => format!("{}…", &m.command[..cut]),
@@ -418,5 +420,11 @@ fn members(members: &[Member]) -> String {
         };
         format!("PID {} `{command}`", m.pid)
     };
-    members.iter().map(member).collect::<Vec<_>>().join(", ")
+    let there: Vec<&Member> = (members.iter()).filter(|m| !m.command.is_empty()).collect();
+    let named: Vec<String> = there.iter().take(NAMED).map(|m| member(m)).collect();
+    let more = match there.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    (!there.is_empty()).then(|| named.join(", ") + &more)
 }
