@@ -182,9 +182,14 @@ pub fn rooted(resource: &ResourceKey) -> bool {
     resource.kind() == "role" || resource.kind() == "instructions"
 }
 
-/// Whether `task` began as a fork, or resumes a task that did: it works
-/// from the context it was forked with.
+/// Whether `task` works from the context it was forked with: it began as a
+/// fork, or resumes a task that did, and has not started from a new root
+/// since.
 pub fn forked(state: &State, task: &Task) -> bool {
+    let start = task.context().and_then(|c| state.entry(c.start));
+    if matches!(start, Some(Entry::Root(_))) {
+        return false;
+    }
     match task.origin {
         Origin::Fork { .. } | Origin::Aside { .. } => true,
         Origin::Resume { from } => state.task(from).is_some_and(|t| forked(state, t)),

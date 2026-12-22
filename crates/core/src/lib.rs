@@ -59,10 +59,11 @@
 //!   same entries, so a shared seed is one cache prefix with no bookkeeping;
 //!   a compaction moves the head to a new root, or for a fork back to its
 //!   latest checkpoint, and appends what it brings, so the agent clears its
-//!   desk without losing itself and nothing is deleted; a resume starts on a finished task's last entry; Max moving it
-//!   back puts it at an entry it has been at and restores what the context
-//!   embodied there. A request's head is computed from its base
-//!   and its messages, so it cannot claim a context its task does not have.
+//!   desk without losing itself and nothing is deleted; a resume starts on a
+//!   finished task's last entry; Max moving it back puts it at an entry it
+//!   has been at and restores what the context embodied there. A request's
+//!   head is computed from its base and its messages, so it cannot claim a
+//!   context its task does not have.
 //!   Nothing is re-rendered, so nothing drifts when the harness changes its
 //!   own code, and the entry id is the cache key.
 //! - **Structured concurrency.** Spawn is a call. A parent waiting on
