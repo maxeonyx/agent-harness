@@ -206,6 +206,7 @@
   .prose img, .log img { max-width: 100%; height: auto; }
   .plain { white-space: pre-wrap; }
   .said { display: flex; flex-direction: column; align-items: flex-end; }
+  .said > img { max-width: 85%; border-radius: 10px; margin-bottom: .3em; }
   .said .bubble { max-width: 85%; background: var(--hover); border-radius: 16px 16px 4px 16px; padding: .6em 1em; font: 15px/1.55 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
   .said.queued-words .bubble { background: transparent; border: 1.5px dashed var(--faint); }
   .said.prompt .bubble { font-weight: 600; padding: .45em 1em; }

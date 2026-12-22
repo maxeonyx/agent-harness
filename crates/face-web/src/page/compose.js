@@ -258,18 +258,27 @@ export async function takeBack(session, delivery, content) {
   change(session, { staged: [...blocks, ...draftContent(session).staged] });
   if (box?.dataset.key === session) { renderParts(); keepEnd(); renderComposeState(byId[session]); box.focus(); }
 }
-export async function editMessage(session, at, text) {
+export async function editMessage(session, at, text, files) {
   if (box?.dataset.key !== session || !at) return;
   const blocked = unmovable(byId[session]);
   if (blocked) return say(`Edit: ${blocked}`, true);
-  const value = JSON.stringify({ staged: [], text });
+  // The log holds a picture by where it is served; the draft holds it whole.
+  const whole = async (b) => {
+    if (!b.source?.url) return b;
+    const r = await fetch(b.source.url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return blockOf(await r.blob());
+  };
+  const staged = await Promise.all(files.map(whole)).catch((e) => fail("reading the pictures of a message to edit", e));
+  if (!staged) return say("Edit: its pictures did not load", true);
+  const value = JSON.stringify({ staged, text });
   const before = { text: box.value, bound: bound.get(session) };
   let id = null;
   // The box holds the words as the draft is written, so when its row comes
   // the box already matches it, and it is not taken as another device's.
   const why = await act((now) => {
     id = `${now}.0`;
-    local.set(id, { staged: [], text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
+    local.set(id, { staged, text, v: 1, saved: 1, n: Number(now.split(".")[1]) });
     editing.set(id, at);
     bound.set(session, id);
     shown(text);
