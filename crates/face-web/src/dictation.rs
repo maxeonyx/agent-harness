@@ -134,6 +134,7 @@ impl Dictation {
     /// `{"edits": [{"at", "cut", "put"}]}` as the text changes, then
     /// `{"final": true, "whole": true}`, or `{"final": true, "whole": false,
     /// "why": sentence}` where words may be missing; or `{"error": why}`.
+    /// `{}` says only that it still tries, where the endpoint went away.
     /// `whole` is on every final message, and `true` only where the text is
     /// known to hold all the sound sent before the stop: keep the sound
     /// after anything else, an error or a close with no final included.
@@ -204,12 +205,12 @@ impl Dictation {
                         {
                             refreshed = true;
                             self.login.refused(&token).map_err(|e| e.to_string())?;
-                            (up, token) = self.again(&mut press)?;
+                            (up, token) = self.again(page, &mut press)?;
                         }
                         // The endpoint's own connection dropped, not ours.
                         (Some("TranscriptError"), _) if frame["error_code"] == "connection" => {
                             (up, token) = self
-                                .again(&mut press)
+                                .again(page, &mut press)
                                 .map_err(|_| format!("dictation endpoint: {frame}"))?;
                         }
                         (Some("TranscriptError" | "error"), _) => {
@@ -222,15 +223,14 @@ impl Dictation {
                     }
                 }
                 Err(e) if would_block(&e) => {}
-                Ok(Message::Close(_)) | Err(_) => match self.again(&mut press) {
+                Ok(Message::Close(_)) | Err(_) => match self.again(page, &mut press) {
                     Ok(fresh) => (up, token) = fresh,
-                    // Max has stopped: he gets the words there are.
-                    Err(e) if press.stopped => {
+                    // He gets the words there are.
+                    Err(e) => {
                         let _ = writeln!(io::stderr(), "dictation: {e}");
                         press.lost.get_or_insert(DROPPED);
                         return send_page(page, press.last());
                     }
-                    Err(e) => return Err(e),
                 },
                 Ok(_) => {}
             }
@@ -238,7 +238,11 @@ impl Dictation {
     }
 
     /// The session after one that dropped, and the token it is signed in with.
-    fn again(&self, press: &mut Press) -> Result<(Endpoint, Token), String> {
+    fn again<S: Socket>(
+        &self,
+        page: &mut WebSocket<S>,
+        press: &mut Press,
+    ) -> Result<(Endpoint, Token), String> {
         press.drops += 1;
         if press.drops > RECONNECTS {
             return Err("the dictation endpoint keeps dropping the session".into());
@@ -246,6 +250,7 @@ impl Dictation {
         let since = Instant::now();
         let connect = |token| Ok((self.connect(press.rate, &token)?, token));
         let fresh = loop {
+            send_page(page, json!({}))?;
             match self.token().and_then(connect) {
                 Err(_) if since.elapsed() < AWAY => std::thread::sleep(AWAY / 30),
                 tried => break tried?,

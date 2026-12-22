@@ -955,8 +955,9 @@ export function stopDictation() {
   say("Finishing");
 }
 // A socket can die with no close, as when a phone changes networks, and
-// Send waits on the last words. The harness is quiet for at most 25 s, while
-// it catches up on what it was sent.
+// Send waits on the last words. The harness is quiet for about half a minute
+// at most, while it catches up on what it was sent: it says each time it
+// tries the speech service again.
 const LATE = 60_000;
 function awaitWords(l) {
   clearTimeout(l.late);
