@@ -20,7 +20,7 @@
 // serves; release builds are production. Every file is in runes mode, so
 // Svelte 4's implicit reactivity can't come back in one. A warning is
 // ignored (`svelte-ignore`) only where its rule is wrong for that markup,
-// with the reason on the line above; dev/check lists each under `weakened`.
+// with the reason on the line above.
 //
 // Rollup by hand rather than Vite: the page is served by the brain, not a
 // dev server, its modules must stay one file each under their own names,
