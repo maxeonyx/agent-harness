@@ -52,9 +52,10 @@ pub fn tool<'a>(tools: impl Iterator<Item = &'a Tool>) -> Tool {
     };
     let description = format!(
         "Run a JavaScript program that calls your other tools as functions: one response in place of many. Reach for it \
-when you can already say what your next calls are: the same thing over several files or directories, steps that each \
+when you can already say what your next calls are: the same thing done to many, with a little kept of each, steps that each \
 need only the last one's result, or a lot of output of which you need a little. Only what the program returns or \
-prints comes back to you, and past 16 KiB only its two ends, so have it pick out what you need.\n\n\
+prints comes back to you, and past 16 KiB only its two ends, so have it pick out what you need. \
+To read files whole, call `read` for each in one response instead.\n\n\
 Each function takes its tool's arguments as one object, without `summary` or `background`, and is awaited: \
 `const text = await read({{ path }})`. Calls you start together, as with `Promise.all`, run at the same time. \
 They give:{data}\n\n\

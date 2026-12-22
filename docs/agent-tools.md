@@ -89,4 +89,4 @@ An open chat keeps the tools its context was built with, and they keep running; 
 
 ## Measured before
 
-From 8 to 22 Dec 2026, 42,045 calls. 36 stretches of ten rounds, sampled by spend, and judged by two models (72% agreement): 61–72% of rounds needed the model to read and think, 13–24% could have gone with the round before using the tools of the day, 1–4% needed a program, 9–10% went back for output that had been cut. 84% of responses held one call. The same measurement runs a week after `run` is live.
+From 8 to 22 Dec 2026, 42,045 calls. 36 stretches of ten rounds, sampled by spend, and judged by two models (72% agreement): 61–72% of rounds needed the model to read and think, 13–24% could have gone with the round before using the tools of the day, 1–4% needed a program, 9–10% went back for output that had been cut. 84% of responses held one call. The work moved from Opus 5.5 to 5.6 at 09:00 on 22 Dec, and that fell from 87% to 42% with it, before any tool of this set was live: compare what the set changed with 22 Dec from 09:00 to 19:30, not with the weeks before. The same measurement runs on 29 Dec.
