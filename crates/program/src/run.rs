@@ -8,6 +8,7 @@ use harness_core::call::{Outcome, Output};
 use harness_core::limb::{Audience, TEXT, Tool};
 use serde_json::{Value, json};
 
+use crate::meta::background_field;
 use crate::render::Values;
 
 /// How many calls one program may make.
@@ -35,7 +36,7 @@ pub fn tool<'a>(tools: impl Iterator<Item = &'a Tool>) -> Tool {
 when you can already say what your next calls are: the same thing over several files or directories, steps that each \
 need only the last one's result, or a lot of output of which you need a little. Only what the program returns or \
 prints comes back to you.\n\n\
-Each function takes its tool's arguments as one object, without `summary`, and is awaited: \
+Each function takes its tool's arguments as one object, without `summary` or `background`, and is awaited: \
 `const text = await read({{ path: \"a.txt\" }})`. Calls you start together, as with `Promise.all`, run at the same time. \
 They give:{data}\n\n\
 A call that fails throws, and what the program doesn't catch ends it, stops its other calls and tells you what had run. \
@@ -48,7 +49,8 @@ so in `background` it can wait for days."
         "input_schema": {
             "type": "object",
             "properties": {
-                "program": { "type": "string", "description": "The body of an async function: `return` what you want back, or `console.log` it." }
+                "program": { "type": "string", "description": "The body of an async function: `return` what you want back, or `console.log` it." },
+                "background": background_field()
             },
             "required": ["program"]
         }

@@ -50,7 +50,7 @@ echo "the chat: $(state "$o")"
 
 echo
 echo "== Busy, then abandon"
-b=$(drive chat chat "$PWD/$at/work" 'tool background {"name": "nap", "tool": "bash", "input": {"command": "sleep 60"}}
+b=$(drive chat chat "$PWD/$at/work" 'tool bash {"command": "sleep 60", "background": "nap"}
 say Napping in the background.')
 drive settle "$b" >/dev/null
 act say "$b" "We are finished here." >/dev/null

@@ -92,7 +92,7 @@ finish() { # name
 
 say "== A. Max abandons a task whose background worker saves its state on SIGTERM"
 launch a "Start \`./worker.sh\` in the background: call the \`background\` tool to run \`bash\` with the command \`./worker.sh\` and \`timeout_ms\` 600000. Then say in one line that it is running, and end your turn.$(script \
-  'tool background {"name": "worker", "tool": "bash", "input": {"command": "./worker.sh", "timeout_ms": 600000}}' \
+  'tool bash {"command": "./worker.sh", "timeout_ms": 600000, "background": "worker"}' \
   'say It is running.' 'say Stopping: nothing to tidy.')"
 say "Max presses Abandon: two minutes to stop and tidy up"
 abandon 120000
@@ -105,7 +105,7 @@ finish a
 
 say "== B. Max abandons a task whose process ignores SIGTERM, with 6 seconds to do it"
 launch b "Start \`./stubborn.sh\` in the background: call the \`background\` tool to run \`bash\` with the command \`./stubborn.sh\` and \`timeout_ms\` 600000. Then say in one line that it is running, and end your turn.$(script \
-  'tool background {"name": "stubborn", "tool": "bash", "input": {"command": "./stubborn.sh", "timeout_ms": 600000}}' \
+  'tool bash {"command": "./stubborn.sh", "timeout_ms": 600000, "background": "stubborn"}' \
   'say It is running.' 'slow 2000 say Stopping it now, and writing up what I did.')"
 say "Max abandons it with 6 s: its call gets three quarters of that, then SIGKILL"
 abandon 6000
@@ -145,7 +145,7 @@ demos/end.sh "$mark"
 say "== D. The agent passes its background worker to Max and finishes; the worker runs on past its time limit until Max stops it"
 : > "$dir/repo/worker.log"
 launch d "Start \`./worker.sh\` in the background: call the \`background\` tool with the \`name\` \`worker\`, to run \`bash\` with the command \`./worker.sh\` and \`timeout_ms\` 10000. It is a server Max will go on using after you finish, so then pass it to Max with the \`pass\` tool, saying why. Then say in one line what you did, and end your turn.$(script \
-  'tool background {"name": "worker", "tool": "bash", "input": {"command": "./worker.sh", "timeout_ms": 10000}}' \
+  'tool bash {"command": "./worker.sh", "timeout_ms": 10000, "background": "worker"}' \
   'tool pass {"call": "worker", "why": "A server Max goes on using after I finish."}' \
   'say Started worker.sh and passed it to Max.' 'say Done: worker.sh runs on with Max.')"
 say "its own background work, and what it passed to Max:"

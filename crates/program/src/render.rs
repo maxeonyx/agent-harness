@@ -146,8 +146,7 @@ Only `web_search` and `web_fetch` don't: they refuse a call that has one.";
 ///
 /// The API does not enforce `required`, and strict tool use would: but its
 /// grammar writes required fields before optional ones, so `summary` would
-/// no longer come last, and it cannot express an open object such as
-/// `background`'s `input`. So a call without one runs as any other, and the
+/// no longer come last. So a call without one runs as any other, and the
 /// page shows its tool and arguments instead.
 fn summarised(tool: &Tool) -> Tool {
     let Ok(mut definition) = serde_json::from_str::<Value>(&tool.definition) else {

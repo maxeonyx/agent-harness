@@ -57,20 +57,20 @@ run() {
 }
 
 # The echo prints 42, which no script says, so its output is counted alone.
-quick() { printf '{"name": "quick", "tool": "bash", "input": {"command": "echo $((6*7)) from %s"}}' "$1"; }
+quick() { printf '{"command": "echo $((6*7)) from %s", "background": "quick"}' "$1"; }
 comes="landed, and its result comes to you right after this"
-run waits-on-all harness "$comes" "tool background $(quick waits-on-all)
+run waits-on-all harness "$comes" "tool bash $(quick waits-on-all)
 slow 400 tool wait {}
 say the end of waits-on-all"
-run waits-on-name harness "Already $comes" "tool background $(quick waits-on-name)
+run waits-on-name harness "Already $comes" "tool bash $(quick waits-on-name)
 slow 400 tool wait {\"on\": [\"quick\"]}
 say the end of waits-on-name"
-run waits-on-other harness "$comes" "tool background {\"name\": \"slower\", \"tool\": \"bash\", \"input\": {\"command\": \"sleep 15\"}}
-tool background {\"name\": \"quick\", \"tool\": \"bash\", \"input\": {\"command\": \"sleep 2; echo \$((6*7)) from waits-on-other\"}}
+run waits-on-other harness "$comes" "tool bash {\"command\": \"sleep 15\", \"background\": \"slower\"}
+tool bash {\"command\": \"sleep 2; echo \$((6*7)) from waits-on-other\", \"background\": \"quick\"}
 tool wait {\"on\": [\"slower\"]}
 tool stop {\"call\": \"slower\"}
 say the end of waits-on-other"
-run ends-turn harness "" "tool background $(quick ends-turn)
+run ends-turn harness "" "tool bash $(quick ends-turn)
 slow 400 say I end my turn; its result starts the next.
 say the end of ends-turn"
 

@@ -3,29 +3,28 @@
 //!
 //! `spawn` opens a scope: one call whose members are forks of the caller,
 //! fresh agents in the roles its role starts, or resumes of its
-//! finished children, and which settles with every member's result once
+//! finished children, or a chat for Max, and which settles with every member's result once
 //! the last is done. `compact_and_continue`, called with nothing, says how
 //! to pack for a compaction ([`crate::carry::guide`]); with a note, it
 //! compacts the caller's context once its round is over
 //! ([`harness_core::task::Compaction`]). `compact_and_report` does the same
 //! and ends the caller's turn with its report. `attach`
 //! gives back the recorded outputs of calls the caller names, so a
-//! compaction carries them and a report is followed by them. `background` makes a named call
-//! to one of the caller's other tools, or a `spawn`, that no round waits on:
-//! its result arrives as a message, and its owner cannot finish until it
-//! has. `wait` waits in a round on some of that work, and its output is
-//! their results, or, naming none, for words ([`harness_core::call::Wait`]).
+//! compaction carries them and a report is followed by them. A call with the
+//! [`BACKGROUND`] option is one no round waits on: its result arrives as a
+//! message, and its owner cannot finish until it has. `wait` waits in a
+//! round on some of that work, and its output is their results, or, naming
+//! none, for words ([`harness_core::call::Wait`]), and no later than its own
+//! time ([`wait_ends`]).
 //! `message` tells one of the caller's kin something, in the batch that
 //! settles it ([`harness_core::message::Message`]). `stop`
 //! abandons one of those calls, and `pass` hands one up the tree
-//! ([`harness_core::call::Owner`]). `wake` is background work that the
-//! brain settles once it is due ([`wake`]), so it wakes its owner as any
-//! landed result does. Their effects (the members' `Created`
-//! facts), and those of the [`crate::max`] set's `open_chat`, are appended
-//! in the same batch as the `Dispatched`, so a crash leaves both or
+//! ([`harness_core::call::Owner`]). Their effects (the members' `Created`
+//! facts) are appended in the same batch as the `Dispatched`, so a crash leaves both or
 //! neither, and a restart never spawns twice.
 
 pub use harness_core::call::BACKGROUND;
+use harness_core::call::BACKGROUND_SAYS;
 use harness_core::call::Outcome as CallOutcome;
 use harness_core::call::{Call, Caller, Owner, RUN, SUMMARY, Until, Wait};
 use harness_core::context::Rendered;
@@ -68,8 +67,9 @@ pub const SET: &str = "meta";
 
 /// The `meta` set the brain `limb` gives a root in a role that starts
 /// `roles`; `dir` when the task has a working directory, which a fresh
-/// agent works in unless told otherwise.
-pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
+/// agent works in unless told otherwise; and `facing` when the task talks
+/// with Max, and so can open a chat for him.
+pub fn set(limb: LimbId, roles: &[&Role], dir: bool, facing: bool) -> ToolSet {
     let mut said = String::from(
         "All the calls of one response start together, and you get all of their results together, once the last \
 has finished. So no call sees another's result from the same response: a call that needs one goes in your next \
@@ -92,8 +92,16 @@ A fresh agent (`start`, under its role) starts from nothing but its role, the `b
 Each of Max's messages, mandates and answers is labelled `max-…`: name it in `quotes` to give his words verbatim, rather than retelling them, \
 to fresh agents, or to a resume, which has not heard what he said to you since it finished.\n\n\
 A fork can itself spawn, and start the roles you can. A spawn reports once, when its last task has finished, so \
-start separately, each as its own background spawn, the pieces of work you will act on separately.",
+start separately, each in a background `spawn` of its own, the pieces of work you will act on separately.",
     );
+    let chats = facing && !roles.is_empty();
+    if chats {
+        said.push_str(
+            "\n\nA `chat` is Max's own, with a fresh agent, for when he should talk to one himself rather than through \
+you. It appears in his queue and waits on him whenever its turn ends. It is background work of yours under its name, so \
+the call returns at once, and when he marks it done, its last message comes to you.",
+        );
+    }
     if roles.is_empty() {
         said.push_str("\n\nYou cannot start fresh agents, only forks of yourself.");
     } else {
@@ -149,25 +157,21 @@ alongside `compact_and_continue` to keep them in your compacted context. You can
 results.",
     );
     said.push_str(
-        "\n\n`background` runs one of your other tools, or a `spawn`, without waiting for it, under a `name` you give \
-it: it returns at once. Say what you are starting. When you have nothing to do until it lands, call `wait`: it returns \
-the first of your background work to land (`until: any`, the default) or all of it (`until: all`), each result whole \
-and given you only there. Never `sleep` on your own work. A result that lands while you are not waiting reaches you \
-as a message, and starts a new turn if yours has ended; a `wait` made before it reaches you ends at once, and it \
-comes right after. Words, Max's or another agent's message, end a wait, saying what \
-still runs.\n\n\
+        "\n\nGive `bash`, `run` or `spawn` a `background` name and it returns at once, while the work goes on. Say what you \
+are starting. When you have nothing to do until it lands, `wait`: each result comes whole and is given you only there. \
+Never `sleep` on your own work. A result that lands while you are not waiting reaches you as a message, and starts a new \
+turn if yours has ended. Words, Max's or another agent's message, end a wait, saying what still runs.\n\n\
 End your turn when your work is done, with your result. You cannot finish while background work you own still \
 runs: `wait` for it, and when words end a wait, answer them and wait again. `stop` background work when you no longer need it, \
 or `pass` it to the agent that started you (to Max, if he started you), who owns it from then on: do that only for \
 what someone will still use after you finish, such as a dev server or a browser tab, and say why.\n\n\
-To be woken later (to check on something, or to carry on once a time comes), call `wake`: it runs in the background \
-until it is due, then wakes you with its `why`, even after your turn has ended or the harness has restarted. It is \
-background work like any other: `wait` on it, `stop` it to cancel it, and you cannot finish while it is pending.",
+To look at something again later, `wait` for a time. To be woken after your turn has ended, leave a program waiting, and \
+what it returns wakes you: `run` in the `background` with `await wait({ after: \"2h\" }); return \"Check the deploy.\"`.",
     );
     let spawn = json!({
         "name": SPAWN,
         "description": "Start agents to do parts of your work, together or a step at a time, and wait for all of their results.",
-        "input_schema": members_schema(roles, dir)
+        "input_schema": members_schema(roles, dir, chats)
     });
     let carry = json!({ "type": "string", "description": "Your note to yourself: what only you know, and no call can fetch. Left out, nothing is compacted, and you are told how to pack." });
     let mut continues = json!({ "carry": carry });
@@ -204,27 +208,16 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
             "required": ["calls"]
         }
     });
-    let background = json!({
-        "name": BACKGROUND,
-        "description": "Run one of your other tools, or a `spawn`, without waiting for its result: `wait` for it, or it comes to you as a message.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "name": { "type": "string", "description": "What to call it, unique among your running background work, such as `dev-server`." },
-                "tool": { "type": "string", "description": "The tool's name." },
-                "input": { "type": "object", "description": "The tool's input, as you would give it directly." }
-            },
-            "required": ["name", "tool", "input"]
-        }
-    });
     let wait = json!({
         "name": WAIT,
-        "description": "Wait for your own background work: until the first of it lands (`until: any`, the default) or all of it (`until: all`). The results come whole in this call's output. A result you haven't been given, from work it isn't on or from before you waited, ends it at once and comes right after it. With none running, name nothing to wait for words. Any words end it early, Max's or another agent's message, saying what still runs.",
+        "description": "Wait for your own background work, for words, or for a time: until the first of the work lands, or `all` of it, or the time comes. The results come whole in this call's output. A result you haven't been given, from work it isn't on or from before you waited, ends it at once and comes right after it. Any words end it early, Max's or another agent's message, saying what still runs.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "on": { "type": "array", "items": { "type": "string" }, "description": "The background calls' names, or their labels (`call-…`). Default: all your running background work, or, with none running, words alone." },
-                "until": { "type": "string", "enum": ["any", "all"], "description": "Return when any of them has landed, or all. Default `any`." }
+                "on": { "type": "array", "items": { "type": "string" }, "description": "The work's names, or their labels (`call-…`). Default: whatever you have running." },
+                "all": { "type": "boolean", "description": "Until all of it has landed, not the first." },
+                "after": { "type": "string", "description": "No longer than this: `45s`, `90m`, `2h30m`, `1d`." },
+                "until": { "type": "string", "description": "No later than this time, with its offset from UTC: `2026-12-18T15:00+13:00`." }
             }
         }
     });
@@ -264,19 +257,6 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
             "required": ["call", "why"]
         }
     });
-    let wake = json!({
-        "name": WAKE,
-        "description": "Be woken later: at a time, or after a while. It runs in the background until it is due, then wakes you with a message saying `why`, whether you are working, waiting or have ended your turn, and across restarts of the harness.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "at": { "type": "string", "description": "When, with its offset from UTC: `2026-12-18T15:00+13:00`." },
-                "after": { "type": "string", "description": "How long from now: `45s`, `90m`, `2h30m`, `1d`." },
-                "why": { "type": "string", "description": "What to do when it wakes you: it is what the message says." }
-            },
-            "required": ["why"]
-        }
-    });
     let tools = vec![
         tool(
             SPAWN,
@@ -288,18 +268,16 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
         tool(COMPACT_AND_CONTINUE, None, compact_and_continue),
         tool(COMPACT_AND_REPORT, None, compact_and_report),
         tool(ATTACH, None, attach),
-        tool(BACKGROUND, None, background),
         tool(
             WAIT,
             Some(
-                "`{NAME: {ok, result}}` for each named that has landed. Name what it waits `on`; words don't end it",
+                "`{NAME: {ok, result}}` for each of its `on` that has landed. It needs an `on` or a time, and words don't end it",
             ),
             wait,
         ),
         tool(MESSAGE, Some(TEXT), message),
         tool(STOP, Some(TEXT), stop),
         tool(PASS, Some(TEXT), pass),
-        tool(WAKE, Some("its `why`, once it is due"), wake),
     ];
     ToolSet {
         sight: Default::default(),
@@ -325,8 +303,9 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
 /// member, each with exactly the fields that kind takes, so a field that
 /// cannot apply cannot be written. `start` has one key per role in
 /// `roles`, and a `dir` only for a role whose agents work in a directory,
-/// required when the caller has none of its own to give them.
-fn members_schema(roles: &[&Role], dir: bool) -> Value {
+/// required when the caller has none of its own to give them. `chat` is
+/// there only for a caller that `chats`.
+fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
     let name =
         json!({ "type": "string", "description": "Short and descriptive, such as `wordcount`." });
     let mandate = json!({ "type": "string", "description": "What this agent must do, and how to check it is done." });
@@ -390,7 +369,32 @@ fn members_schema(roles: &[&Role], dir: bool) -> Value {
             "additionalProperties": false
         });
     }
+    if chats {
+        let mut chat = json!({
+            "name": name,
+            "role": { "type": "string", "enum": roles.iter().map(|r| &r.name).collect::<Vec<_>>() },
+            "mandate": { "type": "string", "description": "What this agent is for and what Max needs from it: everything it needs, since it starts fresh." },
+            "quotes": quotes("it"),
+            "effort": effort_field("its role's")
+        });
+        if roles.iter().any(|r| r.works_in_a_directory()) {
+            chat["dir"] = dir_field(dir, "Where it works, if its role works in a directory");
+        }
+        properties[CHAT] = json!({
+            "type": "object",
+            "description": "A chat for Max with a fresh agent, opened in a call of its own.",
+            "properties": chat,
+            "required": ["name", "role", "mandate"],
+            "additionalProperties": false
+        });
+    }
+    properties[BACKGROUND] = background_field();
     json!({ "type": "object", "properties": properties })
+}
+
+/// The [`BACKGROUND`] option of a tool.
+pub(crate) fn background_field() -> Value {
+    json!({ "type": "string", "description": BACKGROUND_SAYS })
 }
 
 /// A started agent's `effort` field, defaulting to `default`: the levels

@@ -520,7 +520,7 @@ function state(t) {
     held: () => "paused",
     parked: () => "parked",
     limited: () => `limited until ${clock(w.until)}`,
-    listening: () => `listening to ${calls(w.calls)} in the background`,
+    listening: () => "its turn ended, and its background work runs",
   }[w.kind]?.() ?? `waiting on ${w.kind ?? "nothing it names"}`;
   return `${why}${since}${t.trouble ? ` (trouble: ${JSON.stringify(t.trouble)})` : ""}`;
 }
