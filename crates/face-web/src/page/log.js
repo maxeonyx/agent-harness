@@ -10,6 +10,7 @@ import { aim } from "./hints.js";
 import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
 import { streamed } from "./streamed.js";
 import { staged } from "./health.js";
+import { ranList, running, tell } from "./ran.js";
 
 // ─── The log: the context, marked up, or exactly as sent ─────────────────
 // The open card's log, or null: what it has drawn, and everything it holds
@@ -30,7 +31,7 @@ export function openLog(id, at, exact = false) {
   const inSight = watching(NEAR, (g, near) => { if (near) fill(g.gap.of); });
   const nearby = watching(FAR, (c, near) => { if (!near && c.page) drop(c.page); });
   const soon = new IntersectionObserver((seen) => {
-    for (const s of seen) if (s.isIntersecting) { soon.unobserve(s.target); for (const img of s.target.waiting) img.src = img.dataset.src; s.target.waiting = []; }
+    for (const { target, isIntersecting } of seen) if (isIntersecting) { soon.unobserve(target); target.near(); }
   }, { root: scrollEl, rootMargin: `${ahead * 100}% 0px` });
   // The log's live end: whether it is within a screen of the view (`near`:
   // the reply being written is drawn), and whether it is in it (`seeing`:
@@ -299,7 +300,7 @@ function unwatch(s, c) {
   s.nearby.unobserve(c);
   for (const n of [c, ...c.querySelectorAll("*")]) {
     if (n.cutShort) s.cuts.unobserve(n);
-    if (n.waiting) s.soon.unobserve(n);
+    if (n.near) s.soon.unobserve(n);
   }
 }
 // The chunks of `page`'s entries, drawn as a page on its own: the calls it
@@ -584,7 +585,13 @@ function entry(s, into, e, _index, t, parent, only) {
     blocks.forEach((b, k) => {
       const who = by[k] || { by: "harness" };
       if (run && run.by !== who.by) run = null;
-      if (b.type === "tool_result") { if (only !== "words") result(s, b, who.stopped, e); return; }
+      if (b.type === "tool_result") {
+        if (only === "words") return;
+        result(s, b, who.stopped, e);
+        const r = who.run && s.rows.get(b.tool_use_id);
+        if (r) tell(theLog(), r, who.run);
+        return;
+      }
       if (only === "results") return;
       closeGroup(s);
       if (b.type === "image") { into.append(image(b.source)); return; }
@@ -799,7 +806,7 @@ function drawPast(d, into, entries, i, t, only) {
 // inside one) is read before the change and put back in the same frame, so
 // whatever the change adds or takes away above it, the text under his eyes
 // does not move.
-function keep(change) {
+export function keep(change) {
   const top = scrollEl.getBoundingClientRect().top;
   let at = null;
   for (const c of logEl.querySelectorAll(".chunk")) {
@@ -893,7 +900,7 @@ function step(s, into, b, t) {
     s.group = { el: g, head: $(".head", g), rows: [] };
     into.append(g);
   }
-  const row = toolRow(s, b, t);
+  const { row } = toolRow(s, b, t);
   s.group.el.append(row);
   s.group.rows.push(row);
   groupHead(s.group);
@@ -912,8 +919,10 @@ const FILES = /\.(md|markdown|svg|html?|txt|json|rs|py|js|ts|toml|ya?ml|sh|css)$
 // A call's row: its tool, the agent's summary of it (its input's last
 // field, `summary`), and a glimpse of its real arguments; opened, its input
 // and result. A compaction carries on with its `carry`; one recorded before
-// `carry` existed has its text in `summary` instead.
-function toolRow(s, b, t) {
+// `carry` existed has its text in `summary` instead. A program's own call
+// names the `agents` it started, and until it is opened its input is `part`
+// of itself. Returns the row's record.
+export function toolRow(s, b, t) {
   let input = b.input || {};
   if (b.name.startsWith("compact") && input.carry === undefined) {
     const { summary: carry, ...rest } = input;
@@ -924,16 +933,20 @@ function toolRow(s, b, t) {
   const said = input.summary ?? inner.summary;
   const summary = typeof said === "string" ? said : "";
   // Opened: its input, then what came of it as far as it has come.
-  const r = { b, inner, results: new Map(), open: new Set(), found: null, live: null, res: null, v: 0 };
+  const tool = b.name === "background" ? input.tool : b.name;
+  const r = { b, tool, inner, agents: b.agents, results: new Map(), open: new Set(), found: null, live: null, res: null, v: 0, ran: null, list: null, following: false };
   const row = r.row = foldRow(name, summary, gist(inner), () => [
-    readable(unsummarised(input, b.name === "background")), ...(r.found ? [r.found()] : []), ...(r.live ? [r.live] : []), ...(r.res?.() ?? []),
+    readable(unsummarised(input, b.name === "background")), ...(r.found ? [r.found()] : []), ...(r.ran ? [calls()] : []), ...(r.live ? [r.live] : []), ...(r.res?.() ?? []),
   ]);
+  // A program's calls, between it and its result, let go as it closes.
+  const calls = () => { if (!r.list) r.list = ranList(theLog(), r, t); r.list.read(); return r.list.el; };
+  if (tool === "run") { const open = row.open; row.open = (on) => { open(on); if (!on) r.list = null; }; }
   const line = $(".line", row);
   // A compaction call has no result: the context it would go to is gone.
   const compact = b.name.startsWith("compact");
   line.append(el("span", compact ? "st" : "st run", compact ? "✓" : ""));
   const path = inner.path;
-  if (path && FILES.test(path) && (b.name === "write" || input.tool === "write")) {
+  if (path && FILES.test(path) && tool === "write" && !b.part) {
     const open = icon("open", "open-file", "Open"); open.onclick = (e) => { e.stopPropagation(); viewFile(path, inner.content); };
     line.insertBefore(open, line.lastChild);
   }
@@ -943,14 +956,14 @@ function toolRow(s, b, t) {
     open.onclick = (e) => { e.stopPropagation(); s.follow = false; toSheet(false); };
     line.insertBefore(open, line.lastChild);
   }
-  // What a spawn started, under its parameters.
-  if (b.name === "spawn" || (b.name === "background" && input.tool === "spawn")) {
+  // What a spawn, or a program, started, under its parameters.
+  if (tool === "spawn" || tool === "run") {
     row.members = el("div", "members");
     row.append(row.members);
   }
   s.rows.set(b.id, r);
   fillMembers(s, b.id);
-  return row;
+  return r;
 }
 function unsummarised(input, wrapped) {
   const { summary: _summary, ...rest } = input;
@@ -996,16 +1009,17 @@ function joined(blocks) {
   return out;
 }
 // The agents a call started: a pill to each while it works, and once it
-// is done a line, opened to its part of the call's result. Each name goes
+// is done a line, opened to its part of the call's result (a program's
+// stay pills: what they said is in the calls it made). Each name goes
 // to the agent. A part no agent here answers to (one the map has not
 // shown yet) is a line by its name alone.
-function fillMembers(s, toolUse) {
+export function fillMembers(s, toolUse) {
   const r = s.rows.get(toolUse);
   if (!r?.row.members) return;
-  const members = startedBy(toolUse).sort(order);
+  const members = (r.agents ? r.agents.flatMap((id) => byId[id] ?? []) : startedBy(toolUse)).sort(order);
   const partOf = (m) => r.results.has(m.name) ? m.name : shortName(m);
   const drawn = (m) => [m.id, look(m).cls, glyph(m), shortName(m)];
-  const working = members.filter((m) => !isDone(m) && !r.results.has(partOf(m)));
+  const working = members.filter((m) => r.tool === "run" || (!isDone(m) && !r.results.has(partOf(m))));
   const named = new Set(members.map(partOf));
   // Each line by what it shows, so only what changed is drawn again.
   const told = (name) => r.results.has(name) ? r.v : null;
@@ -1135,7 +1149,7 @@ async function moveBack(to) {
 }
 
 // How a call ended, on its row: stopped on request is quiet, not a failure.
-function ended(row, how) {
+export function ended(row, how) {
   const st = $(".st", row);
   st.className = `st${how === "failed" ? " bad" : ""}`;
   st.textContent = { completed: "✓", stopped: "Stopped" }[how] ?? "Failed";
@@ -1144,13 +1158,13 @@ function ended(row, how) {
 }
 // A tool use's result, from entry `e`, shown in its row: again, if a move
 // back drew it anew, or Max asked for all of it.
-function result(s, b, stopped, e) {
+export function result(s, b, stopped, e) {
   const r = s.rows.get(b.tool_use_id);
   if (!r) return;
   // A result drawn again (a move back, Show all) replaces the one before.
   $(":scope > .line > .res", r.row)?.remove();
   // A call watched live folds when it settles, so its output does not stay in the chat.
-  const watched = r.row.classList.contains("live") || r.row.classList.contains("watched");
+  const watched = r.live !== null;
   r.row.classList.remove("live", "watched");
   r.live = null;
   const text = typeof b.content === "string" ? b.content : (b.content || []).map((x) => x.type === "text" ? x.text : `[${x.type}]`).join("\n");
@@ -1190,7 +1204,7 @@ function memberNames(input) {
 // is about to be seen, within `ahead` screens of the view (one in a tool's
 // result is drawn only once its row is opened). One that fails keeps its
 // room, and is fetched again once the device is back online.
-// The open log's `soon` watches each.
+// The open log's `soon` watches each, and calls its `near`.
 function image(source, cls) {
   const img = el("img", cls);
   if (source?.width !== undefined) { img.width = source.width; img.height = source.height; img.style.aspectRatio = `${source.width} / ${source.height}`; }
@@ -1199,14 +1213,14 @@ function image(source, cls) {
     fail("loading a picture the brain holds", `${img.dataset.src} did not load`);
     addEventListener("online", () => { img.src = img.dataset.src; }, { once: true });
   };
-  img.waiting = [img];
+  img.near = () => { img.src = img.dataset.src; };
   theLog().soon.observe(img);
   return img;
 }
 // A tool's input, or a result that is data, as it reads: each field by its
 // name, an empty one left out; a string as text (an agent's own words as
 // markdown), code as a block; a list or a record as fields of its own.
-const CODE = new Set(["command", "content", "code", "script", "patch", "old", "new", "old_string", "new_string"]);
+const CODE = new Set(["command", "program", "content", "code", "script", "patch", "old", "new", "old_string", "new_string"]);
 const WORDS = new Set(["mandate", "brief", "note", "text", "message", "question", "prompt", "description"]);
 function readable(value, key) {
   if (typeof value === "string") {
@@ -1258,13 +1272,15 @@ function viewFile(path, content, e) {
 // the agent has not read, how it went wrong. Each part is drawn once, by
 // what it shows (`reconcile`), so a part already drawn stays as it is.
 function renderTail(s, t) {
-  for (const [id] of s.rows) fillMembers(s, id);
+  for (const [id, r] of s.rows) { fillMembers(s, id); r.list?.refill(); }
   logEl.classList.toggle("unversionable", unmovable(t) !== null);
   // Running calls of the round: their rows show them running.
   for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
     if (c.children.length || c.use == null) continue;
     const r = s.rows.get(c.use);
-    if (r && c.status === "running") followCall(s, c, r);
+    if (!r || c.status !== "running") continue;
+    // A program's line says how far it has got, even in a folded block.
+    if (c.tool === "run") { r.row.classList.add("live"); running(s, r, c.id); } else followCall(s, c, r);
   }
   const { pending, settled } = detailOf(t.id);
   // Settled, and not read yet: each row says how it ended at once.

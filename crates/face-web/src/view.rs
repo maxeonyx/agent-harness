@@ -682,7 +682,7 @@ fn owner(owner: Owner) -> String {
 
 /// A call, without its input, which `/input/<call>` serves to whoever
 /// shows it.
-fn call(state: &State, id: CallId) -> Value {
+pub(crate) fn call(state: &State, id: CallId) -> Value {
     let Some(record) = state.call(id) else {
         return json!({"id": id.to_string()});
     };
