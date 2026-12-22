@@ -43,7 +43,10 @@
 // no cargo build; a page that fails to build says why in
 // .drive.ignore/NAME/page-build.log.
 // `--login DB` gives it the claude.ai login in DB rather than the
-// machine's (the brain's flag): an empty or missing database is a brain that is signed out. `--roles DIR`
+// machine's (the brain's flag): an empty or missing database is a brain that is signed out.
+// Never a live brain's database: a test brain refreshing the token writes
+// there, and one mistake signs out every agent on the machine, with only Max
+// to sign in again. `--roles DIR`
 // defines its roles from DIR rather than this clone's roles/, so a demo can
 // change one while it runs. `--browser SET=REACH`, repeatable, is the
 // brain's: a browser tool set of its limb; so are `--offer SET=CONFIG`,
