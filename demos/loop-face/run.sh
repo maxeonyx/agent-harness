@@ -27,9 +27,8 @@ B=loop-face at=.drive.ignore/loop-face shots=${SHOTS:-demos/loop-face/shots.igno
 drive() { node dev/drive.mjs "$1" --brain "$B" "${@:2}"; }
 drive down --wipe >/dev/null
 drive up >/dev/null
-cargo build --locked -q --release -p harness-brain --example act
 port=$(cat "$at/port")
-act() { target/release/examples/act "$port" "$@"; }
+act() { "$(drive bin act)" "$port" "$@"; }
 mkdir -p "$at/work" "$shots"
 task() { curl -s "http://127.0.0.1:$port/view" | jq -c --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
 kind() { task "$1" | jq -r .waiting.kind; }

@@ -23,23 +23,3 @@ The model and dictation use the harness's own claude.ai login, which it keeps fr
 It serves plain HTTP on 127.0.0.1 and answers only this machine: another device reaches it through a proxy on the machine that terminates TLS (`demos/deploy`).
 
 `sample.wav` (13 s of Piper speech) is what `demos/dictation-head` dictates, as the microphone of a headless page; `speak.sh` regenerates it from `sample.txt`.
-
-## A real run
-
-A fresh database, a chat started from **+** in a scratch directory, asked: "Use your web_search tool to find what happened in New Zealand news this week: three items with sources. Then, in one response, write them to news2.md and commit that file, as two tool calls." The brain's log, trimmed:
-
-```
-   17.4s    25  words delivered to try
-   18.4s    27  try: first byte
-   29.8s    28  try's write made {"path": "news2.md", "content": "# New Zealand news, week to 17 October 2026\n\n1. **Election campaign: the Opportunity Party holds the balance of power.** …
-   29.8s    29  try's bash made {"command": "… git add news2.md && git diff --cached --stat && git commit -q -m \"…
-   29.8s    30  try: responded, ToolUse, 2 calls (6 in, 21054 cached, 1102 out)
-   29.8s    31  try's write dispatched
-   29.8s    32  try's bash dispatched
-   29.8s    33  try's write completed
-   29.8s    34  file news2.md changed by try's write
-   29.9s    35  try's bash completed
-   38.5s    44  try: responded, EndTurn, 0 calls (2 in, 19352 cached, 577 out)
-```
-
-The search ran inside the first response; the write and the commit ran one after the other, in the order the model wrote them. On the page, the search step listed its ten results (NZ Herald, RNZ, Stuff, The Press …) and each item of the answer ended with pills linking its sources.

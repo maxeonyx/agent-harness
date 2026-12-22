@@ -26,7 +26,7 @@ echo "== Max talks to helper"
 node dev/drive.mjs say --brain $b "$chat" $'say A wordcount tool: noted.\nsay My result: Max wants a wordcount tool.'
 node dev/drive.mjs settle --brain $b "$chat" >/dev/null
 echo "== Max marks helper done"
-target/release/examples/act "$port" done "$chat"
+"$(node dev/drive.mjs bin --brain $b act)" "$port" done "$chat"
 node dev/drive.mjs settle --brain $b "$chat" >/dev/null
 node dev/drive.mjs log --brain $b "$chat"
 until node dev/drive.mjs log --brain $b "$opener" | grep -q "I heard"; do sleep 0.2; done

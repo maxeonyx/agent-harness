@@ -41,12 +41,12 @@ echo "$handed" | jq -r '"  \(.id)  \(.tool) `\(.name // "")`"' 2>/dev/null || ec
 call=$(echo "$handed" | jq -r 'select(.tool == "tab") | .id' | head -1)
 echo
 echo "== Max has checked it and closes the tab: Stop on the call"
-target/release/examples/act "$port" stop "$call"
+"$(drive bin act)" "$port" stop "$call"
 until [ -z "$(c /view | jq -c "$root | .handed[]")" ]; do sleep 0.5; done
 node demos/browser/look.mjs "$browser"
 echo
 echo "== Max says the work is done, and the chat writes its result"
-target/release/examples/act "$port" done "$chat"
+"$(drive bin act)" "$port" done "$chat"
 until grep -q 'the task is done' "$at/brain.log"; do sleep 0.5; done
 sleep 0.5
 sed -n '/the task is done/,$p' "$at/brain.log"

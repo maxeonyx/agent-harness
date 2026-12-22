@@ -18,9 +18,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain "cancel-$2" "${@:3}"; }
-cargo build --locked -q --release -p harness-brain -p harness-limb-machine --bins --example act
+bin=${HARNESS_BUILD:+$HARNESS_BUILD/bin}
+bin=${bin:-$(dev/build --here)}
+act=$bin/act
+[ -x "$act" ] || act=$bin/examples/act
 dir=target/cancel-demo
-brain=target/release/harness-brain
+brain=$bin/harness-brain
 model=${MODEL:-scripted}
 rm -rf "$dir"
 mkdir -p "$dir"
@@ -58,7 +61,7 @@ say() { printf "%6.1fs  %s\n" "$(awk "BEGIN { print $(date +%s.%N) - $start }")"
 q() { c "http://127.0.0.1:$port/view" | jq -r "$1"; }
 root='.rows[] | .Task // empty | select(.owner == null)'
 # Max abandons the root at a tab, with $1 ms to finish.
-abandon() { target/release/examples/act "$port" abandon "$chat" "$1" | sed 's/^/          the brain: /'; }
+abandon() { "$act" "$port" abandon "$chat" "$1" | sed 's/^/          the brain: /'; }
 until_root() { # jq condition on the root task, seconds
   for _ in $(seq $(($2 * 2))); do
     [ "$(q "$root | $1" 2>/dev/null)" = true ] && return 0
@@ -121,7 +124,7 @@ port=$own
 { printf '%s' "Run \`./slow.sh\` with \`bash\` (it takes about a minute), then tell me in one line what its last line said."
   script 'tool bash {"command": "./slow.sh", "timeout_ms": 120000}' 'slow 1500 say Its last line said where it stopped.'; } > "$dir/c.md"
 # Max starts the task at a tab once the brain in the terminal serves.
-target/release/examples/act "$port" chat engineer "$PWD/$dir/repo" "$(cat "$dir/c.md")" > /dev/null &
+"$act" "$port" chat engineer "$PWD/$dir/repo" "$(cat "$dir/c.md")" > /dev/null &
 python3 demos/cancel/terminal.py "$dir/c1.log" "./slow.sh" 3 1 0 -- \
   env "$mark=1" "$brain" --roles roles --model "$model" --port "$port" --db "$dir/c.sqlite"
 say "left running:"
@@ -151,7 +154,7 @@ launch d "Start \`./worker.sh\` in the background: call the \`background\` tool 
 say "its own background work, and what it passed to Max:"
 q "$root | {background: [.background[].name], handed: [.handed[] | {name, owner, why: .passed.why}]}" | sed 's/^/          /'
 say "Max says the work is done: it finishes, as nothing it owns still runs"
-target/release/examples/act "$port" done "$chat" | sed 's/^/          the brain: /'
+"$act" "$port" done "$chat" | sed 's/^/          the brain: /'
 until_root '.outcome != null' 180
 say "finished: $(q "$root | .outcome.kind"); left running:"
 left
@@ -161,7 +164,7 @@ say "15 s on, past its 10 s time limit, it runs on, as Max keeps it for its life
 sed 's/^/          /' "$dir/repo/worker.log"
 say "the call is still Max's, running: $(q "$root | .handed[] | select(.id == \"$call\") | .name")"
 say "Max stops the worker passed to him, $call"
-target/release/examples/act "$port" stop "$call" | sed 's/^/          the brain: /'
+"$act" "$port" stop "$call" | sed 's/^/          the brain: /'
 until_root '(.handed | length) == 0' 120
 say "stopped; worker.log:"
 sed 's/^/          /' "$dir/repo/worker.log"
@@ -177,7 +180,7 @@ cp "$dir/c.md" "$dir/e.md"
 # only then, once the brain serves.
 cat > "$dir/e.sh" <<EOF
 #!/usr/bin/env bash
-[ -e $dir/e.sqlite ] || $PWD/target/release/examples/act $port chat engineer $PWD/$dir/repo "\$(cat $PWD/$dir/e.md)" &
+[ -e $dir/e.sqlite ] || $act $port chat engineer $PWD/$dir/repo "\$(cat $PWD/$dir/e.md)" &
 exec $PWD/$brain --roles roles --model $model --port $port --db $dir/e.sqlite
 EOF
 chmod +x "$dir/e.sh"
