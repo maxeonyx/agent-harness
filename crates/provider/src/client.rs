@@ -7,9 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use harness_core::context::{Entry, EntryId};
 use harness_core::id::{Timestamp, ValueId};
-use harness_core::model_call::{Ending, ModelCall, Quota, Usage, Window};
+use harness_core::model_call::{Ending, ModelCall, Quota, Stop, Usage, Window};
 use harness_runtime::{Cancel, Cancelled};
 
+use crate::contract::overflows;
 use crate::login::{Login, Token};
 use crate::response::Assembly;
 use crate::scripted::{self, SCRIPTED, scripted};
@@ -326,9 +327,26 @@ impl Client {
             {
                 return Ok(end(Ending::Cut { partial: None }, None, quota));
             }
+            let why = message(&text);
+            // Refused before the model could say it: the same end as a
+            // response that stops because no more fits, with nothing in it.
+            if overflows(status, &why) {
+                eprintln!("harness: a context no longer fits, {status}: {why:.200}");
+                let nothing = b"[]".to_vec();
+                return Ok(Finished {
+                    ending: Ending::Responded {
+                        content: ValueId::of(&nothing),
+                        stop: Stop::ContextWindow,
+                        dropped: None,
+                    },
+                    value: Some(nothing),
+                    usage: None,
+                    quota,
+                });
+            }
             let ending = match limited {
                 Some(until) => Ending::Limited { until },
-                None => failed(Some(status), message(&text), retry),
+                None => failed(Some(status), why, retry),
             };
             return Ok(end(ending, None, quota));
         }

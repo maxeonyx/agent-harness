@@ -1,5 +1,5 @@
 //! The images in a message's content: each one found at any depth, read,
-//! and shrunk to a size the API accepts in any request.
+//! and made one the API accepts in any request ([`fit`]).
 
 use std::io::Cursor;
 
@@ -16,31 +16,9 @@ use serde_json::Value;
 /// holds for a request with any number of images.
 const MAX_EDGE: u32 = 2576;
 
-/// `content` (a message's JSON blocks) with every base64 image whose longer
-/// edge is over [`MAX_EDGE`] scaled down to it, at any depth (a tool
-/// result's images too); the same bytes when there is none. The same content
-/// always comes out the same, so its cached prefix stays cached.
-///
-/// An image that cannot be read is left as it is, for the API to judge.
-pub fn shrunk(content: Vec<u8>) -> Vec<u8> {
-    if !content.windows(7).any(|w| w == b"\"image\"") {
-        return content;
-    }
-    let Ok(mut blocks) = serde_json::from_slice::<Value>(&content) else {
-        return content;
-    };
-    if !shrink_all(&mut blocks) {
-        return content;
-    }
-    serde_json::to_vec(&blocks).expect("a JSON value serialises")
-}
-
-/// Shrinks every image in `value`; whether any was.
-fn shrink_all(value: &mut Value) -> bool {
-    let mut any = false;
-    each_image(value, &mut |source| any |= shrink(source));
-    any
-}
+/// The largest image the API takes, in bytes before base64: "image exceeds
+/// 10 MB maximum", counted in base64.
+const MAX_BYTES: usize = 10 * 1024 * 1024 / 4 * 3;
 
 /// Calls `f` with the `source` of every image block in `value` (a message's
 /// JSON blocks), at any depth (a tool result's images too), always in the
@@ -71,39 +49,60 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     reader.into_dimensions().ok()
 }
 
-/// Replaces a base64 `source`'s data with the image scaled to fit
-/// [`MAX_EDGE`], if it does not already; whether it did. A JPEG stays a
-/// JPEG; anything else becomes a PNG.
-fn shrink(source: &mut Value) -> bool {
-    let Some(bytes) = decoded(source) else {
-        return false;
-    };
-    let Ok(reader) = ImageReader::new(Cursor::new(&bytes)).with_guessed_format() else {
-        return false;
-    };
-    let format = reader.format();
-    let Ok((width, height)) = reader.into_dimensions() else {
-        return false;
-    };
-    if width.max(height) <= MAX_EDGE {
-        return false;
+/// Makes a base64 `source` an image the API takes, in any request; whether
+/// that changed it. One too large is scaled down, and is a JPEG if it was one
+/// or if it would still be too large as a PNG; and its media type is made
+/// what its bytes are. `Err` says why there is no image to send. Any other
+/// source is the API's to fetch, and left as it is.
+pub(crate) fn fit(source: &mut Value) -> Result<bool, String> {
+    if source["type"] != "base64" {
+        return Ok(false);
     }
-    let Ok(image) = image::load_from_memory(&bytes) else {
-        return false;
+    let bytes = decoded(source).ok_or("its data is not base64")?;
+    let format = image::guess_format(&bytes).ok();
+    let Some((format, media_type)) = format.and_then(|f| Some((f, media_type(f)?))) else {
+        return Err("it is not a PNG, JPEG, GIF or WebP, the only kinds you can be shown".into());
     };
-    let image = image.resize(MAX_EDGE, MAX_EDGE, FilterType::Triangle);
-    let mut out = Cursor::new(Vec::new());
-    let (written, media_type) = match format {
-        Some(ImageFormat::Jpeg) => (
-            image.to_rgb8().write_to(&mut out, ImageFormat::Jpeg),
-            "image/jpeg",
-        ),
-        _ => (image.write_to(&mut out, ImageFormat::Png), "image/png"),
-    };
-    if written.is_err() {
-        return false;
+    // Decoded whole: the API refuses one damaged after its header, too.
+    let image = image::load_from_memory_with_format(&bytes, format)
+        .map_err(|_| "its data is damaged or cut short")?;
+    if image.width().max(image.height()) <= MAX_EDGE && bytes.len() <= MAX_BYTES {
+        let mislabelled = source["media_type"] != media_type;
+        source["media_type"] = media_type.into();
+        return Ok(mislabelled);
     }
-    source["data"] = STANDARD.encode(out.into_inner()).into();
-    source["media_type"] = media_type.into();
-    true
+    let image = match image.width().max(image.height()) > MAX_EDGE {
+        true => image.resize(MAX_EDGE, MAX_EDGE, FilterType::Triangle),
+        false => image,
+    };
+    let written = |format| {
+        let mut out = Cursor::new(Vec::new());
+        match format {
+            ImageFormat::Jpeg => image.to_rgb8().write_to(&mut out, format),
+            _ => image.write_to(&mut out, format),
+        }
+        .map(|()| (format, out.into_inner()))
+        .map_err(|e| format!("it is too large, and could not be scaled down: {e}"))
+    };
+    let (format, bytes) = match format {
+        ImageFormat::Jpeg => written(ImageFormat::Jpeg)?,
+        _ => match written(ImageFormat::Png)? {
+            (_, png) if png.len() > MAX_BYTES => written(ImageFormat::Jpeg)?,
+            png => png,
+        },
+    };
+    source["data"] = STANDARD.encode(bytes).into();
+    source["media_type"] = self::media_type(format).into();
+    Ok(true)
+}
+
+/// The API's name for `format`, if it takes images in it.
+fn media_type(format: ImageFormat) -> Option<&'static str> {
+    match format {
+        ImageFormat::Png => Some("image/png"),
+        ImageFormat::Jpeg => Some("image/jpeg"),
+        ImageFormat::Gif => Some("image/gif"),
+        ImageFormat::WebP => Some("image/webp"),
+        _ => None,
+    }
 }
