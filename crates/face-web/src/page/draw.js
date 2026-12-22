@@ -767,3 +767,9 @@ function centreOn(id) {
   const c = centre(p);
   glide({ k: cam.k, x: windowSize.w / 2 - c.x * cam.k, y: windowSize.h / 2 - c.y * cam.k }, { T: 420 });
 }
+// One the keyboard goes to is brought into view if it is out of it.
+$("#nodes").addEventListener("focusin", (e) => {
+  const a = e.target.closest(".node"), id = a?.hash.slice(1), r = a?.getBoundingClientRect();
+  if (openId || !positions.has(id) || !a.matches(":focus-visible")) return;
+  if (r.left < 0 || r.top < 0 || r.right > windowSize.w || r.bottom > windowSize.h) centreOn(id);
+});

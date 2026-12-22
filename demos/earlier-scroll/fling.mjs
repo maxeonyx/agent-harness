@@ -3,9 +3,8 @@
 // phone below 600), each request 300 ms slower, at its live end, flings to
 // the top of its log and back: raw touch swipes, each a fast drag that the
 // page carries on as a fling, or a fast wheel stream. Every frame it notes
-// the entries the log has drawn; the "Earlier context" lines that show in
-// the view though they could be drawn, and the frames that hold one blank
-// (it draws once the browser says it is near, a frame late); and how far
+// the entries the log has drawn (a wheel this fast passes some before they
+// can be read), and how far
 // the block at the view's top moved since the frame before: the browser's
 // scroll anchoring keeps the place as history is drawn above or put back
 // to its placeholder, so in each sixtieth of a second a frame took, the
@@ -13,8 +12,9 @@
 // screen, and never against the fling. It prints them,
 // at the top and back at the live end, against the entries the chat's
 // contexts hold, takes SHOT-top.png and SHOT-end.png, then opens the chat
-// afresh at an entry one and two earlier contexts deep. It exits 1 if,
-// after the trip, an entry was never drawn or a line showed, if a fling
+// afresh at an entry one and two earlier contexts deep. It exits 1 if a
+// place it came to rest at was left undrawn, if a finger's trip never drew an
+// entry, if a fling
 // stopped short of its end, if the view jumped or turned back, if a reply
 // Max's Stop cut or a spawn's agents were not drawn
 // at the top, or if an opening did not land on its entry.
@@ -77,12 +77,11 @@ await send("Network.emulateNetworkConditions", { offline: false, latency: 300, d
 await send("Page.navigate", { url: `${base}/#${chat}` });
 for (let i = 0; i < 60 && !(await ev(`!!document.querySelector("#panel .log .chunk") && !document.querySelector("#panel .pane.loading")`)); i++) await sleep(500);
 await sleep(1500);
-// Each frame, the entries drawn so far, the placeholders in the view that
-// could be drawn (shown, or blank), and how far the first block in the
-// view moved.
+// Each frame, the entries drawn so far, and how far the first block in the
+// view moved: the innermost, as one holding an earlier context grows as that
+// is drawn above the words in view.
 await ev(`(() => {
-  const ids = window.drawnEntries = new Set(), shown = window.shownLines = new Set();
-  window.blank = 0;
+  const ids = window.drawnEntries = new Set();
   const steps = window.steps = [];
   let at = null, was = 0, then = 0;
   const note = () => {
@@ -91,16 +90,10 @@ await ev(`(() => {
     if (at?.isConnected && at.offsetHeight) steps.push([at.getBoundingClientRect().top - was, now - then]);
     then = now;
     at = null;
-    for (const c of document.querySelectorAll("#panel .log .chunk[data-entry]")) {
-      ids.add(c.dataset.entry);
+    for (const c of document.querySelectorAll("#panel .log :is(.chunk, .chunk > *, .compaction > *)")) {
+      if (c.dataset.entry) ids.add(c.dataset.entry);
       const r = c.getBoundingClientRect();
-      if (!at && r.height && r.bottom > v.top) { at = c; was = r.top; }
-    }
-    for (const p of document.querySelectorAll("#panel .log .earlier")) {
-      const r = p.getBoundingClientRect();
-      if (!(p.draw && r.height && r.bottom > v.top && r.top < v.bottom)) continue;
-      if (getComputedStyle(p).visibility !== "hidden") shown.add(p);
-      else window.blank++;
+      if ((!at || at.contains(c)) && r.height && r.bottom > v.top) { at = c; was = r.top; }
     }
     requestAnimationFrame(note);
   };
@@ -108,11 +101,11 @@ await ev(`(() => {
 })()`);
 const scroll = () => ev(`(() => { const s = document.querySelector("#panel .scroll"); return [s.scrollTop, s.scrollHeight - s.clientHeight]; })()`);
 const x = +width / 2, WHEEL = 400, FRAME = 1000 / 60;
-// Flings towards the top (`up`) or the live end, until the log stops there;
-// false if it stops short.
+// Flings towards the top (`up`) or the live end, until the log has stopped
+// there for longer than a read takes; false if it stops short.
 async function fling(up) {
-  let still = 0;
-  for (let last = -1, i = 0; still < 8 && i < 400; i++) {
+  let still = 0, since = Date.now();
+  for (let last = -1, i = 0; (still < 8 || Date.now() - since < 1500) && i < 600; i++) {
     if (how === "touch") {
       // A swipe across 45% of the screen in 60 ms, let go at speed. It stays
       // above the bottom fifth: one starting there does not scroll the log under
@@ -130,10 +123,11 @@ async function fling(up) {
     }
     const [t, bottom] = await scroll();
     still = t === last && (up ? t === 0 : t >= bottom - 1) ? still + 1 : 0;
+    if (!still) since = Date.now();
     last = t;
   }
   await sleep(1000);
-  return still === 8;
+  return still >= 8;
 }
 // The biggest step the view took, and the steps against the fling, since
 // the last count; a fling up moves the blocks down the screen.
@@ -142,7 +136,10 @@ const count = async (up) => {
   const steps = (await ev(`window.steps.splice(0)`)).map(([d, dt]) => [up ? d : -d, dt]);
   const [d, dt] = steps.reduce((a, b) => (Math.abs(b[0]) > Math.abs(a[0]) ? b : a), [0, 0]);
   return {
-    missing: [...recorded].filter((id) => !drawn.has(id)).length, lines: await ev(`window.shownLines.size`), blank: await ev(`window.blank + (window.blank = 0) * 0`),
+    missing: [...recorded].filter((id) => !drawn.has(id)).length, gaps: await ev(`(() => {
+      const v = document.querySelector("#panel .scroll").getBoundingClientRect();
+      return [...document.querySelectorAll("#panel .log .gap")].filter((g) => { const r = g.getBoundingClientRect(); return r.height && r.bottom > v.top && r.top < v.bottom; }).length;
+    })()`),
     jump: Math.round(Math.abs(d)), took: Math.round(dt), back: steps.filter(([d]) => d < -1).length,
     over: steps.filter(([d, dt]) => Math.abs(d) > (how === "wheel" ? WHEEL + 1 : height) * Math.max(1, dt / FRAME)).length,
   };
@@ -183,8 +180,8 @@ async function land(n) {
 const landed = [];
 for (const n of [11, 6]) landed.push(`turn ${n}: ${(await land(n)) ? "landed" : "did not land"}`);
 const short = ["the top", "the live end"].filter((_, i) => !reached[i]);
-console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.lines} "Earlier context" lines shown in the view (${up.blank} frames held one blank), ${extras.cuts} of ${cuts} cut replies and ${extras.filled} of ${extras.spawns} spawns' agents, the view's biggest step ${up.jump} px (in a ${up.took} ms frame), ${up.over} over the bar and ${up.back} steps back; and back to the live end, ${there.missing} never drawn and ${there.lines} lines shown (${there.blank} blank), biggest step ${there.jump} px (${there.took} ms), ${there.over} over and ${there.back} back${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
+console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.gaps} places in the view left undrawn, ${extras.cuts} of ${cuts} cut replies and ${extras.filled} of ${extras.spawns} spawns' agents, the view's biggest step ${up.jump} px (in a ${up.took} ms frame), ${up.over} over the bar and ${up.back} steps back; and back to the live end, ${there.missing} never drawn and ${there.gaps} left undrawn in the view, biggest step ${there.jump} px (${there.took} ms), ${there.over} over and ${there.back} back${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
 chrome.kill();
 await new Promise((r) => chrome.on("exit", r));
 fs.rmSync(profile, { recursive: true, force: true });
-process.exit(there.missing || there.lines || extrasShort || jumped(up) || jumped(there) || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);
+process.exit((how === "touch" && there.missing) || up.gaps || there.gaps || extrasShort || jumped(up) || jumped(there) || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);

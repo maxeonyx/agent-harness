@@ -770,13 +770,22 @@ function params(schema) {
   return d;
 }
 
+// A line that `act`s at a tap, and at Enter or Space from the keyboard, as a
+// button does; it holds links and buttons of its own, so it can't be one.
+function onPress(line, act) {
+  line.role = "button";
+  line.tabIndex = 0;
+  line.onclick = (e) => { if (!e.target.closest("a, button")) act(); };
+  line.onkeydown = (e) => { if (e.target === line && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); act(); } };
+}
+
 // A block that folds to one line, its head, opened to rows that each open
 // in turn: a round of tool calls, or the root.
 function fold(...head) {
   const d = el("div", "fold folded");
   const h = el("div", "line head");
   h.append(...head);
-  h.onclick = () => d.classList.toggle("folded");
+  onPress(h, () => d.classList.toggle("folded"));
   d.append(h);
   return d;
 }
@@ -794,7 +803,7 @@ function foldRow(name, summary, glimpse, build) {
     if (logState) unwatch(logState, detail);
     detail.replaceChildren(...(on ? build() : []));
   };
-  line.onclick = () => row.open(!row.classList.contains("expanded"));
+  onPress(line, () => row.open(!row.classList.contains("expanded")));
   row.append(line, detail);
   return row;
 }
@@ -872,7 +881,7 @@ function drawPast(d, into, entries, i, t, only) {
 export function keep(change) {
   const top = scrollEl.getBoundingClientRect().top;
   let at = null;
-  for (const c of logEl.querySelectorAll(".chunk, .chunk > *")) {
+  for (const c of logEl.querySelectorAll(".chunk, .chunk > *, .compaction > *")) {
     if (at && !at.contains(c)) break;
     if (c.getBoundingClientRect().bottom > top) at = c;
   }
@@ -1129,7 +1138,7 @@ function memberLine(r, name, m) {
     else $(":scope > .prose", d)?.remove();
   };
   d.show = () => { if (!r.open.has(name)) { r.open.add(name); open(true); } };
-  line.onclick = (e) => { if (e.target.closest("a")) return; if (r.open.delete(name)) open(false); else d.show(); };
+  onPress(line, () => { if (r.open.delete(name)) open(false); else d.show(); });
   if (r.open.has(name)) open(true);
   return d;
 }

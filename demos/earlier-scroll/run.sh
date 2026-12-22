@@ -7,16 +7,17 @@
 # it at the live end and flings to the top and back: at 390 px with raw
 # touch swipes (Input.dispatchTouchEvent), at 1280 px with a fast wheel
 # stream. Each run counts the entries the chat's contexts hold against
-# those the log drew, and the "Earlier context" lines that showed in the
-# view though they could be drawn, and per frame how far the block at the
+# those the log drew, and the places in view left undrawn once it came to
+# rest, and per frame how far the block at the
 # view's top moved (the browser's scroll anchoring keeps the place as
 # history loads above, so no step jumps or turns back); screenshots at the
 # top and back at the live end go to $SHOTS (default .drive.ignore/earlier-scroll/). Then it
 # opens the chat at an entry one and two earlier contexts deep
 # (#CHAT@ENTRY). A second chat runs forty turns in one context, after a
 # reply Max's Stop cut and a spawn, so its history draws a turn at a time;
-# it is flung and opened at entries the same way. Fails if an entry was
-# never drawn, a line showed, a cut reply or a spawn's agents were missing
+# it is flung and opened at entries the same way. Fails if a place it
+# rested at was left undrawn, a finger's trip never drew an entry, a cut
+# reply or a spawn's agents were missing
 # at the top, a fling stopped short, the view moved more in a sixtieth of
 # a second than a wheel event (400 px) or, for a finger, a screen, or
 # turned back against the fling, or an opening did not land on its entry. Leaves the brain
