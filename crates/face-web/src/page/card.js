@@ -261,6 +261,7 @@ function clearPanel(id, at, again) {
   panel.classList.toggle("fresh", id === NEW);
   shown.open = byId[id] ?? null;
   shown.openParent = byId[parentOf(byId[id] || {})] ?? null;
+  dressWindow(byId[id] ?? { id, look: null });
   if (todo) return todo.length ? todo : [["log", renderPanel]];
   if (bar) { unmount(bar); bar = null; }
   // The last card's reply box is not this one's.

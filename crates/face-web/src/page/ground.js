@@ -45,12 +45,13 @@ export function dressWindow(t) {
 
 async function dress(t) {
   const mine = ++dressing, look = JSON.stringify(t.look ?? null);
+  // Plain while its theme loads, not in the last task's: a theme this tab has loaded is worn before the next frame.
+  if (look !== wornLook) undress();
   const theme = t.look && await load(t.look.theme).catch((e) => fail(`loading ${t.name}'s theme`, e));
   if (mine !== dressing) return;
   if (look !== wornLook) {
-    undress();
-    wornLook = look;
     if (!theme) return;
+    wornLook = look;
     // Its display face loads behind: the text sets in it once it is here, and the painter loads its own.
     const before = new Set(panel.style);
     wear(panel, theme).catch((e) => fail(`wearing ${t.name}'s theme`, e));
@@ -124,6 +125,7 @@ function undress() {
   bare();
   for (const k of set) panel.style.removeProperty(k);
   set = [];
+  wornLook = "null";
   panel.classList.remove("worn");
 }
 // The window settling at another size (a desktop window dragged, a phone
