@@ -82,6 +82,12 @@ pub struct Call {
     /// expects what the earlier calls of its response observed, since its
     /// caller wrote them to run in order; and a resource last changed while
     /// the caller's own command ran counts as seen.
+    ///
+    /// Recorded empty for an agent's call: the fold reads it off the
+    /// caller's context as the call is made ([`crate::state::CallRecord`]),
+    /// so a record does not grow with what its context has seen, and drops
+    /// it once the call settles, when nothing checks it any more. For Max's
+    /// call, as recorded.
     pub expects: Vec<Observation>,
 }
 

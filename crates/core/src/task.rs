@@ -364,6 +364,18 @@ impl Context {
         context
     }
 
+    /// What a call to `limb` expects ([`Call::expects`](crate::call::Call::expects)):
+    /// the version this context embodies of each resource the limb owns.
+    pub(crate) fn expects(&self, limb: Option<LimbId>) -> Vec<Observation> {
+        (self.knows.iter())
+            .filter(|(resource, _)| resource.limb() == limb)
+            .map(|(resource, known)| Observation {
+                resource: resource.clone(),
+                version: known.has,
+            })
+            .collect()
+    }
+
     /// Whether `change` moves something this context embodies that it has
     /// not been told of.
     fn moved_by(&self, change: &Change) -> bool {
