@@ -37,9 +37,9 @@
 //! - **A decider reopens from a seed.** A [`Seed`] is its whole
 //!   working state as of one of its records. The embedding takes a
 //!   [`Snapshot`], which costs no more than sharing the state, and writes it
-//!   where and when it likes while the decider goes on. Its build reopens
-//!   from the newest and folds only the records after it; any other build
-//!   folds every record. [`Open::Refold`] does both and compares them, so
+//!   where and when it likes while the decider goes on. Code that
+//!   folds as the code that wrote it did reopens from the newest and folds
+//!   only the records after it; any other folds every record. [`Open::Refold`] does both and compares them, so
 //!   a rehearsal shows that a seed opens to what the records say.
 //!
 //! The substrate knows nothing of tasks or calls: a [`Schema`] supplies what

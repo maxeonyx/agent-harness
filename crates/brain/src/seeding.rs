@@ -20,7 +20,7 @@ use harness_core::schema;
 use harness_store::{Shelf, Store};
 
 /// How many of its own records the brain writes between seeds: about the
-/// most a restart of its build folds.
+/// most a restart folds.
 pub const EVERY: u64 = 5_000;
 
 /// Seeds of the brain's state, and the one being written.
@@ -42,7 +42,7 @@ impl Seeding {
     /// it opened from. It first deletes the seeds nothing will open, which
     /// can hold up a commit, so it comes before the brain serves.
     pub fn new(decider: &schema::Brain<Store>, every: u64) -> Seeding {
-        let shelf = decider.storage().shelf(decider.build());
+        let shelf = decider.storage().shelf(decider.fold());
         if let Err(why) = shelf.tidy() {
             errln!("harness-brain: old seeds of its state are left on disk: {why}");
         }
@@ -94,7 +94,7 @@ impl Seeding {
         let thread = thread::spawn({
             let (shelf, stop) = (self.shelf.clone(), Arc::clone(&stop));
             move || {
-                yield_to_the_loop();
+                crate::yield_this_thread();
                 let started = Instant::now();
                 match shelf.keep(snapshot.n(), &stop, |to| snapshot.write(to)) {
                     Ok(()) => errln!(
@@ -116,15 +116,4 @@ impl Seeding {
         });
         self.writing = Some(Writing { thread, stop });
     }
-}
-
-/// Give this thread's turns at the CPU and the disk to the brain's others.
-/// The disk's idle class would go further, but the filesystem makes a
-/// record's sync wait for a seed's bytes, which other work could then
-/// starve.
-fn yield_to_the_loop() {
-    // SAFETY: setpriority takes three integers and touches no memory. 0 is
-    // the calling thread.
-    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
-    crate::disk_priority(0, true);
 }

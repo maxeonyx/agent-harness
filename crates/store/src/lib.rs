@@ -42,9 +42,12 @@
 //! does not match its digest is an error, so either way every record is
 //! folded instead. [`Shelf`] writes them.
 //!
-//! `state` is empty. A build from before the files kept the bytes there,
-//! still does if it is run again, and never reads another build's row, so
-//! both open the same database, and keep each other's newest.
+//! `build` is the code that folded it, by its
+//! [`FoldId`](harness_core::build::FoldId), and `state` is empty. A build
+//! from before fold ids writes its own build's id there, and one from before
+//! the files the bytes in `state`; each still does if it is run again. None
+//! reads another's row and each keeps the newest of the others', so any of
+//! them opens the same database after any other.
 //!
 //! # Across builds
 //!
@@ -190,10 +193,22 @@ impl Store {
         Ok(())
     }
 
-    /// Where `build`'s seeds are written, from any thread. For the one
-    /// process that decides, one at a time.
-    pub fn shelf(&self, build: &str) -> Shelf {
-        Shelf::new(&self.path, build)
+    /// Read the database as it is at one moment, whatever another
+    /// connection commits, from the next read until [`Store::release`].
+    /// Until then the write-ahead log keeps all that is committed.
+    pub fn hold(&self) -> Result<(), Error> {
+        Ok(self.db.execute_batch("BEGIN")?)
+    }
+
+    /// End what [`Store::hold`] began.
+    pub fn release(&self) -> Result<(), Error> {
+        Ok(self.db.execute_batch("COMMIT")?)
+    }
+
+    /// Where the seeds folded by the code `fold` are written, from any
+    /// thread. For the one process that decides, one at a time.
+    pub fn shelf(&self, fold: &str) -> Shelf {
+        Shelf::new(&self.path, fold)
     }
 
     /// The replica whose records this is.
@@ -355,7 +370,7 @@ impl Storage<Harness> for Store {
 }
 
 impl Seeds<Harness> for Store {
-    fn newest(&self, build: &str) -> Result<Option<Seed>, Error> {
+    fn newest(&self, fold: &str) -> Result<Option<Seed>, Error> {
         // A file only ever opened read-only by builds with seeds has none.
         let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
         if self
@@ -369,13 +384,13 @@ impl Seeds<Harness> for Store {
         let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
         let Some((n, id)) = self
             .db
-            .query_row(newest, [build], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_row(newest, [fold], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?
         else {
             return Ok(None);
         };
         let id = digest(id)?;
-        let bytes = self.shelf(build).read(id)?;
+        let bytes = self.shelf(fold).read(id)?;
         Ok(bytes.map(|bytes| Seed { n, bytes }))
     }
 

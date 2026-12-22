@@ -20,7 +20,7 @@ const WRITING: &str = "writing";
 /// record's commit waits behind a seed's.
 const SYNC_EVERY: usize = 8 << 20;
 
-/// Where one build's seeds are written: files beside the database, each
+/// Where the seeds of one fold are written: files beside the database, each
 /// named by a row in it ([crate docs](crate#seeds)).
 ///
 /// It holds no connection between seeds, and its transactions carry a row
@@ -29,22 +29,22 @@ const SYNC_EVERY: usize = 8 << 20;
 pub struct Shelf {
     db: PathBuf,
     dir: PathBuf,
-    build: String,
+    fold: String,
 }
 
 impl Shelf {
-    pub(crate) fn new(db: &Path, build: &str) -> Shelf {
+    pub(crate) fn new(db: &Path, fold: &str) -> Shelf {
         let mut dir = OsString::from(db);
         dir.push("-seeds");
         Shelf {
             db: db.to_owned(),
             dir: dir.into(),
-            build: build.to_owned(),
+            fold: fold.to_owned(),
         }
     }
 
-    /// Delete what no opening will read: every seed but its build's newest
-    /// and the newest of one other build, the one a way back starts, and
+    /// Delete what no opening will read: every seed but its fold's newest
+    /// and the newest of one other, the one a way back opens from, and
     /// every file no row names. A seed kept in the database by a build from
     /// before the files takes as long to delete as it is big, holding up
     /// every commit, so this is for before the brain serves.
@@ -127,14 +127,14 @@ impl Shelf {
         if let Some((n, id)) = seed {
             tx.execute(
                 "INSERT OR REPLACE INTO seed (n, build, digest, state) VALUES (?, ?, ?, x'')",
-                params![n, self.build, id.0],
+                params![n, self.fold, id.0],
             )?;
         }
         tx.execute(
             "DELETE FROM seed WHERE (length(state) = 0 OR ?2) \
              AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?1) \
              AND n IS NOT (SELECT max(n) FROM seed WHERE build != ?1)",
-            params![self.build, seed.is_none()],
+            params![self.fold, seed.is_none()],
         )?;
         tx.commit()?;
         Ok(())

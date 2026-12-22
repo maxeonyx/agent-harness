@@ -23,9 +23,9 @@ const GO_BACK_EVERY: usize = 4_096;
 /// holds what it includes for as long as its schema's [`Durability`] says,
 /// and reopening folds exactly what it holds, following the verdicts it
 /// recorded, so a restart, a relaunch onto a new build, and collection
-/// leave the state the same. A reopening by the build that wrote a
-/// [`crate::Seed`] starts from the newest one and folds only the records after
-/// it, which leaves the same state as folding them all ([`Open::Refold`]
+/// leave the state the same. A reopening by code that folds as the code that
+/// wrote a [`crate::Seed`] did starts from the newest one and folds only the
+/// records after it, which leaves the same state as folding them all ([`Open::Refold`]
 /// shows it).
 ///
 /// **Vision.** One decider per object (the overview's aspect 3), and on
@@ -36,9 +36,9 @@ pub struct Decider<S: Schema, St: Seeds<S>> {
     here: ReplicaId,
     next: u64,
     working: Working<S>,
-    /// The build folding, in the embedding's words: it opens only from a
+    /// The code folding, in the embedding's words: it opens only from a
     /// seed of its own.
-    build: String,
+    fold: String,
     /// The record of the seed it opened from.
     seeded: Option<u64>,
     storage: St,
@@ -83,11 +83,11 @@ struct Working<S: Schema> {
 /// How a decider opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
-    /// From the newest seed its build wrote, folding only the records
+    /// From the newest seed of its fold, folding only the records
     /// after it; from scratch if there is none.
     Seeded,
     /// From scratch, folding every record held, and from a seed too, to
-    /// show the two agree: the newest its build wrote, or else one taken
+    /// show the two agree: the newest of its fold, or else one taken
     /// halfway through the records and read back as a stored one is. If
     /// they disagree, it opens to the refold and says so
     /// ([`Diverged::Seed`]).
@@ -99,8 +99,8 @@ pub enum Open {
 pub struct Opened<R> {
     /// Each record it skips, and a seed that disagrees with the records.
     pub divergences: Vec<Divergence<R>>,
-    /// The seed it opened from, or with [`Open::Refold`] checked, by its
-    /// record.
+    /// The seed of its fold it opened from, or with [`Open::Refold`]
+    /// checked, by its record.
     pub seed: Option<u64>,
     /// How many of its own records it folded.
     pub folded: usize,
@@ -518,21 +518,21 @@ fn replay<S: Schema, St: Seeds<S>>(
 }
 
 impl<S: Schema, St: Seeds<S>> Decider<S, St> {
-    /// The decider at `here` for `build`, opening from what `storage`
-    /// holds as `how` says. A record this build cannot read, or folds
-    /// differently from the build that included it, is skipped and
-    /// returned, for the embedding to surface, as is a seed that does not
-    /// load or disagrees with the records.
+    /// The decider at `here`, folding as the code `fold` names, opening
+    /// from what `storage` holds as `how` says. A record this build cannot
+    /// read, or folds differently from the build that included it, is
+    /// skipped and returned, for the embedding to surface, as is a seed that
+    /// does not load or disagrees with the records.
     pub fn open(
         here: ReplicaId,
         storage: St,
-        build: &str,
+        fold: &str,
         how: Open,
     ) -> Result<(Self, Opened<S::Refusal>), St::Error> {
         let mut divergences = Vec::new();
         // A seed is a cache of the records: whatever keeps it from loading,
         // the records are folded instead.
-        let seed = match storage.newest(build) {
+        let seed = match storage.newest(fold) {
             Ok(seed) => seed,
             Err(why) => {
                 let why = format!("it does not load: {why:?}");
@@ -548,6 +548,7 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
                 None
             }
         });
+        let newest = seed.as_ref().map(|(n, _)| *n);
         let from_seed = match seed {
             Some((n, working)) => Some((n, replay(here, &storage, n, working, None)?)),
             None => None,
@@ -565,7 +566,7 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
                 here,
                 next: replayed.next,
                 working: replayed.working,
-                build: build.to_owned(),
+                fold: fold.to_owned(),
                 seeded: Some(n),
                 storage,
             };
@@ -604,7 +605,6 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
             }
             _ => None,
         };
-        let seed = check.as_ref().map(|(n, _)| *n);
         if let Some((n, checked)) = check {
             let why = match checked {
                 Err(why) => Some(format!("it does not round-trip: {why}")),
@@ -620,14 +620,14 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
         }
         let opened = Opened {
             divergences,
-            seed,
+            seed: newest,
             folded,
         };
         let decider = Decider {
             here,
             next,
             working,
-            build: build.to_owned(),
+            fold: fold.to_owned(),
             seeded: None,
             storage,
         };
@@ -711,9 +711,9 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
         Ok(at)
     }
 
-    /// The build folding.
-    pub fn build(&self) -> &str {
-        &self.build
+    /// The code folding.
+    pub fn fold(&self) -> &str {
+        &self.fold
     }
 
     /// The record of the seed it opened from, if it opened from one.

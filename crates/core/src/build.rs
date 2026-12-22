@@ -99,7 +99,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{CallId, ParseError, ValueId};
+use crate::id::{CallId, Digest, ParseError, ValueId};
 use crate::model_call::Cap;
 
 /// One executable of a build: the digest of its bytes.
@@ -139,6 +139,45 @@ impl FromStr for BuildId {
 
     fn from_str(text: &str) -> Result<BuildId, ParseError> {
         text.parse().map(BuildId)
+    }
+}
+
+/// The code a build folds records with: the digest of everything
+/// `harness-core` and `harness-store` are compiled from (`harness-inputs`
+/// says what), computed by the brain's build script.
+///
+/// **Concept.** Two builds with one fold id fold the same records to the
+/// same state, so a seed is keyed by it rather than by a [`BuildId`]: a
+/// build that changes only the page, a limb or the brain's serving opens
+/// from the seed the build before wrote, and folds only the records after
+/// it, and so does going back to it. Everything from the database's rows
+/// to the decider's working state lives in `harness-substrate`,
+/// `harness-store` and this crate, so the digest covers it; code on that
+/// path anywhere else moves into one of them rather than into the digest.
+/// It over-approximates: a comment edit in this crate makes a new one.
+/// Seeds keyed by a [`BuildId`], which builds before it wrote, sit beside
+/// them, and neither kind of build reads the other's.
+///
+/// **Vision.** A relaunch that disrupts nothing: a deploy that leaves the
+/// fold alone pays no full fold.
+///
+/// **Existing harnesses.** Bazel and Nix key an output by the digest of
+/// its inputs; here the output is the state a seed holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FoldId(pub Digest);
+
+impl fmt::Display for FoldId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for FoldId {
+    type Err = ParseError;
+
+    fn from_str(text: &str) -> Result<FoldId, ParseError> {
+        text.parse().map(FoldId)
     }
 }
 

@@ -31,8 +31,9 @@ pub trait Storage<S: Schema> {
 /// rebuilt from the records and dropped for a newer one. The embedding writes
 /// it from a [`crate::Snapshot`], whose record is stored before it is taken,
 /// so a seed is never ahead of the records and the records after `n` are
-/// exactly what it lacks. Only the build that wrote it reads it: another
-/// build may fold the same records differently, and refolds them.
+/// exactly what it lacks. Only code that folds as the code that wrote it did
+/// reads it: other code may fold the same records differently, and refolds
+/// them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seed {
     /// The decider's own record it is the state as of.
@@ -43,9 +44,9 @@ pub struct Seed {
 
 /// Storage a decider opens from: its records, and seeds of its state.
 pub trait Seeds<S: Schema>: Storage<S> {
-    /// The newest seed `build`, in the embedding's words, kept here, if
-    /// any.
-    fn newest(&self, build: &str) -> Result<Option<Seed>, Self::Error>;
+    /// The newest seed kept here by the code `fold`, in the embedding's
+    /// words, if any.
+    fn newest(&self, fold: &str) -> Result<Option<Seed>, Self::Error>;
 
     /// The number of `replica`'s newest record held, or 0 for none.
     fn head(&self, replica: ReplicaId) -> Result<u64, Self::Error>;
