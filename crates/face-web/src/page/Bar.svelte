@@ -80,8 +80,9 @@
   }
   async function endRename(keep) {
     const name = title.textContent.trim(), task = t;
-    title.removeAttribute("contenteditable");
+    // Before the name stops being editable, which blurs it, and a blur keeps it.
     editing = false;
+    title.removeAttribute("contenteditable");
     if (keep && task && name && name !== task.name) await rename(task, name, () => { title.textContent = task.name; });
   }
   function renameKeys(e) {

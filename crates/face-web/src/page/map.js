@@ -160,13 +160,14 @@ class Project {
 export function look(t) {
   const w = waitingOf(t);
   const since = w.since != null ? ` for ${ago(w.since)}` : "";
+  const pausing = t.pause ? ", then paused" : "";
   const stopping = t.stop && w.kind !== "done" ? " cancelling" : "";
   switch (w.kind) {
-    case "model": return { cls: (w.streaming ? "working streaming" : "working") + stopping, text: (stopping ? "Abandoning: " : "") + (w.streaming ? "Writing" : "Thinking") + since };
+    case "model": return { cls: (w.streaming ? "working streaming" : "working") + stopping, text: (stopping ? "Abandoning: " : "") + (w.streaming ? "Writing" : "Thinking") + since + pausing };
     case "calls": {
       if (waitsOnKids(t)) return { cls: "children" + stopping, text: waitingOn(t).text + since };
       const c = w.calls[0] || {};
-      return { cls: "working tool" + stopping, text: `${c.tool || "Tools"}` };
+      return { cls: "working tool" + stopping, text: `${c.tool || "Tools"}${pausing}` };
     }
     case "max": return { cls: "needs" + stopping, text: "Your turn" + since };
     case "starting": return { cls: "starting", text: w.limbs.length ? `Making ${w.limbs.join(", ")}` : "Starting" };
