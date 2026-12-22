@@ -351,9 +351,11 @@ impl Brain {
     /// Read the role files on a thread of their own, which hands each new
     /// reading to the loop.
     fn watch_roles(&self, dir: PathBuf) {
-        let events = self.events.clone();
+        let (events, offered) = (self.events.clone(), self.models.offered.clone());
         thread::spawn(move || {
-            roles::watch(&dir, |read| events.send(Event::Roles(read)).is_ok());
+            roles::watch(&dir, &offered, |read| {
+                events.send(Event::Roles(read)).is_ok()
+            });
         });
     }
 

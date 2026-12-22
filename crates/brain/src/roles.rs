@@ -101,14 +101,20 @@ impl Models {
 
 /// Read the role files in `dir` every few seconds, handing `read` each
 /// reading that differs from the last: the files, or why they cannot be
-/// read. Returns once `read` says no one is listening.
-pub fn watch(dir: &Path, read: impl Fn(Result<Vec<File>, String>) -> bool) {
-    let mut last: Option<Result<Vec<(String, Version)>, String>> = None;
+/// read; and again once the models `offered`, which the files' aliases
+/// resolve against, are others. Returns once `read` says no one is
+/// listening.
+pub fn watch(dir: &Path, offered: &Offered, read: impl Fn(Result<Vec<File>, String>) -> bool) {
+    let mut last = None;
     loop {
+        // Before the files, so a list that lands as they are read is seen
+        // the next time.
+        let models = offered.now();
         let now = self::read(dir);
-        let seen = (now.as_ref())
+        let files: Result<Vec<(String, Version)>, String> = (now.as_ref())
             .map(|files| (files.iter().map(|f| (f.path.clone(), f.version))).collect())
             .map_err(String::clone);
+        let seen = (models, files);
         if last.as_ref() != Some(&seen) {
             last = Some(seen);
             if !read(now) {

@@ -56,9 +56,9 @@
 //! Its flags are in [`USAGE`], which `harness-brain --help` prints.
 //!
 //! At launch the brain reads the models on offer from the provider, trying
-//! again while there is no network ([`Offered`]); a role's alias (`opus`)
-//! means the newest of its family, and a new model reaches the roles at the
-//! next launch.
+//! again while there is no network ([`Offered`]). A role's alias (`opus`)
+//! means the newest of its family: until the provider answers, the model it
+//! last meant. A new model reaches the roles at the next launch.
 //!
 //! # Processes and seams
 //!
