@@ -19,7 +19,8 @@
 // new. A refusal is a failed request with a 4xx status other than 401
 // (sign-in) and 429 (rate); usage limits and sign-outs end requests in
 // other ways. From /proc and the unit's cgroup, now: processes,
-// defunct children, memory and open files; and the disk's use.
+// defunct children, memory with what is swapped out, and open files; and
+// the disk's use.
 //
 // With --json it prints one object, which dev/uptime-probe reads.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -146,8 +147,11 @@ function processes(group) {
     if (state === "Z" && inUnit.has(ppid)) defunct += 1;
   }
   const files = pids.reduce((n, pid) => n + (orGone(() => readdirSync(`/proc/${pid}/fd`))?.length ?? 0), 0);
-  const memory = Number(orGone(() => readFileSync(`/sys/fs/cgroup${group}/memory.current`, "utf8")) ?? NaN);
-  return { processes: pids.length, defunct, memory, files };
+  const bytes = (file) => Number(orGone(() => readFileSync(`/sys/fs/cgroup${group}/${file}`, "utf8")) ?? NaN);
+  // A kernel that doesn't count a unit's swap has no such file.
+  const swapped = bytes("memory.swap.current");
+  const memory = bytes("memory.current") + (Number.isNaN(swapped) ? 0 : swapped);
+  return { processes: pids.length, defunct, memory, swapped, files };
 }
 
 function cgroupPids(dir) {
@@ -196,9 +200,13 @@ function render(r) {
   }
   out.push("");
   const p = r.now;
-  out.push(p === null ? "now: not running" : `now: ${p.processes} processes, ${p.defunct} defunct children, ${(p.memory / 2 ** 20).toFixed(0)} MiB memory, ${p.files} open files`);
+  out.push(p === null ? "now: not running" : `now: ${p.processes} processes, ${p.defunct} defunct children, ${mib(p.memory)} memory (${Number.isNaN(p.swapped) ? "swap not counted" : `${mib(p.swapped)} of it swapped out`}), ${p.files} open files`);
   out.push(`disk: ${r.disk.used}% used (${r.disk.path})`);
   return out.join("\n");
+}
+
+function mib(bytes) {
+  return `${(bytes / 2 ** 20).toFixed(0)} MiB`;
 }
 
 function sum(list, field) {

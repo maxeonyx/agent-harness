@@ -94,7 +94,7 @@ export function icon(name, cls, title) {
 // The gist of a call's input: its command, or the path or pattern it names.
 export function gist(input) {
   const v = typeof input === "string" ? parse(input) : input;
-  const s = v && (v.command ?? v.path ?? v.pattern ?? v.question ?? v.query ?? v.url ?? v.name ?? v.tool);
+  const s = v && (v.command ?? v.program ?? v.path ?? v.pattern ?? v.question ?? v.query ?? v.url ?? v.name ?? v.tool);
   if (typeof s !== "string") return "";
   const line = s.split("\n")[0];
   return line.length > 90 ? line.slice(0, 90) + "…" : line;

@@ -148,6 +148,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 
 ## Face
 
+- **What a program's page line leaves out.** A `run`'s result over 16 KiB is cut by the harness, and the page shows it cut: the whole is the outcome's `full` value, which nothing on the page opens (Show all is for what the face itself cut). And a command a running program made shows its output only once it ends, since the link sends no program call's stream (`link::task_of`).
 - **The armed Send pill overlaps the last staged part's ×.** While anything is staged, Send is a pill about 80px wide, but the field's right gutter (`.compose .field`, 52px) is sized for the 40px round Send. Once the staged parts make the field taller than the button column, the pill covers the bottom 2px of the last single-line part's ×; seen in an existing chat with three parts, and on a phone. A tap at the ×'s bottom edge could send instead of taking the words back. Keep the pill clear of the parts while it is armed.
 - **A text CRDT for drafts** edited on two devices; today a conflict opens a second draft.
 - **The attach button** needs a real design.

@@ -48,7 +48,7 @@ use harness_store::Store;
 
 use crate::seeding::Seeding;
 use crate::{programs, roles};
-use harness_program::meta::{self, How};
+use harness_program::meta::{self, How, Started, Waited};
 use harness_program::policy::Resend;
 use harness_program::run::{self, RUN};
 use harness_program::{carry, history, max, open, page, policy, render, web};
@@ -174,7 +174,8 @@ pub struct Brain {
     /// When the loop last looked for a wake: a time after which what the
     /// brain shows changes with no new fact.
     woke: Timestamp,
-    /// When each pending `wake` falls due, read from its input once.
+    /// When each pending `wake` falls due and each `wait`'s own time comes,
+    /// read from its input once: the end of time for one that has none.
     due: HashMap<CallId, Timestamp>,
     /// When the brain last asked for the plan's usage itself, while the
     /// account's limit held every task.
@@ -381,6 +382,7 @@ impl Brain {
             self.reap();
             self.work();
             self.ring();
+            self.end_waits();
             self.run_programs();
             self.run_fetches();
             self.wake();
@@ -463,7 +465,7 @@ impl Brain {
             Todo::Expire(task) => self.fact(Fact::Task(task, TaskEvent::Expired)),
             Todo::Settle(call) => {
                 match self.state().call(call).is_some_and(|c| c.waits.is_some()) {
-                    true => self.settle_wait(call),
+                    true => self.settle_wait(call, false),
                     false => self.settle_scope(call),
                 }
             }
@@ -1250,6 +1252,18 @@ impl Brain {
         if let Some(instead) = removed(&call.tool) {
             return self.fail_call(id, instead);
         }
+        let started = meta::started(&call.tool, &self.value(call.input));
+        match (&call.caller, started) {
+            (_, Ok(None)) | (Caller::Background { .. } | Caller::Max { .. }, _) => {}
+            (Caller::Agent { .. }, Ok(Some(started))) => return self.start(id, started),
+            (Caller::Agent { .. }, Err(why)) => {
+                return self.fail_call(id, &format!("Not started: {why}."));
+            }
+            (Caller::Program { .. }, _) => {
+                let said = "A program has no `background` or `chat`: start the call, and await it when you need it.";
+                return self.fail_call(id, said);
+            }
+        }
         // The brain's own sets are told apart by tool name: Max's reading of
         // the plan's usage, `history`'s reads, the page's, and the rest,
         // `meta`'s and `max`'s.
@@ -1294,6 +1308,36 @@ impl Brain {
                 self.answer(id, batch);
             }
             Err(why) => self.fail_call(id, &format!("No wake set: {why}.")),
+        }
+    }
+
+    /// Settle every `wait` whose own time has come. One that came while no
+    /// brain ran settles at the first look after.
+    fn end_waits(&mut self) {
+        let now = now();
+        let state = self.decider.state();
+        let open = |id: &CallId| state.call(*id).is_some_and(|c| c.settled.is_none());
+        self.due.retain(|id, _| open(id));
+        let waits: Vec<(CallId, ValueId, Timestamp)> = (state.open_calls())
+            .filter(|(_, r)| r.call.tool == meta::WAIT && r.dispatched.is_some())
+            .filter(|(_, r)| r.limb.and_then(|l| state.resolve(l)) == Some(self.brain))
+            .map(|(id, r)| (id, r.call.input, r.made.at))
+            .collect();
+        for (id, input, made) in waits {
+            let due = match self.due.get(&id) {
+                Some(due) => *due,
+                None => {
+                    // Checked when it was dispatched.
+                    let ends = meta::wait_ends(&self.value(input), made).ok().flatten();
+                    let due = ends.unwrap_or(Timestamp(i64::MAX));
+                    self.due.insert(id, due);
+                    due
+                }
+            };
+            if due <= now || self.state().stopped(id) {
+                self.due.remove(&id);
+                self.settle_wait(id, due <= now);
+            }
         }
     }
 
@@ -1498,8 +1542,8 @@ impl Brain {
     /// nothing done. A tool the brain does not have only fails.
     fn meta(&mut self, id: CallId, call: &Call) {
         // The state lets Max call any tool of the brain's, and `meta`
-        // offers him none. Of an agent's background work, only a spawn and
-        // an opened chat come here ([`meta::background_call`]).
+        // offers him none. Of an agent's background work, only a spawn
+        // comes here ([`meta::background_call`]).
         let Owner::Task(parent) = call.caller.owner() else {
             let said = format!("The harness offers Max no tool `{}`.", call.tool);
             return self.fail_call(id, &said);
@@ -1518,11 +1562,7 @@ impl Brain {
         // can attach and report, but nothing new can start.
         let reports = call.tool == meta::COMPACT_AND_REPORT || call.tool == meta::ATTACH;
         let said = if parent.ends() && !(reports && parent.tidying()) {
-            Err(
-                "You are being stopped: nothing new can start, and there is no next context. \
-Finish tidying up and end your turn with your report."
-                    .to_string(),
-            )
+            Err(ENDING.to_owned())
         } else if meta::compacts(&call.tool) {
             // A compaction happens once its round is over ([`Brain::compact`]).
             // One that moves resolves its directory now, so the limb makes it
@@ -1588,28 +1628,6 @@ Carry on with your next step, or, if your work is done, call `compact_and_report
                 .map_err(|why| format!("Not compacted: {why}."))
         } else if call.tool == meta::ATTACH {
             meta::attach(self.state(), &|v| self.value(v), &parent, &input)
-        } else if call.tool == meta::BACKGROUND {
-            meta::background_call(self.state(), &parent, id, self.brain, &input).map(
-                |(started, input)| {
-                    let name = match &started.caller {
-                        Caller::Background { name, .. } => name.as_str(),
-                        _ => "",
-                    };
-                    let then = match parent.closes() {
-                        true => "You cannot finish until it has.",
-                        false => "You can end your turn meanwhile.",
-                    };
-                    let said = words(&format!(
-                        "Started `{name}` (`{}`) in the background: `wait` for it, or its result comes to you as a \
-message when it settles. {then}",
-                        started.tool
-                    ));
-                    let made = CallId(self.decider.next().event(batch.facts.len() as u32));
-                    batch.values.push(input);
-                    batch.facts.push(Fact::Call(made, CallEvent::Made(started)));
-                    said
-                },
-            )
         } else if call.tool == meta::WAIT {
             // Max's words moved it out of its round before it was
             // dispatched, while its task was paused.
@@ -1617,10 +1635,19 @@ message when it settles. {then}",
                 .state()
                 .call(id)
                 .is_some_and(|c| c.backgrounded.is_some());
+            let made = self.state().call(id).expect("a call to dispatch").made.at;
+            let ends = match meta::wait_ends(&input, made) {
+                Ok(ends) => ends,
+                Err(why) => return self.fail_call(id, &format!("Not waiting: {why}.")),
+            };
             if let Caller::Program { .. } = call.caller {
-                match meta::program_wait(self.state(), &parent, &input) {
-                    Ok(Some(wait)) => batch.facts.push(Fact::Call(id, CallEvent::Waits(wait))),
-                    Ok(None) => self.waited(id, &parent, &input, &mut batch),
+                let waits = meta::program_wait(self.state(), &parent, &input, ends.is_some());
+                match waits {
+                    Ok(Waited::On(wait)) => {
+                        batch.facts.push(Fact::Call(id, CallEvent::Waits(wait)))
+                    }
+                    Ok(Waited::Time) => {}
+                    Ok(Waited::Landed) => self.waited(id, &parent, &input, &mut batch),
                     Err(why) => settle(id, Err(why), &mut batch),
                 }
                 return self.answer(id, batch);
@@ -1672,10 +1699,10 @@ waited on nothing: answer, then {}",
                 }
                 Err(why) => Err(why),
             }
-        } else if call.tool == max::OPEN_CHAT && matches!(call.caller, Caller::Agent { .. }) {
-            self.open_chat(id, call, &parent, &input, &mut batch)
-        } else if [meta::SPAWN, max::OPEN_CHAT].contains(&call.tool.as_str()) {
-            match self.members(id, &call.tool, &parent, &input, &mut batch) {
+        } else if call.tool == meta::SPAWN {
+            let chats = matches!(call.caller, Caller::Background { .. })
+                && self.state().faces_max(parent.id);
+            match self.members(id, &parent, &input, chats, &mut batch) {
                 // A spawn settles when its scope does.
                 Ok(()) => return self.answer(id, batch),
                 Err(message) => {
@@ -1709,32 +1736,60 @@ waited on nothing: answer, then {}",
         });
     }
 
-    /// An agent's `open_chat`: the background call opening the chat,
-    /// appended to `batch` once what it would create is known to be
-    /// possible, and what the agent's call says.
-    fn open_chat(
-        &self,
-        id: CallId,
-        call: &Call,
-        parent: &Task,
-        input: &[u8],
-        batch: &mut Batch,
-    ) -> Result<Bytes, String> {
-        let opening = max::open_chat_call(self.state(), parent, id, call, input)?;
-        // What its dispatch will create, checked now so a mistake is the
-        // agent's to fix rather than a message later.
-        let made = CallId(self.decider.next().event(batch.facts.len() as u32));
-        self.members(made, max::OPEN_CHAT, parent, input, &mut Batch::default())?;
-        let name = match &opening.caller {
-            Caller::Background { name, .. } => name.clone(),
-            _ => unreachable!("an opening is background work"),
-        };
-        batch.facts.push(Fact::Call(made, CallEvent::Made(opening)));
-        Ok(words(&format!(
-            "Opened `{name}` (`{}`) for Max: it is in his queue, and when he marks it done its last message \
+    /// Start the background work an agent's call `id` asks for, and settle
+    /// it, never sent anywhere itself. What a spawn would create is checked now, so a mistake is the
+    /// agent's to fix rather than a message later.
+    fn start(&mut self, id: CallId, started: Started) {
+        let state = self.state();
+        let task = state.call(id).and_then(|c| c.call.caller.task());
+        let parent = (task.and_then(|t| state.task(t)))
+            .expect("the calling task")
+            .clone();
+        let mut batch = Batch::default();
+        let made = CallId(self.decider.next().event(0));
+        let (name, chats) = (started.name.clone(), started.chats());
+        let said = (|| {
+            if parent.ends() {
+                return Err(ENDING.trim_end_matches('.').to_owned());
+            }
+            let (call, input) = meta::background_call(state, &parent, id, self.brain, started)?;
+            if call.tool == meta::SPAWN {
+                let facing = state.faces_max(parent.id);
+                let input = render::arguments(&input.0);
+                self.members(made, &parent, &input, facing, &mut Batch::default())?;
+            }
+            // Sent with the calls written beside it, so its limb runs it in
+            // their order.
+            let limb = parent.context().and_then(|c| c.binding.limb(&call.tool));
+            let limb = limb.and_then(|l| state.resolve(l));
+            let sent = limb.is_some_and(|l| l != self.brain && state.connected(l).is_some());
+            let tool = open::named(&call, &|_| input.to_vec()).to_owned();
+            batch.values.push(input);
+            batch.facts.push(Fact::Call(made, CallEvent::Made(call)));
+            if sent {
+                batch.facts.push(Fact::Call(made, CallEvent::Dispatched));
+            }
+            Ok(words(&match chats {
+                true => format!(
+                    "Opened `{name}` (`{}`) for Max: it is in his queue, and when he marks it done its last message \
 comes to you as a message. `stop` it to close it.",
-            made.label()
-        )))
+                    made.label()
+                ),
+                false => format!(
+                    "Started `{name}` (`{tool}`) in the background: `wait` for it, or its result comes to you as a \
+message when it settles. {}",
+                    match parent.closes() {
+                        true => "You cannot finish until it has.",
+                        false => "You can end your turn meanwhile.",
+                    }
+                ),
+            }))
+        })();
+        let said = said.map_err(|why| format!("Not started: {why}."));
+        settle(id, said, &mut batch);
+        if let Err(why) = self.say(batch) {
+            self.fail_call(id, &format!("Not started: {why}."));
+        }
     }
 
     /// A `stop` or `pass` of one of `parent`'s running background calls:
@@ -1785,22 +1840,20 @@ comes to you as a message. `stop` it to close it.",
         ))
     }
 
-    /// The facts creating a meta call's members, appended to `batch`.
+    /// The facts creating a `spawn`'s members, appended to `batch`; one is
+    /// a chat for Max only if its caller `chats`.
     fn members(
         &self,
         call: CallId,
-        tool: &str,
         parent: &Task,
         input: &[u8],
+        chats: bool,
         batch: &mut Batch,
     ) -> Result<(), String> {
-        let spawn = match tool {
-            max::OPEN_CHAT => max::open_chat(input)?,
-            _ => meta::parse(input)?,
-        };
-        let mode = match tool {
-            max::OPEN_CHAT => Mode::UserFacing,
-            _ => Mode::Autonomous,
+        let spawn = meta::parse(input, chats)?;
+        let mode = match spawn.chat {
+            true => Mode::UserFacing,
+            false => Mode::Autonomous,
         };
         let state = self.state();
         let at = self.decider.next();
@@ -2026,8 +2079,9 @@ comes to you as a message. `stop` it to close it.",
     }
 
     /// A wait is due to settle: with the results of what it waits on that
-    /// has landed, completed, or, if its task is stopping, interrupted.
-    fn settle_wait(&mut self, id: CallId) {
+    /// has landed, completed, or, if its task is stopping, interrupted. Its
+    /// own time has come when `timed`.
+    fn settle_wait(&mut self, id: CallId, timed: bool) {
         let record = self.state().call(id).expect("a wait to settle");
         if let Caller::Program { task, .. } = record.call.caller {
             if self.state().stopped(id) {
@@ -2041,7 +2095,8 @@ comes to you as a message. `stop` it to close it.",
             self.append(batch);
             return;
         }
-        let Some((model, completed)) = meta::waited(self.state(), &|v| self.value(v), id) else {
+        let waited = meta::waited(self.state(), &|v| self.value(v), id, timed);
+        let Some((model, completed)) = waited else {
             return self.fail_call(id, "The harness lost what this wait was on.");
         };
         let output = Output {
@@ -2639,6 +2694,10 @@ to start the agents you need, or start your own with `spawn`.",
         _ => None,
     }
 }
+
+/// What an agent being stopped is told of anything new it asks for.
+const ENDING: &str = "You are being stopped: nothing new can start, and there is no next context. \
+Finish tidying up and end your turn with your report.";
 
 /// Settle a call the brain runs in `batch`: completed, saying what `said`
 /// holds, or failed, saying why.

@@ -585,10 +585,15 @@ impl Start {
     }
 }
 
-/// The [`crate::limb::MAX`] set's tool by which an agent facing Max ([`crate::state::State::faces_max`])
-/// opens a user-facing chat for him: a fresh agent in a role its own role
-/// starts, the one member of a background call's scope, so its opener owns
-/// it as background work and hears its result when he marks it done.
+/// The tool that starts agents. By its `chat` one facing Max
+/// ([`crate::state::State::faces_max`]) opens a user-facing chat for him: a
+/// fresh agent in a role its own role starts, the one member of a
+/// background call's scope, so its opener owns it as background work and
+/// hears its result when he marks it done.
+pub const SPAWN: &str = "spawn";
+
+/// The tool that opened a chat before `spawn` did, in contexts and records
+/// from before.
 pub const OPEN_CHAT: &str = "open_chat";
 
 /// The brain's tool by which an agent put a task in its own scope, beside
@@ -622,7 +627,7 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// the same however many came before, and its context never fills. A
 /// user-facing task faces Max, and each of its roots holds the `max`
 /// set on top of its role's sets: the tools that reach him (its page
-/// tools and `open_chat`) and the instructions for talking with him (say what
+/// tools, and `spawn`'s `chat` with them) and the instructions for talking with him (say what
 /// you take him to want, talk as you go, end your turn when you have
 /// answered him or need him). An autonomous task holds none of it, so it
 /// reaches Max only through whoever started it, and no call of its is
@@ -632,8 +637,8 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// A task that comes to face Max, such as a finished subagent he resumes,
 /// holds the set from its next root.
 ///
-/// Only Max and `open_chat` make a task face him: his chats, and the chats
-/// opened by a task he is already talking to. What `spawn` starts is
+/// Only Max and a `chat` he is in make a task face him: his chats, and the chats
+/// opened by a task he is already talking to. What else `spawn` starts is
 /// autonomous. So no role is facing in itself, and no role names the `max`
 /// set: the same designer is Max's chat when he starts it and an
 /// orchestrator's subagent when it starts one.
@@ -649,7 +654,7 @@ fn presented(world: &State, entry: EntryId, now: (CallId, Option<&CallOutcome>))
 /// of plugins, but could have additional ones. And the presence or absence
 /// of the user plugin decides a bunch of other things as well." A role's
 /// sets are the minimum, and facing Max adds `max`. "Only his own action
-/// makes a session user-facing" (28 Oct): `open_chat` is held only by a
+/// makes a session user-facing" (28 Oct): `chat` is there only for a
 /// task he is talking to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
@@ -1138,7 +1143,7 @@ pub struct Created {
     pub mandate: Mandate,
     /// The model and effort it runs at, over its role's: chosen by
     /// Max in the card that starts a chat, or the effort an agent's
-    /// `spawn` or `open_chat` names for it. A fork, an aside or a resume
+    /// `spawn` names for it. A fork, an aside or a resume
     /// takes its source's where this says nothing.
     #[serde(default)]
     pub tuning: Tuning,

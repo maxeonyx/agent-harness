@@ -2,12 +2,20 @@
 // Across, each life is a block: its dots on one upright line, and the
 // blocks of the lives that grow from its dots beside that line, packed
 // against what is already there by per-row contours (Reingold-Tilford over
-// rows). The newest child goes innermost, so an older one still running
-// passes outside it and their starts don't cross, and each takes the side
-// where it sits nearer the line, or, when neither is, the side its life's
-// bag deals it (`bag`). A child's line runs up to the row below the dot it
-// grew from; a result read by the life it grew from is kept clear down to
-// the row that reads it.
+// rows). They nest: the one that starts last goes innermost, and of those
+// from one dot the one read first, so an older or longer one passes outside
+// it. Each takes the side where its result crosses fewer of the others,
+// then the side where it sits nearer the line, or, when neither is, the
+// side its life's bag deals it (`bag`). A life that carries on from
+// another's last dot stands right below it.
+//
+// A line that crosses rows (a child's start, from the dot it grew from to
+// its first dot; its result, down to the life above that reads it, its
+// parent or one further up) has a lane: its place in each row's order, just
+// past what its block passes there. Blocks are rigid and lanes are not, so
+// a long line costs a row its own width and pushes no block out. The line
+// is then pulled tight through its lane (`taut`): straight from end to end
+// but where something is in the way.
 //
 // A block's arrangement is a function of its own dots' rows (relative to
 // its top in the past, to the band's top in the band), their widths, the
@@ -121,7 +129,7 @@ export class Composer {
       let k = blocks.get(v.n.life);
       if (!k) {
         k = was.get(v.n.life) ?? { id: v.n.life, serial: this.serial++, memo: null, ver: 0 };
-        k.own = []; k.kids = []; k.light = v.n.light;
+        k.own = []; k.kids = []; k.head = []; k.foot = []; k.light = v.n.light;
         blocks.set(v.n.life, k);
       }
       k.own.push(v);
@@ -183,14 +191,15 @@ export class Composer {
   // appears after its parent). Returns how many blocks, and their nodes.
   compose() {
     let blocks = 0, nodes = 0;
+    for (const k of this.list) k.reads = lowest(k);
     for (const k of this.list) k.top = !k.parent ? (k.first.band ? BAND : k.first.rank) : k.from.band ? BAND : k.from.rank + 1;
     for (let i = this.list.length - 1; i >= 0; i--) {
       const k = this.list[i], key = this.keyOf(k);
       if (k.memo && same(k.memo.key, key)) continue;
       blocks++; nodes += k.own.length;
-      const { contour, dx } = this.arrange(k);
-      if (!k.memo || !sameContour(k.memo.contour, contour)) k.ver++;
-      k.memo = { key, contour, dx };
+      const R = this.arrange(k, 1), L = R.turns ? this.arrange(k, -1) : R;
+      if (!k.memo || !sameBlock(k.memo[1], R) || !sameBlock(k.memo[-1], L)) k.ver++;
+      k.memo = { key, 1: R, [-1]: L };
     }
     return { blocks, nodes };
   }
@@ -199,35 +208,27 @@ export class Composer {
   // a million.
   code(k, v) { return v.band ? 1e6 + v.b : v.rank - k.top; }
 
-  // Where a block's line ends: its last dot, or the row above the dot of
-  // its parent's life that reads its result, whichever is lower.
+  // Where a block's line ends: its last dot, or the row above the lowest dot
+  // of a life above it that reads its result, whichever is lower.
   end(k) {
-    let end = { band: k.last.band, r: k.last.band ? k.last.b : k.last.rank - k.top };
-    for (const v of k.last.kids) {
-      if (v.life !== k.parent) continue;
-      const e = v.band ? { band: true, r: v.b - 1 } : { band: false, r: v.rank - k.top - 1 };
-      if (e.band && e.r < 0) { e.band = false; e.r = Infinity; }
-      if (later(e, end)) end = e;
-    }
-    return end;
+    const end = this.last(k), v = k.reads;
+    if (!v) return end;
+    const e = v.band ? { band: true, r: v.b - 1 } : { band: false, r: v.rank - k.top - 1 };
+    if (e.band && e.r < 0) { e.band = false; e.r = Infinity; }
+    return later(e, end) ? e : end;
   }
+  last(k) { return { band: k.last.band, r: k.last.band ? k.last.b : k.last.rank - k.top }; }
 
   keyOf(k) {
     const key = [k.top === BAND ? 1 : 0, k.own.length];
     for (const v of k.own) key.push(this.code(k, v), v.n.lo, v.n.hi);
     const e = this.end(k);
-    key.push(e.band ? 1e6 + e.r : e.r);
+    key.push(e.band ? 1e6 + e.r : e.r, k.reads ? this.code(k, k.reads) : 2e6);
     const at = new Map(k.own.map((v, i) => [v, i]));
-    for (const c of k.kids) key.push(c.serial, c.ver, c.top === BAND ? -1 : c.top - k.top, at.get(c.from));
+    for (const c of k.kids) key.push(c.serial, c.ver, c.top === BAND ? -1 : c.top - k.top, at.get(c.from), c.reads ? this.code(k, c.reads) : 2e6, c.reads && c.reads.life !== k ? 1 : 0);
     return key;
   }
 
-  // A block's own dots and line, then its children packed either side,
-  // newest first, so the newest sits innermost and an older one still
-  // running passes outside it. Each takes the side where it sits nearer
-  // the line by more than MIN_DX, or else the side its dot's bag deals it
-  // (a dot's children in turn). Its contour, and each child's offset
-  // across.
   // Where a vertex sits in a block whose top is `top`: past rows from the
   // top, band rows from the band's. A dot of the past above its block's top
   // can't be, since a dot sits below what it depends on and a block's dots
@@ -242,29 +243,70 @@ export class Composer {
     return { band: false, r: v.rank - top };
   }
 
-  arrange(k) {
+  // A block's own dots and line, then its children either side, innermost
+  // first. `out` is the side of its parent it is on: a result that leaves
+  // for a life above goes by on the way there, so a block with one is
+  // arranged for each side (`turns`). Gives its contour; each child's offset
+  // across (`dx`); the lanes beside its own rows (`placed`); and, left to
+  // right, those past them (`lanes`), which are its parent's to place.
+  arrange(k, out) {
     const A = new Contour();
-    for (const v of k.own) {
-      const s = this.slot(v, k.top);
-      A.put(s, -(v.n.lo + PAD), v.n.hi + PAD);
-    }
-    const start = k.parent ? (k.top === BAND ? { band: true, r: 0 } : { band: false, r: 0 }) : this.slot(k.first, k.top);
-    A.span(start, this.end(k), -LINE_HALF, LINE_HALF);
+    for (const v of k.own) A.put(this.slot(v, k.top), -(v.n.lo + PAD), v.n.hi + PAD);
+    const first = this.slot(k.first, k.top), last = this.last(k), gone = k.reads ? k.reads.row : Infinity;
+    A.span(first, last, -LINE_HALF, LINE_HALF);
     const pos = new Map(k.own.map((v, i) => [v, i])), turn = new Map(), deal = new Map();
     for (const c of k.kids) {
       const p = pos.get(c.from), j = turn.get(c.from) ?? 0, s0 = bag(k.id, Math.floor(p / BAG))[p % BAG];
       turn.set(c.from, j + 1);
       deal.set(c, j % 2 ? -s0 : s0);
     }
-    const dx = new Map();
-    for (let i = k.kids.length - 1; i >= 0; i--) {
-      const c = k.kids[i], C = c.memo.contour, s = c.top === BAND ? 0 : c.top - k.top;
-      const r = A.clear(C, s, 1), l = A.clear(C, s, -1);
-      const d = r < -l - MIN_DX ? r : -l < r - MIN_DX ? l : deal.get(c) > 0 ? r : l;
-      A.merge(C, s, d);
-      dx.set(c, d);
+    const kids = k.kids.map((c, i) => ({ c, i, top: c.top === BAND ? 0 : c.top - k.top, s: c.from.row, e: c.reads ? c.reads.row : Infinity, away: !!c.reads && c.reads.life !== k }));
+    kids.sort((p, q) => q.s - p.s || p.e - q.e || q.i - p.i);
+    // The rows the block fills: past them its lanes are its parent's to place.
+    let full = last.band ? Infinity : last.r + 1;
+    for (const { c, top } of kids) { const C = c.memo[1].contour; full = Math.max(full, C.open || c.memo[-1].contour.open ? Infinity : top + Math.max(C.K, c.memo[-1].contour.K)); }
+    const placed = [], left = [], right = [];
+    const lane = (l, top, side) => {
+      const a = l.a.band ? l.a : { band: false, r: l.a.r + top }, b = l.b.band ? l.b : { band: false, r: l.b.r + top };
+      const past = !b.band && b.r < full;
+      if (a.band || a.r < full) placed.push({ of: l.of, foot: l.foot, ...A.lane(a, past || full === Infinity ? b : { band: false, r: full - 1 }, side) });
+      if (!past && full !== Infinity) (side > 0 ? right : left).push({ of: l.of, foot: l.foot, a: { band: false, r: Math.max(a.r, full) }, b });
+    };
+    const dx = new Map(), put = [];
+    let turns = false;
+    const add = (q, d, side) => {
+      const m = q.c.memo[side];
+      A.merge(m.contour, q.top, d);
+      for (const l of side > 0 ? m.lanes : m.lanes.toReversed()) lane(l, q.top, side);
+      dx.set(q.c, d);
+      put.push({ s: q.s, e: q.e, d: side });
+    };
+    // A life that carries on from this one's last dot stands right below it,
+    // and this one's result goes by on the side it came from.
+    const own = k.reads && later(this.end(k), last) ? { of: k, foot: true, a: last.band ? { band: true, r: last.r + 1 } : { band: false, r: last.r + 1 }, b: this.end(k) } : null;
+    const on = kids.findLast((q) => q.c.from === k.last && !q.c.light && !last.band && q.c.top !== BAND);
+    if (on) { turns = true; add(on, 0, out); if (own) lane(own, 0, -out); }
+    else if (own) {
+      const b = full === Infinity || (!own.b.band && own.b.r < full) ? own.b : { band: false, r: full - 1 };
+      if (own.a.band || own.a.r < full) { A.span(own.a, b, -LINE_HALF, LINE_HALF); placed.push({ of: k, foot: true, a: own.a, upright: true, xs: [], tail: 0, bs: [], open: true, b }); }
+      if (later(own.b, b)) right.push({ ...own, a: own.a.band ? own.a : { band: false, r: Math.max(own.a.r, full) } });
     }
-    return { contour: A, dx };
+    for (const q of kids) {
+      if (q === on) continue;
+      const { c, top, e, away } = q, C = c.memo;
+      const r = A.clear(C[1].contour, top, 1), l = A.clear(C[-1].contour, top, -1);
+      let cr = 0, cl = 0;
+      for (const o of put) if (o.s < e && o.e > e) { if (o.d > 0) cr++; else cl++; }
+      // A result for a life further up crosses nothing from the outside if
+      // it leaves after this one's does, or from the inside if before.
+      if (away) { turns = true; if ((e > gone ? out : -out) > 0) cl++; else cr++; }
+      const d = cr !== cl ? (cr < cl ? r : l) : r < -l - MIN_DX ? r : -l < r - MIN_DX ? l : deal.get(c) > 0 ? r : l;
+      add(q, d, d > 0 ? 1 : -1);
+    }
+    const head = !k.parent ? null : first.band ? (k.top !== BAND || first.r > 0 ? { band: true, r: first.r - 1 } : null) : first.r > 0 ? { band: false, r: first.r - 1 } : null;
+    if (head && head.band && head.r < 0) { head.band = false; head.r = Infinity; }
+    const heads = head ? [{ of: k, foot: false, a: k.top === BAND ? { band: true, r: 0 } : { band: false, r: 0 }, b: head }] : [];
+    return { contour: A, dx, placed, lanes: [...heads, ...left.reverse(), ...right], turns };
   }
 
   // Each node's x: its block's, which is its parent's plus its offset;
@@ -274,17 +316,20 @@ export class Composer {
     let top = Infinity;
     for (const k of this.roots) if (k.top !== BAND) top = Math.min(top, k.top);
     for (const [i, k] of this.roots.entries()) {
-      const C = k.memo.contour, s = k.top === BAND ? 0 : k.top - top;
+      const C = k.memo[1].contour, s = k.top === BAND ? 0 : k.top - top;
       const d = i === 0 ? 0 : F.clear(C, s, 1);
       F.merge(C, s, d);
       at.set(k, d);
     }
-    const walk = (k, x) => {
+    for (const k of this.list) { k.head = []; k.foot = []; }
+    const walk = (k, x, out) => {
+      const m = k.memo[out];
       k.x = x;
+      for (const l of m.placed) (l.foot ? l.of.foot : l.of.head).push({ x, from: l.a.band ? this.Pp + 1 + l.a.r : k.top + l.a.r, past: k.top === BAND ? 0 : this.Pp + 1, l });
       for (const v of k.own) v.x = x;
-      for (const c of k.kids) walk(c, x + k.memo.dx.get(c));
+      for (const c of k.kids) { const d = m.dx.get(c); walk(c, x + d, d > 0 ? 1 : d < 0 ? -1 : out); }
     };
-    for (const k of this.roots) walk(k, at.get(k));
+    for (const k of this.roots) walk(k, at.get(k), 1);
   }
 
   // The layout: each node's centre, y from the top row, `y0` the present
@@ -306,6 +351,23 @@ const BAND = -1;
 // row a block shares with its neighbours: on Max's biggest project, dots 8
 // px apart and lines 6 made it 1.35× wider and 1.14× taller than this.
 const PAD = 3, LINE_HALF = 2, MIN_DX = 8;
+// A line that goes by other blocks takes LANE_HALF either side.
+const LANE_HALF = 3;
+function sameBlock(a, b) {
+  return sameContour(a.contour, b.contour) && a.lanes.length === b.lanes.length && a.lanes.every((l, i) => { const m = b.lanes[i]; return l.of === m.of && l.foot === m.foot && l.a.band === m.a.band && l.a.r === m.a.r && l.b.band === m.b.band && l.b.r === m.b.r; });
+}
+
+// The lowest dot that reads a life's result, of the lives above it.
+function lowest(k) {
+  let low = null;
+  for (const v of k.last.kids) {
+    if (v.life === k || (low && v.row <= low.row)) continue;
+    let p = k.parent;
+    while (p && p !== v.life) p = p.parent;
+    if (p) low = v;
+  }
+  return low;
+}
 
 const later = (a, b) => (a.band !== b.band ? a.band : a.r > b.r);
 function same(a, b) {
@@ -346,6 +408,23 @@ class Contour {
     if (!b.band && b.r !== Infinity) { for (let r = a.r; r <= b.r; r++) this.past(r, lo, hi); return; }
     this.tail(a.r, lo, hi);
     if (b.band) for (let r = 0; r <= b.r; r++) this.band(r, lo, hi);
+  }
+  get open() { return this.tR > -Infinity || this.bL.length > 0; }
+  // A line from slot a to slot b, on each row just past what is on its
+  // `side`: its x from row a on (`xs`), below the rows filled (`tail`), and
+  // on the band's rows (`bs`, from a's if it is in the band).
+  lane(a, b, side) {
+    const xs = [], bs = [], H = LANE_HALF;
+    let x = 0, tail = 0;
+    const at = (lo, hi) => { const e = side > 0 ? hi : lo; if (Number.isFinite(e)) x = e + side * H; return x; };
+    if (!a.band) {
+      const on = b.band || b.r === Infinity, z = on ? Math.max(this.K, a.r) : b.r + 1;
+      this.grow(z);
+      for (let r = a.r; r < z; r++) { xs.push(at(this.L[r], this.R[r])); this.past(r, x - H, x + H); }
+      if (on) { tail = at(this.tL, this.tR); this.tail(z, x - H, x + H); }
+    }
+    if (b.band) for (let r = a.band ? a.r : 0; r <= b.r; r++) { bs.push(at(this.bL[r] ?? Infinity, this.bR[r] ?? -Infinity)); this.band(r, x - H, x + H); }
+    return { a, xs, tail, bs, open: b.band || b.r === Infinity };
   }
   // How far across C, its past rows starting s rows below this one's, sits
   // clear of this contour on `side` (1 right, -1 left).
@@ -482,7 +561,7 @@ class Lines {
     for (const v of order) {
       for (const d of v.deps) {
         let e = v.lines.get(d.id);
-        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), runs: NONE, cross: new Map(), gaps: [], out: null, kind: "", top: 0, foot: 0, a: null, b: null, own: null, w: 0, was: "", moved: true, P: null, W: null, box: null, i: 0, epoch: 0, crossed: false }));
+        if (!e || e.d !== d) v.lines.set(d.id, (e = { key: `${v.id}>${d.id}`, port: `${d.id}>${v.id}`, v, d, sk: new Float64Array(0), way: null, runs: NONE, cross: new Map(), gaps: [], out: null, kind: "", top: 0, foot: 0, a: null, b: null, own: null, w: 0, was: "", moved: true, P: null, W: null, box: null, i: 0, epoch: 0, crossed: false }));
         e.epoch = epoch; e.i = E.length;
         E.push(e);
       }
@@ -492,7 +571,11 @@ class Lines {
     for (const e of this.E) if (e.epoch !== epoch) this.drop(e, regap);
     this.E = E;
     kinds(E);
-    const ys = ruler(order, E);
+    // The lines' ways need the rows' y, and the rows' y the ways, to keep
+    // lines steep: twice round is enough.
+    let ys = ruler(order, E, false);
+    taut(order, E, ys);
+    ys = ruler(order, E, true);
     // Which dots moved or changed shape, and their slices emptied.
     for (const v of order) {
       const n = v.n;
@@ -502,9 +585,10 @@ class Lines {
       if (v.moved) { v.at = { x: v.x, y: v.y }; v.dot = { r: n.r, big: n.big, top: n.top, foot: n.foot }; }
       for (const S of v.slices) S.n = S.l = 0, S.same = true;
     }
+    taut(order, E, ys);
     // What each line is a function of, and its ends in its dots' slices.
     for (const e of E) {
-      const { v, d } = e, n = v.row - d.row, h = ys[v.row] - ys[d.row];
+      const { v, d } = e, n = v.row - d.row;
       // Whose line it is, by a name: a result's is the life that finished;
       // a line out of a dot into another life's is its own.
       const own = e.kind === "port" ? e.port : (e.kind === "fade" ? d : v).n.life, w = (e.kind === "fade" ? d : v).life.light ? TOOL : LIFE;
@@ -512,7 +596,7 @@ class Lines {
       e.own = own; e.w = w; e.was = e.kind;
       if (e.sk.length !== 2 * Math.max(0, n - 1)) { e.sk = new Float64Array(2 * Math.max(0, n - 1)); e.moved = true; }
       for (let r = d.row + 1, i = 0; r < v.row; r++, i += 2) {
-        const x = e.kind === "life" ? v.x : d.x + ((v.x - d.x) * (ys[r] - ys[d.row])) / h;
+        const x = e.kind === "life" ? v.x : e.way[i / 2];
         if (e.sk[i] !== x || e.sk[i + 1] !== ys[r]) { e.sk[i] = x; e.sk[i + 1] = ys[r]; e.moved = true; }
       }
       const below = e.sk.length ? e.sk[0] : v.x, above = e.sk.length ? e.sk[e.sk.length - 2] : d.x;
@@ -686,8 +770,9 @@ const apex = (n, x, y) => Math.hypot(x - n.x, y - n.y) < (n.n.big ? 24 : n.n.r +
 // Rows' y from the top: each row as tall as its tallest node plus 17, and
 // apart enough that no line between two rows runs flatter than FLAT. A
 // line out of its own life's runs straight, each gap it crosses taking an
-// equal share of its change of column; a life's own line is upright.
-function ruler(order, E) {
+// equal share of its change of column, or its own once its way is known
+// (`ways`); a life's own line is upright.
+function ruler(order, E, ways) {
   let rows = 1;
   for (const v of order) rows = Math.max(rows, v.row + 1);
   const tall = new Float64Array(rows), wide = new Float64Array(rows), ys = new Float64Array(rows);
@@ -697,13 +782,78 @@ function ruler(order, E) {
     const { v, d } = e, n = v.row - d.row;
     let px = d.x;
     for (let r = d.row + 1; r <= v.row; r++) {
-      const X = r < v.row ? d.x + ((v.x - d.x) * (r - d.row)) / n : v.x;
+      const X = r < v.row ? ways ? e.way[r - d.row - 1] : d.x + ((v.x - d.x) * (r - d.row)) / n : v.x;
       wide[r - 1] = Math.max(wide[r - 1], Math.abs(X - px));
       px = X;
     }
   }
   for (let r = 1; r < rows; r++) ys[r] = ys[r - 1] + Math.max(tall[r - 1] / 2 + tall[r] / 2 + 17, wide[r - 1] / Math.tan(FLAT));
   return ys;
+}
+
+// Each line's way: its x on each row it crosses, straight from end to end
+// but where a dot or a life's line is in the way, which it goes round as a
+// string pulled tight would. On each row the lines stand in their lanes'
+// order (a line with none, where it would run straight) between the dots
+// and lives' lines there, up to APART from each other. Each keeps to its
+// gap, whatever the others do in theirs, so each is found alone and in one
+// pass, and no two change order.
+function taut(order, E, ys) {
+  const rows = [];
+  for (let r = 0; r < ys.length; r++) rows.push([]);
+  for (const v of order) rows[v.row].push({ x: v.x, lo: v.x - v.n.lo - 1, hi: v.x + v.n.hi + 1, e: null, i: 0 });
+  for (const e of E) {
+    const { v, d } = e, n = v.row - d.row - 1;
+    if (n < 1) { e.way = NO_WAY; continue; }
+    if (e.kind === "life") { for (let r = d.row + 1; r < v.row; r++) rows[r].push({ x: v.x, lo: v.x - 1, hi: v.x + 1, e: null, i: 0 }); continue; }
+    e.way = new Float64Array(n); e.lo = new Float64Array(n); e.hi = new Float64Array(n);
+    const kept = v.life.from === d && v.life.first === v ? v.life.head : d.life.last === d && d.life.reads === v ? d.life.foot : null;
+    for (let r = d.row + 1; r < v.row; r++) e.way[r - d.row - 1] = d.x + ((v.x - d.x) * (ys[r] - ys[d.row])) / (ys[v.row] - ys[d.row]);
+    for (const { x, from, past, l } of kept ?? []) {
+      for (let r = Math.max(from, d.row + 1); r < v.row; r++) {
+        const i = r - from, q = l.upright ? 0 : l.a.band || r >= past ? l.bs[l.a.band ? i : r - past] : l.xs[i] ?? l.tail;
+        if (l.upright && !l.b.band && r - from + l.a.r > l.b.r) break;
+        if (q === undefined || (!l.a.band && r < past && i >= l.xs.length && !l.open)) break;
+        e.way[r - d.row - 1] = x + q;
+      }
+    }
+    for (let r = d.row + 1; r < v.row; r++) rows[r].push({ x: e.way[r - d.row - 1], lo: 0, hi: 0, e, i: r - d.row - 1 });
+  }
+  for (const R of rows) {
+    R.sort((a, b) => a.x - b.x);
+    for (let i = 0, left = -Infinity; i < R.length; i++) {
+      if (!R[i].e) { left = Math.max(left, R[i].hi); continue; }
+      let j = i;
+      while (j < R.length && R[j].e) j++;
+      const right = j < R.length ? R[j].lo : Infinity, n = j - i, g = Math.min(APART, Math.max(0, right - left) / (n + 1));
+      for (let m = 0; m < n; m++) { const q = R[i + m]; q.e.lo[q.i] = left + g * (m + 1); q.e.hi[q.i] = right - g * (n - m); }
+      i = j - 1;
+    }
+  }
+  for (const e of E) if (e.kind !== "life" && e.way.length) pull(e, ys);
+}
+const NO_WAY = new Float64Array(0), APART = 10;
+// The shortest way from a line's upper dot to its lower through its gaps:
+// from each corner on to the furthest row in sight, turning at the gap's
+// edge that closed the view.
+function pull(e, ys) {
+  const { v, d, way, lo, hi } = e, n = way.length, y0 = d.row + 1;
+  let x = d.x, y = ys[d.row], from = 0;
+  while (from <= n) {
+    let a = -Infinity, b = Infinity, ai = -1, bi = -1, turn = -1, tx = 0;
+    for (let i = from; i <= n; i++) {
+      const h = ys[y0 + i] - y, l = i < n ? lo[i] : v.x, r = i < n ? hi[i] : v.x;
+      const sl = (l - x) / h, sr = (r - x) / h;
+      if (sl > b) { turn = bi; tx = hi[bi]; break; }
+      if (sr < a) { turn = ai; tx = lo[ai]; break; }
+      if (sl >= a) { a = sl; ai = i; }
+      if (sr <= b) { b = sr; bi = i; }
+    }
+    const to = turn < 0 ? n : turn, X = turn < 0 ? v.x : tx, h = ys[y0 + to] - y;
+    for (let i = from; i < Math.min(n, to + 1); i++) way[i] = x + ((X - x) * (ys[y0 + i] - y)) / h;
+    if (turn < 0) return;
+    x = tx; y = ys[y0 + turn]; from = turn + 1;
+  }
 }
 
 // Where a ray from node v's middle, along unit u, leaves it, plus gap.

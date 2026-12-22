@@ -480,6 +480,15 @@ fn yield_this_thread() {
     disk_priority(0, true);
 }
 
+/// Return to the OS the memory this process has freed. Opening frees
+/// hundreds of megabytes, between what the state keeps, and glibc returns
+/// by itself only what is free at the top of its heap, so without this the
+/// brain would hold it for as long as it runs.
+fn give_memory_back() {
+    // SAFETY: malloc_trim takes an integer and touches only free memory.
+    unsafe { libc::malloc_trim(0) };
+}
+
 fn run() -> Result<(), Failed> {
     let taking = handover::take()?;
     let mut args = std::env::args().skip(1);
@@ -759,6 +768,7 @@ fn run() -> Result<(), Failed> {
             (decider, opening)
         }
     };
+    give_memory_back();
     if gating {
         yield_the_disk(false);
     }
