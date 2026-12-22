@@ -1458,8 +1458,13 @@ function point(ball) {
   aim(blobBox, ball === null ? null : actions.find((a) => a.ball === ball)?.label ?? null);
   if (blobBox) blobs.hover(blobBox, ball);
 }
-panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(e)); });
-panel.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") point(null); });
+// Where the mouse is over the card, or null: a scroll moves the blob under a
+// mouse that is still, so what it is on is looked for again as one ends,
+// in that frame's turn, once the blob is where the scroll left it.
+let mouse = null;
+panel.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(ballAt(mouse = e)); });
+panel.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") point(mouse = null); });
+scrollEl.addEventListener("scrollend", () => requestAnimationFrame(() => { if (mouse) point(ballAt(mouse)); }));
 // How small the scroll has docked the blob (`card.css`), so its controls
 // stay big enough to read: the share of the scroll's last 72 px in view.
 const docking = CSS.supports("animation-timeline: scroll()") && new IntersectionObserver(([e]) => blobSession.scaled(96 / 128 + e.intersectionRatio * (1 - 96 / 128)),
