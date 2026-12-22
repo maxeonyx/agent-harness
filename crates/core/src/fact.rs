@@ -473,7 +473,7 @@ pub enum Rejected {
     /// A request that leaves a tool use of the previous response unanswered.
     Unanswered,
     /// A standing task outside Max's scope, a task joining a scope its
-    /// creator's call cannot add to, or an aside outside the scope its
+    /// creator's call did not open, or an aside outside the scope its
     /// source is waiting on.
     WrongScope,
     /// A task created by something other than a running agent's meta call,

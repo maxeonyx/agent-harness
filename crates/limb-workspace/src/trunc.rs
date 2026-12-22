@@ -2,7 +2,7 @@
 //! (github.com/maxeonyx/trunc), with the whole output kept beside it.
 //!
 //! Output is fed in as it arrives and memory stays bounded however much
-//! arrives. The view keeps the first lines, the last lines, and the first
+//! arrives. Up to [`SHORT`] is shown whole. Of more, the view keeps the first lines, the last lines, and the first
 //! and last lines matching an optional pattern with a few lines of context
 //! around each; a pattern only adds lines, it never hides them. Each gap is
 //! marked with the line numbers it hides and how many of them match. Lines
@@ -10,7 +10,7 @@
 //! its two ends or, when it matches, to the part around its match.
 //!
 //! Whatever the view leaves out stays in [`Truncated::whole`], so the
-//! caller can keep it where the agent can `read` or `grep` it: nothing is
+//! caller can keep it where the agent can `read` or search it: nothing is
 //! lost, only one call away.
 
 use std::collections::VecDeque;
@@ -19,6 +19,9 @@ use harness_core::value::Bytes;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+/// Bytes of output shown whole, however many lines they make: cutting less
+/// than this saves less than the agent spends going back for it.
+const SHORT: usize = 8 * 1024;
 /// Lines kept from the start.
 const FIRST: usize = 30;
 /// Lines kept from the end.
@@ -32,9 +35,6 @@ const CONTEXT: usize = 3;
 pub const BUDGET: usize = 16 * 1024;
 /// Characters no line is cut below, however many share the budget.
 const NARROWEST: usize = 120;
-/// Characters a search's line keeps around its match: a pointer into the
-/// file, which says the rest.
-const SEARCH: usize = 1000;
 /// Bytes of one line held; the rest of a longer line is only counted, so
 /// a single endless line cannot grow without bound.
 const PIECE: usize = 64 * 1024;
@@ -52,19 +52,13 @@ pub struct Truncated {
 /// pattern, which is rebuilt from the call's input.
 #[derive(Serialize, Deserialize)]
 pub struct Truncator {
-    /// Picks the lines worth seeing from the middle.
+    /// Picks the lines worth seeing from the middle, and where a cut line
+    /// keeps its part around.
     #[serde(skip)]
     select: Option<Regex>,
-    /// Where a cut line keeps its part around.
-    #[serde(skip)]
-    focus: Option<Regex>,
-    /// Characters a line is cut to, however much budget is left.
-    widest: usize,
     partial: Vec<u8>,
     /// Bytes of the current line past [`PIECE`].
     overflow: usize,
-    /// Characters at the start of the current line never cut.
-    prefix: usize,
     /// Bytes fed in all, and whether any was NUL: output that is binary
     /// is not shown, only kept.
     bytes: usize,
@@ -91,8 +85,6 @@ struct Kept {
     text: String,
     /// Bytes of the line past what `text` holds.
     overflow: usize,
-    /// Characters at its start never cut: a search's `path:line:`.
-    prefix: usize,
     is_match: bool,
     /// Matches on earlier lines, so a gap can say how many it hides.
     matches_before: usize,
@@ -101,23 +93,10 @@ struct Kept {
 impl Truncator {
     /// A view of a command's output: `pattern` picks lines from the middle.
     pub fn new(pattern: Option<Regex>) -> Truncator {
-        Truncator::with(pattern.clone(), pattern, usize::MAX)
-    }
-
-    /// A view of lines that each match `pattern`, such as a search's: a
-    /// line keeps at most [`SEARCH`] characters, around its match.
-    pub fn matching(pattern: Regex) -> Truncator {
-        Truncator::with(None, Some(pattern), SEARCH)
-    }
-
-    fn with(select: Option<Regex>, focus: Option<Regex>, widest: usize) -> Truncator {
         Truncator {
-            select,
-            focus,
-            widest,
+            select: pattern,
             partial: Vec::new(),
             overflow: 0,
-            prefix: 0,
             bytes: 0,
             binary: false,
             lines: 0,
@@ -144,8 +123,7 @@ impl Truncator {
     pub fn carried(state: &str, pattern: Option<Regex>) -> Result<Truncator, String> {
         let mut truncator: Truncator =
             serde_json::from_str(state).map_err(|e| format!("its output's view: {e}"))?;
-        truncator.select = pattern.clone();
-        truncator.focus = pattern;
+        truncator.select = pattern;
         Ok(truncator)
     }
 
@@ -160,14 +138,6 @@ impl Truncator {
             bytes = &bytes[at + 1..];
         }
         self.hold(bytes);
-    }
-
-    /// Feed one whole line, whose first `prefix` characters are never cut.
-    pub fn line(&mut self, prefix: &str, line: &str) {
-        self.prefix = prefix.chars().count();
-        self.feed(prefix.as_bytes());
-        self.feed(line.as_bytes());
-        self.feed(b"\n");
     }
 
     fn hold(&mut self, bytes: &[u8]) {
@@ -185,7 +155,6 @@ impl Truncator {
             line: self.lines,
             text,
             overflow: std::mem::take(&mut self.overflow),
-            prefix: std::mem::take(&mut self.prefix),
             is_match,
             matches_before: self.matches,
         };
@@ -238,6 +207,13 @@ impl Truncator {
                 whole: Some(self.whole.finish()),
             };
         }
+        if self.bytes <= SHORT {
+            let mut text = String::from_utf8_lossy(&self.whole.finish()).into_owned();
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            return Truncated { text, whole: None };
+        }
         let in_body = |k: &Kept| k.line > FIRST && k.line + LAST <= total;
         let mut kept: Vec<Kept> = self
             .head
@@ -253,7 +229,7 @@ impl Truncator {
         kept.sort_by_key(|k| k.line);
         kept.dedup_by_key(|k| k.line);
 
-        let width = width(kept.iter().map(|k| k.text.chars().count()).collect()).min(self.widest);
+        let width = width(kept.iter().map(|k| k.text.chars().count()).collect());
         let mut text = String::new();
         let mut cut = false;
         let mut previous: Option<&Kept> = None;
@@ -265,15 +241,8 @@ impl Truncator {
                 let matching = self.select.is_some().then_some(k.matches_before - matches);
                 text.push_str(&gap(line + 1, k.line - 1, matching));
             }
-            let (prefix, rest) = k.text.split_at(
-                k.text
-                    .char_indices()
-                    .nth(k.prefix)
-                    .map_or(k.text.len(), |(at, _)| at),
-            );
-            let shown = shorten(rest, width, self.focus.as_ref(), k.overflow);
-            cut |= shown.len() != rest.len();
-            text.push_str(prefix);
+            let shown = shorten(&k.text, width, self.select.as_ref(), k.overflow);
+            cut |= shown.len() != k.text.len();
             text.push_str(&shown);
             text.push('\n');
             previous = Some(k);

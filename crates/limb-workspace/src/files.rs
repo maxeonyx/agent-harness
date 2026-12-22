@@ -1,7 +1,7 @@
 //! Running each tool.
 
 use std::fs;
-use std::io::{self, Read as _};
+use std::io;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,13 +10,11 @@ use harness_core::call::{Call, Caller, Outcome, Output};
 use harness_core::id::{CallId, Digest, ValueId};
 use harness_core::live::Live;
 use harness_core::resource::{Observation, Version};
-use ignore::WalkBuilder;
 use regex::Regex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use harness_limb::{Ran, Report, Running, lock};
-use harness_runtime::Cancel;
 
 use crate::record::replace;
 use crate::shell::{self, Ended, Watched};
@@ -61,12 +59,6 @@ struct Replace {
     all: bool,
 }
 
-#[derive(Deserialize)]
-struct Grep {
-    pattern: String,
-    path: Option<String>,
-}
-
 /// The most text one `read` returns: whole lines, each numbered, until the
 /// next would pass it. The tool's description states it.
 pub(crate) const READ_BUDGET: usize = 64 * 1024;
@@ -104,7 +96,6 @@ impl Inner {
             "read" => parse(input).and_then(|i| self.read(root, i, report)),
             "write" => parse(input).and_then(|i| self.write(root, id, i, call, report)),
             "edit" => parse(input).and_then(|i| self.edit(root, i, call, report)),
-            "grep" => parse(input).and_then(|i| self.grep(root, id, i, running.cancel, report)),
             other => Err(format!("the workspace has no tool `{other}`")),
         };
         result
@@ -414,61 +405,8 @@ impl Inner {
         Ok(report.completed(&said, Vec::new()))
     }
 
-    fn grep(
-        &self,
-        root: &Path,
-        call: CallId,
-        input: Grep,
-        cancel: &Cancel,
-        report: &mut Report,
-    ) -> Result<Outcome, String> {
-        let regex = Regex::new(&input.pattern).map_err(|e| format!("invalid pattern: {e}"))?;
-        let place = place(root, input.path.as_deref().unwrap_or("."));
-        let mut truncator = Truncator::matching(regex.clone());
-        let mut found = 0;
-        // What git ignores is skipped as well as `.git`: build output and
-        // `.ignore` copies of databases are gigabytes under a clone, and
-        // reading them through the page cache starved the live brain.
-        let walk = WalkBuilder::new(&place.path)
-            .hidden(false)
-            .filter_entry(|e| e.file_name() != ".git")
-            .sort_by_file_name(|a, b| a.cmp(b))
-            .build();
-        for entry in walk {
-            if cancel.is_requested() {
-                return Ok(Outcome::Interrupted { partial: None });
-            }
-            let Ok(entry) = entry else {
-                continue;
-            };
-            if !entry.file_type().is_some_and(|t| t.is_file()) {
-                continue;
-            }
-            let path = entry.into_path();
-            let Some(bytes) = text(&path) else {
-                continue;
-            };
-            let name = shown_as(root, &path);
-            for (n, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
-                if regex.is_match(line) {
-                    found += 1;
-                    truncator.line(&format!("{name}:{}:", n + 1), line);
-                }
-            }
-        }
-        if found == 0 {
-            return Ok(report.completed("No matches.", Vec::new()));
-        }
-        let (view, full) = self.shown(call, truncator.finish(), report);
-        Ok(Outcome::Completed(Output {
-            model: report.text(&view),
-            full,
-            observes: Vec::new(),
-        }))
-    }
-
     /// The view of an output, and the whole of it when the view left some
-    /// out: kept as a file the agent can `read` or `grep`, which the view
+    /// out: kept as a file the agent can `read` or search, which the view
     /// names, and as a value for Max.
     fn shown(
         &self,
@@ -482,7 +420,7 @@ impl Inner {
         let kept = self.outputs.keep(call, &whole);
         let said = match kept {
             Ok(path) => format!(
-                "[cut to fit; the whole output is in {}: `read` or `grep` it]\n",
+                "[cut to fit; the whole output is in {}: `read` it, or search it with `bash`]\n",
                 path.display()
             ),
             Err(e) => format!("[cut to fit; the whole output could not be kept: {e}]\n"),
@@ -570,14 +508,6 @@ fn place(root: &Path, path: &str) -> Place {
     Place {
         name: path.to_string_lossy().into_owned(),
         path,
-    }
-}
-
-/// How a path is shown in a listing: relative to `root` when inside it.
-fn shown_as(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(relative) => relative.to_string_lossy().into_owned(),
-        Err(_) => path.to_string_lossy().into_owned(),
     }
 }
 
@@ -685,17 +615,4 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
-}
-
-/// The whole of the file at `path`, unless it cannot be read or its first
-/// 8 KiB hold a NUL, which marks it binary: then only those are read.
-fn text(path: &Path) -> Option<Vec<u8>> {
-    let mut file = fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    (&mut file).take(8192).read_to_end(&mut bytes).ok()?;
-    if bytes.contains(&0) {
-        return None;
-    }
-    file.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
 }
