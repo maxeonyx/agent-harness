@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// Runs demos as checks, on the scripted model, one at a time.
+//
+//   dev/scenarios [--build DIR] [NAME...]
+//
+// With no NAME, every line of demos/scenarios, which CI does on main after
+// the push. DIR is a build (`dev/build COMMIT` prints one's); without it each
+// demo builds this clone.
+//
+// A scenario passes when its demo exits 0 within its timeout, and the test
+// brains it started then go down clean (`drive.mjs down`: no process left
+// behind or defunct, no trouble in their logs). A line it prints as
+// `budget NAME VALUE UNIT LIMIT` fails it when VALUE is over LIMIT (`-` for
+// none), but for a time (s, ms) on GitHub's shared runners, whose load moves
+// it. Each one's output is in .drive.ignore/scenarios/NAME.log.
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const LIST = "demos/scenarios";
+const LOGS = join(ROOT, ".drive.ignore/scenarios");
+
+const { build, names } = parseArgs(process.argv.slice(2));
+const listed = readList();
+const chosen = names.length === 0 ? listed : names.map((name) => listed.find((s) => s.name === name) ?? { name, args: [], minutes: 10 });
+mkdirSync(LOGS, { recursive: true });
+const failed = [];
+for (const s of chosen) {
+  const start = Date.now();
+  const { problems, output } = await scenario(s);
+  console.log(`${problems.length === 0 ? "ok  " : "FAIL"} ${s.name}: ${Math.round((Date.now() - start) / 1000)} s`);
+  if (problems.length === 0) continue;
+  failed.push(s.name);
+  for (const p of problems) console.log(`  ${p}`);
+  console.log(`  Its last 60 lines (all of it in .drive.ignore/scenarios/${s.name}.log):`);
+  for (const l of output.trimEnd().split("\n").slice(-60)) console.log(`    ${l}`);
+}
+console.log(failed.length === 0 ? "dev/scenarios passed" : `dev/scenarios failed: ${failed.join(", ")}`);
+process.exitCode = failed.length === 0 ? 0 : 1;
+
+function parseArgs(argv) {
+  const at = argv.indexOf("--build");
+  const build = at < 0 ? undefined : argv.splice(at, 2)[1];
+  if ((at >= 0 && build === undefined) || argv.some((a) => a.startsWith("-"))) throw new Error("usage: dev/scenarios [--build DIR] [NAME...]");
+  if (build !== undefined && !existsSync(join(build, "bin/harness-brain"))) throw new Error(`${build} has no bin/harness-brain: dev/build COMMIT prints a build's directory`);
+  return { build: build && resolve(build), names: argv };
+}
+
+// NAME [ARG...] [timeout MINUTES]
+function readList() {
+  return readFileSync(join(ROOT, LIST), "utf8").split("\n").flatMap((raw) => {
+    const words = raw.replace(/#.*/, "").trim().split(/\s+/).filter((w) => w !== "");
+    if (words.length === 0) return [];
+    const at = words.indexOf("timeout");
+    const minutes = at < 0 ? 10 : Number(words.splice(at, 2)[1]);
+    const [name, ...args] = words;
+    if (!(minutes > 0) || args.some((a) => !a.startsWith("-"))) throw new Error(`${LIST}: can't read the line: ${raw}`);
+    return [{ name, args, minutes }];
+  });
+}
+
+async function scenario({ name, args, minutes }) {
+  const log = join(LOGS, `${name}.log`);
+  const start = Date.now();
+  const code = await runDemo([...command(name), ...args], log, minutes);
+  const problems = [];
+  if (code === undefined) problems.push(`ran past its ${minutes} minutes and was ended`);
+  else if (code !== 0) problems.push(`exited ${code}`);
+  for (const brain of brainsSince(start)) {
+    const down = spawnSync("node", ["dev/drive.mjs", "down", "--brain", brain], { cwd: ROOT, encoding: "utf8" });
+    if (down.status !== 0) problems.push(`its brain ${brain} didn't go down clean:\n${(down.stdout + down.stderr).trim()}`);
+  }
+  const output = readFileSync(log, "utf8");
+  const noisy = process.env.GITHUB_ACTIONS === "true" ? ["s", "ms"] : [];
+  for (const [, what, value, unit, limit] of output.matchAll(/^budget (\S+) (-?[\d.]+) (\S+) (\S+)$/gm)) {
+    if (limit !== "-" && Number(value) > Number(limit) && !noisy.includes(unit)) problems.push(`budget ${what}: ${value} ${unit}, over its limit of ${limit}`);
+  }
+  return { problems, output };
+}
+
+function command(name) {
+  if (existsSync(join(ROOT, "demos", name, "run.sh"))) return ["bash", `demos/${name}/run.sh`];
+  if (existsSync(join(ROOT, "demos", name, `${name}.mjs`))) return ["node", `demos/${name}/${name}.mjs`];
+  throw new Error(`demos/${name} has no run.sh or ${name}.mjs`);
+}
+
+// The demo's exit code, or undefined when its timeout ended it. It has a
+// process group of its own, so the timeout ends everything it started.
+function runDemo([cmd, ...args], log, minutes) {
+  return new Promise((done, fail) => {
+    const fd = openSync(log, "w");
+    const env = { ...process.env, NO_COLOR: "1", ...(build === undefined ? {} : { HARNESS_BUILD: build }) };
+    const child = spawn(cmd, args, { cwd: ROOT, env, stdio: ["ignore", fd, fd], detached: true });
+    closeSync(fd);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* it ended as the timer fired */ }
+    }, minutes * 60_000);
+    child.on("error", fail);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      done(timedOut ? undefined : code);
+    });
+  });
+}
+
+// The test brains started since `since` (ms): each wrote its pid when it came up.
+function brainsSince(since) {
+  const dir = join(ROOT, ".drive.ignore");
+  return readdirSync(dir).filter((name) => {
+    const pid = join(dir, name, "pid");
+    return existsSync(pid) && statSync(pid).mtimeMs >= since;
+  });
+}
