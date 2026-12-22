@@ -59,6 +59,12 @@ pub(crate) fn ran(state: &State, run: CallId) -> Option<Ran> {
     })
 }
 
+/// All a call returned, where what its agent was shown is a cut of it: the
+/// page reads it (`/value/VALUE`) when Max opens the call's line.
+pub(crate) fn whole(state: &State, call: CallId) -> Option<ValueId> {
+    state.call(call)?.outcome()?.seen()?.full
+}
+
 /// How a call stands, as its line says it.
 fn how(record: &CallRecord) -> &'static str {
     match record.outcome() {

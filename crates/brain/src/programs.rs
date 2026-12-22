@@ -322,7 +322,7 @@ impl Brain {
 
     /// Settle a run whose program has ended and whose calls all have.
     fn settle_program(&mut self, id: CallId, record: &CallRecord, ended: &Ended) {
-        let (mut batch, output) = self.program_output(record, ended);
+        let (mut batch, output) = self.program_output(id, record, ended);
         let outcome = match ended.value {
             Ok(_) => Outcome::Completed(output),
             Err(_) => Outcome::Failed(output),
@@ -347,7 +347,7 @@ impl Brain {
             }
         };
         let record = self.state().call(id).expect("a run to stop").clone();
-        let (mut batch, output) = self.program_output(&record, &ended);
+        let (mut batch, output) = self.program_output(id, &record, &ended);
         let partial = Some(output);
         batch.facts.push(Fact::Call(
             id,
@@ -358,8 +358,8 @@ impl Brain {
 
     /// What a program's end says to its agent, which has seen what its
     /// calls made of anything it knew: they were its own.
-    fn program_output(&self, record: &CallRecord, ended: &Ended) -> (Batch, Output) {
-        let (view, whole) = run::said(&ended.value, &ended.printed, &self.program_ran(record));
+    fn program_output(&self, id: CallId, record: &CallRecord, ended: &Ended) -> (Batch, Output) {
+        let (view, whole) = run::said(id, &ended.value, &ended.printed, &self.program_ran(record));
         let model = render::blocks(&[render::text(&view)]);
         let whole = whole.map(Bytes::from);
         let task = (record.call.caller.task()).and_then(|t| self.state().task(t));

@@ -18,9 +18,9 @@ drive() { node dev/drive.mjs "$1" --brain edges "${@:2}"; }
 at=.drive.ignore/edges
 drive down --wipe
 drive up
-cargo build --locked -q --release -p harness-brain --example act
 port=$(cat "$at/port")
-act() { target/release/examples/act "$port" "$@" >/dev/null; }
+act=$(drive bin act)
+act() { "$act" "$port" "$@" >/dev/null; }
 mkdir -p "$at/w" "$at/h" "$at/p"
 
 slow='tool bash {"command": "sleep 600", "timeout_ms": 600000, "summary": "work for ten minutes"}
