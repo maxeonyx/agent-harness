@@ -20,19 +20,23 @@
 # 2. CI's artifact `harness-COMMIT` (.github/workflows/check.yml's `build`
 #    job), through gh: taken only when its zip's sha256 is the digest
 #    GitHub recorded on upload, it unpacks whole, and its harness-brain
-#    says it is COMMIT. Anything else, gh missing or GitHub down included,
-#    is said and falls through to 3, so a build never depends on GitHub.
+#    says it is COMMIT. While CI is still at COMMIT it waits for it, up to
+#    10 minutes: about three, against two to four of every CPU here.
+#    Anything else, gh missing or GitHub down included, is said and falls
+#    through to 3, so a build never depends on GitHub.
 # 3. A local build in the builder clone, ~/.local/share/agent-harness/source,
 #    one for the machine (a blob:none clone of GitHub's repository; a
 #    commit it doesn't have is fetched from origin, then from the clone it
-#    runs in). It needs node (20 or later), npm and flock on PATH, which a
-#    relaunch's build gets from the user manager's environment (on Max's
-#    machines, ~/.config/environment.d puts the nix profile's node on it).
-#    Its build.rs builds the page, and when the commit's package-lock.json
-#    differs from the one the builder's node_modules was installed from,
-#    runs `npm ci`, which reaches registry.npmjs.org for what npm's cache
-#    lacks, within 10 minutes (crates/face-web/page.mjs): a commit that
-#    changes the page's packages builds locally only with the registry up.
+#    runs in), in harness.slice with agents' commands, whatever asked for
+#    it, so it yields to the brains as they do. It needs node (20 or later),
+#    npm and flock on PATH, which a relaunch's build gets from the user
+#    manager's environment (on Max's machines, ~/.config/environment.d puts
+#    the nix profile's node on it). Its build.rs builds the page, and when
+#    the commit's package-lock.json differs from the one the builder's
+#    node_modules was installed from, runs `npm ci`, which reaches
+#    registry.npmjs.org for what npm's cache lacks, within 10 minutes
+#    (crates/face-web/page.mjs): a commit that changes the page's packages
+#    builds locally only with the registry up.
 #
 # Every release build on the machine, `--here` too, holds one machine-wide
 # lock, ~/.local/share/agent-harness/build.lock, so two take turns rather
@@ -95,7 +99,11 @@ build_lock() { # what
 # own target directory, never one a caller's CARGO_TARGET_DIR names, where
 # cargo could take another clone's build as fresh.
 cargo_build() { # clone
-    (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && nice cargo build -q --locked --release --workspace --bins --example act \
+    local yielding=(nice)
+    if [[ $1 == "$builder" && -e ${XDG_RUNTIME_DIR:-}/systemd/private ]]; then
+        yielding=(systemd-run --user --scope --quiet --collect --slice=harness.slice nice)
+    fi
+    (cd "$1" && { [[ $1 != "$builder" ]] || unset CARGO_TARGET_DIR; } && "${yielding[@]}" cargo build -q --locked --release --workspace --bins --example act \
         --message-format=json-render-diagnostics {lock}>&-) |
         grep -o '"executable":"[^"]*"' | cut -d'"' -f4
 }
@@ -147,13 +155,25 @@ whole() { # dir short
 
 # CI's artifact of commit $1 into the staging directory $2.
 artifact() { # sha staging
-    local short=${1:0:12} found id digest zip=$2/artifact.zip
+    local short=${1:0:12} found id digest zip=$2/artifact.zip run waited=
     command -v gh >/dev/null || { say "no gh, so no CI artifact"; return 1; }
-    found=$(net 60 gh api "repos/$repo/actions/artifacts?name=harness-$short&per_page=100" \
-        --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_sha == \"$1\")][0] | \"\(.id) \(.digest)\"") ||
-        { say "could not ask GitHub for CI's artifact of $short"; return 1; }
-    read -r id digest <<<"$found"
-    [[ $id =~ ^[0-9]+$ ]] || { say "CI has no artifact of $short"; return 1; }
+    local until=$((SECONDS + 600))
+    while true; do
+        # Asked before the artifact is looked for, so a run that ends between
+        # the two has left its artifact.
+        run=$(net 60 gh run list -R "$repo" --workflow check.yml --commit "$1" --limit 1 --json status --jq '.[].status') ||
+            { say "could not ask GitHub whether CI is at $short"; return 1; }
+        found=$(net 60 gh api "repos/$repo/actions/artifacts?name=harness-$short&per_page=100" \
+            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_sha == \"$1\")][0] | \"\(.id) \(.digest)\"") ||
+            { say "could not ask GitHub for CI's artifact of $short"; return 1; }
+        read -r id digest <<<"$found"
+        [[ ! $id =~ ^[0-9]+$ ]] || break
+        [[ -n $run && $run != completed ]] || { say "CI has no artifact of $short"; return 1; }
+        ((SECONDS < until)) || { say "CI has not built $short in 10 minutes"; return 1; }
+        [[ -n $waited ]] || say "waiting for CI's build of $short"
+        waited=1
+        sleep 10
+    done
     say "downloading CI's artifact of $short ($id)"
     mkdir -p "$2"
     net 600 gh api "repos/$repo/actions/artifacts/$id/zip" >"$zip" ||

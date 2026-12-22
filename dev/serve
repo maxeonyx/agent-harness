@@ -44,7 +44,8 @@
 # if its unit doesn't run (if it does, it relaunches nothing), then installs
 # the user timer harness-NAME-follow.timer, which runs the running build's
 # dev/follow NAME PORT every minute, in harness.slice at the lowest CPU and
-# IO priority. To remove it:
+# IO priority; the relaunch it starts leaves that slice (crates/limb-machine).
+# To remove it:
 #   systemctl --user disable --now harness-NAME-follow.timer
 #   rm ~/.config/systemd/user/harness-NAME-follow.{timer,service}
 set -euo pipefail

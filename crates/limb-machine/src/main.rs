@@ -10,9 +10,10 @@
 //! `relaunch` says each step on stderr, how it ended last, and exits 0 once the new build has opened and outlived its window, 1
 //! otherwise. After `--`, the new build's command line, as
 //! `relaunch::Asked::args` takes it; without, the running brain's.
-use std::process::ExitCode;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitCode};
 
-use harness_limb::{Kind, carries_nothing};
+use harness_limb::{Kind, carries_nothing, scope};
 
 mod relaunch;
 use relaunch::{Asked, Ended};
@@ -64,6 +65,7 @@ fn main() -> ExitCode {
                 one_way,
                 args: brain_args.map(|a| a.iter().map(|s| s.to_string()).collect()),
             };
+            leave_the_agents(&args);
             let ended = relaunch::relaunch(unit, &asked, &say);
             say(&format!("{}: {}", ended.stage(), ended.words()));
             Ok(match ended {
@@ -82,6 +84,32 @@ fn main() -> ExitCode {
         eprintln!("harness-limb: {why}");
         ExitCode::FAILURE
     })
+}
+
+/// Run this command line again in a scope of its own beside the brains, if
+/// it runs in the agents' slice, as the follower's or an agent's: there it
+/// took turns with every build for the CPU, the disk and what memory they
+/// are given, and a rehearsal's fold that takes a minute took 25. It keeps
+/// half a brain's share of the CPU, and the disk's lowest priority short of
+/// idle; what it compiles goes back to the agents' slice (`dev/build`).
+/// Returns only if it is not in that slice, or can't leave it.
+fn leave_the_agents(args: &[&str]) {
+    let agents = |slice: String| slice == "harness.slice" || slice.starts_with("harness-");
+    if !scope::own_slice().is_some_and(agents) {
+        return;
+    }
+    let why = std::env::current_exe().map(|exe| {
+        Command::new("systemd-run")
+            .args(["--user", "--scope", "--quiet", "--collect"])
+            .args(["--slice=app.slice", "--property=CPUWeight=50"])
+            .args(["--expand-environment=no", "--"])
+            .args(["ionice", "-c", "2", "-n", "7"])
+            .arg(exe)
+            .args(args)
+            .exec()
+    });
+    let why = why.unwrap_or_else(|e| e);
+    eprintln!("harness-limb: it relaunches in the agents' slice, more slowly: {why}");
 }
 
 /// `[--one-way] [-- ARG...]`: whether it is one-way, and the new build's
