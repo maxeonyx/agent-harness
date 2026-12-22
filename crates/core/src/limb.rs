@@ -268,8 +268,9 @@ pub enum Prepared {
     /// notice.
     Ready { instructions: Vec<Instruction> },
     /// It cannot be made, in the words of what failed (git's, for a clone).
-    /// The agents starting there wait, showing why, while every other
-    /// agent on the limb carries on; the limb tries again on its next link.
+    /// An agent another agent started there fails, so its owner hears why;
+    /// one Max started waits, showing why, and the limb tries again on its
+    /// next link. Every other agent on the limb carries on.
     Failed { why: String },
 }
 

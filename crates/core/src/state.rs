@@ -554,6 +554,10 @@ pub enum Todo {
     /// input that the policy includes (every result, always). If its last
     /// turn stopped short ([`Stop`]), the policy decides how to go on.
     Send(TaskId),
+    /// The directory an agent another agent started works in cannot be made,
+    /// for this reason: fail it, so its owner hears why. One Max started
+    /// waits ([`Waiting::Starting`]).
+    Unmade(TaskId, String),
     /// A request an earlier brain sent and never saw end: end it as
     /// [`Ending::Lost`], after which its task sends again.
     Lost(ModelCallId),
@@ -3608,6 +3612,20 @@ impl State {
         limbs
     }
 
+    /// Why the task's working directory could not be made, as its limb's
+    /// current connection found.
+    fn unmade(&self, task: &Task) -> Option<&str> {
+        let workdir = self.workdir(task)?;
+        let (_, since) = self.connected(workdir.limb)?;
+        match self.prepared(workdir.limb, &workdir.dir)? {
+            Readied {
+                prepared: Prepared::Failed { why },
+                at,
+            } if at.seq >= since.seq => Some(why),
+            _ => None,
+        }
+    }
+
     /// The limbs a task waits on before a new root, each with why its last
     /// process failed or its directory could not be made: each hosting its
     /// tool sets that is not [reached](State::reached), and its working
@@ -4011,8 +4029,14 @@ impl State {
             for call in task.awaited() {
                 readers.entry(call).or_default().push(task);
             }
-            if task.life == Life::Starting && self.unready(task).is_empty() {
-                starting.push(Todo::Root(task.id));
+            if task.life == Life::Starting {
+                if self.unready(task).is_empty() {
+                    starting.push(Todo::Root(task.id));
+                } else if task.scope != Scope::Max
+                    && let Some(why) = self.unmade(task)
+                {
+                    starting.push(Todo::Unmade(task.id, why.to_owned()));
+                }
             }
             needed.extend(self.hosts(task));
             let lingering = task.closes()

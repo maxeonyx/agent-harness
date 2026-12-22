@@ -441,6 +441,7 @@ impl Brain {
         match todo {
             Todo::Connect(limb) => self.connect(limb),
             Todo::Root(task) => self.root(task),
+            Todo::Unmade(task, why) => self.fail_task(task, why),
             Todo::Send(task) => self.send(task, now),
             Todo::Lost(request) => self.fact(Fact::ModelCall(
                 request,
