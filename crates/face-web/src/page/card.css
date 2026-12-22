@@ -238,7 +238,7 @@
   .prose.quiet code, .prose.quiet pre { font-size: 1em; background: none; border: 0; padding: 0; }
   .prose.quiet a { color: inherit; }
   .prose.quiet.full { max-height: none; color: var(--muted); }
-  /* Moving the chat: edit, and a reply's versions. Shown on hover, dimmed while it cannot move. */
+  /* Moving the chat: edit, and a reply's versions. Shown on hover; while it cannot move, no edit is offered. */
   .moves { display: flex; gap: .2em; margin: -.3em 0 .6em; opacity: 0; transition: opacity .15s; }
   .said .moves { justify-content: flex-end; margin: .2em 0 0; }
   .chunk:hover .moves, .moves:focus-within { opacity: 1; }
@@ -247,6 +247,7 @@
   .mv svg { width: 1.1em; height: 1.1em; margin-right: .3em; vertical-align: -.2em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .mv:hover:not(:disabled) { background: color-mix(in oklab, var(--ink) 5%, transparent); color: inherit; }
   .mv:disabled { opacity: .3; cursor: default; }
+  .unversionable .chunk .moves { display: none; }
   .unversionable .versions .mv { opacity: .35; cursor: not-allowed; }
   .versions { display: flex; align-items: center; gap: .1em; font: 12px var(--sans); color: var(--muted); margin: 0 0 .2em; }
   .versions.user { justify-content: flex-end; }
@@ -335,6 +336,7 @@
   .chip { display: inline-flex; align-items: center; gap: .4em; padding: .25em .7em .25em .35em; border: 1px solid var(--line); border-radius: 999px; background: var(--white); font: 600 13px var(--serif); text-decoration: none; color: inherit; }
   .chip:hover { border-color: var(--ink); }
   .chip .d { width: 1.15em; height: 1.15em; border-radius: 50%; border: 1.5px solid; display: grid; place-items: center; font: 600 9px/1 var(--serif); }
+  .chip .d svg { width: .8em; height: .8em; font-size: 13px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
   .chip.done { color: var(--muted); }
   /* The log's end: its blob, below the last entry in a room that is the
      log's bottom padding, big, a little over the entry's end and a little

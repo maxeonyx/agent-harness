@@ -1,9 +1,9 @@
   /* Shown only while the link is dead (liveness.js), and only once it has been a moment. */
   #link { position: fixed; top: max(.6em, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40; display: none; padding: .2em .8em; border-radius: 999px; background: var(--maroon); color: var(--paper); font-size: 12.5px; pointer-events: none; }
   #link.down { display: block; animation: late 1.5s steps(1, end) both; }
-  #link.down::after { content: "reconnecting"; }
+  #link.down::after { content: "Reconnecting"; }
   #link.behind:not(.down) { display: block; }
-  #link.behind:not(.down)::after { content: "behind"; }
+  #link.behind:not(.down)::after { content: "Behind"; }
   #link.unstored:not(.down) { display: block; width: max-content; max-width: 90vw; }
   #link.unstored:not(.down)::after { content: "The harness can't save: its disk may be full"; }
   @keyframes late { from { opacity: 0; } to { opacity: 1; } }

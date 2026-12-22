@@ -1,4 +1,4 @@
-import { $, ago, el, gist, homePath, kTokens, windowSize } from "./base.js";
+import { $, ago, capital, el, gist, homePath, kTokens, windowSize } from "./base.js";
 import { byId, cardStatus, graph, inputOf, isDone, legsOf, look, mandateOf, parentOf } from "./map.js";
 import { drag } from "./camera.js";
 import { trouble } from "./draw.js";
@@ -110,7 +110,7 @@ function drawTip() {
     const what = [t.role, mode !== t.role && mode].filter(Boolean).join(" ");
     const legs = legsOf(t.id)?.legs ?? [];
     const n = legs.filter((l) => l.began === "carry").length;
-    const facts = [what && what[0].toUpperCase() + what.slice(1), t.origin === "fork" && "Forked", n && `Compacted ${n === 1 ? "once" : `${n} times`}`,
+    const facts = [what && capital(what), t.origin === "fork" && "Forked", n && `Compacted ${n === 1 ? "once" : `${n} times`}`,
       fc && fc.tasks > 1 && `${fc.tasks} tasks`, t.tokens && !isDone(t) && `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context`].filter(Boolean);
     if (facts.length) { const f = el("div", "facts"); f.append(...facts.map((x) => el("span", null, x))); lines.push(f); }
     if (place) { const d = el("div", "place"); d.append(el("code", null, homePath(place))); lines.push(d); }

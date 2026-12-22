@@ -861,9 +861,9 @@ const steps = {
     }
     if (role !== "-") {
       const why = await b.eval(`(() => {
-        const all = [...document.querySelectorAll(".compose .role")], it = all.find((o) => o.textContent === ${JSON.stringify(role)});
+        const all = [...document.querySelectorAll(".compose .role")], it = all.find((o) => o.dataset.role === ${JSON.stringify(role)});
         if (it) return it.click();
-        if (all.length) return "no role ${role} among " + all.map((o) => o.textContent).join(", ");
+        if (all.length) return "no role ${role} among " + all.map((o) => o.dataset.role).join(", ");
         return "there is no choice of role; use - for ${role}";
       })()`);
       if (why) fail(why);

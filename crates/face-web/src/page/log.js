@@ -1,10 +1,11 @@
-import { $, ahead, clock, el, fail, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
+import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
-import { byId, detailOf, glyph, isDone, look, mandateOf, order, shortName, startedBy } from "./map.js";
-import { dress, paint, trouble } from "./draw.js";
+import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy } from "./map.js";
+import { chipDot, dress, trouble } from "./draw.js";
 import { go } from "./card.js";
 import { dictate, editMessage, micOn, modelName, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
+import { hoverable } from "./hover.js";
 import { controlsOf, halt } from "./actions.js";
 import { aim } from "./hints.js";
 import { renderSheet, sheetSeen, sheetUnseen, toSheet } from "./sheet.js";
@@ -42,7 +43,7 @@ export function openLog(id, at, exact = false) {
   logState = {
     id, at, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
     pieces: same?.pieces ?? new Map(), whole: same?.whole ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
-    model: null, calls: new Set(), tail, near: true, seeing: true, unseen: 0, abort, inSight, nearby, soon, nearEnd, atTail,
+    model: null, tail, near: true, seeing: true, unseen: 0, abort, inSight, nearby, soon, nearEnd, atTail,
     // Settles once the card it is in is built (card.js), null from then on:
     // its log is read meanwhile, and drawn after.
     held: /** @type {Promise<void> | null} */ (same?.held ?? null),
@@ -107,10 +108,9 @@ const starts = (e, i) => i === 0 || e.role === "assistant";
 
 // Entries of the context ending at `head` as the query `q` names them
 // (`range.rs`), each with where it has versions as the chat's, and each
-// Max asked to see all of whole (`showAll`), or null if they can't be read.
+// Max asked to see all of whole (`showAll`), or null once the log closes.
 async function readRange(s, head, q) {
-  const doing = `loading the context ending at ${head}`;
-  const got = await getJson(`/context/${head}?${q}&task=${s.id}`, doing, null, { cache: "no-store", signal: s.abort.signal });
+  const got = await fetched(`/context/${head}?${q}&task=${s.id}`, `loading the context ending at ${head}`, s.abort.signal);
   if (got) got.entries = got.entries.map((e) => s.whole.has(e.id) ? whole(e, s.whole.get(e.id)) : e);
   return got;
 }
@@ -208,25 +208,18 @@ function nearestGap(of) {
   return best;
 }
 // Context `of`'s gaps near the view read, one page at a time, nearest
-// first, until none is near. A read that failed (offline, the brain
-// relaunching) is tried again while the log is open, later each time, up
-// to every 30 s.
+// first, until none is near.
 async function fill(of) {
   const s = theLog();
   if (of.busy) return;
   of.busy = true;
-  let read = true;
   try {
-    for (let g; logState === s && (g = nearestGap(of)); ) if ((read = await readInto(s, g)) !== true) break;
+    for (let g; logState === s && (g = nearestGap(of)); ) if (!await readInto(s, g)) break;
   } finally { of.busy = false; }
-  if (read !== null || logState !== s) { of.tries = 0; return; }
-  of.tries = (of.tries ?? 0) + 1;
-  setTimeout(() => { if (logState === s) fill(of); }, Math.min(30, 2 ** of.tries) * 1000);
 }
 // The page beside gap `g` that is nearest the view: after the page above
 // it, if the gap's top is nearer the middle of the view, else before what
-// follows it. Null if the read failed, false if what it answered can't be
-// drawn there.
+// follows it. False if what it answered can't be drawn there.
 async function readInto(s, g) {
   const of = g.of, i = of.parts.indexOf(g), above = of.parts[i - 1], below = of.parts[i + 1];
   const v = scrollEl.getBoundingClientRect(), r = g.el.getBoundingClientRect(), mid = (v.top + v.bottom) / 2;
@@ -236,8 +229,7 @@ async function readInto(s, g) {
   const q = down ? `after=${above.entries[above.entries.length - 1].id}&limit=${limit}`
     : next === null ? `limit=${limit}` : `before=${next}&limit=${limit}`;
   const got = await readRange(s, of.head, q);
-  if (logState !== s || !of.parts.includes(g)) return false;
-  if (!got) return null;
+  if (!got || logState !== s || !of.parts.includes(g)) return false;
   // What it answered, within the gap, cut to whole turns: from the gap's
   // start or a turn's, up to the gap's end or a turn's.
   const a = Math.max(got.at, g.from), b = Math.min(got.at + got.entries.length, g.to);
@@ -265,7 +257,7 @@ function place(g, page) {
     of.parts.splice(of.parts.indexOf(g), 1, ...[above, page, below].filter(Boolean));
   });
   watchPage(page);
-  if (of.d === theLog()) drawCuts(of.d, t);
+  if (of.d === theLog()) { drawCuts(of.d, t); showCalls(of.d, t); }
 }
 // A page's edges watched, so it goes once it is far (`drop`).
 function watchPage(page) {
@@ -329,11 +321,10 @@ function drawChunk(page, k, t) {
 // time, until its end: each page goes to `each(entries, fresh)`, `fresh`
 // when the read starts again from the context's start. What weighs the
 // whole context (its mix) reads it so, only what a head move added. False
-// if it can't be read.
+// once `signal` is aborted.
 export async function readOn(head, after, signal, each) {
-  const doing = `loading the context ending at ${head}`;
   for (let fresh = !after; ;) {
-    const got = await getJson(`/context/${head}?after=${after ?? ""}`, doing, null, { cache: "no-store", signal });
+    const got = await fetched(`/context/${head}?after=${after ?? ""}`, `loading the context ending at ${head}`, signal);
     if (!got) return false;
     if (got.reset) { after = null; fresh = true; continue; }
     each(got.entries, fresh);
@@ -1018,7 +1009,7 @@ export function fillMembers(s, toolUse) {
   if (!r?.row.members) return;
   const members = (r.agents ? r.agents.flatMap((id) => byId[id] ?? []) : startedBy(toolUse)).sort(order);
   const partOf = (m) => r.results.has(m.name) ? m.name : shortName(m);
-  const drawn = (m) => [m.id, look(m).cls, glyph(m), shortName(m)];
+  const drawn = (m) => [m.id, look(m).cls, shortName(m)];
   const working = members.filter((m) => r.tool === "run" || (!isDone(m) && !r.results.has(partOf(m))));
   const named = new Set(members.map(partOf));
   // Each line by what it shows, so only what changed is drawn again.
@@ -1066,12 +1057,11 @@ function memberLine(r, name, m) {
 }
 const firstLine = (text) => text.split("\n").map((l) => l.replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "")).find((l) => l.trim()) || "";
 function chip(m) {
-  const l = look(m);
-  const a = el("a", `chip ${l.cls}`);
+  const a = el("a", `chip${isDone(m) ? " done" : ""}`);
   a.href = `#${m.id}`;
   a.onclick = (e) => { if (e.button || e.ctrlKey || e.metaKey) return; e.preventDefault(); go(m.id); };
-  a.append(paint(el("span", "d", glyph(m)), m), shortName(m));
-  a.title = l.text;
+  a.append(chipDot(m), shortName(m));
+  hoverable(a, m.id);
   return a;
 }
 // A scope's result, each agent's part under its name (harness-program's
@@ -1274,20 +1264,8 @@ function viewFile(path, content, e) {
 function renderTail(s, t) {
   for (const [id, r] of s.rows) { fillMembers(s, id); r.list?.refill(); }
   logEl.classList.toggle("unversionable", unmovable(t) !== null);
-  // Running calls of the round: their rows show them running.
-  for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
-    if (c.children.length || c.use == null) continue;
-    const r = s.rows.get(c.use);
-    if (!r || c.status !== "running") continue;
-    // A program's line says how far it has got, even in a folded block.
-    if (c.tool === "run") { r.row.classList.add("live"); running(s, r, c.id); } else followCall(s, c, r);
-  }
-  const { pending, settled } = detailOf(t.id);
-  // Settled, and not read yet: each row says how it ended at once.
-  for (const c of settled) {
-    const r = s.rows.get(c.use);
-    if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
-  }
+  showCalls(s, t);
+  const { pending } = detailOf(t.id);
   drawCuts(s, t);
   const parts = [];
   if (t.waiting?.kind === "model") { const holder = followModel(s, t.waiting.call); parts.push([`model ${t.waiting.call}`, () => holder]); }
@@ -1310,6 +1288,23 @@ function renderTail(s, t) {
   const o = t.outcome;
   if (o?.kind === "failed") parts.push([`failed ${o.reason}`, () => el("div", "entry card ended", `Failed: ${o.reason}`)]);
   reconcile(s.tail, parts);
+}
+
+// The round's calls on their rows, a row drawn again included: one running
+// shows it running, with what it prints; one settled that the agent has not
+// read yet says how it ended.
+function showCalls(s, t) {
+  for (const c of t.waiting?.kind === "calls" ? t.waiting.calls : []) {
+    if (c.children.length || c.use == null) continue;
+    const r = s.rows.get(c.use);
+    if (!r || c.status !== "running") continue;
+    // A program's line says how far it has got, even in a folded block.
+    if (c.tool === "run") { r.row.classList.add("live"); running(s, r, c.id); } else followCall(s, c, r);
+  }
+  for (const c of detailOf(t.id).settled) {
+    const r = s.rows.get(c.use);
+    if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
+  }
 }
 
 // A reply Max's Stop cut, as far as it streamed, after the entry it was
@@ -1583,12 +1578,11 @@ function unseen(s, n) {
 }
 // A command printing, in its row, opened while it runs.
 function followCall(s, c, r) {
-  if (s.calls.has(c.id)) return;
+  if (r.live) return;
   // Shown while it runs, even in a folded block; its result replaces it.
   const out = r.live = el("div", "io res");
   r.row.classList.add("live");
   r.row.open(true);
-  s.calls.add(c.id);
   watch(s, `Call:${c.id}`, (raw, p) => { blobSession.packet(); stick(() => { out.textContent = screen(raw, p?.earlier ?? 0); }); });
 }
 // A command's output as a terminal would leave it: only the last

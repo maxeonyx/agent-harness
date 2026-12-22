@@ -17,9 +17,8 @@
   .compose .other.held { border-style: solid; }
   .compose .line { display: grid; }
   .compose .line > * { grid-area: 1 / 1; }
-  /* Its scrollbar's room is kept even when nothing scrolls: measuring the
-     box collapses it for a moment, and a scrollbar coming and going would
-     measure the words at a width they aren't shown at. */
+  /* Its scrollbar's room is kept even when nothing scrolls, so words don't
+     wrap anew as it comes. */
   .compose .field { max-height: 45vh; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: .5em 52px .35em .9em; }
   /* Words scrolled up out of a full box fade at its top edge. */
   @supports (animation-timeline: scroll()) {
@@ -32,7 +31,11 @@
   .compose .part.document .words { color: var(--muted); }
   .compose .part img { max-height: 6em; max-width: 60%; border-radius: 6px; margin-right: auto; }
   .compose .part .x { --x: 9px; --plate: 6px; width: 22px; height: 22px; flex: none; }
-  .compose textarea { display: block; width: 100%; min-width: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: transparent; font: 15px/1.5 var(--sans); color: var(--ink); min-height: 1.5em; padding: .1em 0; }
+  .compose textarea { display: block; width: 100%; min-width: 0; border: 0; outline: 0; resize: none; overflow: hidden; field-sizing: content; background: transparent; font: 15px/1.5 var(--sans); color: var(--ink); padding: .1em 0; }
+  #panel.fresh .compose textarea { min-height: calc(2lh + .2em); }
+  /* While Send is a pill, wider than the room beside the staged parts, the
+     box's last line is as tall as it, so it covers none of their ×. */
+  .compose .line:has(.send.armed) textarea { min-height: 42px; }
   /* Above the field even when its fade (a mask, so a layer of its own) is on.
      It is as wide as Send's pill: only its buttons take a press, and the
      rest of it lets one through to what is under it, a staged part's ×. */

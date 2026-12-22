@@ -28,6 +28,8 @@ export const ago = (ms) => {
   flips(ms + ((Math.floor(s / step) + 1) * step - 0.5) * 1000);
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m` : `${Math.floor(s / 86400)}d`;
 };
+// A role's or an effort's name, as it reads on the page.
+export const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 // The window's size, read once each time it changes: read after a write to
 // the document, as every pass reads it, it forces a layout.
 export const windowSize = { w: innerWidth, h: innerHeight };
@@ -46,6 +48,21 @@ export const report = (doing, error) => dispatchEvent(new CustomEvent("report", 
 export const getJson = (url, doing, fallback, init) => fetch(url, init)
   .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
   .catch((e) => { if (!init?.signal?.aborted) fail(doing, e); return fallback; });
+// What `url` serves, its JSON or its `text`, asked for again until it
+// comes, at most 5 s apart: what shows it would otherwise wait for good on
+// a read made as the brain relaunched or the device was offline. The first
+// failure is reported. Null once `signal` is aborted.
+export async function fetched(url, doing, signal, as = "json") {
+  for (let tries = 0; !signal.aborted; tries++) {
+    try {
+      const r = await fetch(url, { cache: "no-store", signal });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r[as]();
+    } catch (e) { if (tries === 0 && !signal.aborted) fail(doing, e); }
+    await new Promise((next) => setTimeout(next, Math.min(5, 2 ** tries) * 1000));
+  }
+  return null;
+}
 export const parse = (s) => { try { return JSON.parse(s); } catch { return undefined; } };
 export const phone = () => matchMedia("(max-width: 760px)").matches;
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;

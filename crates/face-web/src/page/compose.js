@@ -1,4 +1,4 @@
-import { $, el, fail, icon, ICONS, kTokens, panel, parse, report } from "./base.js";
+import { $, capital, el, fail, icon, ICONS, kTokens, panel, parse, report, windowSize } from "./base.js";
 import { now, past, waker } from "./clock.js";
 import { act, can, digest, tab } from "./tab.js";
 import { byId, isDone, shortName, view } from "./map.js";
@@ -190,7 +190,7 @@ export function syncCompose() {
   if (local.has(keyOf(key))) return;
   const c = draftContent(key), parts = $(".parts", compose);
   if (box.value === c.text && parts?.shown === asText(c.staged)) return;
-  box.value = prev = c.text; renderParts(); autosize();
+  box.value = prev = c.text; renderParts(); keepEnd();
   // Another device changed the draft: sending waits a moment for Max to
   // see it.
   lockedUntil = now() + 2000;
@@ -222,7 +222,7 @@ export function renderOthers() {
   others.replaceChildren(...shown.map(({ d, gist, why }) => {
     const card = el("div", `other${d.held ? " held" : ""}`);
     card.append(el("span", "said", gist), el("span", "why", why));
-    if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); box.value = prev = contentOf(d.id).text; renderParts(); autosize(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
+    if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); box.value = prev = contentOf(d.id).text; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
     else {
       const use = el("button", "btn", "Use these words");
       use.onclick = async () => { const c = contentOf(d.id); giveBlocks(session, [...c.staged, ...(c.text ? [{ type: "text", text: c.text }] : [])]); leaving.add(d.id); renderOthers(); await act({ Draft: [d.id, "Discarded"] }); renderOthers(); };
@@ -236,7 +236,7 @@ export function renderOthers() {
     const cancel = el("button", "btn", "Cancel edit");
     cancel.onclick = async () => {
       leaving.add(mine); editing.delete(mine); local.delete(mine);
-      box.value = prev = ""; renderParts(); autosize(); renderOthers();
+      box.value = prev = ""; renderParts(); keepEnd(); renderOthers();
       await act({ Draft: [mine, "Discarded"] });
       renderOthers(); syncCompose();
     };
@@ -256,7 +256,7 @@ export async function takeBack(session, delivery, content) {
   const words = parse(content);
   const blocks = Array.isArray(words) ? words : [{ type: "text", text: content }];
   change(session, { staged: [...blocks, ...draftContent(session).staged] });
-  if (box?.dataset.key === session) { renderParts(); autosize(); renderComposeState(byId[session]); box.focus(); }
+  if (box?.dataset.key === session) { renderParts(); keepEnd(); renderComposeState(byId[session]); box.focus(); }
 }
 export async function editMessage(session, at, text) {
   if (box?.dataset.key !== session || !at) return;
@@ -283,7 +283,7 @@ export async function editMessage(session, at, text) {
     return say(`Edit: ${why}`, true);
   }
   function shown(words) {
-    box.value = prev = words; renderParts(); autosize(); renderOthers(); renderComposeState(byId[session]);
+    box.value = prev = words; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]);
     box.focus();
   }
 }
@@ -318,7 +318,7 @@ function stage() {
   const why = change(key, { staged: [...draftContent(key).staged, { type: "text", text }], text: "" });
   if (why) return say(`Not staged: ${why}`, true);
   box.value = prev = "";
-  renderParts(); autosize(); renderComposeState(byId[key]);
+  renderParts(); keepEnd(); renderComposeState(byId[key]);
 }
 // A staged part out again: words go back into the box, ahead of what is
 // there; anything else is removed.
@@ -328,7 +328,7 @@ function unstage(i) {
   const why = change(key, { staged: c.staged.filter((_, j) => j !== i), text });
   if (why) return say(`Not changed: ${why}`, true);
   box.value = prev = text;
-  renderParts(); autosize(); renderComposeState(byId[key]);
+  renderParts(); keepEnd(); renderComposeState(byId[key]);
   box.focus();
 }
 function renderParts() {
@@ -358,7 +358,6 @@ export function buildCompose(id) {
   if (t && readOnly(t)) return compose.append(finishedLine(t));
   const wrap = el("div", "box");
   box = el("textarea");
-  box.rows = id === NEW ? 2 : 1;
   box.dataset.key = id;
   // On a phone, spelling is the keyboard's job: Chromium's own menu for a
   // marked word takes the window's focus, so the keyboard goes away, and
@@ -384,9 +383,8 @@ export function buildCompose(id) {
   new IntersectionObserver(([e]) => { following = e.isIntersecting; }, { root: field, rootMargin: "2px" }).observe(end);
   const line = el("div", "line");
   line.append(field, side);
-  // Its height follows its words at the width it is shown at, and its end
-  // stays in view when it shrinks, as the phone's keyboard opens.
-  new ResizeObserver(autosize).observe(field);
+  // Its end stays in view when it shrinks, as the phone's keyboard opens.
+  new ResizeObserver(keepEnd).observe(field);
   const row = el("div", "row2");
   row.append(el("span", "dock"), el("span", "picks"), el("span", "status"), el("span", "tune"));
   wrap.append(el("div", "others"), line, row);
@@ -411,7 +409,7 @@ export function buildCompose(id) {
   });
   box.addEventListener("input", onInput);
   renderParts();
-  autosize();
+  keepEnd();
   renderOthers();
   renderComposeState(t);
 }
@@ -458,7 +456,7 @@ export function renderTune(t) {
   pill.title = warm ? `Changing the model reads the whole context again without the cache: ${kTokens(warm)} tokens` : "The model and effort its next request runs at";
   pill.replaceChildren(
     pick(models, now.model, modelName, "model", cost),
-    pick(view.efforts, now.effort, (e) => e, "effort"),
+    pick(view.efforts, now.effort, capital, "effort"),
   );
 }
 // A choice from a short list: a menu over the control that opens it, which
@@ -494,8 +492,8 @@ export function menu(opener, items, picked) {
   // Above the control, where the composer has room; its left edge on the
   // control's, kept on the screen.
   const r = opener.getBoundingClientRect(), m = list.getBoundingClientRect();
-  list.style.left = `${Math.max(6, Math.min(innerWidth - m.width - 6, r.left))}px`;
-  list.style.bottom = `${innerHeight - r.top + 6}px`;
+  list.style.left = `${Math.max(6, Math.min(windowSize.w - m.width - 6, r.left))}px`;
+  list.style.bottom = `${windowSize.h - r.top + 6}px`;
   addEventListener("pointerdown", away, true); addEventListener("keydown", keys, true); addEventListener("resize", close);
   (list.querySelector(".on") || list.firstChild).focus();
 }
@@ -569,15 +567,10 @@ export const say = (text, bad) => {
 };
 // Whether the field's end was in view when the browser last looked.
 let following = true;
-function autosize() {
-  if (!box) return;
-  const field = box.parentElement, top = field.scrollTop;
-  box.style.height = "auto";
-  box.style.height = `${box.scrollHeight}px`;
-  // Measuring collapses the box for a moment, which pulls the field's scroll
-  // to its top: what Max was reading stays where it was, and words arriving
-  // at the end he is watching keep it in view.
-  field.scrollTop = following && box.selectionEnd === box.value.length ? field.scrollHeight : top;
+// The box is as tall as its words (compose.css). Words arriving at the end
+// Max is watching keep it in view.
+function keepEnd() {
+  if (box && following && box.selectionEnd === box.value.length) box.parentElement.scrollTop = box.parentElement.scrollHeight;
 }
 
 // Sending what is staged: to a task working or between turns, the draft's
@@ -595,7 +588,9 @@ async function submit() {
   if (continues && !text.trim()) return say("Write something to go with what is attached", true);
   // An edit of the first message gives the chat a new mandate, which is text.
   const at = view.drafts.find((d) => d.id === draftOf(key))?.at ?? editing.get(draftOf(key));
-  const mandate = !!at && !!t.head && (await rootOf(t.head))?.id === at;
+  const root = at && t.head ? await rootOf(t.head) : null;
+  if (root === undefined) return say("Not sent: the brain did not say which message this is. Send it again", true);
+  const mandate = !!root && root.id === at;
   if (mandate && files.length) return say("Not sent: the first message takes words, not attachments", true);
   let draft = takeWords(key);
   // Words to a task Max paused carry it on.
@@ -644,7 +639,7 @@ export function takeWords(key) {
   bound.delete(key);
   local.delete(`new:${key}`);
   if (unborn(key)) keepHere(key, empty());
-  if (box?.dataset.key === key) { box.value = prev = ""; renderParts(); autosize(); renderOthers(); renderComposeState(byId[key]); }
+  if (box?.dataset.key === key) { box.value = prev = ""; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
   return draft;
 }
 // Refused, what was staged comes back to its draft, before anything
@@ -657,7 +652,7 @@ export const giveBack = (key, text, files) => giveBlocks(key, [...files.map((a) 
 function giveBlocks(key, blocks) {
   const c = draftContent(key);
   change(key, { staged: [...blocks, ...c.staged], text: c.text });
-  if (box?.dataset.key === key) { box.value = prev = c.text; renderParts(); autosize(); renderOthers(); renderComposeState(byId[key]); }
+  if (box?.dataset.key === key) { box.value = prev = c.text; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
 }
 
 let prev = "";
@@ -677,7 +672,7 @@ function onInput() {
   }
   prev = now;
   drafts.set(box.dataset.key, now);
-  autosize();
+  keepEnd();
   renderComposeState(byId[box.dataset.key]);
 }
 
@@ -699,7 +694,7 @@ function applyEdits(edits) {
   }
   if (following) target.setSelectionRange(end(), end());
   drafts.set(l.key, target.value);
-  if (shown) { prev = box.value; autosize(); renderComposeState(byId[l.key]); }
+  if (shown) { prev = box.value; keepEnd(); renderComposeState(byId[l.key]); }
 }
 
 // The microphone as 16-bit PCM, in chunks of a tenth of a second. Sent any
