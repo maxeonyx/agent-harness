@@ -6,6 +6,7 @@ license.workspace = true
 description = "Scripts an agent writes, run in QuickJS: only the functions their host hands them reach anything."
 
 [dependencies]
+harness-json = { path = "../json" }
 rquickjs = "0.14"
 serde_json = "1"
 

@@ -107,9 +107,10 @@ fn eval<'js>(
 
 /// What `console.log` prints of its arguments.
 fn line<'js>(ctx: &Ctx<'js>, args: Rest<Value<'js>>) -> String {
-    let words = args.0.into_iter().map(|a| match a.as_string() {
-        Some(s) => s.to_string().unwrap_or_default(),
-        None => to_json(ctx, a).map(|j| j.to_string()).unwrap_or_default(),
+    let words = args.0.into_iter().map(|a| match to_json(ctx, a) {
+        Ok(Json::String(s)) => s,
+        Ok(other) => other.to_string(),
+        Err(why) => why,
     });
     words.collect::<Vec<_>>().join(" ")
 }
@@ -118,7 +119,7 @@ fn to_json<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Json, String> {
     match ctx.json_stringify(value).map_err(|e| e.to_string())? {
         Some(text) => {
             let text = text.to_string().map_err(|e| e.to_string())?;
-            serde_json::from_str(&text).map_err(|e| e.to_string())
+            harness_json::read(&text).map_err(|e| e.to_string())
         }
         None => Ok(Json::Null),
     }

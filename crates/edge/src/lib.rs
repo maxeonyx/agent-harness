@@ -93,6 +93,7 @@ use std::time::Duration;
 
 pub mod browser;
 pub mod everyday;
+pub mod frame;
 pub mod keeper;
 pub mod local_state;
 pub mod platform;

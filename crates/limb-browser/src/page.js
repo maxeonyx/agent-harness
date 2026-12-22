@@ -7,9 +7,11 @@ globalThis.harness ??= (() => {
   // What a control is in, for saying which of many it is.
   const HOLDER = "dialog,[role=dialog],[role=alertdialog],[role=menu],[role=listbox],tr,[role=row],li,[role=listitem],[role=option],[role=treeitem],article,[role=article],fieldset,form,section,nav,aside,main";
 
+  // The start of a text, never half of a character's two units.
+  const start = (s, most) => s.slice(0, most).replace(/[\ud800-\udbff]$/, "");
   const squash = (s, most = Infinity) => {
     const one = (s ?? "").replace(/\s+/g, " ").trim();
-    return one.length > most ? one.slice(0, most - 1) + "…" : one;
+    return one.length > most ? start(one, most - 1) + "…" : one;
   };
   const quote = (s) => JSON.stringify(s);
   // Up from a node, out of shadow roots and same-origin frames.
@@ -176,7 +178,7 @@ globalThis.harness ??= (() => {
         const body = inner(node);
         end();
         if (body && visible(node)) walk(body);
-        else if (visible(node)) all.push(`(a frame ${quote(node.title || node.src.slice(0, 80))}, which only a click at x and y, and typing, reach)`);
+        else if (visible(node)) all.push(`(a frame ${quote(node.title || start(node.src, 80))}, which only a click at x and y, and typing, reach)`);
       } else {
         if (/^H[1-6]$/.test(node.tagName)) line += "#".repeat(Number(node.tagName[1])) + " ";
         if (node.matches("img[alt]") && node.alt) line += ` (image ${quote(squash(node.alt, 60))}) `;
@@ -278,7 +280,7 @@ globalThis.harness ??= (() => {
       const root = selector ? one(selector) : modal ?? document.body;
       const text = lines(root).join("\n");
       const head = `${document.title} — ${location.href}${!selector && modal ? "\n(only the open dialog: look at `body` for all)" : ""}\n`;
-      return head + (text.length <= most ? text : `${text.slice(0, most)}\n… cut: ${text.length - most} more characters. look at one element for the part you need.`);
+      return head + (text.length <= most ? text : `${start(text, most)}\n… cut: ${text.length - most} more characters. look at one element for the part you need.`);
     },
     // How the page differs from when this was last asked, or that it is
     // another document.

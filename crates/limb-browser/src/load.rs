@@ -331,7 +331,7 @@ impl Page {
                     json!({
                         "objectId": resolved["object"]["objectId"],
                         "returnByValue": true,
-                        "functionDeclaration": "function () { return this.outerHTML.slice(0, 300); }",
+                        "functionDeclaration": "function () { return this.outerHTML.slice(0, 300).toWellFormed(); }",
                     }),
                 )
             });

@@ -329,8 +329,10 @@ fn read(
             Ok(text) => text,
             Err(why) => break why,
         };
-        let Ok(mut message) = serde_json::from_str::<Json>(&text) else {
-            continue;
+        let mut message = match harness_edge::frame::read(&text) {
+            Ok(Some(message)) => message,
+            Ok(None) => continue,
+            Err(why) => break why,
         };
         if let Some(id) = message["id"].as_u64() {
             let answer = match message["error"]["message"].as_str() {

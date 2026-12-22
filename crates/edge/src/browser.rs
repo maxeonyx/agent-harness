@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -111,7 +111,10 @@ impl Browser {
         let got = match sent {
             Ok(()) => answered
                 .recv_timeout(ANSWER)
-                .map_err(|_| format!("Edge did not answer {method} within {ANSWER:?}"))
+                .map_err(|e| match e {
+                    RecvTimeoutError::Timeout => format!("Edge did not answer within {ANSWER:?}"),
+                    RecvTimeoutError::Disconnected => "Edge's connection closed".into(),
+                })
                 .and_then(|answer| answer),
             Err(e) => Err(format!("Edge's connection: {e}")),
         };
@@ -140,9 +143,13 @@ impl Reader {
                 }
                 Ok(_) => continue,
             };
-            let Ok(mut frame) = serde_json::from_str::<Json>(&text) else {
-                eprintln!("Edge sent a message that is not JSON: {text}");
-                continue;
+            let mut frame = match crate::frame::read(&text) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("Edge's connection ended: {e}");
+                    break;
+                }
             };
             let waiting = frame["id"]
                 .as_u64()
