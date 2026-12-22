@@ -817,14 +817,6 @@ function curve(p, k0, k1) {
 const CELL = 24;
 const cell = (cx, cy) => (cx + 32768) * 65536 + (cy + 32768);
 const NONE = new Int32Array(0);
-// Whether segment pq meets segment rs, each given by its ends' x and y.
-function meets(px, py, qx, qy, rx, ry, sx, sy) {
-  const d = (qx - px) * (sy - ry) - (qy - py) * (sx - rx);
-  if (!d) return false;
-  const t = ((rx - px) * (sy - ry) - (ry - py) * (sx - rx)) / d;
-  const u = ((rx - px) * (qy - py) - (ry - py) * (qx - px)) / d;
-  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
-}
 
 // A line's gaps: for each crossing it is under, the over line near there
 // (`near`), named; by the over line's name, then along the pair.

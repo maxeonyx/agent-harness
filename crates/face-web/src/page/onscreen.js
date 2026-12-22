@@ -29,7 +29,7 @@ const refused = new Set();
 let refusedOn = null;
 const dwelt = waker(watch);
 for (const type of ["pointerdown", "keydown", "wheel", "touchstart"]) {
-  addEventListener(type, () => { usedAt = now(); if (pending.length) watch(); }, { capture: true, passive: true });
+  addEventListener(type, () => { const idle = now() - usedAt >= IDLE; usedAt = now(); if (idle && pending.length) watch(); }, { capture: true, passive: true });
 }
 document.addEventListener("visibilitychange", () => watch());
 

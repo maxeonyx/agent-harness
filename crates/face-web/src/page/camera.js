@@ -1,4 +1,4 @@
-import { $, el, lerp, panel, phone, reduced, windowSize } from "./base.js";
+import { $, el, lerp, nextFrame, panel, phone, reduced, windowSize } from "./base.js";
 import { byId, centre, graph, legsOf, look, positions, shown, view } from "./map.js";
 import { blobs, chrome, chromeChanged, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
@@ -49,7 +49,7 @@ function applyCamera() {
   placeMarks();
   coverCheck();
   sleepCheck();
-  watch();
+  if (!flight) watch();
 }
 function paintGrid() {
   gridAt = cam.k;
@@ -71,8 +71,9 @@ function rested() {
 }
 function bounds(ids) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const [id, p] of positions) {
-    if (ids && !ids.has(id)) continue;
+  for (const id of ids ?? positions.keys()) {
+    const p = positions.get(id);
+    if (!p) continue;
     x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + p.w); y1 = Math.max(y1, p.y + p.h);
   }
   return x0 === Infinity ? null : { x0, y0, x1, y1 };
@@ -293,7 +294,7 @@ function moves() {
   for (const c of graph.comps) {
     const ids = c.nodes.map((n) => n.id).filter((id) => positions.has(id));
     if (!ids.length) continue;
-    const b = bounds(new Set(ids));
+    const b = bounds(ids);
     const cut = c.nodes.some((n) => n.id === seam.id);
     for (const id of ids) {
       const p = positions.get(id);
@@ -359,7 +360,9 @@ function placeCard() {
 // Returns what ends it.
 const DOT = 40;  // px
 function carry(s0, s1, T, t0) {
-  const small = (r) => r.w <= DOT, frames = [{ transform: cardAt(s0) }, { transform: cardAt(s1) }];
+  const small = (r) => r.w <= DOT;
+  /** @type {Keyframe[]} */
+  const frames = [{ transform: cardAt(s0) }, { transform: cardAt(s1) }];
   if (small(s0)) frames.splice(0, 1, { transform: cardAt(s0), opacity: 0 }, { opacity: 1, offset: .2 });
   if (small(s1)) frames.splice(-1, 1, { opacity: 1, offset: .8 }, { transform: cardAt(s1), opacity: 0 });
   const a = carried = panel.animate(frames, { duration: T, easing: EASE_OUT, fill: "both" });
@@ -489,14 +492,14 @@ function animate(name, T, step, ids = null, ease = easeOut, ended = () => {}) {
   });
 }
 function frame(now) {
-  let ids = null;
+  let ids = null, going = false;
   for (const [name, a] of anims) {
     const u = a.T ? Math.max(0, Math.min(1, (now - a.t0) / a.T)) : 1;
     a.step(a.ease(u));
-    if (a.ids) ids = ids ? new Set([...ids, ...a.ids]) : a.ids;
+    if (a.ids) { ids = ids ? new Set([...ids, ...a.ids]) : a.ids; going ||= u < 1; }
     if (u >= 1) { anims.delete(name); a.done(); }
   }
-  if (ids) { drawNodes(ids); drawEdges(ids); }
+  if (ids) { drawNodes(ids); drawEdges(ids, going); }
   applyCamera();
   return anims.size > 0;
 }
@@ -562,7 +565,7 @@ export async function fly(to, opts) {
   flight = f;
   f.landed = glide(to, { ...opts, strong: true });
   await f.landed;
-  if (flight === f) flight = null;
+  if (flight === f) { flight = null; nextFrame().then(() => { if (!flight) watch(); }); }
   return !f.cut;
 }
 export function cutFlight() {

@@ -367,7 +367,11 @@ export async function renderLog(t) {
     if (!ok) { s.seen = undefined; return; }
     if (moved) s.head = head;
   }
-  if (s.landing) { await s.landing; if (logState !== s || s.seen !== seen) return; }
+  // A row that changes while the chat is first read is drawn after it: the
+  // log opens at its end once, with the chat in it.
+  if (!s.live) await s.following;
+  if (s.landing) await s.landing;
+  if (logState !== s || s.seen !== seen) return;
   stick(() => {
     try { renderTail(s, t); } catch (err) {
       s.tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err));

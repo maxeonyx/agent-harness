@@ -75,6 +75,8 @@ async function dress(t) {
     g.ready = (async () => {
       // Once the window has been laid out, so its column reads without forcing a layout mid-render.
       await new Promise((ok) => requestAnimationFrame(() => setTimeout(ok)));
+      // A card closed meanwhile has no window to measure: painted when it opens again.
+      if (!winEl.offsetWidth) { grounds.delete(key); return; }
       // The text column: the log's, whatever is in it.
       const s = getComputedStyle(logEl), pl = parseFloat(s.paddingLeft), pr = parseFloat(s.paddingRight);
       const column = { x: leftIn(logEl, winEl) + pl, w: logEl.clientWidth - pl - pr };

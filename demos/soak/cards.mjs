@@ -16,9 +16,12 @@
 //                          motion the browser's own (0: a chat is drawn
 //                          once its card has landed)
 //   cards-flight-moves     times the page itself moved a card in flight (0)
-//   cards-flight-lines     the most of the map's line paths written in one
-//                          frame of a flight (60: a share-out's; a frame
-//                          after it writes only the lines it bends)
+//   cards-flight-lines     the most of the map's lines written in one
+//                          flight, as path text (100 kB: a flight writes
+//                          the runs it cuts through once and the lines it
+//                          bends each frame, 8 kB on a busy box and 36 at
+//                          CI's frame rate; this map's whole lines, some
+//                          15 kB, on each of its frames would be over 200)
 //   cards-open-ms          from the click to the card's log drawn, p95
 //                          (reported; the V3 input budget, 100 ms, is a
 //                          time, so the long run's)
@@ -78,15 +81,14 @@ const close = async (S) => {
 const WATCH = `window.flights ??= (() => {
   const panel = document.querySelector("#panel"), sum = { flights: 0, entries: 0, moves: 0, lines: 0 };
   const flying = () => panel.getAnimations().find((a) => a.playState === "running");
-  let last = null, frame = 0, lines = 0;
+  let last = null, lines = 0;
   new MutationObserver((records) => {
     const now = flying();
     if (!now) return;
-    if (now !== last) { last = now; sum.flights++; }
-    if (document.timeline.currentTime !== frame) { frame = document.timeline.currentTime; lines = 0; }
+    if (now !== last) { last = now; lines = 0; sum.flights++; }
     for (const m of records) {
       if (m.type === "childList") sum.entries += [...m.addedNodes].filter((e) => e.classList?.contains("chunk")).length;
-      else if (m.attributeName === "d") lines++;
+      else if (m.attributeName === "d") lines += m.target.getAttribute("d").length / 1000;
       else if (m.target === panel && m.oldValue !== null && /transform: ([^;]*)/.exec(m.oldValue)?.[1] !== panel.style.transform) sum.moves++;
     }
     sum.lines = Math.max(sum.lines, lines);
@@ -133,6 +135,6 @@ export async function cards(S, live, ids, n, budget) {
   if (flown.flights < n) throw new Error(`${n} cards opened and closed, and only ${flown.flights} flights seen: this no longer counts what a flight writes`);
   budget("cards-flight-entries", flown.entries, "entries", 0);
   budget("cards-flight-moves", flown.moves, "writes", 0);
-  budget("cards-flight-lines", flown.lines, "paths", 60);
+  budget("cards-flight-lines", Math.round(flown.lines), "kB", 100);
   budget("cards-open-ms", Math.round(quantile(times, 0.95)), "ms");
 }

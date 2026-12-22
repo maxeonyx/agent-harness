@@ -7,7 +7,7 @@ crates/face-web/src/page/blobs.js TS2351 1
 crates/face-web/src/page/blobs.js TS2363 4
 crates/face-web/src/page/blobs.js TS2365 2
 crates/face-web/src/page/camera.js TS2322 3
-crates/face-web/src/page/camera.js TS2339 3
+crates/face-web/src/page/camera.js TS2339 2
 crates/face-web/src/page/camera.js TS2353 1
 crates/face-web/src/page/compose.js TS2322 1
 crates/face-web/src/page/compose.js TS2339 2
@@ -57,8 +57,6 @@ demos/graph-upright/shots.mjs TS2339 7
 demos/graph-upright/shots.mjs TS2362 7
 demos/log-crash/look.mjs TS2362 1
 demos/log-crash/look.mjs TS2363 1
-demos/page-bottom/frames.mjs TS2362 1
-demos/page-bottom/frames.mjs TS2363 1
 demos/soak/soak.mjs TS2339 1
 dev/dashboard/serve.mjs TS2362 1
 dev/dashboard/serve.mjs TS2363 1

@@ -1,5 +1,5 @@
 import { mount, unmount } from "svelte";
-import { $, fail, leafEl, logEl, nextFrame, panel, scrollEl } from "./base.js";
+import { $, fail, leafEl, logEl, nextFrame, panel } from "./base.js";
 import { act, can, digest, focusMoved } from "./tab.js";
 import { byId, parentOf, view } from "./map.js";
 import { cam, camFor, cardRect, cardShown, closing, coverCheck, cutFlight, dotRect, fly, framed, framing, heldAt, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
@@ -183,7 +183,6 @@ function clearPanel(id, at) {
   openLog(id, at);
   leafEl.hidden = true;
   $(".viewer", panel).hidden = true;
-  scrollEl.scrollTop = 0;
   panel.classList.toggle("fresh", id === NEW);
   shown.open = byId[id] ?? null;
   shown.openParent = byId[parentOf(byId[id] || {})] ?? null;

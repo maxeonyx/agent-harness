@@ -3,7 +3,7 @@
 // map, closed back into it, opened again, and another opened from it, and a
 // new agent landing on the map, on a real map, read-only.
 //
-//   node demos/fly-cost/measure.mjs [--page DIR] [--view FILE] [--clock MS] [--chats A,B] [--only phone|desktop] [--runs N] [--check] [--film DIR] [--json FILE]
+//   node demos/fly-cost/measure.mjs [--page DIR] [--view FILE] [--clock MS] [--chats A,B] [--only phone|desktop] [--runs N] [--check] [--no-blobs] [--film DIR] [--json FILE] [--raw PREFIX]
 //
 // One headless Chromium, as a desktop (1920x1080) and as a phone (390x844
 // at DPR 2, touch, its CPU slowed 4x), draws a view on the page built in
@@ -14,9 +14,9 @@
 // and every request but a GET refused. The view is the brain's /view,
 // fetched once and kept beside this file as view.ignore.json; --view FILE
 // draws another, at the time --clock says. A and B are two chats' task ids
-// (default: the two with the largest contexts in the largest project). Ten
-// agents work while it measures: a row changes ten times a second, and A,
-// and B, stream a reply.
+// (default: the two with the largest contexts in the largest project). Up
+// to ten agents work while it measures: a row changes ten times a second,
+// and whichever of A and B is open streams a reply.
 //
 // For each flight, the median of N runs (default 5), from Chromium's own
 // trace: `first`, from the input to the first frame shown after it that
@@ -25,17 +25,27 @@
 // included); `longest`, the longest main-thread task from the input to the
 // landing, and `after`, the longest in the 300 ms after it; `main`, the
 // main thread's work from the input to 300 ms after the landing. Tasks are
-// in CPU time (the thread's own clock, which the box's load leaves alone),
-// frames in the time that passed, which it does not. `built` is the log
+// in CPU time, frames in the time that passed. A busy box stretches both:
+// the first by slower cores and colder caches, up to three times on one
+// loaded thrice over. So a fixed job runs before each flight, and `slowed`
+// is its CPU time over the least it took unslowed, times the device's own
+// slowdown; `longest`, `after` and `main` are divided by it, the time the
+// flight would take on a box with nothing else on it. `built` is the log
 // entries drawn while it flew, and `wrote` the attributes the page wrote on
 // the map's and the card's elements a frame.
 // It rasters on the CPU and composites on SwiftShader (chromium.mjs), so
-// what a frame costs a GPU is not in it.
+// what a frame costs a GPU is not in it, and `first` and `dropped` say
+// little on a box that is busy. The blobs' WebGL runs on SwiftShader too,
+// in the page's own thread: --no-blobs leaves them out.
 //
-// --check fails unless each flight's longest task fits (50 ms on the
-// phone, 16.7 on the desktop), and no entry of a log is drawn in one.
-// --film DIR measures nothing and saves each flight's frames as they were
-// shown, eight across it, as one picture.
+// --check fails unless each card's flight has its longest task fit (50 ms
+// on the phone, 16.7 on the desktop) and draws no entry of a log. The new
+// agent's landing is only reported.
+// --film DIR measures nothing and saves how each flight looks, eight
+// moments of it as one picture: the page's clocks run SLOW times slower
+// while it flies, so each is shown however busy the box, and a frame a
+// real screen would drop is not told apart. --json FILE keeps every run's
+// numbers, and --raw PREFIX each flight's last trace, for DevTools.
 import fs from "node:fs";
 import path from "node:path";
 import { DESKTOP, evaluate, launch, load, mainThread, PHONE, quantile, tabIn, traced, wait } from "../app-perf/chromium.mjs";
@@ -46,7 +56,7 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
 const pageDir = path.resolve(opt("--page", "") || buildPage(path.join(here, "page.ignore")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
-const runs = +opt("--runs", 5), check = args.includes("--check"), film = opt("--film", null), only = opt("--only", null);
+const runs = +opt("--runs", 5), check = args.includes("--check"), film = opt("--film", null), only = opt("--only", null), raw = opt("--raw", null);
 const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 
 if (!fs.existsSync(viewFile)) {
@@ -73,6 +83,7 @@ const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.cs
 const BUILD = "0000000000000000";
 const documentHtml = DOCUMENT.map((f) => fs.readFileSync(path.join(pageDir, f), "utf8")).join("").replaceAll("{build}", BUILD);
 const liveBuild = (await (await fetch(`${HOME}/`)).text()).match(/\/page\/([0-9a-f]{16})\//)[1];
+const MORE = ["cc,benchmark", "cc", "benchmark", "blink.user_timing"];
 const session = await launch(here);
 const { send, listeners, close } = session;
 
@@ -80,6 +91,11 @@ const { send, listeners, close } = session;
 // and no link to the brain.
 const INIT = `{ const off = ${clock} - Date.now(), D0 = Date; window.Date = class extends D0 { constructor(...a) { a.length ? super(...a) : super(D0.now() + off); } static now() { return D0.now() + off; } };
   ${args.includes("--no-blobs") ? `HTMLCanvasElement.prototype.getContext = new Proxy(HTMLCanvasElement.prototype.getContext, { apply: (f, c, a) => a[0] === "webgl2" ? null : Reflect.apply(f, c, a) });` : ""}
+  ${film ? `let rate = 1, r0 = 0, p0 = 0; const real = performance.now.bind(performance), raf = window.requestAnimationFrame.bind(window), later = window.setTimeout.bind(window), at = () => p0 + (real() - r0) * rate;
+  window.slowed = (by) => { p0 = at(); r0 = real(); rate = 1 / by; };
+  performance.now = at; window.requestAnimationFrame = (f) => raf(() => f(at())); window.setTimeout = (f, ms = 0, ...a) => later(f, ms / rate, ...a);
+  Object.defineProperty(Event.prototype, "timeStamp", { get: at });
+  const start = Object.getOwnPropertyDescriptor(Animation.prototype, "startTime"); Object.defineProperty(Animation.prototype, "startTime", { get: start.get, set() { start.set.call(this, document.timeline.currentTime); } });` : ""}
   window.WebSocket = class extends EventTarget { static OPEN = 1; readyState = 0; send() {} close() {} }; }`;
 // Run in the page once it is up: the view taken, the agents at work, and
 // the flights marked. A flight is marked where its input is and where the
@@ -112,19 +128,20 @@ const RIG = (v) => `(async () => {
   // A new agent under A: what a spawn puts on the map.
   window.spawn = () => {
     const id = "f".repeat(16) + "." + (++n) + ".1", a = v.rows["task:${A}"].Task, now = Date.now(), t = structuredClone(v.rows["task:" + (busy.find((b) => v.rows["task:" + b].Task.owner) ?? "${B}")]);
-    const legs = structuredClone(v.rows["legs:" + t.Task.id]);
+    const leg = id + "/start", legs = { Legs: { legs: [{ key: leg, began: "start", first: "0".repeat(64), at: now, on: [{ leg: v.rows["legs:${A}"].Legs.leg }] }], leg } };
     Object.assign(t.Task, { id, name: "New agent", owner: "${A}", started_by: "${A}", created: { seq: a.created.seq + 1e6 + n, at: now }, look: { ...t.Task.look, root: a.look.root, slot: a.look.slot }, work: [], ended: null, outcome: null, waiting: { kind: "model", call: id, since: now, streaming: false } });
     window.spawned = id;
-    M.takeChange({ as_of: v.as_of, set: [["task:" + id, t]], gone: [] });
+    M.takeChange({ as_of: v.as_of, set: [["task:" + id, t], ["legs:" + id, legs]], gone: [] });
     const there = D.refresh();
     began(performance.now(), there.then(() => new Promise((r) => setTimeout(r, 430))));
-    return there.then(() => id);
+    return there.then(() => { if (!M.positions.has(id)) throw new Error("a new agent was taken and the map does not show it"); return id; });
   };
   // What a flight writes: the attributes on the map and the card, and the
   // log's entries drawn.
   window.wrote = { attributes: 0, entries: 0, frames: 0 };
   new MutationObserver((rs) => { if (window.flying === null || window.flying === undefined) return; for (const r of rs) { if (r.type === "attributes") wrote.attributes++; else for (const e of r.addedNodes) if (e.classList?.contains("chunk")) wrote.entries++; } })
     .observe(document.getElementById("map"), { subtree: true, childList: true, attributes: true });
+  window.job = () => { const m = new Map(); for (let i = 0; i < 6000; i++) m.set("k" + i, { i, s: String(i * 1.7) }); let n = 0; for (const x of m.values()) n += x.s.length; window.jobSum = n; };
   await new Promise((r) => setTimeout(r, 2500));
 })()`;
 
@@ -148,9 +165,18 @@ async function open(dev) {
   await S("Page.navigate", { url: `${HOME}/` });
   await wait(2500);
   await evaluate(S, RIG(view));
+  await evaluate(S, `(async () => { for (let i = 0; i < 40; i++) job(); return 1; })()`);
+  const least = (await job(tab, 60))[0];
   await S("Emulation.setCPUThrottlingRate", { rate: dev.cpu });
   await evaluate(S, "work(), 1");
-  return { ...tab, dev, close: () => send("Target.disposeBrowserContext", { browserContextId }) };
+  return { ...tab, dev, least, close: () => send("Target.disposeBrowserContext", { browserContextId }) };
+}
+
+// The CPU time of `n` runs of the fixed job, each its own task, least first.
+async function job({ S }, n) {
+  const { events } = await traced(session, () => evaluate(S, `(async () => { for (let i = 0; i < ${n}; i++) await new Promise((r) => setTimeout(() => { performance.mark("the job"); job(); r(); }, 15)); return 1; })()`), MORE);
+  const { all, tops } = mainThread(events);
+  return events.filter((e) => e.name === "the job" && e.pid === all[0].pid).map((m) => tops.find((t) => t.ts <= m.ts && t.end >= m.ts)?.cpu).filter((c) => c > 0).sort((a, b) => a - b);
 }
 
 // ─── The flights ───────────────────────────────────────────────────────────
@@ -164,6 +190,7 @@ async function press({ S, dev }, id) {
   return "a press";
 }
 const escape = async ({ S }) => { for (const type of ["keyDown", "keyUp"]) await S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }); };
+/** @type {[string, (t: any) => Promise<any>, ((t: any) => Promise<any>)?][]} */
 const FLIGHTS = [
   ["open, cold", (t) => press(t, A), async (t) => { await evaluate(t.S, `home("${A}", .5, .4), 1`); await t.S("Network.clearBrowserCache"); }],
   ["close", (t) => escape(t)],
@@ -197,53 +224,53 @@ function read(events, wrote) {
     built: wrote.entries, wrote: wrote.attributes,
   };
 }
-const MORE = ["cc,benchmark", "cc", "benchmark", "blink.user_timing"];
 // The flight begun last, landed.
 const landing = (t) => evaluate(t.S, `(async () => { for (const end = performance.now() + 20000; !(window.landedAt > window.input);) { if (performance.now() > end) throw new Error("a flight has not landed in 20 s"); await new Promise((r) => setTimeout(r, 50)); } return 1; })()`);
 async function measure(t, fly) {
+  const slowed = quantile(await job(t, 20), .5) / (t.least * t.dev.cpu);
   await evaluate(t.S, "wrote.attributes = wrote.entries = 0, 1");
   let how;
   const { events } = await traced(session, async () => { await wait(150); how = await fly(t); await landing(t); await wait(500); }, MORE);
   const w = await evaluate(t.S, "({ ...wrote, input: window.input })");
-  return { ...read(events, w), how, events };
+  const m = read(events, w);
+  for (const k of ["longest", "after", "main"]) m[k] /= slowed;
+  return { ...m, slowed, how, events };
 }
 
-// A flight's frames as they were shown, SHOTS of them evenly across it, side
-// by side: each the last frame shown by its time after the input.
-const SHOTS = 8;
+// How a flight looks: SHOTS moments of it, the clocks slowed, side by side.
+const SHOTS = 8, EVERY = 40, SLOW = 120;
 async function filmed(t, name, fly) {
-  const shots = [], { S, s, dev } = t;
-  const take = (msg) => { if (msg.sessionId !== s || msg.method !== "Page.screencastFrame") return; shots.push({ at: msg.params.metadata.timestamp * 1000, data: msg.params.data }); S("Page.screencastFrameAck", { sessionId: msg.params.sessionId }).catch(() => {}); };
-  listeners.add(take);
-  await S("Page.bringToFront");
-  await S("Page.startScreencast", { format: "jpeg", quality: 90, everyNthFrame: 1 });
-  await wait(400);
+  const { S, dev } = t, cells = [], now = () => evaluate(S, "performance.now() - window.began0");
+  await S("Animation.enable");
+  await S("Animation.setPlaybackRate", { playbackRate: 1 / SLOW });
+  await evaluate(S, "slowed(" + SLOW + "), window.began0 = performance.now(), 1");
   await fly(t);
+  for (let i = 0; i < SHOTS; i++) {
+    const wanted = i * EVERY;
+    for (let at; (at = await now()) < wanted;) await wait(Math.min(200, (wanted - at) * SLOW));
+    const from = await now(), { data } = await S("Page.captureScreenshot", { format: "jpeg", quality: 90 });
+    cells.push({ after: Math.round((from + await now()) / 2), data });
+  }
+  await S("Animation.setPlaybackRate", { playbackRate: 1 });
+  await evaluate(S, "slowed(1), 1");
   await landing(t);
-  await wait(600);
-  await S("Page.stopScreencast");
-  listeners.delete(take);
-  const { from, to } = await evaluate(S, "({ from: performance.timeOrigin + input, to: performance.timeOrigin + landedAt })");
-  const every = (to - from + 60) / (SHOTS - 1);
-  const cells = Array.from({ length: SHOTS }, (_, i) => ({ after: Math.round(i * every), shot: shots.filter((x) => x.at <= from + i * every).at(-1) ?? shots[0] }));
   const w = dev.touch ? 240 : 480, sheet = await tabIn(session, undefined, { w: 4 * (w + 12) + 12, h: 2 * (Math.round(w * dev.h / dev.w) + 40) + 12, dpr: 1, cpu: 1, touch: false }, "");
-  await evaluate(sheet.S, `(async () => { document.body.innerHTML = ${JSON.stringify(`<style>body{margin:12px;display:grid;grid-template-columns:repeat(4,${w}px);gap:12px;font:15px sans-serif;background:#fff}figure{margin:0}img{width:100%;display:block;outline:1px solid #ccc}figcaption{padding:4px 0}</style>${cells.map((c) => `<figure><figcaption>${c.after} ms</figcaption><img src="data:image/jpeg;base64,${c.shot.data}"></figure>`).join("")}`)}; await Promise.all([...document.images].map((i) => i.decode())); return 1; })()`);
+  await evaluate(sheet.S, `(async () => { document.body.innerHTML = ${JSON.stringify(`<style>body{margin:12px;display:grid;grid-template-columns:repeat(4,${w}px);gap:12px;font:15px sans-serif;background:#fff}figure{margin:0}img{width:100%;display:block;outline:1px solid #ccc}figcaption{padding:4px 0}</style>${cells.map((c) => `<figure><figcaption>${c.after} ms</figcaption><img src="data:image/jpeg;base64,${c.data}"></figure>`).join("")}`)}; await Promise.all([...document.images].map((i) => i.decode())); return 1; })()`);
   const { data } = await sheet.S("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
   fs.mkdirSync(film, { recursive: true });
   const file = path.join(film, `${dev.name}-${name.replace(/\W+/g, "-")}.png`);
   fs.writeFileSync(file, Buffer.from(data, "base64"));
   await send("Target.closeTarget", { targetId: sheet.targetId });
-  const inFlight = shots.filter((x) => x.at >= from && x.at <= to).length;
-  console.log(`  ${file}: landed after ${(to - from).toFixed(0)} ms, ${inFlight} frames shown in it`);
+  console.log(`  ${file}`);
 }
 
-if (opt("--raw", null)) globalThis.RAW = opt("--raw");
+/** @type {any[]} */
 const results = [];
 const med = (xs) => quantile(xs.filter((x) => !Number.isNaN(x)), .5) ?? NaN;
 for (const dev of [DESKTOP, PHONE]) {
   if (only && dev.name !== only) continue;
   const t = await open(dev);
-  console.log(`${dev.name} ${dev.w}x${dev.h}, CPU ${dev.cpu}x slower; ${await evaluate(t.S, "M.positions.size")} nodes, ${busy.length} agents at work; load ${load()}`);
+  console.log(`${dev.name} ${dev.w}x${dev.h}, CPU ${dev.cpu}x slower; ${await evaluate(t.S, "M.positions.size")} nodes, ${busy.length} agents at work; the fixed job takes ${t.least.toFixed(1)} ms at least; load ${load()}`);
   if (film) {
     for (const [name, fly, before] of FLIGHTS) { if (before) await before(t); await wait(1200); await filmed(t, name, fly); }
     await t.close();
@@ -254,19 +281,26 @@ for (const dev of [DESKTOP, PHONE]) {
     if (before) await before(t);
     await wait(700);
     const m = await measure(t, fly);
-    if (globalThis.RAW) fs.writeFileSync(`${globalThis.RAW}-${dev.name}-${name.replace(/\W+/g, "-")}.json`, JSON.stringify(m.events));
+    if (raw) fs.writeFileSync(`${raw}-${dev.name}-${name.replace(/\W+/g, "-")}.json`, JSON.stringify(m.events));
     delete m.events;
     by.get(name).push(m);
-    if (name === "spawn") { await evaluate(t.S, "M.takeChange({ as_of: window.asOf, set: [], gone: ['task:' + spawned] }), D.refresh().then(() => 1)"); await wait(800); }
+    if (name === "spawn") { await evaluate(t.S, "M.takeChange({ as_of: window.asOf, set: [], gone: ['task:' + spawned, 'legs:' + spawned] }), D.refresh().then(() => 1)"); await wait(800); }
   }
   for (const [name, ms] of by) {
-    const m = Object.fromEntries(["first", "due", "dropped", "partial", "longest", "after", "main", "took", "built", "wrote"].map((k) => [k, med(ms.map((x) => x[k]))]));
+    const m = Object.fromEntries(["first", "due", "dropped", "partial", "longest", "after", "main", "took", "built", "wrote", "slowed"].map((k) => [k, med(ms.map((x) => x[k]))]));
     results.push({ device: dev.name, flight: name, how: ms[0].how, ...m, runs: ms });
-    console.log(`  ${name.padEnd(12)} first ${m.first.toFixed(0).padStart(4)} ms  dropped ${m.dropped} (${m.partial} in part) of ${m.due}  longest ${m.longest.toFixed(1).padStart(6)} ms, after ${m.after.toFixed(1)}  main ${m.main.toFixed(0).padStart(4)} ms  took ${m.took.toFixed(0)}  built ${m.built}, wrote ${m.wrote}${ms[0].how ? `  (by ${ms[0].how})` : ""}`);
+    console.log(`  ${name.padEnd(12)} first ${(Number.isNaN(m.first) ? "-" : m.first.toFixed(0)).padStart(4)} ms  dropped ${m.dropped} (${m.partial} in part) of ${m.due}  longest ${m.longest.toFixed(1).padStart(6)} ms, after ${m.after.toFixed(1)}  main ${m.main.toFixed(0).padStart(4)} ms  took ${m.took.toFixed(0)}  built ${m.built}, wrote ${m.wrote}, slowed ${m.slowed.toFixed(1)}x${ms[0].how ? `  (by ${ms[0].how})` : ""}`);
   }
   if (t.errors.length) console.log(`  page errors: ${[...new Set(t.errors)].slice(0, 5).join("; ")}`);
   await t.close();
 }
 if (opt("--json", null)) fs.writeFileSync(opt("--json"), JSON.stringify(results, null, 1));
+let over = 0;
+if (check) for (const { device, flight, longest, built } of results) {
+  if (flight === "spawn") continue;
+  const most = device === "phone" ? 50 : 16.7;
+  if (longest > most) { over++; console.log(`FAIL ${device}, ${flight}: a task of ${longest.toFixed(1)} ms of CPU in the flight, over ${most}`); }
+  if (built) { over++; console.log(`FAIL ${device}, ${flight}: ${built} log entries drawn in the flight, not 0`); }
+}
 close();
-process.exit(0);
+process.exit(over ? 1 : 0);
