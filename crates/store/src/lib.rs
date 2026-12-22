@@ -1,6 +1,6 @@
 //! A replica's [`Storage`] in one SQLite file: the records it holds, the
 //! values they name, the replica's own [`ReplicaId`] and, for the brain,
-//! the [`Seed`]s of its state.
+//! the [`Seed`]s of its state, in files beside it.
 //!
 //! The brain keeps its records here, and so does a limb process for its
 //! own [`harness_substrate::Log`]. The substrate decides what to keep; the
@@ -14,7 +14,7 @@
 //! meta(replica)                     -- this replica's id, minted on first open
 //! record(replica, n, clock, vals, record)
 //! value(id, bytes)                  -- every byte a record names
-//! seed(n, build, digest, state)     -- the brain's state as of its record n
+//! seed(n, build, digest, state)     -- names the file holding the brain's state as of its record n
 //! ```
 //!
 //! The file may hold one table more, `login`: the claude.ai login, which
@@ -30,10 +30,21 @@
 //! values in place: collecting values is not built, and
 //! `examples/values.rs` counts what it would free.
 //!
-//! A `seed` is written in the commit of the brain's record `n`, and its
-//! `state` is read back only by the `build` that wrote it, and only if its
-//! `digest` ([`ValueId::of`]) still matches. Each one replaces every seed
-//! but the newest of one other build.
+//! # Seeds
+//!
+//! A seed of a long-lived brain is hundreds of megabytes, and SQLite has one
+//! writer at a time: while a transaction holds a seed, no record commits. So
+//! its bytes are a file, `DB-seeds/DIGEST`, and the database holds one short
+//! row naming it by its digest ([`ValueId::of`]), committed once the file is
+//! synced. The row is what makes a file a seed: a file no row names (a write
+//! cut short, a seed replaced) is nothing, and is deleted; a row whose file
+//! is gone (a copy of the database alone) is no seed, and one whose file
+//! does not match its digest is an error, so either way every record is
+//! folded instead. [`Shelf`] writes them.
+//!
+//! `state` is empty. A build from before the files kept the bytes there,
+//! still does if it is run again, and never reads another build's row, so
+//! both open the same database, and keep each other's newest.
 //!
 //! # Across builds
 //!
@@ -43,7 +54,8 @@
 //! word this build lacks loads as [`harness_core::fact::Fact::Unknown`],
 //! and a record this build cannot read otherwise as
 //! [`harness_substrate::Unread`], each kept as it was written, with its
-//! values put back. A build that knows its facts reads it again. No record is ever rewritten. Nor is `seed` part of the
+//! values put back. A build that knows its facts reads it again. No record
+//! is ever rewritten. Nor is `seed` part of the
 //! layout: a build from before it never reads it, and one with it adds it
 //! to a file that lacks it, so a relaunch either way opens the file.
 //!
@@ -56,7 +68,7 @@
 
 use std::fmt;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use harness_core::fact::Batch;
 use harness_core::id::{Digest, ReplicaId, Time, ValueId};
@@ -98,9 +110,19 @@ CREATE TABLE IF NOT EXISTS seed (
 ) STRICT;
 ";
 
+mod shelf;
+
+pub use shelf::Shelf;
+
+/// The most the write-ahead log keeps on disk once it is written back: a
+/// burst past it gives its space back.
+const LOG_BYTES: i64 = 64 << 20;
+
 /// One replica's storage. Opened by the one process of that replica; other
-/// connections to the file only read.
+/// connections to the file only read, but for [`Shelf`]'s, whose
+/// transactions are a row or two.
 pub struct Store {
+    path: PathBuf,
     db: Connection,
     replica: ReplicaId,
 }
@@ -109,9 +131,9 @@ impl Store {
     /// Open the store at `path`, creating it, and minting its place, if it
     /// does not exist.
     pub fn open(path: impl AsRef<Path>) -> Result<Store, Error> {
-        let mut db = Connection::open(path)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "FULL")?;
+        let path = path.as_ref().to_owned();
+        let mut db = Connection::open(&path)?;
+        durable(&db)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -133,7 +155,7 @@ impl Store {
         let replica = replica
             .parse()
             .map_err(|_| Error::Corrupt("meta.replica"))?;
-        Ok(Store { db, replica })
+        Ok(Store { path, db, replica })
     }
 
     /// Open the store at `path` without writing to it: it must exist, in
@@ -141,8 +163,9 @@ impl Store {
     /// [`Store::write`]. What a new build reads before it has shown it
     /// works, so the build before it finds the file as it left it.
     pub fn read(path: impl AsRef<Path>) -> Result<Store, Error> {
+        let path = path.as_ref().to_owned();
         let db = Connection::open_with_flags(
-            path,
+            &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         db.pragma_update(None, "query_only", true)?;
@@ -155,17 +178,22 @@ impl Store {
         let replica = replica
             .parse()
             .map_err(|_| Error::Corrupt("meta.replica"))?;
-        Ok(Store { db, replica })
+        Ok(Store { path, db, replica })
     }
 
     /// Let a store opened by [`Store::read`] write, as [`Store::open`]'s
     /// does.
     pub fn write(&self) -> Result<(), Error> {
         self.db.pragma_update(None, "query_only", false)?;
-        self.db.pragma_update(None, "journal_mode", "WAL")?;
-        self.db.pragma_update(None, "synchronous", "FULL")?;
+        durable(&self.db)?;
         self.db.execute_batch(SEED)?;
         Ok(())
+    }
+
+    /// Where `build`'s seeds are written, from any thread. For the one
+    /// process that decides, one at a time.
+    pub fn shelf(&self, build: &str) -> Shelf {
+        Shelf::new(&self.path, build)
     }
 
     /// The replica whose records this is.
@@ -219,6 +247,15 @@ impl Store {
     }
 }
 
+/// Make each commit on `db` survive a crash of the machine once it
+/// returns.
+fn durable(db: &Connection) -> Result<(), Error> {
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "journal_size_limit", LOG_BYTES)?;
+    Ok(())
+}
+
 /// The [`ValueId`] stored as `bytes`.
 fn digest(bytes: Vec<u8>) -> Result<ValueId, Error> {
     let bytes = bytes.try_into().map_err(|_| Error::Corrupt("value id"))?;
@@ -256,10 +293,17 @@ impl Store {
         }
         Ok(records)
     }
+}
 
-    /// Put `put`, drop `drop` and, with a `seed`, keep it, in one
-    /// transaction.
-    fn put(&mut self, put: &[Record], drop: &[Time], seed: Option<&Seed>) -> Result<(), Error> {
+impl Storage<Harness> for Store {
+    type Error = Error;
+
+    /// Every record, in `(replica, n)` order.
+    fn load(&self) -> Result<Vec<Record>, Error> {
+        self.records("SELECT vals, record FROM record ORDER BY replica, n", [])
+    }
+
+    fn commit(&mut self, put: &[Record], drop: &[Time]) -> Result<(), Error> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -300,32 +344,8 @@ impl Store {
             ])?;
         }
         std::mem::drop((remove, value, insert));
-        if let Some(seed) = seed {
-            tx.execute(
-                "INSERT INTO seed (n, build, digest, state) VALUES (?, ?, ?, ?)",
-                params![seed.n, seed.build, ValueId::of(&seed.bytes).0.0, seed.bytes],
-            )?;
-            tx.execute(
-                "DELETE FROM seed WHERE n < ? AND n NOT IN \
-                 (SELECT max(n) FROM seed WHERE build != ? GROUP BY build ORDER BY max(n) DESC LIMIT 1)",
-                params![seed.n, seed.build],
-            )?;
-        }
         tx.commit()?;
         Ok(())
-    }
-}
-
-impl Storage<Harness> for Store {
-    type Error = Error;
-
-    /// Every record, in `(replica, n)` order.
-    fn load(&self) -> Result<Vec<Record>, Error> {
-        self.records("SELECT vals, record FROM record ORDER BY replica, n", [])
-    }
-
-    fn commit(&mut self, put: &[Record], drop: &[Time]) -> Result<(), Error> {
-        self.put(put, drop, None)
     }
 }
 
@@ -341,28 +361,17 @@ impl Seeds<Harness> for Store {
         {
             return Ok(None);
         }
-        let newest = "SELECT n, digest, state FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
-        let Some((n, digest, bytes)) = self
+        let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
+        let Some((n, id)) = self
             .db
-            .query_row(newest, [build], |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                ))
-            })
+            .query_row(newest, [build], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?
         else {
             return Ok(None);
         };
-        if digest[..] != ValueId::of(&bytes).0.0[..] {
-            return Err(Error::Corrupt("seed.state"));
-        }
-        Ok(Some(Seed {
-            n,
-            build: build.to_owned(),
-            bytes,
-        }))
+        let id = digest(id)?;
+        let bytes = self.shelf(build).read(id)?;
+        Ok(bytes.map(|bytes| Seed { n, bytes }))
     }
 
     /// `after`'s replica's records after it in `n` order, then the records
@@ -380,10 +389,6 @@ impl Seeds<Harness> for Store {
             )?);
         }
         Ok(records)
-    }
-
-    fn commit_seeded(&mut self, put: &[Record], drop: &[Time], seed: &Seed) -> Result<(), Error> {
-        self.put(put, drop, Some(seed))
     }
 }
 
@@ -410,6 +415,10 @@ pub enum Error {
     Corrupt(&'static str),
     /// A record names a value the store does not hold.
     Missing(ValueId),
+    /// A seed's file could not be written, read or deleted.
+    Seed(PathBuf, std::io::Error),
+    /// A seed's file does not hold what its row names.
+    Mismatched(PathBuf),
 }
 
 impl fmt::Display for Error {
@@ -423,6 +432,12 @@ impl fmt::Display for Error {
             }
             Error::Corrupt(column) => write!(f, "store column {column} is malformed"),
             Error::Missing(id) => write!(f, "a stored record names value {id}, not stored"),
+            Error::Seed(at, error) => write!(f, "the seed file {}: {error}", at.display()),
+            Error::Mismatched(at) => write!(
+                f,
+                "the seed file {} does not hold the bytes its name and row say",
+                at.display()
+            ),
         }
     }
 }
@@ -432,8 +447,11 @@ impl std::error::Error for Error {
         match self {
             Error::Sqlite(error) => Some(error),
             Error::Json(error) => Some(error),
-            Error::Entropy(error) => Some(error),
-            Error::Version { .. } | Error::Corrupt(_) | Error::Missing(_) => None,
+            Error::Entropy(error) | Error::Seed(_, error) => Some(error),
+            Error::Version { .. }
+            | Error::Corrupt(_)
+            | Error::Missing(_)
+            | Error::Mismatched(_) => None,
         }
     }
 }

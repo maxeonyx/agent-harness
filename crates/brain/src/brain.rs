@@ -35,6 +35,7 @@ use harness_core::value::Bytes;
 use harness_face_web::{Feed, Folded, Running};
 use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Said};
 
+use crate::gate::Passed;
 use crate::link::{self, Conn, Wire};
 use crate::process::Process;
 use harness_provider::{Client, Finished, LoginError, Progress, ToolUse};
@@ -42,6 +43,7 @@ use harness_runtime::{Cancel, signals};
 use harness_store::Store;
 
 use crate::roles;
+use crate::seeding::Seeding;
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
 use harness_program::{history, max, page, policy, render, web};
@@ -131,6 +133,7 @@ pub struct Face {
 /// One brain: the decider of everything its replicas say.
 pub struct Brain {
     decider: schema::Brain<Store>,
+    seeding: Seeding,
     face: Face,
     client: Arc<Client>,
     events: Sender<Event>,
@@ -271,20 +274,22 @@ impl Brain {
     /// role files, and listen for limbs. What the last brain left in flight
     /// is on the to-do list.
     pub fn launch(
-        decider: schema::Brain<Store>,
-        Opening {
-            facts,
-            brain,
-            roles,
-        }: Opening,
+        Passed { decider, opening }: Passed,
+        seeding: Seeding,
         face: Face,
         client: Client,
         models: roles::Models,
         Inbox { events, inbox }: Inbox,
         feed: Feed,
     ) -> Brain {
+        let Opening {
+            facts,
+            brain,
+            roles,
+        } = opening;
         let mut brain = Brain {
             decider,
+            seeding,
             face,
             client: Arc::new(client),
             events,
@@ -361,6 +366,10 @@ impl Brain {
             self.wake();
             self.check_limit();
             self.report();
+            // Its last seed, or none, is decided once it has drained.
+            if self.state().shutdown().is_none() {
+                self.seeding.tend(&self.decider);
+            }
             match self.inbox.recv_timeout(TICK) {
                 Ok(event) => self.handle(event),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -515,23 +524,12 @@ impl Brain {
         self.handing_over
     }
 
-    /// Keep a seed of its state, so the next start of this build folds
-    /// nothing: for a brain that has shut down and will not hand over. A
-    /// handover writes none: the next build cannot open from it, a way back
-    /// opens from the one this build writes every
-    /// [`harness_substrate::SEED_EVERY`] records, and encoding a large
-    /// state takes minutes on a loaded machine, with every agent waiting.
-    pub fn seed(&mut self) {
-        let started = Instant::now();
-        match self.decider.seed() {
-            Ok(()) => errln!(
-                "harness-brain: kept a seed of its state in {:.1}s",
-                started.elapsed().as_secs_f64()
-            ),
-            Err(why) => errln!(
-                "harness-brain: kept no seed of its state ({why}), so its next start folds the \
-                 records since its last one"
-            ),
+    /// Finish with its seeds, once it has shut down: the last one if it
+    /// stops for good, none if it hands over.
+    pub fn finish_seeding(&mut self) {
+        match self.handing_over {
+            true => self.seeding.give_up(),
+            false => self.seeding.finish(&self.decider),
         }
     }
 

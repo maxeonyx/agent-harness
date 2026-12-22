@@ -1,14 +1,11 @@
 use std::collections::BTreeMap;
+use std::io;
 
 use serde::{Deserialize, Serialize};
 
 use crate::record::{Durability, Folding, Included, Record, Schema, Unread, What};
-use crate::storage::{Seed, Seeds};
+use crate::storage::Seeds;
 use crate::time::{ReplicaId, Time, Timestamp};
-
-/// How many of its own records a decider writes between seeds: beside
-/// what was said since its build last stopped, the most a reopening folds.
-pub const SEED_EVERY: u64 = 5_000;
 
 /// The replica that decides: it folds its own records and its followers'
 /// into one state, in one order of its own, and records that order.
@@ -22,7 +19,7 @@ pub const SEED_EVERY: u64 = 5_000;
 /// and reopening folds exactly what it holds, following the verdicts it
 /// recorded, so a restart, a relaunch onto a new build, and collection
 /// leave the state the same. A reopening by the build that wrote a
-/// [`Seed`] starts from the newest one and folds only the records after
+/// [`crate::Seed`] starts from the newest one and folds only the records after
 /// it, which leaves the same state as folding them all ([`Open::Refold`]
 /// shows it).
 ///
@@ -34,14 +31,38 @@ pub struct Decider<S: Schema, St: Seeds<S>> {
     here: ReplicaId,
     next: u64,
     working: Working<S>,
-    /// The build folding, in the embedding's words: the seeds it writes
-    /// are its, and it opens only from its own.
+    /// The build folding, in the embedding's words: it opens only from a
+    /// seed of its own.
     build: String,
+    /// The record of the seed it opened from.
+    seeded: Option<u64>,
     storage: St,
 }
 
+/// A decider's working state as of its newest record, to write as a
+/// [`crate::Seed`] from any thread while the decider goes on: the two share what
+/// neither has changed.
+pub struct Snapshot<S: Schema> {
+    n: u64,
+    working: Working<S>,
+}
+
+impl<S: Schema> Snapshot<S> {
+    /// The decider's own record it is the state as of.
+    pub fn n(&self) -> u64 {
+        self.n
+    }
+
+    /// Write it to `to` as the bytes of a [`crate::Seed`], a few at a time, so it
+    /// is never in memory whole. Fails as `to` does, or when the state does
+    /// not encode.
+    pub fn write(&self, to: impl io::Write) -> io::Result<()> {
+        encode(&self.working, to)
+    }
+}
+
 /// Everything a decider derives from the records it holds, and all a
-/// [`Seed`] holds.
+/// [`crate::Seed`] holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(bound = "")]
 struct Working<S: Schema> {
@@ -175,7 +196,6 @@ struct Last {
 
 /// What one record does to what the decider holds, worked out before it is
 /// stored and settled after.
-#[derive(Clone)]
 struct Plan<K> {
     drop: Vec<Time>,
     latest: Option<(K, Holder)>,
@@ -240,10 +260,13 @@ fn split<S: Schema>(
     (own, held)
 }
 
-fn encode<S: Schema>(working: &Working<S>) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    ciborium::into_writer(working, &mut bytes).map_err(|e| e.to_string())?;
-    Ok(bytes)
+fn encode<S: Schema>(working: &Working<S>, to: impl io::Write) -> io::Result<()> {
+    ciborium::into_writer(working, to).map_err(|e| match e {
+        ciborium::ser::Error::Io(e) => e,
+        ciborium::ser::Error::Value(why) => {
+            io::Error::other(format!("the state does not encode: {why}"))
+        }
+    })
 }
 
 fn decode<S: Schema>(bytes: &[u8]) -> Result<Working<S>, String> {
@@ -500,12 +523,12 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
                 seed: Some(n),
                 folded,
             };
-            let build = build.to_owned();
             let decider = Decider {
                 here,
                 next,
                 working,
-                build,
+                build: build.to_owned(),
+                seeded: Some(n),
                 storage,
             };
             return Ok((decider, opened));
@@ -520,7 +543,10 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
         let check = match (from_seed, cut, taken) {
             (Some((n, next, working, _, _)), _, _) => Some((n, Ok((next, working)))),
             (None, Some(cut), Some(taken)) => {
-                let read = encode(&taken).and_then(|bytes| decode::<S>(&bytes));
+                let mut bytes = Vec::new();
+                let read = encode(&taken, &mut bytes)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| decode::<S>(&bytes));
                 let tail = read.map(|mut read| {
                     let tail = own.range(cut + 1..).map(|(_, r)| r);
                     read.fold(here, tail, &held, &mut Vec::new(), None);
@@ -549,12 +575,12 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
             seed,
             folded: own.len(),
         };
-        let build = build.to_owned();
         let decider = Decider {
             here,
             next,
             working,
-            build,
+            build: build.to_owned(),
+            seeded: None,
             storage,
         };
         Ok((decider, opened))
@@ -637,29 +663,23 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
         Ok(at)
     }
 
-    /// Keep a seed of its state as of its newest record, in a commit of its
-    /// own: for an embedding about to stop, whose next start of this build
-    /// then folds nothing. It takes as long as encoding and writing the
-    /// whole state, and the caller waits. Not written when it holds no
-    /// record of its own yet or its newest one already kept a seed (every
-    /// [`SEED_EVERY`]), or when the state does not encode, which is the
-    /// error: the records are the truth.
-    pub fn seed(&mut self) -> Result<(), String>
-    where
-        St::Error: std::fmt::Display,
-    {
-        // Its own records are numbered from 1.
-        let n = self.next - 1;
-        if n == 0 || n.is_multiple_of(SEED_EVERY) {
-            return Ok(());
+    /// The build folding.
+    pub fn build(&self) -> &str {
+        &self.build
+    }
+
+    /// The record of the seed it opened from, if it opened from one.
+    pub fn seeded(&self) -> Option<u64> {
+        self.seeded
+    }
+
+    /// Its state as of its newest record, which is stored by the time this
+    /// returns it: a seed written from it is never ahead of the records.
+    pub fn snapshot(&self) -> Snapshot<S> {
+        Snapshot {
+            n: self.next - 1,
+            working: self.working.clone(),
         }
-        let bytes = encode(&self.working).map_err(|e| format!("its state does not encode: {e}"))?;
-        let seed = Seed {
-            n,
-            build: self.build.clone(),
-            bytes,
-        };
-        (self.storage.commit_seeded(&[], &[], &seed)).map_err(|e| format!("storing it: {e}"))
     }
 
     /// Include a follower's record: fold it, or record why not, in a record
@@ -723,8 +743,7 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
 
     /// Store `put`, the last of it the decider's own next record, then take
     /// what it does: `plan`, `state` and, for a follower's record, its
-    /// receipt `included`. A seed of what that leaves goes in the same
-    /// commit every [`SEED_EVERY`] records.
+    /// receipt `included`.
     fn commit(
         &mut self,
         put: &[Record<S>],
@@ -732,43 +751,12 @@ impl<S: Schema, St: Seeds<S>> Decider<S, St> {
         state: S::State,
         included: Option<&Included<S::Refusal>>,
     ) -> Result<(), St::Error> {
-        let n = self.next;
-        let mut after = None;
-        if n.is_multiple_of(SEED_EVERY) {
-            let mut working = Working {
-                state: state.clone(),
-                ..self.working.clone()
-            };
-            working.settle(plan.clone());
-            if let Some(included) = included {
-                working.stand(included);
-            }
-            after = Some(working);
+        self.storage.commit(put, &plan.drop)?;
+        self.working.settle(plan);
+        if let Some(included) = included {
+            self.working.stand(included);
         }
-        // A seed that does not encode is not written: the records are the
-        // truth, and every rehearsal encodes one ([`Open::Refold`]).
-        let seed = (after.as_ref()).and_then(|working| encode(working).ok());
-        match seed {
-            Some(bytes) => {
-                let seed = Seed {
-                    n,
-                    build: self.build.clone(),
-                    bytes,
-                };
-                self.storage.commit_seeded(put, &plan.drop, &seed)?;
-            }
-            None => self.storage.commit(put, &plan.drop)?,
-        }
-        match after {
-            Some(working) => self.working = working,
-            None => {
-                self.working.settle(plan);
-                if let Some(included) = included {
-                    self.working.stand(included);
-                }
-                self.working.state = state;
-            }
-        }
+        self.working.state = state;
         self.next += 1;
         Ok(())
     }

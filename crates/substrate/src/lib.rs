@@ -34,10 +34,10 @@
 //!   it alone, so no follower, however long away, holds anything back: a
 //!   follower that returns says what it holds and gets what differs; one
 //!   that says nothing gets a whole view.
-//! - **A decider reopens from a seed.** Every [`SEED_EVERY`] of its own
-//!   records it stores a [`Seed`]: its whole working state as of that
-//!   record, in the same commit; and one more when its embedding asks
-//!   ([`Decider::seed`]), as it stops. Its build reopens
+//! - **A decider reopens from a seed.** A [`Seed`] is its whole
+//!   working state as of one of its records. The embedding takes a
+//!   [`Snapshot`], which costs no more than sharing the state, and writes it
+//!   where and when it likes while the decider goes on. Its build reopens
 //!   from the newest and folds only the records after it; any other build
 //!   folds every record. [`Open::Refold`] does both and compares them, so
 //!   a rehearsal shows that a seed opens to what the records say.
@@ -82,9 +82,7 @@ mod storage;
 mod time;
 mod view;
 
-pub use decider::{
-    Decider, Diverged, Divergence, Error, Open, Opened, SEED_EVERY, Standing, Status,
-};
+pub use decider::{Decider, Diverged, Divergence, Error, Open, Opened, Snapshot, Standing, Status};
 pub use log::{Log, Restored};
 pub use record::{Durability, Folding, Included, Live, Record, Schema, Unread, What};
 pub use storage::{Memory, Seed, Seeds, Storage};

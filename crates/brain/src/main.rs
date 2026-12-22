@@ -214,6 +214,7 @@ mod handover;
 mod link;
 mod process;
 mod roles;
+mod seeding;
 
 use std::net::TcpListener;
 use std::panic::{self, AssertUnwindSafe};
@@ -236,6 +237,7 @@ use harness_store::Store;
 use harness_substrate::{Diverged, Open};
 
 use crate::brain::{Brain, Inbox, Opening};
+use crate::seeding::Seeding;
 
 /// The values the face shows, read over its own connection to the store.
 struct Values(Mutex<Store>);
@@ -302,6 +304,8 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    newest seed of this build gives the same, as a rehearsal
                    does (`--check`); otherwise it opens from that seed and
                    folds only the records after it
+  --seed-every N   keep a seed of the state every N of its records (5000),
+                   for a demo to see one sooner
   --candidate      open DB only once the gate has passed on it, writing
                    nothing before: then point the installed link (`build`
                    beside DB) at this build, and launch; otherwise exit 1
@@ -405,14 +409,9 @@ fn passed(pathway: Pathway, took: Duration) {
     outln!("gate: {pathway}: passed in {:.1}s", took.as_secs_f64());
 }
 
-/// Read and write at the lowest best-effort priority on every thread of
-/// this process while `low` (threads started later inherit it), and at the
-/// default again after. A disk scheduler that has no priorities, such as
-/// `none`, ignores it.
+/// [`disk_priority`] on every thread of this process; threads started
+/// later inherit it.
 fn yield_the_disk(low: bool) {
-    const ONE_THREAD: libc::c_int = 1; // IOPRIO_WHO_PROCESS
-    const BEST_EFFORT_LOWEST: libc::c_int = (2 << 13) | 7;
-    let priority = if low { BEST_EFFORT_LOWEST } else { 0 };
     let Ok(threads) = std::fs::read_dir("/proc/self/task") else {
         return;
     };
@@ -422,10 +421,20 @@ fn yield_the_disk(low: bool) {
             .to_str()
             .and_then(|t| t.parse::<libc::c_int>().ok())
         {
-            // SAFETY: ioprio_set takes three integers and touches no memory.
-            unsafe { libc::syscall(libc::SYS_ioprio_set, ONE_THREAD, tid, priority) };
+            disk_priority(tid, low);
         }
     }
+}
+
+/// Have `thread` (0: this one) read and write at the lowest best-effort
+/// priority while `low`, and at the default otherwise. A disk scheduler
+/// that has no priorities, such as `none`, ignores it.
+fn disk_priority(thread: libc::c_int, low: bool) {
+    const ONE_THREAD: libc::c_int = 1; // IOPRIO_WHO_PROCESS
+    const BEST_EFFORT_LOWEST: libc::c_int = (2 << 13) | 7;
+    let priority = if low { BEST_EFFORT_LOWEST } else { 0 };
+    // SAFETY: ioprio_set takes three integers and touches no memory.
+    unsafe { libc::syscall(libc::SYS_ioprio_set, ONE_THREAD, thread, priority) };
 }
 
 fn run() -> Result<(), Failed> {
@@ -436,6 +445,7 @@ fn run() -> Result<(), Failed> {
     let mut keep_serving = false;
     let mut pathways = None;
     let mut how = Open::Seeded;
+    let mut seed_every = seeding::EVERY;
     let mut sets = Vec::new();
     let mut cap = Cap::default();
     while let Some(flag) = args.next() {
@@ -467,6 +477,9 @@ fn run() -> Result<(), Failed> {
             "--serve" => keep_serving = true,
             "--pathways" => pathways = Some(gate_pathways(&value()?)?),
             "--refold" => how = Open::Refold,
+            "--seed-every" => {
+                seed_every = value()?.parse().map_err(|e| format!("--seed-every: {e}"))?
+            }
             "--limbs" => {
                 let _ = process::LIMBS.set(PathBuf::from(value()?));
             }
@@ -676,9 +689,10 @@ fn run() -> Result<(), Failed> {
     inbox.signals()?;
     face.open(inbox.include());
     login.keep_fresh();
+    let seeding = Seeding::new(&decider, seed_every);
     let mut brain = Brain::launch(
-        decider,
-        opening,
+        gate::Passed { decider, opening },
+        seeding,
         brain::Face { folds, index },
         client,
         roles::Models {
@@ -690,8 +704,8 @@ fn run() -> Result<(), Failed> {
         feed,
     );
     let ran = panic::catch_unwind(AssertUnwindSafe(|| brain.run()));
-    if ran.is_ok() && !brain.handing_over() {
-        brain.seed();
+    if ran.is_ok() {
+        brain.finish_seeding();
     }
     let handed = ran.is_ok()
         && brain.handing_over()
