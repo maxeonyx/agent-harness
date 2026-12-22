@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // One `read`, one `write` and one `edit`, whatever their `path` names. A chat
 // with a workspace reads a file, its page, Max's words, another chat, a skill,
-// a web page and an earlier call; a chat with none reads all but a file, and is
-// told so when it asks for one. Then each does the same from a program. Neither
-// can read the brain's own port. A page slow to come is stopped, and another is
-// waited for across a restart. The demo prints the three definitions as each
-// agent has them, and checks what each call came to.
+// a web page and an earlier call, and not the brain's own port. A max-advocate,
+// with neither files nor web, reads the rest, and opens no web address by any
+// way it has. Then each does the same from a program. A page slow to come is
+// stopped, and another is waited for across a restart. The demo prints the
+// three definitions as each agent has them, and checks what each call came to.
 //
 //   node demos/open/open.mjs [--before DIR]
 //
@@ -121,15 +121,33 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
     const [none] = await say(chat, tool("run", { program: 'return await read({ path: "notes.txt" })' }));
     check("a program's read of a file says so too", none.includes("no file tools"), none);
   }
-  const [web, own, coded] = await say(
-    chat,
-    tool("read", { path: "https://example.com/" }),
-    tool("read", { path: `http://127.0.0.1:${port()}/view` }),
-    tool("run", { program: `const page = await read({ path: "https://example.com/" }); let own; try { own = await read({ path: "http://localhost:${port()}/view" }); } catch (e) { own = e.message; } return [page.split("\\n")[0], own];` }),
-  );
-  check("read https://… gives the page, saying whose words it is", web.startsWith("[harness] From https://example.com/.") && web.includes("# Example Domain"), web);
-  check("read of the brain's own port is refused", own.includes("not on the public internet"), own);
-  check("and in a program", coded.includes('"# Example Domain"') && coded.includes("not on the public internet"), coded);
+  if (files) {
+    const [web, own, coded] = await say(
+      chat,
+      tool("read", { path: "https://example.com/" }),
+      tool("read", { path: `http://127.0.0.1:${port()}/view` }),
+      tool("run", { program: `const page = await read({ path: "https://example.com/" }); let own; try { own = await read({ path: "http://localhost:${port()}/view" }); } catch (e) { own = e.message; } return [page.split("\\n")[0], own];` }),
+    );
+    check("read https://… gives the page, saying whose words it is", web.startsWith("[harness] From https://example.com/.") && web.includes("# Example Domain"), web);
+    check("read of the brain's own port is refused", own.includes("not on the public internet"), own);
+    check("and in a program", coded.includes('"# Example Domain"') && coded.includes("not on the public internet"), coded);
+  } else {
+    // It can search all of Max's words, so no way it has opens an address.
+    const address = { path: "https://example.com/" };
+    const names = (await tools(chat)).map((t) => t.name);
+    check("it holds no web tool", !names.some((n) => n.includes("web")), names.join(" "));
+    const refused = await say(
+      chat,
+      tool("read", address),
+      tool("run", { program: `return await read(${JSON.stringify(address)})` }),
+      tool("spawn", { fork: [{ name: "fork", mandate: `${tool("read", address)}\nsay Done.` }] }),
+      tool("background", { name: "aside", tool: "read", input: address }),
+    );
+    const fork = drive("log", chat).match(/child (\S+) "fork"/)[1];
+    refused[2] = (await results(fork)).at(-1);
+    for (const [i, how] of ["read", "a program's read", "a fork's read", "a read in the background"].entries())
+      check(`${how} of https://… is refused`, refused[i]?.includes("opens only what its `path` lists"), refused[i]);
+  }
   await say(chat, tool("compact_and_continue", { carry: `Packed.\nsay Done. ${tool("read", { path: "page" })} ${tool("read", { path: call })}` }));
 }
 
