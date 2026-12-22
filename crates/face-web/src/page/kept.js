@@ -24,19 +24,21 @@
 // the layout workers can use it too.
 export const build = new URL(".", import.meta.url).pathname.split("/").at(-2);
 const asked = (req) => new Promise((ok, no) => { req.onsuccess = () => ok(req.result); req.onerror = () => no(req.error); });
-const done = (tx) => new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => no(tx.error); });
+export const done = (tx) => new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => no(tx.error); });
 // The store `name`'s connection, opened on first use, and again on the use
-// after it closed or failed to open.
-const connection = (name, stores) => {
+// after it closed or failed to open. `stores` lays it out, over what the
+// version it was at held.
+export const connection = (name, stores, version = 1) => {
   let db = null;
   const opened = () => new Promise((ok, no) => {
-    const open = indexedDB.open(name, 1);
-    open.onupgradeneeded = () => stores(open.result);
+    const open = indexedDB.open(name, version);
+    open.onupgradeneeded = (e) => stores(open.result, e.oldVersion);
     // Another tab holds an older version open: this one keeps nothing.
     open.onblocked = () => no(new Error(`another tab holds an older ${name} open`));
     open.onsuccess = () => {
       // A newer build's tab is upgrading the store: let it.
       open.result.onversionchange = () => { open.result.close(); db = null; };
+      open.result.onclose = () => { db = null; };
       ok(open.result);
     };
     open.onerror = () => no(open.error);

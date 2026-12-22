@@ -5,7 +5,7 @@ import { wanted } from "./card.js";
 import { holding, restoreLocal } from "./compose.js";
 import { viewArrived } from "./main.js";
 import * as liveness from "./liveness.js";
-import { build, keepRows, keptRows } from "./kept.js";
+import { build, connection, done, keepRows, keptRows } from "./kept.js";
 import { now, waker } from "./clock.js";
 import { count, measuresWasm, staged } from "./health.js";
 
@@ -76,29 +76,23 @@ function tabText(name, ...args) {
 export const digest = (text) => tabCall("digest", text).out;
 
 // IndexedDB: every replica's records this browser holds, by time.
-const db = new Promise((ok, fail) => {
-  const open = indexedDB.open("harness-tabs", 2);
-  open.onupgradeneeded = (e) => {
-    // An older layout is dropped: the brain holds every record it took.
-    if (e.oldVersion) open.result.deleteObjectStore("records");
-    open.result.createObjectStore("records", { keyPath: "at" }).createIndex("replica", "replica");
-  };
-  open.onsuccess = () => ok(open.result);
-  open.onerror = () => fail(open.error);
-});
-const done = (tx) => new Promise((ok, fail) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => fail(tx.error); });
+const db = connection("harness-tabs", (d, held) => {
+  // An older layout is dropped: the brain holds every record it took.
+  if (held) d.deleteObjectStore("records");
+  d.createObjectStore("records", { keyPath: "at" }).createIndex("replica", "replica");
+}, 2);
 async function loadReplica(replica) {
-  const store = (await db).transaction("records").objectStore("records");
+  const store = (await db()).transaction("records").objectStore("records");
   const req = store.index("replica").getAll(replica);
   return new Promise((ok, fail) => { req.onsuccess = () => ok(req.result.map((r) => r.record)); req.onerror = () => fail(req.error); });
 }
 async function replicasHeld() {
-  const req = (await db).transaction("records").objectStore("records").index("replica").getAllKeys();
+  const req = (await db()).transaction("records").objectStore("records").index("replica").getAllKeys();
   const keys = await new Promise((ok, fail) => { req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error); });
   return [...new Set(keys.map((at) => at.split(".")[0]))];
 }
 async function forget(replica) {
-  const tx = (await db).transaction("records", "readwrite");
+  const tx = (await db()).transaction("records", "readwrite");
   const store = tx.objectStore("records");
   for (const at of await new Promise((ok) => { const r = store.index("replica").getAllKeys(replica); r.onsuccess = () => ok(r.result); })) store.delete(at);
   await done(tx);
@@ -113,7 +107,7 @@ const unheard = { received() {}, sent() {}, dropped() {} };
 const KEEP_EVERY = 5000;
 class Replica {
   constructor(id, handle, onView, link) {
-    this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.flushing = Promise.resolve(); this.keeping = null; this.keptOnce = false;
+    this.id = id; this.h = handle; this.onView = onView; this.link = link; this.ws = null; this.waiting = []; this.writes = []; this.unwritten = false; this.flushing = Promise.resolve(); this.keeping = null; this.keptOnce = false;
     this.frames = []; this.stated = 0; this.asked = null; this.unread = 0; this.unreadAt = 0;
   }
   // `rows`: the rows this device kept (kept.js `keptRows`), which the tab
@@ -187,18 +181,28 @@ class Replica {
       fail("keeping the rows for the next open", e);
     }
   }
-  // Make the tab's writes durable, in order.
+  // Make the tab's writes durable, in order. Those the browser cannot write
+  // are tried again with the next, and what the tab says is sent all the same.
   persist() {
-    const writes = tabCall("writes", undefined, this.h).out;
-    if (!writes.length) return this.flushing;
+    this.writes.push(...tabCall("writes", undefined, this.h).out);
+    if (!this.writes.length) return this.flushing;
     this.flushing = this.flushing.then(async () => {
-      const tx = (await db).transaction("records", "readwrite");
-      const store = tx.objectStore("records");
-      for (const w of writes) {
-        if (w.Put) store.put({ at: w.Put.at, replica: this.id, record: w.Put });
-        else store.delete(w.Drop);
+      const writes = this.writes.splice(0);
+      if (!writes.length) return;
+      try {
+        const tx = (await db()).transaction("records", "readwrite");
+        const store = tx.objectStore("records");
+        for (const w of writes) {
+          if (w.Put) store.put({ at: w.Put.at, replica: this.id, record: w.Put });
+          else store.delete(w.Drop);
+        }
+        await done(tx);
+        this.unwritten = false;
+      } catch (e) {
+        this.writes.unshift(...writes);
+        if (!this.unwritten) fail("keeping what this tab said, so a reload before the brain has it loses it", e);
+        this.unwritten = true;
       }
-      await done(tx);
     });
     return this.flushing;
   }
