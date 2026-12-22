@@ -702,10 +702,14 @@ function applyEdits(edits) {
   if (shown) { prev = box.value; autosize(); renderComposeState(byId[l.key]); }
 }
 
-// The microphone as 16-bit PCM, in chunks of a tenth of a second.
+// The microphone as 16-bit PCM, in chunks of a tenth of a second. Sent any
+// message, it gives what it holds of the next chunk, then null.
 const WORKLET = URL.createObjectURL(new Blob([`
 registerProcessor("pcm", class extends AudioWorkletProcessor {
-  constructor() { super(); this.buf = new Int16Array(sampleRate / 10); this.n = 0; }
+  constructor() {
+    super(); this.buf = new Int16Array(sampleRate / 10); this.n = 0;
+    this.port.onmessage = () => { this.port.postMessage(this.buf.slice(0, this.n).buffer); this.n = 0; this.port.postMessage(null); };
+  }
   process([input]) {
     const ch = input[0];
     if (!ch) return true;
@@ -759,14 +763,15 @@ export async function dictate() {
   // socket takes a moment to open.
   const held = [];
   l.mic.node.port.onmessage = (m) => {
+    if (!m.data) return endSound(l);
     if (ws.readyState === WebSocket.CONNECTING) held.push(m.data);
-    else if (ws.readyState === WebSocket.OPEN && !l.stopping) ws.send(m.data);
-    hear(level(new Int16Array(m.data)));
+    else if (ws.readyState === WebSocket.OPEN) ws.send(m.data);
+    if (!l.stopping) hear(level(new Int16Array(m.data)));
   };
   hear(0);
   ws.onopen = () => {
     for (const pcm of held.splice(0)) ws.send(pcm);
-    if (l.stopping) ws.send(STOP);
+    if (!l.mic) ws.send(STOP);
   };
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
@@ -802,22 +807,34 @@ function level(pcm) {
 }
 function releaseMic(l) {
   if (!l.mic) return;
+  l.mic.node.port.onmessage = null;
   l.mic.stream.getTracks().forEach((t) => t.stop());
   l.mic.ctx.close();
   l.mic = null;
 }
 const STOP = JSON.stringify({ type: "stop" });
+// How long a stop waits for the last of the microphone's sound, in ms: it
+// comes in about 15, unless the browser has stopped running the worklet.
+const FLUSH = 200;
+// The sound is all sent, or as much as will come: no more goes after the
+// stop. A socket still opening sends the stop itself, once open.
+function endSound(l) {
+  if (!l.mic) return;
+  releaseMic(l);
+  if (l.ws.readyState === WebSocket.OPEN) l.ws.send(STOP);
+}
 // A stop also drops a press that queued the next: leaving the card or
 // sending ends dictation.
 export function stopDictation() {
-  if (!dictation) return;
-  dictation.again = false;
+  const l = dictation;
+  if (!l) return;
+  l.again = false;
   micShows(false);
-  if (dictation.stopping) return;
-  dictation.stopping = true;
-  releaseMic(dictation);
+  if (l.stopping) return;
+  l.stopping = true;
   hear(null);
-  if (dictation.ws?.readyState === 1) dictation.ws.send(STOP);
+  l.mic?.node.port.postMessage(null);
+  setTimeout(() => endSound(l), FLUSH);
   say("Finishing");
 }
 function finishDictation(l) {

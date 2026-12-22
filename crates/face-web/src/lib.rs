@@ -169,8 +169,8 @@
 //!     Note over page: the edits go in where dictation began, at the caret, keeping Max's own edits<br/>applyEdits
 //!   end
 //!   Note over face,api: a session the endpoint drops is replaced, up to 3 times, and the new one is sent the same sound again<br/>Press::restart
-//!   page->>face: Max stops<br/>stopDictation
-//!   Note over page: the microphone is released at once<br/>stopDictation: releaseMic
+//!   page->>page: Max stops: the worklet gives the sound it still holds, and the microphone is released<br/>stopDictation, endSound
+//!   page->>face: that sound, then the stop
 //!   face->>api: no more audio<br/>CloseStream
 //!   api-->>face: the final text<br/>TranscriptText, then TranscriptStreamEnd
 //!   face-->>page: final, and whether the text is whole; the page says so if it isn't, and closes the socket<br/>Press::last, finishDictation
