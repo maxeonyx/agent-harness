@@ -42,7 +42,7 @@ const ABANDON_WITHIN: u64 = 120_000;
 /// What `done` and `abandon` add to the instructions.
 const ENDS: &str = "Whether this work is done or abandoned is Max's word, never your judgement. When he tells you \
 it is done, call `done`; when he tells you to abandon it, call `abandon`. Each names his words that said so, by their \
-label (`max-…`), and is refused unless he said them to you here. Never call either without his say-so. `done` makes \
+label (`max:…`), and is refused unless he said them to you here. Never call either without his say-so. `done` makes \
 this turn your last, its last message your result, and it is refused while work you own still runs. `abandon` stops \
 you and everything you started, and gives you one turn to tidy up.";
 
@@ -87,7 +87,7 @@ fn end_tool(name: &str, description: &str) -> Tool {
         "input_schema": {
             "type": "object",
             "properties": {
-                "said": { "type": "string", "description": "The label (`max-…`) of Max's words saying so." }
+                "said": { "type": "string", "description": "The label (`max:…`) of Max's words saying so." }
             },
             "required": ["said"],
             "additionalProperties": false

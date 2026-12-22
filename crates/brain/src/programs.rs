@@ -259,14 +259,13 @@ impl Brain {
         let mut batch = Batch::default();
         for (n, Asked { tool, input }) in (first..).zip(asked) {
             let input = Bytes::from(input.to_string());
-            let routes = record.routes.as_ref().ok_or("it can call no tool")?;
-            let named = tool;
-            let tool = open::runs(routes, &named, &input.0);
-            if routes.limb(&tool).is_none() {
-                return Err(open::unrouted(routes, &named, &input.0));
-            }
+            // One it had made runs what the record says it ran, whatever this
+            // build takes its `path` for.
             if let Some(made) = record.calls.get(n).and_then(|c| state.call(*c)) {
-                if made.call.tool != tool || made.call.input != input.id() {
+                let ran = made.call.tool.as_str();
+                if ![ran, open::whole(ran)].contains(&tool.as_str())
+                    || made.call.input != input.id()
+                {
                     return Err(format!(
                         "run again after a restart, its call {} is `{tool}` {}, where it had been `{}` {}",
                         n + 1,
@@ -276,6 +275,12 @@ impl Brain {
                     ));
                 }
                 continue;
+            }
+            let routes = record.routes.as_ref().ok_or("it can call no tool")?;
+            let named = tool;
+            let tool = open::runs(routes, &named, &input.0);
+            if routes.limb(&tool).is_none() {
+                return Err(open::unrouted(routes, &named, &input.0));
             }
             if n >= run::CALLS {
                 return Err(format!("it made more than {} calls", run::CALLS));

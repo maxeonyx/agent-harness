@@ -82,7 +82,7 @@ fn read(markdown: &str, kinds: &[&str]) -> (Body, Vec<Found>) {
 
 /// `markdown` with each image's destination that `cite` knows replaced by
 /// what it gives: how the brain keeps a picture cited by the call that
-/// showed it (`![alt](call-3fa2c1)`) as that result's value
+/// showed it (`![alt](call:3fa2c1)`) as that result's value
 /// (`value:<id>`), the one form [`body`] draws as a picture. Any other
 /// destination stays as written.
 pub fn cited(markdown: &str, cite: impl Fn(&str) -> Option<String>) -> String {

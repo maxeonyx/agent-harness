@@ -41,7 +41,7 @@ echo
 echo "== $(at) 2. Max has the chat tell kid, mid sleep 120, something, quoting him"
 drive say "$chat" 'Tell kid to say it heard you.' >/dev/null
 drive settle "$chat" >/dev/null
-quote=$(drive log "$chat" --full | grep -o 'max-[0-9a-f]\{8\}' | tail -1)
+quote=$(drive log "$chat" --full | grep -o 'max:[0-9a-f]\{8\}' | tail -1)
 drive say "$chat" "$(tool message '{to: "kid", words: "say Heard you, owner.", quotes: [$q], summary: "tell kid"}' --arg q "$quote")
 say Told kid." >/dev/null
 drive settle "$chat" >/dev/null

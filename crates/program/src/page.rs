@@ -10,7 +10,7 @@
 use harness_core::body::Problem;
 use harness_core::call::Outcome;
 use harness_core::fact::Fact;
-use harness_core::id::{CallId, TaskId, ValueId};
+use harness_core::id::{CALL, CallId, TaskId, ValueId, canonical};
 use harness_core::limb::{Audience, Tool};
 use harness_core::page::{PageEvent, Sheet};
 use harness_core::state::State;
@@ -116,7 +116,8 @@ fn picture(
     owner: TaskId,
     label: &str,
 ) -> Option<String> {
-    if !label.starts_with("call-") {
+    let label = canonical(label);
+    if !label.starts_with(CALL) {
         return None;
     }
     let (_, record) = state.calls().find(|(id, record)| {
@@ -293,7 +294,7 @@ pub fn explain(problem: &Problem) -> String {
         Problem::Kind { kind, kinds } => format!("`{kind}:` is not a kind the harness reads ({}), drawn as its words.", kinds.join(", ")),
         Problem::NotFound(of) => format!("{of:?} is not known, drawn as its words."),
         Problem::NoAlt => "an image with no alt text: say what it shows.".into(),
-        Problem::Picture { why } => format!("a picture drawn as its alt's words, since {why}. A picture is the label of the call whose result showed it to you (a `read` of the image file, or a screenshot), alone in its paragraph: `![what it shows](call-3fa2c1)`."),
+        Problem::Picture { why } => format!("a picture drawn as its alt's words, since {why}. A picture is the label of the call whose result showed it to you (a `read` of the image file, or a screenshot), alone in its paragraph: `![what it shows](call:3fa2c1)`."),
         Problem::Misquoted => "words given as Max's that he did not say, drawn as a plain quote.".into(),
         Problem::Figure { error } => format!("a figure that would not draw: {error}"),
         Problem::Table { why } => format!("a table that reads badly: {why}."),

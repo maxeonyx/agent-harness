@@ -63,7 +63,7 @@ say Nothing is compacted yet.`);
 
 const guidance = (await context(chat)).find((b) => b.text.startsWith("Nothing is compacted yet."))?.text ?? "";
 console.log(`== The first step, compact_and_continue called with nothing, told the chat:\n\n${guidance}\n`);
-const settled = guidance.match(/`(max-\w+)`[^\n]*: Settled:/)?.[1];
+const settled = guidance.match(/`(max:\w+)`[^\n]*: Settled:/)?.[1];
 check("the first step lists Max's messages, with their labels", settled !== undefined);
 
 const second = [tool("compact_and_continue", { carry: "The second note.\nsay The log is started." }), tool("read", { path: settled }), tool("read", { path: "page:staged" }), tool("bash", { command: "ls missing" })].join(" ");

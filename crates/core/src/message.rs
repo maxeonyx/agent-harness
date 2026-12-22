@@ -64,7 +64,7 @@ pub const TOLD_AFTER: u64 = 30_000;
 ///
 /// It renders as user text, so it can redirect: "\[harness\] `Harness
 /// features`, which started you, wrote this while you were working, before
-/// your tool call `bash` (`call-…`):", then the words, then each quote by
+/// your tool call `bash` (`call:…`):", then the words, then each quote by
 /// its label. The recipient has heard the quotes, so it can quote them on
 /// ([`crate::task::Mandate::quotes`]). The relation carries the weight
 /// ([`Kin`]): an owner's message is instructions, amending the mandate, so a
@@ -101,7 +101,7 @@ pub struct Message {
     pub call: CallId,
     /// What it says: text.
     pub words: ValueId,
-    /// Max's words it hands on verbatim, by the `max-…` labels its sender
+    /// Max's words it hands on verbatim, by the `max:…` labels its sender
     /// heard.
     pub quotes: Vec<ValueId>,
 }

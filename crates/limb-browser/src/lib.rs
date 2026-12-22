@@ -66,7 +66,7 @@ use std::time::{Duration, Instant};
 
 use harness_core::call::{Caller, Outcome, Output, Owner};
 use harness_core::fact::{Batch, Fact};
-use harness_core::id::{CallId, Digest, TaskId};
+use harness_core::id::{CallId, Digest, TaskId, canonical};
 use harness_core::limb::{self, Instruction, LimbKey, LimbRow, Moved, Offer};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::value::Bytes;
@@ -368,7 +368,8 @@ impl ToolSet for Browser {
     /// A tab's calls run in the order its program made them.
     fn line(&self, _tool: &str, input: &[u8]) -> Option<String> {
         let input: Json = serde_json::from_slice(input).ok()?;
-        Some(format!("{}/{}", self.inner.set, input["tab"].as_str()?))
+        let tab = canonical(input["tab"].as_str()?);
+        Some(format!("{}/{tab}", self.inner.set))
     }
 
     /// The browser it launched, and what its pages asked that no call has
@@ -1277,19 +1278,20 @@ impl Inner {
     /// One still opening is waited for: a script may name a tab in the same
     /// response that opens it, even before its `tab` call has started.
     fn find(&self, who: Who, name: &str) -> Result<String, String> {
+        let label = canonical(name);
+        let is = |of: &str| canonical(of) == label;
         let asked = Instant::now();
         let tabs = loop {
             let tabs = self.tabs(who);
-            let opening = (lock(&self.held).values()).any(|h| h.name == name && h.target.is_none());
+            let opening = (lock(&self.held).values()).any(|h| is(&h.name) && h.target.is_none());
             let within = if opening { COMMAND } else { STARTS };
-            if tabs.iter().any(|t| t.0 == name || t.1.starts_with(name)) || asked.elapsed() > within
-            {
+            if tabs.iter().any(|t| is(&t.0) || t.1.starts_with(name)) || asked.elapsed() > within {
                 break tabs;
             }
             thread::sleep(Duration::from_millis(50));
         };
         tabs.iter()
-            .find(|t| t.0 == name)
+            .find(|t| is(&t.0))
             .or_else(|| {
                 tabs.iter()
                     .find(|t| t.1.starts_with(name) && name.len() >= 4)
@@ -1510,7 +1512,9 @@ impl Inner {
 
     /// Whose turn it is in the tab `name`.
     fn turn(&self, name: &str) -> Arc<Mutex<()>> {
-        lock(&self.turns).entry(name.into()).or_default().clone()
+        (lock(&self.turns).entry(canonical(name)))
+            .or_default()
+            .clone()
     }
 
     /// The tabs `who` may use, by target.

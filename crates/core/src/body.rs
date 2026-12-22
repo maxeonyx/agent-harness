@@ -148,7 +148,7 @@ pub enum Figure {
 /// **Concept.** A picture on a page: the image a call's result showed the
 /// agent, kept as that result's value, so every version of the page shows
 /// what it showed when written, whatever happens to the file. The agent
-/// cites the call by its label (`![what it shows](call-3fa2c1)`), so it
+/// cites the call by its label (`![what it shows](call:3fa2c1)`), so it
 /// shows Max only what it has looked at itself; the brain keeps the
 /// citation as the value (`![…](value:<id>)`, which the body's parser
 /// reads).

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use harness_core::context::{Entry, EntryId, Rendered, Role};
 use harness_core::delivery::Content;
-use harness_core::id::{Digest, LimbId, TaskId, Timestamp, ValueId};
+use harness_core::id::{Digest, LimbId, TaskId, Timestamp, ValueId, WORDS, canonical};
 use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
 use harness_core::outside::Source;
 use harness_core::resource::{Observation, ResourceKey, Version};
@@ -28,7 +28,7 @@ use harness_core::value::Bytes;
 use harness_core::words::{Place, Saying};
 use serde_json::{Value, json};
 
-use crate::open::{labelled, opener};
+use crate::open::opener;
 use crate::render::{blocks, label, text};
 
 /// The tool set's name, as roles hold it.
@@ -54,7 +54,7 @@ const TIMES: usize = 3;
 /// What the set says of itself in an agent's `system`.
 const INSTRUCTIONS: &str = "`find` searches the harness's chats: every agent's work, and Max's words in them and in other tools. \
 It lists where some words were said, newest first, with when: each chat with the entry they were last said at, and \
-Max's own words under their `max-…` labels; `max_only` narrows it to his words. `read` opens what it lists: a chat by \
+Max's own words under their `max:…` labels; `max_only` narrows it to his words. `read` opens what it lists: a chat by \
 its name or its task's id, up to an entry by that entry's id, and Max's words by their label.";
 
 /// A value's bytes, if the store has them.
@@ -106,7 +106,7 @@ they were last said at and when, and Max's own words under their labels.",
             ),
             opener(
                 CONTEXT,
-                "`max-…`, a label of Max's words: those words in full, with when he wrote them, where, and what he was answering.\n\
+                "`max:…`, a label of Max's words: those words in full, with when he wrote them, where, and what he was answering.\n\
 - `chat:NAME`, or a task's or an entry's id: that chat as text, its latest entries up to a page, and where to read on.",
             ),
         ],
@@ -393,12 +393,13 @@ pub fn find(
 pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<Bytes, String> {
     serde_json::from_slice::<Value>(input).map_err(|e| format!("invalid input: {e}"))?;
     let at = labels(input);
-    if at.iter().any(|at| labelled("max-", at)) {
+    if at.iter().any(|at| at.starts_with(WORDS)) {
         return his(state, read, local, &at);
     }
     let [at] = &at[..] else {
         return Err("name one chat, or labels of Max's words".into());
     };
+    let at = at.strip_prefix("chat:").unwrap_or(at);
     let mut others = String::new();
     let (task, head) = match (at.parse::<TaskId>(), at.parse::<EntryId>()) {
         (Ok(task), _) => {
@@ -419,7 +420,7 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
         }
         _ => {
             let mut named: Vec<_> = (state.tasks())
-                .filter(|t| t.name == *at)
+                .filter(|t| t.name == at)
                 .filter_map(|t| Some((t, t.head()?)))
                 .collect();
             named.sort_by_key(|(t, _)| t.created.seq.n);
@@ -464,27 +465,23 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
     Ok(blocks(&[text(&said), text(&shown.join("\n\n"))]))
 }
 
-/// What a call names: its `path`, without its `chat:`, or, as a context from
-/// before [`crate::open`] writes it, one thing or a list of them in `at`,
-/// which may come as the JSON text of a list.
+/// What a call names: its `path`, or, as a context from before
+/// [`crate::open`] writes it, one thing or a list of them in `at`, which may
+/// come as the JSON text of a list.
 pub(crate) fn labels(input: &[u8]) -> Vec<String> {
     let input: Value = serde_json::from_slice(input).unwrap_or_default();
     let list = |v: &Value| -> Option<Vec<String>> {
         let named = v.as_array()?.iter().filter_map(Value::as_str);
-        Some(named.map(|s| s.trim().to_owned()).collect())
+        Some(named.map(canonical).collect())
     };
     if let Some(path) = input["path"].as_str() {
-        let path = path.trim();
-        return vec![path.strip_prefix("chat:").unwrap_or(path).to_owned()];
+        return vec![canonical(path)];
     }
     let at = &input["at"];
     let written = || serde_json::from_str::<Value>(at.as_str()?).ok();
-    list(at).or_else(|| list(&written()?)).unwrap_or_else(|| {
-        at.as_str()
-            .map(|s| s.trim().to_owned())
-            .into_iter()
-            .collect()
-    })
+    list(at)
+        .or_else(|| list(&written()?))
+        .unwrap_or_else(|| at.as_str().map(canonical).into_iter().collect())
 }
 
 /// Max's words under each of `labels`, in full, after when he wrote them,

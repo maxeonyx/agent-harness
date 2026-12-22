@@ -28,7 +28,7 @@ const read = async (chat) => (await get(`/context/${chat}?after=`)).entries;
 const text = (content) => (typeof content === "string" ? content : content.map((c) => c.text ?? "").join("\n"));
 // What the chat's calls came to, in order.
 const results = async (chat) => (await read(chat)).flatMap((e) => (e.content ? JSON.parse(e.content) : []))
-  .filter((b) => b.type === "tool_result").map((b) => text(b.content).replace(/\n\[call-\w+\]$/, ""));
+  .filter((b) => b.type === "tool_result").map((b) => text(b.content).replace(/\n\[call:\w+\]$/, ""));
 const holds = async (chat) => (await get(`/value/${(await read(chat))[0].tools.value}`)).map((t) => t.name);
 let failed = false;
 function check(what, passed, said) {

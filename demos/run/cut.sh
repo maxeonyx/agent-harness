@@ -16,7 +16,7 @@ mkdir -p "$dir"
 program='return Array.from({ length: 3000 }, (_, i) => ({ row: i, text: "the text of row " + i }));'
 chat=$(drive chat chat "$PWD/$dir" "tool run $(jq -nc --arg p "$program" '{program: $p}')")
 drive settle "$chat" >/dev/null
-label=$(drive log "$chat" --full | grep -oP 'It is all in `\Kcall-[0-9a-f]+' | head -1)
+label=$(drive log "$chat" --full | grep -oP 'It is all in `\Kcall:[0-9a-f]+' | head -1)
 drive say "$chat" "tool read {\"path\": \"$label\", \"offset\": 1500, \"limit\": 3}" >/dev/null
 drive settle "$chat" >/dev/null
 program="const rows = JSON.parse(await read({ path: '$label' })); return rows.filter((r) => r.row === 1234);"

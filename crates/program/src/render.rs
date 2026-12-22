@@ -6,7 +6,7 @@ use harness_core::call::{self, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Note, Rendered, Role, Root, Span};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::Author;
-use harness_core::id::{CallId, LimbId, Timestamp, ValueId};
+use harness_core::id::{CallId, LimbId, Timestamp, ValueId, WORDS};
 use harness_core::limb::{Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, Message};
 use harness_core::model_call::{Ending, Stop};
@@ -361,7 +361,7 @@ pub fn late_landed(state: &State, values: Values, name: &str, unread: &[CallId])
 
 /// How an agent names Max's words to quote them in a brief.
 pub fn label(words: ValueId) -> String {
-    format!("max-{}", &words.to_string()[..8])
+    format!("{WORDS}{}", &words.to_string()[..8])
 }
 
 /// Max's words as content blocks: his messages and answers are blocks

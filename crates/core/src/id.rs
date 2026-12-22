@@ -67,12 +67,34 @@ id!(
 );
 
 impl CallId {
-    /// How an agent names the call: `call-` and a short digest, shown with
+    /// How an agent names the call: [`CALL`] and a short digest, shown with
     /// its result, and the name of a call that runs in the background
     /// without one of its own.
     pub fn label(self) -> String {
         let digest = Digest::of(self.to_string().as_bytes()).to_string();
-        format!("call-{}", &digest[..6])
+        format!("{CALL}{}", &digest[..6])
+    }
+}
+
+/// What a call's label begins with ([`CallId::label`]).
+pub const CALL: &str = "call:";
+/// What a label of Max's words begins with: then the first digits of theirs.
+pub const WORDS: &str = "max:";
+
+/// `name`, as it was given for something of the harness's, as the harness
+/// writes it. Everything that takes a label takes it through here, so this
+/// alone knows its other forms: with `harness:` in front, as in a commit or
+/// a document, and with a dash for the colon (`call-3fa2c1`), as chats,
+/// documents and commits from before the colon have it. Any other name,
+/// `max-advocate` among them, stays as it is.
+pub fn canonical(name: &str) -> String {
+    let name = name.trim();
+    let name = name.strip_prefix("harness:").unwrap_or(name);
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    match name.split_once('-') {
+        Some(("call", digest)) if digits(digest) => format!("{CALL}{digest}"),
+        Some(("max", digest)) if digits(digest) => format!("{WORDS}{digest}"),
+        _ => name.to_owned(),
     }
 }
 id!(

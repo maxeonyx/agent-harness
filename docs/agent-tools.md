@@ -33,7 +33,7 @@ The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says
 
 The compact tools belong to the compaction design. A role still gets tool sets, and files and the shell are separate sets, so a role can work on files, and run programs, without a shell.
 
-**Names `read` opens.** `path` is a file or directory, or: `page:staged` and `page:shown` (the agent's own page, and what Max was last shown of it), `max-…` (Max's words), `call-…` (an earlier call's whole output), `chat:NAME` or a task id, `skill:NAME`, an `https://` address (our own fetch). A file with such a name is `./NAME`, and each has a mark no plausible file has: bare `page` was one, and clashed with directories called that. Each kind comes from a tool set, so an agent can open only the kinds its role gives it, and the description names only those.
+**Names `read` opens.** `path` is a file or directory, or: `page:staged` and `page:shown` (the agent's own page, and what Max was last shown of it), `max:…` (Max's words), `call:…` (an earlier call's whole output), `chat:NAME` or a task id, `skill:NAME`, an `https://` address (our own fetch). A file with such a name is `./NAME`, and each has a mark no plausible file has, a word and a colon: bare `page` was one, and clashed with directories called that. Chats, documents and commits also have a label with a dash (`call-3fa2c1`), or a name with `harness:` in front: `canonical` in `crates/core/src/id.rs` takes every form, wherever one is taken, and nothing prints those two. Each kind comes from a tool set, so an agent can open only the kinds its role gives it, and the description names only those.
 
 **Changing part of something** is a program's: it reads, replaces and writes back, or an agent with a shell scripts it there. `write` says how many lines it changed, or that it changed none, and an agent sees that whatever its program returns, since a JavaScript `replace` that finds nothing says nothing.
 
@@ -45,7 +45,7 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 
 **`chat` in `spawn`** opens a chat with Max, always in the background. It is in the definition only for an agent that already talks with him: for any other it doesn't exist, rather than being refused. Overloading a start tool once made agents resume by accident, so a fresh model tries the bare definition before it lands; if it gets `resume` wrong, `resume` becomes its own tool.
 
-**Citing a call:** a report cites `[call-…]`, in brackets, and that call's real output goes to whoever reads the report. Without the brackets a label only names the call: a fresh agent's passing mentions brought 16 KiB nobody wanted. To bring an earlier call's output across a compaction, an agent `read`s `call-…` beside the compaction, like anything else it wants to open with.
+**Citing a call:** a report cites `[call:…]`, in brackets, and that call's real output goes to whoever reads the report. Without the brackets a label only names the call: a fresh agent's passing mentions brought 16 KiB nobody wanted. To bring an earlier call's output across a compaction, an agent `read`s `call:…` beside the compaction, like anything else it wants to open with.
 
 **Bash output is cut by size alone:** up to 8 KB is shown whole.
 

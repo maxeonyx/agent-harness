@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
-use harness_core::id::Digest;
+use harness_core::id::{Digest, canonical};
 use harness_core::limb::{self, Audience, Instruction, LimbKey, LimbRow, Offer, TEXT, Tool};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
@@ -324,8 +324,8 @@ impl Config {
         let loaded = serde_json::from_slice::<Skill>(input)
             .map_err(|e| format!("invalid input: {e}"))
             .and_then(|Skill { name }| {
-                let name = name.trim();
-                let name = name.strip_prefix("skill:").unwrap_or(name).to_owned();
+                let name = canonical(&name);
+                let name = name.strip_prefix("skill:").unwrap_or(&name).to_owned();
                 if !self
                     .skills()
                     .found

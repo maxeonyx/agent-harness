@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use harness_core::call::{Call, Caller};
 use harness_core::context::EntryId;
-use harness_core::id::{CallId, LimbId, TaskId};
+use harness_core::id::{CALL, CallId, LimbId, TaskId, WORDS, canonical};
 use harness_core::limb::{Audience, TEXT, Tool, ToolSet};
 use harness_core::role::{Binding, Declared};
 use harness_core::state::State;
@@ -76,9 +76,10 @@ pub fn named<'a>(call: &'a Call, values: Values) -> &'a str {
     }
 }
 
+/// What a call's `path` names. A file's own limb reads it as written.
 pub(crate) fn path(input: &[u8]) -> Option<String> {
     let input: Value = serde_json::from_slice(input).ok()?;
-    Some(input["path"].as_str()?.trim().to_owned())
+    Some(canonical(input["path"].as_str()?))
 }
 
 /// The tool a call to `tool` in a context with `binding` runs: for a `path`,
@@ -101,13 +102,6 @@ pub fn runs(binding: &Binding, tool: &str, input: &[u8]) -> String {
         .to_owned()
 }
 
-/// Whether `path` is a label, as `call-1f0c` is of `call-`. A chat may be
-/// named `max-advocate`.
-pub(crate) fn labelled(mark: &str, path: &str) -> bool {
-    (path.strip_prefix(mark))
-        .is_some_and(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
 /// The tool that opens what `path` names, unless that is a file.
 fn kind(tool: &str, path: &str) -> Option<&'static str> {
     match (tool, path) {
@@ -115,10 +109,10 @@ fn kind(tool: &str, path: &str) -> Option<&'static str> {
         (WRITE, STAGED | SHOWN_PAGE) => Some(PAGE_WRITE),
         (EDIT, STAGED | SHOWN_PAGE) => Some(PAGE_EDIT),
         (READ, _) if path.starts_with("skill:") => Some(SKILL),
-        (READ, _) if labelled("call-", path) => Some(OUTPUT),
+        (READ, _) if path.starts_with(CALL) => Some(OUTPUT),
         (READ, _) if path.starts_with("https://") || path.starts_with("http://") => Some(FETCH),
         (READ, _)
-            if labelled("max-", path)
+            if path.starts_with(WORDS)
                 || path.starts_with("chat:")
                 || path.parse::<TaskId>().is_ok()
                 || path.parse::<EntryId>().is_ok() =>
@@ -202,12 +196,15 @@ fn one(name: &str, tools: &[(LimbId, &Tool)]) -> Tool {
         None => bare(name),
     };
     let list = format!("\n- {}", lines.join("\n- "));
-    definition["input_schema"]["properties"]["path"]["description"] =
-        Value::from(match (file, &lines[..]) {
-            (Some(_), _) => format!("A file (`./NAME` for one named as below), or:{list}"),
+    definition["input_schema"]["properties"]["path"]["description"] = Value::from(
+        match (file, &lines[..]) {
+            (Some(_), _) => format!(
+                "A file (`./NAME` for one named as below), or, with or without `harness:` in front:{list}"
+            ),
             (None, [line]) => line.clone(),
             (None, _) => format!("One of:{list}"),
-        });
+        },
+    );
     Tool {
         name: name.into(),
         definition: definition.to_string(),

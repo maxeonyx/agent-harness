@@ -92,7 +92,7 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
   const chat = start(role, where, `${words}\nsay Noted.`);
   for (const t of (await tools(chat)).filter((t) => ["read", "write", "run"].includes(t.name))) console.log(JSON.stringify(t));
   // The oldest of his words that hold it: this search is itself the newest.
-  const label = (await say(chat, tool("find", { words: words, max_only: true })))[0].match(/max-\w+/g).at(-1);
+  const label = (await say(chat, tool("find", { words: words, max_only: true })))[0].match(/max:\w+/g).at(-1);
   const [wrote, edited, page, said, other, skill, missing] = await say(
     chat,
     tool("write", { path: "page:staged", content: "# Hull\n\nBlue, blue." }),
@@ -106,12 +106,12 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
   check("write page stages it", wrote.startsWith("Staged."), wrote);
   check("a program changes part of it, and its agent is told", edited.includes("Staged: 1 line added, 1 removed."), edited);
   check("read page gives it back", page.includes("Bluey, $& all."), page);
-  check("read max-… gives Max's words", said.includes(words), said);
+  check("read max:… gives Max's words", said.includes(words), said);
   check("read chat:… gives that chat", other.includes("Noted."), other);
   check("read skill:… gives the skill", skill.length > 200, skill);
   check(files ? "read of a file gives its line" : "read of a file says it has no files",
     files ? /2\ttwo/.test(missing) : missing.includes("no file tools"), missing);
-  const call = page.match(/call-\w+/)?.[0];
+  const call = page.match(/call:\w+/)?.[0];
   if (files) {
     const [early] = await say(chat, tool("read", { path: "page:shown" }));
     check("page:shown says he has not been shown one", early.includes("has not been shown"), early);
@@ -138,13 +138,21 @@ for (const [role, where, files] of [["chat", dir, true], ["max-advocate", "-", f
     tool("read", { path: call }),
     tool("run", { program: `const page = await read({ path: "page:staged" }); await write({ path: "page:staged", content: page + "\\n\\nFrom a program." }); return [await read({ path: "page:staged" }), (await read({ path: "${call}" })).length, (await read({ path: "${label}" })).includes("Resene")];` }),
   );
-  check("read call-… gives that call's output, under the name it was called by", earlier.includes("[harness] The `read` call") && earlier.includes("Bluey, $& all."), earlier);
+  check("read call:… gives that call's output, under the name it was called by", earlier.includes("[harness] The `read` call") && earlier.includes("Bluey, $& all."), earlier);
+  // As a commit names them, and as chats from before the colon do.
+  const dashed = (name) => name.replace(":", "-");
+  const same = await say(chat, ...[`harness:${label}`, dashed(label), `harness:${call}`, dashed(call), `harness:chat:${chat}`, "harness:page:staged"].map((path) => tool("read", { path })));
+  check("each opens under its other names too", same.slice(0, 2).every((s) => s.includes(words)) && same.slice(2, 4).every((s) => s.includes("Bluey, $& all.")) &&
+    same[4].includes("Noted.") && same[5].includes("Bluey"), same.join("\n---\n"));
   check("a program reads and writes the page as text", program.includes('"# Hull\\n\\nBluey, $& all.\\n\\nFrom a program."') && program.includes("true"), program);
   if (files) {
     const [file, bare, named] = await say(chat, tool("read", { path: "page" }), tool("run", { program: 'return await read({ path: "page" });' }), tool("read", { path: "./page:staged" }));
     check("read page is the file called page", file.includes("a file called page"), file);
     check("and in a program", bare.includes("a file called page"), bare);
     check("./page:staged is a file", named.includes("cannot read"), named);
+    writeFileSync(join(dir, "call:x"), "a file called call:x");
+    const [mine, unknown] = await say(chat, tool("read", { path: "./call:x" }), tool("read", { path: "call:x" }));
+    check("./call:x is a file, and call:x is not", mine.includes("a file called call:x") && unknown.includes("labelled `call:x`"), `${mine}\n${unknown}`);
     const swap = (path, old, now) => tool("run", { program: `const text = await read({ path: "${path}" }); await write({ path: "${path}", content: text.replace("${old}", () => "${now}") });` });
     const said = await say(chat, swap("notes.txt", "two", "2"), swap("notes.txt", "a hull", "2"), swap("page:staged", "a hull", "2"),
       tool("write", { path: "new.txt", content: "one\ntwo\n" }), tool("write", { path: "new.txt", content: "two\none\n" }));

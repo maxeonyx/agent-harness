@@ -231,7 +231,7 @@ impl Device {
         // His words' label, as the chat's requests show it. The scripted
         // model reads the second message as its script; a real one, as
         // what to do.
-        let label = format!("max-{}", &blocks(said).id().to_string()[..8]);
+        let label = harness_program::render::label(blocks(said).id());
         self.message(
             session,
             &format!("tool done {{\"said\": \"{label}\"}}\nsay Done."),

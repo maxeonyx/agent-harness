@@ -48,7 +48,7 @@ pub fn tools() -> Vec<Tool> {
                 TAB,
                 TEXT,
                 "Open a tab of your own: it runs in the background, and the tab stays open for as long as it runs. \
-Its background name is the tab's name: its label (`call-…`), or the `background` name you give it. A `look` or `run` \
+Its background name is the tab's name: its label (`call:…`), or the `background` name you give it. A `look` or `run` \
 written after it in the same response finds it open. `stop` closes the tab; `pass` hands it on, still open.",
                 json!({ "url": { "type": "string", "description": "Where it opens; about:blank if absent." }, "background": { "type": "string", "description": BACKGROUND_SAYS } }),
                 &[],

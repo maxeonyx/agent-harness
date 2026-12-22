@@ -9,7 +9,7 @@
 //! compacts the caller's context once its round is over
 //! ([`harness_core::task::Compaction`]). `compact_and_report` does the same
 //! and ends the caller's turn with its report. A report that cites a call
-//! as `[call-…]` is followed by that call's recorded output ([`evidence`]).
+//! as `[call:…]` is followed by that call's recorded output ([`evidence`]).
 //! A call with the
 //! [`BACKGROUND`] option is one no round waits on: its result arrives as a
 //! message, and its owner cannot finish until it has. `wait` waits in a
@@ -23,7 +23,7 @@
 //! facts) are appended in the same batch as the `Dispatched`, so a crash leaves both or
 //! neither, and a restart never spawns twice.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub use harness_core::call::BACKGROUND;
 use harness_core::call::BACKGROUND_SAYS;
@@ -31,7 +31,7 @@ use harness_core::call::Outcome as CallOutcome;
 use harness_core::call::{Call, Caller, Owner, RUN, SUMMARY, Until, Wait};
 use harness_core::context::Rendered;
 use harness_core::delivery::Content;
-use harness_core::id::{CallId, Digest, LimbId, TaskId, Timestamp, ValueId};
+use harness_core::id::{CALL, CallId, Digest, LimbId, TaskId, Timestamp, ValueId, canonical};
 use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
 use harness_core::message::{Kin, MESSAGE};
 use harness_core::resource::{Observation, ResourceKey, Version};
@@ -98,7 +98,7 @@ A fork (`fork`) continues from this exact point of your context: it knows everyt
 and it shares your cache, so it is cheap. It works in your directory with you. \
 A resume (`resume`) continues the context of an agent you started before that has finished, with a new mandate, so a follow-up question keeps everything it learned. \
 {from_nothing}\
-Each of Max's messages, mandates and answers is labelled `max-…`: name it in `quotes` to give his words verbatim, rather than retelling them, \
+Each of Max's messages, mandates and answers is labelled `max:…`: name it in `quotes` to give his words verbatim, rather than retelling them, \
 to {fresh_or}a resume, which has not heard what he said to you since it finished.\n\n\
 A fork can itself spawn{and_start}. A spawn reports once, when its last task has finished, so \
 start separately, each in a background `spawn` of its own, the pieces of work you will act on separately.",
@@ -171,7 +171,7 @@ there, with that directory's instructions. You can move right after another comp
         );
     }
     said.push_str(
-        "\n\nEach result of a call you make ends with its label, `[call-…]`. Put that in your report, brackets and all, and the \
+        "\n\nEach result of a call you make ends with its label, `[call:…]`. Put that in your report, brackets and all, and the \
 agent it goes to gets that call's real output after your words, as the harness recorded it. So where the output itself is \
 the evidence (the log line, the command's output), cite it rather than retelling it. It can be a call of yours, or of an \
 agent you started. Without the brackets, a label only names the call.",
@@ -223,7 +223,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         "input_schema": {
             "type": "object",
             "properties": {
-                "on": { "type": "array", "items": { "type": "string" }, "description": "The work's names, or their labels (`call-…`), work you start in the same response included. Default: whatever you have running." },
+                "on": { "type": "array", "items": { "type": "string" }, "description": "The work's names, or their labels (`call:…`), work you start in the same response included. Default: whatever you have running." },
                 "all": { "type": "boolean", "description": "Until all of it has landed, not the first." },
                 "after": { "type": "string", "description": "No longer than this: `45s`, `90m`, `2h30m`, `1d`." },
                 "until": { "type": "string", "description": "No later than this time, with its offset from UTC: `2026-12-18T15:00+13:00`." }
@@ -238,7 +238,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
             "properties": {
                 "to": { "type": "string", "description": "Its name or task id, or `owner` for the agent that started you." },
                 "words": { "type": "string" },
-                "quotes": { "type": "array", "items": { "type": "string" }, "description": "Labels of Max's words (`max-…`) to hand on verbatim." }
+                "quotes": { "type": "array", "items": { "type": "string" }, "description": "Labels of Max's words (`max:…`) to hand on verbatim." }
             },
             "required": ["to", "words"]
         }
@@ -249,7 +249,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         "input_schema": {
             "type": "object",
             "properties": {
-                "call": { "type": "string", "description": "The background call's name, or its label (`call-…`)." }
+                "call": { "type": "string", "description": "The background call's name, or its label (`call:…`)." }
             },
             "required": ["call"]
         }
@@ -260,7 +260,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         "input_schema": {
             "type": "object",
             "properties": {
-                "call": { "type": "string", "description": "The background call's name, or its label (`call-…`)." },
+                "call": { "type": "string", "description": "The background call's name, or its label (`call:…`)." },
                 "why": { "type": "string", "description": "What it is for, and what its new owner should do with it." }
             },
             "required": ["call", "why"]
@@ -288,7 +288,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         tool(PASS, Some(TEXT), pass),
         crate::open::opener(
             OUTPUT,
-            "`call-…`, the label of an earlier call of yours or of an agent you started: what it returned, all of it where a `run` or a command was cut.",
+            "`call:…`, the label of an earlier call of yours or of an agent you started: what it returned, all of it where a `run` or a command was cut.",
         ),
     ];
     ToolSet {
@@ -325,7 +325,7 @@ fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
         json!({
             "type": "array",
             "items": { "type": "string" },
-            "description": format!("Labels of Max's words (`max-…`) to give {whom} verbatim.")
+            "description": format!("Labels of Max's words (`max:…`) to give {whom} verbatim.")
         })
     };
     let list = |description: String, properties: Value, required: Vec<&str>| {
@@ -673,7 +673,7 @@ pub fn attach(state: &State, values: Values, task: &Task, input: &[u8]) -> Resul
         .and_then(|c| c.iter().map(Value::as_str).collect())
         .ok_or("`calls` must be a non-empty list of labels")?;
     let mut said = Vec::new();
-    for label in labels {
+    for label in labels.into_iter().map(canonical) {
         let call = state
             .calls()
             .find(|(id, record)| {
@@ -692,7 +692,7 @@ pub fn attach(state: &State, values: Values, task: &Task, input: &[u8]) -> Resul
 }
 
 /// What follows `task`'s `report`: the output of each call of its own, or of
-/// an agent under it, whose label the report cites as `[call-…]` and
+/// an agent under it, whose label the report cites as `[call:…]` and
 /// `brought` lacks, headed by what it was, its text cut to [`ATTACHED`]. Past [`EVIDENCE`]
 /// the rest are left to their labels, which the reader can `read`.
 pub fn evidence(
@@ -702,16 +702,23 @@ pub fn evidence(
     report: &str,
     brought: &[CallId],
 ) -> (Vec<CallId>, Vec<String>) {
-    let labels: BTreeSet<&str> = (report.match_indices("[call-"))
-        .filter_map(|(at, _)| report[at + 1..].split(']').next())
-        .collect();
+    // Each label it cites, with where it first does.
+    let mut labels = BTreeMap::new();
+    for (at, _) in report.match_indices('[') {
+        if let Some((cited, _)) = report[at + 1..].split_once(']')
+            && let label = canonical(cited)
+            && label.starts_with(CALL)
+        {
+            labels.entry(label).or_insert(at);
+        }
+    }
     if labels.is_empty() {
         return Default::default();
     }
     let mut named: Vec<(usize, CallId)> = (state.calls())
         .filter(|(id, record)| record.outcome().is_some() && !brought.contains(id))
         .filter(|(id, _)| under(state, *id, task))
-        .filter_map(|(id, _)| Some((report.find(labels.get(&*id.label())?)?, id)))
+        .filter_map(|(id, _)| Some((*labels.get(&id.label())?, id)))
         .collect();
     named.sort_unstable();
     let (mut calls, mut said, mut size) = (Vec::new(), Vec::new(), 0);
@@ -894,11 +901,12 @@ fn not_running(state: &State, owner: &Task, name: &str) -> String {
 }
 
 /// Whether the background call `call` goes by `name`: its own, its label
-/// (`call-…`, as a call moved to the background is named), or the label of
+/// (`call:…`, as a call moved to the background is named), or the label of
 /// the call that started it.
 fn goes_by(call: CallId, caller: &Caller, name: &str) -> bool {
-    call.label() == name
-        || matches!(caller, Caller::Background { name: n, from, .. } if n == name || from.label() == name)
+    let label = canonical(name);
+    call.label() == label
+        || matches!(caller, Caller::Background { name: n, from, .. } if n == name || from.label() == label)
 }
 
 /// The newest of `owner`'s running background calls that goes by `name`.
@@ -1650,6 +1658,7 @@ at a time, `run` in the `background` a program that waits, such as `await wait({
 /// the mandates he gave, his answers, what briefs and messages quoted, and
 /// what he said in other tools.
 pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, String> {
+    let label = canonical(label);
     let words = state.deliveries().flat_map(|d| match &d.delivery.content {
         Content::Words(words) => vec![*words],
         Content::Message(message) => message.quotes.clone(),

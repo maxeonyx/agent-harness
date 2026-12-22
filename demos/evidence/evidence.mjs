@@ -50,7 +50,7 @@ async function forked(chat, name, calls, end) {
   for (const until = Date.now() + 180_000; labels.length < calls.length && Date.now() < until;) {
     await new Promise((r) => setTimeout(r, 300));
     fork = Object.values((await get("/view")).rows).map((r) => r.Task).find((t) => t?.name === name)?.id;
-    if (fork) labels = (await results(fork)).slice(-calls.length).map((r) => r.match(/\[(call-\w+)\]$/)?.[1]).filter(Boolean);
+    if (fork) labels = (await results(fork)).slice(-calls.length).map((r) => r.match(/\[(call:\w+)\]$/)?.[1]).filter(Boolean);
   }
   drive("say", fork, end(labels));
   for (const until = Date.now() + 180_000; Date.now() < until;) {
@@ -82,7 +82,7 @@ if (old) {
   check("a chat from the build before still attaches", got.includes("It worked.") && got.includes("marker-42"), got);
 }
 const chat = start();
-const one = await forked(chat, "one", [command], ([label]) => `say It worked: [${label}], and not [call-000000].`);
+const one = await forked(chat, "one", [command], ([label]) => `say It worked: [${label}], and not [call:000000].`);
 console.log(`\n${one}\n`);
 check("the report's words come first, then the call's output", one.indexOf("It worked") < one.indexOf("marker-42"), one);
 check("once", one.split("marker-42").length === 2, one);

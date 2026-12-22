@@ -2,7 +2,7 @@
 # The advocate reads Max's words across chats with the `history` set. Max
 # tells a chat what the boat's hull should be; a max-advocate, in a chat
 # of its own, is asked what he would say about painting it blue. Watch its
-# `find` list his words under their `max-…` label, with when and the chat
+# `find` list his words under their `max:…` label, with when and the chat
 # he said them to, then its `read` show that chat as text, and its
 # answer quote him by label. Each transcript prints as it ends; the brain
 # stays up.
