@@ -529,6 +529,8 @@ fn work(state: &State, legs: &Legs) -> Value {
         .map(|(w, record)| {
             json!({
                 "call": w.call.to_string(),
+                // The tool use that started it, which names its row in the log.
+                "use": tool_use(state, w.call).map(|u| u.0.clone()),
                 "name": record.and_then(|r| match &r.call.caller {
                     Caller::Background { name, .. } => Some(name),
                     _ => None,
