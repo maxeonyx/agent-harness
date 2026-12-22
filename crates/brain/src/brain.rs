@@ -293,7 +293,7 @@ impl Brain {
         Passed { decider, opening }: Passed,
         seeding: Seeding,
         face: Face,
-        client: Client,
+        client: Arc<Client>,
         models: roles::Models,
         Inbox { events, inbox }: Inbox,
         feed: Feed,
@@ -307,7 +307,7 @@ impl Brain {
             decider,
             seeding,
             face,
-            client: Arc::new(client),
+            client,
             events,
             inbox,
             programs: HashMap::new(),
@@ -1174,6 +1174,11 @@ impl Brain {
             .task;
         let at = self.decider.next();
         let mut batch = Batch::default();
+        // It would be the same unusable request each time.
+        let unusable = match &finished {
+            Err(e @ harness_provider::Error::Request(_)) => Some(e.to_string()),
+            _ => None,
+        };
         let Finished {
             ending,
             value,
@@ -1210,6 +1215,9 @@ impl Brain {
             },
         ));
         self.append(batch);
+        if let Some(why) = unusable {
+            self.fail_task(task, why);
+        }
     }
 
     /// A call for each tool use of a response, with its input's bytes: of the

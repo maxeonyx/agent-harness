@@ -167,8 +167,8 @@ pub struct Live {
     /// It survives the harness's own turns (a compaction before the cache
     /// expires), so the task keeps its place in his queue through them.
     pub owed_since: Option<Timestamp>,
-    /// Requests that failed in a row; the brain's policy gives up at some
-    /// count ([`Drain::Fail`]). The account's limit is not a failure.
+    /// Requests that failed in a row, which the brain's policy waits longer
+    /// after. The account's limit is not a failure.
     pub failures: u32,
     /// In records from before only, when Max could park a task
     /// ([`Pause::Park`]): it had been asked to park, by this delivery of

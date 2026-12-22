@@ -413,10 +413,13 @@ float smin(float f, vec3 b) {
   return min(f, d) - h * h * K * .25;
 }
 vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1. - a); }
-// Signed distance, in atlas pixels, at q in a cell's pixels.
+// Signed distance, in atlas pixels, at q in a cell's pixels: past the cell's
+// edge, the edge's plus how far past it. An icon on a ball springing out of
+// nothing is smaller than a pixel, so its edge's alone would be inside a
+// pixel of its ink everywhere, and fill the blob's whole box with it.
 float sdf(float cell, vec2 q) {
-  q = clamp(q, .5, CELL - .5);
-  return texture(atlas, (vec2(mod(cell, COLS), floor(cell / COLS)) * CELL + q) / atlasSize).r;
+  vec2 e = clamp(q, .5, CELL - .5);
+  return texture(atlas, (vec2(mod(cell, COLS), floor(cell / COLS)) * CELL + e) / atlasSize).r + distance(q, e);
 }
 vec4 disk(vec4 c, vec3 src, float age, float unit) {
   if (age < 0.) return c;
