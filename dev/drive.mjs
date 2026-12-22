@@ -2,7 +2,7 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N]
+//   node dev/drive.mjs up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
@@ -51,7 +51,10 @@
 // change one while it runs. `--browser SET=REACH`, repeatable, is the
 // brain's: a browser tool set of its limb; so are `--offer SET=CONFIG`,
 // any other set, `--limbs DIR`, the harness-limb its limb runs, and
-// `--seed-every N`, how often it keeps a seed of its state. `--cap FIVE_HOUR/WEEK` is the brain's: how full
+// `--seed-every N`, how often it keeps a seed of its state. `--candidate`
+// starts it as a relaunch does: it serves, then opens once its gate has
+// passed, linking its build as `build` beside its database and the one
+// linked before as `previous`. `--cap FIVE_HOUR/WEEK` is the brain's: how full
 // the plan's windows may get before every task waits.
 //
 // Every command fails, printing the lines, on trouble in the brain's log
@@ -284,7 +287,11 @@ async function up(brain, args) {
     for (let at; (at = args.indexOf(repeated)) >= 0;) flags.push(...args.splice(at, 2));
   const stored = flag("--build", "a build's directory")[1] ?? (process.env.HARNESS_BUILD ? path.resolve(process.env.HARNESS_BUILD) : undefined);
   const roles = flag("--roles", "a directory")[1] ?? path.join(stored ?? repo, "roles");
-  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N]");
+  // As a relaunch starts it: it opens once the gate has passed, after it
+  // serves, and links itself as `build` beside its database.
+  const candidate = args.indexOf("--candidate");
+  if (candidate >= 0) flags.push(...args.splice(candidate, 1));
+  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]");
   const model = args[0] ?? "scripted";
   // The page is served from disk only for this clone's own build.
   const build = stored

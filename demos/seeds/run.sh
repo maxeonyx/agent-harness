@@ -23,6 +23,8 @@
 # 6. `harness-brain --audit`, beside the brain as it goes on committing,
 #    says its state is what its records give. With the seed's row made to
 #    claim a record its file doesn't hold, it says what differs, and fails.
+#    Of a copy whose newest record can't be read, it says that the record is
+#    skipped, which is not a difference, and fails in another way.
 # 7. The newest seed's file is damaged: the gate says so and passes, folding every
 #    record, where a relaunch would otherwise be refused for a cache.
 # 8. The disk is full as the first of two commands ends, and the brain is
@@ -147,6 +149,17 @@ audit | tee "$at/audit"
 grep -q "^equal: the seed at " "$at/audit" || fail "the audit found a difference, or compared nothing"
 drive settle "$chat" >/dev/null
 echo "records $from to $(head) committed meanwhile"
+copy=$PWD/$at/copy
+mkdir "$copy"
+python3 -c 'import sqlite3, sys
+sqlite3.connect(sys.argv[1]).execute("VACUUM INTO ?", sys.argv[2:])
+db = sqlite3.connect(sys.argv[2])
+db.execute("UPDATE record SET record = json_set(record, \"$.what\", json(\"{\\\"Unheard\\\":1}\")) WHERE replica = (SELECT replica FROM meta) AND n = (SELECT max(n) FROM record WHERE replica = (SELECT replica FROM meta))")
+db.commit()' "$at/brain.sqlite" "$copy/brain.sqlite"
+cp -r "$seeds" "$copy/"
+exit=0
+"$(cat "$at/bin")/harness-brain" --audit "$copy/brain.sqlite" | tee "$at/audit" || exit=$?
+[[ $exit == 2 ]] && grep -q "^skipped: " "$at/audit" || fail "the audit exits $exit on a record it skips"
 python3 -c 'import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.execute("UPDATE seed SET n = ?", sys.argv[2:])

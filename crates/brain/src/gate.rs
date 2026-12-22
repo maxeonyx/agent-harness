@@ -160,50 +160,93 @@ fn fold(
 ) -> Result<(schema::Brain<Store>, Result<(), Vec<String>>), Vec<String>> {
     let store = Store::read(db).map_err(|e| vec![format!("the database opens: {e}")])?;
     let (decider, opened) = open(store, how).map_err(|why| vec![why])?;
-    let whys = wrong(&opened);
+    let mut whys = differing(&opened);
+    whys.extend(skipped(&opened));
     let skipped = if whys.is_empty() { Ok(()) } else { Err(whys) };
     Ok((decider, skipped))
+}
+
+/// What an audit found, and what the process that ran it exits with.
+pub struct Audited {
+    pub said: String,
+    pub exit: i32,
 }
 
 /// Whether the state the live brain at `db` holds has drifted from its
 /// records: what its newest seed, which it wrote from that state, and the
 /// records since give, against folding every record. Reads the database as
-/// it is at one moment, and writes nothing. If they are equal, what it
-/// compared; otherwise why not, or why it could compare nothing.
-pub fn audit(db: &Path) -> Result<String, Vec<String>> {
-    let store = Store::read(db).map_err(|e| vec![format!("the database opens: {e}")])?;
-    let (_, opened) = open(store, Open::Refold).map_err(|why| vec![why])?;
-    let whys = wrong(&opened);
-    match opened.seed {
-        _ if !whys.is_empty() => Err(whys.iter().map(|why| format!("not equal: {why}")).collect()),
-        Some(n) => Ok(format!(
-            "equal: the seed at {n} and the records after it give the state all {} records give",
-            opened.folded
-        )),
-        None => Err(vec![format!(
-            "compared nothing: {} has no seed of this build's fold that loads, {}",
-            db.display(),
-            own_fold()
-        )]),
+/// it is at one moment, and writes nothing. The brain's `--help` says what
+/// each finding means.
+pub fn audit(db: &Path) -> Result<Audited, String> {
+    let own = own_fold().to_string();
+    let nothing = |why| Audited {
+        said: format!("compared nothing: {why}"),
+        exit: 1,
+    };
+    // The brain that writes this database's seeds now runs the build linked.
+    if let Some(linked) = crate::linked_fold(db, "build")?
+        && linked != own
+    {
+        let build = db.with_file_name("build");
+        return Ok(nothing(format!(
+            "{} keys its seeds by {linked}, and this build by {own}: run its --audit",
+            build.display()
+        )));
     }
+    let store = Store::read(db).map_err(|e| format!("the database opens: {e}"))?;
+    let (_, opened) = open(store, Open::Refold)?;
+    let mut said: Vec<String> = (differing(&opened).iter())
+        .map(|why| format!("not equal: {why}"))
+        .collect();
+    let drifted = !said.is_empty();
+    if let Some(why) = skipped(&opened) {
+        said.push(format!("skipped: {why}"));
+    }
+    Ok(match opened.seed {
+        _ if drifted => Audited {
+            said: said.join("\n"),
+            exit: 1,
+        },
+        None => nothing(format!(
+            "{} has no seed of this build's fold that loads, {own}",
+            db.display()
+        )),
+        Some(n) if said.is_empty() => Audited {
+            said: format!(
+                "equal: the seed at {n} and the records after it give the state all {} records give",
+                opened.folded
+            ),
+            exit: 0,
+        },
+        Some(n) => Audited {
+            said: format!(
+                "{}. The seed at {n} and the records after it give the state the others give",
+                said.join("\n")
+            ),
+            exit: 2,
+        },
+    })
 }
 
-/// What is wrong with how a decider opened, a line each.
-fn wrong(opened: &Opened<Refusal>) -> Vec<String> {
-    let (seeds, skipped): (Vec<_>, Vec<_>) = (opened.divergences.iter())
-        .filter(|d| !matches!(d.why, Diverged::Unloaded(_)))
-        .partition(|d| matches!(d.why, Diverged::Seed(_)));
-    let mut whys: Vec<String> = (seeds.iter())
+/// How opening from a seed gives another state than folding every record, a
+/// line for each seed that does.
+fn differing(opened: &Opened<Refusal>) -> Vec<String> {
+    (opened.divergences.iter())
+        .filter(|d| matches!(d.why, Diverged::Seed(_)))
         .map(|d| format!("the seed at {}: {}", d.at, d.why))
-        .collect();
-    if let [first, rest @ ..] = skipped.as_slice() {
-        let why = format!("it skips the record at {}: {}", first.at, first.why);
-        whys.push(match rest.len() {
-            0 => why,
-            more => format!("{why}, and {more} after it"),
-        });
-    }
-    whys
+        .collect()
+}
+
+/// The first record this build skips, if it skips any, in fold order.
+fn skipped(opened: &Opened<Refusal>) -> Option<String> {
+    let mut skipped = (opened.divergences.iter())
+        .filter(|d| matches!(d.why, Diverged::Refused(_) | Diverged::Unread(_)));
+    let first = skipped.next()?;
+    let why = format!("it skips the record at {}: {}", first.at, first.why);
+    Some(match skipped.count() {
+        0 => why,
+        more => format!("{why}, and {more} after it"),
+    })
 }
 
 /// The brain of this build on `store`, opened as `how` says from the seeds

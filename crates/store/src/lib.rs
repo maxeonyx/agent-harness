@@ -50,17 +50,24 @@
 //!
 //! The newest seed is kept of the fold that runs, of the fold of the build
 //! that going back would start, if that is another, and, until the next
-//! start, of the fold that a relaunch rehearsed. The files are the only thing to delete
-//! for a brain gone back for good to a build from before them, which leaves
-//! them where they are: up to three seeds, 1.4 GB on a long-lived brain, in
-//! `DB-seeds/`.
+//! start, of the fold that a relaunch rehearsed. While the build that going
+//! back would start isn't known, every other fold's stay.
 //!
 //! `build` is the code that folded it, by its
 //! [`FoldId`](harness_core::build::FoldId), and `state` is empty. A build
 //! from before fold ids writes its own build's id there, and one from before
 //! the files the bytes in `state`; each still does if it is run again. None
-//! reads another's row and each keeps the newest of the others', so any of
-//! them opens the same database after any other.
+//! reads another's row, so any of them opens the same database after any
+//! other, from a seed of its own or by folding every record.
+//!
+//! What a build from before fold ids does to this one's seeds:
+//!
+//! - one from before the files keeps the newest row of another build's, and
+//!   leaves every file. Gone back to for good, it never deletes them: up to
+//!   three, 1.4 GB on a long-lived brain, in `DB-seeds/`, to delete by hand;
+//! - one with the files (`a138e3c8`) keeps, of the others', only the seed
+//!   keyed by the ID of the build it would go back to, so it deletes every
+//!   seed keyed by a fold, and coming forward again folds every record.
 //!
 //! # Across builds
 //!
@@ -245,7 +252,8 @@ impl Store {
     /// Make `written` the seed of the code `fold`, in place of every seed but
     /// the newest of `fold`, of `back`, what the build that going back would
     /// start keys its seeds by, and of the others, which may be what the next
-    /// build's rehearsal left. Their files are for [`Shelf::sweep`].
+    /// build's rehearsal left. With no `back`, it isn't known, and only those
+    /// of `fold` are replaced. Their files are for [`Shelf::sweep`].
     pub fn name(&self, written: &Written, fold: &str, back: Option<&str>) -> Result<(), Error> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         tx.execute(
@@ -258,7 +266,7 @@ impl Store {
     }
 
     /// Delete every seed but the newest of `fold` and of `back`, or, with no
-    /// `back`, of one other, and those whose bytes a build from before the
+    /// `back`, only those of `fold` replaced, and those whose bytes a build from before the
     /// files kept in the database. Deleting one of
     /// those takes as long as it is big, so this is for before the brain
     /// serves.
@@ -350,8 +358,9 @@ impl Store {
 fn retain(tx: &Transaction, fold: &str, back: Option<&str>, whole: bool) -> Result<(), Error> {
     tx.execute(
         "DELETE FROM seed WHERE (length(state) = 0 OR ?3) \
+         AND (build = ?1 OR ?2 IS NOT NULL) \
          AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?1) \
-         AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?2 OR (?2 IS NULL AND build != ?1)) \
+         AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?2) \
          AND (?3 OR n IS NOT (SELECT max(n) FROM seed WHERE build != ?1 AND build IS NOT ?2))",
         params![fold, back, whole],
     )?;
