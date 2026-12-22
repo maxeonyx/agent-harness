@@ -364,6 +364,7 @@ dependencies = [
  "harness-program",
  "harness-provider",
  "harness-runtime",
+ "harness-script",
  "harness-store",
  "harness-substrate",
  "libc",

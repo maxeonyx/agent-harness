@@ -30,6 +30,7 @@ pub fn set() -> ToolSet {
         definition: json!({ "type": kind, "name": name }).to_string(),
         audience: Audience::Agent,
         held: false,
+        returns: None,
     };
     let usage = Tool {
         name: USAGE.into(),
@@ -41,6 +42,7 @@ pub fn set() -> ToolSet {
         .to_string(),
         audience: Audience::Max,
         held: false,
+        returns: None,
     };
     ToolSet {
         sight: Default::default(),
@@ -77,6 +79,7 @@ pub fn usage(reading: &BTreeMap<String, Window>, at: Timestamp) -> (Vec<Bytes>, 
     let output = Output {
         model: model.id(),
         full: Some(full.id()),
+        value: None,
         observes: Vec::new(),
     };
     (vec![model, full], Outcome::Completed(output))

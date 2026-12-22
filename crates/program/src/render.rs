@@ -1324,6 +1324,7 @@ pub fn failed(said: &str) -> (Bytes, Outcome) {
     let output = Output {
         model: model.id(),
         full: None,
+        value: None,
         observes: Vec::new(),
     };
     (model, Outcome::Failed(output))

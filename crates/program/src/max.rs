@@ -125,6 +125,7 @@ fn open_chat_tool(roles: &[&Role], dir: bool) -> Tool {
         definition: definition.to_string(),
         audience: Audience::Agent,
         held: false,
+        returns: None,
     }
 }
 
@@ -146,6 +147,7 @@ fn end_tool(name: &str, description: &str) -> Tool {
         definition: definition.to_string(),
         audience: Audience::Agent,
         held: false,
+        returns: None,
     }
 }
 

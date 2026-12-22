@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use harness_core::call::{Call, Caller, Outcome, Output};
@@ -93,6 +94,9 @@ impl Inner {
                 .unwrap_or_else(|message| report.failed(&message).into());
         }
         let result = match call.tool.as_str() {
+            "read" if program(&running.call.caller) => {
+                parse(input).and_then(|i| self.give(root, i, report))
+            }
             "read" => parse(input).and_then(|i| self.read(root, i, report)),
             "write" => parse(input).and_then(|i| self.write(root, id, i, call, report)),
             "edit" => parse(input).and_then(|i| self.edit(root, i, call, report)),
@@ -114,8 +118,11 @@ impl Inner {
         // A time limit is for whoever waits on the result, and nobody waits
         // on a background call: it has none unless it sets one.
         let background = matches!(running.call.caller, Caller::Background { .. });
+        // A program's may be as long as it says, since it may itself run in
+        // the background.
+        let capped = !background && !program(&running.call.caller);
         let timeout = match (input.timeout_ms, background) {
-            (Some(ms), false) if ms > MAX_TIMEOUT => {
+            (Some(ms), false) if capped && ms > MAX_TIMEOUT => {
                 return Err(format!(
                     "`timeout_ms` is at most {MAX_TIMEOUT} for a call you wait on, and this one is {ms}; \
                      in `background` a command has no time limit unless it sets one"
@@ -132,9 +139,15 @@ impl Inner {
             .running(call)
             .map_err(|e| format!("cannot record the command: {e}"))?;
         let scope = self.scope(call, &running.call.caller, &input.command);
+        // A program sees a failure by its throw alone, and agents write
+        // `check | tail -30` in one, whose exit code is `tail`'s.
+        let line = match program(&running.call.caller) {
+            true => format!("set -o pipefail; {}", input.command),
+            false => input.command,
+        };
         let command = shell::start(
             call,
-            &input.command,
+            &line,
             root,
             &scope,
             timeout,
@@ -199,14 +212,38 @@ impl Inner {
             self.marks.ran(call);
         }
         let ended = shell::describe(&ran, running.shutting_down());
-        let (view, full) = self.shown(call, ran.output, report);
-        let output = Output {
-            model: report.text(&format!("{view}{ended}")),
-            full,
-            observes: Vec::new(),
+        let output = if program(&running.call.caller) {
+            let whole = (ran.output.whole.as_deref()).map(String::from_utf8_lossy);
+            let code = match &ran.ended {
+                Ended::Exited(status) if enough(*status) => Some(0),
+                Ended::Exited(status) => status.code(),
+                Ended::TimedOut(_) | Ended::Stopped => None,
+            };
+            let value = serde_json::json!({
+                "output": whole.as_deref().unwrap_or(&ran.output.text),
+                "exitCode": code,
+            });
+            Output {
+                model: report.text(&format!("{}{ended}", ran.output.text)),
+                full: None,
+                value: Some(report.value(value.to_string().into_bytes())),
+                observes: Vec::new(),
+            }
+        } else {
+            let (view, full) = self.shown(call, ran.output, report);
+            Output {
+                model: report.text(&format!("{view}{ended}")),
+                full,
+                value: None,
+                observes: Vec::new(),
+            }
         };
         Ok(match ran.ended {
-            Ended::Exited(status) if status.success() => Outcome::Completed(output),
+            Ended::Exited(status)
+                if status.success() || (program(&running.call.caller) && enough(status)) =>
+            {
+                Outcome::Completed(output)
+            }
             Ended::Exited(_) | Ended::TimedOut(_) => Outcome::Failed(output),
             Ended::Stopped => Outcome::Interrupted {
                 partial: Some(output),
@@ -219,18 +256,7 @@ impl Inner {
         let place = place(root, &input.path);
         let shown = &input.path;
         if place.path.is_dir() {
-            let mut names: Vec<String> = fs::read_dir(&place.path)
-                .map_err(|e| format!("cannot list {shown}: {e}"))?
-                .filter_map(|e| e.ok())
-                .map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    match e.file_type().is_ok_and(|t| t.is_dir()) {
-                        true => name + "/",
-                        false => name,
-                    }
-                })
-                .collect();
-            names.sort();
+            let names = names(&place.path).map_err(|e| format!("cannot list {shown}: {e}"))?;
             return Ok(report.completed(
                 &budgeted(names.iter().map(String::as_str), 1, false),
                 Vec::new(),
@@ -253,6 +279,7 @@ impl Inner {
             return Ok(Outcome::Completed(Output {
                 model: report.value(blocks.to_string().into_bytes()),
                 full: None,
+                value: None,
                 observes,
             }));
         }
@@ -270,6 +297,36 @@ impl Inner {
             .skip(offset - 1)
             .take(input.limit.unwrap_or(usize::MAX));
         Ok(report.completed(&budgeted(lines, offset, true), observes))
+    }
+
+    /// What a program is given by `read`: a file's text as it is, or a
+    /// directory's names.
+    fn give(&self, root: &Path, input: Read, report: &mut Report) -> Result<Outcome, String> {
+        let place = place(root, &input.path);
+        let shown = &input.path;
+        let (value, said, observes) = if place.path.is_dir() {
+            let names = names(&place.path).map_err(|e| format!("cannot list {shown}: {e}"))?;
+            let said = format!("({} names, given to its program)", names.len());
+            (serde_json::json!(names), said, Vec::new())
+        } else {
+            let bytes = fs::read(&place.path).map_err(|e| format!("cannot read {shown}: {e}"))?;
+            let version = Version::Is(Digest::of(&bytes));
+            let text = String::from_utf8(bytes)
+                .map_err(|_| format!("{shown} is not text: a program is given only text"))?;
+            let lines: Vec<&str> = (text.split_inclusive('\n'))
+                .skip(input.offset.unwrap_or(1).max(1) - 1)
+                .take(input.limit.unwrap_or(usize::MAX))
+                .collect();
+            let said = format!("({} lines, given to its program)", lines.len());
+            let observes = self.observations(&place.name, version);
+            (serde_json::json!(lines.concat()), said, observes)
+        };
+        Ok(Outcome::Completed(Output {
+            model: report.text(&said),
+            full: None,
+            value: Some(report.value(value.to_string().into_bytes())),
+            observes,
+        }))
     }
 
     fn write(
@@ -500,6 +557,33 @@ impl Inner {
             .map(|resource| Observation { resource, version })
             .collect()
     }
+}
+
+/// What is in a directory, sorted, each directory's name ending in `/`.
+fn names(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names: Vec<String> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            match e.file_type().is_ok_and(|t| t.is_dir()) {
+                true => name + "/",
+                false => name,
+            }
+        })
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Whether a pipe ended because its reader had enough, as `head` does
+/// (SIGPIPE's exit code), which only `pipefail` counts as a failure.
+fn enough(status: ExitStatus) -> bool {
+    status.code() == Some(128 + libc::SIGPIPE)
+}
+
+/// Whether a program made the call, so its result is data for that.
+fn program(caller: &Caller) -> bool {
+    matches!(caller, Caller::Program { .. })
 }
 
 /// `path` as the tools see it, relative to `root` unless absolute.

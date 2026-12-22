@@ -517,6 +517,10 @@ pub struct Instruction {
     pub fault: bool,
 }
 
+/// What a tool [returns](Tool::returns) when a program is given the text its
+/// agent would be.
+pub const TEXT: &str = "text";
+
 /// One tool of a tool set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
@@ -534,6 +538,11 @@ pub struct Tool {
     /// label ([`CallId::label`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// What it returns to a program ([`crate::call::Caller::Program`]), in
+    /// the words its agent is told it in: with it the tool is a function
+    /// there, without it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns: Option<String>,
 }
 
 /// Who may call a tool. Max's face renders his tools as controls; an

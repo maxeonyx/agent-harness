@@ -740,19 +740,48 @@ fn dir_instructions(inner: &Inner, root: &Path, branch: Option<&Branch>) -> Vec<
     instructions
 }
 
+/// The calls that were written knowing what the earlier ones of them would
+/// do, so what those observed, the later ones have seen: one response's, or
+/// one program's, by its run.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Written {
+    Response(Time),
+    Program(CallId),
+}
+
+impl Written {
+    fn of(id: CallId, caller: &Caller) -> Option<(TaskId, Written)> {
+        match caller {
+            Caller::Agent { task, .. } => Some((*task, Written::Response(id.0.at))),
+            Caller::Program { task, run } => Some((*task, Written::Program(*run))),
+            Caller::Background { .. } | Caller::Max { .. } => None,
+        }
+    }
+}
+
 /// What one task's own calls did.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Own {
-    /// The record that made its latest response's calls, which their ids
-    /// share, and what those calls have observed so far.
-    response: Time,
-    observed: Vec<Observation>,
-    /// What that response's refusals have shown, which the later ones of
-    /// it need not show again.
-    shown: Vec<Observation>,
+    /// Its latest response's calls and its latest programs', oldest first.
+    #[serde(default)]
+    written: VecDeque<Together>,
     /// When its latest commands ran, oldest first.
     commands: VecDeque<(SystemTime, SystemTime)>,
 }
+
+/// What the calls [written](Written) together have done so far.
+#[derive(Serialize, Deserialize)]
+struct Together {
+    by: Written,
+    /// What they have observed.
+    observed: Vec<Observation>,
+    /// What their refusals have shown, which later ones need not show again.
+    shown: Vec<Observation>,
+}
+
+/// Responses and programs remembered for each task: more than it runs side
+/// by side.
+const WRITTEN: usize = 16;
 
 /// Commands remembered for each task.
 const COMMANDS: usize = 50;
@@ -762,17 +791,25 @@ const COMMANDS: usize = 50;
 const COARSE: Duration = Duration::from_millis(20);
 
 impl Inner {
-    /// `call` as its caller wrote it: one response's tool uses run in the
+    /// `call` as its caller wrote it: one response's tool uses, or one
+    /// program's calls, run in the
     /// order written, so each was written knowing what the earlier ones
     /// would leave. It expects what its context knew when the response was
     /// made, updated by what those calls observed: an agent's `write` of a
     /// file after its `edit` of it in one response is not refused for it.
     fn as_written(&self, id: CallId, mut call: Call) -> Call {
-        let Caller::Agent { task, .. } = &call.caller else {
+        // Only these check what their caller has seen.
+        if !["write", "edit"].contains(&call.tool.as_str()) {
+            return call;
+        }
+        let Some((task, by)) = Written::of(id, &call.caller) else {
             return call;
         };
         let own = lock(&self.own);
-        let Some(own) = own.get(task).filter(|o| o.response == id.0.at) else {
+        let Some(own) = own
+            .get(&task)
+            .and_then(|o| o.written.iter().find(|w| w.by == by))
+        else {
             return call;
         };
         for o in &own.observed {
@@ -785,30 +822,33 @@ impl Inner {
     /// Remember what `call` did: what its outcome observed, for the later
     /// calls of its response, and when it ran, if it was a command.
     fn did(&self, id: CallId, call: &Call, outcome: &Outcome, ran: (SystemTime, SystemTime)) {
-        let Caller::Agent { task, .. } = &call.caller else {
+        let Some((task, by)) = Written::of(id, &call.caller) else {
             return;
         };
         let mut own = lock(&self.own);
-        let own = own.entry(*task).or_insert_with(|| Own {
-            response: id.0.at,
-            observed: Vec::new(),
-            shown: Vec::new(),
-            commands: VecDeque::new(),
-        });
-        if own.response != id.0.at {
-            own.response = id.0.at;
-            own.observed.clear();
-            own.shown.clear();
-        }
+        let own = own.entry(task).or_default();
+        // The latest last, so the first is the one to forget.
+        let at = own.written.iter().position(|w| w.by == by);
+        let mut together = at
+            .and_then(|at| own.written.remove(at))
+            .unwrap_or(Together {
+                by,
+                observed: Vec::new(),
+                shown: Vec::new(),
+            });
         match outcome {
             Outcome::Refused {
                 shown: Some(shown), ..
-            } => own.shown.extend(shown.observes.iter().cloned()),
+            } => together.shown.extend(shown.observes.iter().cloned()),
             outcome => {
                 if let Some(output) = outcome.output() {
-                    own.observed.extend(output.observes.iter().cloned());
+                    together.observed.extend(output.observes.iter().cloned());
                 }
             }
+        }
+        own.written.push_back(together);
+        if own.written.len() > WRITTEN {
+            own.written.pop_front();
         }
         if call.tool == "bash" {
             own.commands.push_back(ran);
@@ -826,12 +866,12 @@ impl Inner {
         caller: &Caller,
         observes: &[Observation],
     ) -> bool {
-        let Caller::Agent { task, .. } = caller else {
+        let Some((task, by)) = Written::of(id, caller) else {
             return false;
         };
         lock(&self.own)
-            .get(task)
-            .filter(|own| own.response == id.0.at)
+            .get(&task)
+            .and_then(|own| own.written.iter().find(|w| w.by == by))
             .is_some_and(|own| observes.iter().all(|o| own.shown.contains(o)))
     }
 
@@ -840,7 +880,7 @@ impl Inner {
     /// what some context has seen ([`Inner::rescan`]); a file it made that
     /// nobody has seen, it has seen as its maker.
     pub(crate) fn made_by(&self, caller: &Caller, path: &Path) -> bool {
-        let Caller::Agent { task, .. } = caller else {
+        let (Caller::Agent { task, .. } | Caller::Program { task, .. }) = caller else {
             return false;
         };
         let Ok(modified) = fs::metadata(path).and_then(|m| m.modified()) else {

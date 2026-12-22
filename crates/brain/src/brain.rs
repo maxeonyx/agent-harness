@@ -45,10 +45,11 @@ use harness_provider::{Client, Finished, LoginError, Progress, ToolUse};
 use harness_runtime::{Cancel, signals};
 use harness_store::Store;
 
-use crate::roles;
 use crate::seeding::Seeding;
+use crate::{programs, roles};
 use harness_program::meta::{self, How};
 use harness_program::policy::Resend;
+use harness_program::run::{self, RUN};
 use harness_program::{carry, history, max, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
@@ -78,6 +79,8 @@ pub enum Event {
     Roles(Result<Vec<roles::File>, String>),
     /// A record from one of Max's tabs.
     Tab(Box<Record>),
+    /// What the program of a `run` call said.
+    Program(CallId, programs::Said),
 }
 
 /// The loop's inbox, made before the brain so a face can hold its sender.
@@ -137,12 +140,14 @@ pub struct Face {
 
 /// One brain: the decider of everything its replicas say.
 pub struct Brain {
-    decider: schema::Brain<Store>,
+    pub(crate) decider: schema::Brain<Store>,
     seeding: Seeding,
     face: Face,
     client: Arc<Client>,
-    events: Sender<Event>,
+    pub(crate) events: Sender<Event>,
     inbox: Receiver<Event>,
+    /// The programs running here, by their `run` call.
+    pub(crate) programs: HashMap<CallId, programs::Running>,
     /// Each request's streamed events, for the face.
     feed: Feed,
     /// The limb the brain is, which runs the calls of its own tool sets.
@@ -299,6 +304,7 @@ impl Brain {
             client: Arc::new(client),
             events,
             inbox,
+            programs: HashMap::new(),
             feed,
             brain,
             models,
@@ -368,6 +374,7 @@ impl Brain {
             self.reap();
             self.work();
             self.ring();
+            self.run_programs();
             self.wake();
             self.check_limit();
             self.report();
@@ -386,7 +393,7 @@ impl Brain {
         }
     }
 
-    fn state(&self) -> &State {
+    pub(crate) fn state(&self) -> &State {
         self.decider.state()
     }
 
@@ -1235,6 +1242,8 @@ impl Brain {
                 history::FIND | history::CONTEXT => self.history(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 meta::WAKE => self.set_wake(id, &call),
+                // Its program is started from the record ([`Brain::run_programs`]).
+                RUN => self.fact(Fact::Call(id, CallEvent::Dispatched)),
                 _ => self.meta(id, &call),
             };
         }
@@ -1580,6 +1589,14 @@ message when it settles. {then}",
                 .state()
                 .call(id)
                 .is_some_and(|c| c.backgrounded.is_some());
+            if let Caller::Program { .. } = call.caller {
+                match meta::program_wait(self.state(), &parent, &input) {
+                    Ok(Some(wait)) => batch.facts.push(Fact::Call(id, CallEvent::Waits(wait))),
+                    Ok(None) => self.waited(id, &parent, &input, &mut batch),
+                    Err(why) => settle(id, Err(why), &mut batch),
+                }
+                return self.answer(id, batch);
+            }
             match meta::wait(self.state(), &parent, &input) {
                 Ok(_) if moved => Err(format!(
                     "You were written to before this wait began, so it moved out of your round and \
@@ -1707,6 +1724,12 @@ comes to you as a message. `stop` it to close it.",
             batch.facts.push(Fact::Call(target, CallEvent::Abandon));
             return Ok(
                 "Stopping it: its outcome comes to you as a message when it settles.".into(),
+            );
+        }
+        if state.call(target).is_some_and(|c| c.routes.is_some()) {
+            return Err(
+                "a running program calls with your tools, so it cannot be handed over: `wait` for it, or `stop` it"
+                    .into(),
             );
         }
         let (to, whom) = match state.owner(parent.id) {
@@ -1941,13 +1964,32 @@ comes to you as a message. `stop` it to close it.",
             })
             .collect();
         let model = meta::result(&results);
+        let program = (self.state().call(id))
+            .is_some_and(|c| matches!(c.call.caller, Caller::Program { .. }));
+        let value = program.then(|| {
+            let members = self.state().members(Scope::Spawn(id)).zip(&results);
+            let value = members.map(|(t, (name, said))| {
+                let outcome = match t.outcome() {
+                    Some(TaskOutcome::Failed { .. }) => "failed",
+                    Some(TaskOutcome::Abandoned { .. }) => "stopped",
+                    _ => "done",
+                };
+                serde_json::json!({
+                    "name": name,
+                    "outcome": outcome,
+                    "result": run::text(&render::blocks(said).0),
+                })
+            });
+            Bytes::from(serde_json::Value::Array(value.collect()).to_string())
+        });
         let output = Output {
             model: model.id(),
             full: None,
+            value: value.as_ref().map(Bytes::id),
             observes,
         };
         self.append(Batch {
-            values: vec![model],
+            values: [Some(model), value].into_iter().flatten().collect(),
             facts: vec![Fact::Call(
                 id,
                 CallEvent::Settled(Outcome::Completed(output)),
@@ -1958,12 +2000,26 @@ comes to you as a message. `stop` it to close it.",
     /// A wait is due to settle: with the results of what it waits on that
     /// has landed, completed, or, if its task is stopping, interrupted.
     fn settle_wait(&mut self, id: CallId) {
+        let record = self.state().call(id).expect("a wait to settle");
+        if let Caller::Program { task, .. } = record.call.caller {
+            if self.state().stopped(id) {
+                let outcome = Outcome::Interrupted { partial: None };
+                return self.fact(Fact::Call(id, CallEvent::Settled(outcome)));
+            }
+            let input = self.arguments(record.call.input);
+            let task = self.state().task(task).expect("the calling task").clone();
+            let mut batch = Batch::default();
+            self.waited(id, &task, &input, &mut batch);
+            self.append(batch);
+            return;
+        }
         let Some((model, completed)) = meta::waited(self.state(), &|v| self.value(v), id) else {
             return self.fail_call(id, "The harness lost what this wait was on.");
         };
         let output = Output {
             model: model.id(),
             full: None,
+            value: None,
             observes: Vec::new(),
         };
         let outcome = match completed {
@@ -1976,6 +2032,24 @@ comes to you as a message. `stop` it to close it.",
             values: vec![model],
             facts: vec![Fact::Call(id, CallEvent::Settled(outcome))],
         });
+    }
+
+    /// Settle a program's wait, in `batch`, with what has landed of it.
+    fn waited(&self, id: CallId, owner: &Task, input: &[u8], batch: &mut Batch) {
+        let landed = meta::program_waited(self.state(), &|v| self.value(v), owner, input);
+        let value = Bytes::from(landed.to_string());
+        let model = words("(given to its program)");
+        let output = Output {
+            model: model.id(),
+            full: None,
+            value: Some(value.id()),
+            observes: Vec::new(),
+        };
+        batch.values.extend([model, value]);
+        let outcome = Outcome::Completed(output);
+        batch
+            .facts
+            .push(Fact::Call(id, CallEvent::Settled(outcome)));
     }
 
     /// The calls a member's result carries: those of the compaction it
@@ -2043,6 +2117,9 @@ comes to you as a message. `stop` it to close it.",
     fn interrupt(&mut self, id: CallId) {
         let record = self.state().call(id).expect("a call to interrupt");
         let limb = record.limb;
+        if record.routes.is_some() && record.dispatched.is_some() {
+            return self.stopped_program(id);
+        }
         let settled = if record.dispatched.is_none() {
             Some(Outcome::Interrupted { partial: None })
         } else if limb.is_some_and(|l| self.state().connected(l).is_none()) {
@@ -2077,6 +2154,7 @@ comes to you as a message. `stop` it to close it.",
             Event::FirstByte(request) => self.first_byte(request),
             Event::Finished(request, finished) => self.finished(request, finished),
             Event::Usage(call, reading) => self.read(call, reading),
+            Event::Program(run, said) => self.program_said(run, said),
             Event::Signal(signal) => self.signal(signal),
             Event::Roles(read) => self.roles(read),
             Event::Tab(record) => {
@@ -2113,7 +2191,7 @@ comes to you as a message. `stop` it to close it.",
     /// it creates are minted from. A refusal is a bug in the brain: nothing
     /// is written and it is logged, but the brain carries on, since one bad
     /// batch must not take down every chat. False when refused.
-    fn append(&mut self, batch: Batch) -> bool {
+    pub(crate) fn append(&mut self, batch: Batch) -> bool {
         let shown: String = format!("{:?}", batch.facts).chars().take(600).collect();
         match self.say(batch) {
             Ok(()) => true,
@@ -2125,7 +2203,7 @@ comes to you as a message. `stop` it to close it.",
     }
 
     /// Say the brain's own batch, or, if the state refuses it, nothing.
-    fn say(&mut self, batch: Batch) -> Result<(), Refusal> {
+    pub(crate) fn say(&mut self, batch: Batch) -> Result<(), Refusal> {
         let started: Vec<Running> = batch.facts.iter().filter_map(starts).collect();
         for running in &started {
             self.feed.start(*running);
@@ -2293,12 +2371,12 @@ comes to you as a message. `stop` it to close it.",
     }
 
     /// A call's input as the harness's own tools read it ([`render::arguments`]).
-    fn arguments(&self, input: ValueId) -> Vec<u8> {
+    pub(crate) fn arguments(&self, input: ValueId) -> Vec<u8> {
         render::arguments(&self.value(input))
     }
 
     /// A stored value's bytes. Every value a fact names is stored.
-    fn value(&self, id: ValueId) -> Vec<u8> {
+    pub(crate) fn value(&self, id: ValueId) -> Vec<u8> {
         self.decider
             .storage()
             .value(id)
@@ -2541,6 +2619,7 @@ fn settle(id: CallId, said: Result<Bytes, String>, batch: &mut Batch) {
             let output = Output {
                 model: model.id(),
                 full: None,
+                value: None,
                 observes: Vec::new(),
             };
             (model, Outcome::Completed(output))

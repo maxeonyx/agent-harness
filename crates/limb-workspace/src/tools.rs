@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use harness_core::limb::{Audience, Branch, Tool};
+use harness_core::limb::{Audience, Branch, TEXT, Tool};
 use serde_json::json;
 
 /// Where an agent works, rendered into every root of an agent there: a
@@ -52,6 +52,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         tool(
             "bash",
+            "`{output, exitCode}`, the output whole, stdout and stderr together. An exit code other than 0 throws, with both on the error; `pipefail` is on",
             "Run a bash command in your working directory, with stdin closed and stdout and stderr merged. \
              Ends with the exit code. Output over 8 KiB is cut to its first and last lines plus the lines matching `grep`; \
              the whole of it is kept in a file the result names.",
@@ -64,6 +65,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "read",
+            "the file's text, whole and without line numbers, or the names in a directory as an array",
             "Read a file as whole numbered lines, or list a directory. Returns the lines asked for, \
              stopping before the line that would pass 64 KiB and saying the offset to read on from. \
              A PNG, JPEG, GIF or WebP image is shown as an image. To find lines in a file, search it with `bash`.",
@@ -76,6 +78,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "write",
+            TEXT,
             "Write a whole file, creating it and its directories if needed. Refused if the file has changed since you last saw it; \
              over a file you never saw, it says what it replaced.",
             json!({
@@ -86,6 +89,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "edit",
+            TEXT,
             "Replace exact text in a file: one or more replacements, applied in order, each to the text the ones before it left, \
              and written all at once or not at all. Each `old` must occur exactly once (or at least once with `all`); \
              if one does not, nothing is written, and the result names it and shows the file.",
@@ -110,7 +114,13 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
-fn tool(name: &str, description: &str, properties: serde_json::Value, required: &[&str]) -> Tool {
+fn tool(
+    name: &str,
+    returns: &str,
+    description: &str,
+    properties: serde_json::Value,
+    required: &[&str],
+) -> Tool {
     let definition = json!({
         "name": name,
         "description": description,
@@ -121,6 +131,7 @@ fn tool(name: &str, description: &str, properties: serde_json::Value, required: 
         definition: definition.to_string(),
         audience: Audience::Both,
         held: false,
+        returns: Some(returns.into()),
     }
 }
 

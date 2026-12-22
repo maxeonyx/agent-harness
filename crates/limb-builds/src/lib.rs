@@ -229,5 +229,6 @@ fn tool() -> Tool {
         definition: definition.to_string(),
         audience: Audience::Agent,
         held: false,
+        returns: None,
     }
 }

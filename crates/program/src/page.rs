@@ -12,7 +12,7 @@ use harness_core::body::Problem;
 use harness_core::call::Outcome;
 use harness_core::fact::Fact;
 use harness_core::id::{CallId, TaskId, ValueId};
-use harness_core::limb::{Audience, Tool};
+use harness_core::limb::{Audience, TEXT, Tool};
 use harness_core::page::{PageEvent, Sheet};
 use harness_core::state::State;
 use harness_core::task::Task;
@@ -389,6 +389,8 @@ pub fn tools() -> Vec<Tool> {
             definition: definition.to_string(),
             audience: Audience::Agent,
             held: false,
+            // To present it is to end the turn, which is the agent's.
+            returns: (definition["name"] != PRESENT).then(|| TEXT.into()),
         })
         .collect()
 }
