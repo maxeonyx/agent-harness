@@ -118,7 +118,6 @@
      smoothsteps, so their strength never turns a corner a reader sees as an
      edge. */
   #panel { --end: 72px; }
-  .pane:has(> .dock[hidden]) { --end: 0px; }
   /* How far above the scroll's text box the text really ends: a page's
      bottom margin and padding, and its last block's margin (sheet.css). */
   .lane:has(> .leaf:not([hidden])) { --blank: 52px; }
