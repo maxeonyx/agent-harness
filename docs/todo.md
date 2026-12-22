@@ -63,6 +63,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
   - OpenCode keeps only a slash command's expansion; one from a template no longer on disk, or built into OpenCode, is held out only where its first 120 bytes begin sends in three or more sessions (both thresholds are guesses). A template run as a `subtask` is left out whole, his argument included.
   - A message he queued and then withdrew in Claude Code isn't recorded: telling it apart takes pairing each enqueue with its delivery across lines.
   - `Place` doesn't say what a send was addressed to beyond its session, and the face's `/find` doesn't search sayings, as agents' history `find` does.
+- **A change that is undone after an agent was told of it is never told as undone.** `State::stale` says nothing of a resource back at the version the context opened with, so the agent goes on with the change. From reading, not seen; for a role, a file or a skill alike. The fix is in `crates/core`, so batch it.
 - **`Note::Stale.shown` is always empty** (`program/src/render.rs`).
 - **Web search results stay in a context whole,** which lengthens every later prompt.
 
@@ -101,6 +102,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 ## Replicas and versions (S5)
 
 - **One binary** running any mix of brain, limb and face.
+- **Refusing names that DNS could point at the harness is written and waits,** on the branch `MC-host-enforce`: merging it turns the check on. A web page Max visits can point its own name at 127.0.0.1 and then act as him (DNS rebinding), and until then the brain only logs each such name, once a launch: `harness-brain: the face would refuse "NAME", asked for "PATH": …`. Merge once Max is back from travelling and neither brain's journal names a way he really comes in (`journalctl --user -u harness-work.service | grep 'would refuse'`, and the same for `harness-home.service` at his home, which nobody at work can see). A name in it that only a script uses, asking a proxy by its HTTPS name, should ask `127.0.0.1` instead.
 - **Old sessions on old builds:** the old process finishing its work after a relaunch, with a deadline.
 - **A handover's drain waits on model requests in flight,** up to 300 s (`policy::DRAIN`), with Max's agents waiting: a request does not survive a handover, as a tool call in a limb does, until a response can be resumed or replayed by the next build.
 - **A way back after a one-way relaunch skips records and may repeat a call.** Max (31 Oct): "the repeated call is annoying, though. And it's kind of a bad property to have. We want to not repeat calls if we don't have to. You know, imagine if it was an email call. We send two." He accepted it for now ("Sending two is better than bricking"): one is refused unless run with `--one-way`. He asked whether the builds could be coordinated "using our sequence number or something" so nothing runs twice.
