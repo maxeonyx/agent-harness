@@ -36,6 +36,8 @@
 //! drop                  the stream starts, then ends early
 //! cut NAME [TEXT]       a tool use whose input stops at TEXT, not yet
 //!                       JSON, as the output limit cuts it (`max_tokens`)
+//! full [TEXT]           TEXT, then the context is full: the model stops
+//!                       because no more fits its window
 //! garble                a stream this client cannot read: a delta of a
 //!                       type it does not know
 //! ```
@@ -79,8 +81,9 @@ pub fn scripted() -> Model {
 }
 
 /// The verbs a script line may start with.
-const VERBS: [&str; 11] = [
+const VERBS: [&str; 12] = [
     "say", "tool", "long", "markdown", "vary", "error", "limit", "fail", "drop", "cut", "garble",
+    "full",
 ];
 
 /// How much of each tool result a used-up script's reply quotes.
@@ -203,6 +206,7 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
             events.tool(name, input, messages.len());
             events.end("max_tokens");
         }
+        "full" => events.text(rest, " ", "model_context_window_exceeded"),
         "garble" => {
             events.block(
                 json!({"type": "text", "text": ""}),
