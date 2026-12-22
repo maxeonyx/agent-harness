@@ -30,7 +30,7 @@
 # - a second source, swept every 4 s, whose sweep falls due while the brain
 #   is down: `Late` from its last sweep as soon as the brain is back, until
 #   the next sweep lands.
-# Free: no model is called.
+# Free: no model is called. Needs Chromium, for `drive.mjs page`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 drive() { node dev/drive.mjs "$1" --brain outside "${@:2}"; }

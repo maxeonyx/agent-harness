@@ -86,6 +86,8 @@
 // past `--budget open-map=300,open-longest=100,open-wasm=70,open-tojs=64,open-read=50`
 // (those are the defaults; `open-wasm` and `open-tojs` time the tab opening
 // on the kept rows, and those rows reaching the page's JavaScript, parsed;
+// `open-tojs` can fail with nothing wrong, when V8's first incremental mark
+// finishes inside the rows' parse: 70-89 ms against 41-46 without;
 // `open-read` the store's answer to reading the rows kept (`harness-rows`,
 // where the page keeps each row as it changes), on the settled warm page),
 // and once settled must equal a page opened fresh on the same rows. With

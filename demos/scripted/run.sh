@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
-# A test brain whose every role runs on the scripted model: no model call,
-# no cost. Its first chat runs demos/scripted/mandate.md; it prints the
-# chat's transcript and leaves the brain running for you to script more.
+# The scripted model: no model call, no cost. It lists the models on offer
+# (one call on Max's login), then starts the test brain `scripted`, whose
+# first chat runs mandate.md: a `bash` call, a fork that streams its reply a
+# word at a time, and a 60-line reply. Then Max sends a reply of only a
+# thought (`think "..." say`) and writes again: the request after the thought
+# must put its cache breakpoint on a block the API takes one on, since the
+# scripted model refuses what the API refuses
+# (crates/provider/src/contract.rs).
+#
+# It leaves the brain up for you to send the chat scripts of your own: a line
+# that starts with a verb is one response, other text is echoed. The verbs
+# are in crates/provider/src/scripted.rs, e.g.
+# `flaky 529 slow 300 say retried, then streamed slowly`.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 node dev/drive.mjs down --brain scripted --wipe

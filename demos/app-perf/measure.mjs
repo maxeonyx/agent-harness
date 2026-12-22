@@ -39,6 +39,10 @@
 // what the brain would answer to that is not counted. The brain's work while hidden is whatever
 // the home brain is doing: the run says how many Steps and Live pieces the
 // hidden page heard.
+//
+// A profile takes about 2 min, a relink 1 to 2. A phone's bytes also cross the
+// home machine's upload to Cloudflare, which no --net carries: about 22 Mbit/s,
+// 55-65 ms to connect (measured 16 Dec 2026).
 import fs from "node:fs";
 import path from "node:path";
 import { DESKTOP, evaluate, kb, launch, load, mainThread, netNamed, PHONE, quantile, tabIn as plainTab, throttled, traced as tracedIn, wait } from "./chromium.mjs";

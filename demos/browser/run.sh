@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# A chat starts a browser agent on a chore in real pages: an expense claim
-# filled in from a receipts page, left unsubmitted, its tab handed to Max.
-# It runs on the test brain `browser` (dev/drive.mjs), whose link it
-# prints. Every role runs on Sonnet at low effort (MODEL=… for another, LOGIN=DB for another login).
+# A chat hands a chore in real pages to a browser agent, on the test brain
+# `browser`: README.md says what happens. Every role runs on Sonnet at low
+# effort (MODEL=... for another, LOGIN=DB for another login).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain browser "${@:2}"; }

@@ -1,17 +1,11 @@
 # browser: a chat hands a chore in real pages to a browser agent
 
-```sh
-demos/browser/run.sh
-```
+`demos/browser/run.sh` runs on the test brain `browser` and prints its link to watch: under a minute and about ten requests on the subscription.
 
-It runs on the test brain `browser` (`dev/drive.mjs`) and prints its link to watch. It takes under a minute and about ten requests on the subscription, every role on Sonnet at low effort (`MODEL=…` for another).
+1. Max asks a chat (the `chat` role) to do his October expense claim: the receipts are a table in `site/receipts.html`, and the claim is a form in `site/claim.html` whose lines are added by a button. Only the work receipts, and don't submit it.
+2. The chat starts a `browser` agent with a brief. The agent opens a tab of its own with `tab`, under a `background` name, reads the receipts with `look`, and fills the form with a program (`run`) in one go, with no screenshots. It leaves **Submit** alone.
+3. Its tab is a running background call, so handing it on is `pass`: the agent passes the tab to the chat and finishes, and the chat, which has no browser tools, passes it to Max.
+4. The script reads the browser over DevTools as he would see it: the form filled in, and not submitted.
+5. He stops the call (`act PORT stop CALL`, the Stop button on it in the page), which closes the tab. Then he says the work is done, and the chat writes its result.
 
-What happens:
-
-1. You ask a chat (the `chat` role) to do your October expense claim: the receipts are a table in `site/receipts.html`, and the claim is a form in `site/claim.html` whose lines are added by a button. Only the work receipts, and don't submit it.
-2. The chat starts a `browser` agent with a brief. The agent opens tabs of its own with the `tab` tool, each under a `background` name. It reads the receipts with `look`, goes to the claim form in the same tab, and fills the form with a program (`run`) that clicks **Add line** and fills every field in one go, with no screenshots. It leaves **Submit** alone.
-3. Its tab is a running background call, so handing it on is `pass`. The agent passes the tab to the chat and finishes. The chat, which has no browser tools, passes it to you. It is now yours: it shows under the chat as handed to Max.
-4. The script reads the browser over DevTools as you would see it: the form filled in, and not submitted.
-5. You stop the call (`act PORT stop CALL`, the Stop button on it in the face), which closes the tab. Then you say the work is done, and the chat marks it so and writes its result.
-
-The browser is the limb's `browser` set, which launches Playwright's `chrome-headless-shell` with a profile of its own, in the set's state (`~/.local/state/harness/limbs/<limb>/browser/profile`; on a test brain, under `.drive.ignore/browser/state`). The brain's `--browser SET=REACH` says otherwise (`harness-brain --help`); Max's own Edge is reached through the Edge keeper (`demos/edge-client`).
+The browser is the limb's `browser` set, which launches Playwright's `chrome-headless-shell` with a profile of its own. The brain's `--browser SET=REACH` says otherwise (`harness-brain --help`); Max's own Edge is reached through the Edge keeper (`demos/edge-client`).

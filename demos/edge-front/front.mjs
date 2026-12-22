@@ -2,8 +2,9 @@
 // own Edge? Through the keeper installed on his PC, a client of PROFILE
 // (default Kibra's) opens a tab in the background, brings it to the front,
 // and reads the foreground window in Max's desktop session
-// before and after; then closes the tab. It raises a window only when Max
-// has been idle for 5 minutes (ANYWAY=1 to raise it regardless).
+// before and after; then closes the tab. The keeper raises the window when Max
+// has been idle 10 s, and only flashes it otherwise. The demo runs only when he
+// has been idle for 5 minutes (ANYWAY=1 to run it regardless).
 //
 //   node demos/edge-front/front.mjs [SSH-HOST]     (default winhost)
 import { spawn, execFileSync } from "node:child_process";

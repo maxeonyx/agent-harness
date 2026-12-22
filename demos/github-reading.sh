@@ -18,7 +18,7 @@
 # and sent only in the Authorization header; while the file `$bad` exists
 # the demo's token command prints `bad` instead, so the token goes bad and
 # comes back with the brain and its settings untouched. Free: no model is
-# called.
+# called. Needs a `gh` login.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 drive() { node dev/drive.mjs "$1" --brain github "${@:2}"; }

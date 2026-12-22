@@ -1,7 +1,22 @@
 #!/usr/bin/env bash
-# One limb process per machine: four chats in three directories, one
-# nested in another, all run by one `harness-limb serve`, each agent's
-# commands in a slice of its own. Scripted: no model call.
+# One limb per machine: four scripted chats in three directories, one nested
+# in another (A in a/, C in a/nested/, S and D in b/, a git repo), all run by
+# one `harness-limb serve`, each command in a systemd scope of its own
+# (harness-call-CALL.scope) inside its agent's slice (harness-TASK.slice).
+# It shows, in order:
+#
+# - the units while three commands run: one limb scope, three call scopes,
+#   three agent slices (D's spawn runs in the brain, so D has none);
+# - the limb's resident memory;
+# - S ran `setsid sleep 4242 & sleep 4243`. Max abandons S with no time to
+#   tidy: both sleeps are gone, the escaped one too, because the call's
+#   scope is stopped;
+# - A read nested/note.txt and C overwrote it: one limb keeps the file
+#   versions of every directory, so A's next request carries a notice that
+#   the file changed;
+# - the agent D spawned.
+#
+# It leaves the brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 B="--brain limbs-per-machine"

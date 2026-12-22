@@ -1,9 +1,16 @@
 #!/bin/sh
-# The composer, on a fresh test brain on the scripted model, so nothing is
-# paid for: a chat with a long draft in its box, the model pill's hint, and
-# its model menu, each as a screenshot at desktop size and the effort menu
-# on a phone. The brain stays running for you: open the link it prints,
-# and see README.md.
+# The composer, on the scripted test brain `composer`, with a long draft in
+# a chat's box. Watch, in the shots and then in the page it leaves up:
+#
+# - Attach and send are stacked at the box's right; the words wrap clear of
+#   them, and the box's scrollbar is at its own right edge.
+# - Model and effort are one pill split in two: each half fills on hover and
+#   opens a menu in the page's style (the model's says what changing it
+#   rereads).
+# - Resting the mouse on anything with a hint (the pill, send, the card's
+#   close) shows it in the page's style, not the browser's.
+# - Every close X (the card's, a file viewer's, an attachment's) is centred
+#   in its button.
 set -eu
 cd "$(dirname "$0")/../.."
 long=$(i=0; while [ $i -lt 30 ]; do printf 'Line %s of a draft long enough that the box scrolls. ' $i; i=$((i + 1)); done)

@@ -1,20 +1,7 @@
 #!/usr/bin/env bash
-# Stopping work, end to end, on real brains: Max abandons a task whose
-# background worker saves its state; Max abandons one whose process ignores
-# SIGTERM, with a deadline too short for it; Ctrl-C, once and then twice,
-# on a brain in a terminal, then once more to see it carry on; and an
-# agent that passes its background worker to Max and finishes, while the
-# worker runs on until Max stops it; and a brain run as a systemd service,
-# restarted while a command runs. After each, every process the brain
-# started is looked for, with the unit it is in.
-#
-# Every role runs on the scripted model, each mandate carrying the script
-# of the calls it asks for (MODEL=sonnet/low for real agents, who read only
-# the words). A, B and D run on test brains cancel-a, -b, -d
-# (dev/drive.mjs), which print their links. C and E own their brain's
-# process, as the point is what reaches it: C runs it in a terminal to
-# press Ctrl-C at, E as a systemd unit to restart. They serve on PORT
-# (4346 unless told).
+# Stopping work, end to end, on real brains: README.md says what each part
+# does. MODEL=sonnet/low runs real agents, who read only each mandate's
+# words. Parts C and E serve on PORT (4346 unless told).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain "cancel-$2" "${@:3}"; }

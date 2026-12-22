@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# The harness on a root task in a scratch git repo, killed -9 mid-run and
-# relaunched onto the same database, on the test brain `brain`
-# (dev/drive.mjs): it prints the link to watch. Every role runs on the
-# scripted model, from demos/brain/script.md, unless MODEL names another
-# (MODEL=sonnet/low: real agents on mandate.md).
+# The harness on a root task, killed -9 mid-run and carrying on, on the
+# test brain `brain`: README.md says what happens. MODEL=sonnet/low runs
+# real agents on mandate.md rather than the script in script.md.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain brain "${@:2}"; }

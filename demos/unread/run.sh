@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# A brain opens a database holding a record from a later build, whose fact
-# it has no word for. See README.md.
+# A brain opens a database a later build wrote to, and keeps what it can't
+# read. The test brain `unread` launches on a fresh database and stops. Then
+# a record is written as a later build would write it: the brain's next,
+# saying a fact this build has no word for. The brain launches again: every
+# build reads a record's envelope (its time, its clock, said or a receipt),
+# and one whose payload it can't parse is `Unread`: held, skipped, reported,
+# never rewritten. So going back to an earlier build opens what a later one
+# wrote, and going forward again loses nothing.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain unread "${@:2}" >/dev/null; }
