@@ -10,6 +10,7 @@ harness-confined = { path = "../confined" }
 harness-core = { path = "../core" }
 harness-limb = { path = "../limb" }
 harness-pdf = { path = "../pdf" }
+harness-program = { path = "../program" }
 harness-runtime = { path = "../runtime" }
 harness-substrate = { path = "../substrate" }
 libc = "0.2"

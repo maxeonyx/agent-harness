@@ -9,7 +9,7 @@
 //!   on first byte, and how long things get to stop.
 //! - [`meta`], [`max`], [`web`], [`history`]: the tool sets the brain implements itself,
 //!   their tools and what their calls mean.
-//! - [`open`]: `read`, `write` and `edit`, which open what each set gives.
+//! - [`open`]: `read` and `write`, which open what each set gives.
 //!
 //! **The boundary.** The crate does no I/O: no files, processes, sockets,
 //! clocks or entropy, only functions of the state, values and times it is

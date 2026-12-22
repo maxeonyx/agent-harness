@@ -91,7 +91,7 @@ drive page --timeout 90 --size 1280x900 open "$c" wait ".sheet h2" sleep 2500 \
   text "Line 5 of 60" $(m d0 "$rel") text "Line 60 of 60" sleep 500 $(m d1 "$rel") \
   >"$out" 2>&1 &
 run=$!
-wait_for '"edit-now"' && drive say "$c" "tool edit {\"path\": \"page\", \"edits\": [{\"old\": \"Paragraph 12 of the page\", \"new\": \"Paragraph 12 of the page, edited while Max read it,\"}]}
+wait_for '"edit-now"' && drive say "$c" "tool run {\"program\": \"const text = await read({ path: 'page' }); await write({ path: 'page', content: text.replace('Paragraph 12 of the page', () => 'Paragraph 12 of the page, edited while Max read it,') });\"}
 tool present {}" >/dev/null
 wait_for '"stream-now"' && drive say "$c" "slow 60 long 60" >/dev/null
 wait "$run" || { echo "FAIL: the desktop run stopped early: $(grep -m1 '^failed at' "$out")"; failed=1; }

@@ -5,8 +5,7 @@
 //! A page tool never refuses what it can draw: a body breaking the
 //! language's rules is taken and its problems are listed in the result, so
 //! the agent iterates rather than retries. It says no only when the world
-//! did: an edit whose text is not in the page, a present with nothing
-//! staged.
+//! did: a present with nothing staged.
 
 use harness_core::body::Problem;
 use harness_core::call::Outcome;
@@ -22,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::history::Local;
 use crate::meta::under;
-use crate::open::{Opened, opener};
+use crate::open::{Opened, SAME, changed, opener};
 use crate::render::{Values, blocks, text};
 
 pub use harness_core::task::PRESENT;
@@ -78,7 +77,7 @@ pub fn run(
         })
     };
     match tool {
-        PAGE_WRITE => write(state, owner, call, input, &cite),
+        PAGE_WRITE => write(state, owner, call, input, &text_of, &cite),
         PAGE_EDIT => edit(state, owner, call, input, &text_of, &cite),
         PAGE_READ => read(state, local, task, &text_of, lines),
         PRESENT => present(state, owner, call),
@@ -163,11 +162,15 @@ fn write(
     owner: TaskId,
     call: CallId,
     input: Value,
+    text_of: &dyn Fn(ValueId) -> Option<String>,
     cite: Cite,
 ) -> Result<Done, String> {
     let Write { content, .. } = parse(input)?;
     let markdown = cite(content);
-    let said = saying(&staged(state, owner, &markdown));
+    let before = (state.page(owner))
+        .and_then(|p| p.stage.as_ref())
+        .and_then(|s| s.sheet.body.and_then(text_of));
+    let said = saying(&staged(state, owner, before.as_deref(), &markdown));
     let mut values = Vec::new();
     let sheet = Sheet {
         body: Some(stash(&mut values, markdown)),
@@ -235,18 +238,30 @@ fn edit(
             }
         }
     }
-    write(state, owner, call, json!({ "content": body }), cite)
+    write(
+        state,
+        owner,
+        call,
+        json!({ "content": body }),
+        text_of,
+        cite,
+    )
 }
 
-/// What writing or editing the page says: staged, and each problem with
-/// how to write it instead.
-fn staged(state: &State, owner: TaskId, markdown: &str) -> String {
+/// What writing the page says: staged, what that changed of what was staged
+/// `before`, and each problem with how to write it instead.
+fn staged(state: &State, owner: TaskId, before: Option<&str>, markdown: &str) -> String {
     let shown = state.page(owner).is_some_and(|p| !p.versions.is_empty());
-    let mut said = String::from(match shown {
+    let mut said = match before.map(|before| changed(before, markdown)) {
+        None => "Staged.".to_owned(),
+        Some(Some(what)) => format!("Staged: {what}."),
+        Some(None) => format!("{SAME}: the page is staged as it was."),
+    };
+    said.push_str(match shown {
         true => {
-            "Staged. Max sees it when you `present` it; until then he sees the version he was last shown."
+            " Max sees it when you `present` it; until then he sees the version he was last shown."
         }
-        false => "Staged. Max sees it when you `present` it.",
+        false => " Max sees it when you `present` it.",
     });
     let (_, problems) = harness_body::body(markdown, KINDS);
     if !problems.is_empty() {
@@ -364,11 +379,13 @@ pub fn tools() -> Vec<Tool> {
         "input_schema": { "type": "object", "properties": {}, "additionalProperties": false }
     });
     vec![
-        opener(
-            PAGE_WRITE,
-            "`page`: your page for Max, staged in place of what was. `content` is the whole of it, in markdown. He sees it when you `present` it.",
-        ),
-        opener(PAGE_EDIT, "`page`: your page for Max, as staged."),
+        Tool {
+            shown: Some(SAME.into()),
+            ..opener(
+                PAGE_WRITE,
+                "`page`: your page for Max, staged in place of what was. `content` is the whole of it, in markdown. He sees it when you `present` it.",
+            )
+        },
         opener(
             PAGE_READ,
             "`page`: your page for Max as staged, and as he was last shown it if that differs.",

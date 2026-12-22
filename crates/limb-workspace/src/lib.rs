@@ -4,7 +4,7 @@
 //!
 //! **Concept.** One [`Workspace`] per limb serves every working directory
 //! its agents have ([`harness_core::limb::Workdir`]). It runs the file
-//! tools (`read`, `write`, `edit`) and the shell's `bash` (see [`tools`]),
+//! tools (`read`, `write`) and the shell's `bash` (see [`tools`]),
 //! which are two sets, since a role may hold the files alone, and one
 //! [`Workspace`], since a command changes files. They run as [`harness_core::call::Call`]s, each in its caller's
 //! directory (the row's `dir`), and its files are resources of kind `file`,
@@ -953,7 +953,7 @@ impl Inner {
     /// order written, so each was written knowing what the earlier ones
     /// would leave. It expects what its context knew when the response was
     /// made, updated by what those calls observed: an agent's `write` of a
-    /// file after its `edit` of it in one response is not refused for it.
+    /// file after another of it in one response is not refused for it.
     fn as_written(&self, id: CallId, mut call: Call) -> Call {
         // A read asks nothing of what its caller has seen.
         if call.tool == "read" {

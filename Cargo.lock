@@ -690,6 +690,7 @@ dependencies = [
  "harness-core",
  "harness-limb",
  "harness-pdf",
+ "harness-program",
  "harness-runtime",
  "harness-substrate",
  "libc",

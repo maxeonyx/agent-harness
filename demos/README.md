@@ -29,7 +29,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 
 | Demo | What it shows | Time |
 |---|---|---|
-| open (`node demos/open/open.mjs`) | one `read`, `write` and `edit` for files, pages, chats, skills, calls and the web | 2 min |
+| open (`node demos/open/open.mjs`) | one `read` and one `write` for files, pages, chats, skills, calls and the web | 2 min |
 | shell (`node demos/shell/shell.mjs`) | an orchestrator works on files with no `bash`, and starts an engineer that has it | 2 min |
 | run | one program calling tools and an agent, through two brain crashes, each command run once | 20 s |
 | run (`demos/run/cut.sh`) | a `run` result too long for the context, and reading the rest of it | 10 s |
@@ -79,7 +79,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | one-scroll | the chat and its page as one scroll, measured each frame | 8 min |
 | log-crash | an entry that can't be drawn costs only itself | 2 min |
 | context-range | a chat's context read by entry range | 1 min |
-| pages | a chat writes a page, presents it, edits it and presents it again | 1 min |
+| pages | a chat writes a page, presents it, changes it and presents it again | 1 min |
 | page-headings | a page's headings and bold, in two themes | 1 min |
 | page-bottom | a page stays below its chat's last entry, and still while Max reads it | 2 min |
 | themes | every theme held to the design's bars, with pictures | 4 min |

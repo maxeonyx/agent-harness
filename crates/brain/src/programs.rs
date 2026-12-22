@@ -434,6 +434,9 @@ impl Brain {
                 whole = Some(said + &words(&all));
             }
             view.push_str(&words(&shown));
+            if let Some(calls) = view.strip_prefix(run::NOTHING) {
+                view = calls.trim_start().to_owned();
+            }
         }
         let mut content = vec![render::text(&view)];
         content.extend(shown::pictures(&self.program_pictures(record)));

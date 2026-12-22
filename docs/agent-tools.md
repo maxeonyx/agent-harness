@@ -12,6 +12,7 @@ The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says
 - **Broad tools go only where they're needed:** "An orchestrator agent doesn't need Bash. It has access to other agents that then have Bash" (12 Nov 2026).
 - **`wait` gives what the call would have:** "I don't see why wait on any tool call shouldn't work the same as that tool call" (8 Dec 2026).
 - **Old tools don't linger:** "We don't want to keep around old tool code versions forever, this might mean we have to force rebuild" (12 Aug 2026).
+- **No `edit`:** "edit is kind of pointless. We only need write for the JS case. And as we see, if you have bash, you don't need anything else except for meta tools like spawn or wait" (23 Dec 2026).
 - **`present` stays:** "There's a page that's shown to me, and there's an in-progress page."
 - **A report cites a call** rather than calling a tool: "I don't get why there's a tool called attach."
 
@@ -20,7 +21,7 @@ The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says
 | Tool | What it does |
 |---|---|
 | `read` | Opens anything with a name (below) |
-| `write`, `edit` | A file, or the agent's page |
+| `write` | A file, or the agent's page, whole |
 | `find` | Searches what was said |
 | `bash` | Runs a command |
 | `run` | Runs a JavaScript program that calls the agent's other tools |
@@ -33,6 +34,8 @@ The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says
 The compact tools belong to the compaction design. A role still gets tool sets, and files and the shell are separate sets, so a role can work on files, and run programs, without a shell.
 
 **Names `read` opens.** `path` is a file or directory, or: `page` (the agent's own), `max-…` (Max's words), `call-…` (an earlier call's whole output), `chat:NAME` or a task id, `skill:NAME`, an `https://` address (our own fetch). A file called `page` is `./page`. Each kind comes from a tool set, so an agent can open only the kinds its role gives it, and the description names only those.
+
+**Changing part of something** is a program's: it reads, replaces and writes back, or an agent with a shell scripts it there. `write` says how many lines it changed, or that it changed none, and an agent sees that whatever its program returns, since a JavaScript `replace` that finds nothing says nothing.
 
 **A PDF**, a file or on the web, opens as its pages, which `offset` and `limit` count: each as its text and then a picture, since the text has the figures exactly and the picture has the layout, the drawings and what was scanned. That is about 3,000 tokens a page (4,000 for a dense one, December 2026), so one `read` shows 10. A program gets every page's text and no picture. `crates/pdf` does it for both readers, in a confined process (`crates/confined`), rather than sending the provider's own `document` block: a page the provider refuses would be refused again on every later request of that context.
 

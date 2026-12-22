@@ -53,7 +53,7 @@ const start = (role, words) => {
   return chat;
 };
 const bash = (command, more = {}) => tool("bash", { command, ...more });
-const files = ["edit", "read", "run", "write"];
+const files = ["read", "run", "write"];
 
 const dir = join(at, "dir");
 drive("down", "--wipe");

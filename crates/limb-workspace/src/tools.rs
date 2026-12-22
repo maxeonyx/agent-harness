@@ -6,6 +6,7 @@ use std::path::Path;
 
 use harness_core::call::BACKGROUND_SAYS;
 use harness_core::limb::{Audience, Branch, TEXT, Tool};
+use harness_program::open::SAME;
 use serde_json::json;
 
 /// Where an agent works, rendered into every root of an agent there: a
@@ -34,10 +35,8 @@ In a program, `read` gives a file's whole text, however long, so a program can s
 
 This directory is shared: forks of your context and other agents may work in it too. \
 When a file you have read changes, you are told at your next turn. \
-An `edit` lands whenever each `old` matches, since that is the text it changes. \
-A `write` is refused, with no effect, if the file has changed since you last saw it through `read`, `write` or `edit`, unless your own calls changed it; \
-the refusal shows the file as it is now, which counts as reading it. \
-To change several places in a file, give one `edit` several replacements: they land together or not at all.
+A `write` is refused, with no effect, if the file has changed since you last saw it through `read` or `write`, unless your own calls changed it; \
+the refusal shows the file as it is now, which counts as reading it.
 
 `AGENTS.md` files below this directory apply to the work inside their own directory: read one before working there.";
 
@@ -52,7 +51,7 @@ a name or pattern also matches other agents' processes.
 `bash` output up to 16 KiB is shown whole. Longer output is cut to a view: its first and last 30 lines, with markers naming the lines each gap hides, and its longest lines shortened; binary output is not shown. \
 When anything is cut, the view ends by naming a file that holds the whole output: `read` that file, or search it with `bash`, rather than running the command again. \
 `bash` takes an optional `grep` pattern: lines matching it in the middle are shown too, with a little context, and a cut line keeps the part around its match; name what you look for (errors, a test's name) when the output may be long. \
-To find lines in files, search them with `bash`; to change a file, use `edit` rather than scripting it.";
+To find lines in files, search them with `bash`.";
 
 /// The shell's tool.
 pub fn bash() -> Tool {
@@ -89,41 +88,26 @@ pub fn files() -> Vec<Tool> {
             }),
             &["path"],
         ),
-        tool(
-            "write",
-            TEXT,
-            "Write a whole file, creating it and its directories if needed. Refused if the file has changed since you last saw it; \
-             over a file you never saw, it says what it replaced.",
-            json!({
-                "path": { "type": "string" },
-                "content": { "type": "string" }
-            }),
-            &["path", "content"],
-        ),
-        tool(
-            "edit",
-            TEXT,
-            "Replace exact text in a file: one or more replacements, applied in order, each to the text the ones before it left, \
-             and written all at once or not at all. Each `old` must occur exactly once (or at least once with `all`); \
-             if one does not, nothing is written, and the result names it and shows the file.",
-            json!({
-                "path": { "type": "string" },
-                "edits": {
-                    "type": "array",
-                    "description": "The replacements, in order. One is `[{\"old\": ..., \"new\": ...}]`.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "old": { "type": "string", "description": "The exact text to replace, including whitespace." },
-                            "new": { "type": "string" },
-                            "all": { "type": "boolean", "description": "Replace every occurrence." }
-                        },
-                        "required": ["old", "new"]
-                    }
-                }
-            }),
-            &["path", "edits"],
-        ),
+        Tool {
+            shown: Some(SAME.into()),
+            ..tool(
+                "write",
+                TEXT,
+                "Write a whole file, creating it and its directories if needed, and say what that changed. \
+                 Refused if the file has changed since you last saw it.",
+                json!({
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                }),
+                &["path", "content"],
+            )
+        },
+        // No new context holds it, and it runs for those that do.
+        Tool {
+            audience: Audience::Max,
+            returns: None,
+            ..tool("edit", "", "", json!({}), &[])
+        },
     ]
 }
 

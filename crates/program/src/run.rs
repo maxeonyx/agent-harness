@@ -11,6 +11,7 @@ use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
 use crate::meta::background_field;
+use crate::open::WRITE;
 use crate::render::Values;
 
 /// How many calls one program may make.
@@ -19,6 +20,10 @@ pub const CALLS: usize = 1000;
 /// How much of what it says its context is shown, in bytes.
 const SHOWN: usize = 16 << 10;
 
+/// What one that returned and printed nothing says, unless its calls' words
+/// follow.
+pub const NOTHING: &str = "(it returned nothing and printed nothing: `return` what you want back)";
+
 /// How far back from a cut a line's end is looked for, in bytes.
 const LINE: usize = 2 << 10;
 
@@ -26,11 +31,21 @@ const LINE: usize = 2 << 10;
 /// where its parts allow.
 const WIDTH: usize = 160;
 
+/// How a program changes part of what `write` writes. A string in place of
+/// the function would have its `$&` and `$1` expanded.
+const PART: &str = "To change part of a file or your page, put back what you read: \
+`await write({ path, content: text.replace(\"the old words\", () => \"the new\") })`. \
+It is the function that keeps a `$` as written.\n\n";
+
 /// The tool, for a context that has `tools`: those that say what they
 /// [return](Tool::returns) are its programs' functions.
 pub fn tool<'a>(tools: impl Iterator<Item = &'a Tool>) -> Tool {
     let (mut data, mut texts, mut act) = (String::new(), Vec::new(), Vec::new());
+    let mut part = "";
     for tool in tools {
+        if tool.name == WRITE {
+            part = PART;
+        }
         if tool.shown.is_some() {
             act.push(format!("`{}`", tool.name));
         }
@@ -59,7 +74,7 @@ To read files whole, call `read` for each in one response instead.\n\n\
 Each function takes its tool's arguments as one object, without `summary` or `background`, and is awaited: \
 `const text = await read({{ path }})`. Calls you start together, as with `Promise.all`, run at the same time. \
 They give:{data}\n\n\
-{act}A call that fails throws, and what the program doesn't catch ends it, stops its other calls and tells you what had run. \
+{part}{act}A call that fails throws, and what the program doesn't catch ends it, stops its other calls and tells you what had run. \
 It has nothing but these functions and the language: no modules, timers or clock. It survives a restart of the harness, \
 so in `background` it can wait for days."
     );
@@ -165,9 +180,7 @@ fn whole(
     }
     match ended {
         Ok(Value::Null) if !said.is_empty() => {}
-        Ok(Value::Null) => {
-            said.push_str("(it returned nothing and printed nothing: `return` what you want back)")
-        }
+        Ok(Value::Null) => said.push_str(NOTHING),
         Ok(Value::String(text)) => said.push_str(text),
         Ok(value) => said.push_str(&laid(value)),
         Err(why) => {

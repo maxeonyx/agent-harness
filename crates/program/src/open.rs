@@ -1,4 +1,4 @@
-//! `read`, `write` and `edit`: one tool for one idea, whatever its `path`
+//! `read` and `write`: one tool for one idea, whatever its `path`
 //! names. What opens each kind of thing is a tool of its own set ([`KINDS`]),
 //! on its own limb: a file is the workspace's, the agent's page the `max`
 //! set's, a chat `history`'s, a skill the config's, an earlier call's output
@@ -12,7 +12,7 @@
 //! then a file's, as in any program. A root from before this declares each
 //! tool by itself, and its calls run as they are named.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use harness_core::call::{Call, Caller};
 use harness_core::context::EntryId;
@@ -31,7 +31,7 @@ use crate::render::{Values, blocks, carried, text};
 use crate::web::FETCH;
 
 const READ: &str = "read";
-const WRITE: &str = "write";
+pub(crate) const WRITE: &str = "write";
 const EDIT: &str = "edit";
 /// The config set's, which a limb runs.
 const SKILL: &str = "skill";
@@ -39,7 +39,8 @@ const SKILL: &str = "skill";
 /// The page, as a `path` names it.
 pub const PAGE: &str = "page";
 
-/// Each tool that opens one kind of thing, and the tool an agent calls for it.
+/// Each tool that opens one kind of thing, and the tool an agent calls for
+/// it. No new context holds the two that edit, which run for those that do.
 const KINDS: [(&str, &str); 10] = [
     (READ, READ),
     (PAGE_READ, READ),
@@ -132,8 +133,8 @@ pub fn unrouted(binding: &Binding, tool: &str, input: &[u8]) -> String {
     }
 }
 
-/// The tool of a set that opens one kind of thing for `read`, `write` or
-/// `edit`: `line` is what that tool's `path` says of it.
+/// The tool of a set that opens one kind of thing for `read` or `write`:
+/// `line` is what that tool's `path` says of it.
 pub fn opener(name: &str, line: &str) -> Tool {
     Tool {
         name: name.into(),
@@ -150,12 +151,12 @@ pub fn opener(name: &str, line: &str) -> Tool {
     }
 }
 
-/// What a root declares of the tools `sets` offer: each by itself, but one
-/// tool for all that open something.
+/// What a root declares of the tools `sets` offer agents: each by itself, but
+/// one tool for all that open something.
 pub fn declared(sets: &[(LimbId, &ToolSet)]) -> Vec<Declared> {
     let mut found: Vec<(&str, Vec<(LimbId, &Tool)>)> = Vec::new();
     for (limb, set) in sets {
-        for tool in &set.tools {
+        for tool in (set.tools.iter()).filter(|t| t.audience != Audience::Max) {
             let name = whole(&tool.name);
             let opens = KINDS.iter().any(|(kind, _)| *kind == tool.name);
             match found.iter_mut().find(|(n, _)| opens && *n == name) {
@@ -208,8 +209,33 @@ fn one(name: &str, tools: &[(LimbId, &Tool)]) -> Tool {
             Some(returns) if returns != TEXT => format!("{returns}; for anything else, its text"),
             _ => TEXT.into(),
         }),
-        shown: None,
+        shown: tools.iter().find_map(|(_, t)| t.shown.clone()),
     }
+}
+
+/// How the words of a `write` that changed nothing begin. A program is not
+/// told that the text it meant to replace was not there, so its agent is.
+pub const SAME: &str = "Nothing changed";
+
+/// What writing `new` over `old` changed, in lines: `None` for nothing.
+pub fn changed(old: &str, new: &str) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let mut lines: BTreeMap<&str, i64> = BTreeMap::new();
+    new.split_inclusive('\n')
+        .for_each(|l| *lines.entry(l).or_default() += 1);
+    old.split_inclusive('\n')
+        .for_each(|l| *lines.entry(l).or_default() -= 1);
+    let added: i64 = lines.values().filter(|n| **n > 0).sum();
+    let removed: i64 = -lines.values().filter(|n| **n < 0).sum::<i64>();
+    let s = |n: i64| if n == 1 { "" } else { "s" };
+    Some(match (added, removed) {
+        (0, 0) => "the same lines in another order".into(),
+        (n, 0) => format!("{n} line{} added", s(n)),
+        (0, n) => format!("{n} line{} removed", s(n)),
+        (n, m) => format!("{n} line{} added, {m} removed", s(n)),
+    })
 }
 
 /// `name`'s definition where it opens no file.
@@ -219,23 +245,6 @@ fn bare(name: &str) -> Value {
             "Write the whole of something.",
             json!({ "content": { "type": "string" } }),
             json!(["path", "content"]),
-        ),
-        EDIT => (
-            "Replace exact text: one or more replacements, applied in order, all or none. Each `old` must occur \
-exactly once, or at least once with `all`.",
-            json!({ "edits": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "old": { "type": "string" },
-                        "new": { "type": "string" },
-                        "all": { "type": "boolean", "description": "Replace every occurrence." }
-                    },
-                    "required": ["old", "new"]
-                }
-            } }),
-            json!(["path", "edits"]),
         ),
         _ => (
             "Open something and read it. Long text stops at 64 KiB, saying the offset to read on from.",

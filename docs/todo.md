@@ -90,7 +90,9 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
   - Unproven on Edge 158: a screenshot of a background tab, whether the Allow dialog takes keyboard focus from his dictation, and clicking it while the PC is locked.
   - To look at in the first real test there: whether a page's question stays on his screen, for him to answer, when the harness's connection closes (`leave` in `crates/limb-browser/src/lib.rs`). No test here has a visible window.
   - To retire on his home PC: the `HarnessEdge` task, its `%LOCALAPPDATA%\harness-edge` profile and `harness-edge-tunnel.service`.
-- **From 6 Jan 2027, delete the browser's old tools:** `browser` and `page`, served only for contexts begun before 23 Dec. `crates/limb-browser/src/script.rs`, with `BROWSER`, `PAGE` and `before()` in `tools.rs`, and then `harness-script` as a dependency of that crate if nothing else uses it.
+- **From 6 Jan 2027, delete what only contexts from before 24 Dec use:**
+  - The browser's `browser` and `page`: `crates/limb-browser/src/script.rs`, with `BROWSER`, `PAGE` and `before()` in `tools.rs`, and then `harness-script` as a dependency of that crate if nothing else uses it.
+  - `edit`: in `crates/limb-workspace/src/tools.rs` and `files.rs` (with what its `lib.rs` says of it), and `EDIT` and `PAGE_EDIT` in `crates/program/src/open.rs` and `page.rs`.
 - **Browser limb.** A tab doesn't survive a limb that crashes (it does one that moves onto a new build), and its Chromium is left running with no limb; no downloads or live output; a child can't use a tab passed to its parent.
 - **MCP client and plugins.** No runtime for either.
 - **`AGENTS.md` above the working directory.** A context gets only its own directory's; his OpenCode fork reads up to the git superproject's root ([opencode-fork.md](opencode-fork.md)).

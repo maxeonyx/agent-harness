@@ -14,6 +14,7 @@ use harness_core::live::Live;
 use harness_core::resource::{Change, Observation, Version};
 use harness_core::value::Bytes;
 use harness_pdf::{Pages, Part};
+use harness_program::open::{SAME, changed};
 use regex::Regex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -393,7 +394,7 @@ impl Inner {
         if current == target {
             // Writing what is already there changes nothing, so a rerun of a
             // write that landed completes rather than being refused.
-            let said = format!("{path} already has this content.");
+            let said = format!("{SAME}: {path} is as it was.");
             return Ok(report.completed(&said, self.observations(&place.name, target)));
         }
         let seen = self.seen(&place, call);
@@ -408,17 +409,17 @@ impl Inner {
         replace(&place.path, input.content.as_bytes())
             .map_err(|e| format!("cannot write {}: {e}", input.path))?;
         self.changed(report, &place.name, target);
-        let lines = input.content.lines().count();
+        let before = before.as_deref().map(String::from_utf8_lossy);
+        let what = changed(before.as_deref().unwrap_or_default(), &input.content);
+        let what = what.unwrap_or_else(|| "it is empty".into());
         // Over a file the caller never saw, a collision shows at once.
         let said = match before {
-            Some(before) if seen.is_none() && !mine => {
-                let old = String::from_utf8_lossy(&before).lines().count();
-                let s = if old == 1 { "" } else { "s" };
-                format!(
-                    "Wrote {path} ({lines} lines), replacing a file of {old} line{s} you had not seen."
-                )
-            }
-            _ => format!("Wrote {path} ({lines} lines)."),
+            None => format!("Wrote {path}, a new file: {what}."),
+            Some(before) if seen.is_none() && !mine => format!(
+                "Wrote {path}: {what}. You had not seen what was there ({} lines).",
+                before.lines().count()
+            ),
+            Some(_) => format!("Wrote {path}: {what}."),
         };
         Ok(report.completed(&said, self.observations(&place.name, target)))
     }
