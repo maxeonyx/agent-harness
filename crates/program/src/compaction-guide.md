@@ -4,7 +4,7 @@ Bring plenty. Compacting is for leaving behind what you don't need, not for goin
 
 **Tidy up first.** You'll never know better than now what everything here is for. If something will need cleaning up eventually, do it now: delete experiments and keep what they taught you, delete files that are finished with, unclear or would mislead whoever finds them, stop what you started and no longer need, commit what's done. Only what's yours. A fork knows all you know, so it can do this for you.
 
-**Then compact, with every call beside it whose result you want to open with.** Use calls for anything whose exact wording or present state matters, rather than retelling it: the files you're about to work on, {page}a skill you're working under, the state of a repo or a job, an earlier output (`attach`). They run first, here, with the tools you have now.
+**Then compact, with every call beside it whose result you want to open with.** Use calls for anything whose exact wording or present state matters, rather than retelling it: the files you're about to work on, {page}a skill you're working under, the state of a repo or a job, an earlier output (`read` its `call-…`). They run first, here, with the tools you have now.
 
 {words} What has he asked for that isn't finished? How does he want it? What did he settle, and what did he later change? Leave what's answered, what he's moved past, and what was only how that day felt. They're evidence of what he wanted then, not rules.{left}
 

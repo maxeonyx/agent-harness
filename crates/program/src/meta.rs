@@ -8,10 +8,9 @@
 //! to pack for a compaction ([`crate::carry::guide`]); with a note, it
 //! compacts the caller's context once its round is over
 //! ([`harness_core::task::Compaction`]). `compact_and_report` does the same
-//! and ends the caller's turn with its report. `attach`
-//! gives back the recorded outputs of calls the caller names, so a
-//! compaction carries them and a report is followed by them. `background` makes a named call
-//! to one of the caller's other tools, or a `spawn`, that no round waits on:
+//! and ends the caller's turn with its report. A report that names a call
+//! by its label is followed by that call's recorded output ([`evidence`]).
+//! `background` makes a named call to one of the caller's other tools, or a `spawn`, that no round waits on:
 //! its result arrives as a message, and its owner cannot finish until it
 //! has. `wait` waits in a round on some of that work, and its output is
 //! their results, or, naming none, for words ([`harness_core::call::Wait`]).
@@ -24,6 +23,8 @@
 //! facts), and those of the [`crate::max`] set's `open_chat`, are appended
 //! in the same batch as the `Dispatched`, so a crash leaves both or
 //! neither, and a restart never spawns twice.
+
+use std::collections::BTreeSet;
 
 use harness_core::call::Outcome as CallOutcome;
 use harness_core::call::{Call, Caller, Owner, RUN, Until, Wait};
@@ -53,14 +54,17 @@ pub const BACKGROUND: &str = "background";
 pub const WAIT: &str = "wait";
 pub const STOP: &str = "stop";
 pub const PASS: &str = "pass";
+/// What a context from before [`evidence`] declares to do the same.
 pub const ATTACH: &str = "attach";
 pub const WAKE: &str = "wake";
 /// What `read` runs for a call's label ([`crate::open::output`]).
 pub const OUTPUT: &str = "output";
 
-/// The most of one attached call's text that is shown: about what a cut
-/// tool output shows.
+/// The most of one call's text that a report brings: about what a cut tool
+/// output shows.
 const ATTACHED: usize = 16 * 1024;
+/// The most that all the calls a report names bring.
+const EVIDENCE: usize = 4 * ATTACHED;
 
 /// The tool set's name, as roles hold it.
 pub const SET: &str = "meta";
@@ -140,12 +144,10 @@ there, with that directory's instructions. You can move right after another comp
         );
     }
     said.push_str(
-        "\n\nEach result of a call you make ends with its label, such as `[call-3fa2c1]`. `attach` gives back the outputs of the \
-calls you name by label, exactly as the harness recorded them, so whoever reads your work sees the real output (the \
-log line, the command's output) rather than your retelling of it. Attach alongside `compact_and_report`, or alone \
-right before a report you end your turn with, and the outputs follow your report to whoever reads it; attach \
-alongside `compact_and_continue` to keep them in your compacted context. You can attach your own calls, and the calls your agents attached to their \
-results.",
+        "\n\nEach result of a call you make ends with its label, `[call-…]`. Name a label in your report, and the agent it goes \
+to gets that call's real output after your words, as the harness recorded it. So where the output itself is the \
+evidence (the log line, the command's output), name its label rather than retelling it. It can be a call of yours, or \
+of an agent you started.",
     );
     said.push_str(
         "\n\n`background` runs one of your other tools, or a `spawn`, without waiting for it, under a `name` you give \
@@ -190,17 +192,6 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
                 "carry": carry,
                 "report": { "type": "string", "description": "Your report: what the reader (Max, or the agent that started you) needs to know. It is your last message; they never see what you carried." }
             }
-        }
-    });
-    let attach = json!({
-        "name": ATTACH,
-        "description": "Show the real outputs of calls you name, as the harness recorded them: alongside `compact_and_report` or right before your report, they reach whoever reads your report; alongside `compact_and_continue`, they stay in your compacted context.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "calls": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "The calls' labels, such as `call-3fa2c1`, from the end of each one's result." }
-            },
-            "required": ["calls"]
         }
     });
     let background = json!({
@@ -286,7 +277,6 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
         ),
         tool(COMPACT_AND_CONTINUE, None, compact_and_continue),
         tool(COMPACT_AND_REPORT, None, compact_and_report),
-        tool(ATTACH, None, attach),
         tool(BACKGROUND, None, background),
         tool(
             WAIT,
@@ -649,6 +639,49 @@ pub fn attach(state: &State, values: Values, task: &Task, input: &[u8]) -> Resul
     Ok(blocks(&said))
 }
 
+/// What follows `task`'s `report`: the output of each call of its own, or of
+/// an agent under it, that the report names by its label and `brought` lacks,
+/// headed by what it was, its text cut to [`ATTACHED`]. Past [`EVIDENCE`]
+/// the rest are left to their labels, which the reader can `read`.
+pub fn evidence(
+    state: &State,
+    values: Values,
+    task: TaskId,
+    report: &str,
+    brought: &[CallId],
+) -> (Vec<CallId>, Vec<String>) {
+    let labels: BTreeSet<&str> = (report.match_indices("call-"))
+        .map(|(at, mark)| {
+            let rest = &report[at + mark.len()..];
+            let end = rest.find(|c: char| !c.is_ascii_hexdigit());
+            &report[at..at + mark.len() + end.unwrap_or(rest.len())]
+        })
+        .collect();
+    if labels.is_empty() {
+        return Default::default();
+    }
+    let mut named: Vec<(usize, CallId)> = (state.calls())
+        .filter(|(id, record)| record.outcome().is_some() && !brought.contains(id))
+        .filter(|(id, _)| under(state, *id, task))
+        .filter_map(|(id, _)| Some((report.find(labels.get(&*id.label())?)?, id)))
+        .collect();
+    named.sort_unstable();
+    let (mut calls, mut said, mut size) = (Vec::new(), Vec::new(), 0);
+    for (_, call) in named {
+        let blocks = cut(carried(state, values, "Its", call), &call.label());
+        size += blocks.iter().map(String::len).sum::<usize>();
+        if size > EVIDENCE && !calls.is_empty() {
+            said.push(text(
+                "[harness] The other calls it names are too much to bring here: `read` their labels.",
+            ));
+            break;
+        }
+        calls.push(call);
+        said.extend(blocks);
+    }
+    (calls, said)
+}
+
 /// Whether `call` is owned by `task` or by an agent under it.
 pub(crate) fn under(state: &State, call: CallId, task: TaskId) -> bool {
     let mut owner = state.call_owner(call);
@@ -661,7 +694,7 @@ pub(crate) fn under(state: &State, call: CallId, task: TaskId) -> bool {
     false
 }
 
-/// An attached call's blocks with their text cut to [`ATTACHED`]: its head
+/// A call's blocks with their text cut to [`ATTACHED`]: its head
 /// and its tail, which names the file holding a cut tool output.
 fn cut(said: Vec<String>, label: &str) -> Vec<String> {
     let mut left = ATTACHED;
