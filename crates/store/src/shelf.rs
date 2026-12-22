@@ -31,7 +31,7 @@ pub struct Shelf {
 pub struct Written {
     /// The record it is the state as of.
     pub n: u64,
-    pub(crate) id: ValueId,
+    pub id: ValueId,
 }
 
 impl Shelf {
@@ -66,8 +66,8 @@ impl Shelf {
             .map_err(|e| Error::Seed(writing, e))
     }
 
-    /// Delete every file here but those of the seeds `named`, until `stop`
-    /// is set.
+    /// Delete every file here but those of the seeds `named`, and one a
+    /// process still writes, until `stop` is set.
     pub fn sweep(&self, named: &BTreeSet<ValueId>, stop: &AtomicBool) -> Result<(), Error> {
         let failed = |e| Error::Seed(self.dir.clone(), e);
         let files = match std::fs::read_dir(&self.dir) {
@@ -81,7 +81,11 @@ impl Shelf {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            if !(file.file_name().to_str()).is_some_and(|name| named.contains(name)) {
+            let kept = |name: &str| match name.strip_prefix("writing-") {
+                Some(process) => Path::new("/proc").join(process).exists(),
+                None => named.contains(name),
+            };
+            if !file.file_name().to_str().is_some_and(kept) {
                 std::fs::remove_file(file.path()).map_err(|e| Error::Seed(file.path(), e))?;
             }
         }

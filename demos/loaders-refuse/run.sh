@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The loaders refuse what does not exist, and a check needs no model (2.3
-# in docs/dev-loop.md). A scripted brain runs once, so its database knows
-# its limbs and what they offer, and goes down. Then, with the network off
+# The loaders refuse what does not exist, and a check needs no model. A
+# scripted brain runs once, so its database knows its limbs and what they
+# offer, and goes down. Then, with the network off
 # (`unshare -rn`: a namespace with only a loopback, which is down):
 #   1. `harness-brain --check DB --pathways fold,decide,serve` folds the
 #      database, decides and serves it, and asks no model;

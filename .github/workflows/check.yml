@@ -39,12 +39,12 @@ jobs:
         run: |
           cargo build --locked --release --workspace --bins --example act \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.json"
-          # The layout of dev/build's store: bin/ and roles/.
+          # The layout of dev/build's store: bin/, roles/ and dev/.
           build=$RUNNER_TEMP/build
           mkdir -p "$build/bin"
           jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' "$RUNNER_TEMP/cargo.json" \
             | xargs -I{} cp {} "$build/bin/"
-          git archive HEAD roles | tar -x -C "$build"
+          git archive HEAD roles dev | tar -x -C "$build"
           short=${GITHUB_SHA:0:12}
           built=$("$build/bin/harness-brain" --version)
           [ "$built" = "harness-brain $short" ] || { echo "::error::the build says it is $built, not harness-brain $short"; exit 1; }

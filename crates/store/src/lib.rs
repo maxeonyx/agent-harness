@@ -48,10 +48,11 @@
 //! no record waits for a seed's writer, and a seed costs the records one
 //! more commit of a row.
 //!
-//! The newest seed is kept of the fold that runs, and of the fold of the
-//! build that going back would start, if that is another. The files are the only thing to delete
+//! The newest seed is kept of the fold that runs, of the fold of the build
+//! that going back would start, if that is another, and, until the next
+//! start, of the fold that a relaunch rehearsed. The files are the only thing to delete
 //! for a brain gone back for good to a build from before them, which leaves
-//! them where they are: up to two seeds, 800 MB on a long-lived brain, in
+//! them where they are: up to three seeds, 1.4 GB on a long-lived brain, in
 //! `DB-seeds/`.
 //!
 //! `build` is the code that folded it, by its
@@ -82,9 +83,7 @@
 //! file (a face reading value bytes, the `sqlite3` shell) never blocks the
 //! writer. Two others may write, each holding the lock for no more than a
 //! row: the login, where a brain keeps it in its own file, and a relaunch's
-//! rehearsal, which opens the live brain's file with [`Store::open`], to
-//! see that the tables are there, then only reads as it copies it
-//! ([`Store::copy_to`]).
+//! rehearsal, which names the seed the next build left ([`Store::name`]).
 //!
 //! [`Storage::commit`] outwaits what passes: a full disk, whichever of the
 //! database's files finds it so, or another process holding the lock. A replica can do nothing it cannot
@@ -244,9 +243,9 @@ impl Store {
     }
 
     /// Make `written` the seed of the code `fold`, in place of every seed but
-    /// the newest of `fold` and of `back`, what the build that going back
-    /// would start keys its seeds by, or, with none, of one other. Their
-    /// files are for [`Shelf::sweep`].
+    /// the newest of `fold`, of `back`, what the build that going back would
+    /// start keys its seeds by, and of the others, which may be what the next
+    /// build's rehearsal left. Their files are for [`Shelf::sweep`].
     pub fn name(&self, written: &Written, fold: &str, back: Option<&str>) -> Result<(), Error> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         tx.execute(
@@ -258,8 +257,9 @@ impl Store {
         Ok(())
     }
 
-    /// Delete every seed [`Store::name`] would, and those whose bytes a
-    /// build from before the files kept in the database. Deleting one of
+    /// Delete every seed but the newest of `fold` and of `back`, or, with no
+    /// `back`, of one other, and those whose bytes a build from before the
+    /// files kept in the database. Deleting one of
     /// those takes as long as it is big, so this is for before the brain
     /// serves.
     pub fn tidy(&self, fold: &str, back: Option<&str>) -> Result<(), Error> {
@@ -267,6 +267,26 @@ impl Store {
         retain(&tx, fold, back, true)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Whether a seed of `fold` is named.
+    pub fn seeded(&self, fold: &str) -> Result<bool, Error> {
+        Ok(self.newest_row(fold)?.is_some())
+    }
+
+    /// The record and file of the newest seed of `fold`.
+    fn newest_row(&self, fold: &str) -> Result<Option<(u64, ValueId)>, Error> {
+        // A file only ever opened read-only by builds with seeds has none.
+        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
+        if (self.db.query_row(table, [], |_| Ok(())).optional()?).is_none() {
+            return Ok(None);
+        }
+        let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
+        (self.db)
+            .query_row(newest, [fold], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+            .map(|(n, id)| Ok((n, digest(id)?)))
+            .transpose()
     }
 
     /// Every seed's file, as its row names it.
@@ -283,13 +303,6 @@ impl Store {
     /// The replica whose records this is.
     pub fn replica(&self) -> ReplicaId {
         self.replica
-    }
-
-    /// Copy the store as it is now to a new file at `path`: one consistent
-    /// snapshot, while the writer goes on.
-    pub fn copy_to(&self, path: &Path) -> Result<(), Error> {
-        self.db.execute("VACUUM INTO ?", [path.to_string_lossy()])?;
-        Ok(())
     }
 
     /// The bytes named `id`, if they are stored.
@@ -332,12 +345,14 @@ impl Store {
 }
 
 /// Delete the rows of the seeds that [`Store::name`] says are replaced,
-/// leaving one that holds a seed's bytes unless `whole`.
+/// leaving one that holds a seed's bytes, or, if `whole`, those that
+/// [`Store::tidy`] does.
 fn retain(tx: &Transaction, fold: &str, back: Option<&str>, whole: bool) -> Result<(), Error> {
     tx.execute(
         "DELETE FROM seed WHERE (length(state) = 0 OR ?3) \
          AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?1) \
-         AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?2 OR (?2 IS NULL AND build != ?1))",
+         AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?2 OR (?2 IS NULL AND build != ?1)) \
+         AND (?3 OR n IS NOT (SELECT max(n) FROM seed WHERE build != ?1 AND build IS NOT ?2))",
         params![fold, back, whole],
     )?;
     Ok(())
@@ -491,25 +506,9 @@ impl Store {
 
 impl Seeds<Harness> for Store {
     fn newest(&self, fold: &str) -> Result<Option<Seed>, Error> {
-        // A file only ever opened read-only by builds with seeds has none.
-        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
-        if self
-            .db
-            .query_row(table, [], |_| Ok(()))
-            .optional()?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
-        let Some((n, id)) = self
-            .db
-            .query_row(newest, [fold], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?
-        else {
+        let Some((n, id)) = self.newest_row(fold)? else {
             return Ok(None);
         };
-        let id = digest(id)?;
         let bytes = self.shelf().read(id)?;
         Ok(bytes.map(|bytes| Seed { n, bytes }))
     }

@@ -1,9 +1,9 @@
 //! The gate: whether this build works on a database, shown without writing
 //! to it or acting on anything ([`Pathway::GATE`], in order).
 //!
-//! - **Fold**: every record folds, and none is skipped; at a rehearsal,
-//!   opening from a seed gives what folding every record gives
-//!   ([`Open::Refold`]).
+//! - **Fold**: every record folds, and none is skipped; with no seed of
+//!   this build's fold, a rehearsal also checks that opening from one gives
+//!   what folding every record gives ([`Open::Refold`]).
 //! - **Decide**: what its launch would say first ([`Opening`]) is computed
 //!   and accepted by the state, and on the state it would leave, the to-do
 //!   list and the face's view are derived, none of them panicking.
@@ -26,9 +26,10 @@
 //! Sonnet, which takes the same request parameters, so a test brain's
 //! sessions are checked as a real model would read them.
 //!
-//! The rehearsal runs it on a copy of the live database
-//! (`harness-brain --check`); a [`Start::Candidate`] runs it on the live
-//! database, and launches on what it folded and bound once it passes.
+//! The rehearsal runs all of it beside the running brain
+//! (`harness-brain --check`). A [`Start::Candidate`], minutes later, runs
+//! what opening takes ([`Pathway::OPENING`]), since every agent waits for
+//! it, and launches on what it folded and bound once it passes.
 //!
 //! [`Start::Candidate`]: harness_core::build::Start::Candidate
 

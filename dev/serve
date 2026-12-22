@@ -19,13 +19,13 @@
 #   tool does, with the running build's own `builds` set: HEAD must be
 #   pushed and contain all of main, since it is resolved in the machine's
 #   builder clone, ~/.local/share/agent-harness/source, after a fetch, and
-#   its build taken from the store. It rehearses the new build on a
-#   copy, the brain drains (its requests in flight get up to five
+#   its build taken from the store. It rehearses the new build beside
+#   the brain, the brain drains (its requests in flight get up to five
 #   minutes), the new build starts as a candidate on the same database
 #   with the same flags, and it waits until the build has opened and run
 #   3 minutes, or has gone back to the build before. With no flags it
 #   keeps the ones the brain runs with; with flags, the new build runs
-#   with PORT and those instead, once its gate on the copy has passed with
+#   with PORT and those instead, once its rehearsal has passed with
 #   them, and the unit's restarts run them once it has opened.
 #
 # ~/.local/share/agent-harness/NAME/build links to the build a restart of
@@ -41,17 +41,13 @@
 # Reaching a brain through Cloudflare's
 # tunnel and Access, from a phone: demos/deploy/README.md.
 #
-# --follow CHAT makes the brain follow green main: it starts the brain as
-# above if its unit doesn't run (if it does, it relaunches nothing), then
-# installs the user timer harness-NAME-follow.timer, which runs
-# dev/follow NAME PORT every 2 minutes, in harness.slice at the lowest
-# CPU and IO priority, waking CHAT, the loop's holder in this brain. It
-# copies dev/follow to ~/.local/share/agent-harness/NAME/follow, so the
-# timer runs no clone's copy: run it again after changing dev/follow.
-# What it deployed and why it held: dev/follow's top comment. To remove it:
+# --follow CHAT makes the brain follow main: it starts the brain as above
+# if its unit doesn't run (if it does, it relaunches nothing), then installs
+# the user timer harness-NAME-follow.timer, which runs the running build's
+# dev/follow NAME PORT every minute, in harness.slice at the lowest CPU and
+# IO priority, waking CHAT, the loop's holder in this brain. To remove it:
 #   systemctl --user disable --now harness-NAME-follow.timer
-#   rm ~/.config/systemd/user/harness-NAME-follow.{timer,service} \
-#      ~/.local/share/agent-harness/NAME/follow
+#   rm ~/.config/systemd/user/harness-NAME-follow.{timer,service}
 set -euo pipefail
 
 die() { echo "dev/serve: $*" >&2; exit 1; }
@@ -73,38 +69,37 @@ cd "$repo"
 unit=harness-$name.service
 home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness
 
-# The follower's units, running a copy of dev/follow.
+# The follower's units, running the build's dev/follow.
 follow() {
     local units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
     mkdir -p "$units"
-    # install, not cp: a running follower keeps reading the old copy.
-    install -m 755 dev/follow "$home/$name/follow"
+    [[ -x $home/$name/build/dev/follow ]] || die "the build $name runs has no dev/follow: relaunch it onto main first"
     cat >"$units/harness-$name-follow.service" <<EOF
 [Unit]
-Description=Relaunch the brain $name onto green main (dev/follow)
+Description=Relaunch the brain $name onto main (dev/follow)
 
 [Service]
 Type=oneshot
 Slice=harness.slice
 Nice=19
 IOSchedulingClass=idle
-ExecStart=$home/$name/follow $name $port
+ExecStart=$home/$name/build/dev/follow $name $port
 Environment=FOLLOW_WAKE=$follow
 EOF
     cat >"$units/harness-$name-follow.timer" <<EOF
 [Unit]
-Description=Follow green main with the brain $name every 2 minutes
+Description=Follow main with the brain $name every minute
 
 [Timer]
 OnActiveSec=0
-OnUnitInactiveSec=2min
+OnUnitInactiveSec=1min
 
 [Install]
 WantedBy=timers.target
 EOF
     systemctl --user daemon-reload
     systemctl --user enable --now "harness-$name-follow.timer"
-    echo "$name follows green main: journalctl --user -u harness-$name-follow"
+    echo "$name follows main: journalctl --user -u harness-$name-follow"
 }
 
 if systemctl --user -q is-active "$unit" && [[ -n $follow ]]; then
