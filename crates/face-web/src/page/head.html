@@ -42,7 +42,9 @@
   // sheet.js), and so does mermaid's library (`diagram`, base.js).
   addEventListener("error", (e) => {
     if (e.target !== window) {
-      if (["script", "link"].includes(e.target.localName)) ship(`loading ${e.target.src || e.target.href}`, "it did not load");
+      // Only the page's own: Cloudflare adds a script of its own, which his browser may block.
+      const from = ["script", "link"].includes(e.target.localName) && (e.target.src || e.target.href);
+      if (from && from.startsWith(location.origin)) ship(`loading ${from}`, "it did not load");
       return;
     }
     ship(e.error?.doing ?? `running ${e.filename.replace(origin, "")}:${e.lineno}:${e.colno}`, text(e.error ?? e.message));
