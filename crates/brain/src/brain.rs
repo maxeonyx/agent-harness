@@ -2474,7 +2474,7 @@ fn words(said: &str) -> Bytes {
 /// whose root still declares it.
 fn removed(tool: &str) -> Option<&'static str> {
     match tool {
-        "add_sibling" => Some(
+        harness_core::task::ADD_SIBLING => Some(
             "There is no `add_sibling` tool any more: ask the agent that started you, with `message`, \
 to start the agents you need, or start your own with `spawn`.",
         ),

@@ -148,7 +148,7 @@ pub fn check(_offer: &Offer, state: &str, moved: &[&Moved]) -> Result<(), String
         }
         let moved: MovedCall = serde_json::from_str(&m.state)
             .map_err(|e| format!("what the call {} carried: {e}", m.id))?;
-        serde_json::from_str::<shell::Carried>(&moved.command)
+        shell::check(&moved.command)
             .map_err(|e| format!("what the command of call {} carried: {e}", m.id))?;
     }
     Ok(())

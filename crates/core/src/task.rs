@@ -484,7 +484,8 @@ pub enum Scope {
     /// so do resumes and standing tasks.
     Max,
     /// The scope the spawn call opened. Its members are the tasks the call
-    /// created, and any aside Max opened on the task waiting on it.
+    /// created, any aside Max opened on the task waiting on it, and, in
+    /// records from before only, what a member added ([`ADD_SIBLING`]).
     Spawn(CallId),
 }
 
@@ -578,6 +579,10 @@ impl Start {
 /// starts, the one member of a background call's scope, so its opener owns
 /// it as background work and hears its result when he marks it done.
 pub const OPEN_CHAT: &str = "open_chat";
+
+/// The brain's tool by which an agent put a task in its own scope, beside
+/// itself. In records from before only: no agent has it now.
+pub const ADD_SIBLING: &str = "add_sibling";
 
 /// The `max` set's tool that shows Max the page and ends the turn on his
 /// move ([`crate::page::PageEvent::Presented`]).
@@ -1115,9 +1120,8 @@ impl TaskEvent {
 /// Who may create one is checked by the brain's fold. Max creates in his own
 /// scope, with `by` empty, and his mandate is his words. The brain creates
 /// only as the effect of an agent's meta call, `by`: in the scope that call
-/// opens, and only what the
-/// caller's role can start. So the tree records who started each
-/// task, and the brain cannot put a task in Max's scope that he did not
+/// opens, and only what the caller's role can start. So the tree records who
+/// started each task, and the brain cannot put a task in Max's scope that he did not
 /// start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Created {
