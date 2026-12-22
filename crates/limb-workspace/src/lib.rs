@@ -81,7 +81,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use harness_core::call::{Call, Caller, Outcome};
+use harness_core::call::{Call, Caller, Outcome, Owner};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, Digest, TaskId};
 pub use harness_core::limb::WORKSPACE;
@@ -861,24 +861,18 @@ impl Inner {
         caller: &Caller,
         command: &str,
     ) -> harness_limb::scope::Scope {
-        let task = match caller {
-            Caller::Agent { task, .. } | Caller::Background { task, .. } => Some(*task),
-            Caller::Max { chat, .. } => *chat,
-            Caller::Meta { .. } => None,
-        };
-        let who = match (caller, task) {
-            (Caller::Max { .. }, _) => "Max".to_string(),
-            (_, Some(task)) => lock(&self.agents)
+        let who = match caller.owner() {
+            Owner::Max => "Max".to_string(),
+            Owner::Task(task) => lock(&self.agents)
                 .get(&task)
                 .cloned()
                 .unwrap_or_else(|| task.to_string()),
-            (_, None) => "the harness".to_string(),
         };
         let line = command.lines().next().unwrap_or_default();
         let line: String = line.chars().take(80).collect();
         harness_limb::scope::Scope {
             unit: shell::unit(call),
-            slice: Some(match task {
+            slice: Some(match caller.task() {
                 Some(task) => format!("harness-{task}.slice"),
                 None => "harness-max.slice".into(),
             }),
