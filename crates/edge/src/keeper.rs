@@ -236,6 +236,8 @@ struct Link {
     routes: HashMap<u64, Route>,
     /// Which client each session belongs to.
     sessions: HashMap<String, Conn>,
+    /// Every tab opened for a client, released or not.
+    opened: HashSet<String>,
     /// The tabs clients opened and have not released, with the name of
     /// the client that opened each.
     owned: HashMap<String, String>,
@@ -731,6 +733,7 @@ impl Link {
             clients: HashMap::new(),
             routes: HashMap::new(),
             sessions: HashMap::new(),
+            opened: HashSet::new(),
             owned: HashMap::new(),
             reclaim: HashMap::new(),
         }
@@ -883,12 +886,14 @@ impl Link {
             .collect()
     }
 
-    /// Whether clients may see the target `info` describes: Edge has said
-    /// where it is, and it is not one the platform keeps for itself. A tab
-    /// is born with no URL, so a tab of the platform's is already known as
-    /// its own when it first shows.
+    /// Whether clients may see the target `info` describes: it is not one
+    /// the platform keeps for itself, which is known once Edge has said
+    /// where it is, or at once of a tab opened for a client. Edge creates a
+    /// tab, and answers for it, before it gives it a URL.
     fn visible(&self, info: &Json) -> bool {
-        info["url"].as_str().is_some_and(|url| !url.is_empty()) && !self.platform.is_own(info)
+        let told = info["url"].as_str().is_some_and(|url| !url.is_empty());
+        let opened = (info["targetId"].as_str()).is_some_and(|t| self.opened.contains(t));
+        (told || opened) && !self.platform.is_own(info)
     }
 
     /// Close every tab the platform keeps for itself.
@@ -917,6 +922,7 @@ impl Link {
             Ok(NewTab { target, context }) => {
                 eprintln!("{name}: opened {target}");
                 self.moved(identity, &context);
+                self.show(&target);
                 self.owned.insert(target.clone(), name.clone());
                 self.left_behind(&name);
                 json!({ "id": id, "result": { "targetId": target } })
@@ -927,6 +933,20 @@ impl Link {
             }
         };
         self.send(conn, answer);
+    }
+
+    /// The tab `target` was opened for a client: its profile's clients see it
+    /// from now on, if they didn't yet.
+    fn show(&mut self, target: &str) {
+        let info = self.targets.get(target).cloned();
+        let hidden = info.filter(|info| !self.visible(info));
+        self.opened.insert(target.to_string());
+        if let Some(info) = hidden.filter(|info| self.visible(info)) {
+            let context = info["browserContextId"].as_str().unwrap_or_default();
+            let created =
+                json!({ "method": "Target.targetCreated", "params": { "targetInfo": info } });
+            self.to_view(context, created);
+        }
     }
 
     /// The profile `identity` is in browser `context` now, a new one if
@@ -1082,8 +1102,7 @@ impl Link {
                 self.forward(conn, frame, Then::Activated(target))
             }
             "Target.closeTarget" => {
-                if !self.in_view(&profile, &target) || self.owned.get(&target) != Some(&client.name)
-                {
+                if self.owned.get(&target) != Some(&client.name) {
                     return error(
                         INVALID,
                         format!(
@@ -1210,6 +1229,7 @@ impl Link {
                 }
                 if method == "Target.targetDestroyed" {
                     self.targets.remove(&target);
+                    self.opened.remove(&target);
                     self.owned.remove(&target);
                 }
             }

@@ -930,8 +930,10 @@ impl Inner {
             && let Err(e) = self.goto(&target, url, cancel)
         {
             let params = json!({ "targetId": target });
-            let _ = cdp.call(None, "Target.closeTarget", params, COMMAND);
-            return Err(e);
+            return match cdp.call(None, "Target.closeTarget", params, COMMAND) {
+                Ok(_) => Err(e),
+                Err(open) => Err(format!("{e}; and it is still open: {open}")),
+            };
         }
         Ok(target)
     }
