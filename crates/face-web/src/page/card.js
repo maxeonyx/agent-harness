@@ -81,6 +81,7 @@ export function route() {
   const known = id && (byId[id] || (id === NEW && view));
   const folded = id && can.folds === true && TASK.test(id);
   const to = known || folded || (id && !view) ? id : null;
+  if (id && !to) missing();
   // Going elsewhere mid-flight turns the card round where it is; one that
   // can't be shown yet moves nothing.
   if (!to || showable(to)) { if (to !== going) cutFlight(); going = to; }
@@ -162,19 +163,26 @@ async function shrink() {
   render();
 }
 const OPENS = 260;  // ms
-// A chat asked for before there is anything to show of it. Asked for from an
-// open card, which stays, it is given up if it doesn't come.
+// The URL names a chat the brain does not have: said, and the URL put back
+// to what is open.
+function missing() {
+  history.replaceState(history.state, "", openId ? `#${openId}` : location.pathname);
+  say("There is no chat at that link", true);
+}
+// A chat asked for before there is anything to show of it: given up if it
+// doesn't come once the brain is there to send it.
 let pendingOpen = null;
 function expect(id, at, stays) {
   const p = pendingOpen = { id, at, stays };
   focusMoved();
-  if (openId) setTimeout(() => {
-    if (pendingOpen !== p || !openId) return;
+  const giveUp = () => {
+    if (pendingOpen !== p) return;
+    if (!view) { setTimeout(giveUp, 5000); return; }
     pendingOpen = null;
-    history.replaceState(history.state, "", `#${openId}`);
     focusMoved();
-    say("That chat has not come from the brain", true);
-  }, 5000);
+    missing();
+  };
+  setTimeout(giveUp, 5000);
 }
 // The open card's flight, for task `to`, begun: from its node, or from where
 // the card is, if it `stays` or was turned back to. Null if it has no place.
@@ -250,6 +258,10 @@ function leave() {
 let bar = null;
 // Closes the open card's mix; false if it was not open.
 export const closeMix = () => !!bar?.closeMix();
+// The open chat's find box, opened; false with no chat open. And closed;
+// false if it was not open.
+export const findHere = () => !!bar && !!openId && openId !== NEW && (bar.find(), true);
+export const closeFind = () => !!bar?.closeFind();
 // The panel emptied for task `id`'s card, opened at entry `at`: what is left
 // to build of it. One turned back to (`again`) keeps what it had.
 /** @returns {Piece[]} */

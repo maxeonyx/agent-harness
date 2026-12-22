@@ -4,7 +4,7 @@ import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, u
 import { chipDot, dress, trouble } from "./draw.js";
 import { flight } from "./camera.js";
 import { go } from "./card.js";
-import { dictate, editMessage, micOn, modelName, readOnly, say, sending, takeBack } from "./compose.js";
+import { dictate, editMessage, micOn, modelName, notice, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
 import { hoverable } from "./hover.js";
 import { controlsOf, halt } from "./actions.js";
@@ -45,6 +45,8 @@ export function openLog(id, at, exact = false) {
     id, at, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
     pieces: same?.pieces ?? new Map(), whole: same?.whole ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
     model: null, tail, near: true, seeing: true, unseen: 0, abort, inSight, nearby, soon, nearEnd, atTail,
+    // The pages a landing goes through, which stay though they are far.
+    path: /** @type {Set<any>} */ (new Set()),
     // Settles once the card it is in is built (card.js), null from then on:
     // its log is read meanwhile, and drawn after.
     held: /** @type {Promise<void> | null} */ (same?.held ?? null),
@@ -102,8 +104,8 @@ export function closeLog(all = true) {
 // gaps in order, covering its entries `lo` to `hi`; `end`, the entry after
 // `hi` (none: the context's end); `d`, what its entries draw with (the log,
 // or a context a compaction replaced); `only(i)`, the part of entry `i` it
-// draws. A page is `{ of, from, to, entries, chunks }`, a gap `{ of, from,
-// to, px, el }`.
+// draws. A page is `{ of, from, to, before, entries, chunks }`, a gap
+// `{ of, from, to, px, el }`.
 const NEAR = 2, FAR = 4, PAGE = 40, GUESS = 120;
 const starts = (e, i) => i === 0 || e.role === "assistant";
 
@@ -116,6 +118,13 @@ async function readRange(s, head, q) {
   return got;
 }
 
+// Entries `from` to `to` of context `of`, which `got` answered, as a page,
+// with the entry `before` its first.
+const pageOf = (of, got, from, to) => ({
+  of, from, to, chunks: [], entries: got.entries.slice(from - got.at, to - got.at),
+  before: got.entries[from - got.at - 1] ?? got.before,
+});
+
 // The chat's own context, opened at its tail: a gap for what comes before
 // the tail's first whole turn, then the tail, which follows the chat.
 async function openLive(s, t, head) {
@@ -125,7 +134,7 @@ async function openLive(s, t, head) {
   const of = { head, lo: 0, hi: got.length, end: null, d: s, only: () => undefined, parts: [] };
   let k = got.entries.findIndex((e, i) => starts(e, got.at + i));
   if (k < 0) k = 0;
-  const from = got.at + k, page = { of, from, to: got.length, entries: got.entries.slice(k), chunks: [] };
+  const from = got.at + k, page = pageOf(of, got, from, got.length);
   const into = new DocumentFragment();
   if (from > 0) { const g = gap(of, 0, from, from * GUESS); of.parts.push(g); into.append(g.el); }
   of.parts.push(page);
@@ -243,7 +252,7 @@ async function readInto(s, g) {
   let from = a, to = b;
   if (down) { for (let j = b - 1; j > a; j--) if (starts(at(j), j)) { if (b < g.to) to = j; break; } }
   else if (a > g.from) { for (let j = a; j < b; j++) if (starts(at(j), j)) { from = j; break; } }
-  place(g, { of, from, to, entries: got.entries.slice(from - got.at, to - got.at), chunks: [] });
+  place(g, pageOf(of, got, from, to));
   return true;
 }
 // Page `page` drawn in gap `g`, which keeps what it doesn't cover, above it
@@ -274,6 +283,7 @@ function watchPage(page) {
 // from the view, joining the gaps beside it.
 function drop(page) {
   const s = theLog(), of = page.of, i = of.parts.indexOf(page);
+  if (s.path.has(page) || !page.chunks[0].isConnected) return;
   if (i < 0 || (of === s.live && i === of.parts.length - 1)) return;
   const first = page.chunks[0], last = page.chunks[page.chunks.length - 1];
   const v = scrollEl.getBoundingClientRect(), top = first.getBoundingClientRect().top, bottom = last.getBoundingClientRect().bottom;
@@ -296,6 +306,8 @@ function drop(page) {
 function unwatch(s, c) {
   s.nearby.unobserve(c);
   for (const n of [c, ...c.querySelectorAll("*")]) {
+    if (n.page) s.nearby.unobserve(n);
+    if (n.gap) s.inSight.unobserve(n);
     if (n.cutShort) s.cuts.unobserve(n);
     if (n.near) s.soon.unobserve(n);
   }
@@ -315,7 +327,8 @@ function drawChunk(page, k, t) {
   chunk.dataset.entry = e.id;
   chunk.dataset.role = e.role;
   chunk.page = page;
-  drawEntry(page.of.d, chunk, page.entries, k, t, page.of.only(page.from + k));
+  const before = page.entries[k - 1] ?? page.before;
+  drawEntry(page.of.d, chunk, page.entries, k, t, page.of.only(page.from + k), before);
   page.chunks[k] = chunk;
   if (page.of.d === theLog() && e.versions) chunk.prepend(versionArrows(e.versions, e.role));
   return chunk;
@@ -378,7 +391,7 @@ export async function renderLog(t) {
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t);
   const fresh = renderSheet(t);
   const drawn = s.head || !t.head;
-  if (s.at && s.head) land(s, t);
+  if (s.at && s.head) land(s, t, s.at);
   // A page opens at its top once its chat is drawn above it; a version
   // that comes while the chat is open leaves Max where he is.
   else if (fresh && drawn) {
@@ -387,49 +400,77 @@ export async function renderLog(t) {
   }
   if (drawn) s.shown = true;
 }
-// Opened at an entry of the log, or at a call of its work (`#TASK@CALL`):
-// the entry that made the call.
-function land(s, t) {
-  if (detailOf(t.id).page !== null) sheetSeen(t);
-  const w = t.work?.find((w) => w.call === s.at);
-  if (w) s.at = w.at;
-  return landAt(s);
-}
-
-// Opened at an entry (`#TASK@ENTRY`, card.js): the log reads the page
-// around it, scrolls to it and marks it. An entry drawn into the block of
-// an earlier one (a tool call's result, a turn of only tools) is marked as
-// that block. One the chat's context doesn't hold (of a version Max moved
-// away from, or of a context a compaction replaced) lands where the two
-// contexts part.
-async function landAt(s) {
-  const id = s.at;
+// Opened at an entry of the log, or at background work of its (`#TASK@CALL`:
+// the entry that started it): the log reads the page around it, scrolls to
+// it and marks it. An entry drawn into the block of an earlier one (a tool
+// call's result, a turn of only tools) is marked as that block. One of a
+// version Max moved away from lands where the two versions part. The face
+// says where it is drawn (`/place`).
+async function land(s, t, at) {
   s.at = null;
   s.follow = false;
-  const land = chunkOf(id) ? id : await readAround(s, id);
-  const found = land && chunkOf(land);
-  if (logState !== s || !found) return;
-  let at = found;
-  while (at && !at.offsetHeight) at = at.previousElementSibling;
-  at = at?.classList.contains("chunk") ? at : found;
-  scrollEl.scrollTop = scrollEl.scrollTop + (at.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top) / shrunk() - (scrollEl.clientHeight - at.offsetHeight) / 2;
-  at.classList.remove("revealed"); void at.offsetWidth; at.classList.add("revealed");
-  at.addEventListener("animationend", () => at.classList.remove("revealed"), { once: true });
+  if (detailOf(t.id).page !== null) sheetSeen(t);
+  let found = chunkOf(at);
+  if (!found) {
+    const place = await getJson(`/place/${s.id}/${at}`, `finding ${at} in the chat`, null, { cache: "no-store", signal: s.abort.signal });
+    if (logState !== s) return;
+    if (!place) return say("That place in the chat could not be looked up: open the link again to retry", true);
+    if (!place.entry) return say("The link names a place this chat does not have, so it opened at its end", true);
+    if (!place.through) say("The link names a place in another version of this chat: this is where that version parts from this one", true);
+    const slow = setTimeout(() => notice("Going to that place in the chat…"), 500);
+    found = await reach(s, place.through ?? [], place.entry);
+    clearTimeout(slow);
+    notice("");
+    if (!found) return;
+  }
+  let shows = found;
+  while (shows && !shows.offsetHeight) shows = shows.previousElementSibling;
+  const node = shows?.classList.contains("chunk") ? shows : found;
+  centre(node);
+  node.classList.remove("revealed"); void node.offsetWidth; node.classList.add("revealed");
+  node.addEventListener("animationend", () => node.classList.remove("revealed"), { once: true });
+}
+// The view moved so `what` (an element or a range) is in its middle, or
+// from its top if it is taller than the view.
+export function centre(what) {
+  const v = scrollEl.getBoundingClientRect(), r = what.getBoundingClientRect(), scale = shrunk();
+  scrollEl.scrollTop += (r.top - v.top) / scale - Math.max(scrollEl.clientHeight / 8, (scrollEl.clientHeight - r.height / scale) / 2);
 }
 const chunkOf = (id) => $(`:scope > .chunk[data-entry="${id}"]`, logEl);
-// The entry of the chat's context to land on for entry `id`: `id`, or for
+// Entry `id` of log `s`, drawn: its chunk. It is in the context reached
+// through the compactions whose carries `through` names, outermost first
+// (as `/place` and `/find` say), each read only as far as it takes. The last
+// entries of a context its compaction shows apart, so the last chunk is the
+// one with its words. Null if it can't be read, or he has gone elsewhere since.
+export async function reach(s, through, id) {
+  const had = s.path, path = s.path = new Set(), current = () => logState === s && s.path === path;
+  let of = s.live, inside = logEl;
+  for (const carry of through) {
+    await readAround(s, of, carry, STEP);
+    if (!current()) return null;
+    inside = $(`.compaction[data-carry="${carry}"]`, inside);
+    if (!inside) { fail(`reaching entry ${id}`, new Error(`the compaction before ${carry} is not drawn`)); return null; }
+    of = await inside.within;
+    if (!current()) return null;
+  }
+  const land = of ? await readAround(s, of, id, PAGE) : id;
+  if (!current() || !land) return null;
+  for (const page of had) if (!path.has(page)) drop(page);
+  return [...inside.querySelectorAll(`.chunk[data-entry="${land}"]`)].at(-1) ?? null;
+}
+// The entry of context `of` to land on for entry `id`, drawn: `id`, or for
 // one the context doesn't hold, the first after where their contexts part
-// (the face reads around that). The page around it is drawn in the gap
-// that stands for it, from the turn holding it to the next turn's start.
-// None if it can't be read.
-async function readAround(s, id) {
-  const of = s.live;
-  if (!of) return null;
-  const got = await readRange(s, of.head, `around=${id}&limit=${PAGE}`);
-  if (!got || logState !== s || s.live !== of) return null;
-  // A brain on a build before reads around an entry (a rollback) reads the
-  // tail instead.
-  if (got.around === undefined) { say("This build of the harness can't open a chat at an entry, so it opened at its end", true); return null; }
+// (the face reads around that). The page around it, of about `limit`
+// entries, is drawn in the gap that stands for it, from the turn holding it
+// to the next turn's start. None if it can't be read.
+const STEP = 6;
+async function readAround(s, of, id, limit) {
+  const drawn = of.parts.find((p) => p.entries?.some((e) => e.id === id));
+  if (drawn) { s.path.add(drawn); return id; }
+  const path = s.path, got = await readRange(s, of.head, `around=${id}&limit=${limit}`);
+  if (!got || logState !== s || s.path !== path || (of.d === s && of !== s.live)) return null;
+  // Another version's that shares nothing with the context.
+  if (got.around === undefined) { say("That place is in a version of this chat that nothing here follows from", true); return null; }
   const at = (j) => got.entries[j - got.at], end = got.at + got.entries.length;
   const k = at(got.around).id === id ? got.around : Math.min(got.around + 1, end - 1);
   const g = of.parts.find((p) => p.el && p.from <= k && k < p.to);
@@ -438,7 +479,9 @@ async function readAround(s, id) {
     let from = a, to = b;
     for (let j = k; j > a; j--) if (starts(at(j), j)) { from = j; break; }
     if (b < g.to) for (let j = k + 1; j < b; j++) if (starts(at(j), j)) { to = j; break; }
-    place(g, { of, from, to, entries: got.entries.slice(from - got.at, to - got.at), chunks: [] });
+    const page = pageOf(of, got, from, to);
+    s.path.add(page);
+    place(g, page);
   }
   return at(k).id;
 }
@@ -489,14 +532,14 @@ const size = (bytes) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(by
 const whole = ({ cut: _cut, ...e }, content) => ({ ...e, content });
 // Entry `id` read whole (`/entry/ENTRY`) and drawn again in its place, and
 // whole each time it is read again while the log is open.
-async function showAll(id, button) {
+export async function showAll(id, button = null) {
   const s = theLog(), chunk = $(`.chunk[data-entry="${id}"]`, logEl), page = chunk?.page;
   if (!page) { fail(`showing all of entry ${id}`, new Error("it is not on a page of the log")); return; }
-  button.disabled = true;
+  if (button) button.disabled = true;
   const content = await fetch(`/entry/${id}`, { cache: "no-store", signal: s.abort.signal })
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
     .catch((err) => { if (!s.abort.signal.aborted) fail(`loading all of entry ${id}`, err); return null; });
-  if (content === null || logState !== s || !chunk.isConnected) { button.disabled = false; return; }
+  if (content === null || logState !== s || !chunk.isConnected) { if (button) button.disabled = false; return; }
   const k = page.chunks.indexOf(chunk), d = page.of.d, group = d.group;
   s.whole.set(id, content);
   page.entries[k] = whole(page.entries[k], content);
@@ -512,15 +555,15 @@ async function showAll(id, button) {
 
 // Entry `i` of `chain` into `into`, after the compaction it carries. Each
 // is contained: one that throws while drawing costs only what it drew.
-function drawEntry(s, into, chain, i, t, part) {
+function drawEntry(s, into, chain, i, t, part, before = chain[i - 1]) {
   const e = chain[i];
   contain(s, into, `the compaction before entry ${e.id} of task ${t.id}`, () => {
-    const carry = !s.exact && carryBefore(chain, i);
+    const carry = !s.exact && carryBefore(chain, i, before);
     if (carry) into.append(compaction(carry, t));
   });
   contain(s, into, `entry ${e.id} of task ${t.id}`, () => {
     if (s.exact) exactEntry(into, e);
-    else entry(s, into, e, t, chain[i - 1], part);
+    else entry(s, into, e, t, before, part);
   });
 }
 // `draw` into `into`; if it throws, what it drew is taken back and a line
@@ -653,7 +696,7 @@ function entry(s, into, e, t, before, only) {
   for (const b of joined(blocks)) {
     if (b.type === "thinking") {
       if (!b.thinking) continue;
-      const d = el("details", "thought"); d.append(el("summary", null, b.thinking.trim()));
+      const d = el("details", "thought"); d.dataset.of = e.id; d.append(el("summary", null, b.thinking.trim()));
       d.title = "Its thinking";
       (s.group ? s.group.el : into).append(d);
     } else if (b.type === "text") {
@@ -747,6 +790,7 @@ function foldRow(name, summary, glimpse, build) {
   line.append(summary ? el("span", "sum", summary) : el("span", "gist", glimpse));
   row.open = (on) => {
     row.classList.toggle("expanded", on);
+    row.whole = null;
     if (logState) unwatch(logState, detail);
     detail.replaceChildren(...(on ? build() : []));
   };
@@ -762,10 +806,12 @@ function foldRow(name, summary, glimpse, build) {
 const isCarry = (e) => e?.by?.some((w) => w?.by === "compacted");
 // The carry whose compaction is drawn before entry `i`, and the checkpoint
 // it went back to (none for a fresh context): a fresh context's before its
-// root, one onto a checkpoint before itself.
-function carryBefore(chain, i) {
+// root, or before itself on a page its root isn't on; one onto a checkpoint
+// before itself.
+function carryBefore(chain, i, before) {
   if (chain[i].role === "root") return isCarry(chain[i + 1]) ? { carry: chain[i + 1] } : null;
-  return chain[i - 1] && chain[i - 1].role !== "root" && isCarry(chain[i]) ? { carry: chain[i], onto: chain[i - 1].id } : null;
+  if (!before || chain[i - 1]?.role === "root" || !isCarry(chain[i])) return null;
+  return { carry: chain[i], onto: before.role === "root" ? undefined : before.id };
 }
 function compaction({ carry, onto }, t) {
   const from = carry.by.find((w) => w?.by === "compacted").from;
@@ -773,11 +819,14 @@ function compaction({ carry, onto }, t) {
   const earlier = el("div", "earlier", "Earlier context"), last = el("div"), line = el("div", "divider");
   line.append(el("span", null, onto ? "Compacted back to a checkpoint" : "Compacted into a new context"));
   box.append(earlier, last, line);
+  box.dataset.carry = carry.id;
   const s = theLog();
   // Its last two entries (the compaction call, and the message it answered)
-  // and where the checkpoint it went back to lies in it.
-  Promise.all([readRange(s, from, "limit=2"), onto ? readRange(s, from, `around=${onto}&limit=1`) : null]).then(([tail, back]) => {
-    if (!tail || logState !== s || (onto && !back)) return;
+  // and where the checkpoint it went back to lies in it. `within`, the
+  // context it replaced, once what it draws of it is known: null if that is
+  // only its last two.
+  box.within = Promise.all([readRange(s, from, "limit=2"), onto ? readRange(s, from, `around=${onto}&limit=1`) : null]).then(([tail, back]) => {
+    if (!tail || logState !== s || (onto && !back)) return null;
     const end = tail.length - 1, at = (i) => tail.entries[i - tail.at];
     // A checkpoint the context it replaced doesn't hold (the face's reset)
     // leaves all of that context to draw.
@@ -795,7 +844,7 @@ function compaction({ carry, onto }, t) {
       });
     } else line.lastChild.textContent = "Full: the harness started the context again";
     const to = call ? end : end + 1;
-    if (start >= to) { earlier.remove(); return; }
+    if (start >= to) { earlier.remove(); return null; }
     // What it replaced, read as pages as he nears it: a gap for all of it.
     const of = { head: from, lo: start, hi: to, end: call ? at(end).id : null, d: { rows: new Map(), group: null, past: true },
       only: (i) => i === said ? "results" : undefined, parts: [] };
@@ -803,6 +852,7 @@ function compaction({ carry, onto }, t) {
     of.parts.push(g);
     body.append(g.el);
     keep(() => earlier.after(body));
+    return of;
   });
   return box;
 }
@@ -822,7 +872,7 @@ function drawPast(d, into, entries, i, t, only) {
 export function keep(change) {
   const top = scrollEl.getBoundingClientRect().top;
   let at = null;
-  for (const c of logEl.querySelectorAll(".chunk")) {
+  for (const c of logEl.querySelectorAll(".chunk, .chunk > *")) {
     if (at && !at.contains(c)) break;
     if (c.getBoundingClientRect().bottom > top) at = c;
   }
@@ -957,7 +1007,8 @@ export function toolRow(s, b, t) {
   const calls = () => { if (!r.list) r.list = ranList(theLog(), r, t); r.list.read(); return r.list.el; };
   if (tool === "run") { const open = row.open; row.open = (on) => { open(on); if (!on) r.list = null; }; }
   const opened = row.open;
-  row.open = (on) => { opened(on); if (on && r.whole) drawWhole(theLog(), r); };
+  row.open = (on) => { opened(on); if (on && r.whole) row.whole = drawWhole(theLog(), r); };
+  row.dataset.use = b.id;
   const line = $(".line", row);
   // A compaction call has no result: the context it would go to is gone.
   const compact = b.name.startsWith("compact");
@@ -1077,7 +1128,8 @@ function memberLine(r, name, m) {
     if (on) d.append(holes(markdown(said), r.entry));
     else $(":scope > .prose", d)?.remove();
   };
-  line.onclick = (e) => { if (e.target.closest("a")) return; if (!r.open.delete(name)) r.open.add(name); open(r.open.has(name)); };
+  d.show = () => { if (!r.open.has(name)) { r.open.add(name); open(true); } };
+  line.onclick = (e) => { if (e.target.closest("a")) return; if (r.open.delete(name)) open(false); else d.show(); };
   if (r.open.has(name)) open(true);
   return d;
 }

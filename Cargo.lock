@@ -564,6 +564,8 @@ dependencies = [
  "harness-program",
  "harness-provider",
  "harness-substrate",
+ "pulldown-cmark",
+ "regex",
  "rustls",
  "serde",
  "serde_json",

@@ -571,10 +571,23 @@ export const say = (text, bad, lasts) => {
   if (text && !bad && s?.classList.contains("bad")) return;
   clearTimeout(unsay);
   if (bad && !lasts) report("showing Max", text);
+  if (bad && (!s || panel.hidden)) return notice(text);
   if (!s) return;
   s.textContent = bad ? text : ""; s.title = text; s.className = `status${bad ? " bad" : ""}`;
   if (bad && !lasts) unsay = setTimeout(() => say(""), 10000);
 };
+// Words over all of the page, until he taps them, a while has passed or `""`
+// takes them away: what went wrong with no card open to say it in, or that a
+// link is on its way.
+const noticeEl = $("#notice");
+let unnotice = 0;
+export function notice(text) {
+  clearTimeout(unnotice);
+  noticeEl.textContent = text;
+  noticeEl.hidden = !text;
+  unnotice = setTimeout(() => { noticeEl.hidden = true; }, 10000);
+}
+noticeEl.onclick = () => { noticeEl.hidden = true; };
 // Whether the field's end was in view when the browser last looked.
 let following = true;
 // The box is as tall as its words (compose.css). Words arriving at the end

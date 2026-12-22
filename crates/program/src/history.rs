@@ -13,7 +13,7 @@
 //! entry and directory. Times from another machine are on its clock, so
 //! the order across machines is as good as their clocks agree.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use harness_core::context::{Entry, EntryId, Rendered, Role};
@@ -146,17 +146,100 @@ pub struct Snippet {
 /// read yet, and what it holds.
 pub type OwnWords = Vec<(TaskId, Vec<(Option<EntryId>, ValueId)>)>;
 
-/// Each task's own message entries, oldest task first. A task that has
+/// What a chat's log draws, in the order it is read: the task's context, and
+/// above each compaction's carry the context it replaced, from where it
+/// resumed on, as that one drew its own compactions.
+#[derive(Default)]
+pub struct Log<'a> {
+    /// Each context: the one it is drawn inside, by its place here, and the
+    /// carry it is drawn above; none for the task's own, which is first.
+    pub contexts: Vec<Option<(usize, EntryId)>>,
+    /// Each entry drawn, with the context it is drawn in.
+    pub entries: Vec<(usize, EntryId, &'a Entry)>,
+}
+
+/// The log of the chat whose context ends at `head`.
+pub fn log(state: &State, head: EntryId) -> Log<'_> {
+    let mut log = Log::default();
+    draw(state, &mut log, head, None, None);
+    log
+}
+
+/// The context ending at `head`, after entry `onto` if it holds it, into `log`.
+fn draw<'a>(
+    state: &'a State,
+    log: &mut Log<'a>,
+    head: EntryId,
+    onto: Option<EntryId>,
+    inside: Option<(usize, EntryId)>,
+) {
+    let this = log.contexts.len();
+    log.contexts.push(inside);
+    let chain = state.context(head);
+    let start = chain.iter().position(|(id, _)| Some(*id) == onto);
+    let start = start.map_or(0, |at| at + 1);
+    for (i, &(id, entry)) in chain.iter().enumerate().skip(start) {
+        // A fresh context's compaction is drawn above its root; one back to
+        // a checkpoint, between the checkpoint and the carry.
+        let (carry, onto) = match entry {
+            Entry::Root(_) => (chain.get(i + 1).map(|(id, _)| *id), None),
+            Entry::Message { .. } => match i.checked_sub(1).map(|i| chain[i]) {
+                Some((before, Entry::Message { .. })) => (Some(id), Some(before)),
+                _ => (None, None),
+            },
+        };
+        if let Some(carry) = carry
+            && let Some(compacted) = state.compacted(carry)
+        {
+            draw(state, log, compacted.from, onto, Some((this, carry)));
+        }
+        log.entries.push((this, id, entry));
+    }
+}
+
+/// The entries of the context ending at `head` that `claimed` lacks, and if
+/// `replaced`, of those its compactions replaced, in the order they are read,
+/// claimed. What is above a claimed entry is claimed, so no walk goes past
+/// one.
+fn claim<'a>(
+    state: &'a State,
+    head: EntryId,
+    claimed: &mut HashSet<EntryId>,
+    into: &mut Vec<(EntryId, &'a Entry)>,
+    replaced: bool,
+) {
+    let mut chain = Vec::new();
+    let mut next = Some(head);
+    while let Some((id, entry)) = next.and_then(|id| Some((id, state.entry(id)?)))
+        && claimed.insert(id)
+    {
+        chain.push((id, entry));
+        next = entry.parent();
+    }
+    for (id, entry) in chain.into_iter().rev() {
+        if replaced && let Some(compacted) = state.compacted(id) {
+            claim(state, compacted.from, claimed, into, replaced);
+        }
+        into.push((id, entry));
+    }
+}
+
+/// Each task's own message entries, oldest task first: with `replaced`, those
+/// a compaction replaced too, whose text can take seconds to read the first
+/// time, so not on the brain's own thread. A task that has
 /// added none has not read its mandate yet, so the mandate stands for them.
-pub fn own_entries(state: &State) -> OwnWords {
+pub fn own_entries(state: &State, replaced: bool) -> OwnWords {
     let mut tasks: Vec<_> = state.tasks().collect();
     tasks.sort_by_key(|t| t.created.seq.n);
-    let mut claimed = BTreeSet::new();
+    let mut claimed = HashSet::new();
     tasks
         .into_iter()
         .map(|t| {
-            let mut own: Vec<_> = (t.head().map(|h| state.context(h)).into_iter().flatten())
-                .filter(|(id, _)| claimed.insert(*id))
+            let mut entries = Vec::new();
+            if let Some(head) = t.head() {
+                claim(state, head, &mut claimed, &mut entries, replaced);
+            }
+            let mut own: Vec<_> = (entries.into_iter())
                 .filter_map(|(id, entry)| match entry {
                     Entry::Message { message, .. } => Some((Some(id), message.content)),
                     Entry::Root(_) => None,
@@ -261,7 +344,7 @@ pub fn find(
         })
         .collect();
     if input["max_only"] != json!(true) {
-        let hits = index.chats(own_entries(state), words, read);
+        let hits = index.chats(own_entries(state, false), words, read);
         found.extend(hits.into_iter().map(|hit| {
             let places = match hit.hits {
                 1 => String::new(),

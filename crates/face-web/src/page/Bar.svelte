@@ -3,7 +3,7 @@
   double click, then Enter), the task it belongs to one click away, how full
   its context is, and closing it. A click on how full opens the mix below:
   what the context holds, by kind, and the log as the exact context the model
-  was sent ("As sent"). Mounted for each card it opens (`buildPanel`, card.js)
+  was sent ("As sent"); Find opens the box that finds words in it (`Find.svelte`). Mounted for each card it opens (`buildPanel`, card.js)
   and unmounted once it has closed, so a rename, the mix and its context die
   with it.
 -->
@@ -45,11 +45,12 @@
 </script>
 
 <script>
-  import { onMount } from "svelte";
-  import { kTokens } from "./base.js";
+  import { onMount, tick } from "svelte";
+  import { ICONS, kTokens } from "./base.js";
   import { refocus } from "./camera.js";
   import { closeNode, go, NEW, rename } from "./card.js";
   import { dot } from "./draw.js";
+  import Find from "./Find.svelte";
   import { hoverable } from "./hover.js";
   import { blocksOf, leftOut, readOn } from "./log.js";
   import { shown } from "./shown.svelte.js";
@@ -123,6 +124,13 @@
   const mix = $derived(weighed?.mix);
   const total = $derived(mix ? Object.values(mix).reduce((a, b) => a + b, 0) || 1 : 1);
   const tokens = $derived(t?.tokens?.context || 0);
+  let finding = $state(false), box = $state();
+  export function find() { finding = true; tick().then(() => box.focus()); }
+  export function closeFind() {
+    if (!finding) return false;
+    finding = false;
+    return true;
+  }
   // Closes the mix; false if it was not open (Escape, newchat.js).
   export function closeMix() {
     if (!mixOpen || !t?.tokens) return false;
@@ -137,6 +145,9 @@
   <span class="title" bind:this={title} title={t ? "Double-click to rename" : ""} ondblclick={startRename} onkeydown={renameKeys} onblur={() => { if (editing) endRename(true); }}></span>
   {#if parent}
     <button class="up" type="button" title="Open {parent.name}" onclick={() => go(parent.id)}>↑ {parent.name}</button>
+  {/if}
+  {#if head}
+    <button class="icon seek" type="button" aria-label="Find in this chat" title="Find in this chat (Ctrl+F)" onclick={() => { if (!closeFind()) find(); }}><svg viewBox="0 0 24 24">{@html ICONS.find}</svg></button>
   {/if}
   <button class="ctx" class:high={full > .8} type="button" hidden={!t?.tokens} onclick={() => { mixOpen = !mixOpen; }}
     title={t?.tokens ? `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context: what it holds` : ""}>
@@ -172,3 +183,4 @@
       onclick={() => { exact = !exact; onExact(exact); }}>As sent</button>
   {/if}
 </div>
+{#if finding}<Find bind:this={box} {id} close={closeFind} />{/if}

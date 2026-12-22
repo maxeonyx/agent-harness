@@ -46,7 +46,9 @@
 //! answer is bounded ([`bound`]): an entry's tool results past 32 KiB come
 //! as their ends and a hole naming what was left out, whole from
 //! `/entry/<entry>`, and an answer stops once its entries pass 96 KiB, so a
-//! reader that wants more reads on from the last entry it got. The
+//! reader that wants more reads on from the last entry it got. Everything a
+//! chat's log draws is searched at `/find/<task>`, and `/place/<task>/<entry>`
+//! says where in it an entry is. The
 //! root's system prompt and tools, drawn only when opened, come by
 //! reference, fetched from `/value/<value>`. A task's context as it is now
 //! is `/context/<task>`. Its mandate is `/mandate/<task>/<value>`, as
@@ -196,6 +198,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, ErrorKind, Write};
+use std::iter;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -212,6 +215,7 @@ use harness_core::id::{ReplicaId, TaskId, Time, Timestamp, ValueId};
 use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
 use harness_face_tab::{FaceKey, FaceRow};
+use harness_program::history;
 use harness_provider::image;
 use harness_substrate::Standing;
 use serde::de::IgnoredAny;
@@ -665,7 +669,7 @@ impl<S: Source> Face<S> {
             "/dictation" => self.dictate(stream, &request),
             "/find" => {
                 let query = find::decode(request.query("q").unwrap_or(""));
-                let tasks = harness_program::history::own_entries(&self.read());
+                let tasks = history::own_entries(&self.read().clone(), true);
                 let mut found = find::find(&self.wiring.index, tasks, &query, &|id| {
                     self.source.value(id)
                 });
@@ -712,6 +716,13 @@ impl<S: Source> Face<S> {
                         }
                         _ => http::not_found(&mut stream),
                     };
+                }
+                if let Some(task) = path.strip_prefix("/find/") {
+                    let query = find::decode(request.query("q").unwrap_or(""));
+                    return self.find_in(&mut stream, task, &query);
+                }
+                if let Some(at) = path.strip_prefix("/place/") {
+                    return self.place(&mut stream, at);
                 }
                 if let Some(at) = path.strip_prefix("/image/") {
                     return self.image(&mut stream, at);
@@ -976,7 +987,7 @@ impl<S: Source> Face<S> {
         let kept = span.entries.start - first..span.entries.end - first;
         // What each response cost and when it came, and who wrote each
         // block of what the harness sent.
-        let (chain, sent, mut versions) = {
+        let (chain, before, sent, mut versions) = {
             let state = self.read();
             let chain: Vec<(EntryId, Entry, (Value, Option<ValueId>))> = held[kept.clone()]
                 .iter()
@@ -996,7 +1007,16 @@ impl<S: Source> Face<S> {
                     Some((id, versions(&state, task, id, entry, &mut visited)?))
                 })
                 .collect();
-            (chain, sent, versions)
+            // What the first follows, which says how it is drawn: a
+            // compaction shows between its carry and that.
+            let before = (chain.first())
+                .and_then(|(_, entry, _)| entry.parent())
+                .map(|id| match state.entry(id) {
+                    Some(Entry::Message { message, .. }) => (id, message.role.as_str()),
+                    Some(Entry::Root(_)) | None => (id, "root"),
+                })
+                .map(|(id, role)| json!({"id": id.to_string(), "role": role}));
+            (chain, before, sent, versions)
         };
         let mut by = authors(sent, &|id| self.source.value(id));
         let entries: Vec<Value> = chain
@@ -1046,6 +1066,7 @@ impl<S: Source> Face<S> {
             "at": span.entries.start,
             "length": span.length,
             "reset": span.reset,
+            "before": before,
             "entries": entries,
         });
         if let Some(at) = span.around() {
@@ -1058,6 +1079,65 @@ impl<S: Source> Face<S> {
             &body,
             Body::Output,
             &visited.header(),
+        )
+    }
+
+    /// `/find/TASK?q=WORDS`: every place in the log of TASK's chat that
+    /// holds WORDS ([`find::places`]). The fold is held only to list what
+    /// the log draws; what each entry says is read after.
+    fn find_in(&self, stream: &mut impl Write, task: &str, query: &str) -> io::Result<()> {
+        let value = |id| self.source.value(id);
+        let state = self.read().clone();
+        let Some(task) = task.parse().ok().and_then(|t| state.task(t)) else {
+            return http::not_found(stream);
+        };
+        let log = task.head().map(|h| history::log(&state, h));
+        let log = log.unwrap_or_default();
+        let chain: Vec<(EntryId, Entry, ())> = (log.entries.iter())
+            .map(|(_, id, entry)| (*id, (*entry).clone(), ()))
+            .collect();
+        let by = authors(sent(&state, &chain, &mut Visited::default()), &value);
+        let cuts = view::cuts(&state, &value, |t| t == task.id);
+        let cut = |id| cuts.get(&task.id)?.get(&id).cloned();
+        let found = find::places(&log, query, &value, &|id| by.get(&id).cloned(), &cut);
+        let body = found.to_string();
+        http::respond(stream, "application/json", body.as_bytes(), Body::Output)
+    }
+
+    /// `/place/TASK/AT`: where in the log of TASK's chat entry AT is drawn, or
+    /// the entry that started background work AT: the carries to go through to
+    /// the context that holds it, outermost first (`through`), and the entry.
+    /// `through` is null if the log draws it nowhere: an entry of a version of
+    /// the chat Max moved away from, or, if `entry` is null, none at all.
+    fn place(&self, stream: &mut impl Write, at: &str) -> io::Result<()> {
+        let state = self.read().clone();
+        let at = at.split_once('/');
+        let Some((task, at)) = at.and_then(|(t, at)| Some((state.task(t.parse().ok()?)?, at)))
+        else {
+            return http::not_found(stream);
+        };
+        let entry = (at.parse().ok())
+            .filter(|id| state.entry(*id).is_some())
+            .or_else(|| {
+                let call = at.parse().ok()?;
+                let mut work = state.legs(task.id)?.work.iter();
+                Some(work.find(|w| w.call == call)?.at)
+            });
+        let log = task.head().map(|h| history::log(&state, h));
+        let log = log.unwrap_or_default();
+        let held = log.entries.iter().find(|(_, id, _)| Some(*id) == entry);
+        let through = held.map(|(context, ..)| {
+            let up = iter::successors(log.contexts[*context], |(c, _)| log.contexts[*c]);
+            let mut carries: Vec<String> = up.map(|(_, carry)| carry.to_string()).collect();
+            carries.reverse();
+            carries
+        });
+        let body = json!({ "entry": entry.map(|e| e.to_string()), "through": through });
+        http::respond(
+            stream,
+            "application/json",
+            body.to_string().as_bytes(),
+            Body::Now,
         )
     }
 

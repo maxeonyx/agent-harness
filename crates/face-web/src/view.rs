@@ -83,17 +83,15 @@ fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
     })
 }
 
-/// The rows of the tasks `of` names: each task, what its card shows of it,
-/// and its legs.
-pub fn tasks(
+/// The replies Max's interrupt cut in the tasks `of` names, as far as they
+/// streamed, each by the entry it would have followed. The newest request at
+/// each decides, so an older cut there (a restart's, retried) never shows as
+/// his Stop.
+pub fn cuts(
     state: &State,
     value: Text,
     of: impl Fn(TaskId) -> bool,
-) -> BTreeMap<FaceKey, RowValue> {
-    let mut rows = BTreeMap::new();
-    // The replies Max's interrupt cut, as far as they streamed, each by the
-    // entry it would have followed. The newest request at each decides, so
-    // an older cut there (a restart's, retried) never shows as his Stop.
+) -> BTreeMap<TaskId, BTreeMap<EntryId, String>> {
     let mut cuts: BTreeMap<TaskId, BTreeMap<EntryId, String>> = BTreeMap::new();
     for (_, record) in state.model_calls() {
         let head = record.call.head();
@@ -110,6 +108,18 @@ pub fn tasks(
             None => at.remove(&head),
         };
     }
+    cuts
+}
+
+/// The rows of the tasks `of` names: each task, what its card shows of it,
+/// and its legs.
+pub fn tasks(
+    state: &State,
+    value: Text,
+    of: impl Fn(TaskId) -> bool,
+) -> BTreeMap<FaceKey, RowValue> {
+    let mut rows = BTreeMap::new();
+    let mut cuts = cuts(state, value, &of);
     for t in state.tasks().filter(|t| of(t.id)) {
         let last = state.last_turn(t.id);
         rows.insert(

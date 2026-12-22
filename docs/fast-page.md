@@ -174,11 +174,10 @@ Each version is a moment in Max's day. What is built is described where it is wr
 - **T11, a chat of any length opens in a screenful** (`crates/face-web/src/bound.rs`; `log.js`, under "Pages" and "Holes"). Left:
   - The heap budget (< 10 MB wherever scrolled) and first screen within 100 ms of its bytes are the long run's, which hasn't been run on T11.
   - The context's mix reads the whole context once each time it opens: about 50 reads of 96 KB for a chat 100× today's longest. The brain computing the mix would cost its bytes alone.
-  - A link to an entry of a context a compaction replaced lands at the compaction, under the earlier context's heading, not at the entry inside it.
   - What anyone wrote is served whole however long, so a megabyte Max pastes, or a mandate quoting one, comes whole on each read near it. Each cut result keeps at least 1 KB, so an entry of hundreds of results passes 32 KB.
   - A tool's result that is JSON text, once cut, is no longer JSON, and draws as text rather than as its fields.
   - Show all draws the whole entry however large; T17 bounds it.
-- **T17, a find hit or a link anywhere in a chat shows in place** (face and page), after T11. Bytes that aren't text come as their size and a download, which find skips. A find box searches the whole chat on the brain, and a link names a place (an entry, and an offset when it points inside one); either loads the page around its entry, and inside a hole T11 left in an entry, the 16 KB around the offset, cut by the brain at line boundaries and set into the hole with the sizes before and after it. More of the middle comes 16 KB at a time when asked for, in place of T11's Show all, and the whole as a download. A hole names its offsets in its string but not which of the entry's strings it is in, which this needs. Done when a 40 MB entry opens within V5's budgets, with a find hit and a link in its middle shown in place.
+- **T17, an entry of any size opens in pieces** (face and page). Find and links reach any entry of a chat (`find.rs`, `find.js`). Left: a hit inside a tool result too long to come whole draws all of that result, as Show all does, so a 40 MB one is slow; and a link names an entry, not a place in it. Done when a 40 MB entry opens within V5's budgets, with a find hit and a link in its middle shown in place.
 
 ### V6, weeks of history cost nothing (the rest of case 10)
 
@@ -231,7 +230,6 @@ At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten a
 
 | Today | Changes in | Kept by |
 |---|---|---|
-| Ctrl-F finds anything in an open chat | T17 | The browser's find over the loaded pages, and the chat's find box for the rest. Ctrl-F beyond the window is lost. |
 | An opened card shows its sheet, Stop's cuts and settled calls at once | T5 | Not kept: they come in the `detail:` row, which the face sends only once the card's `Focus` reaches it, so they fill in a round trip after the card opens, seconds on a loaded brain (shown `behind` meanwhile). Sending the detail of the tasks his pointer is near, or the card asking `/detail/<task>` as it opens, would close it. |
 | The present on one row, which moves down as the past deepens | T9 | Kept as the band. While his view is at the present, the view follows it, so live work stays still and the past moves up. |
 
@@ -248,7 +246,7 @@ At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten a
 - A build step and Svelte 5 (Max's pick, 21 Dec: "it's obviously patently overdue for a build step"), rather than signals with no build: a compiler that turns markup into exact DOM updates, and whose warnings fail the build. ArrayBuffers where the data is bulk numbers (the layout, blobs, node state bits), not for rows: once cut small, a row parses in microseconds.
 - Finished work folds 30 min after Max has seen it (its root, and any failure or later finish in it, on his screen while he was there; his chats by their card), stated by the page as `Shown` (T12).
 - Agent output never reaches a disk cache (T10). The tab's own store keeps shared rows only, never a card's detail (T13).
-- The log's find: the browser's over loaded pages (T11), the brain's for the rest (T17).
+- The log's find is the brain's, over all of the chat, in the page's own box. Ctrl+F in that box opens the browser's.
 - One connection per tab, not one per browser through a SharedWorker: after V2 a hidden tab costs nothing. Revisit if he keeps several tabs open.
 
 ## Not covered yet

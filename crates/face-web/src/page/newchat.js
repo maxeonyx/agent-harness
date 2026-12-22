@@ -2,7 +2,7 @@ import { $, capital, el, getJson, panel } from "./base.js";
 import { byId, view } from "./map.js";
 import { fit } from "./camera.js";
 import { drawMap } from "./draw.js";
-import { closeMix, closeNode, go, NEW, openId, start } from "./card.js";
+import { closeFind, closeMix, closeNode, findHere, go, NEW, openId, start } from "./card.js";
 import { compose, dictate, dictation, drafts, giveBack, newTuning, renderTune, say, takeWords } from "./compose.js";
 import { can } from "./tab.js";
 
@@ -163,10 +163,12 @@ addEventListener("keydown", (e) => {
   const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
   if (e.key === "Escape") {
     if (!$(".viewer", panel).hidden) { $(".viewer", panel).hidden = true; return; }
-    if (closeMix()) return;
+    if (closeMix() || closeFind()) return;
     if (openId) closeNode();
     return;
   }
+  // Once in the box, Ctrl+F is the browser's own find.
+  if (e.key === "f" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.target.closest?.(".find") && findHere()) { e.preventDefault(); return; }
   if ((e.key === "k" && (e.ctrlKey || e.metaKey)) || (e.key === "/" && !typing)) { e.preventDefault(); startFind(); return; }
   if (!typing && (e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !openId) fit(true);
 });
