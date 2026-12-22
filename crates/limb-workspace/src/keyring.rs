@@ -55,17 +55,23 @@ fn in_keyring() -> bool {
 /// Whether the default keyring says it is locked. Asking never starts a
 /// keyring nor opens its window: one that isn't running, or a machine with
 /// none, is not locked, as nothing waits on it.
+///
+/// It asks for all the keyring's properties, never one: gnome-keyring
+/// aborts, and so locks itself, on a question about one property whose
+/// asker is killed before it is free to answer, and limbs are killed.
 fn locked() -> bool {
     Command::new("busctl")
-        .args(["--user", "--auto-start=no", "--timeout=5", "get-property"])
+        .args(["--user", "--auto-start=no", "--timeout=5", "call"])
         .args([
             "org.freedesktop.secrets",
             "/org/freedesktop/secrets/aliases/default",
+            "org.freedesktop.DBus.Properties",
+            "GetAll",
+            "s",
             "org.freedesktop.Secret.Collection",
-            "Locked",
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .is_ok_and(|said| said.stdout.starts_with(b"b true"))
+        .is_ok_and(|said| String::from_utf8_lossy(&said.stdout).contains(r#""Locked" b true"#))
 }
