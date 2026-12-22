@@ -7,6 +7,7 @@
 //! never read: what it says is in its query.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::Ipv4Addr;
 
 pub struct Request {
     /// Whether it is a POST; otherwise it is a GET.
@@ -46,6 +47,29 @@ impl Request {
             matches!(self.fetch_site.as_deref(), Some("cross-site" | "same-site"))
                 && !(self.fetch_dest.as_deref() == Some("document") && self.path == "/");
         origin_elsewhere || fetched_from_elsewhere
+    }
+
+    /// The name this was sent to, when only DNS says it means this machine
+    /// and nothing vouches for it. Whoever owns such a name can point it here
+    /// once Max has opened their page (DNS rebinding), and that page's
+    /// requests are then this host's own, as [`Request::sent_by_another_site`]
+    /// sees them.
+    ///
+    /// No name has to be listed, since the browser vouches for the rest: on a
+    /// page that came over HTTPS, whose certificate no rebound name has here,
+    /// it sends an `https` `Origin` or a `Sec-Fetch-Site`, and a script can
+    /// set neither. An address, and `localhost` and the names under it, DNS
+    /// does not decide.
+    pub fn rebindable(&self) -> Option<&str> {
+        let host = self.host.as_deref()?;
+        let vouched = self.fetch_site.is_some()
+            || (self.origin.as_deref()).is_some_and(|o| o.starts_with("https://"));
+        let name = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+        let fixed = host.starts_with('[')
+            || name.parse::<Ipv4Addr>().is_ok()
+            || name == "localhost"
+            || name.ends_with(".localhost");
+        (!vouched && !fixed).then_some(host)
     }
 
     /// A query parameter's value, undecoded.

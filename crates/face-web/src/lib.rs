@@ -359,7 +359,13 @@ pub struct Face<S> {
     derived: Mutex<Derived>,
     /// What reads found of the big entries they served most recently.
     cut: bound::Recent,
+    /// The names [`Face::would_refuse`] has said.
+    rebindable: Mutex<BTreeSet<String>>,
 }
+
+/// How many names [`Face::would_refuse`] says, since whoever sends them can
+/// make up any number.
+const REBINDABLE: usize = 32;
 
 /// What deriving the rows has cost: how many times it was done, and the last
 /// time's and every time's microseconds.
@@ -408,6 +414,7 @@ impl<S: Source> Face<S> {
             costs: link::Costs::default(),
             derived: Mutex::new(Derived::default()),
             cut: bound::Recent::default(),
+            rebindable: Mutex::default(),
         })
     }
 
@@ -597,6 +604,9 @@ impl<S: Source> Face<S> {
                 "403 Forbidden",
                 "only the face's own page is answered",
             );
+        }
+        if let Some(host) = request.rebindable() {
+            self.would_refuse(host, &request.path);
         }
         if request.post {
             return self.act(&mut stream, &request);
@@ -818,6 +828,19 @@ impl<S: Source> Face<S> {
                 }
                 http::not_found(&mut stream)
             }
+        }
+    }
+
+    /// Say, once for each `host`, that a request to it is one a page Max
+    /// visits could have sent ([`http::Request::rebindable`]). It is answered.
+    fn would_refuse(&self, host: &str, path: &str) {
+        let mut said = self.rebindable.lock().unwrap_or_else(|e| e.into_inner());
+        if said.len() < REBINDABLE && said.insert(host.to_owned()) {
+            let _ = writeln!(
+                io::stderr(),
+                "harness-brain: the face would refuse {host:?}, asked for {path:?}: DNS decides what the name \
+                 means, and no browser says its page came over HTTPS"
+            );
         }
     }
 
