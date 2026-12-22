@@ -142,7 +142,7 @@ grep '^fold:' "$at/brain.log" | tail -1 | grep -Eq "from the seed at [0-9]+, fol
 (($(find "$seeds" -type f | wc -l) == 1)) || fail "seeds it replaced are still on disk"
 
 echo "== 6. an audit beside the running brain"
-audit() { "$(dirname "$(drive bin act)")/harness-brain" --audit "$at/brain.sqlite" 2>&1; }
+audit() { "$(cat "$at/bin")/harness-brain" --audit "$at/brain.sqlite" 2>&1; }
 drive say "$chat" "slow 20 long 30" >/dev/null
 from=$(head)
 audit | tee "$at/audit"
