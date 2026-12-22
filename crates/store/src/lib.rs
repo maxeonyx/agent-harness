@@ -6,7 +6,7 @@
 //! own [`harness_substrate::Log`]. The substrate decides what to keep; the
 //! store only holds it: [`Storage::commit`] puts and drops records in one
 //! transaction, [`Storage::load`] gives every record back, and
-//! [`Seeds::after`] those after a seed.
+//! [`Seeds::after`] gives a replica's after a seed one at a time.
 //!
 //! # Schema
 //!
@@ -226,35 +226,32 @@ fn digest(bytes: Vec<u8>) -> Result<ValueId, Error> {
 }
 
 impl Store {
-    /// The record stored as `vals` and `json`, with its values put back.
+    /// The record stored as `vals` and `json`, with its values put back:
+    /// into its batch as they are, or, for a record this build cannot
+    /// read, into its JSON, as it was written.
     fn record(&self, vals: Vec<u8>, json: String) -> Result<Record, Error> {
+        let mut record: Record = serde_json::from_str(&json)?;
         if vals.is_empty() {
-            return Ok(serde_json::from_str(&json)?);
+            return Ok(record);
         }
-        let mut record: serde_json::Value = serde_json::from_str(&json)?;
-        let values = record
-            .pointer_mut("/what/Said/values")
-            .ok_or(Error::Corrupt("record.vals"))?;
-        *values = vals
-            .chunks(32)
-            .map(|id| {
-                let id = digest(id.to_vec())?;
-                let bytes = self.value(id)?.ok_or(Error::Missing(id))?;
-                Ok(serde_json::to_value(Bytes(bytes))?)
-            })
-            .collect::<Result<_, Error>>()?;
-        Ok(serde_json::from_value(record)?)
-    }
-
-    /// The records `select` gives as `(vals, record)` rows for `params`.
-    fn records(&self, select: &str, params: impl rusqlite::Params) -> Result<Vec<Record>, Error> {
-        let mut select = self.db.prepare_cached(select)?;
-        let mut rows = select.query(params)?;
-        let mut records = Vec::new();
-        while let Some(row) = rows.next()? {
-            records.push(self.record(row.get(0)?, row.get(1)?)?);
+        let values = vals.chunks(32).map(|id| {
+            let id = digest(id.to_vec())?;
+            Ok(Bytes(self.value(id)?.ok_or(Error::Missing(id))?))
+        });
+        match &mut record.what {
+            What::Said(batch) => batch.values = values.collect::<Result<_, Error>>()?,
+            What::Unread(_) => {
+                let mut record: serde_json::Value = serde_json::from_str(&json)?;
+                let json = (record.pointer_mut("/what/Said/values"))
+                    .ok_or(Error::Corrupt("record.vals"))?;
+                *json = values
+                    .map(|bytes| Ok(serde_json::to_value(bytes?)?))
+                    .collect::<Result<_, Error>>()?;
+                return Ok(serde_json::from_value(record)?);
+            }
+            What::Included(_) => return Err(Error::Corrupt("record.vals")),
         }
-        Ok(records)
+        Ok(record)
     }
 
     /// Put `put`, drop `drop` and, with a `seed`, keep it, in one
@@ -321,7 +318,15 @@ impl Storage<Harness> for Store {
 
     /// Every record, in `(replica, n)` order.
     fn load(&self) -> Result<Vec<Record>, Error> {
-        self.records("SELECT vals, record FROM record ORDER BY replica, n", [])
+        let mut select = self
+            .db
+            .prepare("SELECT vals, record FROM record ORDER BY replica, n")?;
+        let mut rows = select.query([])?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            records.push(self.record(row.get(0)?, row.get(1)?)?);
+        }
+        Ok(records)
     }
 
     fn commit(&mut self, put: &[Record], drop: &[Time]) -> Result<(), Error> {
@@ -365,21 +370,42 @@ impl Seeds<Harness> for Store {
         }))
     }
 
-    /// `after`'s replica's records after it in `n` order, then the records
-    /// they include.
-    fn after(&self, after: Time) -> Result<Vec<Record>, Error> {
-        let mut records = self.records(
+    fn head(&self, replica: ReplicaId) -> Result<u64, Error> {
+        let head = "SELECT coalesce(max(n), 0) FROM record WHERE replica = ?";
+        Ok(self
+            .db
+            .query_row(head, [replica.to_string()], |row| row.get(0))?)
+    }
+
+    /// The open `SELECT` is one read transaction, which what it reads
+    /// besides is in.
+    fn after(
+        &self,
+        after: Time,
+        each: &mut dyn FnMut(Record, Option<Record>),
+    ) -> Result<(), Error> {
+        let mut select = self.db.prepare_cached(
             "SELECT vals, record FROM record WHERE replica = ? AND n > ? ORDER BY n",
-            params![after.replica.to_string(), after.n],
         )?;
-        let included: Vec<Time> = records.iter().filter_map(Record::includes).collect();
-        for of in included {
-            records.extend(self.records(
-                "SELECT vals, record FROM record WHERE replica = ? AND n = ?",
-                params![of.replica.to_string(), of.n],
-            )?);
+        let mut include = self
+            .db
+            .prepare_cached("SELECT vals, record FROM record WHERE replica = ? AND n = ?")?;
+        let mut rows = select.query(params![after.replica.to_string(), after.n])?;
+        while let Some(row) = rows.next()? {
+            let record = self.record(row.get(0)?, row.get(1)?)?;
+            let of = match record.includes() {
+                Some(of) => include
+                    .query_row(params![of.replica.to_string(), of.n], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .optional()?
+                    .map(|(vals, json)| self.record(vals, json))
+                    .transpose()?,
+                None => None,
+            };
+            each(record, of);
         }
-        Ok(records)
+        Ok(())
     }
 
     fn commit_seeded(&mut self, put: &[Record], drop: &[Time], seed: &Seed) -> Result<(), Error> {

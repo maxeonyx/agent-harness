@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use std::fmt;
 
 use crate::record::{Record, Schema};
-use crate::time::Time;
+use crate::time::{ReplicaId, Time};
 
 /// Where a replica keeps the records it holds: its own, and those it has
 /// included. The brain's is SQLite, a limb's its state directory, a tab's
@@ -48,9 +48,18 @@ pub trait Seeds<S: Schema>: Storage<S> {
     /// The newest seed `build` wrote, if any.
     fn newest(&self, build: &str) -> Result<Option<Seed>, Self::Error>;
 
-    /// The records of `after`'s replica after it, and the records they
-    /// include, in any order.
-    fn after(&self, after: Time) -> Result<Vec<Record<S>>, Self::Error>;
+    /// The number of `replica`'s newest record held, or 0 for none.
+    fn head(&self, replica: ReplicaId) -> Result<u64, Self::Error>;
+
+    /// Give `each` every record of `after`'s replica after it, in order,
+    /// each with the record it includes, if that is held. They are what
+    /// storage holds at one moment, and it keeps none of them in memory:
+    /// what a decider folds may be far larger than what it amounts to.
+    fn after(
+        &self,
+        after: Time,
+        each: &mut dyn FnMut(Record<S>, Option<Record<S>>),
+    ) -> Result<(), Self::Error>;
 
     /// [`Storage::commit`], keeping `seed` in the same transaction, in place
     /// of every seed but the newest of one other build: the build it may go
@@ -113,16 +122,26 @@ impl<S: Schema> Seeds<S> for Memory<S> {
             .cloned())
     }
 
-    fn after(&self, after: Time) -> Result<Vec<Record<S>>, Infallible> {
+    fn head(&self, replica: ReplicaId) -> Result<u64, Infallible> {
+        let own = self.records.keys().filter(|at| at.replica == replica);
+        Ok(own.map(|at| at.n).max().unwrap_or(0))
+    }
+
+    fn after(
+        &self,
+        after: Time,
+        each: &mut dyn FnMut(Record<S>, Option<Record<S>>),
+    ) -> Result<(), Infallible> {
         let tail = self
             .records
             .range(after..)
-            .skip_while(|(at, _)| **at == after);
-        let tail: Vec<_> = (tail.map(|(_, r)| r))
-            .take_while(|r| r.at.replica == after.replica)
-            .collect();
-        let included = (tail.iter()).filter_map(|r| self.records.get(&r.includes()?));
-        Ok(included.chain(tail.iter().copied()).cloned().collect())
+            .skip_while(|(at, _)| **at == after)
+            .take_while(|(at, _)| at.replica == after.replica);
+        for (_, record) in tail {
+            let of = record.includes().and_then(|of| self.records.get(&of));
+            each(record.clone(), of.cloned());
+        }
+        Ok(())
     }
 
     fn commit_seeded(
