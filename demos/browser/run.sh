@@ -2,7 +2,7 @@
 # A chat starts a browser agent on a chore in real pages: an expense claim
 # filled in from a receipts page, left unsubmitted, its tab handed to Max.
 # It runs on the test brain `browser` (dev/drive.mjs), whose link it
-# prints. Every role runs on Sonnet at low effort (MODEL=… for another).
+# prints. Every role runs on Sonnet at low effort (MODEL=… for another, LOGIN=DB for another login).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain browser "${@:2}"; }
@@ -15,7 +15,7 @@ sed -e "s|RECEIPTS|file://$site/receipts.html|" -e "s|CLAIM|file://$site/claim.h
   demos/browser/mandate.md > "$dir/mandate.md"
 trap 'drive down' EXIT
 drive down --wipe
-drive up "${MODEL:-sonnet/low}"
+drive up "${MODEL:-sonnet/low}" ${LOGIN:+--login "$LOGIN"}
 port=$(cat "$at/port")
 c() { curl -sS "http://127.0.0.1:$port$1"; }
 root='.rows[] | .Task // empty | select(.owner == null)'
