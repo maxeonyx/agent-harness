@@ -14,12 +14,21 @@ brain=signals
 # The 400 and the page error are this demo's own, so they don't fail it.
 drive() { node dev/drive.mjs "$1" --brain $brain --allow 'thinking\.cache_control: Extra inputs|ReferenceError: st is not defined|TypeError: x is null' "${@:2}"; }
 drive down --wipe
-drive up
+unit=harness-drive-$brain-$(printf %s "$PWD" | sha256sum | cut -c1-8).service
 at=.drive.ignore/$brain
+mkdir -p "$at"
+# dev/signals reads a unit, as a long-lived brain is one.
+systemd-run --user --quiet --collect --unit="$unit" --same-dir --setenv=PATH="$PATH" \
+    ${HARNESS_BUILD:+--setenv=HARNESS_BUILD="$HARNESS_BUILD"} \
+    -p StandardOutput="append:$PWD/$at/brain.log" -p StandardError="append:$PWD/$at/brain.log" \
+    node dev/drive.mjs up --hold --brain $brain
+until [[ -e $at/pid ]]; do
+    systemctl --user -q is-active "$unit" || { tail -20 "$at/brain.log" >&2; exit 1; }
+    sleep 0.5
+done
 port=$(cat "$at/port")
 dir=$PWD/$at/dir
 mkdir -p "$dir"
-unit=harness-drive-$brain-$(printf %s "$PWD" | sha256sum | cut -c1-8).service
 # Told once per cause, kept by brain: forget this one's, so each run starts
 # fresh. Its engineer's clone is an empty directory, so none is made.
 state=~/.local/state/agent-harness/$unit
