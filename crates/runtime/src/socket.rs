@@ -79,8 +79,15 @@ impl Socket {
         }
         let until = Instant::now() + limit;
         let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address"));
-        for addr in (host, port).to_socket_addrs()? {
-            match attempt(&addr, &mut waiter, until) {
+        let addresses: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
+        for (n, addr) in addresses.iter().enumerate() {
+            // One address that never answers, as on a network whose IPv6
+            // leads nowhere, leaves the next its turn.
+            let until = match n + 1 == addresses.len() {
+                true => until,
+                false => until.min(Instant::now() + limit / 10),
+            };
+            match attempt(addr, &mut waiter, until) {
                 Ok(stream) => {
                     stream.set_nodelay(true)?;
                     probed(&stream)?;
@@ -90,9 +97,7 @@ impl Socket {
                         idle,
                     });
                 }
-                Err(e) if Cancelled::is(&e) || e.kind() == io::ErrorKind::TimedOut => {
-                    return Err(e);
-                }
+                Err(e) if Cancelled::is(&e) => return Err(e),
                 Err(e) => last = e,
             }
         }
