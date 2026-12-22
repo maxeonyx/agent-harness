@@ -2,10 +2,16 @@
 //! hash, `+dirty` if the tree had changes, `unknown` outside a checkout.
 //! Run again when the branch moves, the index changes or a source file
 //! does.
+//!
+//! And its fold id (`harness_core::build::FoldId`), as `HARNESS_FOLD`: the
+//! digest of what `harness-core` and `harness-store` are compiled from.
 
 use std::process::Command;
 
 fn main() {
+    let fold = harness_inputs::digest(&["harness-core", "harness-store"])
+        .unwrap_or_else(|why| panic!("the fold id: {why}"));
+    println!("cargo:rustc-env=HARNESS_FOLD={fold}");
     let git = |args: &[&str]| {
         Command::new("git")
             .args(args)

@@ -359,6 +359,7 @@ dependencies = [
  "harness-core",
  "harness-face-tab",
  "harness-face-web",
+ "harness-inputs",
  "harness-limb-workspace",
  "harness-program",
  "harness-provider",
@@ -416,6 +417,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tungstenite",
+]
+
+[[package]]
+name = "harness-inputs"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "serde_json",
 ]
 
 [[package]]
