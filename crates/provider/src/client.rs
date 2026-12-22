@@ -79,6 +79,33 @@ pub struct Finished {
     pub quota: Option<Quota>,
 }
 
+/// What `ask` answers the body of `call`. While its answer is a `refusal`, in
+/// the API's words, of one image or document, it is asked again, with a text
+/// there that says why ([`refused`]).
+fn without_refused<T>(
+    call: &ModelCall,
+    base: &[(EntryId, &Entry)],
+    mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
+    mut ask: impl FnMut(&[u8]) -> Result<T, Error>,
+    refusal: impl Fn(&T) -> Option<&String>,
+) -> Result<T, Error> {
+    let mut body = request::body(call, base, &mut value)?;
+    loop {
+        let answer = ask(&body)?;
+        let Some(why) = refusal(&answer) else {
+            return Ok(answer);
+        };
+        refused(&body, why);
+        // Each time round leaves out one more, noted now or by another request.
+        let without = request::body(call, base, &mut value)?;
+        if without == body {
+            return Ok(answer);
+        }
+        eprintln!("harness: asked again without what was refused: {why:.200}");
+        body = without;
+    }
+}
+
 impl Client {
     pub fn new(login: Login) -> Result<Client, TrustError> {
         Ok(Client {
@@ -189,25 +216,33 @@ impl Client {
         value: impl FnMut(ValueId) -> Option<Vec<u8>>,
         cancel: &Cancel,
     ) -> Result<Counted, Error> {
-        let body = request::body(call, base, value)?;
-        let mut body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&body)
-            .map_err(|e| Error::Request(request::RequestError(e.to_string())))?;
-        for member in GENERATING {
-            body.remove(member);
-        }
-        let body = serde_json::to_vec(&body).expect("a JSON object serialises");
-        let mut response = self.exchange("POST", COUNT, &body, cancel)?;
-        let mut text = String::new();
-        response.body.read_to_string(&mut text).map_err(Error::Io)?;
-        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-        Ok(match parsed["input_tokens"].as_u64() {
-            Some(tokens) if response.status == 200 => Counted::Tokens(tokens),
-            _ => Counted::Refused {
-                status: response.status,
-                message: parsed["error"]["message"]
-                    .as_str()
-                    .map_or(text.clone(), str::to_owned),
-            },
+        let ask = |body: &[u8]| {
+            let mut body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body)
+                .map_err(|e| Error::Request(request::RequestError(e.to_string())))?;
+            for member in GENERATING {
+                body.remove(member);
+            }
+            let body = serde_json::to_vec(&body).expect("a JSON object serialises");
+            let mut response = self.exchange("POST", COUNT, &body, cancel)?;
+            let mut text = String::new();
+            response.body.read_to_string(&mut text).map_err(Error::Io)?;
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            Ok(match parsed["input_tokens"].as_u64() {
+                Some(tokens) if response.status == 200 => Counted::Tokens(tokens),
+                _ => Counted::Refused {
+                    status: response.status,
+                    message: parsed["error"]["message"]
+                        .as_str()
+                        .map_or(text.clone(), str::to_owned),
+                },
+            })
+        };
+        without_refused(call, base, value, ask, |counted| match counted {
+            Counted::Refused {
+                status: 400,
+                message,
+            } => Some(message),
+            _ => None,
         })
     }
 
@@ -250,32 +285,26 @@ impl Client {
     /// usage the stream had reported. A request has no graceful phase; its
     /// owner decides whether to let it finish.
     ///
-    /// A 400 for one image or document in it is not its end: it is sent again
-    /// with a text there that says why ([`refused`]).
+    /// A 400 for one image or document in it is not its end
+    /// ([`without_refused`]).
     pub fn send(
         &self,
         call: &ModelCall,
         base: &[(EntryId, &Entry)],
-        mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
+        value: impl FnMut(ValueId) -> Option<Vec<u8>>,
         cancel: &Cancel,
         mut on: impl FnMut(Progress),
     ) -> Result<Finished, Error> {
         let local = request::model(call, base) == Some(SCRIPTED);
-        loop {
-            let body = request::body(call, base, &mut value)?;
-            let finished = self.respond(&body, local, cancel, &mut on)?;
-            // Each time round leaves out one more image or document.
-            match &finished.ending {
-                Ending::Failed {
-                    status: Some(400),
-                    message,
-                    ..
-                } if refused(&body, message) => {
-                    eprintln!("harness: sent again without what was refused: {message:.200}");
-                }
-                _ => return Ok(finished),
-            }
-        }
+        let ask = |body: &[u8]| self.respond(body, local, cancel, &mut on);
+        without_refused(call, base, value, ask, |finished| match &finished.ending {
+            Ending::Failed {
+                status: Some(400),
+                message,
+                ..
+            } => Some(message),
+            _ => None,
+        })
     }
 
     /// Sends `body`, to the scripted model if `local`, and reads its response.

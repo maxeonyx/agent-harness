@@ -28,15 +28,15 @@ fn source_id(block: &Value) -> ValueId {
 }
 
 /// Notes the image or document that the API's 400 to `body` blames, so that
-/// the next body built says why it is not there; whether it was one not noted
-/// before. `message` names it by its path: "messages.0.content.1.pdf.source.
-/// base64.data: The PDF specified is password protected."
-pub(crate) fn refused(body: &[u8], message: &str) -> bool {
+/// the next body built says why it is not there. `message` names it by its
+/// path: "messages.0.content.1.pdf.source.base64.data: The PDF specified is
+/// password protected."
+pub(crate) fn refused(body: &[u8], message: &str) {
     let Some((path, why)) = message.split_once(": ") else {
-        return false;
+        return;
     };
     if !path.starts_with("messages.") {
-        return false;
+        return;
     }
     let body: Value = serde_json::from_slice(body).unwrap_or_default();
     let mut at = &body;
@@ -48,18 +48,18 @@ pub(crate) fn refused(body: &[u8], message: &str) -> bool {
         };
         at = next.unwrap_or(at);
         if matches!(at["type"].as_str(), Some("image" | "document")) {
-            let new = (REFUSED.lock().unwrap_or_else(PoisonError::into_inner))
-                .insert(source_id(at), why.trim_end_matches('.').to_owned())
-                .is_none();
+            REFUSED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(source_id(at), why.trim_end_matches('.').to_owned());
             // A content judged intact before may hold it.
             INTACT
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
-            return new;
+            return;
         }
     }
-    false
 }
 
 /// `content` (a message's JSON blocks) with every block the API would refuse
