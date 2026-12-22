@@ -1,14 +1,35 @@
-//! What one call did to the tabs it used: what each click and key landed
-//! on, the requests it made its page send that weren't just reads, the
-//! dialogs, and how the page then differed. A call's result ends with it,
-//! so a miss shows at once, however the script acted.
+//! What a call did to a tab: what its click or key landed on, the requests
+//! it made the page send that weren't just reads, the dialogs, and how the
+//! page then differed. The call's result says it, so a miss shows at once.
+//!
+//! A tab a call has used stays watched for a while after it ([`Seen`]), so
+//! what comes later (a request's answer, a page that says it could not
+//! save) is told with the next call there rather than lost: everything the
+//! page does is in exactly one report.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde_json::Value as Json;
 
 /// The most requests a report lists for a tab.
 const REQUESTS: usize = 10;
+
+/// How a report says a request went to the page's own site, which is what
+/// is kept of it first ([`harness_core::limb::Tool::shown`]).
+pub const SENT: &str = "the page sent ";
+
+/// How often one request starts while a call settles before it is taken
+/// for the page's own polling.
+const POLLS: usize = 3;
+
+/// How to answer the page's next question.
+#[derive(Clone)]
+pub enum Answer {
+    /// With this text, for a prompt.
+    Accept(String),
+    Dismiss,
+}
 
 /// A tab a call uses.
 pub struct Used {
@@ -16,78 +37,229 @@ pub struct Used {
     pub name: String,
     pub target: String,
     pub session: String,
-    /// What the script did there with the tab's own functions, in order.
+    /// What the call did there, in order.
     pub did: Vec<String>,
+    /// What the page had done since the last call there.
+    pub before: Report,
 }
 
-/// What a tab's page did while a call used it, from the browser's events.
+/// What happened in a tab.
 #[derive(Default)]
+pub struct Report {
+    /// What was done and what it set off.
+    pub said: Vec<String>,
+    /// How the page's text and controls then differed.
+    pub more: Vec<String>,
+}
+
+impl Report {
+    /// The first line says what matters, the rest how the page changed.
+    pub fn text(&self) -> String {
+        let mut lines = vec![self.said.join("; ")];
+        lines.extend(self.more.iter().cloned());
+        lines.retain(|l| !l.is_empty());
+        lines.join("\n")
+    }
+}
+
+/// What a tab's page does while calls use it, from the browser's events.
 pub struct Seen {
-    /// The requests in flight, by id: which of `sent` each is, if any.
-    flying: HashMap<String, Option<usize>>,
+    /// A call is using the tab now.
+    pub using: bool,
+    /// When one last did.
+    used: Instant,
+    /// What a call that is settling waits for: the requests in flight that
+    /// began since it did, by id, each as its method and place.
+    flying: HashMap<String, String>,
+    /// How often each began since the call did.
+    began: HashMap<String, usize>,
+    /// Those that never leave the page quiet: its polling and its streams.
+    endless: HashSet<String>,
+    /// When one last began or ended.
+    stirred: Instant,
     /// Those that may change something on the page's own site.
     sent: Vec<Sent>,
     /// Each dialog the page opened, and how it was answered.
-    pub dialogs: Vec<String>,
-    /// Accept the next dialog, with this text for a prompt.
-    pub accept: Option<String>,
+    dialogs: Vec<String>,
+    /// A dialog that opened with no call to answer it.
+    pub open: Option<(String, String)>,
+    pub answer: Option<Answer>,
+    /// A question was dismissed that no one had said how to answer.
+    pub unanswered: bool,
 }
 
 struct Sent {
+    id: String,
     what: String,
     outcome: Option<String>,
+    /// A report said it had no answer yet.
+    told: bool,
+}
+
+impl Default for Seen {
+    fn default() -> Seen {
+        let now = Instant::now();
+        Seen {
+            using: false,
+            used: now,
+            flying: HashMap::new(),
+            began: HashMap::new(),
+            endless: HashSet::new(),
+            stirred: now,
+            sent: Vec::new(),
+            dialogs: Vec::new(),
+            open: None,
+            answer: None,
+            unanswered: false,
+        }
+    }
 }
 
 impl Seen {
+    /// A call begins to use the tab: it waits for nothing begun before it.
+    pub fn begin(&mut self, answer: Option<Answer>) {
+        self.using = true;
+        self.unanswered = false;
+        self.answer = answer;
+        self.flying.clear();
+        self.began.clear();
+    }
+
+    /// Whether no call has used the tab for this long.
+    pub fn idle(&self, long: Duration) -> bool {
+        !self.using && self.used.elapsed() > long
+    }
+
     /// One event of the `Network` domain.
     pub fn network(&mut self, method: &str, params: &Json) {
-        let id = params["requestId"].as_str().unwrap_or_default().to_owned();
+        let id = params["requestId"].as_str().unwrap_or_default();
         match method {
             "Network.requestWillBeSent" => {
-                let sent = write(params).map(|what| {
+                let request = &params["request"];
+                let url = request["url"].as_str().unwrap_or_default();
+                let place = place(url).map_or(url.to_owned(), |(host, path)| {
+                    format!("{} {host}{path}", request["method"].as_str().unwrap_or("GET"))
+                });
+                if let Some(what) = write(params) {
                     self.sent.push(Sent {
+                        id: id.to_owned(),
                         what,
                         outcome: None,
+                        told: false,
                     });
-                    self.sent.len() - 1
-                });
-                self.flying.insert(id, sent);
+                }
+                if !self.endless.contains(&place) {
+                    *self.began.entry(place.clone()).or_default() += 1;
+                    self.flying.insert(id.to_owned(), place);
+                    self.stirred = Instant::now();
+                }
             }
             "Network.responseReceived" => {
-                self.outcome(&id, || params["response"]["status"].to_string());
+                self.outcome(id, || params["response"]["status"].to_string());
                 // A stream stays open for as long as the page listens.
                 if params["type"] == "EventSource" {
-                    self.flying.remove(&id);
+                    self.flying.remove(id);
                 }
             }
             "Network.loadingFailed" => {
-                self.outcome(&id, || {
+                self.outcome(id, || {
                     params["errorText"].as_str().unwrap_or("failed").to_owned()
                 });
-                self.flying.remove(&id);
+                self.landed(id);
             }
-            "Network.loadingFinished" => {
-                self.flying.remove(&id);
-            }
+            "Network.loadingFinished" => self.landed(id),
             _ => {}
         }
     }
 
+    fn landed(&mut self, id: &str) {
+        if self.flying.remove(id).is_some() {
+            self.stirred = Instant::now();
+        }
+    }
+
     fn outcome(&mut self, id: &str, said: impl FnOnce() -> String) {
-        if let Some(Some(n)) = self.flying.get(id)
-            && let Some(sent) = self.sent.get_mut(*n)
-        {
+        if let Some(sent) = self.sent.iter_mut().rev().find(|s| s.id == id) {
             sent.outcome.get_or_insert_with(said);
         }
     }
 
-    pub fn busy(&self) -> bool {
-        !self.flying.is_empty()
+    /// Whether the page has had nothing in flight for `quiet`, `since` at
+    /// the earliest.
+    pub fn still(&self, since: Instant, quiet: Duration) -> bool {
+        self.flying.is_empty() && self.stirred.max(since).elapsed() >= quiet
+    }
+
+    /// The page did not settle in the time it had: what kept it busy will
+    /// again, and no later call waits for it. One slow write is not that.
+    pub fn give_up(&mut self) {
+        let polls = self.began.iter().filter(|(_, n)| **n >= POLLS);
+        self.endless.extend(polls.map(|(place, _)| place.clone()));
+        let reads = self.flying.values().filter(|p| p.starts_with("GET "));
+        self.endless.extend(reads.cloned());
+    }
+
+    /// A dialog the page opened, of this kind and with these words, and how
+    /// it is answered: with this text, or dismissed.
+    pub fn dialog(&mut self, kind: &str, words: &str) -> Option<String> {
+        let (answer, how) = match &self.answer {
+            Some(Answer::Accept(_)) => match self.answer.take() {
+                Some(Answer::Accept(text)) => (Some(text), "accepted"),
+                _ => (None, "dismissed"),
+            },
+            _ if kind == "alert" => (Some(String::new()), "closed"),
+            Some(Answer::Dismiss) => (None, "dismissed"),
+            None => {
+                self.unanswered = true;
+                (
+                    None,
+                    "dismissed, as nothing said to accept it: `accept` on the call that opens it does",
+                )
+            }
+        };
+        self.dialogs
+            .push(format!("the page asked ({kind}) {words}, which was {how}"));
+        answer
     }
 
     /// Whether it sent anything that may have changed something.
     pub fn wrote(&self) -> bool {
-        !self.sent.is_empty()
+        self.sent.iter().any(|s| !s.told)
+    }
+
+    /// What no report has told yet: the dialogs and the requests, with an
+    /// answer that has come since one said there was none.
+    fn tell(&mut self) -> Vec<String> {
+        self.using = false;
+        self.answer = None;
+        self.used = Instant::now();
+        let mut lines = std::mem::take(&mut self.dialogs);
+        let mut sent: Vec<(String, usize)> = Vec::new();
+        for s in &mut self.sent {
+            if s.told && s.outcome.is_none() {
+                continue;
+            }
+            let outcome = s.outcome.as_deref().unwrap_or("no answer yet");
+            let said = format!("{SENT}{} → {outcome}", s.what);
+            s.told = true;
+            match sent.iter_mut().find(|(other, _)| *other == said) {
+                Some((_, times)) => *times += 1,
+                None => sent.push((said, 1)),
+            }
+        }
+        self.sent.retain(|s| s.outcome.is_none());
+        let more = sent.len().saturating_sub(REQUESTS);
+        lines.extend(sent.into_iter().take(REQUESTS).map(|(said, times)| {
+            if times > 1 {
+                format!("{said} ({times} times)")
+            } else {
+                said
+            }
+        }));
+        if more > 0 {
+            lines.push(format!("{SENT}{more} other kinds of request"));
+        }
+        lines
     }
 }
 
@@ -142,76 +314,53 @@ fn cut(text: &str, most: usize) -> String {
     }
 }
 
-/// The report on one tab, or `None` if nothing happened there. `changed` is
-/// how its page differs (`changed` in `page.js`); `opened` the tabs that
-/// came while the call ran.
+/// What happened in a tab a call `did` something in, from what its page was
+/// `seen` to do and how it `changed` (`changed` in `page.js`). Nothing, if nothing did: text also changes by itself, so it is
+/// told only of a call that did something, and `quietly` is one whose
+/// effect its own words say.
 pub fn report(
-    used: &Used,
-    seen: &Seen,
+    did: &[String],
+    seen: &mut Seen,
     changed: &Result<Json, String>,
-    opened: &[String],
-) -> Option<String> {
-    let mut lines = used.did.clone();
-    lines.extend(seen.dialogs.iter().cloned());
-    let mut sent: Vec<(String, usize)> = Vec::new();
-    for s in &seen.sent {
-        let outcome = s.outcome.as_deref().unwrap_or("no answer yet");
-        let said = format!("the page sent {} → {outcome}", s.what);
-        match sent.iter_mut().find(|(other, _)| *other == said) {
-            Some((_, times)) => *times += 1,
-            None => sent.push((said, 1)),
-        }
+    quietly: bool,
+) -> Report {
+    let mut said = did.to_vec();
+    if let Ok(page) = changed
+        && let (Some(last), Some(state)) = (said.last_mut(), page["state"].as_str())
+    {
+        last.push_str(&format!(", {state}"));
     }
-    let more = sent.len().saturating_sub(REQUESTS);
-    lines.extend(sent.into_iter().take(REQUESTS).map(|(said, times)| {
-        if times > 1 {
-            format!("{said} ({times} times)")
-        } else {
-            said
-        }
-    }));
-    if more > 0 {
-        lines.push(format!("the page sent {more} other kinds of request"));
-    }
-    lines.extend(opened.iter().map(|tab| format!("opened the tab {tab}")));
-    let acted = !lines.is_empty();
+    said.extend(seen.tell());
+    let acted = !said.is_empty();
+    let mut more = Vec::new();
     match changed {
         Ok(page) => {
             let (url, title) = (&page["url"], &page["title"]);
             if page["loaded"] == true {
-                lines.push(format!("a page loaded: {title} at {url}"));
-            } else {
-                if page["moved"] == true {
-                    lines.push(format!("the URL is now {url}, titled {title}"));
-                }
-                let texts = |key: &str| -> Vec<&str> {
-                    (page[key].as_array().into_iter().flatten())
-                        .filter_map(Json::as_str)
-                        .collect()
-                };
-                // Text also changes by itself: it is only told of a step
-                // that did something.
-                if acted {
-                    let (gone, came) = (texts("gone"), texts("came"));
-                    if gone.is_empty() && came.is_empty() && page["moved"] != true {
-                        lines.push("the page's text did not change".into());
-                    }
-                    for (said, texts) in [("gone from the page", gone), ("new on the page", came)] {
-                        if !texts.is_empty() {
-                            lines.push(format!("{said}:\n    {}", texts.join("\n    ")));
-                        }
-                    }
+                said.push(format!("a page loaded: {title} at {url}"));
+                return Report { said, more };
+            }
+            if page["moved"] == true {
+                said.push(format!("the URL is now {url}, titled {title}"));
+            }
+            for (key, words) in [
+                ("gone", "gone from the page"),
+                ("came", "new on the page"),
+                ("controls", "new controls"),
+            ] {
+                let texts: Vec<&str> = (page[key].as_array().into_iter().flatten())
+                    .filter_map(Json::as_str)
+                    .collect();
+                if acted && !texts.is_empty() {
+                    more.push(format!("{words}: {}", texts.join(" ⏎ ")));
                 }
             }
+            if acted && !quietly && more.is_empty() && page["moved"] != true {
+                said.push("the page's text did not change".into());
+            }
         }
-        Err(e) if acted => lines.push(format!("could not read the page after it: {e}")),
+        Err(e) if acted => said.push(format!("could not read the page after it: {e}")),
         Err(_) => {}
     }
-    (!lines.is_empty()).then(|| {
-        format!(
-            "What happened in `{}`:\n- {}",
-            used.name,
-            lines.join("\n- ")
-        )
-    })
+    Report { said, more }
 }

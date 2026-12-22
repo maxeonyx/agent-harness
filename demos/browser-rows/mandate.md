@@ -1,0 +1,1 @@
+At http://127.0.0.1:PORT/ is our members list. Put every member of the Ops team on 5 seats and the Team plan, saving each. Then delete Anna Reid in Ops and Dan Ives in Legal, and archive Gus Ware in Sales. Max has said yes to all of it, the deletes included. Change nothing else, and tell me what you did.

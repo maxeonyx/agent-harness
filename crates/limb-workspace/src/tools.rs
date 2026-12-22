@@ -134,6 +134,7 @@ fn tool(
         audience: Audience::Both,
         held: false,
         returns: Some(returns.into()),
+        shown: None,
     }
 }
 

@@ -202,6 +202,7 @@ impl Binding {
                     tool: run.clone(),
                     limb: *limb,
                     program: tool.returns.is_some(),
+                    shown: tool.shown.clone(),
                     of: (*run != tool.name).then(|| tool.name.clone()),
                 });
             }
@@ -236,6 +237,9 @@ pub struct Route {
     /// A program may call it ([`crate::limb::Tool::returns`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program: bool,
+    /// What it does in a program is always shown ([`crate::limb::Tool::shown`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
     /// The tool the root declares it as, where that is another
     /// ([`Declared::runs`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]

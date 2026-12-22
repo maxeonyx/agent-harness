@@ -430,6 +430,7 @@ fn tool(name: &str, returns: Option<&str>, definition: Value) -> Tool {
         audience: Audience::Agent,
         held: false,
         returns: returns.map(str::to_owned),
+        shown: None,
     }
 }
 

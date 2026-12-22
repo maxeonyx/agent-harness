@@ -647,6 +647,7 @@ impl Instance {
             rerun: guard(|| set.rerun(&tool)).unwrap_or(false),
             held,
             moves: guard(|| set.moves(&tool)).unwrap_or(false),
+            line: (row.input).and_then(|i| guard(|| set.line(&tool, &i.0)).ok()?),
         };
         let (id, call, owner) = (row.id, row.call.clone(), row.owner);
         let dir = row.dir.map(Path::to_path_buf);
@@ -839,6 +840,7 @@ fn unrun() -> Tool {
         rerun: true,
         held: false,
         moves: false,
+        line: None,
     }
 }
 

@@ -99,6 +99,7 @@ fn end_tool(name: &str, description: &str) -> Tool {
         audience: Audience::Agent,
         held: false,
         returns: None,
+        shown: None,
     }
 }
 

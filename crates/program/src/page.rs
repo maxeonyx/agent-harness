@@ -380,6 +380,7 @@ pub fn tools() -> Vec<Tool> {
             held: false,
             // To present it is to end the turn, which is the agent's.
             returns: None,
+            shown: None,
         },
     ]
 }

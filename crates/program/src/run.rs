@@ -61,6 +61,7 @@ so in `background` it can wait for days."
         audience: Audience::Agent,
         held: false,
         returns: None,
+        shown: None,
     }
 }
 

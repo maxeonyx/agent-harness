@@ -230,5 +230,6 @@ fn tool() -> Tool {
         audience: Audience::Agent,
         held: false,
         returns: None,
+        shown: None,
     }
 }

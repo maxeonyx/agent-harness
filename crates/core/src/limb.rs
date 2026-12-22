@@ -549,6 +549,13 @@ pub struct Tool {
     /// there, without it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns: Option<String>,
+    /// It acts where its program can't undo it, so what it did reaches the
+    /// agent whatever the program returns: each call's text follows the
+    /// program's result, the first line saying what matters. Where they are
+    /// cut to fit, those that failed are kept first, then those whose first
+    /// line has these words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
 }
 
 /// Who may call a tool. Max's face renders his tools as controls; an

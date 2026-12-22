@@ -75,6 +75,7 @@ pub fn set(limb: LimbId) -> ToolSet {
         audience: Audience::Agent,
         held: false,
         returns: Some(TEXT.into()),
+        shown: None,
     };
     ToolSet {
         sight: Default::default(),

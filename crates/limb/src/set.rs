@@ -45,6 +45,13 @@ pub trait ToolSet: Send + Sync {
         false
     }
 
+    /// What of a program's calls of `tool` runs one after another, in the
+    /// order it made them: those with the same answer here. The rest run
+    /// side by side.
+    fn line(&self, _tool: &str, _input: &[u8]) -> Option<String> {
+        None
+    }
+
     /// Run one call to its outcome, or, once [`Running::moving`] is
     /// requested, to a point where all it waits on is outside the limb's
     /// memory, if its tool [`ToolSet::moves`].

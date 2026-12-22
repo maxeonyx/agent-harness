@@ -532,5 +532,6 @@ fn tool(skills: &[(String, String)]) -> Option<Tool> {
         audience: Audience::Both,
         held: false,
         returns: Some(TEXT.into()),
+        shown: None,
     })
 }

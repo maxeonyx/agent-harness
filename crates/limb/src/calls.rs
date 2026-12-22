@@ -46,14 +46,17 @@ pub struct Calls {
     /// For each task, the end of its latest call: it hangs up when that
     /// call ends, and the task's next call waits for that. Those moved to
     /// the background together, by the record that did, are a line of their
-    /// own.
-    latest: Mutex<HashMap<(TaskId, Option<u64>), PipeReader>>,
+    /// own, and so is each [`Tool::line`] of its programs'.
+    latest: Mutex<HashMap<Line, PipeReader>>,
     /// Shutting down: no new call runs, and a stopped one says why.
     shutting_down: Arc<AtomicBool>,
     /// Moving onto another build: no new call runs. Changed only under
     /// `running`'s lock.
     moving: AtomicBool,
 }
+
+/// The calls of a task that run one after another.
+type Line = (TaskId, Option<u64>, Option<String>);
 
 struct Running {
     tool: String,
@@ -82,6 +85,8 @@ pub struct Tool {
     pub held: bool,
     /// A call of its tool can move onto another build.
     pub moves: bool,
+    /// Which of its program's calls it runs after ([`crate::ToolSet::line`]).
+    pub line: Option<String>,
 }
 
 /// A call stopped to move onto another build, and the descriptors it
@@ -197,7 +202,7 @@ impl Calls {
         if kept {
             limit.lift();
         }
-        let (before, ended) = self.order(call, tool.held, backgrounded);
+        let (before, ended) = self.order(call, tool.held, backgrounded, tool.line);
         let job = Job {
             id,
             call: call.clone(),
@@ -229,7 +234,7 @@ impl Calls {
                 limit.lift();
             }
             let backgrounded = moved.backgrounded;
-            let (_, ended) = self.order(&moved.call, held, backgrounded);
+            let (_, ended) = self.order(&moved.call, held, backgrounded, None);
             let job = Job {
                 id: moved.id,
                 call: moved.call.clone(),
@@ -253,19 +258,21 @@ impl Calls {
 
     /// What a call of a task runs after, and its own end: the later calls of
     /// its line wait on it unless its tool is `held` or it was started in the
-    /// background.
+    /// background. A program's calls wait only on those of their own `line`.
     fn order(
         &self,
         call: &Call,
         held: bool,
         backgrounded: Option<u64>,
+        line: Option<String>,
     ) -> (Option<PipeReader>, Option<PipeWriter>) {
-        let (task, held) = match &call.caller {
-            Caller::Agent { task, .. } => (task, held),
-            Caller::Background { task, .. } => (task, true),
+        let (task, held, line) = match &call.caller {
+            Caller::Agent { task, .. } => (task, held, None),
+            Caller::Background { task, .. } => (task, true, None),
+            Caller::Program { task, .. } if line.is_some() => (task, false, line),
             Caller::Program { .. } | Caller::Max { .. } => return (None, None),
         };
-        let line = (*task, backgrounded);
+        let line = (*task, backgrounded, line);
         let mut latest = lock(&self.latest);
         if held {
             let before = latest.get(&line).map(PipeReader::try_clone);
@@ -288,10 +295,10 @@ impl Calls {
             return;
         };
         let mut latest = lock(&self.latest);
-        if !latest.contains_key(&(task, backgrounded))
-            && let Some(end) = latest.remove(&(task, None))
+        if !latest.contains_key(&(task, backgrounded, None))
+            && let Some(end) = latest.remove(&(task, None, None))
         {
-            latest.insert((task, backgrounded), end);
+            latest.insert((task, backgrounded, None), end);
         }
     }
 

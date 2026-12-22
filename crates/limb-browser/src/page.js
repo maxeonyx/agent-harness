@@ -96,6 +96,8 @@ globalThis.harness ??= (() => {
     const name = frame ? el.title || el.src.split("/")[2] || "" : label(el);
     return role(el) + (name ? " " + quote(name) : "");
   };
+  // A row's text without every option of the selects in it.
+  const reads = (el) => [...el.querySelectorAll("select")].reduce((text, s) => text.replace(s.innerText, " "), el.innerText ?? "");
   // The thing it is in that tells it from others like it: what opened its
   // menu, or the nearest holder that says more than it does.
   const where = (el) => {
@@ -109,7 +111,7 @@ globalThis.harness ??= (() => {
         const opener = said ?? (owners.length === 1 ? owners[0] : owners.filter((o) => o.getAttribute("aria-expanded") === "true")[0]);
         if (opener) return `the menu of ${is(opener)}${opener === el ? "" : from(where(opener))}`;
       }
-      const text = squash(at.innerText, at.matches("dialog,[role=dialog],[role=alertdialog]") ? 300 : 120);
+      const text = squash(reads(at), at.matches("dialog,[role=dialog],[role=alertdialog]") ? 300 : 120);
       if (text && text !== own) return `${at.getAttribute("role") ?? { tr: "row", li: "item" }[at.localName] ?? at.localName} ${quote(text)}`;
     }
     return null;
@@ -131,8 +133,8 @@ globalThis.harness ??= (() => {
     const n = /^@(\d+)$/.exec(selector)?.[1];
     if (!n) return [...document.querySelectorAll(selector)];
     const el = numbered.get(Number(n));
-    if (!el) throw new Error(`no ${selector}: refs are from a look() at the page as it is now loaded, so look() again`);
-    if (!el.isConnected) throw new Error(`${selector} (${is(el)}) is gone from the page: look() again`);
+    if (!el) throw new Error(`no ${selector}: it is of a page that has gone, so look again`);
+    if (!el.isConnected) throw new Error(`${selector} (${is(el)}) is gone from the page: look again`);
     return [el];
   };
   // The one element to act on.
@@ -143,12 +145,34 @@ globalThis.harness ??= (() => {
     if (!seen.length) throw new Error(`${selector} is not visible`);
     if (seen.length > 1) {
       const shown = seen.slice(0, 10).map((el) => `\n  ${ref(el)} ${says(el)}`).join("");
-      throw new Error(`${selector} matches ${seen.length} visible elements, so nothing was done. Use the ref of the one you mean:${shown}${seen.length > 10 ? "\n  …" : ""}`);
+      throw new Error(`${selector} matches ${seen.length} visible elements, so nothing was done. Give the ref of the one you mean:${shown}${seen.length > 10 ? "\n  …" : ""}`);
     }
     return seen[0];
   };
 
-  let aim = null;
+  // Every document and shadow root that can be reached.
+  const roots = (root) => [root, ...[...root.querySelectorAll("*")].flatMap((el) => {
+    const within = el.shadowRoot ?? (el.matches("iframe,frame") ? inner(el)?.ownerDocument : null);
+    return within ? roots(within) : [];
+  })];
+  const controls = () => roots(document).flatMap((r) => [...r.querySelectorAll(CONTROL)]).filter((el) => !el.matches("label") && visible(el));
+  // Every line that shows.
+  const lines = () => roots(document).flatMap((r) => [...(r.documentElement ?? r).children])
+    .flatMap((el) => (el.innerText ?? "").split("\n")).map((l) => squash(l)).filter(Boolean);
+  // A control as `look` shows it, with its ref.
+  const control = (el) => {
+    const held = value(el), about = state(el);
+    const to = el.matches("a[href]") ? " → " + squash(el.href.startsWith(location.origin) ? el.href.slice(location.origin.length) : el.href, 80) : "";
+    return `[${ref(el)} ${is(el)}${held === null ? "" : " = " + quote(squash(held, 80))}${about.length ? " (" + about.join(", ") + ")" : ""}${to}]`;
+  };
+  // What a click leaves a control that is on or off, or open or shut.
+  const toggled = (el) => {
+    const on = el.matches("input[type=checkbox],input[type=radio]") ? el.checked : { true: true, false: false }[el.getAttribute("aria-checked")];
+    if (on !== undefined) return on ? "now checked" : "now not checked";
+    return { true: "now open", false: "now shut" }[el.getAttribute("aria-expanded")] ?? null;
+  };
+
+  let aim = null, hit = null, before = null;
   return {
     // Where to click `selector`: its centre, scrolled into view.
     aim(selector) {
@@ -166,7 +190,9 @@ globalThis.harness ??= (() => {
         const over = top ? says(closest(top, CONTROL) ?? top) : "nothing";
         throw new Error(`${says(aim)} is covered at its centre (${Math.round(x)}, ${Math.round(y)}) by ${over}, so nothing was clicked`);
       }
-      return top ? says(closest(top, CONTROL + ",iframe") ?? top) : "nothing";
+      const on = top && (closest(top, CONTROL + ",iframe") ?? top);
+      hit = on?.matches("label") ? on.control ?? on : on;
+      return on ? says(on) : "nothing";
     },
     // Ready a field for typing, or set one that typing can't. Says which.
     field(selector, text) {
@@ -201,7 +227,11 @@ globalThis.harness ??= (() => {
     },
     // What the field `field` readied holds now.
     held() {
-      return `${is(aim)} now ${quote(squash(value(aim) ?? "", 200))}`;
+      return `${says(aim)}, now ${quote(squash(value(aim) ?? "", 200))}`;
+    },
+    // Whether an element is there to see.
+    there(selector) {
+      try { return all(selector).some(visible); } catch (e) { if (selector.startsWith("@")) return false; throw e; }
     },
     // What has focus, for a key or typing.
     focused() {
@@ -231,16 +261,14 @@ globalThis.harness ??= (() => {
         const block = !contents && !cell && !/^inline|^none/.test(style.display);
         if (block) end();
         if (node.matches(CONTROL) && !node.matches("label") && visible(node)) {
-          const held = value(node), about = state(node);
-          const to = node.matches("a[href]") ? " → " + squash(node.href.startsWith(location.origin) ? node.href.slice(location.origin.length) : node.href, 80) : "";
-          line += ` [${ref(node)} ${is(node)}${held === null ? "" : " = " + quote(squash(held, 80))}${about.length ? " (" + about.join(", ") + ")" : ""}${to}] `;
+          line += ` ${control(node)} `;
           // A row or card that is itself a control holds others.
           if (node.querySelector(CONTROL) && !node.matches("select,a,button")) for (const child of node.childNodes) if (child.nodeType === 1) walk(child);
         } else if (node.matches("iframe,frame")) {
           const body = inner(node);
           end();
           if (body && visible(node)) walk(body);
-          else if (visible(node)) lines.push(`(a frame ${quote(node.title || node.src.slice(0, 80))}, which only click(x, y) and type reach)`);
+          else if (visible(node)) lines.push(`(a frame ${quote(node.title || node.src.slice(0, 80))}, which only a click at x and y, and typing, reach)`);
         } else {
           if (/^H[1-6]$/.test(node.tagName)) line += "#".repeat(Number(node.tagName[1])) + " ";
           if (node.matches("img[alt]") && node.alt) line += ` (image ${quote(squash(node.alt, 60))}) `;
@@ -252,35 +280,31 @@ globalThis.harness ??= (() => {
       walk(root);
       end();
       const text = lines.join("\n");
-      const head = `${document.title} — ${location.href}${!selector && modal ? "\n(only the open dialog; look('body') for all)" : ""}\n`;
-      return head + (text.length <= most ? text : `${text.slice(0, most)}\n… cut: ${text.length - most} more characters. look(selector) at the part you need.`);
+      const head = `${document.title} — ${location.href}${!selector && modal ? "\n(only the open dialog: look at `body` for all)" : ""}\n`;
+      return head + (text.length <= most ? text : `${text.slice(0, most)}\n… cut: ${text.length - most} more characters. look at one element for the part you need.`);
     },
-    // Remember how the page reads, for `changed`.
-    mark() {
-      this.before = { url: location.href, lines: read() };
-    },
-    // What changed since `mark`, or that this is another document.
+    // How the page differs from when this was last asked, or that it is
+    // another document.
     changed() {
-      const now = { url: location.href, title: document.title };
-      if (!this.before) return { ...now, loaded: true };
-      const was = this.before, lines = read();
+      const was = before, now = { url: location.href, title: document.title };
+      before = { url: now.url, lines: lines(), controls: new Set(controls()) };
+      if (!was) return { ...now, loaded: true };
       const less = (a, b) => {
         const left = new Map();
         for (const l of b) left.set(l, (left.get(l) ?? 0) + 1);
         return a.filter((l) => { const n = left.get(l) ?? 0; left.set(l, n - 1); return n <= 0; });
       };
       const cut = (all) => all.slice(0, 15).map((l) => squash(l, 160)).concat(all.length > 15 ? [`… ${all.length - 15} more lines`] : []);
-      return { ...now, moved: was.url !== now.url, gone: cut(less(was.lines, lines)), came: cut(less(lines, was.lines)) };
+      const fresh = [...before.controls].filter((el) => !was.controls.has(el));
+      const few = fresh.length <= 15, names = new Set(few ? fresh.map(label) : []);
+      const on = hit?.isConnected ? toggled(hit) : null;
+      hit = null;
+      return {
+        ...now, state: on, moved: was.url !== now.url,
+        gone: cut(less(was.lines, before.lines)),
+        came: cut(less(before.lines, was.lines).filter((l) => !names.has(l))),
+        controls: few ? fresh.map(control) : [`${fresh.length} of them, so look`],
+      };
     },
   };
-
-  // Every line that shows, in shadow roots and same-origin frames too.
-  function read() {
-    const lines = (root) => [...(root.children ?? [])].flatMap((el) => (el.innerText ?? "").split("\n"))
-      .concat([...root.querySelectorAll("*")].flatMap((el) => {
-        const within = el.shadowRoot ?? (el.matches("iframe,frame") ? inner(el) : null);
-        return within ? lines(within.host ? within : within.parentElement) : [];
-      }));
-    return (document.body ? lines(document.documentElement) : []).map((l) => squash(l)).filter(Boolean);
-  }
 })();

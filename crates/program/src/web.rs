@@ -37,6 +37,7 @@ pub fn set() -> ToolSet {
         audience: Audience::Agent,
         held: false,
         returns: None,
+        shown: None,
     };
     let usage = Tool {
         name: USAGE.into(),
@@ -49,6 +50,7 @@ pub fn set() -> ToolSet {
         audience: Audience::Max,
         held: false,
         returns: None,
+        shown: None,
     };
     ToolSet {
         sight: Default::default(),

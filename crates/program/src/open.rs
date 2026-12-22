@@ -143,6 +143,7 @@ pub fn opener(name: &str, line: &str) -> Tool {
         audience: Audience::Agent,
         held: false,
         returns: Some(TEXT.into()),
+        shown: None,
     }
 }
 
@@ -204,6 +205,7 @@ fn one(name: &str, tools: &[(LimbId, &Tool)]) -> Tool {
             Some(returns) if returns != TEXT => format!("{returns}; for anything else, its text"),
             _ => TEXT.into(),
         }),
+        shown: None,
     }
 }
 

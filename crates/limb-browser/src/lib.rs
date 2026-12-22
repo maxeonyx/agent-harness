@@ -42,14 +42,13 @@
 mod cdp;
 mod chrome;
 mod load;
+mod script;
 mod step;
 mod tools;
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -68,24 +67,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 pub use crate::load::{Opened, Page};
-use crate::step::{Seen, Used};
-use crate::tools::{BROWSER, PAGE, SCREENSHOT, TAB};
+use crate::step::{Answer, Report as Happened, Seen, Used};
+use crate::tools::{
+    BROWSER, CLICK, EVALUATE, FILL, FRONT, GOTO, LOOK, PAGE, PRESS, SCREENSHOT, TAB, TABS, TYPE,
+    WAIT_FOR,
+};
 
 /// The tool set's kind.
 pub const SET: &str = harness_core::limb::BROWSER;
 
 /// How long one DevTools command may take.
 const COMMAND: Duration = Duration::from_secs(30);
-/// How long a `browser` script may run.
-const SCRIPT: Duration = Duration::from_secs(120);
 /// How long a tab a script names has to start opening.
 const STARTS: Duration = Duration::from_secs(10);
-/// How long a page may take to load before a script goes on with what it has.
+/// How long a page may take to load before a call goes on with what it has.
 const LOAD: Duration = Duration::from_secs(10);
-/// How long a page must send nothing to have done what a step made it do,
-/// and the longest a step waits for that.
-const QUIET: Duration = Duration::from_millis(150);
+/// How long a page must have nothing in flight to have done what a call made
+/// it do, and the longest a call waits for that.
+const QUIET: Duration = Duration::from_millis(100);
 const SETTLE: Duration = Duration::from_secs(2);
+/// [`QUIET`] after filling a field, which rarely sets anything off.
+const MOMENT: Duration = Duration::from_millis(20);
+/// How long a tab stays watched after a call used it.
+const WATCHED: Duration = Duration::from_secs(60);
 /// The most of a page `look` shows.
 const LOOKED: usize = 15_000;
 /// The most of a result a context is shown.
@@ -174,6 +178,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         loads: Mutex::default(),
         worlds: Mutex::default(),
         seen: Mutex::default(),
+        turns: Mutex::default(),
         held: Mutex::default(),
         watched: Mutex::default(),
     });
@@ -271,6 +276,9 @@ struct Inner {
     worlds: Mutex<HashMap<String, i64>>,
     /// What the page of each session a call is using has done.
     seen: Mutex<HashMap<String, Seen>>,
+    /// Whose turn it is in each tab, by the name it is called by: a call has
+    /// it to itself while it acts.
+    turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The tabs running `tab` calls hold, by call.
     held: Mutex<HashMap<CallId, Held>>,
     watched: Mutex<HashMap<ResourceKey, Version>>,
@@ -341,6 +349,12 @@ impl ToolSet for Browser {
 
     fn moves(&self, tool: &str) -> bool {
         tool == TAB
+    }
+
+    /// A tab's calls run in the order its program made them.
+    fn line(&self, _tool: &str, input: &[u8]) -> Option<String> {
+        let input: Json = serde_json::from_slice(input).ok()?;
+        Some(format!("{}/{}", self.inner.set, input["tab"].as_str()?))
     }
 
     /// The browser it launched. Its connection closes, the keeper's `ssh`
@@ -460,6 +474,7 @@ impl Inner {
         });
         lock(&self.targets).clear();
         lock(&self.sessions).clear();
+        lock(&self.seen).clear();
         let targets = connection.call(None, "Target.getTargets", json!({}), COMMAND)?;
         for info in targets["targetInfos"].as_array().into_iter().flatten() {
             self.target_info(info);
@@ -563,15 +578,30 @@ impl Inner {
             }
             "Page.javascriptDialogOpening" => {
                 if let Some(session) = &event.session {
-                    self.dialog(session, &event.params);
+                    self.dialog(session, Some(&event.params));
+                }
+                None
+            }
+            "Page.javascriptDialogClosed" => {
+                if let Some(session) = &event.session
+                    && let Some(seen) = lock(&self.seen).get_mut(session)
+                {
+                    seen.open = None;
                 }
                 None
             }
             method if method.starts_with("Network.") => {
+                let mut all = lock(&self.seen);
                 if let Some(session) = &event.session
-                    && let Some(seen) = lock(&self.seen).get_mut(session)
+                    && let Some(seen) = all.get_mut(session)
                 {
-                    seen.network(method, &event.params);
+                    if seen.idle(WATCHED) {
+                        all.remove(session);
+                        drop(all);
+                        self.unwatch(session);
+                    } else {
+                        seen.network(method, &event.params);
+                    }
                 }
                 None
             }
@@ -624,29 +654,33 @@ impl Inner {
         }
     }
 
-    /// Answer a dialog the page opened while a call uses its tab, which
-    /// holds the page until then: dismissed, unless the script said to
-    /// accept it. One in a tab no call is using is Max's.
-    fn dialog(&self, session: &str, params: &Json) {
-        let accept = {
+    /// Answer the dialog a page opened (`params`) while a call uses its tab,
+    /// which holds the page until then, as the call said to. One in a tab no
+    /// call is using is Max's, or waits for the next call there (`None`).
+    fn dialog(&self, session: &str, params: Option<&Json>) {
+        let answer = {
             let mut seen = lock(&self.seen);
             let Some(seen) = seen.get_mut(session) else {
                 return;
             };
-            let accept = seen.accept.take();
-            seen.dialogs.push(format!(
-                "the page asked ({}) {}, which was {}",
-                params["type"].as_str().unwrap_or("dialog"),
-                params["message"],
-                match accept {
-                    Some(_) => "accepted",
-                    None => "dismissed: call `.accept()` before the step to accept it",
+            let opened = params.map(|p| {
+                let kind = p["type"].as_str().unwrap_or("dialog");
+                (kind.to_owned(), p["message"].to_string())
+            });
+            match opened {
+                Some(opened) if !seen.using => {
+                    seen.open = Some(opened);
+                    return;
                 }
-            ));
-            accept
+                Some((kind, words)) => seen.dialog(&kind, &words),
+                None => match seen.open.take() {
+                    Some((kind, words)) => seen.dialog(&kind, &words),
+                    None => return,
+                },
+            }
         };
         let answer =
-            json!({ "accept": accept.is_some(), "promptText": accept.unwrap_or_default() });
+            json!({ "accept": answer.is_some(), "promptText": answer.unwrap_or_default() });
         let answered = self.connect().and_then(|cdp| {
             cdp.call(
                 Some(session),
@@ -657,6 +691,15 @@ impl Inner {
         });
         if let Err(e) = answered {
             eprintln!("the page's dialog: {e}");
+        }
+    }
+
+    /// Stop hearing what a page requests.
+    fn unwatch(&self, session: &str) {
+        let off = (self.connect())
+            .and_then(|cdp| cdp.call(Some(session), "Network.disable", json!({}), COMMAND));
+        if let Err(e) = off {
+            eprintln!("a tab no longer watched: {e}");
         }
     }
 
@@ -794,7 +837,30 @@ impl Inner {
                     Err(e) => report.failed(&e),
                 });
             }
-            other => Err(format!("the browser has no tool `{other}`")),
+            tool => {
+                let program = matches!(call.caller, Caller::Program { .. });
+                let gave = self.act(who, tool, &input, cancel, &mut touched);
+                let observes = touched.iter().map(|t| self.observe(t)).collect();
+                return Ran::Settled(match gave {
+                    Err(Said(why)) => report.failed(&why),
+                    // A program has the value; its agent is told what happened.
+                    Ok(Gave {
+                        text,
+                        value: Some(value),
+                    }) if program => Outcome::Completed(Output {
+                        model: report.text(&text),
+                        full: None,
+                        value: Some(report.value(value.to_string().into_bytes())),
+                        observes,
+                    }),
+                    Ok(Gave { text, value }) => {
+                        let value = value.filter(|_| tool == EVALUATE);
+                        let shown = value.map(|v| shown(&v)).into_iter().chain([text]);
+                        let said: Vec<_> = shown.filter(|s| !s.is_empty()).collect();
+                        report.completed(&said.join("\n\n"), observes)
+                    }
+                });
+            }
         };
         let observes = touched.iter().map(|t| self.observe(t)).collect();
         match done {
@@ -1150,74 +1216,98 @@ impl Inner {
     }
 
     /// The tab `name` that `who` may use, as a call begins to use it: from
-    /// here on, what its page does is seen.
-    fn begin(&self, who: Who, name: &str) -> Result<Used, String> {
+    /// here on, what its page does is seen, and dialogs get `answer`.
+    fn begin(&self, who: Who, name: &str, answer: Option<Answer>) -> Result<Used, String> {
         let target = self.find(who, name)?;
         let cdp = self.connect()?;
         let session = self.session(&cdp, &target)?;
+        let (watched, open) = match lock(&self.seen).get_mut(&session) {
+            Some(seen) => (true, seen.open.is_some()),
+            None => (false, false),
+        };
+        if open {
+            // It holds the page until it is answered.
+            self.dialog(&session, None);
+        }
         self.loaded(&target)?;
-        lock(&self.seen).insert(session.clone(), Seen::default());
-        let used = Used {
+        let mut used = Used {
             name: name.into(),
             target,
             session,
             did: Vec::new(),
+            before: Happened::default(),
         };
-        let watched = self
-            .command(&used.target, "Network.enable", json!({}))
-            .and_then(|_| self.ask(&used.target, "mark()"));
-        if let Err(e) = watched {
-            lock(&self.seen).remove(&used.session);
-            return Err(e);
+        if !watched {
+            self.command(&used.target, "Network.enable", json!({}))?;
         }
+        let changed = self.ask(&used.target, "changed()");
+        let mut all = lock(&self.seen);
+        let seen = all.entry(used.session.clone()).or_default();
+        if watched {
+            used.before = step::report(&[], seen, &changed, true);
+        }
+        seen.begin(answer);
         Ok(used)
     }
 
-    /// The call is done with the tabs it `used`, having had `tabs` when it
-    /// began: once each page has done what it was made to, what happened.
-    fn end(&self, who: Who, tabs: &[String], used: Vec<Used>) -> String {
-        let mut reports = Vec::new();
-        for tab in &used {
-            // What a script's own click sets off starts just after it.
-            thread::sleep(QUIET);
-            let wrote = || lock(&self.seen).get(&tab.session).is_some_and(Seen::wrote);
-            if !tab.did.is_empty() || wrote() {
-                self.settle(&tab.session);
-            }
+    /// The call is done with `tab`: once its page has been quiet for
+    /// `quiet`, what happened there. `quietly` is a call whose own words
+    /// say its effect.
+    fn end(&self, tab: &Used, quiet: Duration, quietly: bool) -> Happened {
+        if !tab.did.is_empty() || self.wrote(&tab.session) {
+            self.settle(&tab.session, quiet);
         }
-        // Each new tab is told of with the last the script used.
-        let mut opened: Vec<String> = Vec::new();
-        for (name, target, _) in self.tabs(who) {
-            if !tabs.contains(&target) && !used.iter().any(|u| u.target == target) {
-                let url = lock(&self.targets).get(&target).map(|t| t.url.clone());
-                opened.push(format!("`{name}`, at {}", url.unwrap_or_default()));
-            }
+        let changed = match lock(&self.targets).contains_key(&tab.target) {
+            true => self
+                .loaded(&tab.target)
+                .and_then(|()| self.ask(&tab.target, "changed()")),
+            false => Err("the tab closed".into()),
+        };
+        let mut all = lock(&self.seen);
+        let seen = all.entry(tab.session.clone()).or_default();
+        let mut report = step::report(&tab.did, seen, &changed, quietly);
+        if !tab.before.said.is_empty() {
+            let before = tab.before.said.join("; ");
+            (report.said).push(format!("since the last call there and before this one, {before}"));
+            report.more.extend(
+                (tab.before.more.iter()).map(|more| format!("before this call, {more}")),
+            );
         }
-        let last = used.len().saturating_sub(1);
-        for (i, tab) in used.iter().enumerate() {
-            let changed = match lock(&self.targets).contains_key(&tab.target) {
-                true => self
-                    .loaded(&tab.target)
-                    .and_then(|()| self.ask(&tab.target, "changed()")),
-                false => Err("the tab closed".into()),
-            };
-            let seen = lock(&self.seen).remove(&tab.session).unwrap_or_default();
-            let _ = self.command(&tab.target, "Network.disable", json!({}));
-            let opened = if i == last { &opened[..] } else { &[] };
-            reports.extend(step::report(tab, &seen, &changed, opened));
-        }
-        reports.join("\n\n")
+        report
     }
 
-    /// Wait until the page has sent nothing for [`QUIET`], or [`SETTLE`].
-    fn settle(&self, session: &str) {
+    fn wrote(&self, session: &str) -> bool {
+        lock(&self.seen).get(session).is_some_and(Seen::wrote)
+    }
+
+    /// The tabs `who` may use that weren't among `before`, in words.
+    fn opened(&self, who: Who, before: &[String]) -> Vec<String> {
+        let targets = lock(&self.targets).clone();
+        (self.tabs(who).into_iter())
+            .filter(|(_, target, _)| !before.contains(target))
+            .map(|(name, target, _)| {
+                let url = targets.get(&target).map(|t| &*t.url).unwrap_or_default();
+                format!("`{name}`, at {url}")
+            })
+            .collect()
+    }
+
+    /// Wait until the page has had nothing in flight for `quiet`, or
+    /// [`SETTLE`].
+    fn settle(&self, session: &str, quiet: Duration) {
         let start = Instant::now();
-        let mut busy = start;
-        while busy.elapsed() < QUIET && start.elapsed() < SETTLE {
-            if lock(&self.seen).get(session).is_some_and(Seen::busy) {
-                busy = Instant::now();
+        loop {
+            if let Some(seen) = lock(&self.seen).get_mut(session) {
+                if seen.still(start, quiet) {
+                    return;
+                }
+                if start.elapsed() > SETTLE {
+                    return seen.give_up();
+                }
+            } else {
+                return;
             }
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -1233,15 +1323,6 @@ impl Inner {
                 _ => thread::sleep(Duration::from_millis(50)),
             }
         }
-    }
-
-    fn page(&self, who: Who, input: &Json, touched: &mut Vec<String>) -> Result<String, String> {
-        let used = self.begin(who, input["tab"].as_str().unwrap_or_default())?;
-        touched.push(used.target.clone());
-        let tabs = self.targets_of(who);
-        let body = input["script"].as_str().unwrap_or_default();
-        let value = self.evaluate(&used.target, &format!("(async () => {{\n{body}\n}})()"));
-        reported(value.map(|v| shown(&v)), &self.end(who, &tabs, vec![used]))
     }
 
     /// The tabs `who` may use, by target.
@@ -1282,171 +1363,163 @@ impl Inner {
             .ok_or_else(|| "the browser returned no picture".into())
     }
 
-    /// A `browser` call: the agent's script, with the tabs it may use, then
-    /// what happened in those it used.
-    fn browser(
-        self: &Arc<Self>,
+    /// What a call of one of the tab's own tools gives: its words, and what
+    /// it is in a program where that isn't them.
+    fn act(
+        &self,
         who: Who,
+        tool: &str,
         input: &Json,
         cancel: &Cancel,
         touched: &mut Vec<String>,
-    ) -> Result<String, String> {
-        let body = input["script"].as_str().unwrap_or_default();
-        self.connect()?;
-        let tabs = self.targets_of(who);
-        let used = Rc::new(RefCell::new(Vec::<Used>::new()));
-        // A function on a tab: its target, the rest of the arguments, and
-        // what it did there, if it says.
-        type On = fn(&Inner, &str, &[Json], &Cancel) -> Result<(Json, Option<String>), String>;
-        let on = |f: On| -> harness_script::Host {
-            let (this, used, cancel) = (self.clone(), used.clone(), cancel.clone());
-            Rc::new(move |args: &[Json]| {
-                let name = args.first().and_then(Json::as_str).unwrap_or_default();
-                let known = used.borrow().iter().position(|u| u.name == name);
-                let at = match known {
-                    Some(at) => at,
-                    None => {
-                        let begun = this.begin(who, name)?;
-                        used.borrow_mut().push(begun);
-                        used.borrow().len() - 1
-                    }
-                };
-                let target = used.borrow()[at].target.clone();
-                let (value, did) = f(&this, &target, &args[1..], &cancel)?;
-                used.borrow_mut()[at].did.extend(did);
-                Ok(value)
-            })
-        };
-        fn word(args: &[Json], i: usize) -> &str {
-            args.get(i).and_then(Json::as_str).unwrap_or_default()
+    ) -> Result<Gave, Said> {
+        let word = |key: &str| input[key].as_str();
+        let need = |key: &str| word(key).ok_or(format!("`{key}` is missing"));
+        if tool == TABS {
+            self.connect()?;
+            return Ok(self.listed(who));
         }
-        let listed = {
-            let this = self.clone();
-            Rc::new(move |_: &[Json]| {
-                // A browser that cannot be reached says why.
-                this.connect()?;
-                let targets = lock(&this.targets).clone();
-                Ok(json!(
-                    this.tabs(who)
-                        .into_iter()
-                        .map(|(tab, target, whose)| {
-                            let t = targets.get(&target);
-                            json!({ "tab": tab, "whose": whose,
-                        "url": t.map(|t| t.url.clone()), "title": t.map(|t| t.title.clone()) })
-                        })
-                        .collect::<Vec<_>>()
-                ))
+        let name = need("tab")?;
+        let turn = lock(&self.turns).entry(name.into()).or_default().clone();
+        let _turn = lock(&turn);
+        match tool {
+            LOOK => {
+                let target = self.find(who, name)?;
+                touched.push(target.clone());
+                self.loaded(&target)?;
+                let looked = self.ask(&target, &format!("look({}, {LOOKED})", input["element"]))?;
+                return Ok(looked.as_str().unwrap_or_default().to_owned().into());
+            }
+            FRONT => {
+                let params = json!({ "targetId": self.find(who, name)? });
+                (self.connect()?).call(None, "Target.activateTarget", params, COMMAND)?;
+                return Ok(format!("`{name}` is in front.").into());
+            }
+            _ => {}
+        }
+        let answer = match &input["accept"] {
+            Json::Bool(false) => Some(Answer::Dismiss),
+            Json::Bool(true) => Some(Answer::Accept(String::new())),
+            Json::String(text) => Some(Answer::Accept(text.clone())),
+            _ => None,
+        };
+        let mut used = self.begin(who, name, answer)?;
+        let target = used.target.clone();
+        touched.push(target.clone());
+        let tabs = self.targets_of(who);
+        let mut value = None;
+        let did = (|| {
+            Ok::<_, String>(match tool {
+                GOTO => {
+                    let url = need("url")?;
+                    self.goto(&target, url, cancel)?;
+                    Some(format!("went to {url}"))
+                }
+                CLICK => {
+                    let at = match (word("element"), input["x"].as_f64(), input["y"].as_f64()) {
+                        (Some(element), None, None) => vec![json!(element)],
+                        (None, Some(x), Some(y)) => vec![json!(x), json!(y)],
+                        _ => return Err("give `element`, or `x` and `y`".into()),
+                    };
+                    Some(format!("clicked {}", self.click(&target, &at)?))
+                }
+                FILL => {
+                    let filled = self.fill(&target, need("element")?, need("text")?)?;
+                    Some(format!("filled {filled}"))
+                }
+                TYPE => {
+                    let (into, text) = (self.focused(&target)?, need("text")?);
+                    self.type_text(&target, text)?;
+                    let n = text.chars().count();
+                    Some(format!("typed {n} characters into {into}"))
+                }
+                PRESS => {
+                    let (into, key) = (self.focused(&target)?, need("key")?);
+                    self.press(&target, key)?;
+                    Some(format!("pressed {key} in {into}"))
+                }
+                WAIT_FOR => {
+                    let within = input["timeout_ms"].as_u64().unwrap_or(10_000);
+                    let start = Instant::now();
+                    let what = match (word("element"), word("script")) {
+                        (Some(element), None) => Until::There(element),
+                        (None, Some(script)) => Until::Says(self.scripted(&target, script)?),
+                        _ => return Err("give `element` or `script`".into()),
+                    };
+                    self.wait(&target, &what, Duration::from_millis(within), cancel)?;
+                    Some(format!("it came after {:.1} s", start.elapsed().as_secs_f32()))
+                }
+                EVALUATE => {
+                    let script = self.scripted(&target, need("script")?)?;
+                    value = Some(self.evaluate(&target, &script)?);
+                    None
+                }
+                other => return Err(format!("the browser has no tool `{other}`")),
             })
+        })();
+        let failed = did.as_ref().err().cloned();
+        used.did.extend(did.unwrap_or_default());
+        // What a script's own click sets off starts just after it.
+        if tool == EVALUATE {
+            thread::sleep(QUIET);
+        }
+        let quietly = matches!(tool, FILL | TYPE | WAIT_FOR | EVALUATE | GOTO);
+        let quiet = match tool {
+            FILL | TYPE | WAIT_FOR => MOMENT,
+            _ => QUIET,
         };
-        let functions: Vec<(&str, harness_script::Host)> = vec![
-            ("__tabs", listed),
-            ("__find", on(|_, _, _, _| Ok((Json::Null, None)))),
-            (
-                "__goto",
-                on(|this, target, args, cancel| {
-                    this.goto(target, word(args, 0), cancel)?;
-                    Ok((Json::Null, Some(format!("went to {}", word(args, 0)))))
-                }),
-            ),
-            (
-                "__eval",
-                on(|this, target, args, _| Ok((this.evaluate(target, word(args, 0))?, None))),
-            ),
-            (
-                "__look",
-                on(|this, target, args, _| {
-                    let call = format!("look({}, {LOOKED})", args.first().unwrap_or(&Json::Null));
-                    Ok((this.ask(target, &call)?, None))
-                }),
-            ),
-            (
-                "__click",
-                on(|this, target, args, _| {
-                    let hit = this.click(target, args)?;
-                    Ok((hit.clone().into(), Some(format!("clicked {hit}"))))
-                }),
-            ),
-            (
-                "__type",
-                on(|this, target, args, _| {
-                    let into = this.focused(target)?;
-                    this.type_text(target, word(args, 0))?;
-                    let n = word(args, 0).chars().count();
-                    Ok((
-                        Json::Null,
-                        Some(format!("typed {n} characters into {into}")),
-                    ))
-                }),
-            ),
-            (
-                "__fill",
-                on(|this, target, args, _| {
-                    let held = this.fill(target, word(args, 0), word(args, 1))?;
-                    Ok((held.clone().into(), Some(format!("filled {held}"))))
-                }),
-            ),
-            (
-                "__press",
-                on(|this, target, args, _| {
-                    let into = this.focused(target)?;
-                    this.press(target, word(args, 0))?;
-                    Ok((
-                        Json::Null,
-                        Some(format!("pressed {} in {into}", word(args, 0))),
-                    ))
-                }),
-            ),
-            (
-                "__accept",
-                on(|this, target, args, _| {
-                    let session = this.session(&*this.connect()?, target)?;
-                    if let Some(seen) = lock(&this.seen).get_mut(&session) {
-                        seen.accept = Some(word(args, 0).to_owned());
-                    }
-                    Ok((Json::Null, None))
-                }),
-            ),
-            (
-                "__front",
-                on(|this, target, _, _| {
-                    let params = json!({ "targetId": target });
-                    this.connect()?
-                        .call(None, "Target.activateTarget", params, COMMAND)?;
-                    Ok((Json::Null, None))
-                }),
-            ),
-            (
-                "__wait",
-                on(|this, target, args, cancel| {
-                    let ms = args.get(1).and_then(Json::as_u64).unwrap_or(10_000);
-                    this.wait(target, word(args, 0), Duration::from_millis(ms), cancel)?;
-                    Ok((Json::Null, None))
-                }),
-            ),
-        ];
-        let stop = cancel.clone();
-        let ran = harness_script::run(
-            tools::PRELUDE,
-            body,
-            &functions,
-            Instant::now() + SCRIPT,
-            move || stop.is_requested(),
+        let mut report = self.end(&used, quiet, quietly);
+        (report.said).extend((self.opened(who, &tabs).iter()).map(|t| format!("opened the tab {t}")));
+        let unanswered =
+            (lock(&self.seen).get(&used.session)).is_some_and(|seen| seen.unanswered);
+        match failed {
+            Some(why) => {
+                report.said.insert(0, why);
+                Err(Said(report.text()))
+            }
+            None if unanswered => Err(Said(report.text())),
+            None => Ok(Gave {
+                text: report.text(),
+                value,
+            }),
+        }
+    }
+
+    /// The tabs `who` may use, as a list and in words.
+    fn listed(&self, who: Who) -> Gave {
+        let targets = lock(&self.targets).clone();
+        let (mut value, mut lines) = (Vec::new(), Vec::new());
+        for (tab, target, whose) in self.tabs(who) {
+            let Some(Target { url, title, .. }) = targets.get(&target) else {
+                continue;
+            };
+            lines.push(format!("`{tab}` ({whose}): {title} — {url}"));
+            value.push(json!({ "tab": tab, "whose": whose, "url": url, "title": title }));
+        }
+        if lines.is_empty() {
+            lines.push("No tab is open that you can use.".into());
+        }
+        Gave {
+            text: lines.join("\n"),
+            value: Some(value.into()),
+        }
+    }
+
+    /// `script` as an expression to evaluate in a tab's page: itself, called
+    /// if it is a function, or, where it is statements, the body of one.
+    fn scripted(&self, target: &str, script: &str) -> Result<String, String> {
+        let expression = format!(
+            "(async () => {{ const it = (\n{script}\n); return typeof it === 'function' ? it() : it; }})()"
         );
-        drop(functions);
-        let used = used.take();
-        touched.extend(used.iter().map(|u| u.target.clone()));
-        touched.sort();
-        touched.dedup();
-        let happened = self.end(who, &tabs, used);
-        let printed = ran.printed.join("\n");
-        let said = match ran.value {
-            Ok(value) if printed.is_empty() => Ok(shown(&value)),
-            Ok(Json::Null) => Ok(printed),
-            Ok(value) => Ok(format!("{printed}\n\nReturned: {}", shown(&value))),
-            Err(e) if printed.is_empty() => Err(e),
-            Err(e) => Err(format!("{printed}\n\n{e}")),
-        };
-        reported(said, &happened)
+        let compiled = self.command(
+            target,
+            "Runtime.compileScript",
+            json!({ "expression": expression, "sourceURL": "", "persistScript": false }),
+        )?;
+        Ok(match compiled.get("exceptionDetails") {
+            None => expression,
+            Some(_) => format!("(async () => {{\n{script}\n}})()"),
+        })
     }
 
     fn goto(&self, target: &str, url: &str, cancel: &Cancel) -> Result<(), String> {
@@ -1559,21 +1632,34 @@ impl Inner {
     fn wait(
         &self,
         target: &str,
-        expression: &str,
+        until: &Until<'_>,
         within: Duration,
         cancel: &Cancel,
     ) -> Result<(), String> {
         let deadline = Instant::now() + within;
         loop {
-            // A page between documents throws; that is not yet.
-            if let Ok(Json::Bool(true)) = self.evaluate(target, &format!("!!({expression})")) {
-                return Ok(());
-            }
+            let said = match until {
+                Until::There(element) => self.ask(target, &format!("there({})", json!(element))),
+                Until::Says(script) => self.evaluate(target, script),
+            };
+            let error = match said {
+                Ok(Json::Null | Json::Bool(false)) => None,
+                Ok(Json::String(s)) if s.is_empty() => None,
+                Ok(Json::Number(n)) if n.as_f64() == Some(0.0) => None,
+                Ok(_) => return Ok(()),
+                // A page between documents throws; that is not yet.
+                Err(e) => Some(e),
+            };
             if cancel.is_requested() {
                 return Err("stopped".into());
             }
             if Instant::now() >= deadline {
-                return Err(format!("waited {}ms for {expression}", within.as_millis()));
+                let what = match until {
+                    Until::There(element) => format!("{element} was not there"),
+                    Until::Says(_) => "the script did not say so".into(),
+                };
+                let error = error.map(|e| format!(": {e}")).unwrap_or_default();
+                return Err(format!("{what} within {} ms{error}", within.as_millis()));
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -1586,14 +1672,34 @@ fn unstacked(error: String) -> String {
     words.strip_prefix("Error: ").unwrap_or(words).to_owned()
 }
 
-/// What a call says, then what `happened` in its tabs, whether it failed
-/// or not.
-fn reported(said: Result<String, String>, happened: &str) -> Result<String, String> {
-    let with = |said: String| match happened {
-        "" => said,
-        happened => format!("{said}\n\n{happened}"),
-    };
-    said.map(with).map_err(with)
+/// What a [`WAIT_FOR`] waits for.
+enum Until<'a> {
+    /// An element to be there to see.
+    There(&'a str),
+    /// An expression to be truthy.
+    Says(String),
+}
+
+/// What a call of a tool gives: its words, and what it is in a program where
+/// that isn't them.
+struct Gave {
+    text: String,
+    value: Option<Json>,
+}
+
+impl From<String> for Gave {
+    fn from(text: String) -> Gave {
+        Gave { text, value: None }
+    }
+}
+
+/// Why a call failed, and all that happened.
+struct Said(String);
+
+impl From<String> for Said {
+    fn from(why: String) -> Said {
+        Said(why)
+    }
 }
 
 /// A value as a context is shown it: JSON, a string as its text, cut to
