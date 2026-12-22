@@ -3160,9 +3160,18 @@ impl State {
         if !known.is_empty() {
             rows.insert(LimbKey::Watch, LimbRow::Watch { known });
         }
-        // Each log's watermark, to the one limb that holds its source's
-        // grant: where it resumes.
-        for tail in (self.tails()).filter(|t| self.writer(&t.thing.source) == Some(limb)) {
+        // Each log's watermark, to the limb that holds its source's grant:
+        // where it resumes. While none does, to each that reads it: a limb
+        // is granted only once it counts as connected, after the view its
+        // link begins with, and an importer that found no watermark there
+        // would read every log again from its start.
+        for tail in (self.tails()).filter(|t| {
+            let source = &t.thing.source;
+            match self.writer(source) {
+                Some(granted) => granted == limb,
+                None => self.offers(limb, source).is_some(),
+            }
+        }) {
             rows.insert(
                 LimbKey::Tail(tail.thing.clone()),
                 LimbRow::Tail(tail.clone()),
