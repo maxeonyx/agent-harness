@@ -230,7 +230,7 @@ use harness_core::schema;
 use harness_core::id::ValueId;
 use harness_core::model_call::Cap;
 use harness_core::role::UnknownEffort;
-use harness_face_web::{Dictation, Face, Feed, Folded, Source, Wiring};
+use harness_face_web::{Dictation, Face, Feed, Folded, Source, Storing, Wiring};
 use harness_provider::{Client, Login, SCRIPTED};
 use harness_runtime::Cancel;
 use harness_store::Store;
@@ -602,6 +602,7 @@ fn run() -> Result<(), Failed> {
     // opens: what it found, while the rest is checked.
     let values = Store::read(&db).map_err(|e| format!("the database opens: {e}"))?;
     let feed = Feed::default();
+    let storing = Storing::default();
     let index = Arc::new(harness_program::history::Index::default());
     let mut dictation = Dictation::new(login.clone()).map_err(|e| e.0)?;
     if let Some(sample) = sample {
@@ -614,6 +615,7 @@ fn run() -> Result<(), Failed> {
             login: Some(login.clone()),
             feed: feed.clone(),
             index: Arc::clone(&index),
+            storing: storing.clone(),
             models: offered.clone(),
             source: SOURCE.into(),
             page,
@@ -726,7 +728,11 @@ fn run() -> Result<(), Failed> {
     let mut brain = Brain::launch(
         gate::Passed { decider, opening },
         seeding,
-        brain::Face { folds, index },
+        brain::Face {
+            folds,
+            index,
+            storing,
+        },
         client,
         roles::Models {
             offered,

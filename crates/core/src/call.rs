@@ -1,5 +1,4 @@
-//! Calls: one action in a limb, by an agent, by Max, or by the harness for
-//! a call it is running.
+//! Calls: one action in a limb, by an agent or by Max.
 
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +81,12 @@ pub struct Call {
     /// expects what the earlier calls of its response observed, since its
     /// caller wrote them to run in order; and a resource last changed while
     /// the caller's own command ran counts as seen.
+    ///
+    /// Recorded empty for an agent's call: the fold reads it off the
+    /// caller's context as the call is made ([`crate::state::CallRecord`]),
+    /// so a record does not grow with what its context has seen, and drops
+    /// it once the call settles, when nothing checks it any more. For Max's
+    /// call, as recorded.
     pub expects: Vec<Observation>,
 }
 
@@ -115,8 +120,8 @@ impl Call {
 ///
 /// An agent names only a tool: which limb runs it is its task's binding,
 /// the same list its root's tools were made from, so a tool use cannot
-/// reach a limb its context was not given. Max and the harness name the limb,
-/// because they act from outside any one context.
+/// reach a limb its context was not given. Max names the limb, because he
+/// acts from outside any one context.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Caller {
     /// A task, answering `tool_use` of the response in flight: the task's
@@ -138,10 +143,26 @@ pub enum Caller {
     /// Max, in a chat with `chat` (his settlement rides into its next
     /// request), or from the tree, outside any context.
     Max { limb: LimbId, chat: Option<TaskId> },
-    /// The harness, while running `call`: the attachments of a spawn's shared
-    /// brief or of a compaction. Owned by that call, and shown to each
-    /// receiving task as its own.
-    Meta { call: CallId, limb: LimbId },
+}
+
+impl Caller {
+    /// Whose the call is as it is made, before it is ever passed on: the
+    /// task that made it, or Max.
+    pub fn owner(&self) -> Owner {
+        match self {
+            Caller::Agent { task, .. } | Caller::Background { task, .. } => Owner::Task(*task),
+            Caller::Max { .. } => Owner::Max,
+        }
+    }
+
+    /// The task the call is made in, whose directory and tool sets it runs
+    /// with: the one that made it, or the chat Max made it in.
+    pub fn task(&self) -> Option<TaskId> {
+        match self {
+            Caller::Agent { task, .. } | Caller::Background { task, .. } => Some(*task),
+            Caller::Max { chat, .. } => *chat,
+        }
+    }
 }
 
 /// Who a call is for now: who reads its outcome, who may stop it or pass it

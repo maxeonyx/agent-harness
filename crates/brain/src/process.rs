@@ -14,9 +14,9 @@
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use harness_core::id::LimbId;
 
@@ -39,6 +39,20 @@ pub struct Process {
     child: Child,
     /// The last line it printed on stderr.
     said: Arc<Mutex<String>>,
+    /// Follows what the limb says until the link ends: an error if the brain
+    /// ended it, over something it could not take in.
+    follower: Option<JoinHandle<io::Result<()>>>,
+}
+
+/// How a link's `attach` ended.
+pub enum Ended {
+    /// The limb ended the link.
+    Left,
+    /// `attach` failed: why. The limb could not start, or ended.
+    Failed(String),
+    /// The brain ended it, over something the limb said that it could not
+    /// take in, and would be told again: why.
+    Refused(String),
 }
 
 impl Process {
@@ -76,17 +90,23 @@ impl Process {
                 }
             }
         });
-        thread::spawn(move || {
-            if let Err(e) = link::follow(conn, stdout, stdin, &said) {
+        let follower = thread::spawn(move || {
+            let followed = link::follow(conn, stdout, stdin, &said);
+            if let Err(e) = &followed {
                 errln!("limb {limb}'s link: {e}");
             }
             said(conn, Said::Left);
+            followed
         });
-        Ok(Process { child, said: last })
+        Ok(Process {
+            child,
+            said: last,
+            follower: Some(follower),
+        })
     }
 
     /// The last thing it printed: why, for one that failed.
-    pub fn last_words(&self) -> String {
+    fn last_words(&self) -> String {
         let said = self.said.lock().unwrap_or_else(|e| e.into_inner());
         match said.as_str() {
             "" => "it ended saying nothing".into(),
@@ -100,8 +120,15 @@ impl Process {
         let _ = self.child.wait();
     }
 
-    /// How it ended, once it has.
-    pub fn exited(&mut self) -> Option<ExitStatus> {
-        self.child.try_wait().ok().flatten()
+    /// How it ended, once it has and all the limb said is followed.
+    pub fn ended(&mut self) -> Option<Ended> {
+        let status = self.child.try_wait().ok().flatten()?;
+        let follower = self.follower.take_if(|f| f.is_finished())?;
+        Some(match follower.join() {
+            Ok(Ok(())) if status.success() => Ended::Left,
+            Ok(Ok(())) => Ended::Failed(self.last_words()),
+            Ok(Err(why)) => Ended::Refused(why.to_string()),
+            Err(_) => Ended::Refused("the thread following it panicked".into()),
+        })
     }
 }

@@ -14,20 +14,24 @@ const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|
 
 // Where a panic was, from its line; undefined for any other line.
 export function panic(text) {
-  return /^(?:limb \S+: )?thread '.*' panicked at (.+?):?$/.exec(text)?.[1];
+  return /^(?:limb \S+: )?thread '.*' (?:\(\d+\) )?panicked at (.+?):?$/.exec(text)?.[1];
 }
 
 // What one line says: { kind, signature, unit?, example }, a build opening
 // ({ opened }), or nothing. `next` is the line after it, a panic's message.
 // The kinds: page error, panic, refusal (a 4xx the provider sent, but for
 // sign-in's 401 and the rate's 429), provider error, task failure, storage
-// (a record that waits to be stored, a seed not kept), and
+// (a record that waits to be stored, a panic over one that cannot be, a seed
+// not kept, old seeds not deleted), and
 // error line (anything else the brain, a limb or systemd said).
 export function classify(text, next) {
   const opened = /^harness-brain (\S+)$/.exec(text);
   if (opened !== null) return { opened: opened[1] };
   const where = panic(text);
-  if (where !== undefined) return { kind: "panic", signature: where, example: `panicked at ${where}: ${next ?? ""}` };
+  if (where !== undefined) {
+    const kind = /^harness-brain: cannot store /.test(next ?? "") ? "storage" : "panic";
+    return { kind, signature: `${kind === "storage" ? "panicked at " : ""}${where}`, example: `panicked at ${where}: ${next ?? ""}` };
+  }
   const page = /^harness-brain: page error in tab \S+(?: at \S+)? while (.*?): (.*)$/.exec(text);
   if (page !== null) return { kind: "page error", signature: shape(page[2]), example: `while ${page[1]}: ${page[2]}` };
   const fact = /^\s*[0-9.]+s \S+ {2}(.*)$/.exec(text)?.[1];
@@ -47,7 +51,7 @@ export function classify(text, next) {
   if (ordinary.test(text)) return undefined;
   const limb = /^limb (\S+): (.*)$/.exec(text);
   if (limb !== null) return { kind: "error line", unit: `limb ${limb[1]}`, signature: shape(limb[2]), example: text };
-  const storage = /^harness-(?:store: |brain: (?=kept no seed ))(.*)$/.exec(text);
+  const storage = /^harness-(?:store: |brain: (?=kept no seed |old seeds of its state |its disk has not answered ))(.*)$/.exec(text);
   if (storage !== null) return { kind: "storage", signature: shape(storage[1]), example: text };
   const own = /^harness-brain: (.*)$/.exec(text);
   if (own !== null) return { kind: "error line", unit: "brain", signature: shape(own[1]), example: text };
