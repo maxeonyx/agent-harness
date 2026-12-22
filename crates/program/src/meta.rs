@@ -8,8 +8,8 @@
 //! to pack for a compaction ([`crate::carry::guide`]); with a note, it
 //! compacts the caller's context once its round is over
 //! ([`harness_core::task::Compaction`]). `compact_and_report` does the same
-//! and ends the caller's turn with its report. A report that names a call
-//! by its label is followed by that call's recorded output ([`evidence`]).
+//! and ends the caller's turn with its report. A report that cites a call
+//! as `[call-…]` is followed by that call's recorded output ([`evidence`]).
 //! A call with the
 //! [`BACKGROUND`] option is one no round waits on: its result arrives as a
 //! message, and its owner cannot finish until it has. `wait` waits in a
@@ -156,10 +156,10 @@ there, with that directory's instructions. You can move right after another comp
         );
     }
     said.push_str(
-        "\n\nEach result of a call you make ends with its label, `[call-…]`. Name a label in your report, and the agent it goes \
-to gets that call's real output after your words, as the harness recorded it. So where the output itself is the \
-evidence (the log line, the command's output), name its label rather than retelling it. It can be a call of yours, or \
-of an agent you started.",
+        "\n\nEach result of a call you make ends with its label, `[call-…]`. Put that in your report, brackets and all, and the \
+agent it goes to gets that call's real output after your words, as the harness recorded it. So where the output itself is \
+the evidence (the log line, the command's output), cite it rather than retelling it. It can be a call of yours, or of an \
+agent you started. Without the brackets, a label only names the call.",
     );
     said.push_str(
         "\n\nWhere a tool takes a `background` name, give one and the call returns at once, while the work goes on. Say what you \
@@ -208,7 +208,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         "input_schema": {
             "type": "object",
             "properties": {
-                "on": { "type": "array", "items": { "type": "string" }, "description": "The work's names, or their labels (`call-…`). Default: whatever you have running." },
+                "on": { "type": "array", "items": { "type": "string" }, "description": "The work's names, or their labels (`call-…`), work you start in the same response included. Default: whatever you have running." },
                 "all": { "type": "boolean", "description": "Until all of it has landed, not the first." },
                 "after": { "type": "string", "description": "No longer than this: `45s`, `90m`, `2h30m`, `1d`." },
                 "until": { "type": "string", "description": "No later than this time, with its offset from UTC: `2026-12-18T15:00+13:00`." }
@@ -662,8 +662,8 @@ pub fn attach(state: &State, values: Values, task: &Task, input: &[u8]) -> Resul
 }
 
 /// What follows `task`'s `report`: the output of each call of its own, or of
-/// an agent under it, that the report names by its label and `brought` lacks,
-/// headed by what it was, its text cut to [`ATTACHED`]. Past [`EVIDENCE`]
+/// an agent under it, whose label the report cites as `[call-…]` and
+/// `brought` lacks, headed by what it was, its text cut to [`ATTACHED`]. Past [`EVIDENCE`]
 /// the rest are left to their labels, which the reader can `read`.
 pub fn evidence(
     state: &State,
@@ -672,12 +672,8 @@ pub fn evidence(
     report: &str,
     brought: &[CallId],
 ) -> (Vec<CallId>, Vec<String>) {
-    let labels: BTreeSet<&str> = (report.match_indices("call-"))
-        .map(|(at, mark)| {
-            let rest = &report[at + mark.len()..];
-            let end = rest.find(|c: char| !c.is_ascii_hexdigit());
-            &report[at..at + mark.len() + end.unwrap_or(rest.len())]
-        })
+    let labels: BTreeSet<&str> = (report.match_indices("[call-"))
+        .filter_map(|(at, _)| report[at + 1..].split(']').next())
         .collect();
     if labels.is_empty() {
         return Default::default();
@@ -867,7 +863,12 @@ pub enum Waiting {
 /// What a `wait` by `owner` asks for: the running background calls its
 /// input names, or all of them, which may be none, when it waits for words;
 /// or, when what it names has landed already, to return at once.
-pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String> {
+pub fn wait(
+    state: &State,
+    owner: &Task,
+    input: &[u8],
+    timed: bool,
+) -> Result<Waiting, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     // `until` was `any` or `all` in contexts from before it was a time.
     let until = match value["all"] == true || value["until"] == "all" {
@@ -897,7 +898,7 @@ pub fn wait(state: &State, owner: &Task, input: &[u8]) -> Result<Waiting, String
     on.dedup();
     // With nothing running, it waits for words alone.
     if landed.is_empty() || (!on.is_empty() && until == Until::All) {
-        return Ok(Waiting::On(Wait { on, until }));
+        return Ok(Waiting::On(Wait { on, until, timed }));
     }
     let names = |calls: &[CallId]| landed_names(state, calls);
     let unread = owner.unread_landed();
@@ -948,7 +949,7 @@ pub fn program_wait(
         };
     }
     let landed = !landed(state, owner, &value).is_empty();
-    Ok(match wait(state, owner, input)? {
+    Ok(match wait(state, owner, input, timed)? {
         Waiting::On(wait) if !wait.on.is_empty() && !(landed && wait.until == Until::Any) => {
             Waited::On(wait)
         }

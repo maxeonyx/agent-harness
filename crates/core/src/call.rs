@@ -344,6 +344,10 @@ pub struct Wait {
     /// which comes after it.
     pub on: Vec<CallId>,
     pub until: Until,
+    /// It also ends at a time of its own, so no one it waits to hear from
+    /// keeps it for ever ([`crate::state::State::listening`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed: bool,
 }
 
 /// When a wait settles.

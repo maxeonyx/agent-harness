@@ -475,6 +475,16 @@ impl Brain {
                 }
             }
             Todo::Background(_, calls) => {
+                // A held call an agent named with `background` starts under
+                // that name, as any other does, and its own then settles.
+                let named = |id: &CallId| {
+                    let call = self.state().call(*id).map(|c| c.call.clone())?;
+                    let started = meta::started(&call.tool, &self.value(call.input)).ok()??;
+                    matches!(call.caller, Caller::Agent { .. }).then_some((*id, started))
+                };
+                if let Some((id, started)) = calls.iter().find_map(named) {
+                    return self.start(id, started);
+                }
                 self.append(Batch {
                     values: Vec::new(),
                     facts: (calls.into_iter())
@@ -1678,7 +1688,7 @@ Carry on with your next step, or, if your work is done, call `compact_and_report
                 }
                 return self.answer(id, batch);
             }
-            match meta::wait(self.state(), &parent, &input) {
+            match meta::wait(self.state(), &parent, &input, ends.is_some()) {
                 Ok(_) if moved => Err(format!(
                     "You were written to before this wait began, so it moved out of your round and \
 waited on nothing: answer, then {}",

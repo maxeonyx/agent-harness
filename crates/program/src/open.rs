@@ -270,6 +270,12 @@ impl Opened {
             .take(number("limit").unwrap_or(usize::MAX))
             .collect();
         let mut said = heads;
+        if first > 1 || number("limit").is_some() {
+            said.push(text(&format!(
+                "[from line {first} of {}]",
+                whole.lines().count()
+            )));
+        }
         said.push(text(&shown(&lines, first)));
         Opened {
             model: blocks(&said),
