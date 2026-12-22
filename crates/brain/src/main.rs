@@ -30,7 +30,9 @@
 //! Ctrl-C, `SIGTERM` or `SIGHUP` shuts the brain down: nothing new starts,
 //! the requests in flight have [`harness_program::policy::DRAIN`] to finish, and the process
 //! exits once none of them is left. Its limbs run on, with their calls, for
-//! the next brain. A second signal cuts everything now. Tasks are
+//! the next brain, unless systemd is stopping its unit for good: then it has
+//! each limb end, with its calls, and nothing it started is left running. A
+//! second signal cuts everything now. Tasks are
 //! not stopped: the next launch carries them on ([`harness_core::cancel`]).
 //! `SIGUSR2` drains the same way, then hands the face over to the next
 //! build without a gap ([`handover`]).
@@ -279,9 +281,10 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    SET is `browser` or an instance (`browser:max`); REACH
                    is `launch` (Playwright's headless shell), `launch:PATH`
                    or `headless:PATH` (a browser to launch, with a window
-                   or not), or `keeper:DEST/PROFILE` (the profile of Max's
-                   Edge whose account or name is PROFILE, through the Edge
-                   keeper at `ssh DEST`). `browser` is `launch` unless
+                   or not), or `keeper:[DEST]/PROFILE` (the profile of
+                   Max's Edge whose account or name is PROFILE, through
+                   the Edge keeper on this machine, or at `ssh DEST`).
+                   `browser` is `launch` unless
                    named
   --offer SET=CONFIG
                    one more tool set of the machine's limb, with its

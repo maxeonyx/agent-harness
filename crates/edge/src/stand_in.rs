@@ -1,11 +1,7 @@
 //! The keeper's platform on Linux, standing in for Windows so the keeper
-//! can be built and run there: chrome-headless-shell for Edge, two browser
-//! contexts for Max's and Kibra's profiles, and a Unix socket for the
-//! named pipe. There is no Allow prompt to click.
+//! can be tried there: chrome-headless-shell for Edge, two browser
+//! contexts for Max's and Kibra's profiles. There is no Allow prompt to click.
 
-use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -15,7 +11,7 @@ use std::time::Duration;
 use serde_json::{Value as Json, json};
 
 use crate::browser::Browser;
-use crate::platform::{Channel, Listener, NewTab, Platform, Profile, Sighting};
+use crate::platform::{NewTab, Platform, Profile, Sighting};
 
 /// The stand-in profiles: identity, directory and name of each, given a
 /// browser context in that order.
@@ -155,53 +151,5 @@ impl Platform for StandIn {
                 context,
             })
             .collect())
-    }
-}
-
-/// The keeper's Unix socket at `path`, readable and writable by its user
-/// alone.
-pub struct Socket(UnixListener);
-
-impl Socket {
-    pub fn bind(path: &Path) -> io::Result<Socket> {
-        if UnixStream::connect(path).is_ok() {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                format!("a keeper already listens at {}", path.display()),
-            ));
-        }
-        let _ = std::fs::remove_file(path);
-        let listener = UnixListener::bind(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(Socket(listener))
-    }
-}
-
-impl Listener for Socket {
-    fn accept(&mut self) -> io::Result<Channel> {
-        let (stream, _) = self.0.accept()?;
-        Ok(Channel {
-            read: Box::new(stream.try_clone()?),
-            write: Box::new(Closer(stream)),
-        })
-    }
-}
-
-/// The writing half of a client's socket, which closes the whole socket
-/// when dropped.
-struct Closer(UnixStream);
-
-impl io::Write for Closer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        io::Write::write(&mut self.0, bytes)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        io::Write::flush(&mut self.0)
-    }
-}
-
-impl Drop for Closer {
-    fn drop(&mut self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
     }
 }

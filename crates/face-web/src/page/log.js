@@ -520,7 +520,7 @@ function drawEntry(s, into, chain, i, t, part) {
   });
   contain(s, into, `entry ${e.id} of task ${t.id}`, () => {
     if (s.exact) exactEntry(into, e);
-    else entry(s, into, e, i, t, chain[i - 1]?.id, part);
+    else entry(s, into, e, t, chain[i - 1], part);
   });
 }
 // `draw` into `into`; if it throws, what it drew is taken back and a line
@@ -566,7 +566,7 @@ export function blocksOf(e) {
 
 // `only` draws part of a message: its tool results ("results"), or all
 // but them ("words").
-function entry(s, into, e, _index, t, parent, only) {
+function entry(s, into, e, t, before, only) {
   if (e.role === "root") { into.append(rootEntry(e)); return; }
   const blocks = blocksOf(e);
   // What the harness sent: each block as whoever wrote it, by the face's
@@ -603,11 +603,14 @@ function entry(s, into, e, _index, t, parent, only) {
       } else if (who.by === "max") {
         if (run) { $(".bubble", run.el).textContent += `\n${text}`; return; }
         run = { by: "max", el: said(text, clock(who.at)) };
-        // His message: edit it, unless the agent finished and is read-only.
-        if (!carry && !s.past && !readOnly(t) && !$(".moves", into)) {
+        // His message: edit it, unless the agent finished and is read-only,
+        // or it follows a compaction's report, which no response wrote and
+        // the brain moves no task back to (`State::been_at`).
+        const reported = before?.role === "assistant" && !before.response;
+        if (!carry && !reported && !s.past && !readOnly(t) && !$(".moves", into)) {
           const bubble = $(".bubble", run.el);
           run.el.append(moves([
-            ["edit", "Edit", "Edit this message: it stops if it is working, the box holds it, and sending replaces it and what followed", () => editMessage(t.id, parent, bubble.textContent)],
+            ["edit", "Edit", "Edit this message: it stops if it is working, the box holds it, and sending replaces it and what followed", () => editMessage(t.id, before?.id, bubble.textContent)],
           ]));
         }
         into.append(run.el);

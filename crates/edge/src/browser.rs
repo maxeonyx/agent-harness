@@ -3,6 +3,7 @@
 //! answered here; every other message goes to the keeper, which routes it.
 
 use std::collections::HashMap;
+use std::io;
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -34,15 +35,19 @@ pub struct Reader {
 }
 
 impl Browser {
-    /// Connect to Edge's browser websocket `url` (`ws://host:port/path`).
-    /// Blocks while Edge asks Max whether to allow it.
-    pub fn connect(url: &str) -> Result<(Browser, Reader), String> {
+    /// Connect to Edge's browser websocket `url` (`ws://host:port/path`),
+    /// reaching its host with `dial`. Blocks while Edge asks Max whether to
+    /// allow it.
+    pub fn connect(
+        url: &str,
+        dial: impl Fn(&str) -> io::Result<TcpStream>,
+    ) -> Result<(Browser, Reader), String> {
         let host = url
             .strip_prefix("ws://")
             .and_then(|rest| rest.split('/').next())
             .ok_or_else(|| format!("{url} is not a ws:// URL"))?;
         let fail = |e: &dyn std::fmt::Display| format!("connecting to Edge at {url}: {e}");
-        let stream = TcpStream::connect(host).map_err(|e| fail(&e))?;
+        let stream = dial(host).map_err(|e| fail(&e))?;
         let (writer, _) = tungstenite::client(url, stream.try_clone().map_err(|e| fail(&e))?)
             .map_err(|e| fail(&e))?;
         // Edge answers a command in one frame however big it is, and a long

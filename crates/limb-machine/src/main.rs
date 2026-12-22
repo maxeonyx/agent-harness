@@ -3,6 +3,7 @@
 //!
 //!   harness-limb attach [--existing] LIMB   reach the limb, starting it (harness_limb)
 //!   harness-limb serve LIMB                 the limb itself, as attach starts it
+//!   harness-limb stop LIMB                  end it, and its calls
 //!   harness-limb relaunch UNIT TARGET [--one-way] [-- HARNESS-BRAIN-ARG...]
 //!   harness-limb start UNIT HARNESS-BRAIN ARG...   durably, see relaunch::start
 //!

@@ -2,10 +2,9 @@
 //! one process per brain, machine and user, running the tool sets its
 //! definition offers.
 //!
-//! `harness-limb` is one executable (`crates/limb-machine`) with two
+//! `harness-limb` is one executable (`crates/limb-machine`) with three
 //! commands for the limb, besides the builds' own:
-//! - `attach [--existing] <limb>` is how the brain reaches the limb, and the
-//!   only one it runs. It starts the limb if no instance holds its state
+//! - `attach [--existing] <limb>` is how the brain reaches the limb. It starts the limb if no instance holds its state
 //!   (unless `--existing`: then it only reaches one that runs, as for a limb
 //!   from before limbs were per machine, linked only to settle its calls),
 //!   then carries the link over its own stdin and stdout until either end
@@ -13,6 +12,8 @@
 //! - `serve <limb>` is the limb itself, started by `attach` and never by
 //!   hand: it holds the limb's state, listens on its socket, and runs its
 //!   tool sets for whichever brain links to it ([`serve`]).
+//! - `stop <limb>` ends it, and its calls, when the brain is stopped for
+//!   good ([`stop`]).
 //!
 //! A limb's state is one directory on its host, named by its id
 //! ([`State`]): the lock one instance holds while it runs, the socket it
@@ -69,6 +70,7 @@ mod calls;
 pub mod scope;
 mod serve;
 mod set;
+mod stop;
 mod voice;
 
 pub use calls::{Calls, Limit, Moving, Run, Tool};
@@ -100,10 +102,9 @@ pub const SHUTDOWN: Duration = Duration::from_secs(5);
 pub type Out = Box<dyn Fn(LimbUp) + Send + Sync>;
 
 /// How the limb's own commands are run.
-const USAGE: &str =
-    "usage: harness-limb attach [--existing] <limb> | serve <limb> [--carried FILE | --check FILE]";
+const USAGE: &str = "usage: harness-limb attach [--existing] <limb> | serve <limb> [--carried FILE | --check FILE] | stop <limb>";
 
-/// Run the limb's own commands, `attach [--existing] <limb>` or
+/// Run the limb's own commands, `attach [--existing] <limb>`, `stop <limb>` or
 /// `serve <limb>` (with `--carried FILE` as the image a move executes, or
 /// `--check FILE` to check what a move would carry), from `args` (the
 /// arguments after the program's name), with the kinds of tool set `sets`
@@ -112,6 +113,7 @@ pub fn main(args: &[&str], sets: &'static [Kind]) -> ExitCode {
     let ran = match args {
         ["attach", limb] => parse(limb).and_then(|l| attach::run(l, true)),
         ["attach", "--existing", limb] => parse(limb).and_then(|l| attach::run(l, false)),
+        ["stop", limb] => parse(limb).and_then(stop::run),
         ["serve", "--help"] => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;

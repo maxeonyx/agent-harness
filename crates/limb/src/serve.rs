@@ -432,8 +432,9 @@ fn named(build: Option<BuildId>) -> String {
     }
 }
 
-/// The executable of the process at the other end of a link, and its build.
-fn peer(stream: &UnixStream) -> Result<Target, String> {
+/// The process at the other end of `stream`: the one that connected it, or
+/// that listens on what it connected to.
+pub fn peer_pid(stream: &UnixStream) -> Result<libc::pid_t, String> {
     // SAFETY: an empty ucred for getsockopt to fill.
     let mut cred = unsafe { std::mem::zeroed::<libc::ucred>() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -450,7 +451,12 @@ fn peer(stream: &UnixStream) -> Result<Target, String> {
     if r < 0 {
         return Err(format!("the link's peer: {}", io::Error::last_os_error()));
     }
-    let link = format!("/proc/{}/exe", cred.pid);
+    Ok(cred.pid)
+}
+
+/// The executable of the process at the other end of a link, and its build.
+fn peer(stream: &UnixStream) -> Result<Target, String> {
+    let link = format!("/proc/{}/exe", peer_pid(stream)?);
     let mut exe = File::open(&link).map_err(|e| format!("{link}: {e}"))?;
     let path = std::fs::read_link(&link).map_err(|e| format!("{link}: {e}"))?;
     let mut bytes = Vec::new();

@@ -5,6 +5,7 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -41,7 +42,7 @@ use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Sai
 
 use crate::gate::Passed;
 use crate::link::{self, Conn, Wire};
-use crate::process::{Ended, Process};
+use crate::process::{self, Ended, Process};
 use harness_provider::{Client, Finished, LoginError, Progress, ToolUse};
 use harness_runtime::{Cancel, signals};
 use harness_store::Store;
@@ -193,6 +194,9 @@ pub struct Brain {
     reported: bool,
     /// Whether its shutdown hands over to the next build ([`HANDOVER`]).
     handing_over: bool,
+    /// What ends its limbs, once it is stopped for good
+    /// ([`crate::process::stop`]).
+    ending: Vec<Child>,
 }
 
 /// The signal that shuts the brain down as [`SIGTERM`](libc::SIGTERM)
@@ -329,6 +333,7 @@ impl Brain {
             started: Instant::now(),
             reported: false,
             handing_over: false,
+            ending: Vec::new(),
         };
         brain.append(Batch {
             values: Vec::new(),
@@ -541,6 +546,18 @@ impl Brain {
         self.fact(Fact::Shutdown {
             within: policy::ms(within),
         });
+        if !again && signal == libc::SIGTERM && stopped_for_good() {
+            errln!("harness-brain: stopped for good, so its limbs stop too, with their calls");
+            let limbs: Vec<LimbId> = (self.state().limbs().map(|l| l.id))
+                .filter(|l| on_a_machine(self.state(), *l).is_some())
+                .collect();
+            for limb in limbs {
+                match process::stop(limb) {
+                    Ok(child) => self.ending.push(child),
+                    Err(e) => errln!("limb {limb}: cannot stop it: {e}"),
+                }
+            }
+        }
     }
 
     /// Whether its shutdown hands over to the next build.
@@ -568,14 +585,18 @@ impl Brain {
 
     /// Whether the brain has shut down: no request is left, or its
     /// deadline and the grace after it have passed, leaving a request that
-    /// will not end to the process's exit. Its limbs are not waited for:
-    /// exiting closes their links, and their calls run on for the next
-    /// brain.
+    /// will not end to the process's exit. Its limbs run on, with their
+    /// calls, for the next brain, unless it is stopped for good: then every
+    /// one has ended.
     fn down(&mut self) -> bool {
         let Some(deadline) = self.state().shutdown() else {
             return false;
         };
-        now().0 >= deadline.0 + policy::ms(policy::HARD_WAIT) as i64 || self.requests.is_empty()
+        self.ending
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        self.ending.is_empty()
+            && (now().0 >= deadline.0 + policy::ms(policy::HARD_WAIT) as i64
+                || self.requests.is_empty())
     }
 
     // Limbs.
@@ -730,10 +751,7 @@ impl Brain {
         if limb != self.brain {
             return state.described(limb)?.description.set(name).cloned();
         }
-        let starts = || -> Option<Vec<&harness_core::role::Role>> {
-            let role = state.role(task.role)?;
-            Some(role.starts.iter().filter_map(|r| state.role(*r)).collect())
-        };
+        let starts = || Some(startable(state, state.role(task.role)?));
         let dir = state.workdir(task).is_some();
         Some(match name {
             meta::SET => meta::set(self.brain, &starts()?, dir, state.faces_max(task.id)),
@@ -1893,10 +1911,7 @@ message when it settles. {}",
                 }
                 How::Fresh { role, dir } => {
                     let own = state.role(parent.role).ok_or("your role is not defined")?;
-                    let starts: Vec<_> = state
-                        .roles()
-                        .filter(|r| own.starts.contains(&r.id))
-                        .collect();
+                    let starts = startable(state, own);
                     let role = *starts.iter().find(|r| r.name == role).ok_or_else(|| {
                         let names: Vec<&str> = starts.iter().map(|r| r.name.as_str()).collect();
                         let can = match names.is_empty() {
@@ -2517,6 +2532,20 @@ fn on_a_machine(state: &State, limb: LimbId) -> Option<(Host, bool)> {
     }
 }
 
+/// The roles an agent in `role` can start: those it names whose every tool
+/// set some limb offers. So one for a browser this machine doesn't have
+/// (`browser:kibra`) is never offered, rather than started without it.
+fn startable<'a>(
+    state: &'a State,
+    role: &harness_core::role::Role,
+) -> Vec<&'a harness_core::role::Role> {
+    let offered = |set: &String| state.limbs().any(|l| l.offer(set).is_some());
+    (role.starts.iter())
+        .filter_map(|id| state.role(*id))
+        .filter(|r| r.tools.iter().all(offered))
+        .collect()
+}
+
 /// What a fact starts running, with live progress to show.
 fn starts(fact: &Fact) -> Option<Running> {
     match fact {
@@ -2865,14 +2894,17 @@ pub fn browser(word: &str) -> Result<Offer, String> {
             serde_json::json!({ "launch": { "chrome": chrome, "headless": true } })
         }
         Some(("keeper", place)) => match place.split_once('/') {
-            Some((destination, profile)) if !destination.is_empty() && !profile.is_empty() => {
+            Some(("", profile)) if !profile.is_empty() => {
+                serde_json::json!({ "keeper": { "profile": profile } })
+            }
+            Some((destination, profile)) if !profile.is_empty() => {
                 serde_json::json!({ "keeper": { "destination": destination, "profile": profile } })
             }
-            _ => return Err(format!("`{reach}` is not keeper:DEST/PROFILE")),
+            _ => return Err(format!("`{reach}` is not keeper:[DEST]/PROFILE")),
         },
         _ => {
             return Err(format!(
-                "`{reach}` is not launch, launch:PATH, headless:PATH or keeper:DEST/PROFILE"
+                "`{reach}` is not launch, launch:PATH, headless:PATH or keeper:[DEST]/PROFILE"
             ));
         }
     };
@@ -2923,6 +2955,25 @@ fn unit() -> Option<String> {
         .filter_map(|l| l.rsplit('/').next())
         .find(|u| u.starts_with("harness-") && u.ends_with(".service"))
         .map(String::from)
+}
+
+/// Whether systemd is stopping this brain's unit rather than starting it
+/// again: the job on the unit, which both signal alike, is a `stop`. A
+/// brain no unit runs, or whose manager does not say, is taken to be
+/// started again, which loses nothing.
+fn stopped_for_good() -> bool {
+    let Some(unit) = unit() else {
+        return false;
+    };
+    let jobs = Command::new("systemctl")
+        .args(["--user", "list-jobs", "--no-legend", "--plain", &unit])
+        .output();
+    // Its lines are `ID UNIT TYPE STATE`.
+    jobs.is_ok_and(|out| {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|l| l.split_whitespace().nth(2) == Some("stop"))
+    })
 }
 
 /// This machine's name, as the limb on it is called.

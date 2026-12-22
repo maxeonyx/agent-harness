@@ -34,6 +34,16 @@ pub fn program() -> io::Result<PathBuf> {
     }
 }
 
+/// Have `limb` stopped, with its calls, by a child that ends once it has.
+pub fn stop(limb: LimbId) -> io::Result<Child> {
+    Command::new(program()?)
+        .arg("stop")
+        .arg(limb.to_string())
+        .stdin(Stdio::null())
+        .process_group(0)
+        .spawn()
+}
+
 /// One link to a limb, through the `attach` child carrying it.
 pub struct Process {
     child: Child,
