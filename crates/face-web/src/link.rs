@@ -308,16 +308,21 @@ impl<S: Source> Face<S> {
             .as_ref()
             .is_some_and(|p| Arc::ptr_eq(p, &shown));
         if moved || link.wanted.is_some() {
-            let open = (link.focus.as_ref().filter(|_| link.folds))
-                .map(|focus| shown.folds.reopened(&shown.state, focus));
-            let mut rows = self.unfolded(&shown, open.as_ref());
-            // A task's detail goes only to the tab with its card open.
-            if let Some(focus) = &link.focus {
-                rows.retain(
-                    |key, _| !matches!(key, FaceKey::Detail(task) if focus.task != Some(*task)),
-                );
+            // A tab Max can't see is sent no rows, so none are derived for it.
+            let hidden = link.focus.as_ref().is_some_and(|f| !f.visible);
+            let mut rows = BTreeMap::new();
+            if !hidden {
+                let open = (link.focus.as_ref().filter(|_| link.folds))
+                    .map(|focus| shown.folds.reopened(&shown.state, focus));
+                rows = self.unfolded(&shown, open.as_ref());
+                // A task's detail goes only to the tab with its card open.
+                if let Some(focus) = &link.focus {
+                    rows.retain(
+                        |key, _| !matches!(key, FaceKey::Detail(task) if focus.task != Some(*task)),
+                    );
+                }
+                link.cost.rows.store(rows.len() as u64, Ordering::Relaxed);
             }
-            link.cost.rows.store(rows.len() as u64, Ordering::Relaxed);
             let view = View {
                 as_of: shown.as_of,
                 standing: shown
@@ -330,9 +335,9 @@ impl<S: Source> Face<S> {
             if let Some(n) = link.wanted.take() {
                 publisher.answer(n);
             }
-            let down = match &link.focus {
-                Some(focus) if !focus.visible => publisher.stand(view),
-                _ => publisher.publish(view),
+            let down = match hidden {
+                true => publisher.stand(view),
+                false => publisher.publish(view),
             };
             if let Some(down) = down {
                 link.cost.steps.fetch_add(1, Ordering::Relaxed);

@@ -20,8 +20,8 @@
 //! build serves next.
 //!
 //! **Rows.** After every fold the brain hands the face a [`Folded`]: the
-//! state, the brain time it is as of, and every replica's standing. The face
-//! derives the rows once ([`view::tasks`]: each task, what its card alone
+//! state, the brain time it is as of, and every replica's standing. While a
+//! tab is in Max's view the face derives the rows once ([`view::tasks`]: each task, what its card alone
 //! shows, and its legs, one summary standing for each folded root's;
 //! [`view::chrome`]: the queue, the harness, Max's drafts), and each link
 //! ships its tab what changed of the rows it shows, then steps ([`link`]).
@@ -348,17 +348,17 @@ pub struct Face<S> {
     bell: live::Bell,
     /// What each open link has cost.
     costs: link::Costs,
-    /// What deriving the rows has cost, fold by fold.
+    /// What deriving the rows has cost.
     derived: Mutex<Derived>,
     /// What reads found of the big entries they served most recently.
     cut: bound::Recent,
 }
 
-/// What deriving the rows has cost: the last fold's and every fold's, in
-/// microseconds.
+/// What deriving the rows has cost: how many times it was done, and the last
+/// time's and every time's microseconds.
 #[derive(Clone, Copy, Default, serde::Serialize)]
 struct Derived {
-    folds: u64,
+    times: u64,
     last_us: u64,
     total_us: u64,
 }
@@ -368,16 +368,17 @@ struct Derived {
 /// [`Folded`].
 pub type Include = Box<dyn Fn(Record) + Send + Sync>;
 
-/// What every link publishes from: the folds, and the rows with each folded
-/// root's summary in place of the rows it folds, derived and serialised once
-/// per fold, so a link's copy of them is a copy of `Arc`s; and the state they
-/// are of, for the rows folded away, derived for whoever shows them
-/// ([`Face::unfolded`]).
+/// What every link publishes from: the state, its folds, and its rows with
+/// each folded root's summary in place of the rows it folds. The rows are
+/// derived and serialised once, when a link first ships them or a script
+/// looks ([`Face::unfolded`]), so while Max can see no tab they cost nothing,
+/// and a link's copy of them is a copy of `Arc`s. The rows folded away are
+/// derived for whoever shows them.
 struct Shown {
     as_of: Time,
     state: State,
-    rows: BTreeMap<FaceKey, FaceRow>,
     folds: Folds,
+    rows: OnceLock<BTreeMap<FaceKey, FaceRow>>,
     standing: BTreeMap<ReplicaId, Standing<Refusal>>,
 }
 
@@ -423,10 +424,10 @@ impl<S: Source> Face<S> {
         self.bell.ring(|| live::Wake::Shown);
     }
 
-    /// Follow the brain's folds until it stops sending them. Folds that
-    /// queue while rows are derived are shown as the last of them. Between
-    /// them it wakes when the next finished work falls due to fold
-    /// ([`Folds::next`]), at the minute after, and derives the rows again.
+    /// Follow the brain's folds until it stops sending them, showing the last
+    /// of those that queue. Between them it wakes when the next finished work
+    /// falls due to fold ([`Folds::next`]), at the minute after, and shows
+    /// the state it holds again.
     pub fn follow(&self, folds: Receiver<Folded>) {
         let mut wake: Option<Instant> = None;
         loop {
@@ -448,7 +449,7 @@ impl<S: Source> Face<S> {
                 },
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            let due = self.derive(as_of, standing);
+            let due = self.fold(as_of, standing);
             wake = due.map(|due| {
                 const MINUTE: i64 = 60_000;
                 let at = (due.0 + MINUTE - 1).div_euclid(MINUTE) * MINUTE;
@@ -458,52 +459,49 @@ impl<S: Source> Face<S> {
         }
     }
 
-    /// Derive the rows of the state held, and the folds at this instant,
-    /// and show them: when the next fold falls due, if any does.
-    fn derive(
+    /// Show the state held, with its folds at this instant: when the next
+    /// fold falls due, if any does.
+    fn fold(
         &self,
         as_of: Time,
         standing: BTreeMap<ReplicaId, Standing<Refusal>>,
     ) -> Option<Timestamp> {
-        let value = |id| self.source.value(id);
-        let deriving = Instant::now();
         let state = self.read().clone();
         let folds = Folds::of(&state, now());
-        let mut derived = view::tasks(&state, &value, |t| !folds.of.contains_key(&t));
-        derived.extend(view::summaries(&state, &value, &folds));
-        derived.extend(view::chrome(
-            &state,
-            &value,
-            &self.wiring.models.now(),
-            &self.wiring.source,
-        ));
-        // A row the last fold showed, unchanged, is shared rather than
-        // held twice.
-        let last = self.show().clone();
-        let rows = (derived.into_iter())
-            .map(|(key, row)| {
-                let row = FaceRow::new(&row);
-                let held = last.as_ref().and_then(|s| s.rows.get(&key));
-                (key, held.filter(|h| **h == row).cloned().unwrap_or(row))
-            })
-            .collect();
         let next = folds.next;
         *self.show() = Some(Arc::new(Shown {
             as_of,
             state,
-            rows,
             folds,
+            rows: OnceLock::new(),
             standing,
         }));
-        let took = u64::try_from(deriving.elapsed().as_micros()).unwrap_or(u64::MAX);
-        {
-            let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
-            derived.folds += 1;
-            derived.last_us = took;
-            derived.total_us = derived.total_us.saturating_add(took);
-        }
         self.bell.ring(|| live::Wake::Shown);
         next
+    }
+
+    /// The rows of `shown` with each folded root's summary in place of the
+    /// rows it folds.
+    fn derive(&self, shown: &Shown) -> BTreeMap<FaceKey, FaceRow> {
+        let deriving = Instant::now();
+        let (state, value) = (&shown.state, |id| self.source.value(id));
+        let mut rows = view::tasks(state, &value, |t| !shown.folds.of.contains_key(&t));
+        rows.extend(view::summaries(state, &value, &shown.folds));
+        rows.extend(view::chrome(
+            state,
+            &value,
+            &self.wiring.models.now(),
+            &self.wiring.source,
+        ));
+        let rows = (rows.iter())
+            .map(|(key, row)| (*key, FaceRow::new(row)))
+            .collect();
+        let took = u64::try_from(deriving.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let mut derived = self.derived.lock().unwrap_or_else(|e| e.into_inner());
+        derived.times += 1;
+        derived.last_us = took;
+        derived.total_us = derived.total_us.saturating_add(took);
+        rows
     }
 
     /// The rows of `shown` with the folded roots in `open` unfolded, or with
@@ -514,7 +512,7 @@ impl<S: Source> Face<S> {
         open: Option<&BTreeSet<TaskId>>,
     ) -> BTreeMap<FaceKey, FaceRow> {
         let opens = |root: &TaskId| open.is_none_or(|open| open.contains(root));
-        let mut rows = shown.rows.clone();
+        let mut rows = shown.rows.get_or_init(|| self.derive(shown)).clone();
         if shown.folds.roots.keys().any(opens) {
             let value = |id| self.source.value(id);
             let of = |t| shown.folds.of.get(&t).is_some_and(opens);
@@ -875,10 +873,11 @@ impl<S: Source> Face<S> {
             links: Vec<Value>,
         }
         let shown = self.show().clone();
+        let rows = shown.as_deref().map(|s| (s, self.unfolded(s, None)));
         let derived = *self.derived.lock().unwrap_or_else(|e| e.into_inner());
-        let view = shown.as_deref().map(|s| Rows {
+        let view = rows.map(|(s, rows)| Rows {
             as_of: s.as_of,
-            rows: self.unfolded(s, None),
+            rows,
             folds: (s.folds.roots.iter())
                 .map(|(root, f)| (root.to_string(), json!({"tasks": f.tasks, "new": f.new})))
                 .collect(),
