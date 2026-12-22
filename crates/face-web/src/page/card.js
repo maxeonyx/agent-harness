@@ -118,7 +118,7 @@ async function transition(to, entry, stays) {
     for (const step of [() => mountBar(to), () => { buildCompose(to); panel.classList.remove("building"); coverCheck(); }, () => { built = true; renderPanel(); }]) {
       await nextFrame();
       if (!up) return;
-      step();
+      staged("building the card", step);
     }
   }
   if (!await flown) return;
