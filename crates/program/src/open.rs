@@ -1,0 +1,352 @@
+//! `read`, `write` and `edit`: one tool for one idea, whatever its `path`
+//! names. What opens each kind of thing is a tool of its own set ([`KINDS`]),
+//! on its own limb: a file is the workspace's, the agent's page the `max`
+//! set's, a chat `history`'s, a skill the config's, an earlier call's output
+//! `meta`'s.
+//!
+//! A root declares one definition made from those its agent's sets offer
+//! ([`declared`]), so it names only the kinds that agent can open. A call is
+//! recorded and routed as the tool for its path's kind ([`runs`]), its input
+//! as the model wrote it, and is shown under the name it was called by
+//! ([`named`]). A kind the agent's sets lack has no route, so its name is
+//! then a file's, as in any program. A root from before this declares each
+//! tool by itself, and its calls run as they are named.
+
+use std::collections::BTreeSet;
+
+use harness_core::call::{Call, Caller, Outcome};
+use harness_core::context::EntryId;
+use harness_core::id::{CallId, LimbId, TaskId};
+use harness_core::limb::{Audience, TEXT, Tool, ToolSet};
+use harness_core::role::{Binding, Declared};
+use harness_core::state::State;
+use harness_core::task::Task;
+use harness_core::value::Bytes;
+use serde_json::{Value, json};
+
+use crate::history::{CONTEXT, Read};
+use crate::meta::{OUTPUT, under};
+use crate::page::{PAGE_EDIT, PAGE_READ, PAGE_WRITE};
+use crate::render::{Values, blocks, carried, text};
+
+const READ: &str = "read";
+const WRITE: &str = "write";
+const EDIT: &str = "edit";
+/// The config set's, which a limb runs.
+const SKILL: &str = "skill";
+
+/// The page, as a `path` names it.
+pub const PAGE: &str = "page";
+
+/// Each tool that opens one kind of thing, and the tool an agent calls for it.
+const KINDS: [(&str, &str); 9] = [
+    (READ, READ),
+    (PAGE_READ, READ),
+    (CONTEXT, READ),
+    (OUTPUT, READ),
+    (SKILL, READ),
+    (WRITE, WRITE),
+    (PAGE_WRITE, WRITE),
+    (EDIT, EDIT),
+    (PAGE_EDIT, EDIT),
+];
+
+/// The most text of one thing a `read` gives, as of a file.
+const SHOWN: usize = 64 << 10;
+
+/// The tool an agent calls for what `tool` opens; `tool` for any other.
+pub fn whole(tool: &str) -> &str {
+    let kind = KINDS.iter().find(|(kind, _)| *kind == tool);
+    kind.map_or(tool, |(_, whole)| whole)
+}
+
+/// The name `call` was called by: only a call that names a `path` was made
+/// by the tool that takes one.
+pub fn named<'a>(call: &'a Call, values: Values) -> &'a str {
+    match whole(&call.tool) {
+        whole if whole == call.tool || path(&values(call.input)).is_none() => &call.tool,
+        whole => whole,
+    }
+}
+
+fn path(input: &[u8]) -> Option<String> {
+    let input: Value = serde_json::from_slice(input).ok()?;
+    Some(input["path"].as_str()?.trim().to_owned())
+}
+
+/// The tool a call to `tool` in a context with `binding` runs: for a `path`,
+/// that of its kind, if the context has it.
+pub fn runs(binding: &Binding, tool: &str, input: &[u8]) -> String {
+    let of = |r: &&harness_core::role::Route| r.of.as_deref() == Some(tool);
+    let kinds: Vec<&str> = (binding.routes.iter().filter(of))
+        .map(|r| r.tool.as_str())
+        .collect();
+    if kinds.is_empty() {
+        return tool.to_owned();
+    }
+    (path(input).and_then(|path| kind(tool, &path)))
+        .filter(|kind| kinds.contains(kind))
+        .unwrap_or(tool)
+        .to_owned()
+}
+
+/// The tool that opens what `path` names, unless that is a file.
+fn kind(tool: &str, path: &str) -> Option<&'static str> {
+    let labelled = |mark: &str| {
+        (path.strip_prefix(mark))
+            .is_some_and(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    match (tool, path) {
+        (READ, PAGE) => Some(PAGE_READ),
+        (WRITE, PAGE) => Some(PAGE_WRITE),
+        (EDIT, PAGE) => Some(PAGE_EDIT),
+        (READ, _) if path.starts_with("skill:") => Some(SKILL),
+        (READ, _) if labelled("call-") => Some(OUTPUT),
+        (READ, _)
+            if labelled("max-")
+                || path.starts_with("chat:")
+                || path.parse::<TaskId>().is_ok()
+                || path.parse::<EntryId>().is_ok() =>
+        {
+            Some(CONTEXT)
+        }
+        _ => None,
+    }
+}
+
+/// Why a call to `tool` in a context with `binding`, which routes it
+/// nowhere, fails.
+pub fn unrouted(binding: &Binding, tool: &str, input: &[u8]) -> String {
+    match binding.routes.iter().any(|r| r.declared() == tool) {
+        true => format!(
+            "You hold no file tools, so `{tool}` opens only what its `path` lists, not `{}`.",
+            path(input).unwrap_or_default()
+        ),
+        false => format!("There is no tool `{tool}` in this context."),
+    }
+}
+
+/// The tool of a set that opens one kind of thing for `read`, `write` or
+/// `edit`: `line` is what that tool's `path` says of it.
+pub fn opener(name: &str, line: &str) -> Tool {
+    Tool {
+        name: name.into(),
+        definition: json!({
+            "name": name,
+            "description": line,
+            "input_schema": { "type": "object", "properties": { "path": { "type": "string" } } },
+        })
+        .to_string(),
+        audience: Audience::Agent,
+        held: false,
+        returns: Some(TEXT.into()),
+    }
+}
+
+/// What a root declares of the tools `sets` offer: each by itself, but one
+/// tool for all that open something.
+pub fn declared(sets: &[(LimbId, &ToolSet)]) -> Vec<Declared> {
+    let mut found: Vec<(&str, Vec<(LimbId, &Tool)>)> = Vec::new();
+    for (limb, set) in sets {
+        for tool in &set.tools {
+            let name = whole(&tool.name);
+            let opens = KINDS.iter().any(|(kind, _)| *kind == tool.name);
+            match found.iter_mut().find(|(n, _)| opens && *n == name) {
+                Some((_, tools)) => tools.push((*limb, tool)),
+                None => found.push((name, vec![(*limb, tool)])),
+            }
+        }
+    }
+    (found.into_iter())
+        .map(|(name, tools)| Declared {
+            tool: one(name, &tools),
+            runs: (tools.iter())
+                .map(|(limb, tool)| (*limb, tool.name.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
+/// `name` as one tool: its definition for a file, or the bare one for an
+/// agent with none, its `path` listing what else it opens.
+fn one(name: &str, tools: &[(LimbId, &Tool)]) -> Tool {
+    let file = (tools.iter().map(|(_, t)| *t)).find(|t| t.name == name);
+    let lines: Vec<String> = (tools.iter())
+        .filter(|(_, t)| t.name != name)
+        .filter_map(|(_, t)| {
+            let definition: Value = serde_json::from_str(&t.definition).ok()?;
+            Some(definition["description"].as_str()?.to_owned())
+        })
+        .collect();
+    if let (Some(file), []) = (file, &lines[..]) {
+        return file.clone();
+    }
+    let mut definition = match file {
+        Some(file) => serde_json::from_str(&file.definition).unwrap_or_else(|_| bare(name)),
+        None => bare(name),
+    };
+    let list = format!("\n- {}", lines.join("\n- "));
+    definition["input_schema"]["properties"]["path"]["description"] =
+        Value::from(match (file, &lines[..]) {
+            (Some(_), _) => format!("A file (`./NAME` for one named as below), or:{list}"),
+            (None, [line]) => line.clone(),
+            (None, _) => format!("One of:{list}"),
+        });
+    Tool {
+        name: name.into(),
+        definition: definition.to_string(),
+        audience: Audience::Agent,
+        held: false,
+        returns: Some(match file.and_then(|f| f.returns.as_deref()) {
+            Some(returns) if returns != TEXT => format!("{returns}; for anything else, its text"),
+            _ => TEXT.into(),
+        }),
+    }
+}
+
+/// `name`'s definition where it opens no file.
+fn bare(name: &str) -> Value {
+    let (description, more, required) = match name {
+        WRITE => (
+            "Write the whole of something.",
+            json!({ "content": { "type": "string" } }),
+            json!(["path", "content"]),
+        ),
+        EDIT => (
+            "Replace exact text: one or more replacements, applied in order, all or none. Each `old` must occur \
+exactly once, or at least once with `all`.",
+            json!({ "edits": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "old": { "type": "string" },
+                        "new": { "type": "string" },
+                        "all": { "type": "boolean", "description": "Replace every occurrence." }
+                    },
+                    "required": ["old", "new"]
+                }
+            } }),
+            json!(["path", "edits"]),
+        ),
+        _ => (
+            "Open something and read it. Long text stops at 64 KiB, saying the offset to read on from.",
+            json!({
+                "offset": { "type": "integer", "description": "The first line to read, from 1." },
+                "limit": { "type": "integer", "description": "How many lines to read. Default: to the end." }
+            }),
+            json!(["path"]),
+        ),
+    };
+    let mut properties = json!({ "path": { "type": "string" } });
+    for (key, field) in more.as_object().into_iter().flatten() {
+        properties[key] = field.clone();
+    }
+    json!({
+        "name": name,
+        "description": description,
+        "input_schema": { "type": "object", "properties": properties, "required": required }
+    })
+}
+
+/// What a `read` gives: the model's content, and its program's text.
+pub struct Opened {
+    pub model: Bytes,
+    pub value: Bytes,
+}
+
+impl Opened {
+    /// `whole`, from the line `input` asks for, after `heads`.
+    pub fn of(heads: Vec<String>, whole: &str, input: &[u8]) -> Opened {
+        let input: Value = serde_json::from_slice(input).unwrap_or_default();
+        let number = |key: &str| (input[key].as_u64()).and_then(|n| usize::try_from(n).ok());
+        let first = number("offset").unwrap_or(1).max(1);
+        let lines: Vec<&str> = (whole.split_inclusive('\n').skip(first - 1))
+            .take(number("limit").unwrap_or(usize::MAX))
+            .collect();
+        let mut said = heads;
+        said.push(text(&shown(&lines, first)));
+        Opened {
+            model: blocks(&said),
+            value: Bytes::from(Value::from(lines.concat()).to_string()),
+        }
+    }
+}
+
+/// `lines`, the first being line `first`, up to [`SHOWN`].
+fn shown(lines: &[&str], first: usize) -> String {
+    let mut said = String::new();
+    for (n, line) in (first..).zip(lines) {
+        if said.len() + line.len() <= SHOWN {
+            said.push_str(line);
+            continue;
+        }
+        if said.is_empty() {
+            let end = (0..=SHOWN).rev().find(|i| line.is_char_boundary(*i));
+            let cut = &line[..end.unwrap_or(0)];
+            return format!(
+                "{cut}\n[line {n} goes on for {} more bytes than a read returns (64 KiB)]",
+                line.len() - cut.len()
+            );
+        }
+        return format!(
+            "{said}[stopped before line {n}: a read returns at most 64 KiB; read on with offset {n}]"
+        );
+    }
+    match said.is_empty() {
+        true => "(nothing)".into(),
+        false => said,
+    }
+}
+
+/// An earlier call's whole output, headed by what the call was: one `task`
+/// or an agent under it made, or one in the context `task` was forked with.
+pub fn output(
+    state: &State,
+    read: Read,
+    values: Values,
+    task: &Task,
+    input: &[u8],
+) -> Result<Opened, String> {
+    let label = path(input).ok_or("`path` must be a call's label")?;
+    let context: BTreeSet<EntryId> = (task.head().map(|h| state.context(h)))
+        .into_iter()
+        .flatten()
+        .map(|(id, _)| id)
+        .collect();
+    let seen = |id: CallId| {
+        under(state, id, task.id) || state.origin(id).is_some_and(|e| context.contains(&e))
+    };
+    let (call, record) = (state.calls())
+        .filter(|(id, _)| id.label() == label && seen(*id))
+        .max_by_key(|(id, _)| *id)
+        .ok_or(format!(
+            "no call of yours, or of an agent you started, is labelled `{label}`"
+        ))?;
+    let outcome = (record.outcome()).ok_or(format!("`{label}` is still running"))?;
+    let mut said = carried(state, values, "[harness] The", call).into_iter();
+    let head = said.next().unwrap_or_default();
+    let kept = match outcome {
+        Outcome::Completed(o) | Outcome::Failed(o) => o.full.and_then(read),
+        _ => None,
+    };
+    // What isn't text, such as an image, comes as it is.
+    let (texts, others): (Vec<Value>, Vec<Value>) = said
+        .filter_map(|b| serde_json::from_str::<Value>(&b).ok())
+        .partition(|b| b["text"].is_string());
+    let whole = match kept.map(String::from_utf8) {
+        Some(Ok(whole)) => whole,
+        _ => (texts.iter().filter_map(|b| b["text"].as_str()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    let heads = [head]
+        .into_iter()
+        .chain(others.iter().map(Value::to_string));
+    Ok(Opened::of(heads.collect(), &whole, input))
+}
+
+/// Whether a program made `call`, so it is given a value.
+pub fn programs(call: &Call) -> bool {
+    matches!(call.caller, Caller::Program { .. })
+}

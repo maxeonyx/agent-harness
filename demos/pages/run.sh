@@ -3,7 +3,7 @@
 # it to him, then edits it and shows it again, and the page is drawn in the
 # chat window each time. It runs on the test brain `pages` (dev/drive.mjs)
 # on the scripted model, so the chat's words are its script; fails if the
-# chat holds any page tool other than page_write, page_edit and present, or
+# chat lacks read, write, edit or present, or holds a page tool besides, or
 # an ask tool, or if an engineer is not told its report is the message
 # itself; takes screenshots of the window before and after the edit into
 # demos/pages/shots.ignore, and leaves the brain serving:
@@ -16,12 +16,12 @@ dir=$PWD/target/pages
 mkdir -p "$shots" "$dir"
 drive down --wipe
 drive up "${MODEL:-scripted}"
-write='tool page_write {"body":"The build is green on all three clones.\n\n| Clone | Build | Time |\n| --- | --- | --- |\n| ah-pageson | green | 41 s |\n| ah-ui | green | 38 s |\n| ah-graph | green | 44 s |\n\n```mermaid\nflowchart TB\n  edit[\"page_write\"] --> present[\"present\"] --> max[\"Max reads, dictates\"] --> edit\n```\n\n<details><summary>The log line each build ended on</summary>\n\n```\nFinished `dev` profile in 41.2s\n```\n\n</details>"}'
+write='tool write {"path":"page","content":"The build is green on all three clones.\n\n| Clone | Build | Time |\n| --- | --- | --- |\n| ah-pageson | green | 41 s |\n| ah-ui | green | 38 s |\n| ah-graph | green | 44 s |\n\n```mermaid\nflowchart TB\n  edit[\"write\"] --> present[\"present\"] --> max[\"Max reads, dictates\"] --> edit\n```\n\n<details><summary>The log line each build ended on</summary>\n\n```\nFinished `dev` profile in 41.2s\n```\n\n</details>"}'
 out=$(drive page --timeout 120 chat chat "$write
 tool present {}" reply text "The build is green on all three clones." sleep 4000 shot "$shots/written.png")
 chat=$(sed -n 's/^chat //p' <<<"$out")
 echo "$out"
-drive say "$chat" 'tool page_edit {"edits":[{"old":"green on all three clones","new":"green on all three clones, and ah-graph is 3 s slower"}]}
+drive say "$chat" 'tool edit {"path":"page","edits":[{"old":"green on all three clones","new":"green on all three clones, and ah-graph is 3 s slower"}]}
 tool present {}'
 drive settle "$chat" --timeout 120
 drive page --timeout 60 open "$chat" text "ah-graph is 3 s slower" sleep 4000 shot "$shots/edited.png"
@@ -31,11 +31,11 @@ head=$(curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$chat" '.rows[] |
 tools=$(curl -s "http://127.0.0.1:$port/value/$(curl -s "http://127.0.0.1:$port/context/$head?after=" | jq -r '.entries[0].tools.value')" | jq -r '.[].name' | sort -u | tr '\n' ' ')
 echo
 echo "== its tools: $tools"
-for t in page_write page_edit present; do
+for t in read write edit present; do
   grep -qw "$t" <<<"$tools" || { echo "FAIL: the chat does not hold $t" >&2; exit 1; }
 done
-if grep -qwE 'describe|ask|cite|withdraw|pass_on' <<<"$tools"; then
-  echo "FAIL: the chat holds an ask or describe tool" >&2
+if grep -qwE 'page_write|page_edit|page_read|describe|ask|cite|withdraw|pass_on' <<<"$tools"; then
+  echo "FAIL: the chat holds a tool it should not" >&2
   exit 1
 fi
 version=$(curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$chat" '.rows[] | select(.Task.id == $id) | .Task.page.version')

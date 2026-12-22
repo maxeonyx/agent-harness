@@ -11,7 +11,7 @@ use harness_core::limb::{Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, Message};
 use harness_core::model_call::{Ending, Stop};
 use harness_core::resource::Observation;
-use harness_core::role::Binding;
+use harness_core::role::{Binding, Declared};
 use harness_core::state::{Delivered, Stale, State};
 use harness_core::task::{Abandoner, Draining, Input, Origin, Scope, Task};
 use harness_core::value::Bytes;
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::history::Local;
 use crate::meta;
+use crate::open;
 use crate::run;
 
 /// When something said before was said: every word the harness gives an
@@ -46,9 +47,10 @@ fn when(state: &State, task: &Task, delivered: &Delivered, mid_turn: bool) -> St
     let mut unseen: Vec<_> = state
         .calls()
         .filter_map(|(id, c)| match &c.call.caller {
-            Caller::Agent { task: t, .. } if *t == task.id && c.made.seq.n > seen => {
-                Some((c.made.seq, format!("`{}` (`{}`)", c.call.tool, id.label())))
-            }
+            Caller::Agent { task: t, .. } if *t == task.id && c.made.seq.n > seen => Some((
+                c.made.seq,
+                format!("`{}` (`{}`)", open::whole(&c.call.tool), id.label()),
+            )),
             _ => None,
         })
         .collect();
@@ -95,24 +97,18 @@ pub fn root(
         system.push(text(&instruction.text));
         observes.push(instruction.observes.clone());
     }
-    let run = run::tool(sets.iter().flat_map(|(_, set)| &set.tools));
-    let sets: Vec<(LimbId, ToolSet)> = sets
-        .iter()
-        .map(|(limb, set)| {
-            let run = (set.name == crate::meta::SET).then_some(&run);
-            let tools = set.tools.iter().chain(run).map(summarised).collect();
-            (
-                *limb,
-                ToolSet {
-                    sight: Default::default(),
-                    tools,
-                    ..(*set).clone()
-                },
-            )
-        })
-        .collect();
-    let sets: Vec<(LimbId, &ToolSet)> = sets.iter().map(|(l, s)| (*l, s)).collect();
-    let (binding, tools) = Binding::new(&sets).map_err(|d| d.to_string())?;
+    let mut declared = open::declared(sets);
+    if let Some((limb, _)) = sets.iter().find(|(_, s)| s.name == crate::meta::SET) {
+        let tool = run::tool(declared.iter().map(|d| &d.tool));
+        declared.push(Declared {
+            runs: vec![(*limb, tool.name.clone())],
+            tool,
+        });
+    }
+    for one in &mut declared {
+        one.tool = summarised(&one.tool);
+    }
+    let (binding, tools) = Binding::new(&declared).map_err(|d| d.to_string())?;
     let system = blocks(&system);
     let tools = Bytes::from(tools);
     Ok(NewRoot {
@@ -756,7 +752,7 @@ pub fn carried(state: &State, values: Values, whose: &str, call: CallId) -> Vec<
     };
     let mut said = vec![text(&format!(
         "{whose} `{}` call{named} {input}{failed}:",
-        record.call.tool
+        open::named(&record.call, values)
     ))];
     said.extend(blocks);
     said
@@ -785,7 +781,7 @@ fn moved(state: &State, task: &Task, from: EntryId) -> String {
         let mut names: Vec<_> = calls
             .iter()
             .filter_map(|c| state.call(*c))
-            .map(|c| format!("`{}`", c.call.tool))
+            .map(|c| format!("`{}`", open::whole(&c.call.tool)))
             .collect();
         names.dedup();
         names.join(", ")
@@ -1046,16 +1042,15 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
             ),
         });
     }
+    let tool = open::named(&record.call, values);
     let what = match record.call.caller {
-        Caller::Max { .. } => format!("Max ran `{}` here", record.call.tool),
+        Caller::Max { .. } => format!("Max ran `{tool}` here"),
         Caller::Background { ref name, .. } => format!(
-            "Your background call `{name}` (`{}`, `{}`) has settled",
-            record.call.tool,
+            "Your background call `{name}` (`{tool}`, `{}`) has settled",
             call.label()
         ),
         Caller::Agent { .. } if record.backgrounded.is_some() && record.late.is_none() => format!(
-            "Your `{}` call (`{}`), which moved to the background{}, has settled",
-            record.call.tool,
+            "Your `{tool}` call (`{}`), which moved to the background{}, has settled",
             call.label(),
             if state.held(call) {
                 ""
@@ -1063,10 +1058,7 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
                 " when you were written to"
             },
         ),
-        _ => format!(
-            "Your earlier `{}` call, whose outcome was unknown, did finish",
-            record.call.tool
-        ),
+        _ => format!("Your earlier `{tool}` call, whose outcome was unknown, did finish"),
     };
     text(&format!("[harness] {what}:\n{}", said.join("\n")))
 }

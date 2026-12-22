@@ -1,7 +1,7 @@
 //! The `history` tool set, which the brain offers: reading the harness's
 //! chats, every agent's and Max's words in them. `find` lists where some
-//! words were said, newest first, with when; `context` shows one chat as
-//! text, from its end. The face's `/find` searches the same [`Index`].
+//! words were said, newest first, with when; `context`, which `read` runs
+//! ([`crate::open`]), shows one chat as text, from its end. The face's `/find` searches the same [`Index`].
 //!
 //! What is searched is each message's text blocks, Max's and the agents';
 //! tool inputs and results are not what was said. Each task is searched in
@@ -28,6 +28,7 @@ use harness_core::value::Bytes;
 use harness_core::words::{Place, Saying};
 use serde_json::{Value, json};
 
+use crate::open::opener;
 use crate::render::{blocks, label, text};
 
 /// The tool set's name, as roles hold it.
@@ -51,11 +52,10 @@ const ANSWERED: usize = 600;
 const TIMES: usize = 3;
 
 /// What the set says of itself in an agent's `system`.
-const INSTRUCTIONS: &str = "`find` and `context` read the harness's chats: every agent's work, and Max's words in them and in other tools. \
-`find` lists where some words were said, newest first, with when: each chat with the entry they were last said at, and \
-Max's own words under their `max-…` labels; `max_only` narrows it to his words. `context` shows one chat as text, its \
-latest entries first up to a page: `at` a task for the chat as it is now, an entry for the chat up to it, or Max's \
-labels, several at once, for those words of his in full, each with when he wrote them, where, and what he was answering.";
+const INSTRUCTIONS: &str = "`find` searches the harness's chats: every agent's work, and Max's words in them and in other tools. \
+It lists where some words were said, newest first, with when: each chat with the entry they were last said at, and \
+Max's own words under their `max-…` labels; `max_only` narrows it to his words. `read` opens what it lists: a chat by \
+its name or its task's id, up to an entry by that entry's id, and Max's words by their label.";
 
 /// A value's bytes, if the store has them.
 pub type Read<'a> = &'a dyn Fn(ValueId) -> Option<Vec<u8>>;
@@ -103,19 +103,10 @@ they were last said at and when, and Max's own words under their labels.",
                 }),
                 &["words"],
             ),
-            tool(
+            opener(
                 CONTEXT,
-                "Show one chat as text, its latest entries first up to a page, with where to read on; or Max's words in full, \
-dated, with what he was answering.",
-                json!({
-                    "at": {
-                        "type": ["string", "array"],
-                        "items": { "type": "string" },
-                        "description": "A task (the chat as it is now), an entry (the chat up to it), or one of \
-                Max's `max-…` labels (those words of his in full), or a list of labels.",
-                    },
-                }),
-                &["at"],
+                "`max-…`, a label of Max's words: those words in full, with when he wrote them, where, and what he was answering.\n\
+- `chat:NAME`, or a task's or an entry's id: that chat as text, its latest entries up to a page, and where to read on.",
             ),
         ],
     }
@@ -313,7 +304,7 @@ pub fn find(
     Ok(blocks(&[text(&said)]))
 }
 
-/// An agent's `context`: a chat as text from its end, up to a page, or
+/// What `read` gives of a chat or of Max's words: a chat as text from its end, up to a page, or
 /// Max's words under some labels in full.
 pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<Bytes, String> {
     serde_json::from_slice::<Value>(input).map_err(|e| format!("invalid input: {e}"))?;
@@ -322,8 +313,9 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
         return his(state, read, local, &at);
     }
     let [at] = &at[..] else {
-        return Err("`at` must be one task, one entry, or Max's labels".into());
+        return Err("name one chat, or labels of Max's words".into());
     };
+    let mut others = String::new();
     let (task, head) = match (at.parse::<TaskId>(), at.parse::<EntryId>()) {
         (Ok(task), _) => {
             let t = state.task(task).ok_or(format!("no task is `{at}`"))?;
@@ -342,9 +334,21 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
             (task, entry)
         }
         _ => {
-            return Err(format!(
-                "`at` must be a task, an entry or one of Max's labels, not `{at}`"
-            ));
+            let mut named: Vec<_> = (state.tasks())
+                .filter(|t| t.name == *at)
+                .filter_map(|t| Some((t, t.head()?)))
+                .collect();
+            named.sort_by_key(|(t, _)| t.created.seq.n);
+            let (newest, head) = named.pop().ok_or(format!(
+                "no chat is named `{at}`, and it is no task's or entry's id"
+            ))?;
+            if !named.is_empty() {
+                let ids: Vec<String> = (named.iter().rev().take(LIMIT))
+                    .map(|(t, _)| t.id.to_string())
+                    .collect();
+                others = format!(" The newest of that name; the others: {}.", ids.join(", "));
+            }
+            (newest.id, head)
         }
     };
     let chain = state.context(head);
@@ -366,24 +370,29 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
         shown.push(format!("— {} · {when}\n{body}", message.role.as_str()));
     }
     shown.reverse();
-    let mut said = format!("{}, up to entry {head}:", chat(state, task));
+    let mut said = format!("{}, up to entry {head}:{others}", chat(state, task));
     if let Some(e) = earlier {
         said.push_str(&format!(
-            " its latest {} entries; earlier ones: `context` at `{e}`.",
+            " its latest {} entries; for earlier ones, read `{e}`.",
             shown.len()
         ));
     }
     Ok(blocks(&[text(&said), text(&shown.join("\n\n"))]))
 }
 
-/// What a `context` call names in `at`: one thing, or a list of them. A
-/// list may come as the JSON text of one, as models sometimes write it.
+/// What a call names: its `path`, without its `chat:`, or, as a context from
+/// before [`crate::open`] writes it, one thing or a list of them in `at`,
+/// which may come as the JSON text of a list.
 pub(crate) fn labels(input: &[u8]) -> Vec<String> {
     let input: Value = serde_json::from_slice(input).unwrap_or_default();
     let list = |v: &Value| -> Option<Vec<String>> {
         let named = v.as_array()?.iter().filter_map(Value::as_str);
         Some(named.map(|s| s.trim().to_owned()).collect())
     };
+    if let Some(path) = input["path"].as_str() {
+        let path = path.trim();
+        return vec![path.strip_prefix("chat:").unwrap_or(path).to_owned()];
+    }
     let at = &input["at"];
     let written = || serde_json::from_str::<Value>(at.as_str()?).ok();
     list(at).or_else(|| list(&written()?)).unwrap_or_else(|| {

@@ -14,7 +14,7 @@ Max: "walk backwards from what I want, what I do in general other situations, wh
 ## Evidence, in order of how directly it speaks
 
 1. What the question came with: Max's words quoted to you verbatim (labelled `max-…`), the brief, and the record of his words or the notes it points to.
-2. His always-on instructions, which you already have, and his skills: they are his preferences distilled, and a skill's body often quotes him. Load the ones the question touches with `skill`.
+2. His always-on instructions, which you already have, and his skills: they are his preferences distilled, and a skill's body often quotes him. Load the ones the question touches.
 3. His gists and repos on GitHub (`maxeonyx`): design notes, visions, and what he chose to build. Fetch them with the web tools.
 
 If the evidence you need isn't here (his past sessions, a project's files), say what you would have read, and ask your parent to quote it next time.

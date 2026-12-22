@@ -58,6 +58,8 @@ pub const PASS: &str = "pass";
 pub const ATTACH: &str = "attach";
 /// In contexts from before `wait` took a time.
 pub const WAKE: &str = "wake";
+/// What `read` runs for a call's label ([`crate::open::output`]).
+pub const OUTPUT: &str = "output";
 
 /// The most of one attached call's text that is shown: about what a cut
 /// tool output shows.
@@ -300,6 +302,10 @@ background work like any other: `wait` on it, `stop` it to cancel it, and you ca
         tool(STOP, Some(TEXT), stop),
         tool(PASS, Some(TEXT), pass),
         tool(WAKE, Some("its `why`, once it is due"), wake),
+        crate::open::opener(
+            OUTPUT,
+            "`call-…`, the label of an earlier call of yours or of an agent you started: its whole output.",
+        ),
     ];
     ToolSet {
         sight: Default::default(),
@@ -1436,24 +1442,26 @@ pub fn background_call(
         ));
     }
     let context = parent.context().ok_or("you have no context")?;
-    let limb = context
-        .binding
-        .limb(&tool)
-        .ok_or(format!("you have no tool `{tool}`"))?;
-    if state.resolve(limb) == Some(brain) && ![SPAWN, RUN].contains(&tool.as_str()) {
-        return Err(format!("`{tool}` cannot run in the background"));
-    }
     let input = Bytes::from(input.to_string());
+    let runs = crate::open::runs(&context.binding, &tool, &input.0);
+    let limb = (context.binding.limb(&runs))
+        .ok_or_else(|| crate::open::unrouted(&context.binding, &tool, &input.0))?;
     let call = Call {
         caller: Caller::Background {
             task: parent.id,
             from,
             name,
         },
-        tool,
+        tool: runs,
         input: input.id(),
         expects: Vec::new(),
     };
+    if state.resolve(limb) == Some(brain) && ![SPAWN, RUN].contains(&call.tool.as_str()) {
+        return Err(format!(
+            "this `{}` cannot run in the background: call it directly",
+            crate::open::named(&call, &|_| input.to_vec())
+        ));
+    }
     Ok((call, input))
 }
 

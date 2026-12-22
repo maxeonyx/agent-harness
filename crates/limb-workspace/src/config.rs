@@ -302,13 +302,18 @@ impl Config {
     }
 
     fn skill(&self, input: &[u8], report: &mut Report) -> Outcome {
+        /// Named as `read`'s path, `skill:NAME`, or by itself, as a context
+        /// that has a `skill` tool of its own does.
         #[derive(Deserialize)]
         struct Skill {
+            #[serde(alias = "path")]
             name: String,
         }
         let loaded = serde_json::from_slice::<Skill>(input)
             .map_err(|e| format!("invalid input: {e}"))
             .and_then(|Skill { name }| {
+                let name = name.trim();
+                let name = name.strip_prefix("skill:").unwrap_or(name).to_owned();
                 if !self
                     .skills()
                     .found
@@ -413,13 +418,13 @@ impl Skills {
         let mut lines = Vec::new();
         if !typo.is_empty() {
             lines.push(format!(
-                "Max's skills file offers skills this machine does not have, and that it does not mark as only on some machines, so `skill` cannot load them: {}.",
+                "Max's skills file offers skills this machine does not have, and that it does not mark as only on some machines, so you cannot read them: {}.",
                 typo.join(", ")
             ));
         }
         if !elsewhere.is_empty() {
             lines.push(format!(
-                "These skills are only on some of Max's machines, not this one, so `skill` cannot load them here: {}.",
+                "These skills are only on some of Max's machines, not this one, so you cannot read them here: {}.",
                 elsewhere.join(", ")
             ));
         }
@@ -510,25 +515,24 @@ fn index(skills: &[(String, String)]) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Max's skills: load one with `skill` when its description says to, before doing what it covers.\n\n{}",
+        "Max's skills: load one with `read`, as `skill:NAME`, when its description says to, before doing what it covers.\n\n{}",
         lines.join("\n")
     ))
 }
 
-/// The `skill` tool, its `name` one of the skills offered; none when
-/// none is.
+/// What reads a skill, when any is offered: its description is what `read`'s
+/// `path` says of it.
 fn tool(skills: &[(String, String)]) -> Option<Tool> {
-    let names: Vec<&str> = skills.iter().map(|(name, _)| name.as_str()).collect();
-    if names.is_empty() {
+    if skills.is_empty() {
         return None;
     }
     let definition = json!({
         "name": "skill",
-        "description": "Load one of Max's skills by name: its full instructions.",
+        "description": "`skill:NAME`: one of Max's skills, its full instructions.",
         "input_schema": {
             "type": "object",
-            "properties": { "name": { "enum": names, "description": "The skill's name, as the index lists it." } },
-            "required": ["name"]
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
         }
     });
     Some(Tool {
