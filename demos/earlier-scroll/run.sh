@@ -7,8 +7,8 @@
 # it at the live end and flings to the top and back: at 390 px with raw
 # touch swipes (Input.dispatchTouchEvent), at 1280 px with a fast wheel
 # stream. Each run counts the entries the chat's contexts hold against
-# those the log drew, and the places in view left undrawn once it came to
-# rest, and per frame how far the block at the
+# those the log drew, how long what it came to rest on took to draw (slow
+# is not a fault), and the places in view left undrawn once it had stopped reading, and per frame how far the block at the
 # view's top moved (the browser's scroll anchoring keeps the place as
 # history loads above, so no step jumps or turns back); screenshots at the
 # top and back at the live end go to $SHOTS (default .drive.ignore/earlier-scroll/). Then it

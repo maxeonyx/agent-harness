@@ -10,12 +10,13 @@
 // to its placeholder, so in each sixtieth of a second a frame took, the
 // view moves no more than a wheel event's 400 px or, for a finger, a
 // screen, and never against the fling. It prints them,
-// at the top and back at the live end, against the entries the chat's
+// at the top and back at the live end, each once the page has stopped
+// reading, with how long that took after it came to rest, against the entries the chat's
 // contexts hold, takes SHOT-top.png and SHOT-end.png, then opens the chat
 // afresh at an entry one and two earlier contexts deep. It exits 1 if a
 // place it came to rest at was left undrawn, if a finger's trip never drew an
 // entry, if a fling
-// stopped short of its end, if the view jumped or turned back, if a reply
+// stopped short of its end or was still reading a minute later, if the view jumped or turned back, if a reply
 // Max's Stop cut or a spawn's agents were not drawn
 // at the top, or if an opening did not land on its entry.
 import fs from "node:fs";
@@ -53,10 +54,15 @@ const ws = new WebSocket(tab.webSocketDebuggerUrl);
 await new Promise((r) => { ws.onopen = r; });
 let next = 0;
 const waiting = new Map(), errors = [];
+let doing = "opening", quiet = Date.now();
+const reads = new Set(); // of the chat's entries, under way
 ws.onmessage = (m) => {
   const d = JSON.parse(m.data);
+  if (d.method === "Network.loadingFailed" && !d.params.canceled && reads.has(d.params.requestId)) errors.push(`${doing}: a read failed, ${d.params.errorText}`);
   if (d.id) { waiting.get(d.id)?.(d); waiting.delete(d.id); }
-  else if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
+  else if (d.method === "Network.requestWillBeSent" && d.params.request.url.includes("/context/")) reads.add(d.params.requestId);
+  else if (["Network.loadingFinished", "Network.loadingFailed"].includes(d.method) && reads.delete(d.params.requestId)) quiet = Date.now();
+  else if (d.method === "Runtime.exceptionThrown") errors.push(`${doing}: ${d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text}`);
 };
 const send = (method, params = {}) => new Promise((r) => { const id = ++next; waiting.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
 const ev = async (expr) => (await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
@@ -97,7 +103,9 @@ const scroll = () => ev(`(() => { const s = document.querySelector("#panel .scro
 const x = +width / 2, WHEEL = 400, FRAME = 1000 / 60;
 // Flings towards the top (`up`) or the live end, until the log has stopped
 // there for longer than a read takes; false if it stops short.
+const settled = [];
 async function fling(up) {
+  doing = up ? "flinging to the top" : "flinging to the live end";
   let still = 0, since = Date.now();
   for (let last = -1, i = 0; (still < 8 || Date.now() - since < 1500) && i < 600; i++) {
     if (how === "touch") {
@@ -120,8 +128,13 @@ async function fling(up) {
     if (!still) since = Date.now();
     last = t;
   }
-  await sleep(1000);
-  return still >= 8;
+  // What it came to rest on is drawn a context at a time, each read once the
+  // one after it names it: slow is how long that takes, and a fault is a
+  // place still undrawn once the page has stopped reading.
+  const rest = Date.now();
+  while ((reads.size || Date.now() - quiet < 1000) && Date.now() - rest < 60000) await sleep(100);
+  settled.push(reads.size ? "still reading after 60 s" : `${(Math.max(0, quiet - rest) / 1000).toFixed(1)} s`);
+  return still >= 8 && !reads.size;
 }
 // The biggest step the view took, and the steps against the fling, since
 // the last count; a fling up moves the blocks down the screen.
@@ -157,7 +170,9 @@ const there = await count(false);
 // by the live one (11) or by one of those (6); true if the log drew it and
 // scrolled it into the view.
 async function land(n) {
+  doing = "leaving the page";
   await send("Page.navigate", { url: "about:blank" });
+  doing = `opening at turn ${n}`;
   await send("Page.navigate", { url: `${base}/#${chat}@${notes.get(n)}` });
   for (let i = 0; i < 60; i++, await sleep(500)) {
     const inView = await ev(`(() => {
@@ -174,5 +189,5 @@ async function land(n) {
 const landed = [];
 for (const n of [11, 6]) landed.push(`turn ${n}: ${(await land(n)) ? "landed" : "did not land"}`);
 const short = ["the top", "the live end"].filter((_, i) => !reached[i]);
-console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.gaps} places in the view left undrawn, ${extras.cuts} of ${cuts} cut replies and ${extras.filled} of ${extras.spawns} spawns' agents, the view's biggest step ${up.jump} px (in a ${up.took} ms frame), ${up.over} over the bar and ${up.back} steps back; and back to the live end, ${there.missing} never drawn and ${there.gaps} left undrawn in the view, biggest step ${there.jump} px (${there.took} ms), ${there.over} over and ${there.back} back${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
+console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, drawn ${settled[0]} after coming to rest, ${up.missing} never drawn and ${up.gaps} places in the view left undrawn, ${extras.cuts} of ${cuts} cut replies and ${extras.filled} of ${extras.spawns} spawns' agents, the view's biggest step ${up.jump} px (in a ${up.took} ms frame), ${up.over} over the bar and ${up.back} steps back; and back to the live end, drawn after ${settled[1]}, ${there.missing} never drawn and ${there.gaps} left undrawn in the view, biggest step ${there.jump} px (${there.took} ms), ${there.over} over and ${there.back} back${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
 process.exit((how === "touch" && there.missing) || up.gaps || there.gaps || extrasShort || jumped(up) || jumped(there) || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);
