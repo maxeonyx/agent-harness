@@ -1137,7 +1137,7 @@ impl Brain {
             quota: None,
         });
         if let (Ending::Responded { .. }, Some(content)) = (&ending, &value) {
-            for (call, input) in self.tool_uses(task, content) {
+            for (call, input) in Self::tool_uses(task, content) {
                 batch.values.push(input);
                 let id = CallId(at.event(batch.facts.len() as u32));
                 batch.facts.push(Fact::Call(id, CallEvent::Made(call)));
@@ -1158,22 +1158,19 @@ impl Brain {
     /// A call for each tool use of a response, with its input's bytes. Its
     /// limb is the task's binding's; a tool it does not route is answered
     /// as unroutable.
-    fn tool_uses(&self, task: TaskId, content: &[u8]) -> Vec<(Call, Bytes)> {
-        let state = self.state();
-        let task = state.task(task).expect("the responding task");
-        let context = task.context().expect("a responding task has a context");
+    fn tool_uses(task: TaskId, content: &[u8]) -> Vec<(Call, Bytes)> {
         harness_provider::tool_uses(content)
             .into_iter()
             .map(|ToolUse { id, name, input }| {
                 let input = Bytes::from(input.as_str());
                 let call = Call {
                     caller: Caller::Agent {
-                        task: task.id,
+                        task,
                         tool_use: ToolUseId(id),
                     },
-                    expects: meta::expects(state, context, context.binding.limb(&name)),
                     tool: name,
                     input: input.id(),
+                    expects: Vec::new(),
                 };
                 (call, input)
             })

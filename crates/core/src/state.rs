@@ -272,6 +272,8 @@ impl Mark {
 /// A call and where it is in its life.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallRecord {
+    /// As it was made, with what an agent's call [expects](Call::expects)
+    /// filled in here until it settles.
     pub call: Call,
     /// The limb that runs it: its caller's, or for an agent, its task's
     /// binding's route for the tool. `None` when the binding has no such
@@ -2371,7 +2373,7 @@ impl State {
         }
         let mut thinking = None;
         let mut reader = None;
-        let limb = match &call.caller {
+        let (limb, expects) = match &call.caller {
             Caller::Agent { task, .. } => {
                 let task = self.tasks.get(task).ok_or(Rejected::Unknown)?;
                 if task.is_done() {
@@ -2382,7 +2384,8 @@ impl State {
                     Some(Phase::Thinking(request)) => thinking = Some(*request),
                     _ => return Err(Rejected::Busy),
                 }
-                context.binding.limb(&call.tool).map(|l| self.resolved(l))
+                let limb = context.binding.limb(&call.tool).map(|l| self.resolved(l));
+                (limb, context.expects(limb))
             }
             Caller::Background { task, from, name } => {
                 let started = self.calls.get(from).ok_or(Rejected::Unknown)?;
@@ -2406,10 +2409,11 @@ impl State {
                 if limb.is_none() {
                     return Err(Rejected::Unroutable);
                 }
+                let expects = context.expects(limb);
                 let mut task = task.clone();
                 task.apply(record, self)?;
                 reader = Some(task);
-                limb
+                (limb, expects)
             }
             Caller::Max { limb, chat } => {
                 let process = self.runs(*limb).ok_or(Rejected::Unknown)? == Runs::Process;
@@ -2429,7 +2433,7 @@ impl State {
                     task.apply(record, self)?;
                     reader = Some(task);
                 }
-                Some(*limb)
+                (Some(*limb), call.expects.clone())
             }
             Caller::Meta { call: by, limb } => {
                 let by = self.calls.get(by).ok_or(Rejected::Unknown)?;
@@ -2439,7 +2443,7 @@ impl State {
                 if self.runs(*limb).is_none() {
                     return Err(Rejected::Unknown);
                 }
-                Some(*limb)
+                (Some(*limb), call.expects.clone())
             }
         };
         if let Some(request) = thinking
@@ -2463,7 +2467,12 @@ impl State {
         self.calls.insert(
             id,
             CallRecord {
-                call: call.clone(),
+                call: Call {
+                    caller: call.caller.clone(),
+                    tool: call.tool.clone(),
+                    input: call.input,
+                    expects,
+                },
                 limb,
                 made: Mark::of(record),
                 owner,
@@ -2552,6 +2561,7 @@ impl State {
                 made.late = Some(settlement);
             } else {
                 made.settled = Some(settlement);
+                made.call.expects = Vec::new();
                 self.open.calls.remove(&id);
             }
         }
