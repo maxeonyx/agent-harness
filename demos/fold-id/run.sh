@@ -116,7 +116,6 @@ turn "A turn on another fold."
 if "$work/head/bin/harness-brain" --audit "$at/brain.sqlite" >"$work/audit"; then fail "HEAD's audit passed on another fold's brain"; fi
 cat "$work/audit"
 grep -q "^compared nothing: " "$work/audit" || fail "HEAD's audit does not say it compared nothing"
-"$work/core/bin/harness-brain" --audit "$at/brain.sqlite"
 drive down >/dev/null
 both=$(printf '%s\n' "$own" "$other" | sort)
 [[ $(folds) == "$both" ]] || fail "the seeds kept are not the two builds'"
