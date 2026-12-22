@@ -1400,6 +1400,9 @@ impl Inner {
         let answer = match &input["accept"] {
             Json::Bool(false) => Some(Answer::Dismiss),
             Json::Bool(true) => Some(Answer::Accept(String::new())),
+            // Models write a boolean as a string where both are allowed.
+            Json::String(text) if text == "false" => Some(Answer::Dismiss),
+            Json::String(text) if text == "true" => Some(Answer::Accept(String::new())),
             Json::String(text) => Some(Answer::Accept(text.clone())),
             _ => None,
         };

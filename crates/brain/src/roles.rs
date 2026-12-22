@@ -23,8 +23,9 @@
 //! the limb on a machine (`config`, `workspace`, `browser`);
 //! never `max`, which a task facing Max holds on top of them. A role
 //! holding `workspace` gives each agent a working directory. `starts` names the
-//! roles it can start fresh tasks in. Claude Code ignores the keys it does
-//! not know.
+//! roles it can start fresh tasks in. `extends` names a role whose prompt
+//! comes before this one's own, so what several say is written once. Claude
+//! Code ignores the keys it does not know.
 //!
 //! A role file is a resource of the brain's limb: each version of a role
 //! records the file's version it was read from ([`Role::source`]), and the
@@ -134,6 +135,8 @@ pub struct File {
     /// The tool sets it holds, by name.
     pub tools: Vec<String>,
     pub starts: Vec<String>,
+    /// The role whose prompt comes first in `prompt`, once [`read`].
+    extends: Option<String>,
     pub prompt: String,
 }
 
@@ -145,7 +148,7 @@ pub fn read(dir: &Path) -> Result<Vec<File>, String> {
         .filter(|p| p.extension().is_some_and(|x| x == "md"))
         .collect();
     paths.sort();
-    paths
+    let files: Vec<File> = paths
         .iter()
         .map(|p| {
             let path = p.display().to_string();
@@ -155,12 +158,51 @@ pub fn read(dir: &Path) -> Result<Vec<File>, String> {
             role.version = Version::Is(Digest::of(text.as_bytes()));
             Ok(role)
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    let extended = (files.iter()).map(|f| extended(f, &files));
+    let extended: Vec<_> = extended.collect::<Result<_, _>>()?;
+    Ok((files.into_iter().zip(extended))
+        .map(|(file, extended)| match extended {
+            Some((prompt, version)) => File {
+                prompt,
+                version,
+                ..file
+            },
+            None => file,
+        })
+        .collect())
+}
+
+/// The prompt of a file that extends another, after the other's, and the
+/// version of the two together.
+fn extended(file: &File, files: &[File]) -> Result<Option<(String, Version)>, String> {
+    let Some(name) = &file.extends else {
+        return Ok(None);
+    };
+    let at = file.at("extends");
+    let base = (files.iter().find(|f| f.name == *name))
+        .ok_or_else(|| format!("{at}: no role `{name}` to extend"))?;
+    if base.extends.is_some() {
+        return Err(format!("{at}: `{name}` extends another role itself"));
+    }
+    let versions = format!("{:?} {:?}", base.version, file.version);
+    Ok(Some((
+        format!("{}\n\n{}", base.prompt, file.prompt),
+        Version::Is(Digest::of(versions.as_bytes())),
+    )))
 }
 
 /// The keys a role's frontmatter may have: a plain value each, except the
 /// lists, which are written `[a, b]`.
-const KEYS: [&str; 6] = ["name", "description", "model", "effort", "tools", "starts"];
+const KEYS: [&str; 7] = [
+    "name",
+    "description",
+    "model",
+    "effort",
+    "tools",
+    "starts",
+    "extends",
+];
 const LISTS: [&str; 2] = ["tools", "starts"];
 
 /// A role file: frontmatter of one `key: value` per line, then the prompt.
@@ -246,6 +288,7 @@ fn parse(text: &str) -> Result<File, (usize, String)> {
         effort,
         tools,
         starts: list("starts"),
+        extends: one("extends"),
         prompt: prompt.trim().to_string(),
     })
 }
