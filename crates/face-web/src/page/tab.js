@@ -452,6 +452,9 @@ addEventListener("visibilitychange", () => {
   } else if (tab?.ws && now() - hiddenAt > 30_000) { count("reconnects: sleep"); tab.relink(); return; }
   tab?.state();
 });
+// A link can die with no close: once it is quiet past its deadline, a page
+// in view states what it shows, and links afresh if no answer comes.
+liveness.liveness.addEventListener("alive", () => { if (!liveness.alive && !document.hidden) tab?.state(); });
 // What this tab shows changed: a card opened or closed.
 export function focusMoved() { tab?.state(); }
 // A closed tab's replica, whose lock is free: ship what it had not, then
