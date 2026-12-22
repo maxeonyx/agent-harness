@@ -17,7 +17,10 @@
 //! So a session's sound is held ([`Sound`]), and when the socket drops, the
 //! next session is sent all of it again and its text replaces the dropped
 //! session's, which stays on show until then: nothing is lost, and nothing is
-//! said twice. A session too long to hold, or dropped again while catching
+//! said twice. An endpoint that has all of a stopped press's sound and goes
+//! quiet has dropped too, since a network that changes closes nothing; and
+//! one that can't be reached is tried for half a minute, while the page's
+//! sound waits. A session too long to hold, or dropped again while catching
 //! up, isn't sent again: its text is kept, the next session's goes after it,
 //! and the transcript isn't whole.
 //!
@@ -92,17 +95,19 @@ const QUERY: &str = "encoding=linear16&channels=1&endpointing_ms=300&utterance_e
     &language=en&use_conversation_engine=true";
 const KEEPALIVE: Duration = Duration::from_secs(8);
 /// How long the endpoint may go without a new word once it has all of a
-/// stopped press's sound, or without taking a byte.
+/// stopped press's sound, or without taking a byte, before it has dropped.
 const DRAIN: Duration = Duration::from_secs(10);
 /// How long each read waits before the relay turns to the other socket.
 const POLL: Duration = Duration::from_millis(10);
 const RECONNECTS: u32 = 3;
+/// How long a session that dropped is tried for again: a network that went
+/// away for a moment is back by then.
+const AWAY: Duration = Duration::from_secs(30);
 /// The longest session held to be sent again: heard again in half a minute,
 /// and 58 MB at 48 kHz.
 const HELD: Duration = Duration::from_secs(10 * 60);
 
 const DROPPED: &str = "The connection to the speech service dropped, so some words may be missing.";
-const QUIET: &str = "The speech service stopped answering, so the last words may be missing.";
 const INCOMPLETE: &str =
     "The speech service said its text is not complete, so some words may be missing.";
 const UNREADABLE: &str = "The speech service sent something that could not be read, so some words \
@@ -175,10 +180,11 @@ impl Dictation {
             }
 
             // From the endpoint: the text so far, as edits.
-            // A send that failed, or stuck, is a dropped session.
+            // A send that failed, or stuck, is a dropped session, and so is
+            // an answer that never comes.
             let heard = match sent {
-                Ok(()) => up.read(),
-                Err(_) => Err(tungstenite::Error::ConnectionClosed),
+                Ok(()) if press.quiet.is_none_or(|t| t.elapsed() < DRAIN) => up.read(),
+                _ => Err(tungstenite::Error::ConnectionClosed),
             };
             match heard {
                 Ok(Message::Text(frame)) => {
@@ -228,11 +234,6 @@ impl Dictation {
                 },
                 Ok(_) => {}
             }
-
-            if press.quiet.is_some_and(|t| t.elapsed() > DRAIN) {
-                press.lost.get_or_insert(QUIET);
-                return send_page(page, press.last());
-            }
         }
     }
 
@@ -242,10 +243,16 @@ impl Dictation {
         if press.drops > RECONNECTS {
             return Err("the dictation endpoint keeps dropping the session".into());
         }
-        let token = self.token()?;
-        let up = self.connect(press.rate, &token)?;
+        let since = Instant::now();
+        let connect = |token| Ok((self.connect(press.rate, &token)?, token));
+        let fresh = loop {
+            match self.token().and_then(connect) {
+                Err(_) if since.elapsed() < AWAY => std::thread::sleep(AWAY / 30),
+                tried => break tried?,
+            }
+        };
         press.restart();
-        Ok((up, token))
+        Ok(fresh)
     }
 
     fn token(&self) -> Result<Token, String> {
