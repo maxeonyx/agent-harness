@@ -822,9 +822,10 @@ function ruler(order, E, ways) {
 // but where a dot or a life's line is in the way, which it goes round as a
 // string pulled tight would. On each row the lines stand in their lanes'
 // order (a line with none, where it would run straight) between the dots
-// and lives' lines there, up to APART from each other. Each keeps to its
-// gap, whatever the others do in theirs, so each is found alone and in one
-// pass, and no two change order.
+// and lives' lines there, up to APART from each other across the line (at
+// most SLANT times that along the row), so slanted ones don't bunch. Each
+// keeps to its gap, whatever the others do in theirs, so each is found
+// alone and in one pass, and no two change order.
 function taut(order, E, ys) {
   const rows = [];
   for (let r = 0; r < ys.length; r++) rows.push([]);
@@ -833,6 +834,8 @@ function taut(order, E, ys) {
     const { v, d } = e, n = v.row - d.row - 1;
     if (n < 1) { e.way = NO_WAY; continue; }
     if (e.kind === "life") { for (let r = d.row + 1; r < v.row; r++) rows[r].push({ x: v.x, lo: v.x - 1, hi: v.x + 1, e: null, i: 0 }); continue; }
+    const h = ys[v.row] - ys[d.row];
+    e.apart = APART * Math.min(SLANT, Math.hypot(v.x - d.x, h) / h);
     e.way = new Float64Array(n); e.lo = new Float64Array(n); e.hi = new Float64Array(n);
     const kept = v.life.from === d && v.life.first === v ? v.life.head : d.life.last === d && d.life.reads === v ? d.life.foot : null;
     for (let r = d.row + 1; r < v.row; r++) e.way[r - d.row - 1] = d.x + ((v.x - d.x) * (ys[r] - ys[d.row])) / (ys[v.row] - ys[d.row]);
@@ -852,14 +855,17 @@ function taut(order, E, ys) {
       if (!R[i].e) { left = Math.max(left, R[i].hi); continue; }
       let j = i;
       while (j < R.length && R[j].e) j++;
-      const right = j < R.length ? R[j].lo : Infinity, n = j - i, g = Math.min(APART, Math.max(0, right - left) / (n + 1));
-      for (let m = 0; m < n; m++) { const q = R[i + m]; q.e.lo[q.i] = left + g * (m + 1); q.e.hi[q.i] = right - g * (n - m); }
+      const right = j < R.length ? R[j].lo : Infinity, last = R[j - 1].e.apart;
+      let sum = last;
+      for (let m = i; m < j; m++) sum += R[m].e.apart;
+      const f = Math.min(1, Math.max(0, right - left) / sum);
+      for (let m = i, at = 0; m < j; m++) { const q = R[m]; at += q.e.apart; q.e.lo[q.i] = left + f * at; q.e.hi[q.i] = right - f * (sum - at); }
       i = j - 1;
     }
   }
   for (const e of E) if (e.kind !== "life" && e.way.length) pull(e, ys);
 }
-const NO_WAY = new Float64Array(0), APART = 2 * LANE_HALF;
+const NO_WAY = new Float64Array(0), APART = 2 * LANE_HALF, SLANT = 2;
 // The shortest way from a line's upper dot to its lower through its gaps:
 // from each corner on to the furthest row in sight, turning at the gap's
 // edge that closed the view.
