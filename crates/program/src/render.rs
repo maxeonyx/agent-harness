@@ -761,7 +761,7 @@ pub fn carried(state: &State, values: Values, whose: &str, call: CallId) -> Vec<
 /// every tool's but the meta tools that only manage the agent's own work.
 fn labelled(tool: &str) -> bool {
     use crate::meta::*;
-    !compacts(tool) && ![ATTACH, BACKGROUND, STOP, PASS, ADD_SIBLING].contains(&tool)
+    !compacts(tool) && ![ATTACH, BACKGROUND, STOP, PASS].contains(&tool)
 }
 
 /// A call's label as the last block of its result, if it has one.
@@ -1212,7 +1212,7 @@ fn elsewhere(state: &State, values: Values, task: &Task, call: CallId) -> String
         unreachable!("a response's call answers a tool use")
     };
     let tool = record.call.tool.as_str();
-    let said = if tool == crate::meta::SPAWN || tool == crate::meta::ADD_SIBLING {
+    let said = if tool == crate::meta::SPAWN {
         let names = crate::meta::names(&values(record.call.input));
         format!("Started {}.", names.join(", "))
     } else {

@@ -463,10 +463,10 @@ struct Learned {
 /// A scope is not stored as an identity of its own. A spawn call opens one
 /// and owns it, and its members are the tasks whose scope it is. The call
 /// settles, with every member's outcome, when the last member is done, and
-/// that settlement is the scope's close. Members can add siblings while they
-/// run, so the moment the last one finishes nobody is left who could add
-/// another: completion and growth cannot race. No task outlives its scope
-/// and no scope outlives its call.
+/// that settlement is the scope's close. The call creates its members in the
+/// batch that dispatches it, and only an aside joins later, while one of
+/// them still runs, so completion and growth cannot race. No task outlives
+/// its scope and no scope outlives its call.
 ///
 /// A member's failure is one of the outcomes its parent reads, not an
 /// exception that cancels its siblings: an agent's failure is information
@@ -476,16 +476,16 @@ struct Learned {
 /// level deep (`ref-opencode/packages/core/src/tool/plugin/subagent.ts:129`);
 /// Oh My Pi's `task` and Codex's `spawn_agent` return at once and deliver
 /// results later (`ref-oh-my-pi/packages/coding-agent/src/tools/settings.ts:892`);
-/// Goose's `delegate` cannot nest; Pi ships none. In none can a child add a
-/// sibling, and an asynchronous child can outlive the turn that started it.
+/// Goose's `delegate` cannot nest; Pi ships none. An asynchronous child can outlive
+/// the turn that started it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Scope {
     /// Max's own scope. It never closes: the tasks he starts live in it, and
     /// so do resumes and standing tasks.
     Max,
     /// The scope the spawn call opened. Its members are the tasks the call
-    /// created, the siblings they added, and any aside Max opened on the
-    /// task waiting on it.
+    /// created, any aside Max opened on the task waiting on it, and, in
+    /// records from before only, what a member added ([`ADD_SIBLING`]).
     Spawn(CallId),
 }
 
@@ -579,6 +579,10 @@ impl Start {
 /// starts, the one member of a background call's scope, so its opener owns
 /// it as background work and hears its result when he marks it done.
 pub const OPEN_CHAT: &str = "open_chat";
+
+/// The brain's tool by which an agent put a task in its own scope, beside
+/// itself. In records from before only: no agent has it now.
+pub const ADD_SIBLING: &str = "add_sibling";
 
 /// The `max` set's tool that shows Max the page and ends the turn on his
 /// move ([`crate::page::PageEvent::Presented`]).
@@ -1110,9 +1114,8 @@ impl TaskEvent {
 /// Who may create one is checked by the brain's fold. Max creates in his own
 /// scope, with `by` empty, and his mandate is his words. The brain creates
 /// only as the effect of an agent's meta call, `by`: in the scope that call
-/// opens, or as a sibling in its caller's own spawn scope, and only what the
-/// caller's role can start. So the tree records who started each
-/// task, and the brain cannot put a task in Max's scope that he did not
+/// opens, and only what the caller's role can start. So the tree records who
+/// started each task, and the brain cannot put a task in Max's scope that he did not
 /// start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Created {

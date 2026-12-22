@@ -4,7 +4,7 @@
 //!
 //! **Concept.** One [`Workspace`] per limb serves every working directory
 //! its agents have ([`harness_core::limb::Workdir`]). It runs the coding
-//! tools an engineer needs (`bash`, `read`, `write`, `edit`, `grep`; see
+//! tools an engineer needs (`bash`, `read`, `write`, `edit`; see
 //! [`tools`]) as [`harness_core::call::Call`]s, each in its caller's
 //! directory (the row's `dir`), and its files are resources of kind `file`,
 //! named by absolute canonical path, so two directories that nest see each
@@ -148,7 +148,7 @@ pub fn check(_offer: &Offer, state: &str, moved: &[&Moved]) -> Result<(), String
         }
         let moved: MovedCall = serde_json::from_str(&m.state)
             .map_err(|e| format!("what the call {} carried: {e}", m.id))?;
-        serde_json::from_str::<shell::Carried>(&moved.command)
+        shell::check(&moved.command)
             .map_err(|e| format!("what the command of call {} carried: {e}", m.id))?;
     }
     Ok(())

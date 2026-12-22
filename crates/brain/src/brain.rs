@@ -709,10 +709,7 @@ impl Brain {
         };
         let dir = state.workdir(task).is_some();
         Some(match name {
-            meta::SET => {
-                let member = matches!(task.scope, Scope::Spawn(_));
-                meta::set(self.brain, &starts()?, dir, member)
-            }
+            meta::SET => meta::set(self.brain, &starts()?, dir),
             max::SET => max::set(self.brain, &starts()?, dir),
             web::SET => web::set(),
             history::SET => history::set(self.brain),
@@ -1210,16 +1207,19 @@ impl Brain {
         let Some(limb) = record.limb else {
             return self.fail_call(id, "The harness routed this call nowhere.");
         };
+        if let Some(instead) = removed(&call.tool) {
+            return self.fail_call(id, instead);
+        }
         // The brain's own sets are told apart by tool name: Max's reading of
-        // the plan's usage, `history`'s reads, and every other is `meta`'s
-        // or `max`'s `open_chat`, which make members.
+        // the plan's usage, `history`'s reads, the page's, and the rest,
+        // `meta`'s and `max`'s.
         if self.state().resolve(limb) == Some(self.brain) {
             return match call.tool.as_str() {
                 web::USAGE => self.read_usage(id, &call),
                 history::FIND | history::CONTEXT => self.history(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 meta::WAKE => self.set_wake(id, &call),
-                _ => self.spawn(id, &call),
+                _ => self.meta(id, &call),
             };
         }
         // The limb runs it from its row.
@@ -1450,10 +1450,10 @@ impl Brain {
         }
     }
 
-    /// Run a meta call: its members are created in the same batch as its
-    /// dispatch, or it fails at once with nothing created. An `add_sibling`
-    /// settles in that batch too.
-    fn spawn(&mut self, id: CallId, call: &Call) {
+    /// Run a meta call: what it does is said in the same batch as its
+    /// dispatch, a spawn's members included, or it fails at once with
+    /// nothing done. A tool the brain does not have only fails.
+    fn meta(&mut self, id: CallId, call: &Call) {
         // The state lets Max call any tool of the brain's, and `meta`
         // offers him none. An agent's background work may be a spawn.
         let parent = match call.caller {
@@ -1621,13 +1621,10 @@ waited on nothing: answer, then {}",
             }
         } else if call.tool == max::OPEN_CHAT && matches!(call.caller, Caller::Agent { .. }) {
             self.open_chat(id, call, &parent, &input, &mut batch)
-        } else if [meta::SPAWN, meta::ADD_SIBLING, max::OPEN_CHAT].contains(&call.tool.as_str()) {
+        } else if [meta::SPAWN, max::OPEN_CHAT].contains(&call.tool.as_str()) {
             match self.members(id, &call.tool, &parent, &input, &mut batch) {
-                Ok(names) if call.tool == meta::ADD_SIBLING => {
-                    Ok(words(&format!("Added {} to your scope.", names.join(", "))))
-                }
                 // A spawn settles when its scope does.
-                Ok(_) => return self.answer(id, batch),
+                Ok(()) => return self.answer(id, batch),
                 Err(message) => {
                     // Of what the refused call wrote, only its dispatch stands.
                     batch.values.clear();
@@ -1729,8 +1726,7 @@ comes to you as a message. `stop` it to close it.",
         ))
     }
 
-    /// The facts creating a meta call's members, appended to `batch`; their
-    /// names.
+    /// The facts creating a meta call's members, appended to `batch`.
     fn members(
         &self,
         call: CallId,
@@ -1738,21 +1734,14 @@ comes to you as a message. `stop` it to close it.",
         parent: &Task,
         input: &[u8],
         batch: &mut Batch,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(), String> {
         let spawn = match tool {
             max::OPEN_CHAT => max::open_chat(input)?,
-            _ => meta::parse(tool, input)?,
+            _ => meta::parse(input)?,
         };
         let mode = match tool {
             max::OPEN_CHAT => Mode::UserFacing,
             _ => Mode::Autonomous,
-        };
-        let scope = match tool {
-            meta::ADD_SIBLING => match parent.scope {
-                Scope::Max => return Err("you are not in a scope to add a sibling to".into()),
-                scope => scope,
-            },
-            _ => Scope::Spawn(call),
         };
         let state = self.state();
         let at = self.decider.next();
@@ -1762,7 +1751,6 @@ comes to you as a message. `stop` it to close it.",
             .iter()
             .map(|label| meta::quoted(state, parent, label))
             .collect::<Result<Vec<_>, String>>()?;
-        let mut names = Vec::new();
         for member in spawn.members {
             // A resume's own quotes.
             let mut own = Vec::new();
@@ -1824,9 +1812,9 @@ comes to you as a message. `stop` it to close it.",
                     model: None,
                     effort: member.effort,
                 },
-                name: member.name.clone(),
+                name: member.name,
                 by: Some(call),
-                scope,
+                scope: Scope::Spawn(call),
                 origin,
                 mode,
                 mandate: Mandate {
@@ -1840,10 +1828,9 @@ comes to you as a message. `stop` it to close it.",
             batch
                 .facts
                 .push(Fact::Task(id, TaskEvent::Created(Box::new(created))));
-            names.push(member.name);
         }
         batch.values.extend(brief);
-        Ok(names)
+        Ok(())
     }
 
     /// A fresh member's working directory: its parent's, or the one `dir`
@@ -1886,7 +1873,7 @@ comes to you as a message. `stop` it to close it.",
 
     /// Every member of a spawn's scope is done: settle it with their results,
     /// in the order they were created, which is the order the spawn named
-    /// them, then each sibling added.
+    /// them.
     fn settle_scope(&mut self, id: CallId) {
         let mut observes = Vec::new();
         let results: Vec<(String, Vec<String>)> = self
@@ -2518,6 +2505,19 @@ fn limb_builds() -> BTreeMap<String, BuildId> {
 /// One text block saying `said`: what a call the brain runs answers.
 fn words(said: &str) -> Bytes {
     render::blocks(&[render::text(said)])
+}
+
+/// What to do instead of a tool the harness no longer has, for a context
+/// whose root still declares it.
+fn removed(tool: &str) -> Option<&'static str> {
+    match tool {
+        harness_core::task::ADD_SIBLING => Some(
+            "There is no `add_sibling` tool any more: ask the agent that started you, with `message`, \
+to start the agents you need, or start your own with `spawn`.",
+        ),
+        "grep" => Some("There is no `grep` tool any more: search with `bash`."),
+        _ => None,
+    }
 }
 
 /// Settle a call the brain runs in `batch`: completed, saying what `said`
