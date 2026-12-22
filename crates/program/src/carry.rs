@@ -331,7 +331,11 @@ fn began(state: &State, values: Values, local: Local, task: &Task, turn: &mut Tu
             },
             Some(_) => Note::Brief,
         };
-        let said = mandated(state, values, local, first, true);
+        let mut said = mandated(state, values, local, first, true);
+        said.push(text(&format!(
+            "[harness] That is how you began, and it is finished. Your task now, given to you{}:",
+            on(local, given(state, task))
+        )));
         turn.push(Rendered::Note(from), said);
     }
     if let Some(brief) = briefing(state, values, local, task) {
