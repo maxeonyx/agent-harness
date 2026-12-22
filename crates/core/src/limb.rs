@@ -275,15 +275,15 @@ pub enum Prepared {
 
 /// `dir` with every `.` removed and every `..` taken back with the part
 /// before it, without looking at the disk, so one directory has one name
-/// however it was reached. A `..` with nothing before it to take back is
-/// kept.
+/// however it was reached. A `..` with nothing before it to take back, or
+/// only the `~` its limb reads as its user's home, is kept.
 pub fn normal(dir: &Path) -> PathBuf {
     let mut parts: Vec<Component> = Vec::new();
     for part in dir.components() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => match parts.last() {
-                Some(Component::Normal(_)) => {
+                Some(Component::Normal(name)) if parts.len() > 1 || *name != "~" => {
                     parts.pop();
                 }
                 Some(Component::RootDir) => {}
