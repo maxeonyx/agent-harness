@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 node dev/drive.mjs down --brain facing-instructions --wipe
-node dev/drive.mjs up --brain facing-instructions
+node dev/drive.mjs up --brain facing-instructions --browser 'browser:max=keeper:no-keeper.invalid/Max'
 dir=$PWD/.drive.ignore/facing-instructions/dir
 mkdir -p "$dir"
 chat=$(node dev/drive.mjs chat --brain facing-instructions chat "$dir" 'tool spawn {"start":{"browser-max":[{"name":"b","mandate":"say done"}]}}

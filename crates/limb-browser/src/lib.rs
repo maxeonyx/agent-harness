@@ -29,7 +29,10 @@
 //! The tools read pages with scripts rather than pictures: `browser` runs
 //! a script that drives tabs in a QuickJS sandbox ([`harness_script`]),
 //! `page` runs JavaScript in one tab, and `screenshot` is the costly
-//! exception ([`tools`]).
+//! exception ([`tools`]). `page.js` reads a page as text with a ref on each
+//! control, and finds the one element an action means, or refuses. Every
+//! `browser` and `page` result ends with what happened in the tabs it used
+//! ([`step`]), so an agent needs no call of its own to see what it hit.
 //!
 //! Beside the tool set, a [`Page`] in a headless browser of its own is
 //! opened at one address after another, saying what is wrong at each (an
@@ -39,8 +42,10 @@
 mod cdp;
 mod chrome;
 mod load;
+mod step;
 mod tools;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
@@ -56,12 +61,14 @@ use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, Digest, TaskId};
 use harness_core::limb::{self, Instruction, LimbKey, LimbRow, Moved, Offer};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
+use harness_core::value::Bytes;
 use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, lock};
 use harness_runtime::{Cancel, Group};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 pub use crate::load::{Opened, Page};
+use crate::step::{Seen, Used};
 use crate::tools::{BROWSER, PAGE, SCREENSHOT, TAB};
 
 /// The tool set's kind.
@@ -71,6 +78,16 @@ pub const SET: &str = harness_core::limb::BROWSER;
 const COMMAND: Duration = Duration::from_secs(30);
 /// How long a `browser` script may run.
 const SCRIPT: Duration = Duration::from_secs(120);
+/// How long a tab a script names has to start opening.
+const STARTS: Duration = Duration::from_secs(10);
+/// How long a page may take to load before a script goes on with what it has.
+const LOAD: Duration = Duration::from_secs(10);
+/// How long a page must send nothing to have done what a step made it do,
+/// and the longest a step waits for that.
+const QUIET: Duration = Duration::from_millis(150);
+const SETTLE: Duration = Duration::from_secs(2);
+/// The most of a page `look` shows.
+const LOOKED: usize = 15_000;
 /// The most of a result a context is shown.
 const SHOWN: usize = 40_000;
 
@@ -155,6 +172,8 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         targets: Mutex::default(),
         sessions: Mutex::default(),
         loads: Mutex::default(),
+        worlds: Mutex::default(),
+        seen: Mutex::default(),
         held: Mutex::default(),
         watched: Mutex::default(),
     });
@@ -247,6 +266,11 @@ struct Inner {
     sessions: Mutex<HashMap<String, String>>,
     /// Each session's count of loads, to wait for the next one.
     loads: Mutex<HashMap<String, u64>>,
+    /// The world of each session's page `page.js` runs in, until its page
+    /// is another document.
+    worlds: Mutex<HashMap<String, i64>>,
+    /// What the page of each session a call is using has done.
+    seen: Mutex<HashMap<String, Seen>>,
     /// The tabs running `tab` calls hold, by call.
     held: Mutex<HashMap<CallId, Held>>,
     watched: Mutex<HashMap<ResourceKey, Version>>,
@@ -268,7 +292,7 @@ struct Held {
     /// The task whose call opened it.
     task: TaskId,
     owner: Option<Owner>,
-    /// Its target, once open.
+    /// Its target, once open at its URL.
     target: Option<String>,
     /// Given up to Max's Edge ([`harness_edge::RELEASE`]), so the keeper
     /// never closes it.
@@ -537,6 +561,20 @@ impl Inner {
                 }
                 None
             }
+            "Page.javascriptDialogOpening" => {
+                if let Some(session) = &event.session {
+                    self.dialog(session, &event.params);
+                }
+                None
+            }
+            method if method.starts_with("Network.") => {
+                if let Some(session) = &event.session
+                    && let Some(seen) = lock(&self.seen).get_mut(session)
+                {
+                    seen.network(method, &event.params);
+                }
+                None
+            }
             harness_edge::CLOSING => {
                 let closing = serde_json::from_value::<harness_edge::Closing>(event.params);
                 eprintln!("the Edge keeper is closing `{}`: {closing:?}", self.set);
@@ -580,18 +618,45 @@ impl Inner {
                 if version != *known {
                     *known = version;
                     drop(watched);
-                    self.voice.say(Batch {
-                        values: Vec::new(),
-                        facts: vec![Fact::Change(Change {
-                            resource: key,
-                            version,
-                            by: None,
-                            content: None,
-                            wakes: false,
-                        })],
-                    });
+                    self.voice.say(self.changes(vec![(target, version)]));
                 }
             }
+        }
+    }
+
+    /// Answer a dialog the page opened while a call uses its tab, which
+    /// holds the page until then: dismissed, unless the script said to
+    /// accept it. One in a tab no call is using is Max's.
+    fn dialog(&self, session: &str, params: &Json) {
+        let accept = {
+            let mut seen = lock(&self.seen);
+            let Some(seen) = seen.get_mut(session) else {
+                return;
+            };
+            let accept = seen.accept.take();
+            seen.dialogs.push(format!(
+                "the page asked ({}) {}, which was {}",
+                params["type"].as_str().unwrap_or("dialog"),
+                params["message"],
+                match accept {
+                    Some(_) => "accepted",
+                    None => "dismissed: call `.accept()` before the step to accept it",
+                }
+            ));
+            accept
+        };
+        let answer =
+            json!({ "accept": accept.is_some(), "promptText": accept.unwrap_or_default() });
+        let answered = self.connect().and_then(|cdp| {
+            cdp.call(
+                Some(session),
+                "Page.handleJavaScriptDialog",
+                answer,
+                COMMAND,
+            )
+        });
+        if let Err(e) = answered {
+            eprintln!("the page's dialog: {e}");
         }
     }
 
@@ -599,8 +664,41 @@ impl Inner {
         ResourceKey::Limb {
             limb: self.voice.limb(),
             kind: TAB.into(),
-            name: target.into(),
+            // Another browser set of the limb has tabs too.
+            name: format!("{}/{target}", self.set),
         }
+    }
+
+    /// The tab a resource of this set's names.
+    fn target_of<'k>(&self, key: &'k ResourceKey) -> Option<&'k str> {
+        if key.limb() != Some(self.voice.limb()) || key.kind() != TAB {
+            return None;
+        }
+        key.name().strip_prefix(&*self.set)?.strip_prefix('/')
+    }
+
+    /// Tabs that moved or closed, in words.
+    fn changes(&self, tabs: Vec<(String, Version)>) -> Batch {
+        let mut batch = Batch::default();
+        for (target, version) in tabs {
+            let name = (lock(&self.held).values())
+                .find(|h| h.target.as_ref() == Some(&target))
+                .map_or_else(|| target.chars().take(8).collect(), |h| h.name.clone());
+            let said = match lock(&self.targets).get(&target) {
+                Some(t) => format!("the tab `{name}` is now at {}", t.url),
+                None => format!("the tab `{name}` is closed"),
+            };
+            let said = Bytes::from(said);
+            batch.facts.push(Fact::Change(Change {
+                resource: self.key(&target),
+                version,
+                by: None,
+                content: Some(said.id()),
+                wakes: false,
+            }));
+            batch.values.push(said);
+        }
+        batch
     }
 
     fn version_of(&self, target: &str) -> Version {
@@ -622,33 +720,24 @@ impl Inner {
         let mut watched = lock(&self.watched);
         watched.retain(|resource, _| known.iter().any(|o| o.resource == *resource));
         for o in known {
-            if o.resource.limb().is_none()
-                || o.resource.kind() != TAB
-                || watched.contains_key(&o.resource)
-            {
+            let Some(target) = self.target_of(&o.resource) else {
+                continue;
+            };
+            if watched.contains_key(&o.resource) {
                 continue;
             }
-            let version = self.version_of(o.resource.name());
+            let version = self.version_of(target);
             watched.insert(o.resource.clone(), version);
             if known
                 .iter()
                 .all(|k| k.resource != o.resource || k.version != version)
             {
-                changes.push(Fact::Change(Change {
-                    resource: o.resource.clone(),
-                    version,
-                    by: None,
-                    content: None,
-                    wakes: false,
-                }));
+                changes.push((target.to_owned(), version));
             }
         }
         drop(watched);
         if !changes.is_empty() {
-            self.voice.say(Batch {
-                values: Vec::new(),
-                facts: changes,
-            });
+            self.voice.say(self.changes(changes));
         }
     }
 
@@ -689,7 +778,7 @@ impl Inner {
         let done = match call.tool.as_str() {
             TAB => return self.tab(running, &input, report),
             BROWSER => self.browser(who, &input, cancel, &mut touched),
-            PAGE => self.page(who, &input, &mut touched).map(|v| shown(&v)),
+            PAGE => self.page(who, &input, &mut touched),
             SCREENSHOT => {
                 return Ran::Settled(match self.screenshot(who, &input, &mut touched) {
                     Ok(jpeg) => {
@@ -730,11 +819,18 @@ impl Inner {
             }
         };
         let url = input["url"].as_str().unwrap_or("about:blank");
-        let opened = self
-            .connect()
-            .and_then(|cdp| cdp.call(None, "Target.createTarget", json!({ "url": url }), COMMAND));
-        let target = match opened {
-            Ok(created) => created["targetId"].as_str().unwrap_or_default().to_string(),
+        // Known before it opens, so a script that names it waits for it.
+        let opening = Held {
+            name,
+            task,
+            owner,
+            target: None,
+            released: false,
+            lost: None,
+        };
+        lock(&self.held).insert(id, opening);
+        let target = match self.open_at(url, running.cancel) {
+            Ok(target) => target,
             Err(e) => return report.failed(&format!("cannot open a tab: {e}")).into(),
         };
         let seen = Target {
@@ -742,17 +838,36 @@ impl Inner {
             title: String::new(),
             opener: None,
         };
-        // Its own, before the browser says it was created.
-        (lock(&self.targets).entry(target.clone())).or_insert_with(|| seen.clone());
-        let held = Held {
-            name,
-            task,
-            owner,
-            target: Some(target.clone()),
-            released: false,
-            lost: None,
+        // Its owner may have changed while it opened.
+        let Some(mut held) = lock(&self.held).get(&id).cloned() else {
+            return report.failed("the tab was let go while it opened").into();
         };
+        held.target = Some(target.clone());
         self.hold(running, held, target, seen, report)
+    }
+
+    /// A new tab, once it has loaded `url`; closed again if it can't.
+    fn open_at(&self, url: &str, cancel: &Cancel) -> Result<String, String> {
+        let cdp = self.connect()?;
+        let blank = json!({ "url": "about:blank" });
+        let created = cdp.call(None, "Target.createTarget", blank, COMMAND)?;
+        let target = created["targetId"]
+            .as_str()
+            .ok_or("the browser named no tab")?
+            .to_owned();
+        lock(&self.targets).entry(target.clone()).or_insert(Target {
+            url: url.into(),
+            title: String::new(),
+            opener: None,
+        });
+        if url != "about:blank"
+            && let Err(e) = self.goto(&target, url, cancel)
+        {
+            let params = json!({ "targetId": target });
+            let _ = cdp.call(None, "Target.closeTarget", params, COMMAND);
+            return Err(e);
+        }
+        Ok(target)
     }
 
     /// Hold the tab `target`, last seen as `seen`, for a `tab` call until
@@ -911,8 +1026,20 @@ impl Inner {
     }
 
     /// The target of the tab `name` that `who` may use: its own first.
+    /// One still opening is waited for: a script may name a tab in the same
+    /// response that opens it, even before its `tab` call has started.
     fn find(&self, who: Who, name: &str) -> Result<String, String> {
-        let tabs = self.tabs(who);
+        let asked = Instant::now();
+        let tabs = loop {
+            let tabs = self.tabs(who);
+            let opening = (lock(&self.held).values()).any(|h| h.name == name && h.target.is_none());
+            let within = if opening { COMMAND } else { STARTS };
+            if tabs.iter().any(|t| t.0 == name || t.1.starts_with(name)) || asked.elapsed() > within
+            {
+                break tabs;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
         tabs.iter()
             .find(|t| t.0 == name)
             .or_else(|| {
@@ -963,17 +1090,27 @@ impl Inner {
     /// Evaluate `expression` in a tab, awaiting a promise, and return its
     /// value as JSON, or what it threw.
     fn evaluate(&self, target: &str, expression: &str) -> Result<Json, String> {
-        let mut result = self.command(
-            target,
-            "Runtime.evaluate",
-            json!({
-                "expression": expression,
-                "awaitPromise": true,
-                "returnByValue": true,
-                "userGesture": true,
-                "timeout": COMMAND.as_millis() as u64,
-            }),
-        )?;
+        self.evaluate_in(target, None, expression)
+    }
+
+    /// [`Inner::evaluate`] in the `world` of the tab's page, or its own.
+    fn evaluate_in(
+        &self,
+        target: &str,
+        world: Option<i64>,
+        expression: &str,
+    ) -> Result<Json, String> {
+        let mut params = json!({
+            "expression": expression,
+            "awaitPromise": true,
+            "returnByValue": true,
+            "userGesture": true,
+            "timeout": COMMAND.as_millis() as u64,
+        });
+        if let Some(world) = world {
+            params["contextId"] = json!(world);
+        }
+        let mut result = self.command(target, "Runtime.evaluate", params)?;
         if let Some(details) = result.get("exceptionDetails") {
             let said = details["exception"]["description"]
                 .as_str()
@@ -984,11 +1121,132 @@ impl Inner {
         Ok(result["result"]["value"].take())
     }
 
-    fn page(&self, who: Who, input: &Json, touched: &mut Vec<String>) -> Result<Json, String> {
-        let target = self.find(who, input["tab"].as_str().unwrap_or_default())?;
-        touched.push(target.clone());
+    /// `call` on what `page.js` made in the tab's page, in a world of its
+    /// own, made again when the page is another document.
+    fn ask(&self, target: &str, call: &str) -> Result<Json, String> {
+        let cdp = self.connect()?;
+        let session = self.session(&cdp, target)?;
+        let call = format!("harness.{call}");
+        let known = lock(&self.worlds).get(&session).copied();
+        if let Some(world) = known {
+            match self.evaluate_in(target, Some(world), &call) {
+                Err(e)
+                    if e.contains("Cannot find context")
+                        || e.contains("Execution context was destroyed") => {}
+                answer => return answer.map_err(unstacked),
+            }
+        }
+        let tree = self.command(target, "Page.getFrameTree", json!({}))?;
+        let made = self.command(
+            target,
+            "Page.createIsolatedWorld",
+            json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": "harness" }),
+        )?;
+        let world = (made["executionContextId"].as_i64()).ok_or("the page gave no world")?;
+        self.evaluate_in(target, Some(world), tools::PAGE_JS)?;
+        lock(&self.worlds).insert(session, world);
+        self.evaluate_in(target, Some(world), &call)
+            .map_err(unstacked)
+    }
+
+    /// The tab `name` that `who` may use, as a call begins to use it: from
+    /// here on, what its page does is seen.
+    fn begin(&self, who: Who, name: &str) -> Result<Used, String> {
+        let target = self.find(who, name)?;
+        let cdp = self.connect()?;
+        let session = self.session(&cdp, &target)?;
+        self.loaded(&target)?;
+        lock(&self.seen).insert(session.clone(), Seen::default());
+        let used = Used {
+            name: name.into(),
+            target,
+            session,
+            did: Vec::new(),
+        };
+        let watched = self
+            .command(&used.target, "Network.enable", json!({}))
+            .and_then(|_| self.ask(&used.target, "mark()"));
+        if let Err(e) = watched {
+            lock(&self.seen).remove(&used.session);
+            return Err(e);
+        }
+        Ok(used)
+    }
+
+    /// The call is done with the tabs it `used`, having had `tabs` when it
+    /// began: once each page has done what it was made to, what happened.
+    fn end(&self, who: Who, tabs: &[String], used: Vec<Used>) -> String {
+        let mut reports = Vec::new();
+        for tab in &used {
+            // What a script's own click sets off starts just after it.
+            thread::sleep(QUIET);
+            let wrote = || lock(&self.seen).get(&tab.session).is_some_and(Seen::wrote);
+            if !tab.did.is_empty() || wrote() {
+                self.settle(&tab.session);
+            }
+        }
+        // Each new tab is told of with the last the script used.
+        let mut opened: Vec<String> = Vec::new();
+        for (name, target, _) in self.tabs(who) {
+            if !tabs.contains(&target) && !used.iter().any(|u| u.target == target) {
+                let url = lock(&self.targets).get(&target).map(|t| t.url.clone());
+                opened.push(format!("`{name}`, at {}", url.unwrap_or_default()));
+            }
+        }
+        let last = used.len().saturating_sub(1);
+        for (i, tab) in used.iter().enumerate() {
+            let changed = match lock(&self.targets).contains_key(&tab.target) {
+                true => self
+                    .loaded(&tab.target)
+                    .and_then(|()| self.ask(&tab.target, "changed()")),
+                false => Err("the tab closed".into()),
+            };
+            let seen = lock(&self.seen).remove(&tab.session).unwrap_or_default();
+            let _ = self.command(&tab.target, "Network.disable", json!({}));
+            let opened = if i == last { &opened[..] } else { &[] };
+            reports.extend(step::report(tab, &seen, &changed, opened));
+        }
+        reports.join("\n\n")
+    }
+
+    /// Wait until the page has sent nothing for [`QUIET`], or [`SETTLE`].
+    fn settle(&self, session: &str) {
+        let start = Instant::now();
+        let mut busy = start;
+        while busy.elapsed() < QUIET && start.elapsed() < SETTLE {
+            if lock(&self.seen).get(session).is_some_and(Seen::busy) {
+                busy = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Wait for a tab's document to be there to read, while it loads.
+    fn loaded(&self, target: &str) -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            // A page between documents throws; that is not yet.
+            match self.evaluate(target, "document.readyState !== 'loading'") {
+                Ok(Json::Bool(true)) => return Ok(()),
+                Err(e) if start.elapsed() > LOAD => return Err(e),
+                _ if start.elapsed() > LOAD => return Ok(()),
+                _ => thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+
+    fn page(&self, who: Who, input: &Json, touched: &mut Vec<String>) -> Result<String, String> {
+        let used = self.begin(who, input["tab"].as_str().unwrap_or_default())?;
+        touched.push(used.target.clone());
+        let tabs = self.targets_of(who);
         let body = input["script"].as_str().unwrap_or_default();
-        self.evaluate(&target, &format!("(async () => {{\n{body}\n}})()"))
+        let value = self.evaluate(&used.target, &format!("(async () => {{\n{body}\n}})()"));
+        reported(value.map(|v| shown(&v)), &self.end(who, &tabs, vec![used]))
+    }
+
+    /// The tabs `who` may use, by target.
+    fn targets_of(&self, who: Who) -> Vec<String> {
+        self.tabs(who).into_iter().map(|t| t.1).collect()
     }
 
     fn screenshot(
@@ -1024,7 +1282,8 @@ impl Inner {
             .ok_or_else(|| "the browser returned no picture".into())
     }
 
-    /// A `browser` call: the agent's script, with the tabs it may use.
+    /// A `browser` call: the agent's script, with the tabs it may use, then
+    /// what happened in those it used.
     fn browser(
         self: &Arc<Self>,
         who: Who,
@@ -1033,119 +1292,139 @@ impl Inner {
         touched: &mut Vec<String>,
     ) -> Result<String, String> {
         let body = input["script"].as_str().unwrap_or_default();
-        let touched_ = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        let this = self.clone();
-        let target = {
-            let touched = touched_.clone();
-            let this = this.clone();
-            move |args: &[Json]| -> Result<String, String> {
+        self.connect()?;
+        let tabs = self.targets_of(who);
+        let used = Rc::new(RefCell::new(Vec::<Used>::new()));
+        // A function on a tab: its target, the rest of the arguments, and
+        // what it did there, if it says.
+        type On = fn(&Inner, &str, &[Json], &Cancel) -> Result<(Json, Option<String>), String>;
+        let on = |f: On| -> harness_script::Host {
+            let (this, used, cancel) = (self.clone(), used.clone(), cancel.clone());
+            Rc::new(move |args: &[Json]| {
                 let name = args.first().and_then(Json::as_str).unwrap_or_default();
-                let target = this.find(who, name)?;
-                touched.borrow_mut().push(target.clone());
-                Ok(target)
-            }
-        };
-        let target = Rc::new(target);
-        let arg = |args: &[Json], i: usize| -> String {
-            args.get(i)
-                .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        let stop = cancel.clone();
-        let functions: Vec<(&str, harness_script::Host)> = vec![
-            ("__tabs", {
-                let this = this.clone();
-                Rc::new(move |_: &[Json]| {
-                    // A browser that cannot be reached says why.
-                    this.connect()?;
-                    let targets = lock(&this.targets).clone();
-                    Ok(json!(
-                        this.tabs(who)
-                            .into_iter()
-                            .map(|(tab, target, whose)| {
-                                let t = targets.get(&target);
-                                json!({ "tab": tab, "whose": whose,
-                        "url": t.map(|t| t.url.clone()), "title": t.map(|t| t.title.clone()) })
-                            })
-                            .collect::<Vec<_>>()
-                    ))
-                })
-            }),
-            ("__find", {
-                let target = target.clone();
-                Rc::new(move |args: &[Json]| {
-                    target(args)?;
-                    Ok(args[0].clone())
-                })
-            }),
-            ("__goto", {
-                let target = target.clone();
-                let this = this.clone();
-                let cancel = cancel.clone();
-                Rc::new(move |args: &[Json]| this.goto(&target(args)?, &arg(args, 1), &cancel))
-            }),
-            ("__eval", {
-                let target = target.clone();
-                let this = this.clone();
-                Rc::new(move |args: &[Json]| this.evaluate(&target(args)?, &arg(args, 1)))
-            }),
-            ("__click", {
-                let target = target.clone();
-                let this = this.clone();
-                Rc::new(move |args: &[Json]| {
-                    let target = target(args)?;
-                    match (
-                        args.get(1).and_then(Json::as_f64),
-                        args.get(2).and_then(Json::as_f64),
-                    ) {
-                        (Some(x), Some(y)) => this.click_at(&target, x, y),
-                        _ => this.click(&target, &arg(args, 1)),
+                let known = used.borrow().iter().position(|u| u.name == name);
+                let at = match known {
+                    Some(at) => at,
+                    None => {
+                        let begun = this.begin(who, name)?;
+                        used.borrow_mut().push(begun);
+                        used.borrow().len() - 1
                     }
-                })
-            }),
-            ("__type", {
-                let target = target.clone();
-                let this = this.clone();
-                Rc::new(move |args: &[Json]| this.type_text(&target(args)?, &arg(args, 1)))
-            }),
-            ("__front", {
-                let target = target.clone();
-                let this = this.clone();
-                Rc::new(move |args: &[Json]| {
-                    let params = json!({ "targetId": target(args)? });
+                };
+                let target = used.borrow()[at].target.clone();
+                let (value, did) = f(&this, &target, &args[1..], &cancel)?;
+                used.borrow_mut()[at].did.extend(did);
+                Ok(value)
+            })
+        };
+        fn word(args: &[Json], i: usize) -> &str {
+            args.get(i).and_then(Json::as_str).unwrap_or_default()
+        }
+        let listed = {
+            let this = self.clone();
+            Rc::new(move |_: &[Json]| {
+                // A browser that cannot be reached says why.
+                this.connect()?;
+                let targets = lock(&this.targets).clone();
+                Ok(json!(
+                    this.tabs(who)
+                        .into_iter()
+                        .map(|(tab, target, whose)| {
+                            let t = targets.get(&target);
+                            json!({ "tab": tab, "whose": whose,
+                        "url": t.map(|t| t.url.clone()), "title": t.map(|t| t.title.clone()) })
+                        })
+                        .collect::<Vec<_>>()
+                ))
+            })
+        };
+        let functions: Vec<(&str, harness_script::Host)> = vec![
+            ("__tabs", listed),
+            ("__find", on(|_, _, _, _| Ok((Json::Null, None)))),
+            (
+                "__goto",
+                on(|this, target, args, cancel| {
+                    this.goto(target, word(args, 0), cancel)?;
+                    Ok((Json::Null, Some(format!("went to {}", word(args, 0)))))
+                }),
+            ),
+            (
+                "__eval",
+                on(|this, target, args, _| Ok((this.evaluate(target, word(args, 0))?, None))),
+            ),
+            (
+                "__look",
+                on(|this, target, args, _| {
+                    let call = format!("look({}, {LOOKED})", args.first().unwrap_or(&Json::Null));
+                    Ok((this.ask(target, &call)?, None))
+                }),
+            ),
+            (
+                "__click",
+                on(|this, target, args, _| {
+                    let hit = this.click(target, args)?;
+                    Ok((hit.clone().into(), Some(format!("clicked {hit}"))))
+                }),
+            ),
+            (
+                "__type",
+                on(|this, target, args, _| {
+                    let into = this.focused(target)?;
+                    this.type_text(target, word(args, 0))?;
+                    let n = word(args, 0).chars().count();
+                    Ok((
+                        Json::Null,
+                        Some(format!("typed {n} characters into {into}")),
+                    ))
+                }),
+            ),
+            (
+                "__fill",
+                on(|this, target, args, _| {
+                    let held = this.fill(target, word(args, 0), word(args, 1))?;
+                    Ok((held.clone().into(), Some(format!("filled {held}"))))
+                }),
+            ),
+            (
+                "__press",
+                on(|this, target, args, _| {
+                    let into = this.focused(target)?;
+                    this.press(target, word(args, 0))?;
+                    Ok((
+                        Json::Null,
+                        Some(format!("pressed {} in {into}", word(args, 0))),
+                    ))
+                }),
+            ),
+            (
+                "__accept",
+                on(|this, target, args, _| {
+                    let session = this.session(&*this.connect()?, target)?;
+                    if let Some(seen) = lock(&this.seen).get_mut(&session) {
+                        seen.accept = Some(word(args, 0).to_owned());
+                    }
+                    Ok((Json::Null, None))
+                }),
+            ),
+            (
+                "__front",
+                on(|this, target, _, _| {
+                    let params = json!({ "targetId": target });
                     this.connect()?
                         .call(None, "Target.activateTarget", params, COMMAND)?;
-                    Ok(Json::Null)
-                })
-            }),
-            ("__fill", {
-                let target = target.clone();
-                let this = this.clone();
-                Rc::new(move |args: &[Json]| {
-                    this.fill(&target(args)?, &arg(args, 1), &arg(args, 2))
-                })
-            }),
-            ("__press", {
-                let target = target.clone();
-                let this = this.clone();
-                Rc::new(move |args: &[Json]| this.press(&target(args)?, &arg(args, 1)))
-            }),
-            ("__wait", {
-                let target = target.clone();
-                let this = this.clone();
-                let cancel = cancel.clone();
-                Rc::new(move |args: &[Json]| {
-                    let ms = args.get(2).and_then(Json::as_u64).unwrap_or(10_000);
-                    this.wait(
-                        &target(args)?,
-                        &arg(args, 1),
-                        Duration::from_millis(ms),
-                        &cancel,
-                    )
-                })
-            }),
+                    Ok((Json::Null, None))
+                }),
+            ),
+            (
+                "__wait",
+                on(|this, target, args, cancel| {
+                    let ms = args.get(1).and_then(Json::as_u64).unwrap_or(10_000);
+                    this.wait(target, word(args, 0), Duration::from_millis(ms), cancel)?;
+                    Ok((Json::Null, None))
+                }),
+            ),
         ];
+        let stop = cancel.clone();
         let ran = harness_script::run(
             tools::PRELUDE,
             body,
@@ -1154,24 +1433,23 @@ impl Inner {
             move || stop.is_requested(),
         );
         drop(functions);
-        touched.extend(touched_.take());
+        let used = used.take();
+        touched.extend(used.iter().map(|u| u.target.clone()));
         touched.sort();
         touched.dedup();
+        let happened = self.end(who, &tabs, used);
         let printed = ran.printed.join("\n");
-        match ran.value {
-            Ok(value) => {
-                let mut text = shown(&value);
-                if !printed.is_empty() {
-                    text = format!("{printed}\n\nReturned: {text}");
-                }
-                Ok(text)
-            }
+        let said = match ran.value {
+            Ok(value) if printed.is_empty() => Ok(shown(&value)),
+            Ok(Json::Null) => Ok(printed),
+            Ok(value) => Ok(format!("{printed}\n\nReturned: {}", shown(&value))),
             Err(e) if printed.is_empty() => Err(e),
             Err(e) => Err(format!("{printed}\n\n{e}")),
-        }
+        };
+        reported(said, &happened)
     }
 
-    fn goto(&self, target: &str, url: &str, cancel: &Cancel) -> Result<Json, String> {
+    fn goto(&self, target: &str, url: &str, cancel: &Cancel) -> Result<(), String> {
         let cdp = self.connect()?;
         let session = self.session(&cdp, target)?;
         let before = lock(&self.loads).get(&session).copied().unwrap_or(0);
@@ -1186,59 +1464,81 @@ impl Inner {
         }
         // A navigation within the document loads nothing.
         if went["loaderId"].is_null() {
-            return Ok(Json::Null);
+            return Ok(());
         }
-        let deadline = Instant::now() + COMMAND;
+        // Some pages never finish: past the deadline, one there to read will
+        // do.
+        let deadline = Instant::now() + LOAD;
         while lock(&self.loads).get(&session).copied().unwrap_or(0) == before {
             if cancel.is_requested() {
                 return Err("stopped".into());
             }
             if Instant::now() >= deadline {
-                return Err(format!("{url} did not finish loading within 30s"));
+                return self.loaded(target);
             }
             thread::sleep(Duration::from_millis(50));
         }
-        Ok(Json::Null)
+        Ok(())
     }
 
-    fn click(&self, target: &str, selector: &str) -> Result<Json, String> {
-        let at = self.evaluate(target, &tools::centre_script(selector))?;
-        let centre = |axis: &str| at[axis].as_f64().ok_or("the page gave no centre");
-        self.click_at(target, centre("x")?, centre("y")?)
-    }
-
-    /// A click as a person's, at `x`, `y` in the viewport: the page sees
-    /// trusted events, as it would not from a script's `click()`.
-    fn click_at(&self, target: &str, x: f64, y: f64) -> Result<Json, String> {
-        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+    /// A click as a person's, at the element its first argument selects, or
+    /// at the point its two are, in the viewport: what it landed on. The
+    /// page sees trusted events, as it would not from a script's `click()`.
+    /// It is told what is there once the mouse is, and nothing is clicked if
+    /// that isn't what was selected.
+    fn click(&self, target: &str, what: &[Json]) -> Result<String, String> {
+        let point = |at: &Json| Some((at[0].as_f64()?, at[1].as_f64()?));
+        let given = point(&json!(what));
+        let (x, y) = match given {
+            Some(at) => at,
+            None => {
+                let selector = what.first().unwrap_or(&Json::Null);
+                let at = self.ask(target, &format!("aim({selector})"))?;
+                point(&json!([at["x"], at["y"]])).ok_or("the page gave no centre")?
+            }
+        };
+        let mouse = |kind: &str| {
+            let button = if kind == "mouseMoved" { "none" } else { "left" };
             self.command(
                 target,
                 "Input.dispatchMouseEvent",
-                json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 }),
-            )?;
-        }
-        Ok(Json::Null)
+                json!({ "type": kind, "x": x, "y": y, "button": button, "clickCount": 1 }),
+            )
+        };
+        mouse("mouseMoved")?;
+        let hit = self.ask(target, &format!("lands({x}, {y}, {})", given.is_none()))?;
+        mouse("mousePressed")?;
+        mouse("mouseReleased")?;
+        Ok(hit.as_str().unwrap_or("nothing").to_owned())
     }
 
-    fn fill(&self, target: &str, selector: &str, text: &str) -> Result<Json, String> {
-        if self.evaluate(target, &tools::fill_script(selector, text))? == "select" {
-            return Ok(Json::Null);
+    /// Replace what a field holds: the field, and what it holds then.
+    fn fill(&self, target: &str, selector: &str, text: &str) -> Result<String, String> {
+        let ready = format!("field({}, {})", json!(selector), json!(text));
+        if self.ask(target, &ready)? == "type" {
+            if text.is_empty() {
+                self.press(target, "Delete")?;
+            } else {
+                self.type_text(target, text)?;
+            }
         }
-        if text.is_empty() {
-            self.press(target, "Delete")?;
-        } else {
-            self.type_text(target, text)?;
-        }
-        Ok(Json::Null)
+        let held = self.ask(target, "held()")?;
+        Ok(held.as_str().unwrap_or_default().to_owned())
+    }
+
+    /// What typing and keys go to.
+    fn focused(&self, target: &str) -> Result<String, String> {
+        let focused = self.ask(target, "focused()")?;
+        Ok(focused.as_str().unwrap_or("the page").to_owned())
     }
 
     /// Typing `text` into what has focus, in whichever frame.
-    fn type_text(&self, target: &str, text: &str) -> Result<Json, String> {
+    fn type_text(&self, target: &str, text: &str) -> Result<(), String> {
         self.command(target, "Input.insertText", json!({ "text": text }))?;
-        Ok(Json::Null)
+        Ok(())
     }
 
-    fn press(&self, target: &str, name: &str) -> Result<Json, String> {
+    fn press(&self, target: &str, name: &str) -> Result<(), String> {
         let (key, code, number, text) =
             tools::key(name).ok_or_else(|| format!("no key `{name}`"))?;
         let mut down = json!({ "type": "keyDown", "key": key, "code": code,
@@ -1253,7 +1553,7 @@ impl Inner {
             json!({ "type": "keyUp", "key": key, "code": code,
                 "windowsVirtualKeyCode": number, "nativeVirtualKeyCode": number }),
         )?;
-        Ok(Json::Null)
+        Ok(())
     }
 
     fn wait(
@@ -1262,12 +1562,12 @@ impl Inner {
         expression: &str,
         within: Duration,
         cancel: &Cancel,
-    ) -> Result<Json, String> {
+    ) -> Result<(), String> {
         let deadline = Instant::now() + within;
         loop {
             // A page between documents throws; that is not yet.
             if let Ok(Json::Bool(true)) = self.evaluate(target, &format!("!!({expression})")) {
-                return Ok(Json::Null);
+                return Ok(());
             }
             if cancel.is_requested() {
                 return Err("stopped".into());
@@ -1278,6 +1578,22 @@ impl Inner {
             thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// An error of `page.js`, whose words say it all, without its stack.
+fn unstacked(error: String) -> String {
+    let words = error.split("\n    at ").next().unwrap_or_default();
+    words.strip_prefix("Error: ").unwrap_or(words).to_owned()
+}
+
+/// What a call says, then what `happened` in its tabs, whether it failed
+/// or not.
+fn reported(said: Result<String, String>, happened: &str) -> Result<String, String> {
+    let with = |said: String| match happened {
+        "" => said,
+        happened => format!("{said}\n\n{happened}"),
+    };
+    said.map(with).map_err(with)
 }
 
 /// A value as a context is shown it: JSON, a string as its text, cut to

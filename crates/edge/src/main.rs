@@ -118,10 +118,7 @@ fn run(args: &[String]) -> Result<(), String> {
 /// Connect to the keeper at `socket`, starting it first if none answers and
 /// `start` says it is this machine's to start.
 #[cfg(unix)]
-fn reach(
-    socket: &std::path::Path,
-    start: bool,
-) -> Result<std::os::unix::net::UnixStream, String> {
+fn reach(socket: &std::path::Path, start: bool) -> Result<std::os::unix::net::UnixStream, String> {
     use std::os::unix::net::UnixStream;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -201,7 +198,9 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        ["sighting"] => Err(Everyday::new(Windows::new()?).watch(&|seen: Sighting| println!("{seen:?}"))),
+        ["sighting"] => {
+            Err(Everyday::new(Windows::new()?).watch(&|seen: Sighting| println!("{seen:?}")))
+        }
         ["allow", rest @ ..] => {
             let seconds = match rest {
                 [] => harness_edge::PATIENCE.as_secs(),
