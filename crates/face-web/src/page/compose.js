@@ -190,7 +190,7 @@ export function syncCompose() {
   if (local.has(keyOf(key))) return;
   const c = draftContent(key), parts = $(".parts", compose);
   if (box.value === c.text && parts?.shown === asText(c.staged)) return;
-  box.value = prev = c.text; renderParts(); keepEnd();
+  fill(c.text); renderParts(); keepEnd();
   // Another device changed the draft: sending waits a moment for Max to
   // see it.
   lockedUntil = now() + 2000;
@@ -226,7 +226,7 @@ export function renderOthers() {
     card.append(el("span", "said", gist), el("span", "why", why));
     if (over) {
       if (heir) card.append(useIn(d, heir.id, `Take to ${shortName(heir)}`, () => { location.hash = heir.id; }));
-    } else if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); box.value = prev = contentOf(d.id).text; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
+    } else if (!d.held) { const use = el("button", "btn", "Edit this"); use.onclick = () => { bound.set(session, d.id); fill(contentOf(d.id).text); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]); }; card.append(use); }
     else card.append(useIn(d, session, "Use these words"));
     return card;
   }));
@@ -236,7 +236,7 @@ export function renderOthers() {
     const cancel = el("button", "btn", "Cancel edit");
     cancel.onclick = async () => {
       leaving.add(mine); editing.delete(mine); local.delete(mine);
-      box.value = prev = ""; renderParts(); keepEnd(); renderOthers();
+      fill(""); renderParts(); keepEnd(); renderOthers();
       await act({ Draft: [mine, "Discarded"] });
       renderOthers(); syncCompose();
     };
@@ -317,7 +317,7 @@ export async function editMessage(session, at, text, files) {
     return say(`Edit: ${why}`, true);
   }
   function shown(words) {
-    box.value = prev = words; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]);
+    fill(words); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[session]);
     box.focus();
   }
 }
@@ -361,7 +361,7 @@ function stage() {
   clearTimeout(saving.get(key));
   const why = change(key, { staged: [...draftContent(key).staged, { type: "text", text }], text: "" });
   if (why) return say(`Not staged: ${why}`, true);
-  box.value = prev = "";
+  fill("");
   renderParts(); keepEnd(); renderComposeState(byId[key]);
 }
 // A staged part out again: words go back into the box, ahead of what is
@@ -371,7 +371,7 @@ function unstage(i) {
   const text = part.type === "text" ? (box.value.trim() ? `${part.text}\n\n${box.value}` : part.text) : box.value;
   const why = change(key, { staged: c.staged.filter((_, j) => j !== i), text });
   if (why) return say(`Not changed: ${why}`, true);
-  box.value = prev = text;
+  fill(text);
   renderParts(); keepEnd(); renderComposeState(byId[key]);
   box.focus();
 }
@@ -565,7 +565,10 @@ export function newTuning() {
 // have every word, it spins until there is something to send.
 export function renderComposeState(t) {
   // One of its agents that finishes while open loses its box.
-  if (t && compose.dataset.key === t.id && !box !== readOnly(t)) buildCompose(t.id);
+  if (t && compose.dataset.key === t.id && !box !== readOnly(t)) {
+    if (dictation?.key === t.id) stopDictation(); // its button goes with the box
+    buildCompose(t.id);
+  }
   if (!box) return;
   const key = box.dataset.key, send = $(".send", compose);
   const typed = !!box.value.trim(), staged = draftContent(key).staged.length > 0;
@@ -587,10 +590,9 @@ export function renderComposeState(t) {
 // words are in.
 function press() {
   if (!box) return;
-  if (dictation) {
-    stopDictation();
+  if (dictation?.key === box.dataset.key) {
     dictation.then = stage;
-    return;
+    return stopDictation();
   }
   if (box.value.trim()) return stage();
   if (lockedUntil <= now()) submit();
@@ -704,7 +706,7 @@ export function takeWords(key) {
   bound.delete(key);
   local.delete(`new:${key}`);
   if (unborn(key)) keepHere(key, empty());
-  if (box?.dataset.key === key) { box.value = prev = ""; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
+  if (box?.dataset.key === key) { fill(""); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
   return draft;
 }
 // Refused, what was staged comes back to its draft, before anything
@@ -713,14 +715,24 @@ function returnWords(key, draft, blocks) {
   if (draft) { leaving.delete(draft); bound.set(key, draft); }
   giveBlocks(key, blocks);
 }
+function redraw(key, text) {
+  if (box?.dataset.key === key) { fill(text); renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
+}
 export const giveBack = (key, text, files) => giveBlocks(key, [...files.map((a) => a.block), ...(text.trim() ? [{ type: "text", text }] : [])]);
 function giveBlocks(key, blocks) {
   const c = draftContent(key);
   change(key, { staged: [...blocks, ...c.staged], text: c.text });
-  if (box?.dataset.key === key) { box.value = prev = c.text; renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]); }
+  redraw(key, c.text);
 }
 
 let prev = "";
+// Other words in the box than Max typed or said. What dictation has put
+// there is his now, and the words still coming go after the last.
+function fill(text) {
+  const l = dictation;
+  if (l && box.dataset.key === l.key && text !== box.value) { l.P = l.T.length; l.start = text.length; }
+  box.value = prev = text;
+}
 function onInput() {
   if ($(".status.bad", compose)) say("");
   const now = box.value;
@@ -818,10 +830,11 @@ export async function dictate() {
     ctx.onstatechange = () => { if (ctx.state === "suspended") ctx.resume(); heeds(l); };
   } catch (e) {
     for (const track of stream?.getTracks() ?? []) track.stop();
+    if (dictation !== l) return;
     finishDictation(l);
     return say(`No microphone: ${e}`, true);
   }
-  if (l.stopping) return finishDictation(l);
+  if (dictation !== l) return releaseMic(l); // stopped while it opened
   const ws = l.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/dictation?rate=${l.mic.ctx.sampleRate}`);
   ws.binaryType = "arraybuffer";
   // What the microphone hears while the socket opens is held, and goes
@@ -846,6 +859,7 @@ export async function dictate() {
   };
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
+    if (l.stopping) awaitWords(l);
     if (d.listening) say("Listening");
     if (d.edits && dictation === l) applyEdits(d.edits);
     if (d.error) say(`Dictation: ${d.error}`, true);
@@ -866,7 +880,7 @@ const STALLED = 4;  // seconds of sound not sent
 function deafTo({ mic, unsent }) {
   if (mic.track.muted) return "Dictation: The microphone is silent. A call or another app may have it.";
   if (mic.ctx.state !== "running") return "Dictation: The browser paused the microphone.";
-  if (unsent() > STALLED * 2 * mic.ctx.sampleRate) return "Dictation: The connection has stalled. What you say is kept, and goes once it is back.";
+  if (unsent() > STALLED * 2 * mic.ctx.sampleRate) return "Dictation: The connection has stalled, so what you say now may be lost.";
   return null;
 }
 // Says so for as long as it is so: he would talk on to nothing.
@@ -924,15 +938,30 @@ export function stopDictation() {
   l.again = false;
   micShows(false);
   if (l.stopping) return;
+  if (!l.mic) return finishDictation(l); // still opening: it heard nothing
   l.stopping = true;
   undeaf(l);
   hear(null);
-  l.mic?.node.port.postMessage(null);
+  l.mic.node.port.postMessage(null);
   setTimeout(() => endSound(l), FLUSH);
+  awaitWords(l);
   say("Finishing");
+}
+// A socket can die with no close, as when a phone changes networks, and
+// Send waits on the last words. The harness is quiet for at most 25 s, while
+// it catches up on what it was sent.
+const LATE = 60_000;
+function awaitWords(l) {
+  clearTimeout(l.late);
+  l.late = setTimeout(() => {
+    if (dictation !== l) return;
+    say("Dictation: The harness stopped answering, so some words may be missing.", true);
+    finishDictation(l);
+  }, LATE);
 }
 function finishDictation(l) {
   if (dictation !== l) return;
+  clearTimeout(l.late);
   releaseMic(l);
   hear(null);
   dictation = null;
