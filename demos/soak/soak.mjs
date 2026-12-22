@@ -751,6 +751,8 @@ WebAssembly.instantiateStreaming = (...a) => compile(...a).then((x) => { __boot.
 // its kept layout, so the first change after an open is counted too. The
 // first ends 15 s before the second, so its end lands alone: it moves
 // nothing else. The spawn, and the root going on, move the rows below it.
+// A landing that carried nothing is no append's: the project drawn from its
+// kept layout, laid by its worker too.
 async function appends(browser) {
   const root = chats[0];
   const member = (name, secs) => ({ name, mandate: `tool bash ${JSON.stringify({ command: `sleep ${secs}` })}\nsay done` });
@@ -762,7 +764,7 @@ async function appends(browser) {
   const { pid } = counted(events, page());
   const landed = events.filter((e) => e.pid === pid && e.ph === "b").flatMap((e) => {
     const [, id, n, of] = e.name.match(/^layout (\S+): (\d+) of (\d+) /) ?? [];
-    return id === root ? [{ n: Number(n), of: Number(of) }] : [];
+    return id === root && n !== "0" ? [{ n: Number(n), of: Number(of) }] : [];
   });
   console.log(`two spawned in the biggest project after the reload, each layout's dots and lines carried, of all it holds: ${landed.map((l) => `${l.n}/${l.of}`).join(", ")}`);
   if (landed.length === 0) throw new Error("the page landed no layout of the biggest project, so append-carried would prove nothing");

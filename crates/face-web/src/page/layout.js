@@ -986,7 +986,8 @@ export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#
 // planned, but for a solid one's line from its own leg. A line takes its
 // life's colour and keeps it: a life's own line and its start the colour
 // into the dot it reaches, an old version's faint, a result how its life
-// ended.
+// ended. Each dot and line has a `mark`, a number for all it is, and the
+// layout one for all of it (`markOf`), so two alike have the same mark.
 export function project(ns, composer = new Composer()) {
   const { misplaced, at, y0, edges } = layOut(ns, composer), by = new Map(ns.map((n) => [n.id, n]));
   let x0 = Infinity, x1 = -Infinity, y1 = y0;
@@ -998,12 +999,33 @@ export function project(ns, composer = new Composer()) {
   const lines = edges.map((e) => {
     const p = was.get(e.key), r = { P: e.P, W: e.W, sheet: e.sheet, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
     const kept = p && p.P === r.P && p.W === r.W && p.gaps === r.gaps && p.dashed === r.dashed;
-    const line = kept && p.sheet === r.sheet && p.colour === r.colour ? p : Object.assign(r, kept ? { d: p.d, mid: p.mid, s: p.s, f: p.f } : paths(r));
+    const line = kept && p.sheet === r.sheet && p.colour === r.colour ? p : Object.assign(r, kept ? { d: p.d, mid: p.mid, s: p.s, f: p.f } : paths(r), { mark: lineMark(e.key, r) });
     drawn.set(e.key, line);
     return [e.key, line];
   });
   composer.drawn = drawn;
-  return { at, y0, lines, x0, x1, y1, misplaced };
+  for (const [id, q] of at) q.mark ??= mixed(mixed(text(0, id), q.x), q.y);
+  const l = { at, y0, lines, x0, x1, y1, misplaced };
+  return { ...l, mark: markOf(l) };
+}
+// A mark takes in one number (to a thousandth), a list of them, or a text
+// after another. Each step keeps apart what the one before did.
+const mixed = (h, v) => Math.imul(h ^ Math.round(v * 1000), 16777619);
+const list = (h, vs) => { h = mixed(h, vs?.length ?? -1); for (const v of vs ?? []) h = mixed(h, v); return h; };
+const text = (h, s) => { h = mixed(h, s.length); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h; };
+// A line's `d`, `mid`, `s` and `f` follow from the rest (`paths`).
+function lineMark(key, { P, W, sheet, gaps, dashed, colour }) {
+  let h = text(mixed(mixed(text(0, key), sheet), dashed ? 1 : 0), colour);
+  h = list(list(h, P), W);
+  for (const g of gaps ?? []) h = list(list(text(h, g.over), g.P), g.W);
+  return h;
+}
+// A layout's mark, from its dots' in any order, its lines' in theirs, and its extent.
+function markOf({ at, lines, x0, x1, y0, y1 }) {
+  let h = 0;
+  for (const q of at.values()) h = (h + q.mark) | 0;
+  for (const [, r] of lines) h = Math.imul(h ^ r.mark, 16777619);
+  return list(h, [x0, x1, y0, y1]);
 }
 
 // ─── What crosses between the page and a worker ────────────────────────────
@@ -1011,7 +1033,9 @@ export function project(ns, composer = new Composer()) {
 // back, as what changed since the last that crossed, so a change costs the
 // page's thread in proportion to what it touched. Each side keeps the last
 // that crossed: the page the nodes it told and the layout it heard, the
-// worker the nodes it heard and the layout it sent.
+// worker the nodes it heard and the layout it sent. Every message names the
+// copy it changes (the nodes' version, the layout's mark), so neither side
+// can take a change to a copy it doesn't hold.
 
 // Two nodes' inputs alike: each field equal, or a list of equal elements.
 const alike = (a, b) => {
@@ -1074,16 +1098,18 @@ export const heardInput = (was, told) => relisted(was, told, byId);
 export function sentLayout(was, l) {
   const { x0, x1, y0, y1 } = l, at = [...l.at].filter(([id, q]) => was?.at.get(id) !== q);
   const gone = was ? [...was.at.keys()].filter((id) => !l.at.has(id)) : [];
-  return { whole: !was, x0, x1, y0, y1, at, gone, lines: listed(was?.lines ?? [], l.lines, byKey, (p, w) => p[1] !== w[1]) };
+  return { whole: !was, mark: l.mark, x0, x1, y0, y1, at, gone, lines: listed(was?.lines ?? [], l.lines, byKey, (p, w) => p[1] !== w[1]) };
 }
 
 // The layout heard from `sentLayout`, after `was` (the one heard last,
-// which stays as it was).
-export function heardLayout(was, { whole, x0, x1, y0, y1, at, gone, lines }) {
+// which stays as it was). Throws when it isn't the layout sent.
+export function heardLayout(was, { whole, mark, x0, x1, y0, y1, at, gone, lines }) {
   const places = new Map(whole ? [] : was.at);
   for (const id of gone) places.delete(id);
   for (const [id, q] of at) places.set(id, q);
-  return { at: places, y0, lines: relisted(whole ? [] : was.lines, lines, byKey), x0, x1, y1 };
+  const l = { at: places, y0, lines: relisted(whole ? [] : was.lines, lines, byKey), x0, x1, y1, mark };
+  if (markOf(l) !== mark) throw new Error(`the page's copy of a layout is not the one its worker sent: ${places.size} dots and ${l.lines.length} lines after ${whole ? "the whole of it" : "a change"} crossed`);
+  return l;
 }
 
 // How many of a layout's dots and lines `sentLayout`'s `d` carried.
