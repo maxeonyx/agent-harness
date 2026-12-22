@@ -1377,9 +1377,37 @@ pub fn text(text: &str) -> String {
     json!({ "type": "text", "text": text }).to_string()
 }
 
-/// A content array of these blocks, as bytes.
+/// A content array of these blocks, as bytes: its last pictures left out
+/// where it would be larger than any value may be ([`Bytes::LIMIT`]), since
+/// only pictures make it so.
 pub fn blocks(blocks: &[String]) -> Bytes {
-    Bytes::from(format!("[{}]", blocks.join(",")))
+    let said = format!("[{}]", blocks.join(","));
+    let mut over = said.len().saturating_sub(Bytes::LIMIT);
+    if over == 0 {
+        return Bytes::from(said);
+    }
+    let mut content: Vec<Value> = serde_json::from_str(&said).expect("blocks are JSON");
+    leave_out(&mut content, &mut over);
+    Bytes::from(Value::Array(content).to_string())
+}
+
+/// Put words in place of `content`'s pictures, from its last, until it is
+/// `over` bytes smaller.
+fn leave_out(content: &mut [Value], over: &mut usize) {
+    for block in content.iter_mut().rev() {
+        if *over == 0 {
+            return;
+        }
+        if block["type"] == "image" {
+            let left = json!({ "type": "text", "text": "[harness] A picture is left out here: with it, this would be larger than \
+the harness can hold. Open it by itself if you need it." });
+            let (was, is) = (block.to_string().len(), left.to_string().len());
+            *over = over.saturating_sub(was.saturating_sub(is));
+            *block = left;
+        } else if let Some(content) = block["content"].as_array_mut() {
+            leave_out(content, over);
+        }
+    }
 }
 
 /// The visible text of an assistant entry's content.
