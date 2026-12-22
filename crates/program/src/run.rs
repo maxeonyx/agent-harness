@@ -139,12 +139,17 @@ pub fn said(
     if said.len() <= SHOWN {
         return (said, None);
     }
-    let mut said = whole(ended, printed, ran, |value| lines(value, 0));
+    let said = whole(ended, printed, ran, |value| lines(value, 0));
+    (cut(&said, &call.label()), Some(said))
+}
+
+/// All that a program's end says, cut to what a value may be.
+pub fn kept(mut said: String) -> Bytes {
     if said.len() > Bytes::LIMIT {
         said.truncate(said.floor_char_boundary(Bytes::LIMIT - LINE));
         said.push_str("\n[it said more than the 32 MiB that is kept]");
     }
-    (cut(&said, &call.label()), Some(said))
+    said.into()
 }
 
 fn whole(

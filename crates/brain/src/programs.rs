@@ -438,7 +438,7 @@ impl Brain {
         let mut content = vec![render::text(&view)];
         content.extend(shown::pictures(&self.program_pictures(record)));
         let model = render::blocks(&content);
-        let whole = whole.map(Bytes::from);
+        let whole = whole.map(run::kept);
         // A tab one of them sent elsewhere is where that call left it.
         let saw = |resource: &ResourceKey, now: Version| {
             let calls = record.calls.iter().filter_map(|c| self.state().call(*c));
