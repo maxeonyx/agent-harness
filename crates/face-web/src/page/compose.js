@@ -764,7 +764,7 @@ export async function dictate(sample) {
   const held = [];
   if (l.mic) l.mic.node.port.onmessage = (m) => {
     if (ws.readyState === WebSocket.CONNECTING) held.push(m.data);
-    else if (ws.readyState === WebSocket.OPEN) ws.send(m.data);
+    else if (ws.readyState === WebSocket.OPEN && !l.stopping) ws.send(m.data);
     hear(level(new Int16Array(m.data)));
   };
   hear(0);
@@ -777,9 +777,13 @@ export async function dictate(sample) {
     if (d.listening) say(sample ? "Dictating the sample" : "Listening");
     if (d.edits && dictation === l) applyEdits(d.edits);
     if (d.error) say(`Dictation: ${d.error}`, true);
+    if (d.whole === false) say(`Dictation: ${d.why}`, true);
     if (d.final) finishDictation(l);
   };
-  ws.onclose = () => finishDictation(l);
+  ws.onclose = () => {
+    if (dictation === l && !$(".status", compose)?.classList.contains("bad")) say("Dictation: The connection to the harness dropped, so some words may be missing.", true);
+    finishDictation(l);
+  };
   // The box takes the words without the focus, which on a phone would put
   // its keyboard up over them.
   if (!matchMedia("(pointer: coarse)").matches) box.focus();

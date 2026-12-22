@@ -13,24 +13,34 @@
 //! the traffic linear in the length of a dictation, and lets the page keep
 //! Max's own edits to the box while the words keep arriving.
 //!
-//! **One transcript per press.** A dropped endpoint socket is a fresh session
-//! on reconnect, so the text so far is kept and the new session's text is
-//! appended after it. The audio sent while reconnecting is lost.
+//! **One transcript per press.** The endpoint starts afresh on every socket.
+//! So a session's sound is held ([`Sound`]), and when the socket drops, the
+//! next session is sent all of it again and its text replaces the dropped
+//! session's, which stays on show until then: nothing is lost, and nothing is
+//! said twice. A session too long to hold, or dropped again while catching
+//! up, isn't sent again: its text is kept, the next session's goes after it,
+//! and the transcript isn't whole.
+//!
+//! **Whole, or not.** The last message says whether every word is there, so
+//! a client knows when it may delete the sound. It is whole only where the
+//! endpoint, sent all the sound and then `CloseStream`, said its text is
+//! complete. Anything else is a loss, with a sentence saying which.
 //!
 //! The protocol, as the dictation spike found it: binary frames of
 //! little-endian 16-bit mono PCM; `{"type":"KeepAlive"}` every few seconds;
 //! `{"type":"CloseStream"}` to finish; `TranscriptText` (or
-//! `TranscriptInterim`) frames carrying the full text, and one
-//! `TranscriptEndpoint` once the text is final, after `CloseStream`. It
-//! measured the first words about 0.4 s after connecting and the final text
+//! `TranscriptInterim`) frames carrying the full text; and after
+//! `CloseStream`, once the text is final, `TranscriptEndpoint` if there are
+//! any words, then always `{"type":"TranscriptStreamEnd","outcome":"ok" or
+//! "empty","complete":true}` and a close. It measured the first words about 0.4 s after connecting and the final text
 //! about 0.6 s after `CloseStream`, with no server limit in 12 minutes of
 //! audio sent in real time. Audio sent faster than real time is transcribed
-//! behind the upload: the final text came 6 s after `CloseStream` for 51 s of
-//! audio sent as fast as the socket took it. Longer sessions and idle sockets
+//! behind the upload, at about 25 times real time: 5 minutes sent as fast as
+//! the relay reads it was final 13 s later. Longer sessions and idle sockets
 //! are untested.
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -75,13 +85,15 @@ struct Edit {
     pub put: String,
 }
 
+const KEEP_ALIVE: &str = r#"{"type":"KeepAlive"}"#;
 const HOST: &str = "api.anthropic.com";
 const PATH: &str = "/api/ws/speech_to_text/voice_stream";
 /// Claude Code's parameters; only `encoding` is required.
 const QUERY: &str = "encoding=linear16&channels=1&endpointing_ms=300&utterance_end_ms=1000\
     &language=en&use_conversation_engine=true";
 const KEEPALIVE: Duration = Duration::from_secs(8);
-/// How long a stopped dictation waits for its final text.
+/// How long the endpoint may go without a new word once it has all of a
+/// stopped press's sound, or without taking a byte.
 const DRAIN: Duration = Duration::from_secs(10);
 /// How long each read waits before the relay turns to the other socket.
 const POLL: Duration = Duration::from_millis(10);
@@ -89,6 +101,20 @@ const POLL: Duration = Duration::from_millis(10);
 const CHUNK: Duration = Duration::from_millis(100);
 const SAMPLE_RATE: u32 = 16_000;
 const RECONNECTS: u32 = 3;
+/// The longest session held to be sent again: heard again in half a minute,
+/// and 58 MB at 48 kHz.
+const HELD: Duration = Duration::from_secs(10 * 60);
+
+const DROPPED: &str = "The connection to the speech service dropped, so some words may be missing.";
+const QUIET: &str = "The speech service stopped answering, so the last words may be missing.";
+const INCOMPLETE: &str =
+    "The speech service said its text is not complete, so some words may be missing.";
+const UNREADABLE: &str = "The speech service sent something that could not be read, so some words \
+    may be missing.";
+const LATE: &str =
+    "Some sound arrived after the stop and was left out, so the last words may be missing.";
+
+type Endpoint = WebSocket<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>;
 
 impl Dictation {
     pub fn new(login: Login) -> Result<Dictation, TrustError> {
@@ -118,7 +144,11 @@ impl Dictation {
     ///
     /// The page is sent `{"listening": true}` once the endpoint is connected,
     /// `{"edits": [{"at", "cut", "put"}]}` as the text changes, then
-    /// `{"final": true}`; or `{"error": why}`.
+    /// `{"final": true, "whole": true}`, or `{"final": true, "whole": false,
+    /// "why": sentence}` where words may be missing; or `{"error": why}`.
+    /// `whole` is on every final message, and `true` only where the text is
+    /// known to hold all the sound sent before the stop: keep the sound
+    /// after anything else, an error or a close with no final included.
     pub fn relay<S: Socket>(&self, page: &mut WebSocket<S>, rate: u32, sample: bool) {
         let sample = if sample { self.sample.as_deref() } else { None };
         let rate = if sample.is_some() { SAMPLE_RATE } else { rate };
@@ -141,25 +171,18 @@ impl Dictation {
         let mut refreshed = false;
         let mut up = self.connect(rate, &token)?;
         send_page(page, json!({"listening": true}))?;
-        let mut text = Transcript::default();
-        let mut stopped: Option<Instant> = None;
+        let mut press = Press::new(rate);
         let mut keepalive = Instant::now();
         let started = Instant::now();
         let chunk = (SAMPLE_RATE as usize * 2 * CHUNK.as_millis() as usize) / 1000;
         let mut chunks = sample.map(|pcm| pcm.chunks(chunk));
-        let mut sent = 0u32;
-        let mut reconnects = 0;
+        let mut played = 0u32;
 
         loop {
             // From the page: its audio, or the word to stop.
             match page.read() {
-                Ok(Message::Binary(pcm)) if sample.is_none() && stopped.is_none() => {
-                    let _ = up.send(Message::Binary(pcm));
-                }
-                Ok(Message::Text(_)) if stopped.is_none() => {
-                    close(&mut up);
-                    stopped = Some(Instant::now());
-                }
+                Ok(Message::Binary(pcm)) if sample.is_none() => press.hear(&pcm),
+                Ok(Message::Text(_)) => press.stopped = true,
                 Ok(Message::Close(_)) => return Ok(()),
                 Ok(_) => {}
                 Err(e) if would_block(&e) => {}
@@ -167,79 +190,101 @@ impl Dictation {
             }
 
             // The sample, paced like a microphone.
-            if let Some(chunks) = chunks.as_mut().filter(|_| stopped.is_none())
-                && started.elapsed() >= CHUNK * sent
+            if let Some(chunks) = chunks.as_mut().filter(|_| !press.stopped)
+                && started.elapsed() >= CHUNK * played
             {
                 match chunks.next() {
-                    Some(c) => {
-                        let _ = up.send(Message::binary(c.to_vec()));
-                    }
-                    None => {
-                        close(&mut up);
-                        stopped = Some(Instant::now());
-                    }
+                    Some(c) => press.hear(c),
+                    None => press.stopped = true,
                 }
-                sent += 1;
+                played += 1;
             }
 
-            // A failed send is noticed by the next read, which reconnects.
+            // To the endpoint: the sound it hasn't had, then the end of it.
+            let mut sent = Ok(());
+            if let Some(pcm) = press.sound.next() {
+                sent = up.send(Message::binary(pcm));
+            } else if press.stopped && press.quiet.is_none() {
+                press.quiet = Some(Instant::now());
+                sent = up.send(Message::text(r#"{"type":"CloseStream"}"#));
+            }
             if keepalive.elapsed() >= KEEPALIVE {
-                let _ = up.send(Message::text(r#"{"type":"KeepAlive"}"#));
+                sent = sent.and_then(|()| up.send(Message::text(KEEP_ALIVE)));
                 keepalive = Instant::now();
             }
 
             // From the endpoint: the text so far, as edits.
-            match up.read() {
+            // A send that failed, or stuck, is a dropped session.
+            let heard = match sent {
+                Ok(()) => up.read(),
+                Err(_) => Err(tungstenite::Error::ConnectionClosed),
+            };
+            match heard {
                 Ok(Message::Text(frame)) => {
                     let frame: Value = serde_json::from_str(&frame).unwrap_or_default();
-                    match frame["type"].as_str() {
-                        Some("TranscriptText" | "TranscriptInterim") => {
-                            let data = frame["data"].as_str().unwrap_or_default();
-                            let edits = text.session(data);
-                            if !edits.is_empty() {
-                                send_page(page, json!({"edits": edits_json(&edits)}))?;
-                            }
+                    match (frame["type"].as_str(), frame["data"].as_str()) {
+                        (Some("TranscriptText" | "TranscriptInterim"), Some(text)) => {
+                            send_edits(page, &press.said(text))?;
                         }
-                        Some("TranscriptEndpoint") if stopped.is_some() => {
-                            return send_page(page, json!({"final": true}));
+                        (Some("TranscriptStreamEnd"), _) if press.quiet.is_some() => {
+                            send_edits(page, &press.ended(frame["complete"] == true))?;
+                            return send_page(page, press.last());
                         }
                         // A token the endpoint no longer takes, though it
                         // has not expired: refresh it once, as a 401 would.
-                        Some("error")
+                        (Some("error"), _)
                             if frame["error"]["type"] == "permission_error" && !refreshed =>
                         {
                             refreshed = true;
-                            token = self.login.refused(&token).map_err(|e| e.to_string())?;
-                            text.keep();
-                            up = self.connect(rate, &token)?;
+                            self.login.refused(&token).map_err(|e| e.to_string())?;
+                            (up, token) = self.again(&mut press)?;
                         }
-                        Some("TranscriptError" | "error") => {
+                        // The endpoint's own connection dropped, not ours.
+                        (Some("TranscriptError"), _) if frame["error_code"] == "connection" => {
+                            (up, token) = self
+                                .again(&mut press)
+                                .map_err(|_| format!("dictation endpoint: {frame}"))?;
+                        }
+                        (Some("TranscriptError" | "error"), _) => {
                             return Err(format!("dictation endpoint: {frame}"));
+                        }
+                        (None | Some("TranscriptText" | "TranscriptInterim"), _) => {
+                            press.lost.get_or_insert(UNREADABLE);
                         }
                         _ => {}
                     }
                 }
                 Err(e) if would_block(&e) => {}
-                Ok(Message::Close(_)) | Err(_) if stopped.is_some() => {
-                    return send_page(page, json!({"final": true}));
-                }
-                Ok(Message::Close(_)) | Err(_) => {
-                    // A fresh session: keep what was said.
-                    reconnects += 1;
-                    if reconnects > RECONNECTS {
-                        return Err("the dictation endpoint keeps dropping the session".into());
+                Ok(Message::Close(_)) | Err(_) => match self.again(&mut press) {
+                    Ok(fresh) => (up, token) = fresh,
+                    // Max has stopped: he gets the words there are.
+                    Err(e) if press.stopped => {
+                        let _ = writeln!(io::stderr(), "dictation: {e}");
+                        press.lost.get_or_insert(DROPPED);
+                        return send_page(page, press.last());
                     }
-                    text.keep();
-                    token = self.token()?;
-                    up = self.connect(rate, &token)?;
-                }
+                    Err(e) => return Err(e),
+                },
                 Ok(_) => {}
             }
 
-            if stopped.is_some_and(|t| t.elapsed() > DRAIN) {
-                return send_page(page, json!({"final": true}));
+            if press.quiet.is_some_and(|t| t.elapsed() > DRAIN) {
+                press.lost.get_or_insert(QUIET);
+                return send_page(page, press.last());
             }
         }
+    }
+
+    /// The session after one that dropped, and the token it is signed in with.
+    fn again(&self, press: &mut Press) -> Result<(Endpoint, Token), String> {
+        press.drops += 1;
+        if press.drops > RECONNECTS {
+            return Err("the dictation endpoint keeps dropping the session".into());
+        }
+        let token = self.token()?;
+        let up = self.connect(press.rate, &token)?;
+        press.restart();
+        Ok((up, token))
     }
 
     fn token(&self) -> Result<Token, String> {
@@ -247,11 +292,7 @@ impl Dictation {
     }
 
     /// A new session on the endpoint, signed in with `token`.
-    fn connect(
-        &self,
-        rate: u32,
-        token: &Token,
-    ) -> Result<WebSocket<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>, String> {
+    fn connect(&self, rate: u32, token: &Token) -> Result<Endpoint, String> {
         let url = format!("wss://{HOST}{PATH}?{QUERY}&sample_rate={rate}");
         let mut request = url.into_client_request().map_err(|e| e.to_string())?;
         let bearer = token
@@ -260,7 +301,7 @@ impl Dictation {
             .map_err(|_| "the token is not a header")?;
         request.headers_mut().insert("authorization", bearer);
 
-        let tcp = TcpStream::connect((HOST, 443)).map_err(|e| format!("connect: {e}"))?;
+        let tcp = dial().map_err(|e| format!("connect: {e}"))?;
         let name = HOST.try_into().expect("a valid host name");
         let tls = rustls::ClientConnection::new(Arc::clone(&self.tls), name)
             .map_err(|e| e.to_string())?;
@@ -274,20 +315,41 @@ impl Dictation {
             e => format!("dictation endpoint: {e}"),
         })?;
         up.get_ref().set_read_timeout(Some(POLL)).ok();
-        up.send(Message::text(r#"{"type":"KeepAlive"}"#))
-            .map_err(upstream)?;
+        up.send(Message::text(KEEP_ALIVE)).map_err(upstream)?;
         Ok(up)
     }
 }
 
-/// End the audio: the endpoint sends the final text, then its endpoint.
-fn close<S: Read + Write>(up: &mut WebSocket<S>) {
-    let _ = up.send(Message::text(r#"{"type":"CloseStream"}"#));
+/// A connection to the endpoint that gives up on a host, a handshake or a
+/// write that stays stuck.
+fn dial() -> io::Result<TcpStream> {
+    let mut tried = Err(io::Error::new(ErrorKind::NotFound, "no address"));
+    for address in (HOST, 443).to_socket_addrs()? {
+        tried = TcpStream::connect_timeout(&address, DRAIN);
+        if tried.is_ok() {
+            break;
+        }
+    }
+    let tcp = tried?;
+    tcp.set_read_timeout(Some(DRAIN))?;
+    tcp.set_write_timeout(Some(DRAIN))?;
+    Ok(tcp)
 }
 
 fn send_page<S: Socket>(page: &mut WebSocket<S>, v: Value) -> Result<(), String> {
     page.send(Message::text(v.to_string()))
         .map_err(|e| format!("page: {e}"))
+}
+
+fn send_edits<S: Socket>(page: &mut WebSocket<S>, edits: &[Edit]) -> Result<(), String> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let edits: Value = edits
+        .iter()
+        .map(|e| json!({"at": e.at, "cut": e.cut, "put": e.put}))
+        .collect();
+    send_page(page, json!({"edits": edits}))
 }
 
 fn upstream(e: tungstenite::Error) -> String {
@@ -299,22 +361,170 @@ pub(crate) fn would_block(e: &tungstenite::Error) -> bool {
         if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
 }
 
-fn edits_json(edits: &[Edit]) -> Value {
-    edits
-        .iter()
-        .map(|e| json!({"at": e.at, "cut": e.cut, "put": e.put}))
-        .collect()
+/// One press of the microphone, whatever sessions it takes.
+struct Press {
+    rate: u32,
+    text: Transcript,
+    sound: Sound,
+    stopped: bool,
+    /// Since when the endpoint, told that was all the sound, has said
+    /// nothing new.
+    quiet: Option<Instant>,
+    drops: u32,
+    /// Why words may be missing: the first reason there was.
+    lost: Option<&'static str>,
 }
 
-/// One press's text: what earlier sessions said, then the current one's.
+impl Press {
+    fn new(rate: u32) -> Press {
+        Press {
+            rate,
+            text: Transcript::default(),
+            sound: Sound {
+                pcm: Vec::new(),
+                sent: 0,
+                before: 0,
+                all: true,
+                second: rate as usize * 2,
+            },
+            stopped: false,
+            quiet: None,
+            drops: 0,
+            lost: None,
+        }
+    }
+
+    fn hear(&mut self, pcm: &[u8]) {
+        if !self.stopped {
+            self.sound.pcm.extend_from_slice(pcm);
+        } else if !pcm.is_empty() {
+            self.lost.get_or_insert(LATE);
+        }
+    }
+
+    /// The session's text is now `text`: the edits that show it.
+    fn said(&mut self, text: &str) -> Vec<Edit> {
+        if self.quiet.is_some() && self.text.session != text {
+            self.quiet = Some(Instant::now());
+        }
+        self.text.session(text)
+    }
+
+    /// The session has had all the sound, and says whether its text is
+    /// `complete`: the edits still to show.
+    fn ended(&mut self, complete: bool) -> Vec<Edit> {
+        if !complete {
+            self.lost.get_or_insert(INCOMPLETE);
+        } else if self.text.behind && self.text.session.is_empty() {
+            self.lost.get_or_insert(DROPPED);
+        } else {
+            return self.text.show();
+        }
+        Vec::new()
+    }
+
+    /// The session dropped, and a new one has begun.
+    fn restart(&mut self) {
+        if self.sound.all && !self.text.behind {
+            self.sound.again();
+            self.text.rehear();
+        } else {
+            self.lost.get_or_insert(DROPPED);
+            self.sound.skip();
+            self.text.keep();
+        }
+        self.quiet = None;
+    }
+
+    /// The last message to the page.
+    fn last(&self) -> Value {
+        match self.lost {
+            None => json!({"final": true, "whole": true}),
+            Some(why) => json!({"final": true, "whole": false, "why": why}),
+        }
+    }
+}
+
+/// One session's sound: what it has been sent, held to send again, then
+/// what it hasn't.
+struct Sound {
+    pcm: Vec<u8>,
+    sent: usize,
+    /// How far a dropped session got: the text shown may already hold it.
+    before: usize,
+    /// Whether everything sent is still held.
+    all: bool,
+    /// The bytes of a second.
+    second: usize,
+}
+
+impl Sound {
+    /// The next sound to send, at most a second of it.
+    fn next(&mut self) -> Option<Vec<u8>> {
+        if self.sent > self.second * HELD.as_secs() as usize {
+            self.all = false;
+        }
+        if !self.all {
+            self.forget();
+        }
+        let end = self.pcm.len().min(self.sent + self.second);
+        let next = self.pcm[self.sent..end].to_vec();
+        self.sent = end;
+        (!next.is_empty()).then_some(next)
+    }
+
+    /// Hold only what is still to be sent.
+    fn forget(&mut self) {
+        self.pcm.drain(..self.sent);
+        self.before = self.before.saturating_sub(self.sent);
+        self.sent = 0;
+    }
+
+    /// A new session is sent all of it again.
+    fn again(&mut self) {
+        self.before = self.before.max(self.sent);
+        self.sent = 0;
+    }
+
+    /// A new session is sent only what no session has been.
+    fn skip(&mut self) {
+        self.sent = self.before.max(self.sent);
+        self.forget();
+        self.all = true;
+    }
+}
+
+/// One press's text: what the page shows, and what it is made of: the text
+/// kept from sessions that can't be heard again, then the current one's.
 #[derive(Default)]
 struct Transcript {
+    shown: String,
     kept: String,
     session: String,
+    /// The session is hearing a dropped one's sound again, and its text is
+    /// still shorter than that one's, which stays shown.
+    behind: bool,
 }
 
 impl Transcript {
-    fn shown(&self) -> String {
+    /// The current session's text is now `text`: the edits that show it.
+    fn session(&mut self, text: &str) -> Vec<Edit> {
+        text.clone_into(&mut self.session);
+        if self.behind && self.joined().len() < self.shown.len() {
+            return Vec::new();
+        }
+        self.show()
+    }
+
+    /// Show the current session's text, however short.
+    fn show(&mut self) -> Vec<Edit> {
+        self.behind = false;
+        let now = self.joined();
+        let before = std::mem::replace(&mut self.shown, now);
+        edits(&before, &self.shown)
+    }
+
+    fn joined(&self) -> String {
         match (self.kept.is_empty(), self.session.is_empty()) {
             (false, false) => format!("{} {}", self.kept, self.session),
             (false, true) => self.kept.clone(),
@@ -322,17 +532,17 @@ impl Transcript {
         }
     }
 
-    /// The current session's text is now `text`: the edits that make it so.
-    fn session(&mut self, text: &str) -> Vec<Edit> {
-        let before = self.shown();
-        self.session = text.to_owned();
-        edits(&before, &self.shown())
+    /// The session dropped, and a new one hears the same sound.
+    fn rehear(&mut self) {
+        self.behind = !self.session.is_empty();
+        self.session.clear();
     }
 
-    /// The session ended early: its text is kept, and a new one starts.
+    /// The session dropped, and a new one hears what comes after it.
     fn keep(&mut self) {
-        self.kept = self.shown();
+        self.kept.clone_from(&self.shown);
         self.session.clear();
+        self.behind = false;
     }
 }
 

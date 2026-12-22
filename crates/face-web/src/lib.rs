@@ -168,12 +168,12 @@
 //!     face-->>page: what changed, as edits: at, cut, put<br/>Transcript::session, a word-level diff
 //!     Note over page: the edits go in where dictation began, at the caret, keeping Max's own edits<br/>applyEdits
 //!   end
-//!   Note over face,api: a session the endpoint drops is replaced, up to 3 times<br/>Transcript::keep holds the text so far
+//!   Note over face,api: a session the endpoint drops is replaced, up to 3 times, and the new one is sent the same sound again<br/>Press::restart
 //!   page->>face: Max stops<br/>stopDictation
 //!   Note over page: the microphone is released at once<br/>stopDictation: releaseMic
 //!   face->>api: no more audio<br/>CloseStream
-//!   api-->>face: the final text<br/>TranscriptEndpoint
-//!   face-->>page: final, and the page closes the socket<br/>finishDictation
+//!   api-->>face: the final text<br/>TranscriptText, then TranscriptStreamEnd
+//!   face-->>page: final, and whether the text is whole; the page says so if it isn't, and closes the socket<br/>Press::last, finishDictation
 //!   page->>brain: the text is saved as a draft, 600 ms after the last change<br/>Draft Text record: compose.js edit, save. A chat not yet started keeps it in the tab instead
 //! ```
 
