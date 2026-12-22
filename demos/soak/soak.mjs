@@ -548,14 +548,17 @@ async function panAway(S) {
 }
 
 // One drag of the map by dx, dy, from a point of the map's background
-// where it can go that far, then the glide's end.
+// where it can go that far. It rests before it lets go, so the map stays
+// where it was dragged: let go while moving, it coasts on, the further the
+// faster the machine sent the moves.
 async function drag(S, dx, dy) {
   const mouse = (type, x, y) => S("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
   const [x, y] = await evaluate(S, `(() => { const ok = (v, d, m) => v + d > 5 && v + d < m - 5; for (let y = 20; y < innerHeight - 20; y += 40) for (let x = 20; x < innerWidth - 20; x += 40) { const e = document.elementFromPoint(x, y); if (ok(x, ${dx}, innerWidth) && ok(y, ${dy}, innerHeight) && e && e.closest('#map') && !e.closest('.node, #panel, .offscreen, a, button')) return [x, y]; } return [innerWidth / 2, innerHeight / 2]; })()`);
   await mouse("mousePressed", x, y);
   for (let k = 1; k <= 10; k++) await mouse("mouseMoved", x + (k * dx) / 10, y + (k * dy) / 10);
+  await wait(300);
   await mouse("mouseReleased", x + dx, y + dy);
-  await wait(1500);
+  await wait(300);
 }
 
 // The map dragged until the streamers' nodes are as near the middle of the
