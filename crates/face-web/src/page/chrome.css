@@ -37,6 +37,7 @@
   /* Which build runs: a quiet line. */
   #corner .build { position: relative; color: var(--faint); white-space: nowrap; cursor: default; }
   #corner .build > .now { margin-left: .7em; }
+  #corner .build > .fault { display: inline-block; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; color: var(--maroon); font-weight: 600; }
   #corner .build .pop { white-space: normal; }
   #corner .build .pop td:first-child { white-space: nowrap; }
   #corner .build .pop td:last-child { color: var(--ink); overflow-wrap: break-word; }

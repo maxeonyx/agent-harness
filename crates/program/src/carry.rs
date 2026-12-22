@@ -258,7 +258,7 @@ Your instructions show what you watch as it is now, with what you did before as 
     };
     match carry.moved {
         Some(Moved::To(dir)) => framing.push_str(&format!(
-            " You now work in `{}`: your shell and file tools run there.",
+            " You now work in `{}`: that is where your tools work.",
             dir.display()
         )),
         Some(Moved::Not { dir, why }) => framing.push_str(&format!(

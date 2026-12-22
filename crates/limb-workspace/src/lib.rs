@@ -1,11 +1,12 @@
-//! The workspace tool set: a shell and file tools in any directory on the
-//! limb's machine, and the `config` set of Max's own instructions and skills
+//! The workspace tool set: file tools in any directory on the limb's
+//! machine, the `shell` set that is part of it, and the `config` set of Max's own instructions and skills
 //! ([`config`]).
 //!
 //! **Concept.** One [`Workspace`] per limb serves every working directory
-//! its agents have ([`harness_core::limb::Workdir`]). It runs the coding
-//! tools an engineer needs (`bash`, `read`, `write`, `edit`; see
-//! [`tools`]) as [`harness_core::call::Call`]s, each in its caller's
+//! its agents have ([`harness_core::limb::Workdir`]). It runs the file
+//! tools (`read`, `write`, `edit`) and the shell's `bash` (see [`tools`]),
+//! which are two sets, since a role may hold the files alone, and one
+//! [`Workspace`], since a command changes files. They run as [`harness_core::call::Call`]s, each in its caller's
 //! directory (the row's `dir`), and its files are resources of kind `file`,
 //! named by absolute canonical path, so two directories that nest see each
 //! other's writes: a read's result observes the version it returned, a
@@ -41,8 +42,8 @@
 //! ([`shell::yield_to_the_harness`]): Max's page never waits on a build.
 //!
 //! Access control is the definition and nothing else: the limb has no
-//! prompts and no checks on what a command may touch. A role either holds
-//! this set or does not.
+//! prompts and no checks on what a command may touch, or on where a file
+//! is. A role either holds a set or does not.
 //!
 //! **Vision.** No permission prompts; process trees owned by their call;
 //! interrupted calls whose outcome is unknown kept distinct from failed
@@ -67,6 +68,7 @@
 pub mod config;
 mod files;
 mod git;
+mod keyring;
 mod record;
 mod shell;
 mod tools;
@@ -86,7 +88,9 @@ use harness_core::call::{Call, Caller, Outcome, Owner};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, Digest, TaskId};
 pub use harness_core::limb::WORKSPACE;
-use harness_core::limb::{self, Branch, Instruction, LimbKey, LimbRow, Moved, Offer, Prepared};
+use harness_core::limb::{
+    self, Branch, Instruction, LimbKey, LimbRow, Moved, Offer, Prepared, SHELL,
+};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
 use harness_substrate::Time;
@@ -268,21 +272,11 @@ impl Stat {
 
 impl ToolSet for Workspace {
     fn describe(&self) -> limb::ToolSet {
-        let text = tools::USE.to_string();
-        limb::ToolSet {
-            sight: Default::default(),
-            name: WORKSPACE.into(),
-            instructions: vec![Instruction {
-                with: None,
-                fault: false,
-                observes: Observation {
-                    resource: self.inner.key(INSTRUCTIONS, WORKSPACE),
-                    version: Version::Is(Digest::of(text.as_bytes())),
-                },
-                text,
-            }],
-            tools: tools::tools(),
-        }
+        self.inner.set(WORKSPACE, tools::FILES, tools::files())
+    }
+
+    fn parts(&self) -> Vec<limb::ToolSet> {
+        vec![self.inner.set(SHELL, tools::SHELL, vec![tools::bash()])]
     }
 
     /// Make each new directory ready, on a thread of its own, and forget
@@ -603,6 +597,24 @@ impl Inner {
         }
     }
 
+    /// The set `name`, whose one instruction is `use_it`.
+    fn set(&self, name: &str, use_it: &str, tools: Vec<limb::Tool>) -> limb::ToolSet {
+        limb::ToolSet {
+            sight: Default::default(),
+            name: name.into(),
+            instructions: vec![Instruction {
+                with: None,
+                fault: false,
+                observes: Observation {
+                    resource: self.key(INSTRUCTIONS, name),
+                    version: Version::Is(Digest::of(use_it.as_bytes())),
+                },
+                text: use_it.into(),
+            }],
+            tools,
+        }
+    }
+
     /// The ready directories' roots.
     fn roots(&self) -> Vec<PathBuf> {
         lock(&self.dirs)
@@ -641,7 +653,8 @@ impl Inner {
             changed: None,
         };
         match resource.kind() {
-            INSTRUCTIONS if resource.name() == WORKSPACE => Some(text(tools::USE)),
+            INSTRUCTIONS if resource.name() == WORKSPACE => Some(text(tools::FILES)),
+            INSTRUCTIONS if resource.name() == SHELL => Some(text(tools::SHELL)),
             FILE | INSTRUCTIONS if resource.name().starts_with('/') => {
                 let path = canonical(Path::new(&resource.name()));
                 // A whole output is written once, then dropped for newer ones.

@@ -42,7 +42,7 @@
   .x::after { content: ""; grid-area: 1 / 1; width: var(--x, 14px); height: var(--x, 14px); background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M0 0 10 10M10 0 0 10' stroke='%23000' stroke-width='1.75' stroke-linecap='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") center / contain no-repeat; }
   .x:hover { color: var(--ink); }
   .x:hover::before { background: var(--hover); }
-  .bar .x { --plate: calc(18px - .5em); position: relative; z-index: 1; width: 44px; height: 56px; padding: 7px 7px 19px; margin: -7px calc(-7px - .1em) -19px -7px; }
+  .bar .x { --plate: calc(18px - .5em); touch-action: none; position: relative; z-index: 1; width: 44px; height: 56px; padding: 7px 7px 19px; margin: -7px calc(-7px - .1em) -19px -7px; }
   #panel > .mix { border-bottom: 1px solid var(--line); padding: .7em 1.1em .8em; font-size: 12.5px; color: var(--muted); }
   .mix .sum { display: flex; flex-wrap: wrap; gap: .2em 1.6em; }
   .mix .sum b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }

@@ -22,9 +22,22 @@ use crate::resource::Observation;
 use crate::role::{Role, RoleId};
 use crate::value::Bytes;
 
-/// The tool set of a shell and file tools in the agent's working
-/// directory. A role that holds it gives each of its agents a [`Workdir`].
+/// The tool set of file tools in the agent's working directory. A role that
+/// holds it gives each of its agents a [`Workdir`].
 pub const WORKSPACE: &str = "workspace";
+
+/// The tool set of a shell in the agent's working directory, beside its
+/// files. Apart from [`WORKSPACE`], so a role can work on files with no
+/// shell: "I don't always want to give agents Bash" (Max, 22 Dec 2026).
+pub const SHELL: &str = "shell";
+
+/// The offered set that a limb runs `set` in, if it is part of another's:
+/// a command changes files, so the shell and the file tools are one, which
+/// knows what each did. The limb describes both, opens the one, and names
+/// it in what it carries onto another build.
+pub fn part_of(set: &str) -> Option<&'static str> {
+    (set == SHELL).then_some(WORKSPACE)
+}
 
 /// The kind of tool set of a browser that agents drive with scripts. Its
 /// instances are profiles ([`kind`]): `browser` a headless browser of the
@@ -71,7 +84,8 @@ pub const MAX: &str = "max";
 /// infrastructure. It's not part of the agent model. We get a process onto
 /// a remote machine so that we can do stuff on the remote machine. What
 /// stuff? It varies." What a limb does is the tool sets it offers
-/// ([`Limb::offers`]): a shell and files in any directory ([`WORKSPACE`]),
+/// ([`Limb::offers`]): files in any directory ([`WORKSPACE`]) and a shell
+/// there ([`SHELL`]),
 /// Max's own instructions and skills, a browser, the brain's service to
 /// relaunch. A locked-down limb might offer only web fetches from its
 /// network location. Max's own Edge is reached by no limb of its own: a
@@ -168,7 +182,7 @@ impl Limb {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     /// The tool set's name, as roles name it: on a machine, `workspace`,
-    /// `config` (Max's own instructions and skills), `browser`; in
+    /// `shell`, `config` (Max's own instructions and skills), `browser`; in
     /// the brain, `meta`, `web`, `history`, `max`, `roles`. Or
     /// an instance of one of those kinds ([`kind`]): `browser:max`.
     pub set: String,
@@ -200,8 +214,8 @@ pub enum Host {
     Ssh { destination: String },
 }
 
-/// An agent's working directory: where its [`WORKSPACE`] tools run and its
-/// relative paths resolve, on one limb.
+/// An agent's working directory: where its [`WORKSPACE`] and [`SHELL`]
+/// tools run and its relative paths resolve, on one limb.
 ///
 /// **Concept.** Max (29 Oct): "An agent has a context and a working
 /// directory and a role." Given when the agent is created
