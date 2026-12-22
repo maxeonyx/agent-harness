@@ -92,21 +92,24 @@ pub fn runs(binding: &Binding, tool: &str, input: &[u8]) -> String {
         .to_owned()
 }
 
+/// Whether `path` is a label, as `call-1f0c` is of `call-`. A chat may be
+/// named `max-advocate`.
+pub(crate) fn labelled(mark: &str, path: &str) -> bool {
+    (path.strip_prefix(mark))
+        .is_some_and(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// The tool that opens what `path` names, unless that is a file.
 fn kind(tool: &str, path: &str) -> Option<&'static str> {
-    let labelled = |mark: &str| {
-        (path.strip_prefix(mark))
-            .is_some_and(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_hexdigit()))
-    };
     match (tool, path) {
         (READ, PAGE) => Some(PAGE_READ),
         (WRITE, PAGE) => Some(PAGE_WRITE),
         (EDIT, PAGE) => Some(PAGE_EDIT),
         (READ, _) if path.starts_with("skill:") => Some(SKILL),
-        (READ, _) if labelled("call-") => Some(OUTPUT),
+        (READ, _) if labelled("call-", path) => Some(OUTPUT),
         (READ, _) if path.starts_with("https://") || path.starts_with("http://") => Some(FETCH),
         (READ, _)
-            if labelled("max-")
+            if labelled("max-", path)
                 || path.starts_with("chat:")
                 || path.parse::<TaskId>().is_ok()
                 || path.parse::<EntryId>().is_ok() =>

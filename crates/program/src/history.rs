@@ -28,7 +28,7 @@ use harness_core::value::Bytes;
 use harness_core::words::{Place, Saying};
 use serde_json::{Value, json};
 
-use crate::open::opener;
+use crate::open::{labelled, opener};
 use crate::render::{blocks, label, text};
 
 /// The tool set's name, as roles hold it.
@@ -393,7 +393,7 @@ pub fn find(
 pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<Bytes, String> {
     serde_json::from_slice::<Value>(input).map_err(|e| format!("invalid input: {e}"))?;
     let at = labels(input);
-    if at.iter().any(|at| at.starts_with("max-")) {
+    if at.iter().any(|at| labelled("max-", at)) {
         return his(state, read, local, &at);
     }
     let [at] = &at[..] else {
