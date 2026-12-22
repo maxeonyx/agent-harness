@@ -2,7 +2,8 @@
 # The build store: every release build of the harness on this machine, once
 # per commit, in ~/.local/share/agent-harness/builds/COMMIT/ (COMMIT is 12
 # hex digits): bin/ (harness-brain, harness-limb, act and the other
-# executables) and roles/, read-only and never overwritten.
+# executables), roles/ and dev/, whose scripts the timers beside a brain run
+# (dev/follow, dev/uptime-probe), read-only and never overwritten.
 #
 #   dev/build COMMIT       puts COMMIT's build in the store; prints its directory
 #   dev/build --here       builds the clone it runs in, uncommitted work and all,
@@ -184,7 +185,7 @@ local_build() { # sha staging
     mkdir -p "$2/bin"
     # shellcheck disable=SC2086 # one executable path per line
     cp $exes "$2/bin/"
-    git -C "$builder" archive "$1" roles | tar -x -C "$2"
+    git -C "$builder" archive "$1" roles dev | tar -x -C "$2"
 }
 
 # Delete the builds nothing needs, and stagings whose process has ended.

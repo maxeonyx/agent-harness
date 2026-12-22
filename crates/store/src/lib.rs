@@ -82,9 +82,7 @@
 //! file (a face reading value bytes, the `sqlite3` shell) never blocks the
 //! writer. Two others may write, each holding the lock for no more than a
 //! row: the login, where a brain keeps it in its own file, and a relaunch's
-//! rehearsal, which opens the live brain's file with [`Store::open`], to
-//! see that the tables are there, then only reads as it copies it
-//! ([`Store::copy_to`]).
+//! rehearsal, which names the seed the next build left ([`Store::name`]).
 //!
 //! [`Storage::commit`] outwaits what passes: a full disk, whichever of the
 //! database's files finds it so, or another process holding the lock. A replica can do nothing it cannot
@@ -269,6 +267,26 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a seed of `fold` is named.
+    pub fn seeded(&self, fold: &str) -> Result<bool, Error> {
+        Ok(self.newest_row(fold)?.is_some())
+    }
+
+    /// The record and file of the newest seed of `fold`.
+    fn newest_row(&self, fold: &str) -> Result<Option<(u64, ValueId)>, Error> {
+        // A file only ever opened read-only by builds with seeds has none.
+        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
+        if (self.db.query_row(table, [], |_| Ok(())).optional()?).is_none() {
+            return Ok(None);
+        }
+        let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
+        (self.db)
+            .query_row(newest, [fold], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+            .map(|(n, id)| Ok((n, digest(id)?)))
+            .transpose()
+    }
+
     /// Every seed's file, as its row names it.
     pub fn named(&self) -> Result<BTreeSet<ValueId>, Error> {
         let mut select = self.db.prepare("SELECT digest FROM seed")?;
@@ -283,13 +301,6 @@ impl Store {
     /// The replica whose records this is.
     pub fn replica(&self) -> ReplicaId {
         self.replica
-    }
-
-    /// Copy the store as it is now to a new file at `path`: one consistent
-    /// snapshot, while the writer goes on.
-    pub fn copy_to(&self, path: &Path) -> Result<(), Error> {
-        self.db.execute("VACUUM INTO ?", [path.to_string_lossy()])?;
-        Ok(())
     }
 
     /// The bytes named `id`, if they are stored.
@@ -491,25 +502,9 @@ impl Store {
 
 impl Seeds<Harness> for Store {
     fn newest(&self, fold: &str) -> Result<Option<Seed>, Error> {
-        // A file only ever opened read-only by builds with seeds has none.
-        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
-        if self
-            .db
-            .query_row(table, [], |_| Ok(()))
-            .optional()?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
-        let Some((n, id)) = self
-            .db
-            .query_row(newest, [fold], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?
-        else {
+        let Some((n, id)) = self.newest_row(fold)? else {
             return Ok(None);
         };
-        let id = digest(id)?;
         let bytes = self.shelf().read(id)?;
         Ok(bytes.map(|bytes| Seed { n, bytes }))
     }

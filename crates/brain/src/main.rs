@@ -220,6 +220,7 @@ use std::net::TcpListener;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -301,17 +302,16 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    the one beside this executable: a rehearsal's scratch
                    brain meeting the running build's limb
   --refold         fold every record of DB, and check that opening from the
-                   newest seed of its fold gives the same, as a rehearsal
-                   does (`--check`); otherwise it opens from that seed and
-                   folds only the records after it
+                   newest seed of its fold gives the same; otherwise it opens
+                   from that seed and folds only the records after it
   --seed-every N   keep a seed of the state every N of its records (5000),
                    for a demo to see one sooner
   --candidate      open DB only once the gate has passed on it, writing
                    nothing before: then point the installed link (`build`
                    beside DB) at this build, and launch; otherwise exit 1
-  --check DB       run the gate on DB, a copy of a brain's database: fold
-                   it from scratch and from a seed and compare, decide
-                   without acting (loading the role files and the skills
+  --check DB       run the gate on a brain's database, only reading it, so
+                   a brain may run on it: open it as a start would, or as
+                   --refold says, decide without acting (loading the role files and the skills
                    they offer, each refusal naming its file and line), have
                    the provider count each
                    live session's next request, stream one short response
@@ -326,6 +326,11 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    asks the provider nothing, so it needs no network
   --serve          with --check, once it passes, keep serving read-only
                    until SIGTERM, saying `gate: passed; serving`
+  --keep-seed      with --check, when DB has no seed of this build's fold:
+                   --refold, and once it passes write what it folded beside
+                   DB as a seed's file, printing `seed: RECORD DIGEST FOLD`.
+                   It is a seed once DB names it, which a rehearsal has the
+                   running build do
   --audit DB       whether the state of the brain serving DB has drifted from
                    its records: fold them all, and from its newest seed,
                    and compare. It only reads, at the lowest priority, while
@@ -466,6 +471,7 @@ fn run() -> Result<(), Failed> {
     let mut keep_serving = false;
     let mut pathways = None;
     let mut how = Open::Seeded;
+    let mut keep_seed = false;
     let mut seed_every = seeding::EVERY;
     let mut sets = Vec::new();
     let mut cap = Cap::default();
@@ -503,6 +509,7 @@ fn run() -> Result<(), Failed> {
             "--serve" => keep_serving = true,
             "--pathways" => pathways = Some(gate_pathways(&value()?)?),
             "--refold" => how = Open::Refold,
+            "--keep-seed" => keep_seed = true,
             "--seed-every" => {
                 seed_every = value()?.parse().map_err(|e| format!("--seed-every: {e}"))?
             }
@@ -652,10 +659,16 @@ fn run() -> Result<(), Failed> {
         None => gate::Listen::Port(port),
     };
     if check.is_some() {
-        gate::gate(
+        let fold = brain::own_fold().to_string();
+        let seeded = (Store::read(&db).and_then(|store| store.seeded(&fold)))
+            .map_err(|e| format!("the database opens: {e}"))?;
+        if keep_seed && !seeded {
+            how = Open::Refold;
+        }
+        let gate::Passed { decider, .. } = gate::gate(
             &db,
             &pathways,
-            Open::Refold,
+            how,
             &client,
             roles.as_deref(),
             &sets,
@@ -665,6 +678,16 @@ fn run() -> Result<(), Failed> {
             passed,
             serve,
         )?;
+        if keep_seed && decider.seeded().is_none() {
+            let state = decider.snapshot();
+            let kept =
+                (decider.storage().shelf())
+                    .write(state.n(), &AtomicBool::new(false), |to| state.write(to));
+            match kept {
+                Ok(kept) => outln!("seed: {} {} {fold}", kept.n, kept.id.0),
+                Err(why) => errln!("harness-brain: kept no seed of what it folded: {why}"),
+            }
+        }
         if !keep_serving {
             return Ok(());
         }
@@ -698,7 +721,7 @@ fn run() -> Result<(), Failed> {
         None => {
             let gate::Passed { decider, opening } = gate::gate(
                 &db,
-                &Pathway::GATE,
+                &Pathway::OPENING,
                 how,
                 &client,
                 roles.as_deref(),

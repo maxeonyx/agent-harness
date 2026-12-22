@@ -31,7 +31,7 @@ pub struct Shelf {
 pub struct Written {
     /// The record it is the state as of.
     pub n: u64,
-    pub(crate) id: ValueId,
+    pub id: ValueId,
 }
 
 impl Shelf {
