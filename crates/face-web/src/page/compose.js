@@ -326,7 +326,12 @@ export async function editMessage(session, at, text, files) {
 // What the model reads: images and PDFs as themselves, any other file as
 // its text, named.
 const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const base64 = (f) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.readAsDataURL(f); });
+const base64 = (f) => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(",")[1]);
+  r.onerror = () => no(r.error);
+  r.readAsDataURL(f);
+});
 async function blockOf(f) {
   const name = f.name || "pasted";
   if (IMAGES.includes(f.type)) return { type: "image", source: { type: "base64", media_type: f.type, data: await base64(f) } };
