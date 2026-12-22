@@ -23,7 +23,6 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Which invariants need a decider.** No analysis yet of which refusals need one replica to decide and which can merge (`substrate/src/decider.rs:22-25`); `core/src/lib.rs` still calls the brain "the one decider".
 - **`cold` duplicates fold state** (`brain/src/brain.rs:146,934,969`).
 - **Credentials in the domain's database,** replicated only within a brain, perhaps encrypted by the OS keychain (Max, 2026-08). On 28 Oct he chose the database over a token file for the harness's own login, "so that it can sync across machines, ideally", with encryption from "some kind of keychain or SSH agent" in the future. Today the login is a `login` table in the machine's own database (`$XDG_DATA_HOME/agent-harness/login.sqlite`), unencrypted and not replicated: every brain on the machine that names no other `--login` reads it there (`provider/src/login.rs`).
-- **Any 400 from a refresh signs the harness out** (`provider/src/login.rs`, `post`: `rejected` is 400 or 401), including `invalid_scope`, which is the harness's own mistake and leaves the refresh token good. Only `invalid_grant` (and 401) says the refresh token is dead; anything else could keep the tokens and fail, as a network error does. Kept for now because signed out is the state the page offers a way out of.
 
 ## Tasks (S2)
 
