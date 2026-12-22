@@ -48,10 +48,11 @@
 //! no record waits for a seed's writer, and a seed costs the records one
 //! more commit of a row.
 //!
-//! The newest seed is kept of the fold that runs, and of the fold of the
-//! build that going back would start, if that is another. The files are the only thing to delete
+//! The newest seed is kept of the fold that runs, of the fold of the build
+//! that going back would start, if that is another, and, until the next
+//! start, of the fold that a relaunch rehearsed. The files are the only thing to delete
 //! for a brain gone back for good to a build from before them, which leaves
-//! them where they are: up to two seeds, 800 MB on a long-lived brain, in
+//! them where they are: up to three seeds, 1.4 GB on a long-lived brain, in
 //! `DB-seeds/`.
 //!
 //! `build` is the code that folded it, by its
@@ -242,9 +243,9 @@ impl Store {
     }
 
     /// Make `written` the seed of the code `fold`, in place of every seed but
-    /// the newest of `fold` and of `back`, what the build that going back
-    /// would start keys its seeds by, or, with none, of one other. Their
-    /// files are for [`Shelf::sweep`].
+    /// the newest of `fold`, of `back`, what the build that going back would
+    /// start keys its seeds by, and of the others, which may be what the next
+    /// build's rehearsal left. Their files are for [`Shelf::sweep`].
     pub fn name(&self, written: &Written, fold: &str, back: Option<&str>) -> Result<(), Error> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         tx.execute(
@@ -256,8 +257,9 @@ impl Store {
         Ok(())
     }
 
-    /// Delete every seed [`Store::name`] would, and those whose bytes a
-    /// build from before the files kept in the database. Deleting one of
+    /// Delete every seed but the newest of `fold` and of `back`, or, with no
+    /// `back`, of one other, and those whose bytes a build from before the
+    /// files kept in the database. Deleting one of
     /// those takes as long as it is big, so this is for before the brain
     /// serves.
     pub fn tidy(&self, fold: &str, back: Option<&str>) -> Result<(), Error> {
@@ -343,12 +345,14 @@ impl Store {
 }
 
 /// Delete the rows of the seeds that [`Store::name`] says are replaced,
-/// leaving one that holds a seed's bytes unless `whole`.
+/// leaving one that holds a seed's bytes, or, if `whole`, those that
+/// [`Store::tidy`] does.
 fn retain(tx: &Transaction, fold: &str, back: Option<&str>, whole: bool) -> Result<(), Error> {
     tx.execute(
         "DELETE FROM seed WHERE (length(state) = 0 OR ?3) \
          AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?1) \
-         AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?2 OR (?2 IS NULL AND build != ?1))",
+         AND n IS NOT (SELECT max(n) FROM seed WHERE build = ?2 OR (?2 IS NULL AND build != ?1)) \
+         AND (?3 OR n IS NOT (SELECT max(n) FROM seed WHERE build != ?1 AND build IS NOT ?2))",
         params![fold, back, whole],
     )?;
     Ok(())

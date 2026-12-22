@@ -22,6 +22,7 @@
 # once for each:
 # - a relaunch that didn't open;
 # - main's slow checks or its build failing, until they pass again;
+# - the brain's state differing from its records, looked at daily;
 # - its own ticks failing for an hour, as with GitHub down.
 #
 # Each relaunch adds a JSON line to
@@ -74,6 +75,19 @@ checks() {
     wake "red $jobs since $green" "main's $jobs job failed on $commit: $url. Fix it with a push, or revert what broke it. The last commit to pass was ${green:0:12}."
 }
 
+# Once a day, from 3 am, whether the brain's state is still what its records
+# give, since a build that folds alike opens from it.
+audit() {
+    local day
+    day=$(TZ=Pacific/Auckland date +%F)
+    [[ $(TZ=Pacific/Auckland date +%-H) -ge 3 && $(cat "$state/audited" 2>/dev/null) != "$day" ]] || return 0
+    echo "$day" >"$state/audited"
+    local said
+    said=$(timeout 3600 "$data/build/bin/harness-brain" --audit "$data/brain.sqlite" 2>&1) || true
+    echo "$said"
+    [[ $said != *"not equal: "* ]] || wake "drift $day" "the state of $name has drifted from its records. To throw it away, move its seeds aside and restart it (harness-brain --help, --audit). $said"
+}
+
 tick() {
     systemctl --user -q is-active "$unit" || { echo "$unit is not running"; return 0; }
     flock -n "$data/relaunch.lock" true || { echo "a relaunch of $name is under way"; return 0; }
@@ -86,7 +100,7 @@ tick() {
     # the first that is built.
     local lacks built commit
     lacks=$(gh api --paginate "repos/$repo/compare/${running%+dirty}...main?per_page=100" --jq '.commits[].sha[0:12]' | tac)
-    [[ -n $lacks ]] || { echo "$name runs $running, which has all of main"; return 0; }
+    [[ -n $lacks ]] || { echo "$name runs $running, which has all of main"; audit; return 0; }
     built=$(gh api "repos/$repo/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.expired | not) | .name | select(startswith("harness-")) | .[8:]')
     commit=$(grep -Fxf <(echo "$built") <<<"$lacks" | head -n 1) ||
         { echo "$name runs $running; none of the $(wc -l <<<"$lacks") commits after it is built yet"; return 0; }

@@ -378,7 +378,7 @@ fn prepare(
             Start::FLAG
         ));
     }
-    let Rehearsed { skipped, seed } = rehearse(&next, &help, &old, say)?;
+    let skipped = rehearse(&next, &help, &old, say)?;
     let one_way = match skipped.split_first() {
         None => String::new(),
         Some((first, rest)) => {
@@ -404,19 +404,7 @@ fn prepare(
             )
         }
     };
-    if let Some(seed) = seed {
-        adopt(&old, &seed, say);
-    }
     Ok((lock, old, next, one_way))
-}
-
-/// What a rehearsal that passed leaves.
-struct Rehearsed {
-    /// What the running build could not read of what the new one wrote.
-    skipped: Vec<String>,
-    /// The state the new build folded from every record, if the database
-    /// had no seed of its fold.
-    seed: Option<Folded>,
 }
 
 /// A state a build folded, in its file beside the database.
@@ -439,7 +427,8 @@ impl Folded {
     }
 }
 
-/// Name what the new build folded a seed, beside `old`'s own, so that its
+/// Name what the new build folded a seed, beside `old`'s own, as soon as it
+/// is whole, since `old` deletes files that no seed names, so that its
 /// candidate folds only the records since. Without it the candidate folds
 /// every record: it costs time, not the relaunch, so it is only said.
 fn adopt(old: &Running, seed: &Folded, say: &dyn Fn(&str)) {
@@ -457,7 +446,8 @@ fn adopt(old: &Running, seed: &Folded, say: &dyn Fn(&str)) {
 }
 
 /// Prove the new build's command line `next` beside the running brain
-/// without touching it, in `NAME/rehearsal/`: what it leaves, or why it failed, as
+/// without touching it, in `NAME/rehearsal/`: what the running build could
+/// not read of what the new one wrote, or why it failed, as
 /// `{pathway}: {why}` in the words of the program that failed. The
 /// directory is deleted once the build passes; when it fails it is kept,
 /// with the logs its words name, until the next rehearsal. A pathway the new build predates, by its `--help`
@@ -468,7 +458,7 @@ fn rehearse(
     help: &str,
     running: &Running,
     say: &dyn Fn(&str),
-) -> Result<Rehearsed, String> {
+) -> Result<Vec<String>, String> {
     let build = &build_of(next);
     let dir = running.data().join("rehearsal");
     remove(&dir);
@@ -523,13 +513,13 @@ fn rehearse_in(
     moves: bool,
     seeds: bool,
     say: &dyn Fn(&str),
-) -> Result<Rehearsed, String> {
+) -> Result<Vec<String>, String> {
     let build = &build_of(next);
     let commit = name(build);
     let next_login = flag(next, "--login");
     let login: Vec<&str> = next_login.map(|l| vec!["--login", l]).unwrap_or_default();
     let page = checks(Pathway::Page);
-    let said = check(dir, next, &running.db, page, seeds, say)?;
+    let said = check(dir, next, running, page, seeds, say)?;
     // Both builds read the new build's login alike.
     if checks(Pathway::SignIn) {
         let theirs = said.lines().find_map(|l| l.strip_prefix("signed in: "));
@@ -580,20 +570,17 @@ fn rehearse_in(
         done.map_err(|why| format!("{pathway}: {commit}'s scratch brain {why}"))?;
         skipped.extend(readback(&at.join("scratch.sqlite"))?);
     }
-    Ok(Rehearsed {
-        skipped,
-        seed: said.lines().find_map(Folded::said),
-    })
+    Ok(skipped)
 }
 
-/// Run the gate of the command line `next` on the live database `db`, which
-/// it only reads, with its flags but its database and port, leaving the
-/// state it folded beside it if it `seeds`, then, with `page`, open the page it serves read-only in headless Chrome ([`look`]), and stop it: what it printed,
+/// Run the gate of the command line `next` on `running`'s live database,
+/// which it only reads, with its flags but its database and port, taking the
+/// state it folded as a seed if it `seeds` ([`adopt`]), then, with `page`, open the page it serves read-only in headless Chrome ([`look`]), and stop it: what it printed,
 /// or why it failed. Its stderr, its log, is kept in `dir`.
 fn check(
     dir: &Path,
     next: &[String],
-    db: &Path,
+    running: &Running,
     page: bool,
     seeds: bool,
     say: &dyn Fn(&str),
@@ -613,7 +600,7 @@ fn check(
     let errors = dir.join("check.log");
     let mut child = Command::new(&next[0])
         .arg("--check")
-        .arg(db)
+        .arg(&running.db)
         .args(page.then_some("--serve"))
         .args(seeds.then_some("--keep-seed"))
         .args(flags)
@@ -631,6 +618,9 @@ fn check(
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             said.push_str(&line);
             said.push('\n');
+            if let Some(seed) = Folded::said(&line) {
+                adopt(running, &seed, say);
+            }
             if line.starts_with("gate: passed;") {
                 serving = true;
                 break;
