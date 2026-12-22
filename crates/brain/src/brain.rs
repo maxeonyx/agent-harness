@@ -1012,7 +1012,13 @@ impl Brain {
                         moved: task.moving.as_ref().map(|w| carry::Moved::To(&w.dir)),
                     };
                     let onto = Onto::Fresh(Box::new(start));
-                    self.compacted(&task, packed, onto, values, None);
+                    if !self.compacted(&task, packed, onto, values, None) {
+                        // Otherwise the next send would start it again.
+                        self.fail_task(
+                            id,
+                            "its new root on filling its context was refused, a bug in the brain",
+                        );
+                    }
                 }
                 return;
             }

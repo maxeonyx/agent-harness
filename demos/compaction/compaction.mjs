@@ -92,9 +92,10 @@ check("compacting again with no work between is refused", (await context(loop)).
 const woken = drive("chat", "chat", dir, "Watch the deploy.\nsay What for?");
 drive("settle", woken);
 say(woken, `Tell me when it's out, and only then.
-${tool("background", { name: "deploy", tool: "bash", input: { command: "sleep 6; printf 'DEPLOYED\\n%s\\n' '" + tool("compact_and_continue", { carry: "say Packed after the result." }) + "'" } })}
+${tool("background", { name: "deploy", tool: "bash", input: { command: "sleep 6; echo deployed" } })}
 ${tool("page_write", { body: "# Deploy\n\nWaiting." })}
-${tool("present")}`);
+${tool("present")}
+${tool("compact_and_continue", { carry: "say Packed after the result." })}`);
 const heard = async (text) => {
   for (let i = 0; i < 60; i++) {
     const now = await context(woken);
