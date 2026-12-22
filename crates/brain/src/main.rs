@@ -209,6 +209,7 @@ macro_rules! errln {
 }
 
 mod brain;
+mod fetches;
 mod gate;
 mod handover;
 mod link;
@@ -260,6 +261,7 @@ const SOURCE: &str = env!("HARNESS_SOURCE");
 const USAGE: &str = "\
 usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [--roles DIR] [--browser SET=REACH]... [--offer SET=CONFIG]... [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
        harness-brain --check DB [--pathways LIST] [--serve] [--login DB] [--roles DIR] [--port PORT] [--cap FIVE_HOUR/WEEK]
+       harness-brain --fetch ADDRESS
        harness-brain --version
 
   --db DB          the database; a new one is made if none is there
@@ -340,6 +342,8 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    brain's own build: another fold's has no seed to compare.
                    To throw a wrong state away, stop the brain, move DB-seeds
                    away and start it: it folds every record
+  --fetch ADDRESS  read one page of the public web and print it as JSON, or
+                   why it can't be: what a brain runs for a `read` of one
   --fold           print its fold ID, which its seeds are keyed by
   --version        print the commit it was built from
   --help           print this
@@ -355,6 +359,11 @@ Max starts a chat as he does at a tab: at the page, or from a script with
 ";
 
 fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    if let (Some(fetches::FETCH), Some(address)) = (args.next().as_deref(), args.next()) {
+        outln!("{}", harness_fetch::answer(&address));
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failed(lines)) => {

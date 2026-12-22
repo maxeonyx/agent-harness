@@ -67,7 +67,7 @@ use serde_json::{Value, json};
 
 use crate::Model;
 use crate::contract::refusal;
-use crate::http::{Body, Response};
+use harness_http::{Body, Response};
 
 /// The scripted model's id: what a role file, a tuning or `--model` names.
 pub const SCRIPTED: &str = "scripted";

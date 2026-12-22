@@ -183,7 +183,6 @@ What the page, the face and the link cost: [fast-page.md](fast-page.md) has the 
 - **Dictation recognition hints.** The speech endpoint takes `x-config-keyterms` (comma-separated, at most 1024 characters), which could carry project words like "limb" and "brain". Only `linear16` audio returned text.
 - **An image the harness can't decode is sent as is:** a `read` of a `.png` that is a PNG header and random bytes was refused, `400: messages.1.content.1.image.source.base64.data: At least one of the image dimensions exceed max allowed size: 8000 pixels`, failing the task (`provider/src/image.rs`).
 - **An image over 10 MB of base64 is still sent as is,** and the API refuses it: `provider/src/image.rs` shrinks by dimensions only.
-- **The provider's web fetch tool.** `web_fetch` is the provider's server tool (`program/src/web.rs`, `provider/src/server_tool.rs`); once it left an unanswered tool use in a stored context (fixed in #183). Max (31 Oct): "I don't think we should be using the providers fetch tool. We should be providing our own web fetch tool, most likely? Although if it's working it's working." It takes only a URL already in a user message or an earlier search or fetch result, so an agent can't follow a link it read any other way: 7 of its 8 calls from 8 to 22 Dec 2026 failed on that.
 - **Agent-run tuning.** Tunables as settings with recorded outcomes, so a background agent could tune them by A/B test, compaction instructions included (Max, 2026-08).
 
 ## Docs and dev

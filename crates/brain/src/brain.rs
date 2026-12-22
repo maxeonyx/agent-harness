@@ -36,6 +36,7 @@ use harness_core::task::{
 };
 use harness_core::value::Bytes;
 use harness_face_web::{Feed, Folded, Running, Storing};
+use harness_fetch::{Fetch, Page};
 use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Said};
 
 use crate::gate::Passed;
@@ -81,6 +82,8 @@ pub enum Event {
     Tab(Box<Record>),
     /// What the program of a `run` call said.
     Program(CallId, programs::Said),
+    /// The page a `read` of a web address asked for, or why there is none.
+    Fetched(CallId, Result<Page, String>),
 }
 
 /// The loop's inbox, made before the brain so a face can hold its sender.
@@ -148,10 +151,12 @@ pub struct Brain {
     inbox: Receiver<Event>,
     /// The programs running here, by their `run` call.
     pub(crate) programs: HashMap<CallId, programs::Running>,
+    /// The pages being fetched here, by the call that asked.
+    pub(crate) fetches: HashMap<CallId, Fetch>,
     /// Each request's streamed events, for the face.
     feed: Feed,
     /// The limb the brain is, which runs the calls of its own tool sets.
-    brain: LimbId,
+    pub(crate) brain: LimbId,
     /// What its roles' models resolve against.
     models: roles::Models,
     /// The links to limbs this brain is making or has, by id, until their
@@ -305,6 +310,7 @@ impl Brain {
             events,
             inbox,
             programs: HashMap::new(),
+            fetches: HashMap::new(),
             feed,
             brain,
             models,
@@ -375,6 +381,7 @@ impl Brain {
             self.work();
             self.ring();
             self.run_programs();
+            self.run_fetches();
             self.wake();
             self.check_limit();
             self.report();
@@ -1251,8 +1258,9 @@ impl Brain {
                 history::FIND | history::CONTEXT | meta::OUTPUT => self.history(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 meta::WAKE => self.set_wake(id, &call),
-                // Its program is started from the record ([`Brain::run_programs`]).
-                RUN => self.fact(Fact::Call(id, CallEvent::Dispatched)),
+                // Started from the record ([`Brain::run_programs`],
+                // [`Brain::run_fetches`]).
+                RUN | web::FETCH => self.fact(Fact::Call(id, CallEvent::Dispatched)),
                 _ => self.meta(id, &call),
             };
         }
@@ -2158,7 +2166,7 @@ comes to you as a message. `stop` it to close it.",
     }
 
     /// Settle a call the brain answers itself as failed, saying why.
-    fn fail_call(&mut self, id: CallId, said: &str) {
+    pub(crate) fn fail_call(&mut self, id: CallId, said: &str) {
         let (model, failed) = render::failed(said);
         self.append(Batch {
             values: vec![model],
@@ -2174,6 +2182,7 @@ comes to you as a message. `stop` it to close it.",
             Event::Finished(request, finished) => self.finished(request, finished),
             Event::Usage(call, reading) => self.read(call, reading),
             Event::Program(run, said) => self.program_said(run, said),
+            Event::Fetched(call, page) => self.fetched(call, page),
             Event::Signal(signal) => self.signal(signal),
             Event::Roles(read) => self.roles(read),
             Event::Tab(record) => {
@@ -2199,7 +2208,7 @@ comes to you as a message. `stop` it to close it.",
     // The brain's records.
 
     /// Say one of the brain's own facts that names no value.
-    fn fact(&mut self, fact: Fact) {
+    pub(crate) fn fact(&mut self, fact: Fact) {
         self.append(Batch {
             values: Vec::new(),
             facts: vec![fact],
@@ -2637,7 +2646,12 @@ fn settle(id: CallId, said: Result<Bytes, String>, batch: &mut Batch) {
 }
 
 /// [`settle`], giving the program that made the call `value`.
-fn settled(id: CallId, said: Result<Bytes, String>, value: Option<Bytes>, batch: &mut Batch) {
+pub(crate) fn settled(
+    id: CallId,
+    said: Result<Bytes, String>,
+    value: Option<Bytes>,
+    batch: &mut Batch,
+) {
     let (model, outcome) = match said {
         Ok(model) => {
             let output = Output {
