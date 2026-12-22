@@ -352,14 +352,14 @@ impl Client {
             };
             let parsed: serde_json::Value = match serde_json::from_str(&data) {
                 Ok(v) => v,
-                Err(e) => break failed(Some(status), format!("bad event data: {e}"), None),
+                Err(e) => break unreadable(format!("bad event data: {e}")),
             };
             if name == "error" {
                 let message = parsed["error"]["message"].as_str().unwrap_or(&data);
                 break failed(Some(status), message.to_owned(), None);
             }
             if let Err(message) = assembly.apply(&name, &parsed) {
-                break failed(Some(status), message, None);
+                break unreadable(message);
             }
             if name == "message_start" {
                 on(Progress::FirstByte);
@@ -368,17 +368,19 @@ impl Client {
                 on(Progress::Text(chunk.to_owned()));
             }
             if name == "message_stop" {
-                let response = assembly.content().and_then(|content| {
-                    Ok((content, assembly.stop.clone().ok_or("no stop_reason")?))
+                let response = assembly.content().and_then(|(content, dropped)| {
+                    let stop = assembly.stop.clone().ok_or("no stop_reason")?;
+                    Ok((content, stop, dropped))
                 });
-                let (content, stop) = match response {
+                let (content, stop, dropped) = match response {
                     Ok(response) => response,
-                    Err(message) => break failed(Some(status), message, None),
+                    Err(message) => break unreadable(message),
                 };
                 return Ok(Finished {
                     ending: Ending::Responded {
                         content: ValueId::of(&content),
                         stop,
+                        dropped,
                     },
                     value: Some(content),
                     usage: assembly.usage(),
@@ -461,6 +463,17 @@ fn failed(status: Option<u16>, message: String, retry: Option<Timestamp>) -> End
         status,
         message,
         retry,
+        unreadable: false,
+    }
+}
+
+/// A 200's stream this build could not read into a response.
+fn unreadable(message: String) -> Ending {
+    Ending::Failed {
+        status: Some(200),
+        message,
+        retry: None,
+        unreadable: true,
     }
 }
 
@@ -477,8 +490,9 @@ fn next_event(
     let (mut name, mut data) = (String::new(), String::new());
     loop {
         let line = match lines.next() {
-            None if data.is_empty() => return None,
-            None => String::new(),
+            // An event is whole at its blank line: one the stream ends
+            // inside was cut in transit, not sent so.
+            None => return None,
             Some(Err(e)) => return Some(Err(e)),
             Some(Ok(line)) => line,
         };

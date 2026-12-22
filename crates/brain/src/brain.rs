@@ -1151,6 +1151,7 @@ impl Brain {
                     status: None,
                     message: e.to_string(),
                     retry: None,
+                    unreadable: false,
                 },
             },
             value: None,

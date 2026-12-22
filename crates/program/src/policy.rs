@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use harness_core::build::blames_build;
 use harness_core::context::{Entry, EntryId};
 use harness_core::id::Timestamp;
 use harness_core::model_call::Ending;
@@ -31,8 +30,8 @@ pub fn offer_at(window: u64) -> u64 {
 /// [`backoff_ms`] between them, the last is sent about 15 minutes after the
 /// first failed: a provider outage of minutes (503s for 23 s, twice, on
 /// 13 Nov) is ridden out, and one that lasts longer fails the task. A
-/// request the provider refuses for good fails it at once instead
-/// ([`harness_core::build::blames_build`]).
+/// request that would fail the same way again fails it at once instead
+/// ([`Ending::recurs`]).
 pub const GIVE_UP: u32 = 20;
 
 /// How long to wait before resending after `failures` failures in a row:
@@ -66,6 +65,7 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
         status,
         message,
         retry,
+        unreadable,
     } = &last.ending
     else {
         return Some(Resend::At(backoff));
@@ -74,7 +74,11 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
         Some(s) => format!("{s}: {message}"),
         None => message.clone(),
     };
-    Some(if status.is_some_and(blames_build) {
+    Some(if *unreadable {
+        Resend::Fail(format!(
+            "this build could not read the provider's response, {said}"
+        ))
+    } else if last.ending.recurs() {
         Resend::Fail(format!("the provider rejected the request, {said}"))
     } else if failures >= GIVE_UP {
         Resend::Fail(format!(

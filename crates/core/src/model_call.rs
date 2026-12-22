@@ -176,13 +176,28 @@ impl ModelCallEvent {
                 usage: _,
                 quota: _,
             } => match ending {
-                Ending::Responded { content, stop: _ } => out.push(*content),
+                Ending::Responded { content, .. } => out.push(*content),
                 Ending::Cut { partial } => out.extend(*partial),
                 Ending::Failed { .. }
                 | Ending::Limited { .. }
                 | Ending::SignedOut
                 | Ending::Lost => {}
             },
+        }
+    }
+}
+
+impl Ending {
+    /// Whether sending the same request again would fail the same way: a
+    /// refusal the request is to blame for ([`crate::build::blames_build`]),
+    /// or a response this build could not read. Such a request is never
+    /// resent unchanged; its task fails at once, in the failure's words.
+    pub fn recurs(&self) -> bool {
+        match self {
+            Ending::Failed {
+                status, unreadable, ..
+            } => *unreadable || status.is_some_and(crate::build::blames_build),
+            _ => false,
         }
     }
 }
@@ -195,14 +210,30 @@ pub enum Ending {
     /// made for its task while the request was in flight, in the order they
     /// were made (in the same batch as this, so a crash mid-stream leaves no
     /// effect of a response the model never finished).
-    Responded { content: ValueId, stop: Stop },
+    ///
+    /// A response the output limit ([`Stop::MaxTokens`]) cut partway
+    /// through a tool use's input is still a response: `content` keeps the
+    /// blocks before it, and the cut use, which was never whole, is left
+    /// out and never run. `dropped` names its tool, so the next request can
+    /// tell the model what did not happen.
+    Responded {
+        content: ValueId,
+        stop: Stop,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dropped: Option<String>,
+    },
     /// The provider refused or failed this request. `retry` when it said
     /// when; that is about this request, and how long to wait before sending
-    /// its task's next one is the brain's policy.
+    /// its task's next one is the brain's policy. `unreadable` when the
+    /// provider answered (a 200) with a stream this build could not read
+    /// into a response: resent unchanged it would fail the same way
+    /// ([`Ending::recurs`]).
     Failed {
         status: Option<u16>,
         message: String,
         retry: Option<Timestamp>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unreadable: bool,
     },
     /// The subscription's limit refused it: every task on the account waits
     /// until `until`, or until a reading of the plan's usage shows room
@@ -236,7 +267,8 @@ pub enum Ending {
 pub enum Stop {
     EndTurn,
     ToolUse,
-    /// The output limit; hidden thinking counts against it.
+    /// The output limit; hidden thinking counts against it. A tool use it
+    /// cut is left out of the response ([`Ending::Responded`]).
     MaxTokens,
     /// The provider paused a long turn; it continues if sent again.
     PauseTurn,

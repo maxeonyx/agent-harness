@@ -34,6 +34,10 @@
 //! limit SECONDS         the plan's limit, reset in SECONDS
 //! fail [TEXT]           the stream starts, then breaks with an error event
 //! drop                  the stream starts, then ends early
+//! cut NAME [TEXT]       a tool use whose input stops at TEXT, not yet
+//!                       JSON, as the output limit cuts it (`max_tokens`)
+//! garble                a stream this client cannot read: a delta of a
+//!                       type it does not know
 //! ```
 //!
 //! A verb may follow `slow MS` (MS before each streamed piece),
@@ -75,8 +79,8 @@ pub fn scripted() -> Model {
 }
 
 /// The verbs a script line may start with.
-const VERBS: [&str; 9] = [
-    "say", "tool", "long", "markdown", "vary", "error", "limit", "fail", "drop",
+const VERBS: [&str; 11] = [
+    "say", "tool", "long", "markdown", "vary", "error", "limit", "fail", "drop", "cut", "garble",
 ];
 
 /// How much of each tool result a used-up script's reply quotes.
@@ -194,6 +198,18 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
             );
         }
         "drop" => events.text_block("Starting a scripted reply that will stop early. ", " "),
+        "cut" => {
+            let (name, input) = rest.split_once(' ').unwrap_or((rest, ""));
+            events.tool(name, input, messages.len());
+            events.end("max_tokens");
+        }
+        "garble" => {
+            events.block(
+                json!({"type": "text", "text": ""}),
+                [json!({"type": "scripted_delta"})],
+            );
+            events.end("end_turn");
+        }
         _ => events.text(&step.act, " ", "end_turn"),
     }
     let mut headers = vec![("content-type".into(), "text/event-stream".into())];
@@ -549,14 +565,19 @@ impl Events {
     /// conversation of `n` messages.
     fn tools(&mut self, uses: &[(String, String)], n: usize) {
         for (name, input) in uses {
-            self.output += name.len() + input.len();
-            let id = format!("toolu_scripted_{n}_{}", self.blocks);
-            self.block(
-                json!({"type": "tool_use", "id": id, "name": name, "input": {}}),
-                [json!({"type": "input_json_delta", "partial_json": input})],
-            );
+            self.tool(name, input, n);
         }
         self.end("tool_use");
+    }
+
+    /// One tool use, its id unique in its conversation of `n` messages.
+    fn tool(&mut self, name: &str, input: &str, n: usize) {
+        self.output += name.len() + input.len();
+        let id = format!("toolu_scripted_{n}_{}", self.blocks);
+        self.block(
+            json!({"type": "tool_use", "id": id, "name": name, "input": {}}),
+            [json!({"type": "input_json_delta", "partial_json": input})],
+        );
     }
 
     fn end(&mut self, stop: &str) {

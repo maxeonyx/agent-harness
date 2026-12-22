@@ -123,9 +123,11 @@ pub fn root(
 }
 
 /// What `system` says of the [`summary`](summarised) every tool takes: the
-/// schema alone leaves a model's first calls without one.
+/// schema alone leaves a model's first calls without one. The server tools are
+/// named since the provider runs them, and fails a call with an unknown field.
 const SUMMARY: &str = "Every tool call takes a `summary`, written last, after the arguments: what the call does, \
-like `run the tests` or `find where compactions render`. Max reads it in place of the call's input.";
+like `run the tests` or `find where compactions render`. Max reads it in place of the call's input. \
+Only `web_search` and `web_fetch` don't: they refuse a call that has one.";
 
 /// `tool` taking a required `summary` as its input's last property: the
 /// agent's few words on what each call does, which the page shows in place
@@ -557,7 +559,7 @@ its prompt and tools take effect when you next compact.",
         // The last response stopped short of ending its turn.
         texts.push(
             Rendered::Note(Note::Continue),
-            vec![text("[harness] Your response was cut off. Carry on.")],
+            vec![text(&cut_off(state, values, task))],
         );
     }
     // The clock starts what the harness says; mid-turn, it comes alone
@@ -568,6 +570,49 @@ its prompt and tools take effect when you next compact.",
     }
     turn.extend(texts);
     turn
+}
+
+/// What the harness says after a response that stopped short of ending its
+/// turn: at the output limit, with the tool use it was partway through, if
+/// any, left out and not run ([`Ending::Responded`]).
+fn cut_off(state: &State, values: Values, task: &Task) -> String {
+    let record = task.head().and_then(|h| state.response(h));
+    let Some((
+        record,
+        Ending::Responded {
+            stop: Stop::MaxTokens,
+            dropped,
+            ..
+        },
+    )) = record.and_then(|r| Some((r, &r.ended.as_ref()?.ending)))
+    else {
+        return "[harness] Your response was cut off. Carry on.".into();
+    };
+    let params: Option<serde_json::Value> =
+        serde_json::from_slice(&values(record.call.params)).ok();
+    let limit = match params.as_ref().and_then(|p| p["max_tokens"].as_u64()) {
+        Some(n) => format!("the {}-token output limit", thousands(n)),
+        None => "its output limit".into(),
+    };
+    match dropped {
+        Some(tool) => format!(
+            "[harness] Your response reached {limit} partway through your `{tool}` call, so it was not run: send it in pieces that fit."
+        ),
+        None => format!("[harness] Your response reached {limit}, so it stops there. Carry on."),
+    }
+}
+
+/// `n` with a comma between each three digits: 64,000.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The time, and how full the context was at the task's last response,

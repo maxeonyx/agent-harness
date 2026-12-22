@@ -1827,7 +1827,7 @@ impl Task {
                     return Err(Rejected::Busy);
                 }
                 match ending {
-                    Ending::Responded { content, stop } => {
+                    Ending::Responded { content, stop, .. } => {
                         let entry = Message {
                             role: Role::Assistant,
                             content: *content,

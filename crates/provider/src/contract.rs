@@ -41,6 +41,14 @@ pub fn refusal(request: &Value) -> Option<String> {
     let kind = |b: &Value| b["type"].as_str().unwrap_or_default().to_string();
 
     for i in 0..messages.len() {
+        // A response the output limit cut inside its only block is empty
+        // ([`crate::request::body`] leaves it out).
+        let empty = messages[i]["content"].as_array().is_some_and(Vec::is_empty);
+        if empty && i + 1 < messages.len() {
+            return Some(format!(
+                "messages.{i}: all messages must have non-empty content except for the optional final assistant message"
+            ));
+        }
         for (j, block) in blocks(i).iter().enumerate() {
             let kind = kind(block);
             if UNMARKABLE.contains(&kind.as_str()) && block.get("cache_control").is_some() {
