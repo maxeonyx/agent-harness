@@ -42,7 +42,6 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,7 +54,6 @@ use tungstenite::{Message, WebSocket};
 pub struct Dictation {
     login: Login,
     tls: Arc<rustls::ClientConfig>,
-    sample: Option<Vec<u8>>,
 }
 
 /// A stream whose reads can be made to give up quickly, so one thread can
@@ -98,9 +96,6 @@ const KEEPALIVE: Duration = Duration::from_secs(8);
 const DRAIN: Duration = Duration::from_secs(10);
 /// How long each read waits before the relay turns to the other socket.
 const POLL: Duration = Duration::from_millis(10);
-/// The sample is sent at real time, in chunks this long, like a microphone.
-const CHUNK: Duration = Duration::from_millis(100);
-const SAMPLE_RATE: u32 = 16_000;
 const RECONNECTS: u32 = 3;
 /// The longest session held to be sent again: heard again in half a minute,
 /// and 58 MB at 48 kHz.
@@ -122,26 +117,13 @@ impl Dictation {
         Ok(Dictation {
             login,
             tls: harness_provider::tls()?,
-            sample: None,
         })
     }
 
-    /// Offer the page a recording to dictate instead of its microphone: a
-    /// 16 kHz mono 16-bit WAV file, sent at real time through the same
-    /// relay. For a machine with no microphone.
-    pub fn with_sample(mut self, wav: &Path) -> Result<Dictation, String> {
-        self.sample = Some(read_wav(wav)?);
-        Ok(self)
-    }
-
-    pub fn has_sample(&self) -> bool {
-        self.sample.is_some()
-    }
-
-    /// Relay one press of the microphone: audio from `page` (or the sample,
-    /// if `sample`) to the endpoint at `rate` Hz, edits back to `page`, until
-    /// the page sends a text frame (stop) and the final text has arrived, or
-    /// either side goes away.
+    /// Relay one press of the microphone: audio from `page` to the
+    /// endpoint at `rate` Hz, edits back to `page`, until the page sends a
+    /// text frame (stop) and the final text has arrived, or either side goes
+    /// away.
     ///
     /// The page is sent `{"listening": true}` once the endpoint is connected,
     /// `{"edits": [{"at", "cut", "put"}]}` as the text changes, then
@@ -150,11 +132,9 @@ impl Dictation {
     /// `whole` is on every final message, and `true` only where the text is
     /// known to hold all the sound sent before the stop: keep the sound
     /// after anything else, an error or a close with no final included.
-    pub fn relay<S: Socket>(&self, page: &mut WebSocket<S>, rate: u32, sample: bool) {
-        let sample = if sample { self.sample.as_deref() } else { None };
-        let rate = if sample.is_some() { SAMPLE_RATE } else { rate };
+    pub fn relay<S: Socket>(&self, page: &mut WebSocket<S>, rate: u32) {
         page.get_ref().set_read_timeout(Some(POLL)).ok();
-        if let Err(e) = self.session(page, rate, sample) {
+        if let Err(e) = self.session(page, rate) {
             let _ = writeln!(io::stderr(), "dictation: {e}");
             let _ = send_page(page, json!({"error": e}));
         }
@@ -162,43 +142,23 @@ impl Dictation {
         let _ = page.flush();
     }
 
-    fn session<S: Socket>(
-        &self,
-        page: &mut WebSocket<S>,
-        rate: u32,
-        sample: Option<&[u8]>,
-    ) -> Result<(), String> {
+    fn session<S: Socket>(&self, page: &mut WebSocket<S>, rate: u32) -> Result<(), String> {
         let mut token = self.token()?;
         let mut refreshed = false;
         let mut up = self.connect(rate, &token)?;
         send_page(page, json!({"listening": true}))?;
         let mut press = Press::new(rate);
         let mut keepalive = Instant::now();
-        let started = Instant::now();
-        let chunk = (SAMPLE_RATE as usize * 2 * CHUNK.as_millis() as usize) / 1000;
-        let mut chunks = sample.map(|pcm| pcm.chunks(chunk));
-        let mut played = 0u32;
 
         loop {
             // From the page: its audio, or the word to stop.
             match page.read() {
-                Ok(Message::Binary(pcm)) if sample.is_none() => press.hear(&pcm),
+                Ok(Message::Binary(pcm)) => press.hear(&pcm),
                 Ok(Message::Text(_)) => press.stopped = true,
                 Ok(Message::Close(_)) => return Ok(()),
                 Ok(_) => {}
                 Err(e) if would_block(&e) => {}
                 Err(_) => return Ok(()),
-            }
-
-            // The sample, paced like a microphone.
-            if let Some(chunks) = chunks.as_mut().filter(|_| !press.stopped)
-                && started.elapsed() >= CHUNK * played
-            {
-                match chunks.next() {
-                    Some(c) => press.hear(c),
-                    None => press.stopped = true,
-                }
-                played += 1;
             }
 
             // To the endpoint: the sound it hasn't had, then the end of it.
@@ -635,32 +595,4 @@ fn words(text: &str) -> Vec<&str> {
 
 fn utf16(s: &str) -> usize {
     s.encode_utf16().count()
-}
-
-/// The PCM of a 16 kHz mono 16-bit WAV file.
-fn read_wav(path: &Path) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err("not a WAV file".into());
-    }
-    let mut at = 12;
-    let mut format_ok = false;
-    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-    while at + 8 <= bytes.len() {
-        let id = &bytes[at..at + 4];
-        let len = u32_at(&bytes, at + 4) as usize;
-        let body = &bytes[at + 8..(at + 8 + len).min(bytes.len())];
-        match id {
-            b"fmt " if body.len() >= 16 => {
-                let field = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
-                let rate = u32_at(body, 4);
-                format_ok = field(0) == 1 && field(2) == 1 && rate == 16_000 && field(14) == 16;
-            }
-            b"data" if format_ok => return Ok(body.to_vec()),
-            b"data" => return Err("the WAV must be 16 kHz mono 16-bit PCM".into()),
-            _ => {}
-        }
-        at += 8 + len + (len & 1);
-    }
-    Err("the WAV has no data chunk".into())
 }

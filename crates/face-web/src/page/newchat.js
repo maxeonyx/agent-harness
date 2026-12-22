@@ -37,7 +37,7 @@ export function buildNew() {
   // Listening from the press that opened it, never from a reload onto the
   // open card or a return to it in history: no press of his opened those,
   // and without one the browser keeps the microphone's audio silent.
-  if (can.dictation && !dictation && navigator.userActivation?.isActive !== false) dictate(false);
+  if (can.dictation && !dictation && navigator.userActivation?.isActive !== false) dictate();
 }
 // The role a new chat starts in: the one Max last tapped, or `chat`.
 export const newRole = () => roleNamed(drafts.get("new:role")) || roleNamed("chat") || view.roles[0];

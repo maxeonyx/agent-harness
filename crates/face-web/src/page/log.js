@@ -1343,7 +1343,7 @@ let blobs, blobBox = null, blobTask = null, actions = [];
 function actionsOf(t) {
   const out = [{ ball: "centre", label: "Scroll to the bottom", run: toBottom }];
   if (readOnly(t)) return out;
-  if (can.dictation) out.push({ ball: "max", get label() { return micOn ? "Stop dictating" : "Dictate"; }, run: () => { toBottom(); dictate(false); } });
+  if (can.dictation) out.push({ ball: "max", get label() { return micOn ? "Stop dictating" : "Dictate"; }, run: () => { toBottom(); dictate(); } });
   for (const c of controlsOf(t)) out.push({ ball: c.ball, label: c.label, run: async () => { const why = await act(c.facts); if (why) say(`${c.label}: ${why}`, true); } });
   return out;
 }

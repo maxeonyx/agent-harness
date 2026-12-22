@@ -2,7 +2,7 @@
 // Throwaway test brains by name, their chats, and their pages driven the
 // way Max drives them. Every command takes `--brain NAME` (default `test`):
 //
-//   node dev/drive.mjs up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]
+//   node dev/drive.mjs up [MODEL] [--build DIR] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]
 //   node dev/drive.mjs chat ROLE DIR|- WORDS
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
@@ -44,9 +44,8 @@
 // so an edit to the page shows on a full reload a second or so later, with
 // no cargo build; a page that fails to build says why in
 // .drive.ignore/NAME/page-build.log.
-// `--sample WAV` gives the page a recording to dictate, and `--login DB`
-// the claude.ai login in DB rather than the machine's (the brain's
-// flags): an empty or missing database is a brain that is signed out. `--roles DIR`
+// `--login DB` gives it the claude.ai login in DB rather than the
+// machine's (the brain's flag): an empty or missing database is a brain that is signed out. `--roles DIR`
 // defines its roles from DIR rather than this clone's roles/, so a demo can
 // change one while it runs. `--browser SET=REACH`, repeatable, is the
 // brain's: a browser tool set of its limb; so are `--offer SET=CONFIG`,
@@ -278,7 +277,7 @@ async function up(brain, args) {
     const at = args.indexOf(name);
     return at < 0 ? [] : [name, path.resolve(args.splice(at, 2)[1] ?? fail(`${name} needs ${what}`))];
   };
-  const flags = [...flag("--sample", "a WAV"), ...flag("--login", "a database")];
+  const flags = flag("--login", "a database");
   const cap = args.indexOf("--cap");
   if (cap >= 0) flags.push(...args.splice(cap, 2));
   const at = args.indexOf("--slice");
@@ -291,7 +290,7 @@ async function up(brain, args) {
   // serves, and links itself as `build` beside its database.
   const candidate = args.indexOf("--candidate");
   if (candidate >= 0) flags.push(...args.splice(candidate, 1));
-  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--sample WAV] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]");
+  if (args.length > 1) fail("usage: up [MODEL] [--build DIR] [--login DB] [--roles DIR] [--cap FIVE_HOUR/WEEK] [--slice SLICE] [--browser SET=REACH]... [--offer SET=CONFIG]... [--limbs DIR] [--seed-every N] [--candidate]");
   const model = args[0] ?? "scripted";
   // The page is served from disk only for this clone's own build.
   const build = stored

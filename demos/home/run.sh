@@ -5,5 +5,4 @@
 # build carries everything on. NAME=… PORT=… for another brain.
 set -eu
 cd "$(dirname "$0")/../.."
-# SAMPLE=1 offers "Dictate the sample", for a machine with no microphone.
-exec dev/serve "${NAME:-home}" "${PORT:-4320}" ${SAMPLE:+--sample "$PWD/demos/home/sample.wav"}
+exec dev/serve "${NAME:-home}" "${PORT:-4320}"

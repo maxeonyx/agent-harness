@@ -12,9 +12,8 @@
 #
 # - If the unit does not run, it takes the commit's build from the store
 #   (dev/build HEAD: CI's, or built in the machine's builder clone) and
-#   starts it with that build's roles and any further flags (`--model scripted`,
-#   `--sample WAV`). It prints the commit and the URL once the brain serves
-#   its face.
+#   starts it with that build's roles and any further flags (`--model scripted`).
+#   It prints the commit and the URL once the brain serves its face.
 # - If it runs, it relaunches it onto this clone's HEAD, as the `relaunch`
 #   tool does, with the running build's own `builds` set: HEAD must be
 #   pushed and contain all of main, since it is resolved in the machine's

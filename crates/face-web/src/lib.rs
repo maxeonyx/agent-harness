@@ -611,7 +611,6 @@ impl<S: Source> Face<S> {
             },
             "/icon.png" => http::respond(&mut stream, "image/png", ICON, Body::Now),
             "/wiring" => {
-                let dictation = self.wiring.dictation.as_ref();
                 let checking = self.include.get().is_none().then_some(&self.wiring.source);
                 let can = json!({
                     "build": self.build().ok(),
@@ -620,8 +619,7 @@ impl<S: Source> Face<S> {
                     "folds": true,
                     "checking": checking,
                     "storing_for": self.wiring.storing.seconds(),
-                    "dictation": dictation.is_some(),
-                    "sample": dictation.is_some_and(Dictation::has_sample),
+                    "dictation": self.wiring.dictation.is_some(),
                 });
                 http::respond(
                     &mut stream,
@@ -878,7 +876,7 @@ impl<S: Source> Face<S> {
         http::respond(stream, "application/json", &body, Body::Now)
     }
 
-    /// The dictation socket: `?rate=<Hz>` of the page's PCM, or `?sample`.
+    /// The dictation socket: `?rate=<Hz>` of the page's PCM.
     fn dictate(&self, mut stream: impl Socket, request: &http::Request) -> io::Result<()> {
         let (Some(dictation), Some(key)) = (&self.wiring.dictation, &request.websocket_key) else {
             return http::not_found(&mut stream);
@@ -891,7 +889,7 @@ impl<S: Source> Face<S> {
         let mut page =
             WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Server, None);
         self.dictating.fetch_add(1, Ordering::SeqCst);
-        dictation.relay(&mut page, rate, request.query("sample").is_some());
+        dictation.relay(&mut page, rate);
         self.dictating.fetch_sub(1, Ordering::SeqCst);
         Ok(())
     }

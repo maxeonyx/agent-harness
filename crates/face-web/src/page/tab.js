@@ -45,7 +45,7 @@ function reloadIfIdle() {
 // as the tab links and as it changes; one that does not sends everything.
 // One that folds finished work (`folds`) sends a folded root's summary in
 // place of its rows to a tab that links with `&folds`, and takes `Shown`.
-export let can = { dictation: false, sample: false, checking: null, build: null, hold: false, focus: false, folds: false };
+export let can = { dictation: false, checking: null, build: null, hold: false, focus: false, folds: false };
 const wire = () => fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).then((c) => {
   can = c;
   if (c.build && c.build !== build) { stale = true; reloadIfIdle(); }

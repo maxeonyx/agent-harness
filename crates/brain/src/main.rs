@@ -260,7 +260,7 @@ const SOURCE: &str = env!("HARNESS_SOURCE");
 /// What `harness-brain --help` prints. `--model scripted` is
 /// [`harness_provider::SCRIPTED`].
 const USAGE: &str = "\
-usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [--roles DIR] [--browser SET=REACH]... [--offer SET=CONFIG]... [--sample WAV] [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
+usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [--roles DIR] [--browser SET=REACH]... [--offer SET=CONFIG]... [--model MODEL[/EFFORT]] [--cap FIVE_HOUR/WEEK] [--page DIR] [--limbs DIR]
        harness-brain --check DB [--pathways LIST] [--serve] [--login DB] [--roles DIR] [--port PORT] [--cap FIVE_HOUR/WEEK]
        harness-brain --fetch ADDRESS
        harness-brain --version
@@ -297,8 +297,6 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    week alone. Once a response reports a window at or over
                    its cap, every task waits until that window resets. The
                    plan is shared, so this counts everything on the account
-  --sample WAV     a recording the page offers to dictate, for a machine with
-                   no microphone
   --page DIR       serve the page's files from DIR, a build of the page
                    (crates/face-web/rollup.config.mjs), as they are on disk,
                    so a rebuild shows on reload, instead of the ones built in
@@ -492,7 +490,7 @@ fn give_memory_back() {
 fn run() -> Result<(), Failed> {
     let taking = handover::take()?;
     let mut args = std::env::args().skip(1);
-    let (mut db, mut port, mut roles, mut sample, mut model) = (None, None, None, None, None);
+    let (mut db, mut port, mut roles, mut model) = (None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
     let mut audit = None;
     let mut keep_serving = false;
@@ -518,7 +516,6 @@ fn run() -> Result<(), Failed> {
                 }),
                 _ => return Err("--offer needs SET=CONFIG".into()),
             },
-            "--sample" => sample = Some(PathBuf::from(value()?)),
             "--model" => model = Some(value()?),
             "--cap" => cap = Cap::parse(&value()?).map_err(|e| format!("--cap: {e}"))?,
             "--fold" => {
@@ -639,10 +636,7 @@ fn run() -> Result<(), Failed> {
     let feed = Feed::default();
     let storing = Storing::default();
     let index = Arc::new(harness_program::history::Index::default());
-    let mut dictation = Dictation::new(login.clone()).map_err(|e| e.0)?;
-    if let Some(sample) = sample {
-        dictation = dictation.with_sample(&sample)?;
-    }
+    let dictation = Dictation::new(login.clone()).map_err(|e| e.0)?;
     let face = Face::with(
         Values(Mutex::new(values)),
         Wiring {

@@ -388,8 +388,7 @@ export function buildCompose(id) {
   // stays in view when it shrinks, as the phone's keyboard opens.
   new ResizeObserver(autosize).observe(field);
   const row = el("div", "row2");
-  const sample = el("button", "later sample", "Dictate the sample"); sample.type = "button"; sample.hidden = !can.sample;
-  row.append(el("span", "dock"), el("span", "picks"), el("span", "status"), sample, el("span", "tune"));
+  row.append(el("span", "dock"), el("span", "picks"), el("span", "status"), el("span", "tune"));
   wrap.append(el("div", "others"), line, row);
   compose.append(wrap);
   // What is chosen, pasted or dropped in is attached.
@@ -399,8 +398,7 @@ export function buildCompose(id) {
   wrap.addEventListener("dragover", (e) => { e.preventDefault(); wrap.classList.add("drop"); });
   wrap.addEventListener("dragleave", () => wrap.classList.remove("drop"));
   wrap.addEventListener("drop", (e) => { e.preventDefault(); wrap.classList.remove("drop"); attach(id, [...e.dataTransfer.files]); });
-  mic.onclick = () => dictate(false);
-  sample.onclick = () => dictate(true);
+  mic.onclick = () => dictate();
   // Send never takes focus: the box keeps it, so the keyboard stays up and
   // the phone's layout doesn't shift under the finger between taps.
   send.onpointerdown = (e) => e.preventDefault();
@@ -723,14 +721,14 @@ registerProcessor("pcm", class extends AudioWorkletProcessor {
   }
 });`], { type: "application/javascript" }));
 
-// A new chat's mic, the sample and a chat's blob share it: each starts it,
-// and each stops it. One is live from the press that starts it, while the
+// A new chat's mic and a chat's blob share it: each starts it, and each
+// stops it. One is live from the press that starts it, while the
 // microphone opens, so a second press stops it; and a press while one
 // finishes starts the next once its last words are in.
-export async function dictate(sample) {
+export async function dictate() {
   if (dictation?.stopping) {
-    dictation.again = dictation.again === undefined ? sample : undefined;
-    return micShows(dictation.again !== undefined);
+    dictation.again = !dictation.again;
+    return micShows(dictation.again);
   }
   if (dictation) return stopDictation();
   if (!box) return;
@@ -740,31 +738,27 @@ export async function dictate(sample) {
   const l = dictation = { ws: null, mic: null, key: box.dataset.key, T: "", P: 0, start: at };
   micShows(true);
   say("Connecting");
-  let rate = 16000;
   try {
-    if (!sample) {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-      // It plays nothing: asked for the speakers, it holds the page's thread
-      // until the machine has opened them (0.7 s of Max's).
-      const ctx = new AudioContext({ sinkId: { type: "none" } });
-      await ctx.audioWorklet.addModule(WORKLET);
-      const node = new AudioWorkletNode(ctx, "pcm");
-      ctx.createMediaStreamSource(stream).connect(node);
-      rate = ctx.sampleRate;
-      l.mic = { stream, ctx, node };
-    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    // It plays nothing: asked for the speakers, it holds the page's thread
+    // until the machine has opened them (0.7 s of Max's).
+    const ctx = new AudioContext({ sinkId: { type: "none" } });
+    await ctx.audioWorklet.addModule(WORKLET);
+    const node = new AudioWorkletNode(ctx, "pcm");
+    ctx.createMediaStreamSource(stream).connect(node);
+    l.mic = { stream, ctx, node };
   } catch (e) {
     finishDictation(l);
     return say(`No microphone: ${e}`, true);
   }
   if (l.stopping) return finishDictation(l);
-  const ws = l.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/dictation?rate=${rate}${sample ? "&sample" : ""}`);
+  const ws = l.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/dictation?rate=${l.mic.ctx.sampleRate}`);
   ws.binaryType = "arraybuffer";
   // What the microphone hears while the socket opens is held, and goes
   // first once it is open: Max talks from the press, and on his phone the
   // socket takes a moment to open.
   const held = [];
-  if (l.mic) l.mic.node.port.onmessage = (m) => {
+  l.mic.node.port.onmessage = (m) => {
     if (ws.readyState === WebSocket.CONNECTING) held.push(m.data);
     else if (ws.readyState === WebSocket.OPEN && !l.stopping) ws.send(m.data);
     hear(level(new Int16Array(m.data)));
@@ -776,7 +770,7 @@ export async function dictate(sample) {
   };
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
-    if (d.listening) say(sample ? "Dictating the sample" : "Listening");
+    if (d.listening) say("Listening");
     if (d.edits && dictation === l) applyEdits(d.edits);
     if (d.error) say(`Dictation: ${d.error}`, true);
     if (d.whole === false) say(`Dictation: ${d.why}`, true);
@@ -817,7 +811,7 @@ const STOP = JSON.stringify({ type: "stop" });
 // sending ends dictation.
 export function stopDictation() {
   if (!dictation) return;
-  dictation.again = undefined;
+  dictation.again = false;
   micShows(false);
   if (dictation.stopping) return;
   dictation.stopping = true;
@@ -835,6 +829,6 @@ function finishDictation(l) {
   micShows(false);
   if (!$(".status", compose)?.classList.contains("bad")) say("");
   if (l.then && box?.dataset.key === l.key) l.then();
-  if (l.again !== undefined) dictate(l.again);
+  if (l.again) dictate();
 }
 

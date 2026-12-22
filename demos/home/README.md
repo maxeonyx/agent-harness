@@ -22,7 +22,7 @@ The model and dictation use the harness's own claude.ai login, which it keeps fr
 
 It serves plain HTTP on 127.0.0.1 and answers only this machine: another device reaches it through a proxy on the machine that terminates TLS (`demos/deploy`).
 
-On a machine with no microphone, `SAMPLE=1 demos/home/run.sh` offers **Dictate the sample**, which streams `sample.wav` (13 s of Piper speech) to the dictation endpoint at real time (`demos/phone` dictates it in a headless page), and `speak.sh` regenerates the recording from `sample.txt`.
+`sample.wav` (13 s of Piper speech) is what `demos/phone` and `demos/dictation-head` dictate, as the microphone of a headless page; `speak.sh` regenerates it from `sample.txt`.
 
 ## A real run
 
