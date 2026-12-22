@@ -12,6 +12,7 @@ use harness_core::context::{Began, Dep, Legs};
 use harness_core::delivery::Content;
 use harness_core::fact::Author;
 use harness_core::fact::Fact;
+use harness_core::fact::Rejected;
 use harness_core::id::{CallId, LimbId, TaskId, Timestamp, ToolUseId, ValueId};
 use harness_core::limb::{Defined, Host, Prepared, Reach};
 use harness_core::model_call::{Ending, ModelCallEvent, Window};
@@ -224,7 +225,10 @@ pub fn chrome(
         let row = DraftRow {
             session: d.session,
             text: d.text.and_then(|id| text(value, id)),
-            held: d.held.as_ref().map(|why| why.to_string()),
+            held: d.held.as_ref().map(|why| match why {
+                Rejected::Finished => "it had finished".to_string(),
+                why => why.to_string(),
+            }),
             from: d.from,
             at: d.at,
         };

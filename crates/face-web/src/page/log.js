@@ -51,7 +51,9 @@ export function openLog(id, at, exact = false) {
     // its log is read meanwhile, and drawn after.
     held: /** @type {Promise<void> | null} */ (same?.held ?? null),
     cuts: new ResizeObserver((seen) => {
-      for (const { target } of seen) if (!target.classList.contains("full")) target.classList.toggle("cut", target.cutShort());
+      for (const { target } of seen) if (!target.classList.contains("full")) {
+        target.tabIndex = target.classList.toggle("cut", target.cutShort()) ? 0 : -1;
+      }
     }),
   };
   logEl.replaceChildren(tail);
@@ -923,12 +925,16 @@ function note(text) {
   return n;
 }
 // What its CSS cuts short (`cutShort` says when) opens to all of it at a
-// tap on itself, and closes again at another; what fits has no affordance.
+// tap on itself or Enter, and closes again at another; what fits has no
+// affordance, and Tab passes it.
 // The open log's `cuts` watches each one's size.
 function openable(node, cutShort) {
   node.cutShort = cutShort;
   node.addEventListener("click", (e) => {
     if (node.classList.contains("cut") && !e.target.closest("a, button") && !getSelection().toString()) node.classList.toggle("full");
+  });
+  node.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target === node && node.classList.contains("cut")) node.classList.toggle("full");
   });
   theLog().cuts.observe(node);
 }

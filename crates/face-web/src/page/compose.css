@@ -11,8 +11,8 @@
   .compose .box.drop { box-shadow: inset 0 0 0 1.5px var(--ink); }
   .compose .others:empty { display: none; }
   .compose .others { padding: .4em .6em 0; }
-  .compose .other { display: flex; align-items: center; gap: .6em; margin: 0 0 .4em; padding: .35em .6em; border: 1px dashed var(--line); border-radius: 10px; font-size: 13px; }
-  .compose .other .said { flex: 1; white-space: pre-wrap; }
+  .compose .other { display: flex; flex-wrap: wrap; align-items: center; gap: .6em; margin: 0 0 .4em; padding: .35em .6em; border: 1px dashed var(--line); border-radius: 10px; font-size: 13px; }
+  .compose .other .said { flex: 1 1 14em; white-space: pre-wrap; }
   .compose .other .why { color: var(--muted); font-size: 12px; }
   .compose .other.held { border-style: solid; }
   .compose .line { display: grid; }
