@@ -10,6 +10,9 @@
 //! offers, the set describes itself again and every context that read the
 //! old version is told at its next turn: the next root renders what he
 //! wrote.
+//!
+//! It also says when this machine waits for Max to unlock its keyring
+//! ([`Keyring`]).
 
 use std::collections::HashMap;
 use std::fs;
@@ -28,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::absolute;
+use crate::keyring::Keyring;
 
 /// The tool set's name.
 pub const SET: &str = "config";
@@ -53,6 +57,10 @@ const INDEX: &str = "skills";
 /// The resource name, among the set's instructions, of the fault naming
 /// the skills offered that cannot be loaded here.
 const MISSING: &str = "skills-missing";
+
+/// The resource name, among the set's instructions, of the fault saying that
+/// this machine's keyring waits for Max ([`Keyring`]).
+const KEYRING: &str = "keyring";
 
 /// The kind of a skill as a resource, named by the skill's name.
 const SKILL: &str = "skill";
@@ -101,6 +109,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         voice: opening.voice.clone(),
         settings: Mutex::new(Settings::parse(&offer.config)?),
         watched: Mutex::default(),
+        keyring: Keyring::default(),
     });
     let set = Arc::downgrade(&config);
     thread::Builder::new()
@@ -127,6 +136,7 @@ struct Config {
     /// The resources the brain asked to hear about, at the version last
     /// reported.
     watched: Mutex<HashMap<ResourceKey, Version>>,
+    keyring: Keyring,
 }
 
 impl ToolSet for Config {
@@ -160,6 +170,7 @@ impl ToolSet for Config {
         let read = [
             (INDEX, index(&skills.found), false),
             (MISSING, skills.fault(), true),
+            (KEYRING, self.keyring.fault(), true),
         ];
         for (name, text, fault) in read {
             let Some(text) = text else { continue };
@@ -242,6 +253,7 @@ impl Config {
             ("instructions", INSTRUCTIONS) => Some(text(&self.root().join(INSTRUCTIONS))),
             ("instructions", INDEX) => Some(of(index(&self.skills().found))),
             ("instructions", MISSING) => Some(of(self.skills().fault())),
+            ("instructions", KEYRING) => Some(of(self.keyring.fault())),
             (SKILL, name) => Some(text(&self.skill_file(name))),
             _ => None,
         }
