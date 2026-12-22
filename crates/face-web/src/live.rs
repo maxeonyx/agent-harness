@@ -9,6 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use harness_core::live::Live;
 pub use harness_face_tab::{Running, Stream};
 
+/// The most of one running thing's text kept, in bytes: past it, only the
+/// newest half stays, so a command that prints for ever costs no more. No
+/// reply is this long.
+const KEPT: usize = 1 << 20;
+
 /// Every running thing's progress so far: one text per [`Stream`].
 ///
 /// The brain [starts](Feed::start) one before its first fact is appended,
@@ -62,10 +67,17 @@ impl Feed {
     }
 
     pub fn push(&self, live: Live) {
-        let running = Running::of(&live);
+        let of = Running::of(&live);
         let (Live::Model { chunk: piece, .. } | Live::Call { chunk: piece, .. }) = live;
-        if let Some((_, text)) = self.lock().running.get_mut(&running) {
+        let Streams { next, running } = &mut *self.lock();
+        if let Some((stream, text)) = running.get_mut(&of) {
             text.push_str(&piece);
+            if text.len() > KEPT {
+                // Offsets into it begin again, so it is a new attempt.
+                stream.attempt = *next;
+                *next += 1;
+                text.drain(..text.ceil_char_boundary(text.len() - KEPT / 2));
+            }
             self.0.bell.ring(|| Wake::Live);
         }
     }
