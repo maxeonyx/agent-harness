@@ -1769,10 +1769,11 @@ impl State {
                         c.backgrounded.is_some()
                             && matches!(c.call.caller, Caller::Agent { task, .. } if self.resumes(id, task))
                     }) => {}
-                // Its owner's message, kept as it was told.
+                // Its owner's message, kept as it was told: to it, or to a
+                // task it resumes, which finished before reading it.
                 Rendered::Delivery(d)
                     if (self.deliveries.get(d)).is_some_and(|d| {
-                        d.delivery.to == id
+                        self.resumes(id, d.delivery.to)
                             && self.teller(d).is_some_and(|(_, kin)| kin == Kin::Owner)
                     }) => {}
                 Rendered::Delivery(_) | Rendered::Note(_) => return Err(Rejected::NotForTask),
