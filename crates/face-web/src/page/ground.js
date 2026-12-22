@@ -1,5 +1,6 @@
 import { $, ahead, el, fail, logEl, panel, scrollEl } from "./base.js";
 import { paint, paints } from "./painter.js";
+import { measured } from "./health.js";
 import { hash, load, paintedInks, veilStyle, wear } from "./theme.js";
 
 // ─── The chat window's ground: its task's painting, behind whatever it shows ───
@@ -82,7 +83,7 @@ async function dress(t) {
       const yours = getComputedStyle(document.documentElement).getPropertyValue("--yours").trim();
       g.style = veilStyle({ palette: p, ...r.derived, column, yours, name: `soft-${hash(key)}` });
       g.url = URL.createObjectURL(r.blob);
-      performance.measure(`ground ${name} ${W}x${V}@${dpr} ${r.painted ? `painted, ${Math.round(r.ms)} ms in the worker` : "kept"}`, { start: t0 });
+      measured(`ground ${name} ${W}x${V}@${dpr} ${r.painted ? `painted, ${Math.round(r.ms)} ms in the worker` : "kept"}`, t0);
     })().catch((e) => { grounds.delete(key); fail(`painting ${t.name}'s ground (${t.look.theme}, ${W}x${V} at ${dpr}x), so its window stands on plain paper`, e); });
   }
   grounds.set(key, g);

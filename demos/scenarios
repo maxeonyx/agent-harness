@@ -31,3 +31,5 @@ face-refuses
 seeds crates/store/ crates/substrate/ crates/brain/src/seeding.rs crates/brain/src/main.rs
 # Declared: the fast page's quick soak, for a change to the page.
 soak --quick crates/face-web/src/page/ timeout 20
+# The map heals from a layout that fails, on the page or in its worker.
+map-heals crates/face-web/src/page/

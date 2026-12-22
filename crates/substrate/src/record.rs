@@ -248,9 +248,10 @@ pub trait Schema: Clone + fmt::Debug + PartialEq + 'static {
     type Said: Clone + fmt::Debug + PartialEq + Serialize + DeserializeOwned;
     /// Why the fold refused a record.
     type Refusal: Clone + fmt::Debug + PartialEq + Serialize + DeserializeOwned;
-    /// What the facts amount to, at a decider. Cheap to clone: a record is
-    /// folded into a clone, and the clone kept only once the record is
-    /// stored. Serialised whole into a [`crate::Seed`], and read back only
+    /// What the facts amount to, at a decider. Cheap to clone: a new record
+    /// is folded into a clone, and the clone kept only once the record is
+    /// stored; a reopening clones it every few thousand records, to go back
+    /// to. Serialised whole into a [`crate::Seed`], and read back only
     /// by the build that wrote it.
     type State: Clone + Default + PartialEq + Serialize + DeserializeOwned;
     /// What a [`Durability::Latest`] record supersedes by.
@@ -260,7 +261,9 @@ pub trait Schema: Clone + fmt::Debug + PartialEq + 'static {
     fn durability(at: Time, said: &Self::Said) -> Durability<Self::Key>;
 
     /// Fold one record into `state`, or refuse it. On a refusal `state` may
-    /// be part way through the record; the decider discards it.
+    /// be part way through the record; the decider discards it, and reopening
+    /// goes back to a clone and folds the records since again, so the fold
+    /// may depend on nothing but `state` and `folding`.
     fn fold(state: &mut Self::State, folding: Folding<'_, Self>) -> Result<(), Self::Refusal>;
 
     /// Admit a follower's new record before it folds, or refuse it: a rule

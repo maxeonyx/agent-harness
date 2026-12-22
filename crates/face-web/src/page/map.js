@@ -2,6 +2,7 @@ import { ago, fail, when, windowSize } from "./base.js";
 import { keepOnlyLayouts, keptLayouts } from "./kept.js";
 import { carried, heardLayout, toldInput } from "./layout.js";
 import { past } from "./clock.js";
+import { measured } from "./health.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
 // The map is a graph of how contexts began, compacted, forked, spawned,
@@ -597,38 +598,48 @@ export const nodesOf = (c) => input(c).ns;
 // that laid it last, which keeps its composition and the last of it that
 // crossed (layout.js's `toldInput`), or else to the one with the fewest
 // nodes still to lay, and a version of a project already being laid is
-// asked for once. A worker that fails fails everything it holds, and the
-// next project asked of it gets a new one, told it whole.
+// asked for once. A worker that throws, dies, or gives no answer in HUNG ms
+// fails everything it holds, and the next project asked of it gets a new
+// one, told it whole. A project whose layout failed, there or as the page
+// took the answer in, is asked for whole once more, so the map heals.
+const HUNG = 60_000;
 const POOL = Math.max(1, Math.min(4, (navigator.hardwareConcurrency ?? 2) - 1));
 const workers = [];
 // Each project shown, by its root: its nodes now (`ns`) and their version
 // (`v`, new as they change, and never one another project's had), the change since the version before when
 // that was what its worker last heard (`d`), its worker (`s`) and the
-// nodes it told it last (`told`), its newest layout heard (`l`), and the
-// version asked for last (`asked`) with that layout landing (`landing`).
+// nodes it told it last with their version (`told`), its newest layout heard
+// or drawn from those kept (`l`), and the version asked for last (`asked`) with that layout landing (`landing`).
 const projects = new Map();
 let versions = 0;
 function worker(i) {
   const w = new Worker(new URL("./layout-worker.js", import.meta.url), { type: "module" });
-  const s = { w, jobs: [], size: 0 };
+  const s = { w, jobs: [], size: 0, due };
+  let timer = null;
+  // HUNG ms from now for its next answer, in two halves: of a page that slept
+  // only the first runs out at once, before what it missed is heard.
+  function due() {
+    clearTimeout(timer);
+    if (s.jobs.length) timer = setTimeout(() => { timer = setTimeout(() => failed(`no answer in ${HUNG / 1000} s`), HUNG / 2); }, HUNG / 2);
+  }
+  function failed(what) {
+    clearTimeout(timer);
+    w.onmessage = null;
+    w.terminate();
+    workers[i] = null;
+    for (const j of s.jobs) j.no(new Error(`the worker laying it out failed: ${what}`));
+  }
   w.onmessage = (e) => {
     if (e.data.unkept) return fail("keeping a layout for the next open", e.data.unkept);
     if (e.data.toldMisplaced) return fail("laying out the map, which drew some dots on their block's top row", e.data.toldMisplaced);
     const j = s.jobs.shift();
     s.size -= j.size;
+    due();
     j.ok(e.data);
   };
-  const failed = (e, what) => {
-    e.preventDefault();
-    w.terminate();
-    workers[i] = null;
-    const where = e.filename ? ` (${e.filename}:${e.lineno})` : "";
-    const why = new Error(`laying out the map in a worker: ${what}${where}`);
-    for (const j of s.jobs) j.no(why);
-  };
   // An error event without a message is the worker's module failing to load.
-  w.onerror = (e) => failed(e, e.message || "the worker failed to load");
-  w.onmessageerror = (e) => failed(e, "its answer could not be read");
+  w.onerror = (e) => { e.preventDefault(); failed(`${e.message || "it failed to load"}${e.filename ? ` (${e.filename}:${e.lineno})` : ""}`); };
+  w.onmessageerror = () => failed("its answer could not be read");
   return s;
 }
 // The project's nodes now, a new version when they changed.
@@ -638,32 +649,59 @@ function versioned(id, ns) {
   if (r.ns === ns) return r;
   const d = r.ns && toldInput(r.ns, ns);
   if (d && !d.put.length && !d.gone.length && !d.keys) { r.ns = ns; return r; }
-  r.d = d && r.told === r.ns ? d : null;
+  r.d = d && r.told?.ns === r.ns ? d : null;
   r.ns = ns;
   r.v = ++versions;
   return r;
 }
-// Its layout, laid by its worker from what changed since it told it last.
-// Each landing is measured (`layout ROOT: N of M dots and lines posted`).
-// `quiet` when the page already holds it (`r.l`, a layout kept), laid so
-// the worker holds it too, and answered with nothing.
-function lay(id, r, quiet = false) {
-  if (r.asked === r.v) return r.landing;
-  for (let i = 0; i < POOL; i++) workers[i] ??= worker(i);
-  const size = r.ns.length, s = r.s && workers.includes(r.s) ? r.s : workers.reduce((a, b) => (b.size < a.size ? b : a));
-  const whole = s !== r.s || !r.told, v = r.v, t0 = performance.now();
-  const told = whole ? { whole, quiet, ...toldInput([], r.ns) } : (r.d ?? toldInput(r.told, r.ns));
-  Object.assign(r, { s, told: r.ns, d: null, asked: v });
-  r.landing = new Promise((ok, no) => s.jobs.push({ size, no, ok: (d) => {
-    if (quiet) return ok(r.l);
-    r.l = heardLayout(r.l, d);
-    performance.measure(`layout ${id}: ${carried(d)} of ${r.l.at.size + r.l.lines.length} dots and lines posted`, { start: t0 });
-    ok(r.l);
-  } }));
+// Its layout, laid by its worker; whole again, once, when that fails.
+function lay(id, r) {
+  const v = r.v;
+  if (r.asked === v) return r.landing;
+  r.asked = v;
+  r.landing = ask(id, r).catch((e) => {
+    fail("laying out a project of the map, which is asked for again whole", e);
+    return ask(id, r);
+  });
   r.landing.catch(() => { if (r.asked === v) r.asked = null; });
-  s.size += size;
-  s.w.postMessage({ id, ...told });
   return r.landing;
+}
+// Its worker asked for its layout from what changed since it told it last,
+// and the answer taken in. Nothing told is counted on after a failure.
+// Each landing is measured (`layout ROOT: N of M dots and lines posted`).
+async function ask(id, r) {
+  try {
+    for (let i = 0; i < POOL; i++) workers[i] ??= worker(i);
+    const s = r.s && workers.includes(r.s) ? r.s : workers.reduce((a, b) => (b.size < a.size ? b : a));
+    const was = s === r.s ? r.told : null, size = r.ns.length, t0 = performance.now();
+    s.w.postMessage({ id, v: r.v, on: was?.v ?? null, mark: r.l?.mark ?? null, ...(was ? r.d ?? toldInput(was.ns, r.ns) : toldInput([], r.ns)) });
+    Object.assign(r, { s, told: { ns: r.ns, v: r.v }, d: null });
+    const d = await new Promise((ok, no) => {
+      s.jobs.push({ size, ok, no });
+      s.size += size;
+      if (s.jobs.length === 1) s.due();
+    });
+    r.l = heardLayout(r.l, d);
+    measured(`layout ${id}: ${carried(d)} of ${r.l.at.size + r.l.lines.length} dots and lines posted`, t0);
+    return r.l;
+  } catch (e) {
+    r.told = null;
+    throw e;
+  }
+}
+// `run` is called when a project already drawn lays out differently.
+let relaid = () => {};
+export function whenRelaid(run) { relaid = run; }
+// A project drawn from a layout kept, laid by its worker too, so the first
+// change to it crosses as what it changed. The same nodes lay out the same,
+// so what was drawn stands; should it not, what the worker laid is drawn.
+async function layKept({ id, r, v, l }) {
+  if (r.v !== v || projects.get(id) !== r) return;
+  const now = await lay(id, r);
+  if (now.mark === l.mark || r.v !== v || projects.get(id) !== r) return;
+  fail("drawing a project from its kept layout, so it is drawn again", new Error(`the project ${id} was kept in one layout and lays out in another`));
+  r.v = ++versions;
+  await relaid();
 }
 
 // Each project laid out on its own, and again only when its input changes. Projects sit side
@@ -695,7 +733,7 @@ export function layout() {
     if (!l) continue;
     was.set(p.sig, l);
     p.r.l = l;
-    kept.push([p.c.rootId, p.r, p.r.v]);
+    kept.push({ id: p.c.rootId, r: p.r, v: p.r.v, l });
   }
   const missing = parts.filter((p) => !p.c.folded && !was.has(p.sig)).sort((a, b) => b.ns.length - a.ns.length);
   const ready = Promise.all(missing.map(async (p) => landed.set(p.sig, await lay(p.c.rootId, p.r))));
@@ -705,10 +743,8 @@ function place(parts, sigs, was, landed, kept) {
   shape = sigs;
   keepOnly(parts.filter((p) => !p.c.folded).map((p) => p.c.rootId));
   laidBefore.clear();
-  // Once these are drawn, their workers lay them too, so the first change to each crosses as what it changed.
-  if (kept.length) setTimeout(() => {
-    for (const [id, r, v] of kept) if (r.v === v && projects.get(id) === r) lay(id, r, true).catch((e) => fail("laying out again a project drawn from its kept layout", e));
-  });
+  // Once these are drawn.
+  if (kept.length) setTimeout(() => { for (const k of kept) layKept(k).catch((e) => fail("laying out again a project drawn from its kept layout", e)); });
   laid.clear();
   positions = new Map();
   routes = new Map();

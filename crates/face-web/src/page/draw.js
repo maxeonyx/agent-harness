@@ -1,5 +1,5 @@
 import { $, el, set, svgEl, when, windowSize } from "./base.js";
-import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn } from "./map.js";
+import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
 import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
 import { ICON, layer, MARK, ROLE, session, STATES } from "./blobs.js";
 import { GAP, LIFE, LINE, paths } from "./layout.js";
@@ -620,6 +620,7 @@ async function landed() {
 // A face that arrives after the labels were measured changes their widths;
 // a face only the card uses changes nothing on the map.
 document.fonts.addEventListener("loadingdone", (e) => { if (remeasure(e.fontfaces)) refresh(); });
+whenRelaid(refresh);
 
 export function render() {
   if (!view) return;
