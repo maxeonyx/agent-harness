@@ -726,7 +726,7 @@ fn run() -> Result<(), Failed> {
     }
     let (decider, opening) = match installed {
         Some(store) => {
-            let (decider, opened) = gate::open(store, how)?;
+            let (decider, opened) = gate::open(&db, store, how)?;
             for d in &opened.divergences {
                 match d.why {
                     // Said as it opened.

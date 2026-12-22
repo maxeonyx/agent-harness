@@ -38,6 +38,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, TcpListener};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -159,7 +160,7 @@ fn fold(
     how: Open,
 ) -> Result<(schema::Brain<Store>, Result<(), Vec<String>>), Vec<String>> {
     let store = Store::read(db).map_err(|e| vec![format!("the database opens: {e}")])?;
-    let (decider, opened) = open(store, how).map_err(|why| vec![why])?;
+    let (decider, opened) = open(db, store, how).map_err(|why| vec![why])?;
     let mut whys = differing(&opened);
     whys.extend(skipped(&opened));
     let skipped = if whys.is_empty() { Ok(()) } else { Err(whys) };
@@ -194,7 +195,7 @@ pub fn audit(db: &Path) -> Result<Audited, String> {
         )));
     }
     let store = Store::read(db).map_err(|e| format!("the database opens: {e}"))?;
-    let (_, opened) = open(store, Open::Refold)?;
+    let (_, opened) = open(db, store, Open::Refold)?;
     let mut said: Vec<String> = (differing(&opened).iter())
         .map(|why| format!("not equal: {why}"))
         .collect();
@@ -249,17 +250,59 @@ fn skipped(opened: &Opened<Refusal>) -> Option<String> {
     })
 }
 
-/// The brain of this build on `store`, opened as `how` says from the seeds
+/// The database at a path being read straight through, into the system's
+/// cache, until this is dropped. Values lie in the file by their hash, so a
+/// fold of every record finds each somewhere else, and on a busy disk waits
+/// for one after another; the whole file in order takes seconds.
+///
+/// A process of its own reads it, given the path and no open file: closing
+/// any copy of a file SQLite has open lets go of every lock its process
+/// holds on it, and nothing would say so.
+struct ReadAhead(Child);
+
+impl ReadAhead {
+    /// None if it can't start: it saves time, and nothing depends on it.
+    fn of(db: &Path) -> Option<ReadAhead> {
+        let mut cat = Command::new("cat");
+        cat.arg("--").arg(db).stdin(Stdio::null());
+        cat.stdout(Stdio::null()).stderr(Stdio::null());
+        match cat.spawn() {
+            Ok(child) => Some(ReadAhead(child)),
+            Err(e) => {
+                eprintln!("the fold reads the database alone, more slowly: cat: {e}");
+                None
+            }
+        }
+    }
+}
+
+impl Drop for ReadAhead {
+    fn drop(&mut self) {
+        // It has ended already if it read the whole file.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The brain of this build on `store`, the database at `db`, opened as `how` says from the seeds
 /// of its fold, saying how it opened and how long that took.
-pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Refusal>), String> {
+pub fn open(
+    db: &Path,
+    store: Store,
+    how: Open,
+) -> Result<(schema::Brain<Store>, Opened<Refusal>), String> {
     let fold = own_fold().to_string();
     let started = Instant::now();
     let reads = |e| format!("the database reads: {e}");
     // A refold reads the records more than once, and a check on a live
     // database has a brain committing beside it.
     store.hold().map_err(reads)?;
+    // Before SQLite reads a page, so it is not left behind.
+    let every = how == Open::Refold || !store.seeded(&fold).map_err(reads)?;
+    let ahead = every.then(|| ReadAhead::of(db)).flatten();
     let (decider, opened) =
         schema::Brain::open(store.replica(), store, &fold, how).map_err(reads)?;
+    drop(ahead);
     decider.storage().release().map_err(reads)?;
     let took = started.elapsed().as_secs_f64();
     let folded = opened.folded;
