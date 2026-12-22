@@ -356,8 +356,10 @@ async function attach(key, files) {
   }
   const staged = [...draftContent(key).staged, ...blocks];
   const over = new Blob([JSON.stringify(staged)]).size > DRAFT_BYTES;
-  const why = !blocks.length ? null : over ? "a message holds up to 22 MB of attachments" : change(key, { staged });
-  say([...wrong, ...(why ? [`Not attached: ${why}`] : [])].join("; "), wrong.length > 0 || !!why);
+  const failed = blocks.length && !over ? change(key, { staged }) : null;
+  const why = over ? "a message holds up to 22 MB of attachments" : failed;
+  const words = [...wrong, ...(why ? [`Not attached: ${why}`] : [])].join("; ");
+  if (words && !failed) inform(words); else say(words, !!failed);
   if (box?.dataset.key === key) { renderParts(); renderComposeState(byId[key]); }
 }
 // What is in the box, staged: a part of its own, and the box empties.
