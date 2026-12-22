@@ -39,8 +39,9 @@
 //! them is answered as that call said to, and a question it said nothing
 //! of is dismissed and fails it, quoted. One that opens while none does
 //! waits, since Max may be there to answer it in his own Edge; the next
-//! call that needs the page, or the limb moving onto another build,
-//! dismisses it, and the call says what was asked.
+//! call that needs the page dismisses it, and says what was asked. When
+//! the limb moves onto another build, it dismisses those in agents' tabs
+//! and leaves those in Max's for him; the next call there says so.
 //!
 //! Beside the tool set, a [`Page`] in a headless browser of its own is
 //! opened at one address after another, saying what is wrong at each (an
@@ -54,7 +55,7 @@ mod script;
 mod step;
 mod tools;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -357,9 +358,7 @@ impl ToolSet for Browser {
 
     fn run(&self, running: &Running<'_>, report: &mut Report) -> Ran {
         let inner = &self.inner;
-        let ran = inner.execute(running, report);
-        lock(&inner.held).remove(&running.id);
-        ran
+        inner.ended(running.id, inner.execute(running, report))
     }
 
     fn moves(&self, tool: &str) -> bool {
@@ -378,10 +377,19 @@ impl ToolSet for Browser {
     fn carry(&self) -> Result<String, String> {
         let inner = &self.inner;
         // The browser lets only the connection that heard a question answer
-        // it.
+        // it, so those in agents' tabs are answered now. One of Max's may be
+        // on his screen, and he can still answer it.
+        let agents: HashSet<String> = (inner.tabs(Who::Max).into_iter())
+            .filter(|(_, _, whose)| *whose == AGENTS)
+            .map(|(_, target, _)| target)
+            .collect();
         let attached: Vec<String> = lock(&inner.sessions).keys().cloned().collect();
         for target in attached {
-            let asked = inner.free(&target);
+            let asked = if agents.contains(&target) {
+                inner.free(&target)
+            } else {
+                inner.leave(&target)
+            };
             if !asked.is_empty() {
                 lock(&inner.told).insert(target, asked);
             }
@@ -419,8 +427,7 @@ impl ToolSet for Browser {
             opener: None,
         };
         let ran = inner.hold(running, held, tab.target, seen, report);
-        lock(&inner.held).remove(&running.id);
-        ran
+        inner.ended(running.id, ran)
     }
 
     fn close(&self) {
@@ -431,6 +438,9 @@ impl ToolSet for Browser {
     }
 }
 
+/// Whose a tab is that an agent holds, as Max is told.
+const AGENTS: &str = "an agent's";
+
 /// Who a call acts for: which tabs it may use.
 #[derive(Clone, Copy)]
 enum Who {
@@ -439,6 +449,15 @@ enum Who {
 }
 
 impl Inner {
+    /// A call ended, and lets go of the tab it held. One that moves still
+    /// holds its tab, so that `carry` knows whose it is.
+    fn ended(&self, call: CallId, ran: Ran) -> Ran {
+        if !matches!(ran, Ran::Moved { .. }) {
+            lock(&self.held).remove(&call);
+        }
+        ran
+    }
+
     /// Take new settings: a browser elsewhere is reached from the next call
     /// on, and the tabs in the old one are gone.
     fn define(&self, reach: Reach) {
@@ -776,11 +795,7 @@ impl Inner {
             }
         }
         for (other, session, (kind, words)) in waiting {
-            let page = if other == target {
-                "the page".to_owned()
-            } else {
-                format!("the tab `{}`", self.tab_name(&other))
-            };
+            let page = self.page_of(&other, target);
             let how = match &*kind {
                 "alert" => "closed",
                 _ => {
@@ -792,6 +807,33 @@ impl Inner {
             self.answer(&session, None);
         }
         said
+    }
+
+    /// Leave every question that holds the tab's page for Max to answer:
+    /// what was asked, in words that stay true once he has.
+    fn leave(&self, target: &str) -> Vec<String> {
+        let mut said = lock(&self.told).remove(target).unwrap_or_default();
+        let kin = self.kin(target);
+        let waiting: Vec<_> = {
+            let all = lock(&self.seen);
+            (kin.into_iter())
+                .filter_map(|(other, session)| Some((other, all.get(&session)?.open.clone()?)))
+                .collect()
+        };
+        said.extend(waiting.into_iter().map(|(other, (kind, words))| {
+            let page = self.page_of(&other, target);
+            format!("{page} asked ({kind}) {words}, which was left for Max to answer")
+        }));
+        said
+    }
+
+    /// What a call on `target` calls the page of `other`.
+    fn page_of(&self, other: &str, target: &str) -> String {
+        if other == target {
+            "the page".to_owned()
+        } else {
+            format!("the tab `{}`", self.tab_name(other))
+        }
     }
 
     /// Begin to use a tab, with nothing it asked holding its page: its
@@ -1193,7 +1235,7 @@ impl Inner {
             (Who::Task(t), Owner::Task(o)) if t == o => Some("yours"),
             (Who::Task(t), _) if t == h.task => Some("yours, passed on"),
             (_, Owner::Max) => Some("Max's"),
-            (Who::Max, Owner::Task(_)) => Some("an agent's"),
+            (Who::Max, Owner::Task(_)) => Some(AGENTS),
             (Who::Task(_), Owner::Task(_)) => None,
         };
         let mut tabs = Vec::new();

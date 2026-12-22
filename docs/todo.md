@@ -90,6 +90,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
   - Handing over to a new keeper build waits for Max to be idle, and once read him as idle 16519 s while he was chatting (`idle` in `crates/edge/src/windows/build.rs`).
   - The keeper in the VM of his work PC (`crates/edge/src/wsl.rs`) can't bring a window forward, and has been tried only on a throwaway Edge: his own waits on his remote debugging switch.
   - Unproven on Edge 158: a screenshot of a background tab, whether the Allow dialog takes keyboard focus from his dictation, and clicking it while the PC is locked.
+  - To look at in the first real test there: whether a page's question stays on his screen, for him to answer, when the harness's connection closes (`leave` in `crates/limb-browser/src/lib.rs`). No test here has a visible window.
   - To retire on his home PC: the `HarnessEdge` task, its `%LOCALAPPDATA%\harness-edge` profile and `harness-edge-tunnel.service`.
 - **From 6 Jan 2027, delete the browser's old tools:** `browser` and `page`, served only for contexts begun before 23 Dec. `crates/limb-browser/src/script.rs`, with `BROWSER`, `PAGE` and `before()` in `tools.rs`, and then `harness-script` as a dependency of that crate if nothing else uses it.
 - **Browser limb.** A tab doesn't survive a limb that crashes (it does one that moves onto a new build), and its Chromium is left running with no limb; no downloads or live output; a child can't use a tab passed to its parent.
