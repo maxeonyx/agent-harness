@@ -328,7 +328,7 @@ fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
     let mut properties = json!({
         "fork": list(
             "Forks of you, each continuing from this point of your context.".into(),
-            json!({ "name": name, "mandate": mandate, "effort": effort_field("yours") }),
+            json!({ "name": name, "mandate": mandate, "effort": kept_effort_field("yours", "your") }),
             vec!["name", "mandate"],
         ),
         "resume": list(
@@ -337,7 +337,7 @@ fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
                 "agent": { "type": "string", "description": "The name of the finished agent you started." },
                 "mandate": mandate,
                 "quotes": quotes("it, before its new mandate"),
-                "effort": effort_field("what it last ran at")
+                "effort": kept_effort_field("what it last ran at", "its")
             }),
             vec!["agent", "mandate"],
         ),
@@ -394,13 +394,27 @@ pub(crate) fn background_field() -> Value {
     json!({ "type": "string", "description": BACKGROUND_SAYS })
 }
 
-/// A started agent's `effort` field, defaulting to `default`: the levels
-/// a face offers.
+/// A fresh agent's `effort` field, defaulting to `default`.
 pub(crate) fn effort_field(default: &str) -> Value {
+    effort_levels(format!(
+        "How hard it thinks: `low` is fastest and cheapest, `xhigh` slowest and most thorough. Default: {default}."
+    ))
+}
+
+/// The `effort` field of an agent that continues a context: the provider
+/// caches a context for one effort only, so changing it is what costs.
+fn kept_effort_field(default: &str, whose: &str) -> Value {
+    effort_levels(format!(
+        "How hard it thinks. Default: {default}. Any other pays for {whose} whole context again, uncached."
+    ))
+}
+
+/// The levels a face offers.
+fn effort_levels(description: String) -> Value {
     json!({
         "type": "string",
         "enum": Effort::ALL.map(Effort::as_str),
-        "description": format!("How hard it thinks: `low` is fastest and cheapest, `xhigh` slowest and most thorough. Default: {default}.")
+        "description": description
     })
 }
 
