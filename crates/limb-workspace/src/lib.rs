@@ -93,7 +93,7 @@ use harness_core::limb::{
     self, Branch, Instruction, LimbKey, LimbRow, Moved, Offer, Prepared, SHELL,
 };
 use harness_core::resource::{Observation, ResourceKey, Version};
-use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
+use harness_limb::{Limit, Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
 use harness_substrate::Time;
 use serde::{Deserialize, Serialize};
 
@@ -244,8 +244,10 @@ struct Command {
     dir: Option<PathBuf>,
     /// Its input, whose words name the files it means to change.
     input: String,
-    /// Its caller waits on it: it is not in the background.
-    waited_on: bool,
+    /// It was started in the background.
+    background: bool,
+    /// Lifted once it moves there, or to Max.
+    limit: Limit,
     /// The resources its caller has seen: only of these is what it made
     /// anything to tell its caller.
     knows: HashSet<ResourceKey>,
@@ -544,12 +546,13 @@ impl Inner {
         mut outcome: Outcome,
         report: &mut Report,
     ) -> Outcome {
-        let ran = (started, SystemTime::now());
+        let ended = SystemTime::now();
         self.rescan(report, running.id);
-        let made = lock(&self.commands)
-            .remove(&running.id)
-            .map(|c| c.made)
-            .unwrap_or_default();
+        let command = lock(&self.commands).remove(&running.id);
+        let ran = (command.as_ref())
+            .filter(|c| c.waited_on())
+            .map(|_| (started, ended));
+        let made = command.map(|c| c.made).unwrap_or_default();
         if let Outcome::Completed(output)
         | Outcome::Failed(output)
         | Outcome::Interrupted {
@@ -700,7 +703,8 @@ impl Inner {
             started,
             dir: running.dir.and_then(|dir| absolute(dir).ok()),
             input: String::from_utf8_lossy(running.input).into_owned(),
-            waited_on: !matches!(written.caller, Caller::Background { .. }),
+            background: matches!(written.caller, Caller::Background { .. }),
+            limit: running.limit.clone(),
             knows: (written.expects.iter())
                 .map(|o| o.resource.clone())
                 .collect(),
@@ -748,6 +752,11 @@ impl Inner {
 }
 
 impl Command {
+    /// Whether its caller waits on it now.
+    fn waited_on(&self) -> bool {
+        !self.background && !self.limit.is_lifted()
+    }
+
     /// Whether it works in `repo`: it starts there, or names its directory.
     /// Clones of one repository hold files of the same names, so a file's
     /// name alone doesn't say whose a change is.
@@ -783,7 +792,7 @@ fn makers(commands: &HashMap<CallId, Command>, finder: CallId, now: &Seen) -> Ve
         return named;
     }
     let waited: Vec<CallId> = (running.iter())
-        .filter(|(_, c)| c.waited_on)
+        .filter(|(_, c)| c.waited_on())
         .map(|(id, _)| *id)
         .collect();
     match waited.as_slice() {
@@ -968,8 +977,15 @@ impl Inner {
     }
 
     /// Remember what `call` did: what its outcome observed, for the later
-    /// calls of its response, and when it ran, if it was a command.
-    fn did(&self, id: CallId, call: &Call, outcome: &Outcome, ran: (SystemTime, SystemTime)) {
+    /// calls of its response, and when it `ran`, if it was a command its
+    /// caller waited on to the end.
+    fn did(
+        &self,
+        id: CallId,
+        call: &Call,
+        outcome: &Outcome,
+        ran: Option<(SystemTime, SystemTime)>,
+    ) {
         let Some((task, by)) = Written::of(id, &call.caller) else {
             return;
         };
@@ -998,7 +1014,7 @@ impl Inner {
         if own.written.len() > WRITTEN {
             own.written.pop_front();
         }
-        if call.tool == "bash" {
+        if let Some(ran) = ran {
             own.commands.push_back(ran);
             if own.commands.len() > COMMANDS {
                 own.commands.pop_front();
@@ -1024,7 +1040,8 @@ impl Inner {
     }
 
     /// Whether `caller`'s own command last changed `path`: it changed while
-    /// one ran. A command's other writes reach this set only as changes to
+    /// one ran that it waited on. Beside one in the background, which may run
+    /// for hours, the change is as likely someone else's. A command's other writes reach this set only as changes to
     /// what some context has seen ([`Inner::rescan`]); a file it made that
     /// nobody has seen, it has seen as its maker.
     pub(crate) fn made_by(&self, caller: &Caller, path: &Path) -> bool {
