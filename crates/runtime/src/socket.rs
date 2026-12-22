@@ -24,6 +24,45 @@ pub struct Socket {
     idle: Duration,
 }
 
+/// How long the other end's machine may be silent before a connection is
+/// dead: the network went, or this machine slept while the far end closed.
+/// Nothing arrives then to say so, so the kernel probes.
+const SILENT: Duration = Duration::from_secs(40);
+/// How long a connection is quiet before the first probe, and between them.
+const PROBE: Duration = Duration::from_secs(10);
+
+/// Have the kernel end the connection once its other end has been
+/// [`SILENT`].
+fn probed(stream: &TcpStream) -> io::Result<()> {
+    let options = [
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, PROBE.as_secs()),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, PROBE.as_secs()),
+        (
+            libc::IPPROTO_TCP,
+            libc::TCP_USER_TIMEOUT,
+            SILENT.as_secs() * 1000,
+        ),
+    ];
+    for (level, option, value) in options {
+        let value = value as libc::c_int;
+        // SAFETY: setsockopt reads one c_int.
+        let set = unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                level,
+                option,
+                (&raw const value).cast(),
+                mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if set < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 impl Socket {
     /// Connect to `host`'s `port`, giving up after `limit`. Name resolution
     /// cannot be cancelled; everything after it can.
@@ -44,6 +83,7 @@ impl Socket {
             match attempt(&addr, &mut waiter, until) {
                 Ok(stream) => {
                     stream.set_nodelay(true)?;
+                    probed(&stream)?;
                     return Ok(Socket {
                         stream,
                         waiter,

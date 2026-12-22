@@ -243,7 +243,7 @@ pub struct Wiring {
     pub storing: Storing,
     /// The models on offer, newest first ([`harness_provider::Client::models`]),
     /// which Max chooses a chat's from.
-    pub models: Vec<harness_provider::Model>,
+    pub models: harness_provider::Offered,
     /// The commit the brain was built from, `+dirty` if the tree had
     /// changes.
     pub source: String,
@@ -467,7 +467,12 @@ impl<S: Source> Face<S> {
         let value = |id| self.source.value(id);
         let deriving = Instant::now();
         let state = self.read();
-        let derived = view::rows(&state, &value, &self.wiring.models, &self.wiring.source);
+        let derived = view::rows(
+            &state,
+            &value,
+            &self.wiring.models.now(),
+            &self.wiring.source,
+        );
         let folds = Folds::of(&state, now());
         let summaries = view::summaries(&state, &folds, &derived);
         drop(state);

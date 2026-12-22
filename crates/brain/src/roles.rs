@@ -42,7 +42,7 @@ use harness_core::limb::Offer;
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::value::Bytes;
-use harness_provider::Model;
+use harness_provider::Offered;
 use serde::{Deserialize, Serialize};
 
 /// The tool set's name, as the brain's limb offers it.
@@ -74,8 +74,7 @@ impl Settings {
 /// What a role's `model` resolves against, for one run of the brain.
 #[derive(Clone, Debug, Default)]
 pub struct Models {
-    /// The models on offer, newest first ([`harness_provider::Client::models`]).
-    pub offered: Vec<Model>,
+    pub offered: Offered,
     /// The model every role runs on, over its file's: `--model scripted`
     /// for a brain that costs nothing.
     pub every: Option<String>,
@@ -91,7 +90,8 @@ impl Models {
     /// for the provider to refuse.
     fn resolve(&self, named: &str, before: Option<&str>) -> String {
         let named = self.every.as_deref().unwrap_or(named);
-        let ids = self.offered.iter().map(|m| m.id.as_str()).chain(before);
+        let offered = self.offered.now();
+        let ids = offered.iter().map(|m| m.id.as_str()).chain(before);
         harness_provider::resolve(named, ids)
             .unwrap_or(named)
             .to_owned()

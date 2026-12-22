@@ -26,19 +26,16 @@ pub fn offer_at(window: u64) -> u64 {
     limit(window).saturating_sub(50_000)
 }
 
-/// Requests that may fail in a row before the task fails. With
-/// [`backoff_ms`] between them, the last is sent about 15 minutes after the
-/// first failed: a provider outage of minutes (503s for 23 s, twice, on
-/// 13 Nov) is ridden out, and one that lasts longer fails the task. A
-/// request that would fail the same way again fails it at once instead
-/// ([`Ending::recurs`]).
-pub const GIVE_UP: u32 = 20;
-
 /// How long to wait before resending after `failures` failures in a row:
-/// 2, 4, 8, 16, 32 seconds, then a minute. A provider's own retry time
-/// that is later wins ([`resend_at`]).
-pub fn backoff_ms(failures: u32) -> i64 {
-    (1000 << failures.min(6)).min(60_000)
+/// 2, 4, 8, 16, 32 seconds, then a minute for as long as it takes, so a task
+/// carries on within a minute of the network or the provider coming back.
+/// `paid`, the provider took the request and its response broke off, costs
+/// usage each time, so after 15 minutes of those it waits 10 minutes.
+pub fn backoff_ms(failures: u32, paid: bool) -> i64 {
+    match failures {
+        20.. if paid => 600_000,
+        _ => (1000 << failures.min(6)).min(60_000),
+    }
 }
 
 /// What a task does after `failures` failed requests in a row, the last
@@ -46,11 +43,10 @@ pub fn backoff_ms(failures: u32) -> i64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Resend {
     /// It sends again at this time: after the backoff, or the provider's
-    /// own retry time if that is later. Never sooner than the backoff, so a
-    /// provider asking for quick retries cannot use up [`GIVE_UP`] in
-    /// seconds.
+    /// own retry time if that is later.
     At(Timestamp),
-    /// It fails, for this reason.
+    /// It fails, for this reason: the same request would fail the same way
+    /// again ([`Ending::recurs`]). An outage, however long, fails nothing.
     Fail(String),
 }
 
@@ -60,7 +56,7 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
     if failures == 0 {
         return None;
     }
-    let backoff = Timestamp(last.at.at.0 + backoff_ms(failures));
+    let backoff = |paid| Timestamp(last.at.at.0 + backoff_ms(failures, paid));
     let Ending::Failed {
         status,
         message,
@@ -68,7 +64,7 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
         unreadable,
     } = &last.ending
     else {
-        return Some(Resend::At(backoff));
+        return Some(Resend::At(backoff(false)));
     };
     let said = match status {
         Some(s) => format!("{s}: {message}"),
@@ -80,11 +76,8 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
         ))
     } else if last.ending.recurs() {
         Resend::Fail(format!("the provider rejected the request, {said}"))
-    } else if failures >= GIVE_UP {
-        Resend::Fail(format!(
-            "the provider failed {failures} times in a row, last with {said}"
-        ))
     } else {
+        let backoff = backoff(*status == Some(200));
         Resend::At(retry.map_or(backoff, |r| r.max(backoff)))
     })
 }

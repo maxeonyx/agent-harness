@@ -54,9 +54,10 @@
 //!
 //! Its flags are in [`USAGE`], which `harness-brain --help` prints.
 //!
-//! At launch the brain reads the models on offer from the provider once;
-//! a role's alias (`opus`) means the newest of its family, and a new model
-//! reaches the roles at the next launch.
+//! At launch the brain reads the models on offer from the provider, trying
+//! again while there is no network ([`Offered`]); a role's alias (`opus`)
+//! means the newest of its family, and a new model reaches the roles at the
+//! next launch.
 //!
 //! # Processes and seams
 //!
@@ -235,8 +236,7 @@ use harness_core::id::{Digest, ValueId};
 use harness_core::model_call::Cap;
 use harness_core::role::UnknownEffort;
 use harness_face_web::{Dictation, Face, Feed, Folded, Source, Storing, Wiring};
-use harness_provider::{Client, Login, SCRIPTED};
-use harness_runtime::Cancel;
+use harness_provider::{Client, Login, Offered, SCRIPTED};
 use harness_store::Store;
 use harness_substrate::{Diverged, Open};
 
@@ -559,7 +559,7 @@ fn run() -> Result<(), Failed> {
         None => Login::shared(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
             .map_err(|e| e.to_string())?,
     };
-    let client = Client::new(login.clone()).map_err(|e| e.0)?;
+    let client = Arc::new(Client::new(login.clone()).map_err(|e| e.0)?);
     // `--model sonnet/low`: the model, and the effort after a slash.
     let (every, effort) = match model
         .as_deref()
@@ -602,17 +602,17 @@ fn run() -> Result<(), Failed> {
         outln!("harness-brain {SOURCE}");
     }
     let offered = match asks {
-        true => client.models(&Cancel::new()),
-        false => Ok(vec![harness_provider::scripted()]),
-    };
-    let offered = offered.unwrap_or_else(|e| {
         // A brain on the scripted model asks the provider nothing else, so
         // a signed-out login is no news there.
-        if every.as_deref() != Some(SCRIPTED) {
-            errln!("harness-brain: the provider's models: {e}; aliases keep what they resolved to");
-        }
-        vec![harness_provider::scripted()]
-    });
+        true => Offered::read(&client, |e| {
+            if every.as_deref() != Some(SCRIPTED) {
+                errln!(
+                    "harness-brain: the provider's models: {e}; aliases keep what they resolved to until it answers"
+                );
+            }
+        }),
+        false => Offered::default(),
+    };
     // Whether the launch waits for a sign-in: not when every role runs on
     // the scripted model, which sends nothing on the login, so a test
     // brain or a rehearsal's scratch brain on no login runs as before.
