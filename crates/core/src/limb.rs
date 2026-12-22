@@ -168,13 +168,13 @@ impl Limb {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     /// The tool set's name, as roles name it: on a machine, `workspace`,
-    /// `config` (Max's own instructions and skills), `browser`, `builds`; in
+    /// `config` (Max's own instructions and skills), `browser`; in
     /// the brain, `meta`, `web`, `history`, `max`, `roles`. Or
     /// an instance of one of those kinds ([`kind`]): `browser:max`.
     pub set: String,
     /// Its settings as JSON, read by the limb alone: Max's config
     /// directory, the browser to launch or the Edge profile to reach, the
-    /// unit to relaunch, the roles' directory. Anything the brain or a face
+    /// roles' directory. Anything the brain or a face
     /// needs from a tool set, the limb says in its [`ToolSet`].
     pub config: String,
 }
@@ -681,8 +681,7 @@ pub struct CarriedSet {
 /// command (`bash`), whose process tree and output pipe the kernel keeps,
 /// and a held `tab`, whose target the browser keeps. Any other running
 /// call keeps the limb on its build until it settles: most end within
-/// moments, and `relaunch`, whose judge must never run the build it
-/// judges, within minutes. A call that was only queued behind another of
+/// moments. A call that was only queued behind another of
 /// its task's is not moved: it had not started, and the new image starts
 /// it from the brain's view.
 ///

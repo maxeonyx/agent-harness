@@ -165,7 +165,6 @@ pub fn rows(
         "local": state.limbs().find(|l| l.host == Host::Local).map(|l| l.id.to_string()),
         "launch": state.launch().map(|(_, l)| l),
         "source": source,
-        "relaunch": relaunch(state, value),
         "superseded": state
             .limbs()
             .filter(|l| state.superseded(l.id).is_some())
@@ -209,51 +208,6 @@ pub fn rows(
         rows.insert(FaceKey::Draft(d.id), RowValue::Draft(row));
     }
     rows
-}
-
-/// Where the latest relaunch of the brain stands, as far as it concerns the
-/// build running now: `under way` while the `builds` set relaunches it, then
-/// the stage it ended at, with the `builds` set's words for why, once it
-/// settled in this launch's span. The stage is the start of the call's
-/// result, as `relaunch.rs`'s `Ended::stage` writes it: `opened`,
-/// `refused at rehearsal`, `failed its gate` or `went back`; any other
-/// failure is `failed`, with the whole result. `null` when no relaunch
-/// settled since the running build launched.
-fn relaunch(state: &State, value: Text) -> Value {
-    let builds = |limb: Option<LimbId>| {
-        (limb.and_then(|l| state.resolve(l)))
-            .and_then(|l| state.limb(l))
-            .is_some_and(|l| l.offer("builds").is_some())
-    };
-    let Some((_, call)) = state
-        .calls()
-        .filter(|(_, c)| c.call.tool == "relaunch" && builds(c.limb))
-        .last()
-    else {
-        return Value::Null;
-    };
-    let Some(settled) = &call.settled else {
-        return json!({"stage": "under way"});
-    };
-    if Some(settled.at.seq) <= state.launch().map(|(mark, _)| mark.seq) {
-        return Value::Null;
-    }
-    let Some(said) = (settled.outcome.output())
-        .and_then(|o| text(value, o.model))
-        .map(|t| visible(&t))
-    else {
-        return json!({"stage": "failed"});
-    };
-    const STAGES: [&str; 4] = [
-        "opened",
-        "refused at rehearsal",
-        "failed its gate",
-        "went back",
-    ];
-    match said.split_once(": ") {
-        Some((stage, why)) if STAGES.contains(&stage) => json!({"stage": stage, "why": why}),
-        _ => json!({"stage": "failed", "why": said}),
-    }
 }
 
 /// The subscription's usage: the newer of what the latest response's

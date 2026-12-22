@@ -39,7 +39,7 @@
 # than split the CPUs and memory; one that waits says whose build it waits
 # for. Inner-loop clippy and dev builds don't take it.
 #
-# A relaunch (crates/limb-builds) runs the copy of this script built into
+# A relaunch (crates/limb-machine) runs the copy of this script built into
 # the running build: `fetch NAME COMMIT` fetches origin, and the remote
 # NAME too when the builder has one (a demo adds one for its brain,
 # pointing at its scratch upstream, so that brain's `main` is the scratch

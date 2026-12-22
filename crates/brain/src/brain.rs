@@ -2842,8 +2842,7 @@ fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
 /// with the tool sets it offers and their settings: `workspace`; `config`
 /// over Max's config directory, with the skills `skills.txt` beside the
 /// role files names; the sets `offered` (`--browser`, `--offer`), with
-/// `browser` launching Playwright's headless shell unless they name it; and
-/// `builds`, relaunching the brain's own service.
+/// `browser` launching Playwright's headless shell unless they name it.
 fn local_limb(
     id: LimbId,
     found: Option<&Limb>,
@@ -2855,10 +2854,6 @@ fn local_limb(
     if let Some(dir) = roles {
         config["skills"] = serde_json::json!(dir.join("skills.txt"));
     }
-    let builds = match unit() {
-        Some(unit) => serde_json::json!({ "unit": unit }).to_string(),
-        None => "{}".to_owned(),
-    };
     let mut offers = vec![offer(WORKSPACE, "{}"), offer("config", &config.to_string())];
     if !offered.iter().any(|o| o.set == BROWSER) {
         offers.push(offer(
@@ -2867,7 +2862,6 @@ fn local_limb(
         ));
     }
     offers.extend(offered.iter().cloned());
-    offers.push(offer("builds", &builds));
     Ok(Limb {
         id,
         name: found.map_or_else(hostname, |l| l.name.clone()),
@@ -2947,7 +2941,7 @@ fn offer(set: &str, config: &str) -> Offer {
 
 /// The brain's systemd user unit, `harness-NAME.service`: the unit whose
 /// cgroup this process is in, if that is a brain's. `None` for a brain no
-/// unit runs, such as a test brain, which cannot be relaunched.
+/// unit runs, such as a test brain.
 fn unit() -> Option<String> {
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     cgroup
@@ -2987,25 +2981,15 @@ fn hostname() -> String {
         _ => "local".into(),
     }
 }
-/// The environment variable that tells a brain the `relaunch` call that
-/// started it, which the `builds` set puts in its unit's environment.
-pub const RELAUNCHED_BY: &str = "HARNESS_RELAUNCHED_BY";
 
 /// How this launch came: [`Launch::Relaunched`] after a brain that shut
-/// down, or by the builds limb's `relaunch` call its unit's environment
-/// names (forward, or back after the new build failed: then the brain
-/// before was killed); [`Launch::Started`] after a crash or on a new
-/// database. After a build whose [`Launched`] this one cannot read, `from`
+/// down; [`Launch::Started`] after a crash or on a new database. After a build whose [`Launched`] this one cannot read, `from`
 /// is the last build it can.
 fn launch_how(state: &State) -> Launch {
-    let by = std::env::var(RELAUNCHED_BY)
-        .ok()
-        .and_then(|call| call.parse().ok())
-        .filter(|call| state.call(*call).is_some());
     match state.launch() {
-        Some((_, before)) if by.is_some() || state.shutdown().is_some() => Launch::Relaunched {
+        Some((_, before)) if state.shutdown().is_some() => Launch::Relaunched {
             from: before.build,
-            by,
+            by: None,
         },
         _ => Launch::Started,
     }

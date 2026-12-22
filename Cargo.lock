@@ -491,21 +491,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-limb-builds"
-version = "0.0.0"
-dependencies = [
- "harness-core",
- "harness-limb",
- "harness-limb-browser",
- "harness-provider",
- "harness-store",
- "harness-substrate",
- "libc",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "harness-limb-github"
 version = "0.0.0"
 dependencies = [
@@ -525,11 +510,13 @@ dependencies = [
  "harness-core",
  "harness-limb",
  "harness-limb-browser",
- "harness-limb-builds",
  "harness-limb-github",
  "harness-limb-transcripts",
  "harness-limb-workspace",
+ "harness-provider",
+ "harness-store",
  "harness-substrate",
+ "libc",
  "serde",
  "serde_json",
 ]

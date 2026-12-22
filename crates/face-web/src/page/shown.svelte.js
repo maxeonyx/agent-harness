@@ -11,11 +11,10 @@ class Shown {
   // and the instant it lifts, so an unchanged hold is an unchanged value.
   holdKind = $state.raw(null);
   holdUntil = $state.raw(null);
-  // The build the brain runs, how a relaunch stands, the limbs still on the
-  // build before (the harness row's `source`, `relaunch`, `superseded`), and
+  // The build the brain runs, the limbs still on the build before (the
+  // harness row's `source`, `superseded`), and
   // the build this tab waits on while one checks its gate (`can.checking`).
   source = $state.raw(null);
-  relaunch = $state.raw(null);
   superseded = $state.raw(null);
   checking = $state.raw(null);
   // The open card's task and the task it belongs to (`drawPanel`, card.js).

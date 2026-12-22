@@ -158,14 +158,13 @@
 //!   it is now ([`legacy::now`]), the state resolves it to the limb that
 //!   hosts it ([`state::State::resolve`]), and its own process is linked
 //!   only while a call to it is unsettled.
-//! - **Upgrades.** An agent whose role holds the `builds` tool set
-//!   relaunches the harness onto a commit with one call: the limb
-//!   rehearses the new build beside the running brain over the gate's
+//! - **Upgrades.** A relaunch, a process of the running build, rehearses
+//!   the new build beside the running brain over the gate's
 //!   [`build::Pathway`]s (on a copy of the database, and scratch brains of
 //!   it making round trips through limbs of both builds), then the running
 //!   brain drains and the new build starts as a [`build::Start::Candidate`]
 //!   on the same database, writing nothing until its gate passes there. If
-//!   it dies within its window after opening, the limb, still the old
+//!   it dies within its window after opening, the relaunch, still the old
 //!   build, goes back to the old build's installed bytes, so a broken build
 //!   bricks nothing. Every session moves at its next step, keeping its data
 //!   and the tool definitions its root declared, and limbs follow at their

@@ -11,7 +11,7 @@
 # close together go out as one. The running build's `harness-limb relaunch`
 # does the work and judges the new build: it rehearses it beside the brain,
 # which works on, then hands over in seconds, and goes back by itself if
-# the new build doesn't open or dies (crates/limb-builds, relaunch.rs). It
+# the new build doesn't open or dies (crates/limb-machine, relaunch.rs). It
 # waits for no slow check.
 #
 # A commit that failed as it opened, or that would be one-way, is not tried

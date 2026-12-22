@@ -5,7 +5,7 @@ How a change gets from your clone to Max, and what catches it if it's wrong. It 
 1. **Edit, and see it work.** One small thing that shows the change does what it should: a page from `node dev/drive.mjs up`, which rebuilds as you edit, or one demo.
 2. **`dev/check`.** Format, lint, types and compile, for what you changed. Seconds for the page, about a minute for the core.
 3. **Push to main.** `git pull --rebase`, `git push origin HEAD:main`. No branch, no pull request, no review, nothing to wait for. A branch is for work that several agents share, or that isn't ready.
-4. **It goes live by itself.** GitHub builds the release, and within minutes `dev/follow` relaunches the brain onto the newest one, at most every 15 minutes. Max's agents stop for seconds, whatever changed.
+4. **It goes live by itself.** GitHub builds the release, and within minutes `dev/follow` relaunches the brain onto the newest one, at most every 15 minutes. Max's agents stop for seconds, whatever changed. By hand, for a brain nothing follows: `dev/serve NAME PORT` relaunches it onto your clone's pushed HEAD. To go back to the build before: `~/.local/share/agent-harness/NAME/build/bin/harness-limb relaunch harness-NAME.service previous`.
 5. **The slow checks run after, on GitHub** (`dev/scenarios`, by `.github/workflows/check.yml`): one run at a time, on the newest commit. They hold nothing up. When they fail, the loop's holder is woken, and fixes it on main or reverts it.
 
 ## When to ask for a review

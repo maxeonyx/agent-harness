@@ -12,8 +12,8 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Face | What Max sees and acts through: the page, on the PC or the phone. Each tab is a replica. | `crates/face-web`, `crates/face-tab` |
 | Domain | A sphere of Max's obligations (home, work) with one attention: its own brain, queue, priority document and data. | Not built. |
 | Area | A mode of Max's life within a domain (hobby programming, life admin, Kibra's study), with a main agent that owns its work. | Not built. |
-| Tool set | A named set of tools and the instructions for using them, offered by a limb and held by roles: currently `workspace` (a shell and files in the working directory), `config` (Max's own instructions and skills), `web`, `meta`, `max` (the tools and instructions of a task facing Max), `browser`, `builds`. A kind can have instances, each bound to one thing: `browser:max` and `browser:kibra` are the browser tools in Max's and Kibra's profiles of his Edge, and a role holds at most one of a kind. | `limb::ToolSet`, offered by a limb as a `limb::Offer`; `harness_limb::ToolSet` runs one; an instance's kind is `limb::kind`. |
-| Build | One compiled version of the harness, named by the hash of its executable. A supervisor starts a new build beside the old and rolls back if it fails. | `build::BuildId`, `crates/limb-builds` |
+| Tool set | A named set of tools and the instructions for using them, offered by a limb and held by roles: currently `workspace` (a shell and files in the working directory), `config` (Max's own instructions and skills), `web`, `meta`, `max` (the tools and instructions of a task facing Max), `browser`. A kind can have instances, each bound to one thing: `browser:max` and `browser:kibra` are the browser tools in Max's and Kibra's profiles of his Edge, and a role holds at most one of a kind. | `limb::ToolSet`, offered by a limb as a `limb::Offer`; `harness_limb::ToolSet` runs one; an instance's kind is `limb::kind`. |
+| Build | One compiled version of the harness, named by the hash of its executable. A supervisor starts a new build beside the old and rolls back if it fails. | `build::BuildId`, `crates/limb-machine/src/relaunch.rs` |
 | Program | Everything a session's behaviour depends on that can change under it: how its records fold, its policy, how its requests are written. No I/O, so it can later load as WASM. | `crates/program` |
 
 ## Data
@@ -78,7 +78,7 @@ The words the vision, the plan and Max use. Where the code names a thing differe
 | Round | One batch of feature work run on the dogfood brain by an orchestrator there, ending in changes merged into main and a report. | |
 | Mandate | The first message a task starts with: what it is for. | |
 | `act` | A command that does what Max does at a tab (start a chat, Done, stop, abandon), for scripts and demos. | `crates/brain/examples/act.rs` |
-| Relaunch | Replacing a running brain with a new build: drain, start the new build on the same database, roll back if it fails. | `crates/limb-builds/src/relaunch.rs` |
+| Relaunch | Replacing a running brain with a new build: drain, start the new build on the same database, roll back if it fails. | `crates/limb-machine/src/relaunch.rs` |
 | Rehearsal | Trying the new build beside the running one before a relaunch, only reading the database, so a build that won't start changes nothing. | `rehearse` in `relaunch.rs` |
 | Candidate | A relaunch's one start of a new build on the live database: it writes nothing until its gate passes. | `build::Start`, `crates/brain/src/gate.rs` |
 | Gate | What a new build checks before it is trusted: all of it in the rehearsal, and what opening takes again as it takes over. | `build::Pathway`, `crates/brain/src/gate.rs` |

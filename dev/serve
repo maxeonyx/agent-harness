@@ -7,15 +7,15 @@
 # Runs this clone's HEAD commit (not its uncommitted changes) as the
 # durable user unit harness-NAME.service on
 # ~/.local/share/agent-harness/NAME/brain.sqlite. The build store
-# (dev/build) and the `builds` tool set (crates/limb-builds) do the work,
-# so there is one way to build and relaunch:
+# (dev/build) and `harness-limb relaunch` (crates/limb-machine) do the
+# work, so there is one way to build and relaunch:
 #
 # - If the unit does not run, it takes the commit's build from the store
 #   (dev/build HEAD: CI's, or built in the machine's builder clone) and
 #   starts it with that build's roles and any further flags (`--model scripted`).
 #   It prints the commit and the URL once the brain serves its face.
-# - If it runs, it relaunches it onto this clone's HEAD, as the `relaunch`
-#   tool does, with the running build's own `builds` set: HEAD must be
+# - If it runs, it relaunches it onto this clone's HEAD, with the
+#   running build's own `harness-limb relaunch`, as dev/follow does: HEAD must be
 #   pushed and contain all of main, since it is resolved in the machine's
 #   builder clone, ~/.local/share/agent-harness/source, after a fetch, and
 #   its build taken from the store. It rehearses the new build beside
