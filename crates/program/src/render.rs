@@ -88,7 +88,7 @@ pub fn root(
     sets: &[(LimbId, &ToolSet)],
     workdir: &[Instruction],
 ) -> Result<NewRoot, String> {
-    let mut system = vec![text(identity), text(role), text(SUMMARY)];
+    let mut system = vec![text(identity), text(HARNESS), text(role), text(SUMMARY)];
     let mut observes = Vec::new();
     let held = |set: &String| sets.iter().any(|(_, s)| s.name == *set);
     let instructions = (sets.iter().flat_map(|(_, set)| &set.instructions))
@@ -122,6 +122,11 @@ pub fn root(
         values: vec![system, tools],
     })
 }
+
+/// What follows the identity the provider requires, which names Claude Code:
+/// what Max's instructions say of Claude Code alone is not for these agents.
+const HARNESS: &str = "You run in agent-harness, Max's own harness, not in Claude Code: instructions that are only for \
+Claude Code don't apply to you.";
 
 /// What `system` says of the [`summary`](summarised) every tool takes: the
 /// schema alone leaves a model's first calls without one. The server tool is
@@ -228,10 +233,11 @@ pub(crate) fn script_wrote(script: &str, when: &str) -> String {
     format!("[harness] `{script}`, a script and not Max, wrote this{when}:")
 }
 
-/// What Max wrote to the member `name` after it was done, which it never
-/// read: each of his messages verbatim under its label, to follow its
-/// result.
+/// What Max, or a script as him, wrote to the member `name` after it was
+/// done, which it never read: each message verbatim, Max's under its label,
+/// to follow its result.
 pub fn late_words(
+    state: &State,
     values: Values,
     local: Local,
     name: &str,
@@ -239,11 +245,14 @@ pub fn late_words(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for (at, id) in unread {
-        out.push(text(&format!(
-            "[harness] Max wrote this to `{name}`{}, after it was done, so it never read it (`{}`):",
-            on(local, *at),
-            label(*id)
-        )));
+        let when = format!(
+            " to `{name}`{}, after it was done, so it never read it",
+            on(local, *at)
+        );
+        out.push(text(&match state.script(*id, *at) {
+            Some(script) => script_wrote(script, &when),
+            None => format!("[harness] Max wrote this{when} (`{}`):", label(*id)),
+        }));
         out.extend(words(&values(*id)));
     }
     out
@@ -623,7 +632,7 @@ fn thousands(n: u64) -> String {
     out
 }
 
-/// The time, and how full the context was at the task's last response,
+/// The time, and when the agent will be asked to compact or, once known, how full the context was at the task's last response,
 /// unless a compaction has replaced that context since (the head is its
 /// carry, or the report after it); and whether it is full enough to say so
 /// ([`crate::policy::offer_at`], [`crate::policy::limit`]).
@@ -638,8 +647,14 @@ need of it."
         }
         false => "",
     };
+    let limit = crate::policy::limit(now.window);
     let Some(used) = used else {
-        return (format!("[harness] {}.{rerooting}", now.time), false);
+        let said = format!(
+            "[harness] {}. At {} of context you will be asked to compact, not made to.{rerooting}",
+            now.time,
+            tokens(limit)
+        );
+        return (said, false);
     };
     let mut said = format!(
         "[harness] {}. Your context: {} of {} tokens.{rerooting}",
@@ -647,7 +662,6 @@ need of it."
         tokens(used),
         tokens(now.window)
     );
-    let limit = crate::policy::limit(now.window);
     let full = used >= crate::policy::offer_at(now.window);
     if used >= limit {
         said.push_str(&format!(
@@ -687,7 +701,9 @@ pub(crate) fn mandated(
     let given = on(local, crate::carry::given(state, task));
     // Max's words are a block of their own after the harness's framing,
     // so a face shows them as he wrote them.
+    let script = state.script(task.mandate.text, task.created.at);
     let framing = match (task.origin.clone(), task.scope) {
+        (_, Scope::Max) if let Some(script) = script => Some(script_wrote(script, &given)),
         (Origin::Resume { .. }, Scope::Max) if task.by.is_none() => Some(format!(
             "[harness] Max has reopened this chat after it finished. He wrote{given} (`{}` quotes it in a brief):",
             label(task.mandate.text)

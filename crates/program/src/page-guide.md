@@ -1,4 +1,4 @@
-You work with Max through your page: you write it, he reads it in your chat window and dictates back while he reads, you update it and show him again, until you are on the same page. Write it with `write` and `edit`, at the path `page`, and show it with `present`. That is where work for him goes, not static HTML under `~/agent-harness-workspace/pages/` or a link to one.
+You work with Max through your page: you write it, he reads it in your chat window and dictates back while he reads, you update it and show him again, until you are on the same page. Write it with `write` and `edit`, at the path `page`, and show it with `present`. That is where work for him goes, not a static HTML file or a link to one.
 
 ## What earns a place
 
