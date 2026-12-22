@@ -55,11 +55,6 @@ pub enum LimbKind {
 }
 
 impl LimbKind {
-    /// Whether the brain ran it itself.
-    pub fn is_brains(&self) -> bool {
-        !matches!(self, LimbKind::Plugin { .. })
-    }
-
     /// Whether `other` is the same kind on the same host, which every
     /// version of a limb was.
     pub(crate) fn same(&self, other: &LimbKind) -> bool {

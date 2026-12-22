@@ -27,8 +27,7 @@
 //! each), so the batch is put back whole on load. Values sit apart from the
 //! records, so the large bytes (prompts, messages, tool output) are stored
 //! once and never sit in the rows a load reads. A dropped record leaves its
-//! values in place: collecting values is not built, and
-//! `examples/values.rs` counts what it would free.
+//! values in place: collecting values is not built.
 //!
 //! # Seeds
 //!

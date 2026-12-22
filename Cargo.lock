@@ -540,7 +540,6 @@ dependencies = [
  "harness-core",
  "harness-limb",
  "harness-runtime",
- "harness-store",
  "harness-substrate",
  "libc",
  "regex",
@@ -592,7 +591,6 @@ dependencies = [
 name = "harness-store"
 version = "0.0.0"
 dependencies = [
- "ciborium",
  "harness-core",
  "harness-substrate",
  "rusqlite",

@@ -397,13 +397,6 @@ impl Pathway {
         Pathway::Requests,
         Pathway::Response,
     ];
-    /// The rehearsal's own, after the gate.
-    pub const REHEARSAL: [Pathway; 4] = [
-        Pathway::Page,
-        Pathway::RoundTrip(Through::Running),
-        Pathway::RoundTrip(Through::Own),
-        Pathway::SignIn,
-    ];
 }
 
 impl fmt::Display for Pathway {
