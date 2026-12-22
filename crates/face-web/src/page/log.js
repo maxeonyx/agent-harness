@@ -630,7 +630,12 @@ function entry(s, into, e, t, before, only) {
           into.append(run.el);
         }
         $(".body", run.el).append(markdown(text));
-      } else into.append(note(text));
+      } else {
+        const n = note(text);
+        // The end of background work, told once: no line of its own to open.
+        if (who.whole && by[k + 1]?.whole !== who.whole) n.append(openWhole(who.whole));
+        into.append(n);
+      }
     });
     return;
   }
@@ -1211,14 +1216,17 @@ async function drawWhole(s, r) {
       const bytes = +a.headers.get("content-length"), text = bytes > DRAWN ? null : await a.text();
       if (text !== null && text.length <= DRAWN) return el("div", "io res", text);
       stop.abort();
-      const open = el("a", "res", `Open all of it (${size(bytes || text.length)})`);
-      open.href = url; open.target = "_blank"; open.rel = "noopener";
-      return open;
+      return openWhole(r.whole, bytes || text.length);
     })
     .catch((err) => { if (!s.abort.signal.aborted) fail("loading all a call returned", err); return null; });
   if (!got || shown() !== cut) return;
   if (cut.classList.contains("err")) got.classList.add("err");
   keep(() => got.tagName === "A" ? cut.after(got) : cut.replaceWith(got));
+}
+function openWhole(value, bytes) {
+  const open = el("a", "whole", `Open all it returned${bytes ? ` (${size(bytes)})` : ""}`);
+  open.href = `/value/${value}`; open.target = "_blank"; open.rel = "noopener";
+  return open;
 }
 // The names of the members a spawn's input starts: its forks, resumes and
 // fresh agents by role, or, in a record from before, its one list of tasks.
