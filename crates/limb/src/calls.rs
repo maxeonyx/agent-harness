@@ -138,7 +138,7 @@ impl Calls {
 
     /// One call row: run it at most once, however often it arrives, and
     /// stop it when the row says so, and lift its time limit once it is
-    /// passed to Max ([`Limit`]). `run` runs it on its input, once the
+    /// moved to the background or passed to Max ([`Limit`]). `run` runs it on its input, once the
     /// task's earlier calls have ended, to the report it settles with and
     /// how it ran; a panic in it settles the call as failed, saying so.
     pub fn call(&self, row: CallRow, tool: Tool, run: Run) {
@@ -159,6 +159,7 @@ impl Calls {
         if let Some(running) = running.get_mut(&id) {
             if running.backgrounded.is_none() && backgrounded.is_some() {
                 running.backgrounded = backgrounded;
+                running.limit.lift();
                 self.step_aside(call, backgrounded);
             }
             if let Some(by) = stopping {
@@ -199,7 +200,7 @@ impl Calls {
             return voice.settle(report, outcome);
         };
         let limit = Limit::default();
-        if kept {
+        if kept || backgrounded.is_some() {
             limit.lift();
         }
         let (before, ended) = self.order(call, tool.held, backgrounded, tool.line);
@@ -560,7 +561,9 @@ fn hung_up(end: &PipeReader) -> bool {
 /// `timeout_ms`). Clones share it.
 ///
 /// A time limit is for someone waiting on the call's result, so a
-/// background call has one only if its input sets it. A background
+/// background call has one only if its input sets it, and one moved to the
+/// background ([`harness_core::call::CallEvent::Backgrounded`]) no longer
+/// has one. A background
 /// call passed to Max ([`harness_core::call::CallEvent::Passed`]) is kept
 /// for its lifetime instead, a dev server he goes on using, so its limit is
 /// lifted and it runs until he stops it. A call passed to an agent keeps

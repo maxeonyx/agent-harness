@@ -464,7 +464,7 @@ fn from(state: &State, task: &Task) -> Note {
 }
 
 /// The background work `task` still owns, by name.
-fn running(state: &State, task: &Task) -> Option<String> {
+pub(crate) fn running(state: &State, task: &Task) -> Option<String> {
     let running: Vec<String> = (task.background.iter())
         .filter_map(|c| Some((*c, state.call(*c)?)))
         .map(|(id, c)| match &c.call.caller {

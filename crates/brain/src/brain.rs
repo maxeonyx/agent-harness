@@ -53,7 +53,7 @@ use crate::{programs, roles};
 use harness_program::meta::{self, How, Started, Waited};
 use harness_program::policy::Resend;
 use harness_program::run::{self, RUN};
-use harness_program::{carry, history, max, open, page, policy, render, web};
+use harness_program::{carry, history, limit, max, open, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -386,6 +386,7 @@ impl Brain {
                 return;
             }
             self.reap();
+            self.pass_limits();
             self.work();
             self.ring();
             self.end_waits();
@@ -505,6 +506,20 @@ impl Brain {
                     self.fact(Fact::SignedIn);
                 }
             }
+        }
+    }
+
+    /// Move to the background the calls that reached their time limit, which
+    /// their limbs keep running ([`limit`]).
+    fn pass_limits(&mut self) {
+        let facts: Vec<Fact> = (limit::moves(self.state()).into_iter())
+            .map(|call| Fact::Call(call, CallEvent::Backgrounded))
+            .collect();
+        if !facts.is_empty() {
+            self.append(Batch {
+                values: Vec::new(),
+                facts,
+            });
         }
     }
 

@@ -8,9 +8,11 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use harness_core::call::{Call, Caller, Outcome, Output};
+use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, Digest, ValueId};
 use harness_core::live::Live;
-use harness_core::resource::{Observation, Version};
+use harness_core::resource::{Change, Observation, Version};
+use harness_core::value::Bytes;
 use harness_pdf::{Pages, Part};
 use regex::Regex;
 use serde::Deserialize;
@@ -182,6 +184,7 @@ impl Inner {
             running.limit,
             running.cancel,
             running.moving,
+            |output| self.outlives(running, output),
             progress,
         )
         .map_err(|e| format!("cannot run the command: {e}"))?;
@@ -239,6 +242,32 @@ impl Inner {
             },
         }
         .into())
+    }
+
+    /// Whether a command runs on past its time limit: an agent waits on it,
+    /// so the brain moves it to the background on hearing what it has
+    /// printed so far, and the agent decides. A program has nobody to
+    /// decide, and an agent that gave a limit to its background work, or
+    /// Max, meant it to stop.
+    fn outlives(&self, running: &Running<'_>, output: &Truncator) -> bool {
+        if !matches!(running.call.caller, Caller::Agent { .. }) {
+            return false;
+        }
+        // The whole of it goes to a file, not into the records.
+        let mut whole = Report::new(None);
+        let (view, _) = self.shown(running.id, output.clone().finish(), &mut whole);
+        let view = Bytes::from(view);
+        self.voice.say(Batch {
+            facts: vec![Fact::Change(Change {
+                resource: self.key(crate::OUTPUT, &running.id.to_string()),
+                version: Version::Is(Digest::of(&view.0)),
+                by: None,
+                content: Some(view.id()),
+                wakes: false,
+            })],
+            values: vec![view],
+        });
+        true
     }
 
     fn read(&self, root: &Path, input: Read, report: &mut Report) -> Result<Outcome, String> {

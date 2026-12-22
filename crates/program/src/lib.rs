@@ -24,6 +24,7 @@
 
 pub mod carry;
 pub mod history;
+pub mod limit;
 pub mod max;
 pub mod meta;
 pub mod open;

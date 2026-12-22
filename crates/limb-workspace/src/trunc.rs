@@ -50,7 +50,7 @@ pub struct Truncated {
 /// Truncates one output as it arrives. What it holds is bounded, and
 /// carried whole onto another build ([`Truncator::carry`]), all but its
 /// pattern, which is rebuilt from the call's input.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Truncator {
     /// Picks the lines worth seeing from the middle, and where a cut line
     /// keeps its part around.
@@ -336,7 +336,7 @@ fn gap(from: usize, to: usize, matching: Option<usize>) -> String {
 /// The whole output, cut to fit [`Bytes::LIMIT`]: its head and its tail,
 /// and how much was left out between them. Holds at most the limit, however
 /// much arrives.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Whole {
     head: Vec<u8>,
     tail: VecDeque<u8>,

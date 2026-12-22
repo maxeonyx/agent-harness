@@ -225,7 +225,8 @@ pub fn resume(
 }
 
 /// Watch a command until it exits, reaches its time limit (unless `limit`
-/// is lifted by then), or `cancel` is requested, handing each whole piece
+/// is lifted by then, or `outlives`, given its output so far, lets it run
+/// on), or `cancel` is requested, handing each whole piece
 /// of its output to `progress`; then end what is left of the tree:
 /// `SIGTERM` to each process, and `SIGKILL` at the deadline (the cancel's,
 /// or a short grace), and kill what is left in its scope, `setsid` or not.
@@ -240,6 +241,7 @@ pub fn watch(
     limit: &Limit,
     cancel: &Cancel,
     moving: &Cancel,
+    outlives: impl Fn(&Truncator) -> bool,
     mut progress: impl FnMut(String),
 ) -> io::Result<Watched> {
     let mut waiter = cancel.waiter()?;
@@ -261,7 +263,8 @@ pub fn watch(
         ];
         fds.extend(command.output.watch().map(|fd| (fd, libc::POLLIN)));
         if waiter.wait(&fds, command.until)? == Wake::TimedOut {
-            if limit.is_lifted() {
+            command.output.drain(&mut progress);
+            if limit.is_lifted() || outlives(&command.output.truncator) {
                 command.until = None;
                 continue;
             }

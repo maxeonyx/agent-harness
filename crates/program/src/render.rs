@@ -18,6 +18,7 @@ use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
 use crate::history::Local;
+use crate::limit;
 use crate::meta;
 use crate::open;
 use crate::run;
@@ -980,6 +981,27 @@ cancel it.",
     let cut = state.origin(call).and_then(|r| state.interrupted(r));
     let why = match (state.held(call), cut) {
         (true, _) => format!("`{}` runs only in the background", record.call.tool),
+        _ if let Some(at) = limit::reached(state, call) => {
+            let printed = (at.content.map(|c| said(values, c))).filter(|o| !o.is_empty());
+            return format!(
+                "This reached its time limit, so it moved to the background, where it runs on as `{}`. \
+`wait` for it (`after` says how long at most), or `stop` it if it looks stuck or you no longer need it. \
+Its whole result comes to you when it ends. {}",
+                call.label(),
+                match printed {
+                    Some(printed) => format!("What it has printed so far:\n{printed}"),
+                    None => "It has printed nothing yet.".into(),
+                }
+            );
+        }
+        _ if let Some(before) = limit::before(state, call) => {
+            return format!(
+                "This has not started: it runs after `{}`, which reached its time limit. It is in the background \
+as `{}`: its result comes to you when it ends, or `stop` it.",
+                before.label(),
+                call.label()
+            );
+        }
         (false, Some(Draining::Interrupting)) => "Max interrupted you to be heard now".into(),
         (false, Some(_)) => "Max stopped you".into(),
         (false, None) if !listening.is_empty() => format!(
@@ -1087,6 +1109,10 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> String {
             call.label(),
             if state.held(call) {
                 ""
+            } else if limit::reached(state, call).is_some() {
+                " at its time limit"
+            } else if limit::before(state, call).is_some() {
+                " behind one that reached its time limit"
             } else {
                 " when you were written to"
             },
@@ -1157,10 +1183,13 @@ left undone. This is your last message here."
                 .to_owned()
         }
         Content::Prompt(Prompt::Lingering) => {
-            "Your turn ended, but background work you own is still running, so this is not your result: you \
+            let named = crate::carry::running(state, task).map(|r| format!(" ({r})"));
+            format!(
+                "Your turn ended, but background work you own is still running{}, so this is not your result: you \
 cannot finish before it settles. End your turn only with your result. `wait` for what you still need, `stop` what \
-you no longer need, and `pass` up what someone will still use after you finish."
-                .to_owned()
+you no longer need, and `pass` up what someone will still use after you finish.",
+                named.unwrap_or_default()
+            )
         }
         Content::Prompt(Prompt::Tidy) => {
             let Some(Draining::Abandoning(s)) = task.drain() else {

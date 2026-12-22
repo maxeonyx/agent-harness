@@ -44,7 +44,7 @@ To change several places in a file, give one `edit` several replacements: they l
 /// How to use the shell.
 pub const SHELL: &str = "\
 Every `bash` call starts a fresh shell in your directory: no working directory, variables or background jobs carry over. \
-Each command owns every process it starts, `setsid` or not, and they are all stopped when it ends, is interrupted or reaches its time limit. \
+Each command owns every process it starts, `setsid` or not, and they are all stopped when it ends or is stopped. \
 To keep a server running across calls, run its command in the background, if you can: it runs until that call is stopped. \
 Stop a process by its PID (`kill <pid>`) rather than by name with `pkill`, and keep track of PIDs rather than searching with `pgrep`: \
 a name or pattern also matches other agents' processes.
@@ -65,7 +65,7 @@ pub fn bash() -> Tool {
         json!({
             "command": { "type": "string", "description": "The command, run with `bash -c`." },
             "grep": { "type": "string", "description": "A regular expression for the lines worth seeing from the middle of long output, besides its head and tail: errors, a test's name." },
-            "timeout_ms": { "type": "integer", "description": "Stop the command after this long. Default 120000; none in `background`." },
+            "timeout_ms": { "type": "integer", "description": "How long before the command moves to the background, or, in `background` or a program, is stopped. Default 120000; none in `background`." },
             "background": { "type": "string", "description": BACKGROUND_SAYS }
         }),
         &["command"],

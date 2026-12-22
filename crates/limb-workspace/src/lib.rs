@@ -101,6 +101,9 @@ use crate::record::{Marks, Outputs};
 
 /// The resource kinds this set owns.
 const FILE: &str = "file";
+/// What a command had printed when it reached its time limit, named by its
+/// call: read by `harness_program::limit`.
+const OUTPUT: &str = "output";
 const INSTRUCTIONS: &str = "instructions";
 
 /// Open the workspace set: it has no settings of its own. Ends what an

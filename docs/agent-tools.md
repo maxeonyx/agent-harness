@@ -38,6 +38,8 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 
 **`background: "name"`** is an option on `bash`, `run` and `spawn`. `wait` returns what the call itself would have.
 
+**A time limit ends the waiting, not the command,** when an agent waits on it: `bash` answers with what was printed so far and the command runs on in the background, for the agent to `wait` for or `stop`. The calls written after it that would have waited for it move there too. Where nobody is there to decide, the limit stops the command: in a program, whose call throws, and in the background, where the agent gave the limit on purpose. `crates/program/src/limit.rs` has how.
+
 **`chat` in `spawn`** opens a chat with Max, always in the background. It is in the definition only for an agent that already talks with him: for any other it doesn't exist, rather than being refused. Overloading a start tool once made agents resume by accident, so a fresh model tries the bare definition before it lands; if it gets `resume` wrong, `resume` becomes its own tool.
 
 **Citing a call:** a report cites `[call-…]`, in brackets, and that call's real output goes to whoever reads the report. Without the brackets a label only names the call: a fresh agent's passing mentions brought 16 KiB nobody wanted. To bring an earlier call's output across a compaction, an agent `read`s `call-…` beside the compaction, like anything else it wants to open with.
