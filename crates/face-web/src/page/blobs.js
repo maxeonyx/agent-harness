@@ -289,21 +289,21 @@ export const MARK = 16;
 // distance (as Mapbox's tiny-sdf does). Each layer uploads it when it grows.
 const CELL = 128, COLS = 8, glyphs = new Map(); // an icon or a text: its cell
 let atlas = new Float32Array(0), atlasRows = 0, atlasVersion = 0;
+let pen = null; // the canvas each cell is drawn on
 function addCell(draw, n = glyphs.size) {
   const row = Math.floor(n / COLS);
   if (row >= atlasRows) {
     const grown = new Float32Array(COLS * CELL * CELL * (row + 1)).fill(1e3);
     grown.set(atlas); atlas = grown; atlasRows = row + 1;
   }
-  const c = document.createElement("canvas");
-  c.width = c.height = CELL;
-  const g = c.getContext("2d", { willReadFrequently: true });
-  draw(g);
-  const a = g.getImageData(0, 0, CELL, CELL).data, N = CELL * CELL, out = new Float64Array(N), inn = new Float64Array(N);
+  pen ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  pen.canvas.width = pen.canvas.height = CELL; // cleared, its state as new
+  draw(pen);
+  const a = pen.getImageData(0, 0, CELL, CELL).data, N = CELL * CELL, out = new Float64Array(N), inn = new Float64Array(N);
   for (let j = 0; j < N; j++) {
-    const v = a[4 * j + 3] / 255;
-    out[j] = v === 1 ? 0 : v === 0 ? 1e20 : Math.max(0, .5 - v) ** 2;
-    inn[j] = v === 1 ? 1e20 : v === 0 ? 0 : Math.max(0, v - .5) ** 2;
+    const v = a[4 * j + 3] / 255, e = v - .5;
+    out[j] = v === 0 ? FAR : e < 0 ? e * e : 0;
+    inn[j] = v === 1 ? FAR : e > 0 ? e * e : 0;
   }
   edt(out); edt(inn);
   const x0 = (n % COLS) * CELL, y0 = row * CELL;
@@ -314,40 +314,48 @@ function addCell(draw, n = glyphs.size) {
   atlasVersion++;
   return n;
 }
-// Squared Euclidean distance transform, in place, of a CELL x CELL grid.
-const eF = new Float64Array(CELL), eD = new Float64Array(CELL), eV = new Int32Array(CELL), eZ = new Float64Array(CELL + 1);
+// Squared Euclidean distance transform, in place, of a CELL x CELL grid: its
+// columns, then its rows, each the lowest of the parabolas standing on its
+// points, but for those FAR from anything.
+const FAR = 1e20, eF = new Float64Array(CELL), eV = new Int32Array(CELL), eZ = new Float64Array(CELL + 1);
 function edt(grid) {
-  for (let pass = 0; pass < 2; pass++) for (let a = 0; a < CELL; a++) {
-    const at = (b) => (pass ? a * CELL + b : b * CELL + a);
-    for (let b = 0; b < CELL; b++) eF[b] = grid[at(b)];
-    let k = 0;
-    eV[0] = 0; eZ[0] = -1e20; eZ[1] = 1e20;
-    for (let q = 1; q < CELL; q++) {
-      let s;
-      while ((s = (eF[q] + q * q - eF[eV[k]] - eV[k] * eV[k]) / (2 * q - 2 * eV[k])) <= eZ[k]) k--;
-      k++; eV[k] = q; eZ[k] = s; eZ[k + 1] = 1e20;
+  for (const [step, next] of [[CELL, 1], [1, CELL]]) for (let a = 0; a < CELL; a++) {
+    const o = a * next;
+    let k = -1;
+    for (let q = 0; q < CELL; q++) {
+      const f = eF[q] = grid[o + q * step];
+      if (f === FAR) continue;
+      let s = -FAR;
+      while (k >= 0 && (s = (f - eF[eV[k]] + q * q - eV[k] * eV[k]) / (2 * (q - eV[k]))) <= eZ[k]) k--;
+      eV[++k] = q; eZ[k] = k ? s : -FAR;
     }
-    k = 0;
-    for (let q = 0; q < CELL; q++) { while (eZ[k + 1] < q) k++; eD[q] = (q - eV[k]) ** 2 + eF[eV[k]]; }
-    for (let b = 0; b < CELL; b++) grid[at(b)] = eD[b];
+    if (k < 0) continue;
+    eZ[k + 1] = FAR;
+    for (let q = 0, j = 0; q < CELL; q++) { while (eZ[j + 1] < q) j++; grid[o + q * step] = (q - eV[j]) ** 2 + eF[eV[j]]; }
   }
 }
 // The satellites' icons take the first cells, in ICON's order; a mark gets
 // its cell when first shown.
 // Roles that share an icon share its cell.
+const SATELLITES = Object.values(ICON);
 function glyph(mark) {
-  if (!glyphs.size) for (const ic of Object.values(ICON)) glyphs.set(ic, addCell(drawIcon(ic)));
-  const key = isRole(mark) ? ROLE[mark] : mark;
-  if (!glyphs.has(key)) glyphs.set(key, addCell(typeof key === "string" ? text(key, serif()) : drawIcon(key, ROLE_W)));
+  for (let k = glyphs.size; k < SATELLITES.length; k++) cellOf(SATELLITES[k]);
+  return cellOf(isRole(mark) ? ROLE[mark] : mark);
+}
+function cellOf(key) {
+  if (!glyphs.has(key)) glyphs.set(key, addCell(typeof key === "string" ? text(key, serif()) : drawIcon(key, SATELLITES.includes(key) ? 2 : ROLE_W)));
   return glyphs.get(key);
 }
 const isRole = (mark) => typeof mark === "string" && Object.hasOwn(ROLE, mark);
-const drawIcon = (ic, stroke = 2) => (g) => {
+const drawIcon = (ic, stroke) => (g) => {
   const path = new Path2D(ic.path);
   g.setTransform(4, 0, 0, 4, 16, 16);
   if (ic.fill) g.fill(path);
   else { g.lineWidth = stroke; g.lineCap = g.lineJoin = "round"; g.stroke(path); }
 };
+// Every icon is drawn while the page loads, a task each (some 5 ms), so the
+// first frame of the map, which needs most of them, doesn't draw them all.
+for (const ic of [...SATELLITES, ...Object.values(ROLE)]) setTimeout(() => cellOf(ic));
 // Read once: asked in a frame, it has the browser restyle the page there.
 let face = null;
 const serif = () => face ??= getComputedStyle(document.body).getPropertyValue("--serif");
