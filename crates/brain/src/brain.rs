@@ -1560,8 +1560,7 @@ impl Brain {
         };
         let task = self.state().task(task).expect("the calling task").clone();
         let input = self.arguments(call.input);
-        let mut value = None;
-        let said = page::run(
+        let done = page::run(
             self.state(),
             &|v| self.value(v),
             &local,
@@ -1569,14 +1568,16 @@ impl Brain {
             id,
             &call.tool,
             &input,
-        )
-        .map(|done| {
-            batch.values.extend(done.values);
-            batch.facts.extend(done.facts);
-            value = done.value;
-            done.said
-        });
-        settled(id, said, value.filter(|_| open::programs(call)), &mut batch);
+        );
+        match done {
+            Ok(done) => {
+                batch.values.extend(done.values);
+                batch.facts.extend(done.facts);
+                let settled = CallEvent::Settled(done.outcome);
+                batch.facts.push(Fact::Call(id, settled));
+            }
+            Err(why) => settle(id, Err(why), &mut batch),
+        }
         self.answer(id, batch)
     }
 

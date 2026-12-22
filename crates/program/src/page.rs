@@ -5,14 +5,22 @@
 //! A page tool never refuses what it can draw: a body breaking the
 //! language's rules is taken and its problems are listed in the result, so
 //! the agent iterates rather than retries. It says no only when the world
-//! did: a present with nothing staged.
+//! did: a present with nothing staged, or a write over a page that changed
+//! since its writer saw it.
+//!
+//! The staged page is a resource of the brain's, as a file is of its limb's
+//! ([`key`]), its version its body's digest: a read or a write of it is an
+//! observation, and a change of it reaches whoever saw it before as a notice.
+//! A stale write is refused here, as its call runs, so the fold takes every
+//! page a record holds.
 
 use harness_core::body::Problem;
-use harness_core::call::Outcome;
+use harness_core::call::{Caller, Outcome, Output};
 use harness_core::fact::Fact;
-use harness_core::id::{CALL, CallId, TaskId, ValueId, canonical};
+use harness_core::id::{CALL, CallId, LimbId, TaskId, ValueId, canonical};
 use harness_core::limb::{Audience, Tool};
-use harness_core::page::{PageEvent, Sheet};
+use harness_core::page::{PageEvent, Sheet, Stage};
+use harness_core::resource::{Change, Observation, ResourceKey, Version};
 use harness_core::state::State;
 use harness_core::task::Task;
 use harness_core::value::Bytes;
@@ -36,14 +44,115 @@ pub const TOOLS: [&str; 4] = [PAGE_WRITE, PAGE_EDIT, PAGE_READ, PRESENT];
 /// has a reader yet, so every such link is drawn as its words.
 pub const KINDS: &[&str] = &[];
 
-/// What a call did: the values and facts to state with its settlement, and
-/// what it says back.
+/// The kind of the resource a staged page is.
+const PAGE: &str = "page";
+
+/// `owner`'s staged page, as a resource of the brain's.
+fn key(brain: LimbId, owner: TaskId) -> ResourceKey {
+    ResourceKey::Limb {
+        limb: brain,
+        kind: PAGE.into(),
+        name: owner.to_string(),
+    }
+}
+
+/// What an agent calls `resource`.
+pub fn name(resource: &ResourceKey) -> &str {
+    match resource.kind() {
+        PAGE => open::STAGED,
+        _ => resource.name(),
+    }
+}
+
+/// What a call did: the values and facts to state with its outcome.
 pub struct Done {
     pub values: Vec<Bytes>,
     pub facts: Vec<Fact>,
-    pub said: Bytes,
-    /// What a program is given, where that is not the text of `said`.
-    pub value: Option<Bytes>,
+    pub outcome: Outcome,
+}
+
+/// A call to a page tool, as it runs.
+struct On<'a> {
+    state: &'a State,
+    local: Local<'a>,
+    task: &'a Task,
+    /// Whose page it is.
+    owner: TaskId,
+    call: CallId,
+    key: ResourceKey,
+    text_of: &'a dyn Fn(ValueId) -> Option<String>,
+    cite: Cite<'a>,
+}
+
+impl On<'_> {
+    fn stage(&self) -> Option<&Stage> {
+        self.state.page(self.owner)?.stage.as_ref()
+    }
+
+    fn at(&self, version: Version) -> Observation {
+        Observation {
+            resource: self.key.clone(),
+            version,
+        }
+    }
+
+    /// Whether the caller has seen `stage` as it is: it is as the caller, or
+    /// a program of its, last read or wrote it. A context from before the
+    /// page was a resource has seen what it wrote last.
+    fn knows(&self, stage: &Stage) -> bool {
+        match saw(self.state, self.call, &self.key) {
+            Some(version) => Some(version) == at(&stage.sheet),
+            None => self.state.call_owner(stage.by) == Some(self.task.id),
+        }
+    }
+}
+
+/// The version `sheet` is.
+fn at(sheet: &Sheet) -> Option<Version> {
+    sheet.body.map(|body| Version::Is(body.0))
+}
+
+/// The version of `key` that the caller of `call` last saw: what the calls
+/// before it in its response, or its program, made of it, and else what its
+/// context knew when that response, or that program's, was written.
+fn saw(state: &State, call: CallId, key: &ResourceKey) -> Option<Version> {
+    let of = |all: &[Observation]| Some(all.iter().find(|o| o.resource == *key)?.version);
+    let before = |calls: &[CallId], call: CallId| {
+        (calls.iter().take_while(|c| **c != call))
+            .filter_map(|c| match state.call(*c)?.outcome()? {
+                Outcome::Completed(output) => of(&output.observes),
+                _ => None,
+            })
+            .last()
+    };
+    let made = &state.call(call)?.call;
+    if let Caller::Program { run, .. } = made.caller {
+        return before(&state.call(run)?.calls, call).or_else(|| saw(state, run, key));
+    }
+    (state
+        .origin(call)
+        .and_then(|response| state.response(response)))
+    .and_then(|response| before(&response.calls, state.agent_call(call)))
+    .or_else(|| of(&made.expects))
+}
+
+/// What a call gives: `model`, `value` for a program where that is not the
+/// text of `model`, and what it `observes`.
+fn output(
+    values: &mut Vec<Bytes>,
+    model: Bytes,
+    value: Option<Bytes>,
+    observes: Vec<Observation>,
+) -> Output {
+    let output = Output {
+        model: model.id(),
+        full: None,
+        value: value.as_ref().map(Bytes::id),
+        observes,
+    };
+    values.extend(value);
+    values.push(model);
+    output
 }
 
 /// What a call says, as its content.
@@ -70,6 +179,8 @@ pub fn run(
     let lines = input;
     let input = input_of(input)?;
     let owner = owner(state, task);
+    let record = state.call(call).ok_or("the record has lost this call")?;
+    let brain = record.limb.ok_or("the harness routed this call nowhere")?;
     let shown = open::path(lines).as_deref() == Some(open::SHOWN_PAGE);
     if shown && tool != PAGE_READ {
         return Err(format!(
@@ -84,10 +195,23 @@ pub fn run(
             picture(state, values, task.id, owner, label)
         })
     };
+    let on = On {
+        state,
+        local,
+        task,
+        owner,
+        call,
+        key: key(brain, owner),
+        text_of: &text_of,
+        cite: &cite,
+    };
     match tool {
-        PAGE_WRITE => write(state, owner, call, input, &text_of, &cite),
-        PAGE_EDIT => edit(state, owner, call, input, &text_of, &cite),
-        PAGE_READ => read(state, local, task, shown, &text_of, lines),
+        PAGE_WRITE => {
+            let Write { content, .. } = parse(input)?;
+            Ok(write(&on, content, false))
+        }
+        PAGE_EDIT => edit(&on, input),
+        PAGE_READ => read(&on, shown, lines),
         PRESENT => present(state, owner, call),
         _ => Err(format!("the harness has no `{tool}`")),
     }
@@ -166,36 +290,74 @@ struct Write {
     content: String,
 }
 
-fn write(
-    state: &State,
-    owner: TaskId,
-    call: CallId,
-    input: Value,
-    text_of: &dyn Fn(ValueId) -> Option<String>,
-    cite: Cite,
-) -> Result<Done, String> {
-    let Write { content, .. } = parse(input)?;
-    let markdown = cite(content);
-    let before = (state.page(owner))
-        .and_then(|p| p.stage.as_ref())
-        .and_then(|s| s.sheet.body.and_then(text_of));
-    let said = saying(&staged(state, owner, before.as_deref(), &markdown));
+/// Stage `content`, unless the page has changed since the caller saw it and
+/// it did not `match` the text it replaces.
+fn write(on: &On, content: String, matched: bool) -> Done {
+    let markdown = (on.cite)(content);
     let mut values = Vec::new();
     let sheet = Sheet {
-        body: Some(stash(&mut values, markdown)),
+        body: Some(stash(&mut values, markdown.clone())),
     };
-    Ok(Done {
+    let stage = on.stage();
+    let was = stage.and_then(|s| at(&s.sheet));
+    let is = at(&sheet);
+    let knew = stage.is_none_or(|s| on.knows(s));
+    if let Some(stage) = stage
+        && let Some(version) = was
+        && was != is
+        && !knew
+        && !matched
+    {
+        return refuse(on, stage, version);
+    }
+    let before = (stage.and_then(|s| s.sheet.body)).and_then(on.text_of);
+    let said = saying(&staged(on.state, on.owner, before.as_deref(), &markdown));
+    // An edit has not shown its caller the rest of a page that changed.
+    let observes = (is.filter(|_| knew || !matched)).map(|v| on.at(v));
+    let mut facts = vec![Fact::Page(
+        on.owner,
+        PageEvent::Edited {
+            sheet: Box::new(sheet),
+            by: on.call,
+        },
+    )];
+    facts.extend((is.filter(|_| was != is)).map(|version| {
+        Fact::Change(Change {
+            resource: on.key.clone(),
+            version,
+            by: Some(on.call),
+            content: None,
+            wakes: false,
+        })
+    }));
+    let output = output(&mut values, said, None, observes.into_iter().collect());
+    Done {
         values,
-        facts: vec![Fact::Page(
-            owner,
-            PageEvent::Edited {
-                sheet: Box::new(sheet),
-                by: call,
-            },
-        )],
-        said,
-        value: None,
-    })
+        facts,
+        outcome: Outcome::Completed(output),
+    }
+}
+
+/// The refusal of a write whose caller has not seen `stage`, the page at
+/// `version`: it shows the page, so the caller has seen it once it is told.
+fn refuse(on: &On, stage: &Stage, version: Version) -> Done {
+    let body = stage.sheet.body.and_then(on.text_of).unwrap_or_default();
+    let shown = Opened::of(Vec::new(), &body, b"{}");
+    let mut values = Vec::new();
+    let shown = output(
+        &mut values,
+        shown.model,
+        Some(shown.value),
+        vec![on.at(version)],
+    );
+    Done {
+        values,
+        facts: Vec::new(),
+        outcome: Outcome::Refused {
+            current: vec![on.at(version)],
+            shown: Some(shown),
+        },
+    }
 }
 
 #[derive(Deserialize)]
@@ -217,24 +379,14 @@ struct Replace {
 
 /// Apply each edit to text that occurs once in the staged body, or, with
 /// `all`, at least once, as file edits do.
-fn edit(
-    state: &State,
-    owner: TaskId,
-    call: CallId,
-    input: Value,
-    text_of: &dyn Fn(ValueId) -> Option<String>,
-    cite: Cite,
-) -> Result<Done, String> {
+fn edit(on: &On, input: Value) -> Result<Done, String> {
     let Edits { edits, .. } = parse(input)?;
-    let stage = state
-        .page(owner)
-        .and_then(|p| p.stage.as_ref())
-        .ok_or("nothing is staged yet: write the page first")?;
-    let mut body = stage.sheet.body.and_then(text_of).unwrap_or_default();
+    let stage = (on.stage()).ok_or("nothing is staged yet: write the page first")?;
+    let mut body = stage.sheet.body.and_then(on.text_of).unwrap_or_default();
     for Replace { old, new, all } in &edits {
         // The stage keeps a picture as its value: an old text citing it by
         // its call is read the same way.
-        let old = &cite(old.clone());
+        let old = &(on.cite)(old.clone());
         match body.matches(old.as_str()).count() {
             _ if old.is_empty() => return Err("nothing was edited: an `old` is empty".into()),
             1 => body = body.replacen(old.as_str(), new, 1),
@@ -247,14 +399,7 @@ fn edit(
             }
         }
     }
-    write(
-        state,
-        owner,
-        call,
-        json!({ "content": body }),
-        text_of,
-        cite,
-    )
+    Ok(write(on, body, true))
 }
 
 /// What writing the page says: staged, what that changed of what was staged
@@ -306,23 +451,20 @@ pub fn explain(problem: &Problem) -> String {
 
 /// The page as staged, or as Max was last `shown` it, headed by where it
 /// stands. A program is given only the page.
-fn read(
-    state: &State,
-    local: Local,
-    task: &Task,
-    shown: bool,
-    text_of: &dyn Fn(ValueId) -> Option<String>,
-    lines: &[u8],
-) -> Result<Done, String> {
-    let page = state.page(owner(state, task));
-    let last = page.and_then(|p| p.versions.last()).map(|v| &v.sheet);
-    let stage = page.and_then(|p| p.stage.as_ref()).map(|s| &s.sheet);
+fn read(on: &On, shown: bool, lines: &[u8]) -> Result<Done, String> {
+    let last = (on.state.page(on.owner))
+        .and_then(|p| p.versions.last())
+        .map(|v| &v.sheet);
     let sheet = match shown {
         true => last.ok_or("Max has not been shown a page yet")?,
-        false => stage.ok_or("nothing is staged yet: write the page first")?,
+        false => {
+            &(on.stage())
+                .ok_or("nothing is staged yet: write the page first")?
+                .sheet
+        }
     };
-    let body = sheet.body.and_then(text_of).unwrap_or_default();
-    let mut head = standing(state, local, task);
+    let body = sheet.body.and_then(on.text_of).unwrap_or_default();
+    let mut head = standing(on.state, on.local, on.task);
     match shown {
         true => head.push_str(" As he was shown it:"),
         false if last.is_some_and(|last| last != sheet) => {
@@ -330,11 +472,18 @@ fn read(
         }
         false => head.push_str(" As staged:"),
     }
+    let observes = at(sheet).filter(|_| !shown).map(|v| on.at(v));
+    let mut values = Vec::new();
+    let output = output(
+        &mut values,
+        Opened::of(vec![text(&head)], &body, lines).model,
+        Some(Opened::of(Vec::new(), &body, lines).value),
+        observes.into_iter().collect(),
+    );
     Ok(Done {
-        values: Vec::new(),
+        values,
         facts: Vec::new(),
-        said: Opened::of(vec![text(&head)], &body, lines).model,
-        value: Some(Opened::of(Vec::new(), &body, lines).value),
+        outcome: Outcome::Completed(output),
     })
 }
 
@@ -373,11 +522,12 @@ fn present(state: &State, owner: TaskId, call: CallId) -> Result<Done, String> {
             newest.map_or(1, |v| v.n + 1)
         ),
     };
+    let mut values = Vec::new();
+    let output = output(&mut values, saying(&said), None, Vec::new());
     Ok(Done {
-        values: Vec::new(),
+        values,
         facts: vec![Fact::Page(owner, PageEvent::Presented { by: call })],
-        said: saying(&said),
-        value: None,
+        outcome: Outcome::Completed(output),
     })
 }
 

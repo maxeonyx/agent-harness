@@ -21,6 +21,7 @@ use crate::history::Local;
 use crate::limit;
 use crate::meta;
 use crate::open;
+use crate::page;
 use crate::run;
 
 /// When something said before was said: every word the harness gives an
@@ -588,7 +589,7 @@ are then.",
         let named = |gone: bool| {
             (names.iter())
                 .filter(|s| s.content.is_none() && (s.now == Version::Gone) == gone)
-                .map(|s| s.resource.name())
+                .map(|s| page::name(&s.resource))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -1106,7 +1107,7 @@ fn outcome_content(values: Values, outcome: &Outcome) -> (Value, bool) {
         Outcome::Completed(output) => (blocks(output.model), false),
         Outcome::Failed(output) => (blocks(output.model), true),
         Outcome::Refused { current, shown } => {
-            let names: Vec<_> = current.iter().map(|o| o.resource.name()).collect();
+            let names: Vec<_> = current.iter().map(|o| page::name(&o.resource)).collect();
             let why = format!(
                 "Refused, with no effect: {} changed since you last saw it.",
                 names.join(", ")
