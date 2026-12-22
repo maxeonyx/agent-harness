@@ -48,7 +48,6 @@ export function renderCorner() {
   shown.holdKind = hold?.kind ?? null;
   shown.holdUntil = hold?.until ?? null;
   shown.source = view.source ?? null;
-  shown.relaunch = view.relaunch ?? null;
   shown.superseded = view.superseded ?? null;
   shown.checking = can.checking;
 }

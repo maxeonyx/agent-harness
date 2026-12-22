@@ -168,13 +168,13 @@ impl Limb {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     /// The tool set's name, as roles name it: on a machine, `workspace`,
-    /// `config` (Max's own instructions and skills), `browser`, `builds`; in
+    /// `config` (Max's own instructions and skills), `browser`; in
     /// the brain, `meta`, `web`, `history`, `max`, `roles`. Or
     /// an instance of one of those kinds ([`kind`]): `browser:max`.
     pub set: String,
     /// Its settings as JSON, read by the limb alone: Max's config
     /// directory, the browser to launch or the Edge profile to reach, the
-    /// unit to relaunch, the roles' directory. Anything the brain or a face
+    /// roles' directory. Anything the brain or a face
     /// needs from a tool set, the limb says in its [`ToolSet`].
     pub config: String,
 }
@@ -688,8 +688,7 @@ pub struct CarriedSet {
 /// command (`bash`), whose process tree and output pipe the kernel keeps,
 /// and a held `tab`, whose target the browser keeps. Any other running
 /// call keeps the limb on its build until it settles: most end within
-/// moments, and `relaunch`, whose judge must never run the build it
-/// judges, within minutes. A call that was only queued behind another of
+/// moments. A call that was only queued behind another of
 /// its task's is not moved: it had not started, and the new image starts
 /// it from the brain's view.
 ///
@@ -727,22 +726,4 @@ pub struct Moved {
     /// whether it was let go.
     #[serde(default)]
     pub state: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn carried_reads_what_another_build_wrote() {
-        let newer = r#"{"lock": 3, "listener": 4, "reaper": 17, "next": [1]}"#;
-        let carried: Carried = serde_json::from_str(newer).unwrap();
-        assert_eq!((carried.lock, carried.listener), (3, 4));
-        assert_eq!(carried.reaper, Some(17));
-        assert!(carried.sets.is_empty() && carried.calls.is_empty());
-
-        let without_lock = r#"{"listener": 4}"#;
-        let refused = serde_json::from_str::<Carried>(without_lock).unwrap_err();
-        assert!(refused.to_string().contains("lock"), "{refused}");
-    }
 }

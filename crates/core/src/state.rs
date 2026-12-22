@@ -17,7 +17,7 @@ use harness_substrate::{Durability, Folding, Schema};
 
 use crate::build::{BuildId, Launch, Launched};
 use crate::design::{FeedbackEvent, Identity, Look, THEMES};
-use crate::draft::{Draft, DraftEvent, Fate, Sent, Typed};
+use crate::draft::{Draft, DraftEvent, Sent, Typed};
 use crate::fact::{Author, Fact, Refusal, Rejected, Stated};
 use crate::id::{
     CallId, DeliveryId, EventId, FeedbackId, LimbId, ModelCallId, ReplicaId, RoleId, Seq, TaskId,
@@ -2923,11 +2923,6 @@ impl State {
         self.limbs.values()
     }
 
-    /// The limb of this name: `brain`, or a machine's.
-    pub fn limb_named(&self, name: &str) -> Option<&Limb> {
-        self.limbs.values().find(|l| l.name == name)
-    }
-
     /// The limb the brain is ([`Host::Brain`]), once it has defined it.
     pub fn brain(&self) -> Option<&Limb> {
         self.limbs.values().find(|l| l.host == Host::Brain)
@@ -3407,21 +3402,6 @@ impl State {
     /// Every draft, sent or not, in id order.
     pub fn drafts(&self) -> impl Iterator<Item = &Draft> {
         self.drafts.values()
-    }
-
-    /// What became of the Send at `send` of `draft`'s `text`, once the
-    /// brain has folded it.
-    pub fn fate(&self, draft: DeliveryId, send: EventId, text: ValueId) -> Option<Fate> {
-        let held = self.drafts.get(&draft)?;
-        if self.drafts.contains_key(&DeliveryId(send)) {
-            return Some(Fate::Successor);
-        }
-        match &held.sent {
-            Some(sent) if sent.by == send => Some(Fate::Delivered),
-            Some(sent) if sent.text == text => Some(Fate::Duplicate),
-            None if held.held.is_some() => Some(Fate::Held),
-            _ => None,
-        }
     }
 
     /// Until when the account is limited, if it is at `now`.

@@ -48,7 +48,7 @@ pub struct Used {
 pub struct Report {
     /// What was done and what it set off.
     pub said: Vec<String>,
-    /// How the page's text and controls then differed.
+    /// How the page then differed.
     pub more: Vec<String>,
 }
 
@@ -343,16 +343,12 @@ pub fn report(
             if page["moved"] == true {
                 said.push(format!("the URL is now {url}, titled {title}"));
             }
-            for (key, words) in [
-                ("gone", "gone from the page"),
-                ("came", "new on the page"),
-                ("controls", "new controls"),
-            ] {
+            for (key, words) in [("gone", "gone from the page"), ("came", "new on the page")] {
                 let texts: Vec<&str> = (page[key].as_array().into_iter().flatten())
                     .filter_map(Json::as_str)
                     .collect();
                 if acted && !texts.is_empty() {
-                    more.push(format!("{words}: {}", texts.join(" ⏎ ")));
+                    more.push(format!("{words}:\n  {}", texts.join("\n  ")));
                 }
             }
             if acted && !quietly && more.is_empty() && page["moved"] != true {

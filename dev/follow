@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One tick of a long-lived brain following main: what the timer that
-# `dev/serve NAME PORT --follow CHAT` installs runs every minute, from the
+# `dev/serve NAME PORT --follow` installs runs every minute, from the
 # build the brain runs.
 #
 #   dev/follow NAME PORT
@@ -11,15 +11,14 @@
 # close together go out as one. The running build's `harness-limb relaunch`
 # does the work and judges the new build: it rehearses it beside the brain,
 # which works on, then hands over in seconds, and goes back by itself if
-# the new build doesn't open or dies (crates/limb-builds, relaunch.rs). It
+# the new build doesn't open or dies (crates/limb-machine, relaunch.rs). It
 # waits for no slow check.
 #
 # A commit that failed as it opened, or that would be one-way, is not tried
 # again, and one refused at its rehearsal is tried twice, since that may be
 # the machine's fault: the next commit of main is.
 #
-# It wakes the loop's holder, the chat FOLLOW_WAKE of the brain itself,
-# once for each:
+# It tells the harness's engineer (dev/tell), once for each, of:
 # - a relaunch that didn't open;
 # - main's slow checks or its build failing, until they pass again;
 # - the brain's state differing from its records, looked at daily;
@@ -43,25 +42,22 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-harness/$name
 state=${XDG_STATE_HOME:-$HOME/.local/state}/agent-harness/$name
 log=$state/deploys.jsonl
 mkdir -p "$state"
-touch "$log" "$state/woken"
+touch "$log"
+here=$(dirname "$(readlink -f "$0")")
 
 now() { TZ=Pacific/Auckland date -Iseconds; }
 
 # GitHub, with a deadline, since the next tick waits for this one.
 gh() { timeout 60 gh "$@" || die "gh $1 $2 failed ($?)"; }
 
-# Wake the holder with $2, once for the cause $1. One the brain doesn't
-# take is said again at the next tick that finds the cause.
-wake() {
+# Tell the harness's engineer (dev/tell) $2, for the cause $1.
+tell() {
     echo "$2"
-    if ! grep -Fxq "$1" "$state/woken" && [[ -n ${FOLLOW_WAKE:-} ]] &&
-        timeout 10 "$data/build/bin/act" "$port" notice "$FOLLOW_WAKE" "dev/follow $name" "$2" >/dev/null; then
-        echo "$1" >>"$state/woken"
-    fi
+    printf '%s\t%s\n' "$1" "${2//$'\n'/ }" | "$here/tell" "$name" "dev/follow $name" 9>&- || true
 }
 
-# Wake the holder if the newest finished run on main failed, once until
-# one passes.
+# Tell of the newest finished run on main if it failed, once until one
+# passes.
 checks() {
     local runs red
     runs=$(gh run list -R "$repo" --workflow check.yml --branch main --limit 30 --json headSha,conclusion,url,databaseId)
@@ -72,7 +68,7 @@ checks() {
     read -r id commit url <<<"$red"
     green=$(jq -r '[.[] | select(.conclusion == "success")][0].headSha // "none"' <<<"$runs")
     jobs=$(gh run view "$id" -R "$repo" --json jobs --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(" and ")')
-    wake "red $jobs since $green" "main's $jobs job failed on $commit: $url. Fix it with a push, or revert what broke it. The last commit to pass was ${green:0:12}."
+    tell "red $jobs since $green" "main's $jobs job failed on $commit: $url. Fix it with a push, or revert what broke it. The last commit to pass was ${green:0:12}."
 }
 
 # Once a day, from 3 am, whether the brain's state is still what its records
@@ -85,7 +81,7 @@ audit() {
     local said
     said=$(timeout 3600 "$data/build/bin/harness-brain" --audit "$data/brain.sqlite" 2>&1) || true
     echo "$said"
-    [[ $said != *"not equal: "* ]] || wake "drift $day" "the state of $name has drifted from its records. To throw it away, move its seeds aside and restart it (harness-brain --help, --audit). $said"
+    [[ $said != *"not equal: "* ]] || tell "drift $day" "the state of $name has drifted from its records. To throw it away, move its seeds aside and restart it (harness-brain --help, --audit). $said"
 }
 
 tick() {
@@ -137,7 +133,7 @@ relaunch() {
     local outcome words
     outcome=$(jq -r .outcome <<<"$entry") words=$(jq -r .words <<<"$entry")
     [[ $outcome == opened ]] && { echo "$name runs $2"; return 0; }
-    wake "$outcome $2" "the relaunch of $name onto $2 $outcome, so it runs $1: $words"
+    tell "$outcome $2" "the relaunch of $name onto $2 $outcome, so it runs $1: $words"
 }
 
 # One tick at a time: the timer's, or one run by hand.
@@ -151,5 +147,5 @@ failed=$?
 set -e
 ((failed)) || { touch "$state/ticked"; exit 0; }
 [[ -n $(find "$state/ticked" -mmin +60) ]] &&
-    wake "ticks failing since $(stat -c %y "$state/ticked")" "dev/follow has failed for over an hour, so $name follows nothing: journalctl --user -u harness-$name-follow"
+    tell "ticks failing since $(stat -c %y "$state/ticked")" "dev/follow has failed for over an hour, so $name follows nothing: journalctl --user -u harness-$name-follow"
 exit 1

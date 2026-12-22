@@ -1,5 +1,9 @@
-//! Relaunching a brain's service onto a target build: the procedure the
-//! `relaunch` tool and the command line share.
+//! Relaunching a brain's service onto a target build, as `harness-limb
+//! relaunch` does for `dev/follow` and `dev/serve`.
+//!
+//! It is a process of the build that was running, and outlives the brain it
+//! relaunches, so the judge of the new build, and the way back, never run
+//! the new build's code. [`harness_core::build`] holds the model.
 //!
 //! A brain runs as the durable systemd user unit `harness-NAME.service`
 //! (see [`start`]), from a build in the store `dev/build` keeps:
@@ -71,7 +75,6 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use harness_core::build::{BuildId, Pathway, Start, Through};
-use harness_core::id::CallId;
 use harness_core::schema;
 use harness_provider::Login;
 use harness_store::{Store, Written};
@@ -245,8 +248,7 @@ pub enum Ended {
 }
 
 impl Ended {
-    /// The stage, as the call's result begins: the face's view of the
-    /// relaunch reads these words (`face-web`'s `view.rs`).
+    /// The stage, as `dev/follow` reads it off the last line said.
     pub fn stage(&self) -> &'static str {
         match self {
             Ended::Refused(_) => "refused at rehearsal",
@@ -263,12 +265,11 @@ impl Ended {
     }
 }
 
-/// Relaunch `unit` onto the build `asked` targets, for the call `by` if
-/// one asked: rehearse it beside the running build, then start it as a
+/// Relaunch `unit` onto the build `asked` targets: rehearse it beside the running build, then start it as a
 /// candidate on the live database, then watch it for a window and go back
 /// if its process ends. Returns once, after the window or at the stage
 /// that ended it.
-pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str)) -> Ended {
+pub fn relaunch(unit: &str, asked: &Asked, say: &dyn Fn(&str)) -> Ended {
     let (_lock, old, next, one_way) = match prepare(unit, asked, say) {
         Ok(prepared) => prepared,
         Err(why) => {
@@ -288,7 +289,7 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
              {commit} gates on its listener, and the face serves throughout",
             old.commit
         ));
-        hand_over(unit, &old, &build, before, &candidate, by, say)
+        hand_over(unit, &old, &build, before, &candidate, say)
     } else {
         say(&format!(
             "stopping {unit} on {}: its requests in flight drain first",
@@ -298,8 +299,8 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
             return Ended::Failed(format!("{unit} would not stop: {why}"));
         }
         say(&format!("starting {commit} on {unit} as a candidate"));
-        if let Err(why) = start(unit, &old.argv, &candidate, by) {
-            let again = match start(unit, &old.argv, &old.argv, by) {
+        if let Err(why) = start(unit, &old.argv, &candidate) {
+            let again = match start(unit, &old.argv, &old.argv) {
                 Ok(()) => format!("{unit} runs {} again", old.commit),
                 Err(e) => format!("nor would {} start again: {e}", old.commit),
             };
@@ -336,7 +337,7 @@ pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str
         say(&format!("{commit} {why}; going back to {}", old.commit));
         return Ended::WentBack(format!(
             "{commit} opened, then {why}.\n{}",
-            back(unit, &old, by)
+            back(unit, &old)
         ));
     }
     Ended::Opened(format!(
@@ -392,7 +393,7 @@ fn prepare(
                      rehearsal ({unread}), so going back after {commit} opens would skip those \
                      records and may run a call a second time. That is risky: don't deploy it. Go \
                      back to the design and make the change one {} can read back. Only if one-way \
-                     cannot be avoided, call `relaunch` again with `one_way: true`",
+                     cannot be avoided, relaunch with `--one-way`",
                     old.commit, old.commit
                 ));
             }
@@ -1158,11 +1159,10 @@ fn hand_over(
     build: &Path,
     before: Option<u64>,
     candidate: &[String],
-    by: Option<CallId>,
     say: &dyn Fn(&str),
 ) -> Result<u32, String> {
     let since = SystemTime::now();
-    let asked = json!({ "argv": candidate, "by": by.map(|c| c.to_string()) });
+    let asked = json!({ "argv": candidate });
     write(&old.data().join(Start::HANDOVER), &asked.to_string())?;
     systemctl(&["kill", "--kill-whom=main", "-s", "SIGUSR2", unit])?;
     let exe = build.join("bin/harness-brain");
@@ -1279,11 +1279,11 @@ fn died(unit: &str, pid: u32, since: SystemTime) -> Option<String> {
 /// and start it, as an installed start, which is never refused: it folds
 /// what it can of what the new build wrote, and skips and logs the rest.
 /// What it says is how it went.
-fn back(unit: &str, old: &Running, by: Option<CallId>) -> String {
+fn back(unit: &str, old: &Running) -> String {
     let _ = systemctl(&["kill", "--kill-whom=main", "-s", "SIGKILL", unit]);
     let _ = systemctl(&["stop", unit]);
     let relinked = link(&old.data().join("build"), &old.build);
-    match relinked.and_then(|()| start(unit, &old.argv, &old.argv, by)) {
+    match relinked.and_then(|()| start(unit, &old.argv, &old.argv)) {
         Ok(()) => format!(
             "{unit} runs {} again; it skips any record it cannot read of what the new build \
              wrote, logging each, and may run a call a second time.",
@@ -1453,30 +1453,16 @@ fn remove(dir: &Path) {
     }
 }
 
-/// Start `unit` running `argv`, an installed build's brain, telling it the
-/// `relaunch` call `by` that started it, if one did; its restarts run
-/// `restarts`, an installed build's brain too ([`unit_file`]). This one
-/// start runs `argv` itself, with `by` in its environment, through a
-/// drop-in in `$XDG_RUNTIME_DIR` that is deleted once it has started.
-pub fn start(
-    unit: &str,
-    restarts: &[String],
-    argv: &[String],
-    by: Option<CallId>,
-) -> Result<(), String> {
+/// Start `unit` running `argv`, an installed build's brain; its restarts
+/// run `restarts`, an installed build's brain too ([`unit_file`]). This one
+/// start runs `argv` itself, through a drop-in in `$XDG_RUNTIME_DIR` that
+/// is deleted once it has started.
+pub fn start(unit: &str, restarts: &[String], argv: &[String]) -> Result<(), String> {
     unit_file(unit, restarts)?;
     let once = runtime().join(format!("systemd/user/{unit}.d/start.conf"));
     write(
         &once,
-        &format!(
-            "[Service]\nExecStart=\nExecStart={}\n{}",
-            exec_line(argv),
-            by.map(|call| format!(
-                "Environment={}\n",
-                exec_quote(&format!("{}={call}", crate::RELAUNCHED_BY))
-            ))
-            .unwrap_or_default()
-        ),
+        &format!("[Service]\nExecStart=\nExecStart={}\n", exec_line(argv)),
     )?;
     let started = systemctl(&["daemon-reload"])
         .and_then(|_| systemctl(&["enable", "--quiet", unit]))

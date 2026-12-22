@@ -13,17 +13,16 @@
 //! the provider's cache still hits, and the tool definitions its root
 //! declared are in those bytes.
 //!
-//! **Opening.** Relaunching is an act of the `builds` tool set, offered by
-//! the limb of the brain's machine, whose resource is the brain's own
-//! service: an agent whose role holds it calls its `relaunch` tool on a
-//! clone, and the limb builds and installs that clone's commit. The new
+//! **Opening.** A relaunch (`harness-limb relaunch`, which `dev/follow`
+//! runs when main has a newer build) is a process of the running build,
+//! beside the brain it relaunches, which here is called the judge. The new
 //! build then proves itself before any real session runs on it, and writes
 //! nothing to the domain's database until it has, so a build that fails
 //! goes back having changed nothing, and nothing runs twice. It is proven
 //! in two places, over the [`Pathway`]s each can reach.
 //!
 //! First the rehearsal, beside the running brain, which carries on: the
-//! builds limb, a process of the running build, has the new build run its
+//! judge has the new build run its
 //! gate on a copy of the live database and serve that copy's face
 //! read-only, loads the page in headless Chrome, has two scratch brains of
 //! the new build make a round trip through a limb of each build it will
@@ -37,14 +36,13 @@
 //! If one fails, it says which and why and exits, and the unit restarts
 //! the build before, on the bytes it left.
 //!
-//! The builds limb learns the outcome from what any build shows, whatever
+//! The judge learns the outcome from what any build shows, whatever
 //! shape the new build's records take: the link moved, the unit's process
 //! ended (in the candidate's own words), or a deadline passed (it ends the
-//! candidate). So the judge never reads the new build's records, and the
-//! `relaunch` call settles once, with the outcome.
+//! candidate). So the judge never reads the new build's records.
 //!
 //! **The way back.** For a short window after the new build opens, the
-//! builds limb watches its process. If it ends, the limb points the link at
+//! judge watches its process. If it ends, the judge points the link at
 //! the build before and starts it the same way it rolled forward, and this
 //! is never refused: the older build folds what it can of what the newer
 //! one wrote, and skips and logs the rest. Max (31 Oct): "Sending two is
@@ -52,16 +50,9 @@
 //! the deploy: the rehearsal folds what the scratch brains wrote with the
 //! running build's code. If it skips nothing, the relaunch is two-way, and
 //! a way back loses nothing. If it skips any, the relaunch is one-way: a way
-//! back would skip such records and may run a call a second time. The
-//! `relaunch` call's result arrives only after the relaunch, too late to
-//! warn, so the call refuses a one-way relaunch at rehearsal, naming what
-//! the running build could not read, and goes ahead only when called again
-//! with `one_way`, as with `back`. Max: "The tool call rejects initially
-//! and says, this would be one way, call it again with the one-way flag."
-//!
-//! The face shows where the latest relaunch stands from the `relaunch`
-//! call alone: under way, then the stage it ended at, in the builds limb's
-//! words.
+//! back would skip such records and may run a call a second time, so it is
+//! refused at rehearsal, naming what the running build could not read,
+//! unless it was asked for with `--one-way`.
 //!
 //! **Limbs move with the brain.** A [`Launched`] names the executable it
 //! would start for each kind of limb, and a build writes it only once its
@@ -70,7 +61,7 @@
 //! onto the new build in its own process ([`crate::limb::Carried`]),
 //! taking its running commands and held tabs with it. On the way back the
 //! build before writes its own [`Launched`], and limbs move back the same
-//! way. A limb running a call that cannot move (`relaunch`) stays on its
+//! way. A limb running a call that cannot move stays on its
 //! build until the call ends; facts are the contract between the two.
 //!
 //! **Where it goes next.** A version as a place: the candidate folds the
@@ -176,7 +167,7 @@ impl fmt::Display for FoldId {
 /// built from had changes on top of it.
 ///
 /// **Concept.** What Max and an agent read to know which code runs, and
-/// what the builds limb compares to refuse a relaunch that would undo
+/// what a relaunch compares to refuse a relaunch that would undo
 /// another's: a build whose commit does not descend from the running one
 /// goes back, and only a call that says so may do that. A build with
 /// changes cannot be relaunched onto (it could not be built again); it is
@@ -230,7 +221,7 @@ impl FromStr for Source {
 /// `Launched` was decided by `build`. It is also the whole of restart:
 /// what the brain before it had in flight is what
 /// [`crate::state::State::todo`] says to redo. `limbs` is the executable it
-/// starts for each kind of plugin limb (`workspace`, `browser`, `builds`):
+/// starts for each kind of plugin limb (`workspace`, `browser`):
 /// a limb connected with other bytes is superseded, and moves onto these
 /// in its own process once every call it runs can move
 /// ([`crate::limb::Carried`]).
@@ -296,7 +287,7 @@ impl Start {
     pub const FLAG: &str = "--candidate";
 
     /// The file beside the database that names the candidate a running
-    /// brain hands over to, as JSON: `{"argv": [...], "by": CALL}`. A
+    /// brain hands over to, as JSON: `{"argv": [...]}`. A
     /// relaunch writes it, then signals the brain, which drains, starts
     /// the candidate as its child on its own listener, and serves on until
     /// the candidate has opened, so the face never drops.
@@ -406,13 +397,6 @@ impl Pathway {
         Pathway::Requests,
         Pathway::Response,
     ];
-    /// The rehearsal's own, after the gate.
-    pub const REHEARSAL: [Pathway; 4] = [
-        Pathway::Page,
-        Pathway::RoundTrip(Through::Running),
-        Pathway::RoundTrip(Through::Own),
-        Pathway::SignIn,
-    ];
 }
 
 impl fmt::Display for Pathway {
@@ -439,11 +423,9 @@ pub enum Launch {
     /// with it.
     Started,
     /// It took over from a brain of build `from` that shut down (which may
-    /// be the same build, restarted by hand). `by` is the builds limb's
-    /// relaunch call that started it: on the way forward, onto the build the
-    /// call asked for, and on the way back, onto the build before it when
-    /// the new one's process ended in its window after opening. `None` when
-    /// Max restarted it himself.
+    /// be the same build, restarted by hand). `by` is the agent's
+    /// `relaunch` call that started it, in records from when agents had
+    /// that tool.
     Relaunched { from: BuildId, by: Option<CallId> },
 }
 

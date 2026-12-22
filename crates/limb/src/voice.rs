@@ -74,9 +74,13 @@ impl Voice {
         let mut log = lock(&self.log);
         match log.say(now(), |_| batch) {
             Ok(record) => (self.out)(Up::Record(record)),
-            // A call left unsettled is found started and cut off by the
-            // next instance, which is still true.
-            Err(e) => eprintln!("cannot write the limb's log: {e}"),
+            // Going on, it could settle no call, and each would run for
+            // ever. The next instance ends what they left running, finds
+            // them started and cut off, and says so.
+            Err(e) => {
+                eprintln!("harness-limb: cannot write its records, so it ends: {e}");
+                std::process::exit(1);
+            }
         }
     }
 

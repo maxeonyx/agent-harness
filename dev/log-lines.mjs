@@ -7,9 +7,10 @@ export const wanted = String.raw`^(harness-brain|harness-store|thread '|limb \S+
 
 // Lines the brain and its limbs write in the ordinary course of things,
 // not errors: shutting down, handing over, keeping a seed, a tab's health report, a limb's
-// link ending with its brain. A limb's `superseded by build` lines are
+// link ending with its brain, by a reset too; and systemd's account of a
+// relaunch, which hands the unit from one process to the next. A limb's `superseded by build` lines are
 // not among them: each says why it cannot move onto the new build.
-const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|kept a seed of its state in |gave up a seed of its state |page health in tab )|harness-store: .*: stored the record after |limb \S+: its link ended$)/;
+const ordinary = /^(harness-brain: (shut down|SIG\w+: shutting down|handed over|kept a seed of its state in |gave up a seed of its state |page health in tab )|harness-store: .*: stored the record after |limb \S+: (its link ended$|the link: Connection reset by peer |harness-limb: SIG\w+: shutting down)|\S+\.service: (Sent signal |Supervising process |Consumed ))/;
 
 // Where a panic was, from its line; undefined for any other line.
 export function panic(text) {

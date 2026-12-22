@@ -1,6 +1,6 @@
 import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
-import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy } from "./map.js";
+import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, unbegun } from "./map.js";
 import { chipDot, dress, trouble } from "./draw.js";
 import { flight } from "./camera.js";
 import { go } from "./card.js";
@@ -351,7 +351,7 @@ export async function renderLog(t) {
   if (blobTask !== t.id) showBlob(t);
   // Not read yet, it opens with its mandate, which is not on its row: the
   // log is drawn once that has come, so it never grows under Max.
-  const mandate = !t.head && mandateOf(t.id);
+  const mandate = unbegun(t) && mandateOf(t.id);
   if (mandate && mandate.text === undefined) return mandate.ready.then(() => mandate.text !== undefined && byId[t.id] && renderLog(byId[t.id]));
   const seen = t.head;
   if (s.seen !== seen) {
@@ -1147,10 +1147,11 @@ async function moveBack(to) {
 }
 
 // How a call ended, on its row: stopped on request is quiet, not a failure.
+// Background work may be running still.
 export function ended(row, how) {
   const st = $(".st", row);
   st.className = `st${how === "failed" ? " bad" : ""}`;
-  st.textContent = { completed: "✓", stopped: "Stopped" }[how] ?? "Failed";
+  st.textContent = { completed: "✓", stopped: "Stopped", running: "Running" }[how] ?? "Failed";
   // Its output stays open as far as it got, but no longer as live.
   row.classList.replace("live", "watched");
 }
@@ -1290,7 +1291,7 @@ function renderTail(s, t) {
   }
   // Sent from this tab, and not yet taken by a brain.
   for (const p of sending(t.id)) parts.push([JSON.stringify(["unsent", p]), () => said(p.content, `${clock(p.at)}, not sent yet: waiting for the brain`, "queued-words")]);
-  if (!t.head && !isDone(t)) parts.push([`unread ${!!t.owner}`, () => t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words")]);
+  if (unbegun(t)) parts.push([`unread ${!!t.owner}`, () => t.owner ? unread(t) : said(mandateOf(t.id).text, "Not read yet", "queued-words")]);
   const bad = trouble(t);
   if (bad) parts.push([`trouble ${bad}`, () => el("div", "entry card ended", bad)]);
   const o = t.outcome;
@@ -1312,6 +1313,11 @@ function showCalls(s, t) {
   for (const c of detailOf(t.id).settled) {
     const r = s.rows.get(c.use);
     if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
+  }
+  // Background work's row answers at once: it says how the work itself goes.
+  for (const w of t.work ?? []) {
+    const r = w.use && s.rows.get(w.use);
+    if (r) ended(r.row, w.running ? "running" : w.failed ? "failed" : w.stopped ? "stopped" : "completed");
   }
 }
 

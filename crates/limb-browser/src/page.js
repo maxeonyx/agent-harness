@@ -150,27 +150,55 @@ globalThis.harness ??= (() => {
     return seen[0];
   };
 
-  // Every document and shadow root that can be reached.
-  const roots = (root) => [root, ...[...root.querySelectorAll("*")].flatMap((el) => {
-    const within = el.shadowRoot ?? (el.matches("iframe,frame") ? inner(el)?.ownerDocument : null);
-    return within ? roots(within) : [];
-  })];
-  const controls = () => roots(document).flatMap((r) => [...r.querySelectorAll(CONTROL)]).filter((el) => !el.matches("label") && visible(el));
-  // Every line that shows.
-  const lines = () => roots(document).flatMap((r) => [...(r.documentElement ?? r).children])
-    .flatMap((el) => (el.innerText ?? "").split("\n")).map((l) => squash(l)).filter(Boolean);
-  // A control as `look` shows it, with its ref.
-  const control = (el) => {
-    const held = value(el), about = state(el);
-    const to = el.matches("a[href]") ? " → " + squash(el.href.startsWith(location.origin) ? el.href.slice(location.origin.length) : el.href, 80) : "";
-    return `[${ref(el)} ${is(el)}${held === null ? "" : " = " + quote(squash(held, 80))}${about.length ? " (" + about.join(", ") + ")" : ""}${to}]`;
+  // What shows under a node, a line a block, its controls in place, each
+  // with its ref: in shadow roots and same-origin frames too.
+  const lines = (root) => {
+    const all = [];
+    let line = "";
+    const end = () => { if (line.trim()) all.push(squash(line)); line = ""; };
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) { line += node.data; return; }
+      if (node.nodeType !== Node.ELEMENT_NODE || node.matches("script,style,noscript,template,head")) return;
+      const style = node.ownerDocument.defaultView.getComputedStyle(node);
+      if (style.display === "none") return;
+      const contents = style.display === "contents";
+      if (!contents && style.visibility !== "visible" && !node.children.length) return;
+      const cell = node.matches("td,th,[role=cell],[role=gridcell]");
+      const block = !contents && !cell && !/^inline|^none/.test(style.display);
+      if (block) end();
+      if (node.matches(CONTROL) && !node.matches("label") && visible(node)) {
+        const held = value(node), about = state(node);
+        const to = node.matches("a[href]") ? " → " + squash(node.href.startsWith(location.origin) ? node.href.slice(location.origin.length) : node.href, 80) : "";
+        line += ` [${ref(node)} ${is(node)}${held === null ? "" : " = " + quote(squash(held, 80))}${about.length ? " (" + about.join(", ") + ")" : ""}${to}] `;
+        // A row or card that is itself a control holds others.
+        if (node.querySelector(CONTROL) && !node.matches("select,a,button")) for (const child of node.childNodes) if (child.nodeType === 1) walk(child);
+      } else if (node.matches("iframe,frame")) {
+        const body = inner(node);
+        end();
+        if (body && visible(node)) walk(body);
+        else if (visible(node)) all.push(`(a frame ${quote(node.title || node.src.slice(0, 80))}, which only a click at x and y, and typing, reach)`);
+      } else {
+        if (/^H[1-6]$/.test(node.tagName)) line += "#".repeat(Number(node.tagName[1])) + " ";
+        if (node.matches("img[alt]") && node.alt) line += ` (image ${quote(squash(node.alt, 60))}) `;
+        for (const child of (node.shadowRoot ?? node).childNodes) child.localName === "slot" ? child.assignedNodes({ flatten: true }).forEach(walk) : walk(child);
+      }
+      if (cell) line += " | ";
+      if (block || node.localName === "br") end();
+    };
+    if (root) walk(root);
+    end();
+    return all;
   };
+
   // What a click leaves a control that is on or off, or open or shut.
   const toggled = (el) => {
     const on = el.matches("input[type=checkbox],input[type=radio]") ? el.checked : { true: true, false: false }[el.getAttribute("aria-checked")];
     if (on !== undefined) return on ? "now checked" : "now not checked";
     return { true: "now open", false: "now shut" }[el.getAttribute("aria-expanded")] ?? null;
   };
+  // A line but for what its controls hold and whether they are on or open,
+  // which the action that changed it says.
+  const bare = (line) => line.replace(/ = "(?:[^"\\]|\\.)*"/g, "").replace(/ \((?:checked|current|open|, )+\)/g, "");
 
   let aim = null, hit = null, before = null;
   return {
@@ -231,7 +259,8 @@ globalThis.harness ??= (() => {
     },
     // Whether an element is there to see.
     there(selector) {
-      try { return all(selector).some(visible); } catch (e) { if (selector.startsWith("@")) return false; throw e; }
+      if (selector.startsWith("@") && !numbered.get(Number(selector.slice(1)))?.isConnected) return false;
+      return all(selector).some(visible);
     },
     // What has focus, for a key or typing.
     focused() {
@@ -247,39 +276,7 @@ globalThis.harness ??= (() => {
     look(selector, most) {
       const modal = [...document.querySelectorAll("dialog[open],[aria-modal=true]")].filter(visible).pop();
       const root = selector ? one(selector) : modal ?? document.body;
-      const lines = [];
-      let line = "";
-      const end = () => { if (line.trim()) lines.push(squash(line)); line = ""; };
-      const walk = (node) => {
-        if (node.nodeType === Node.TEXT_NODE) { line += node.data; return; }
-        if (node.nodeType !== Node.ELEMENT_NODE || node.matches("script,style,noscript,template,head")) return;
-        const style = node.ownerDocument.defaultView.getComputedStyle(node);
-        if (style.display === "none") return;
-        const contents = style.display === "contents";
-        if (!contents && style.visibility !== "visible" && !node.children.length) return;
-        const cell = node.matches("td,th,[role=cell],[role=gridcell]");
-        const block = !contents && !cell && !/^inline|^none/.test(style.display);
-        if (block) end();
-        if (node.matches(CONTROL) && !node.matches("label") && visible(node)) {
-          line += ` ${control(node)} `;
-          // A row or card that is itself a control holds others.
-          if (node.querySelector(CONTROL) && !node.matches("select,a,button")) for (const child of node.childNodes) if (child.nodeType === 1) walk(child);
-        } else if (node.matches("iframe,frame")) {
-          const body = inner(node);
-          end();
-          if (body && visible(node)) walk(body);
-          else if (visible(node)) lines.push(`(a frame ${quote(node.title || node.src.slice(0, 80))}, which only a click at x and y, and typing, reach)`);
-        } else {
-          if (/^H[1-6]$/.test(node.tagName)) line += "#".repeat(Number(node.tagName[1])) + " ";
-          if (node.matches("img[alt]") && node.alt) line += ` (image ${quote(squash(node.alt, 60))}) `;
-          for (const child of (node.shadowRoot ?? node).childNodes) child.localName === "slot" ? child.assignedNodes({ flatten: true }).forEach(walk) : walk(child);
-        }
-        if (cell) line += " | ";
-        if (block || node.localName === "br") end();
-      };
-      walk(root);
-      end();
-      const text = lines.join("\n");
+      const text = lines(root).join("\n");
       const head = `${document.title} — ${location.href}${!selector && modal ? "\n(only the open dialog: look at `body` for all)" : ""}\n`;
       return head + (text.length <= most ? text : `${text.slice(0, most)}\n… cut: ${text.length - most} more characters. look at one element for the part you need.`);
     },
@@ -287,24 +284,17 @@ globalThis.harness ??= (() => {
     // another document.
     changed() {
       const was = before, now = { url: location.href, title: document.title };
-      before = { url: now.url, lines: lines(), controls: new Set(controls()) };
+      before = { url: now.url, lines: lines(document.body) };
       if (!was) return { ...now, loaded: true };
       const less = (a, b) => {
         const left = new Map();
-        for (const l of b) left.set(l, (left.get(l) ?? 0) + 1);
-        return a.filter((l) => { const n = left.get(l) ?? 0; left.set(l, n - 1); return n <= 0; });
+        for (const l of b.map(bare)) left.set(l, (left.get(l) ?? 0) + 1);
+        return a.filter((l) => { const k = bare(l), n = left.get(k) ?? 0; left.set(k, n - 1); return n <= 0; });
       };
-      const cut = (all) => all.slice(0, 15).map((l) => squash(l, 160)).concat(all.length > 15 ? [`… ${all.length - 15} more lines`] : []);
-      const fresh = [...before.controls].filter((el) => !was.controls.has(el));
-      const few = fresh.length <= 15, names = new Set(few ? fresh.map(label) : []);
-      const on = hit?.isConnected ? toggled(hit) : null;
+      const cut = (all) => all.slice(0, 15).map((l) => squash(l, 300)).concat(all.length > 15 ? [`… ${all.length - 15} more lines`] : []);
+      const left = hit?.isConnected ? toggled(hit) : null;
       hit = null;
-      return {
-        ...now, state: on, moved: was.url !== now.url,
-        gone: cut(less(was.lines, before.lines)),
-        came: cut(less(before.lines, was.lines).filter((l) => !names.has(l))),
-        controls: few ? fresh.map(control) : [`${fresh.length} of them, so look`],
-      };
+      return { ...now, state: left, moved: was.url !== now.url, gone: cut(less(was.lines, before.lines)), came: cut(less(before.lines, was.lines)) };
     },
   };
 })();

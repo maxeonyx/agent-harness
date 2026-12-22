@@ -188,8 +188,8 @@ pub fn instructions(where_: &str) -> String {
 Your tabs are in {where_}. It is shared, and you see only your own tabs and Max's. A tab he opened himself is his, named \
 by its id in `tabs`: work in it only when your task says to.\n\n\
 Each call that acts waits for the page to settle and then says what it did: what the click, key or field was and what that \
-is in, what the page sent its own site, what it asked, and the text and controls that came and went, each new control with \
-its ref. So the next step can use those, with no `look` between.\n"
+is in, what the page sent its own site, what it asked, and what went from the page and came, each new control with its \
+ref. So the next step can use those, with no `look` between.\n"
     )
 }
 

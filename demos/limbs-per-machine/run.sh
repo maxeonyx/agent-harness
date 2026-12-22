@@ -7,7 +7,6 @@ cd "$(dirname "$0")/../.."
 B="--brain limbs-per-machine"
 node dev/drive.mjs down $B --wipe
 node dev/drive.mjs up $B
-cargo build --locked -q --release -p harness-brain --example act
 W=$PWD/.drive.ignore/limbs-per-machine/dirs
 mkdir -p "$W/a/nested" "$W/b"
 echo original >"$W/a/nested/note.txt"
@@ -41,7 +40,7 @@ done
 say "stopping the chat whose command ran setsid sleep 4242 & sleep 4243"
 ps -eo pid,args | grep -E '[s]leep 424[23]'
 port=$(cat .drive.ignore/limbs-per-machine/port)
-target/release/examples/act "$port" abandon "$S" 0
+"$(node dev/drive.mjs bin $B act)" "$port" abandon "$S" 0
 sleep 3
 echo "left running:"
 ps -eo pid,args | grep -E '[s]leep 424[23]' || echo "  no sleep 4242 or 4243"
