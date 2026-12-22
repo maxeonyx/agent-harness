@@ -63,5 +63,3 @@ drive log "$engineer" | grep -v "^state"
 echo
 echo "== Max's queue:"
 curl -s "http://127.0.0.1:$port/view" | jq -c .rows.queue.Queue
-echo
-echo "end it with: node dev/drive.mjs down --brain $brain"

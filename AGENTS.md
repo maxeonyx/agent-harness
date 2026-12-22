@@ -5,7 +5,7 @@ A personal agent harness. [`docs/vision.md`](docs/vision.md) is Max's vision and
 ## Docs
 
 - [`docs/dev-loop.md`](docs/dev-loop.md): read before your first change. How to try one, land it, and what happens after.
-- [`docs/todo.md`](docs/todo.md): read your area's section before starting work in it. The open work, by structure. Add what you find; delete an item in the commit that finishes it.
+- [`docs/todo.md`](docs/todo.md): search it for your area before starting work there. The open work, by structure. Add what you find; delete an item in the commit that finishes it.
 - [`docs/vision.md`](docs/vision.md): read before deciding what to build or how a concept should work. The user stories, the six structures and the episodes that show a design is right.
 - [`docs/plan.md`](docs/plan.md): read before choosing the next piece of work. Milestones, what is next, and what only Max can decide.
 - [`docs/glossary.md`](docs/glossary.md): read when a word is unfamiliar, or when naming something in code.

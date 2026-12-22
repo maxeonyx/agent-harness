@@ -6,8 +6,7 @@
 # and phone (390 wide) size into $SHOTS (default
 # demos/page-headings/shots.ignore). Fails if `write` lists a heading
 # or bold as a problem. Runs on the test brain `page-headings`
-# (dev/drive.mjs) on the scripted model, and leaves it serving:
-# `node dev/drive.mjs down --brain page-headings` ends it.
+# (dev/drive.mjs) on the scripted model, and leaves it serving.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain page-headings "${@:2}"; }
@@ -65,5 +64,4 @@ for theme in first second; do
     failed=1
   fi
 done
-echo "end it with: node dev/drive.mjs down --brain page-headings"
 exit "$failed"

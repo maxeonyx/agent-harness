@@ -5,8 +5,7 @@
 # wait is over and comes back after it: the program carries on, and what it
 # returns wakes the chat, once. Then, in one turn, the chat waits 3 s for a
 # command that takes longer, stops it, and is refused a time with no
-# offset. Free (scripted model), about 1 min; it leaves the brain up:
-# `node dev/drive.mjs down --brain wake`.
+# offset. Free (scripted model), about 1 min; it leaves the brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain wake "${@:2}"; }

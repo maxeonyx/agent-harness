@@ -13,8 +13,7 @@
 // a chat on that build first: it goes on calling `page_write`, `context` and
 // `skill` on this one, and is given the new tools when it compacts.
 //
-// Free (scripted), about 2 min, and needs the internet (example.com, httpbin.org); it leaves the brain up: end it with
-// `node dev/drive.mjs down --brain open`.
+// Free (scripted), about 2 min, and needs the internet (example.com, httpbin.org); it leaves the brain up.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -161,5 +160,5 @@ drive("down");
 drive("up");
 const [came] = (await say(chat, tool("wait", { on: ["again"] }))).slice(-1);
 check("the brain stopped and started while one is fetched, it still comes", came.includes('"url": "https://httpbin.org/delay/10"'), came);
-console.log(`\nOpen http://localhost:${port()}; end it with: node dev/drive.mjs down --brain open`);
+console.log(`\nOpen http://localhost:${port()}`);
 process.exit(failed ? 1 : 0);

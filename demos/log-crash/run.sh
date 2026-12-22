@@ -11,8 +11,7 @@
 # it was thrown. Each chat is looked at 390 and 1280 px
 # wide, screenshots into $SHOTS (default demos/log-crash/shots.ignore).
 # Fails if any look fails. Runs on the test brain `log-crash`
-# (dev/drive.mjs) on the scripted model, and leaves it serving:
-# `node dev/drive.mjs down --brain log-crash` ends it.
+# (dev/drive.mjs) on the scripted model, and leaves it serving.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain log-crash "${@:2}"; }
@@ -55,5 +54,4 @@ echo "== where the injected error was thrown, in the brain's log:"
 grep -F 'injected: drawing these words fails' .drive.ignore/log-crash/brain.log | grep -o ' at .*log\.js:[0-9:]*.*' || { echo "no log.js frame"; failed=1; }
 echo "== any trouble in the brain's log but the injected error:"
 drive log "$read" --allow 'injected: drawing these words fails' >/dev/null && echo "none" || failed=1
-echo "end it with: node dev/drive.mjs down --brain log-crash"
 exit "$failed"

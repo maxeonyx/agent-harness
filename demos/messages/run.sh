@@ -15,8 +15,7 @@
 #    words with a `wait` naming nothing. The owner's wait ends at once,
 #    saying so; its message ends the member's wait.
 #
-# Free, about 1 min; it leaves the brain up:
-# `node dev/drive.mjs down --brain messages`.
+# Free, about 1 min; it leaves the brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain messages "${@:2}"; }

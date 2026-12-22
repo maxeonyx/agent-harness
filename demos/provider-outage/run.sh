@@ -42,4 +42,3 @@ trouble "$bad"
 grep -E 'failed|rejected' "$at/brain.log" | cut -c1-200 | tail -3
 echo
 echo "the page as it waited: $at/waiting.png"
-echo "end it with: node dev/drive.mjs down --brain $brain"

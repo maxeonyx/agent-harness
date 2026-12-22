@@ -9,8 +9,7 @@
 # - Read already: taking back words a request has read is refused.
 # In the page, his queued words show a "Take back" button, which puts
 # them back in his draft.
-# Free (scripted model), about 1 min; it leaves the brain up:
-# `node dev/drive.mjs down --brain take-back`.
+# Free (scripted model), about 1 min; it leaves the brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain take-back "${@:2}"; }
@@ -70,4 +69,4 @@ echo "taking back words its request has read:"
 act unsend "$r" "$d" || true
 
 echo
-echo "Open http://localhost:$port/ (#$m, #$s, #$r); end it with: node dev/drive.mjs down --brain take-back"
+echo "Open http://localhost:$port/ (#$m, #$s, #$r)"

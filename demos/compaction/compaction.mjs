@@ -13,8 +13,7 @@
 // script's.
 //
 // Free (scripted), about 30 s; it leaves the brain up: open the link to see
-// how the page draws it, and end it with
-// `node dev/drive.mjs down --brain compaction`.
+// how the page draws it.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -111,5 +110,5 @@ const noticed = await heard("Packed after the notice.");
 check("a notice that began the turn comes as the script's, beside what Max last asked",
   asked(noticed) && noticed.some((b) => b.text.includes("`dev/watch`") && b.text.includes("not Max")) && noticed.some((b) => b.text.includes("The deploy is healthy.")));
 
-console.log(`\nOpen http://localhost:${port}/#${chat}; end it with: node dev/drive.mjs down --brain compaction`);
+console.log(`\nOpen http://localhost:${port}/#${chat}`);
 process.exit(failed ? 1 : 0);

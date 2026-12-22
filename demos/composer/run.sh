@@ -25,4 +25,3 @@ chat=$(echo "$out" | sed -n 's/^chat //p')
 node dev/drive.mjs page --brain composer --size phone open "$chat" sleep 500 \
   click ".tune .pick @2" sleep 200 shot demos/composer/phone.ignore.png
 echo "open its link above (shots: demos/composer/draft.ignore.png, hint.ignore.png, menu.ignore.png, phone.ignore.png)"
-echo "end it with: node dev/drive.mjs down --brain composer"

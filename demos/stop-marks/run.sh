@@ -55,5 +55,5 @@ out=$(drive page open "$id" sleep 1500 eval "$watch" click '[title^="Edit this m
   sleep 100 shot "$at/6-edit-100ms.png" sleep 900 shot "$at/7-edit-1s.png" sleep 1000 eval "$seen")
 check "$out" edit clean
 
-echo "screenshots in $at; end it with: node dev/drive.mjs down --brain stop-marks"
+echo "screenshots in $at"
 exit $failed

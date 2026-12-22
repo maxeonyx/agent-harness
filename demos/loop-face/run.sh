@@ -20,7 +20,7 @@
 # Each probe lays the tap areas it found over a screenshot (probe.js):
 # shots in demos/loop-face/shots.ignore (or $SHOTS). Fails, saying where,
 # if any check does. Free (scripted model), about 3 min; it leaves the
-# brain up: `node dev/drive.mjs down --brain loop-face`.
+# brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 B=loop-face at=.drive.ignore/loop-face shots=${SHOTS:-demos/loop-face/shots.ignore}
@@ -145,6 +145,5 @@ has "and the reply" "$(drive log "$f" | grep '^agent:' | tail -1)" "^agent: Edit
 
 echo
 echo "shots: $shots"
-echo "end it with: node dev/drive.mjs down --brain loop-face"
 [ "$fails" = 0 ] || { echo "$fails checks failed"; exit 1; }
 echo "every check passed"

@@ -8,7 +8,7 @@
 // orchestrator on it with a command running. On this build the command runs on, its `bash` works until it compacts, and
 // then it holds none. At the end the brain goes back to that build, and the chats begun on this one carry on.
 //
-// Free (scripted), about 2 min; it leaves the brain up: end it with `node dev/drive.mjs down --brain shell`.
+// Free (scripted), about 2 min; it leaves the brain up.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -128,5 +128,5 @@ if (before) {
   const [again] = await say(other, bash("echo and here"));
   check("and forward again, its bash works", again.startsWith("and here"), again);
 }
-console.log(`\nOpen http://localhost:${port()}; end it with: node dev/drive.mjs down --brain shell`);
+console.log(`\nOpen http://localhost:${port()}`);
 process.exit(failed ? 1 : 0);

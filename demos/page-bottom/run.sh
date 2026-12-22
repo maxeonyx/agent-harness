@@ -15,7 +15,7 @@
 # $SHOTS (default
 # demos/page-bottom/shots.ignore), and fails if a measure is wrong. Runs on
 # the test brain `page-bottom` (dev/drive.mjs) on the scripted model, and
-# leaves it serving: `node dev/drive.mjs down --brain page-bottom` ends it.
+# leaves it serving.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 at=.drive.ignore/page-bottom
@@ -101,5 +101,5 @@ check "(c) after the edit, view less page top" "$(get c1 "$o")" near "$(get c0 "
 check "(d) while 60 lines stream above" "$(get d0 "$o")" near "$(get c1 "$o")"
 check "(d) once they have streamed" "$(get d1 "$o")" near "$(get c1 "$o")"
 
-echo "shots in $shots; end the brain with: node dev/drive.mjs down --brain page-bottom"
+echo "shots in $shots"
 exit "$failed"

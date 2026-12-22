@@ -4,7 +4,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 
 - **Build.** A demo builds this clone, uncommitted work included, waiting for the machine's build lock. `HARNESS_BUILD=DIR` runs a stored build instead (`dev/build COMMIT` prints one's), except in `edge-keeper`, `fold-id`, `graph-upright`, `home`, `reboot` and `relaunch`, which choose their own.
 - **Model.** The scripted one, or none, so it is free, unless the row says Sonnet, which is on Max's subscription. `MODEL=…` picks another in `brain`, `browser`, `browser-rows`, `cancel`, `edge-client`, `history` and `pages`.
-- **Afterwards.** Many leave their test brain up, under the demo's name, and print its link and the `node dev/drive.mjs down --brain NAME` that ends it. In a harness agent's call it ends with the call: to look at it, run `node dev/drive.mjs up --hold --brain NAME` in the background.
+- **Afterwards.** Many leave their test brain up, under the demo's name, until `node dev/drive.mjs down --brain NAME`. In a harness agent's call it ends with the call: to look at it after, run `node dev/drive.mjs up --hold --brain NAME` in the background.
 - **As checks.** `dev/scenarios` runs those listed in `demos/scenarios`, as GitHub does on `main`; `dev/scenarios NAME` runs any that has a `run.sh`, or a script of its own name.
 
 ## Chats and agents
@@ -77,7 +77,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | live-end | a chat keeps to its live end while its view shrinks | 2 min |
 | earlier-scroll | flinging through earlier contexts, with no jump or gap | 10 min |
 | one-scroll | the chat and its page as one scroll, measured each frame | 8 min |
-| log-crash | an entry that can't be drawn costs only itself | 1 min |
+| log-crash | an entry that can't be drawn costs only itself | 2 min |
 | context-range | a chat's context read by entry range | 1 min |
 | pages | a chat writes a page, presents it, edits it and presents it again | 1 min |
 | page-headings | a page's headings and bold, in two themes | 1 min |

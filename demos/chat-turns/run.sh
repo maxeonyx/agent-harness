@@ -10,7 +10,7 @@
 # its background work settles, Max's words end its wait telling it to
 # answer and wait again, and when it ends its turn anyway it is told that
 # is not its result. Free (scripted model), about 40 s; it leaves the
-# brain up: `node dev/drive.mjs down --brain chat-turns`.
+# brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain chat-turns "${@:2}"; }

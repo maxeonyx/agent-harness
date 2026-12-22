@@ -20,8 +20,7 @@
 # at the top, a fling stopped short, the view moved more in a sixtieth of
 # a second than a wheel event (400 px) or, for a finger, a screen, or
 # turned back against the fling, or an opening did not land on its entry. Leaves the brain
-# `earlier-scroll` up:
-# `node dev/drive.mjs down --brain earlier-scroll` ends it.
+# `earlier-scroll` up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain earlier-scroll "${@:2}"; }

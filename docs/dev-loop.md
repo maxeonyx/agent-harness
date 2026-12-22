@@ -4,16 +4,16 @@ How to try a change, and what happens to it after the push that [`AGENTS.md`](..
 
 ## Trying it
 
-One small thing that shows the change does what it should.
+One small thing that shows the change itself: a demo that still passes shows only that you broke nothing, so if none exercises what you changed, make it happen by hand.
 
 - **A test brain.** `node dev/drive.mjs up` builds your clone, uncommitted work included, and starts a throwaway brain on the scripted model, which costs nothing; `chat`, `log` and `page` drive it as Max would. It ends with the call that started it: to keep it for your next calls, run `node dev/drive.mjs up --hold` in the background, and `down` ends it. The top of the script has the rest.
 - **The page.** On that brain, an edit in `crates/face-web/src/page` shows on a full reload, with no cargo build. A page that fails to build says why in `.drive.ignore/NAME/page-build.log`.
 - **A demo.** [`demos/README.md`](../demos/README.md) says which shows what you changed.
-- **Without building.** Release builds take turns on one lock for the machine, and the first in a clone takes minutes. `HARNESS_BUILD=DIR` runs a test brain or a demo on a build that exists, where `dev/build COMMIT` prints DIR: enough for a change to a script, a role or a demo.
+- **Without building.** Release builds take turns on one lock for the machine, and the first in a clone takes minutes. For a change to a script or a demo, `HARNESS_BUILD=DIR` runs a test brain or a demo on a stored build: take the newest in `~/.local/share/agent-harness/builds`. (`dev/build COMMIT` gets a particular one, from GitHub or by building it, which takes minutes too.)
 - **On the real model:** `up sonnet/low`. For one API call on Max's login: `cargo run -q -p harness-provider --bin harness-api -- GET /v1/models`.
 - **On his real data:** `dev/snapshot NAME OUT` copies a running brain's database, once per task, never `cp` or sqlite3's `.backup`.
 
-`dev/check` then does format, lint, types and compile for what you changed. If it says a tool is missing, it says how to install it.
+`dev/check` then does format, lint, types and compile for what you changed: seconds for a script or the page, a minute or so for Rust. If it says a tool is missing, it says how to install it.
 
 ## After the push
 

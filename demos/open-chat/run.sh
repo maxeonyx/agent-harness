@@ -41,5 +41,3 @@ until node dev/drive.mjs log --brain $b "$opener" | grep -q "spare.*has settled"
 node dev/drive.mjs log --brain $b "$opener" | sed -n '/Stopped spare/,$p'
 spare=$(view | jq -r '.rows | to_entries[] | select(.value.Task.name? == "spare") | .value.Task.id')
 view | jq -c --arg c "$spare" '.rows["task:"+$c].Task | {name, mode, outcome: .outcome.kind}'
-echo
-echo "end it with: node dev/drive.mjs down --brain $b"

@@ -6,8 +6,7 @@
 # chat lacks read, write, edit or present, or holds a page tool besides, or
 # an ask tool, or if an engineer is not told its report is the message
 # itself; takes screenshots of the window before and after the edit into
-# demos/pages/shots.ignore, and leaves the brain serving:
-# `node dev/drive.mjs down --brain pages` ends it.
+# demos/pages/shots.ignore, and leaves the brain serving.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain pages "${@:2}"; }
@@ -49,4 +48,3 @@ if [ -z "$line" ]; then
   exit 1
 fi
 echo "== the engineer is told: $line"
-echo "end it with: node dev/drive.mjs down --brain pages"

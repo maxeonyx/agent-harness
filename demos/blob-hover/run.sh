@@ -75,5 +75,5 @@ out=$(drive page --size 412x915@2.625 open "$chat" sleep 1000 eval "$up" sleep 8
 check "on the phone, after a tap 6 px below the microphone's middle, the keys" "$(sed -n 1p <<<"$out")" '["Scroll to the bottom","Stop dictating"]'
 check "and px left below the view:" "$(sed -n 2p <<<"$out")" 0
 echo "shots: $shots"
-echo "the chat: #$chat; end it with: node dev/drive.mjs down --brain $B"
+echo "the chat: #$chat"
 [ "$fails" = 0 ] || { echo "$fails checks failed"; exit 1; }

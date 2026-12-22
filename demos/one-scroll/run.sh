@@ -9,8 +9,7 @@
 # browser's runs as a real wheel's do. Prints each scene's numbers, writes
 # its frames as a strip into $SHOTS (default demos/one-scroll/shots.ignore),
 # and fails if a scene does. Runs on the test brain `one-scroll`
-# (dev/drive.mjs) on the scripted model, and leaves it serving:
-# `node dev/drive.mjs down --brain one-scroll` ends it.
+# (dev/drive.mjs) on the scripted model, and leaves it serving.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain one-scroll "${@:2}"; }
@@ -38,5 +37,5 @@ if command -v xvfb-run >/dev/null && command -v xdotool >/dev/null; then
 else
   echo "skipped the real X clicks: no xvfb-run and xdotool on PATH"
 fi
-echo "strips in $shots; end the brain with: node dev/drive.mjs down --brain one-scroll"
+echo "strips in $shots"
 exit "$failed"

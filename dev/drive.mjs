@@ -261,6 +261,10 @@ function* candidates(brain) {
   for (let i = 0; i <= high - low; i++) yield low + ((start + i) % (high - low + 1));
 }
 
+// Whether a harness agent's call runs this: what it starts ends with the
+// call, whose scope crates/limb/src/scope.rs names.
+const inCall = /\/harness-call-[^/]*\.scope$/m.test(fs.existsSync("/proc/self/cgroup") ? fs.readFileSync("/proc/self/cgroup", "utf8") : "");
+
 async function up(brain, args) {
   const flag = (name, what) => {
     const at = args.indexOf(name);
@@ -302,7 +306,7 @@ async function up(brain, args) {
     fs.writeFileSync(brain.file("act"), `${build.act}\n`);
     fs.writeFileSync(brain.file("bin"), `${path.dirname(build.brain)}\n`);
     fs.writeFileSync(brain.file("pid"), `${launched}\n`);
-    console.log(`brain ${brain.name} on http://localhost:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\nend it with: node dev/drive.mjs down --brain ${brain.name}`);
+    console.log(`brain ${brain.name} on http://localhost:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\n${inCall && held < 0 ? "it ends with this call: `up --hold` in the background keeps one" : `end it with: node dev/drive.mjs down --brain ${brain.name}`}`);
     if (held >= 0) await hold(brain, launched);
     return;
   }

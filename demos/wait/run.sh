@@ -7,8 +7,7 @@
 # wait: his words end the wait at once, listing what still runs, and it
 # answers him and ends its turn. b and c each start a new turn as they
 # land, and it reviews each. Last it lists its joins from `/view`: one for
-# each fork, whether its result came through a wait or woke it. Free (scripted model), about 40 s; it leaves the brain up:
-# `node dev/drive.mjs down --brain wait`.
+# each fork, whether its result came through a wait or woke it. Free (scripted model), about 40 s; it leaves the brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain wait "${@:2}"; }

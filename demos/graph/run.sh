@@ -45,4 +45,4 @@ tool spawn {\"fork\": [{\"name\": \"one\", \"mandate\": $(jq -Rs . <<<"$work")},
 say All three are done.")
 sleep 3
 
-echo "Open http://localhost:$port/ (A is #$a, Waits is #$w); end it with: node dev/drive.mjs down --brain graph"
+echo "Open http://localhost:$port/ (A is #$a, Waits is #$w)"

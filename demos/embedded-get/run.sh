@@ -14,7 +14,7 @@
 # every role is scripted never waits for a sign-in, so the button stays
 # hidden; the demo submits its form as a click on it would.) Fails if the agent's images
 # did anything, or the click did not. Free (scripted model), about 1 min;
-# it leaves the brain up: `node dev/drive.mjs down --brain embedded-get`.
+# it leaves the brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain embedded-get "${@:2}"; }

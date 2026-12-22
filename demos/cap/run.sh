@@ -49,4 +49,3 @@ drive log "$first" | grep -v "^state" | tail -1
 harness
 echo
 echo "the page as they waited: $at/capped.png"
-echo "end it with: node dev/drive.mjs down --brain $brain"

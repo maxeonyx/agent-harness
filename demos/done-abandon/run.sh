@@ -8,8 +8,7 @@
 #   and names the background work that still runs.
 # - Abandon: the same chat calls `abandon` on his words; its background
 #   work is stopped and it ends abandoned after its tidy-up turn.
-# Free (scripted model), about 1 min; it leaves the brain up:
-# `node dev/drive.mjs down --brain done-abandon`.
+# Free (scripted model), about 1 min; it leaves the brain up.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain done-abandon "${@:2}"; }
@@ -70,4 +69,4 @@ echo "the chat: $(state "$b")"
 [[ $(state "$b") == *'"kind":"abandoned","by":"Max"'* ]] || { echo "FAIL: his word to abandon did not end the chat"; exit 1; }
 
 echo
-echo "Open http://localhost:$port/ (#$d, #$o, #$b); end it with: node dev/drive.mjs down --brain done-abandon"
+echo "Open http://localhost:$port/ (#$d, #$o, #$b)"

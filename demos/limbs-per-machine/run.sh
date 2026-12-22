@@ -61,5 +61,3 @@ node dev/drive.mjs settle $B "$A" >/dev/null
 node dev/drive.mjs log $B "$A" | grep -E '^  [←→]|^harness: .*Changed since|^agent: A'
 node dev/drive.mjs log $B "$C" | grep -E '^agent: C wrote'
 
-echo
-echo "end it with: node dev/drive.mjs down $B"
