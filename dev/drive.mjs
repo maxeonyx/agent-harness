@@ -120,6 +120,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 
+import { start } from "./chromium.mjs";
 import { classify } from "./log-lines.mjs";
 import { buildPage, WEB } from "../crates/face-web/page.mjs";
 
@@ -563,46 +564,26 @@ async function log(brain, id, full) {
 
 // ─── The page ──────────────────────────────────────────────────────────────
 
-function chromium() {
-  if (process.env.CHROME !== undefined) return process.env.CHROME;
-  const cache = path.join(process.env.HOME, ".cache/ms-playwright");
-  const builds = (fs.existsSync(cache) ? fs.readdirSync(cache) : []).filter((d) => /^chromium-\d+$/.test(d))
-    .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
-  if (builds.length === 0) fail(`no Chromium in ${cache}; set CHROME`);
-  return path.join(cache, builds[0], "chrome-linux64/chrome");
-}
-
 // One Chromium, its one tab, and what the page said while we drove it.
 class Browser {
-  // Its Chromium stays in this process's group, so whatever kills the
-  // group kills it too, and carries the brain's mark, so `down` finds it.
+  // Its Chromium carries the brain's mark, so `down` finds it.
   static async open(brain, size, log, mic) {
-    const profile = fs.mkdtempSync(path.join(brain.dir, "chrome-"));
-    const proc = spawn(chromium(), [
-      "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-      "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
-      // Without it Chromium waits on the system keyring, and may never start.
-      "--password-store=basic",
+    // An exit ends Chromium; a signal alone would not run its cleanup.
+    for (const [signal, n] of Object.entries({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 })) process.on(signal, () => process.exit(128 + n));
+    const chromium = await start(brain.dir, [
       // WebGL2 drawn on the CPU where there is no GPU, as on a VM: without
       // it the page has no blobs, and shows their balls as plain buttons.
       "--enable-unsafe-swiftshader",
       // A microphone that plays a tone, granted without asking, so a page can dictate.
       "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
       ...(mic ? [`--use-file-for-fake-audio-capture=${mic}%noloop`] : []),
-      `--window-size=${size.width},${size.height}`, "about:blank",
-    ], { stdio: "ignore", env: { ...process.env, [brain.mark]: "1" } });
-    const b = new Browser(proc, profile, size, log, brain);
-    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
-      process.on(signal, () => { b.close(); process.exit(128 + { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal]); });
-    }
-    const portFile = path.join(profile, "DevToolsActivePort");
-    for (let i = 0; i < 300 && !fs.existsSync(portFile); i++) await sleep(100);
-    if (!fs.existsSync(portFile)) { b.close(); fail("Chromium did not start"); }
-    const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
-    // Its port is written before its first tab is listed, under load.
+      `--window-size=${size.width},${size.height}`,
+    ], { env: { [brain.mark]: "1" } });
+    const b = new Browser(chromium, size, log, brain);
+    // It listens before its first tab is listed, under load.
     let tab;
     for (let i = 0; i < 100 && !tab; i++) {
-      tab = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
+      tab = (await (await fetch(`${chromium.http}/json/list`)).json()).find((t) => t.type === "page");
       if (!tab) await sleep(100);
     }
     if (!tab) { b.close(); fail("Chromium opened no tab"); }
@@ -617,8 +598,8 @@ class Browser {
     return b;
   }
 
-  constructor(proc, profile, size, log, brain) {
-    Object.assign(this, { proc, profile, size, log, brain, next: 0, waiting: new Map(), errors: [], console: [], started: Date.now() });
+  constructor(chromium, size, log, brain) {
+    Object.assign(this, { close: chromium.close, size, log, brain, next: 0, waiting: new Map(), errors: [], console: [], started: Date.now() });
     fs.writeFileSync(log, "");
   }
 
@@ -785,29 +766,6 @@ class Browser {
     const { data } = await this.send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(file, Buffer.from(data, "base64"));
   }
-
-  // Chromium and every process it started, each of which names its
-  // profile; the profile goes once they have, as one still writing would
-  // put it back.
-  close() {
-    const pause = new Int32Array(new SharedArrayBuffer(4));
-    for (let i = 0; i < 100; i++) {
-      const left = naming(this.profile);
-      if (left.length === 0) break;
-      for (const pid of left) {
-        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-      }
-      Atomics.wait(pause, 0, 0, 20);
-    }
-    fs.rmSync(this.profile, { recursive: true, force: true });
-  }
-}
-
-// The pids of the processes whose command line names `text`.
-function naming(text) {
-  return fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d)).filter((d) => {
-    try { return fs.readFileSync(`/proc/${d}/cmdline`, "utf8").includes(text); } catch { return false; }
-  }).map(Number);
 }
 
 function described(d) {

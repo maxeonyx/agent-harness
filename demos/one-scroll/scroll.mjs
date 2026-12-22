@@ -40,32 +40,18 @@
 // First it lists the scroll, wheel and touch listeners the page's scripts
 // add, and, during every scene, the changes any of them made to the page
 // while it ran (none may).
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { start } from "../../dev/chromium.mjs";
 
 const [port, paged, plain, how, out, brain = "one-scroll"] = process.argv.slice(2);
 const phone = how === "touch", clicks = how === "clicks", W = phone ? 412 : 1280, H = phone ? 915 : 900;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const cache = path.join(os.homedir(), ".cache/ms-playwright");
-const build = fs.readdirSync(cache).filter((d) => d.startsWith("chromium-")).sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))[0];
-const profile = path.resolve(`${out}-chromium`);
-fs.mkdirSync(profile, { recursive: true });
-const proc = spawn(process.env.CHROME ?? path.join(cache, build, "chrome-linux64/chrome"), [
-  ...(clicks ? ["--window-position=0,0"] : ["--headless=new"]), "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars",
-  "--password-store=basic", `--window-size=${W},${H}`, "about:blank",
-], { stdio: "ignore" });
-process.on("exit", () => { proc.kill(); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20 }); });
-let devtools;
-for (let i = 0; i < 300 && !devtools; i++) {
-  // Chromium writes the file once it listens.
-  if (fs.existsSync(path.join(profile, "DevToolsActivePort"))) devtools = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
-  if (!devtools) await sleep(100);
-}
+const chromium = await start(path.dirname(path.resolve(out)), [...(clicks ? ["--window-position=0,0"] : []), `--window-size=${W},${H}`], { headed: clicks });
 let tab;
 for (let i = 0; i < 100 && !tab; i++) {
-  tab = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
+  tab = (await (await fetch(`${chromium.http}/json/list`)).json()).find((t) => t.type === "page");
   if (!tab) await sleep(100);
 }
 const ws = new WebSocket(tab.webSocketDebuggerUrl);

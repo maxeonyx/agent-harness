@@ -18,9 +18,9 @@
 // stopped short of its end, if the view jumped or turned back, if a reply
 // Max's Stop cut or a spawn's agents were not drawn
 // at the top, or if an opening did not land on its entry.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { start } from "../../dev/chromium.mjs";
 
 const [port, chat, width, how, shot] = process.argv.slice(2);
 const base = `http://127.0.0.1:${port}`;
@@ -43,18 +43,12 @@ for (const todo = [task.head]; todo.length; ) {
   }
 }
 
-const cache = path.join(process.env.HOME, ".cache/ms-playwright");
-const build = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort().pop();
 const scratch = path.join(import.meta.dirname, "../../.drive.ignore/earlier-scroll");
 fs.mkdirSync(scratch, { recursive: true });
-const profile = fs.mkdtempSync(path.join(scratch, "chrome-"));
 const phone = +width < 600, height = phone ? 844 : 900;
-const chrome = spawn(path.join(cache, build, "chrome-linux64/chrome"), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
-const portFile = path.join(profile, "DevToolsActivePort");
-for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
-const devtools = fs.readFileSync(portFile, "utf8").split("\n")[0];
+const chromium = await start(scratch, [`--window-size=${width},${height}`]);
 let tab;
-for (let i = 0; i < 100 && !tab; i++, await sleep(100)) tab = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json()).find((t) => t.type === "page");
+for (let i = 0; i < 100 && !tab; i++, await sleep(100)) tab = (await (await fetch(`${chromium.http}/json/list`)).json()).find((t) => t.type === "page");
 const ws = new WebSocket(tab.webSocketDebuggerUrl);
 await new Promise((r) => { ws.onopen = r; });
 let next = 0;
@@ -181,7 +175,4 @@ const landed = [];
 for (const n of [11, 6]) landed.push(`turn ${n}: ${(await land(n)) ? "landed" : "did not land"}`);
 const short = ["the top", "the live end"].filter((_, i) => !reached[i]);
 console.log(`${width} px, ${how}: ${recorded.size} entries recorded; flung to the top, ${up.missing} never drawn and ${up.gaps} places in the view left undrawn, ${extras.cuts} of ${cuts} cut replies and ${extras.filled} of ${extras.spawns} spawns' agents, the view's biggest step ${up.jump} px (in a ${up.took} ms frame), ${up.over} over the bar and ${up.back} steps back; and back to the live end, ${there.missing} never drawn and ${there.gaps} left undrawn in the view, biggest step ${there.jump} px (${there.took} ms), ${there.over} over and ${there.back} back${short.length ? `; stopped short of ${short.join(" and ")}` : ""}; opened at an earlier entry, ${landed.join(", ")}${errors.length ? `; page errors: ${errors.join(" | ")}` : ""}`);
-chrome.kill();
-await new Promise((r) => chrome.on("exit", r));
-fs.rmSync(profile, { recursive: true, force: true });
 process.exit((how === "touch" && there.missing) || up.gaps || there.gaps || extrasShort || jumped(up) || jumped(there) || short.length || landed.some((l) => l.endsWith("not land")) || errors.length ? 1 : 0);

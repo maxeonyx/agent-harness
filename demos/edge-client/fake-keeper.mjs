@@ -13,9 +13,8 @@
 // its channel closes, and the tabs clients opened are closed.
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { start } from "../../dev/chromium.mjs";
 
 const [socket, mode] = process.argv.slice(2);
 const log = (...a) => console.log(new Date().toLocaleTimeString("en-NZ", { timeZone: "Pacific/Auckland", hour12: false }), "keeper:", ...a);
@@ -24,19 +23,8 @@ const BROWSER_METHODS = ["Browser.getVersion", "Target.setDiscoverTargets", "Tar
   "Target.closeTarget", "Harness.release"];
 
 // The browser standing in for Max's Edge.
-const cache = path.join(os.homedir(), ".cache/ms-playwright");
-const shell = fs.readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")).sort().pop();
-const profile = path.join(path.dirname(socket), "edge-profile");
-fs.rmSync(profile, { recursive: true, force: true });
-const chrome = spawn(path.join(cache, shell, "chrome-headless-shell-linux64/chrome-headless-shell"),
-  ["--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
-   "data:text/html,<title>Max's inbox</title><h1>Inbox</h1>"], { stdio: "ignore" });
-const portFile = path.join(profile, "DevToolsActivePort");
-while (!fs.existsSync(portFile) || fs.readFileSync(portFile, "utf8").split("\n").length < 2) {
-  await new Promise((r) => setTimeout(r, 100));
-}
-const [port, wsPath] = fs.readFileSync(portFile, "utf8").split("\n");
-const edge = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
+const chromium = await start(path.dirname(socket), [], { page: "data:text/html,<title>Max's inbox</title><h1>Inbox</h1>", shell: true });
+const edge = new WebSocket(chromium.url);
 await new Promise((r) => edge.addEventListener("open", r, { once: true }));
 
 let next = 1;
@@ -120,6 +108,6 @@ process.on("SIGUSR1", async () => {
     for (const t of c.opened) if (!c.released.has(t)) await call(null, "Target.closeTarget", { targetId: t });
   }
 });
-const end = () => { chrome.kill(); fs.rmSync(socket, { force: true }); process.exit(0); };
+const end = () => { fs.rmSync(socket, { force: true }); process.exit(0); };
 process.on("SIGTERM", end);
 process.on("SIGINT", end);

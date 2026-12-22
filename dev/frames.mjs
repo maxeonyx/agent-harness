@@ -19,10 +19,9 @@
 // `--art off` removes OffscreenCanvas before the page's scripts run, so the face shows plain ground.
 // `--trace FILE` writes a DevTools trace of the last chat's opening, and prints where images were
 // decoded, by thread.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
+import { start } from "./chromium.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(name); return i < 0 ? fallback : args.splice(i, 2)[1]; };
@@ -32,9 +31,6 @@ if (!url || !ids.length) throw new Error("usage: node dev/frames.mjs URL ID... [
 const WINDOW = 4000, FRAME = 1000 / 60;
 const PHONE = { width: 390, height: 844 };
 
-const cache = path.join(os.homedir(), ".cache/ms-playwright");
-const newest = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))[0];
-const exe = process.env.CHROME ?? path.join(cache, newest, "chrome-linux64/chrome");
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 // In the page, before its scripts: every frame's time and every long task.
@@ -48,15 +44,8 @@ const RECORD = `
 `;
 
 async function browser() {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "frames-"));
-  const chrome = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-    "--enable-gpu", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
-    "--no-first-run", "--password-store=basic", "--hide-scrollbars", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  const ws = new WebSocket(await new Promise((ok, no) => {
-    let err = "";
-    chrome.stderr.on("data", (d) => { err += d; const m = /DevTools listening on (ws:\S+)/.exec(err); if (m) ok(m[1]); });
-    chrome.on("exit", () => no(new Error(err.slice(-400))));
-  }));
+  const chromium = await start(os.tmpdir(), ["--enable-gpu", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]);
+  const ws = new WebSocket(chromium.url);
   await new Promise((ok) => ws.addEventListener("open", ok, { once: true }));
   let next = 0;
   const waiting = new Map(), events = [];
@@ -86,7 +75,7 @@ async function browser() {
     events.length = 0;
     return loaded;
   };
-  const close = async () => { ws.close(); chrome.kill(); await new Promise((ok) => chrome.on("exit", ok)); fs.rmSync(profile, { recursive: true, force: true }); };
+  const close = () => { ws.close(); chromium.close(); };
   return { s, ev, size, load, events, send, close };
 }
 
@@ -138,7 +127,7 @@ for (let run = 0; run < RUNS; run++) {
     await b.ev(`location.hash = ${JSON.stringify("#" + id)}`);
     note("open after reload", await windowOf(b, t));
   }
-  await b.close();
+  b.close();
 }
 
 async function trace(b) {

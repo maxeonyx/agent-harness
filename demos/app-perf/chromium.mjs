@@ -1,10 +1,8 @@
 // One headless Chromium over the DevTools protocol, and what the app-perf
 // demos read off its main thread. Shared by measure.mjs and deltas.mjs.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
-import path from "node:path";
+import { start } from "../../dev/chromium.mjs";
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const load = () => fs.readFileSync("/proc/loadavg", "utf8").split(" ").slice(0, 3).join(" ");
@@ -93,40 +91,19 @@ export async function throttled(target, net0 = null) {
   return link;
 }
 
-function executable() {
-  if (process.env.CHROME) return process.env.CHROME;
-  const cache = path.join(os.homedir(), ".cache/ms-playwright");
-  const b = fs.readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort((a, c) => c.split("-")[1] - a.split("-")[1]);
-  if (!b.length) throw new Error(`no Chromium in ${cache}: set CHROME to one`);
-  return path.join(cache, b[0], "chrome-linux64/chrome");
-}
-
-// Chromium started with its profile in `dir`, killed and its profile
-// removed when this process exits, and killed by the kernel when this
-// process dies any other way (SIGKILL, a timeout): `setpriv --pdeathsig`,
-// since an orphaned Chromium would run on under systemd. Its GPU is SwiftShader, and it
+// Chromium started with its profile in `dir`. Its GPU is SwiftShader, and it
 // composites on it as a phone composites on its GPU: with --disable-gpu
 // it would composite in software, reading every WebGL canvas back onto
 // the main thread at each commit (40 ms a frame for a full-screen one on
 // the phone slowed 4x, against 0.4 composited on the GPU). It rasters on
 // the CPU: with SwiftShader's GPU raster, the raster time the demos read
 // stays ~0.1 ms whatever the map draws. CHROME_FLAGS replaces the
-// flags. Its session is `connect`'s.
+// flags. Its session is `connect`'s; `close` ends both.
 export async function launch(dir) {
-  const profile = fs.mkdtempSync(path.join(dir, "chrome-profile.ignore-"));
-  const proc = spawn("setpriv", ["--pdeathsig", "KILL", "--", executable(), "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-    "--no-first-run", "--hide-scrollbars", "--disable-features=LocalNetworkAccessChecks", "--password-store=basic", ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu-rasterization").split(" ").filter(Boolean), "about:blank"], { stdio: "ignore" });
-  const cleanup = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true }); };
-  process.on("exit", cleanup);
-  let port;
-  for (let i = 0; i < 600 && !port; i++) {
-    await wait(100);
-    try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { /* not yet */ }
-  }
-  if (!port) throw new Error("Chromium did not open its DevTools port within a minute");
-  const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-  const browser = await connect(webSocketDebuggerUrl);
-  return { ...browser, pid: proc.pid, close: () => { browser.close(); cleanup(); } };
+  const chromium = await start(dir, ["--disable-features=LocalNetworkAccessChecks",
+    ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu-rasterization").split(" ").filter(Boolean)]);
+  const browser = await connect(chromium.url);
+  return { ...browser, pid: chromium.pid, close: () => { browser.close(); chromium.close(); } };
 }
 
 // A DevTools session with the browser at `url`, its `ws://…/devtools/browser/…`

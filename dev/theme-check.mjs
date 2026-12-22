@@ -35,12 +35,12 @@
 // it, and a file with no name is never worn. A study checked by name before it is listed passes.
 // Prints a row per render and the bars it missed, and exits 1 if any was missed.
 // Chromium is $CHROME, or the newest in ~/.cache/ms-playwright. DIR defaults to theme-check.ignore/.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { buildPage } from "../crates/face-web/page.mjs";
+import { start } from "./chromium.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PAGE = buildPage(path.join(ROOT, "crates/face-web/page-check.ignore"));
@@ -204,29 +204,11 @@ const server = http.createServer((req, res) => {
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const BASE = `http://127.0.0.1:${server.address().port}/`;
 
-function chromium() {
-  if (process.env.CHROME) return process.env.CHROME;
-  const cache = path.join(os.homedir(), ".cache/ms-playwright");
-  // The headless shell if there is one: the lighter, and the one the check's numbers were set on.
-  const newest = (re) => (fs.existsSync(cache) ? fs.readdirSync(cache) : []).filter((d) => re.test(d))
-    .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))[0];
-  const shell = newest(/^chromium_headless_shell-\d+$/), full = newest(/^chromium-\d+$/);
-  if (shell) return path.join(cache, shell, "chrome-headless-shell-linux64/chrome-headless-shell");
-  if (full) return path.join(cache, full, "chrome-linux64/chrome");
-  throw new Error(`no Chromium in ${cache}; set CHROME`);
-}
-
-// One Chromium on the CPU, driven over the DevTools protocol.
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), "theme-check-"));
-const chrome = spawn(chromium(), ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
-  "--password-store=basic", "--hide-scrollbars", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
-  "--disable-accelerated-2d-canvas", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-const wsUrl = await new Promise((ok, no) => {
-  let err = "";
-  chrome.stderr.on("data", (d) => { err += d; const m = /DevTools listening on (ws:\S+)/.exec(err); if (m) ok(m[1]); });
-  chrome.on("exit", () => no(new Error(`Chromium exited: ${err.slice(-400)}`)));
-});
-const ws = new WebSocket(wsUrl);
+// One Chromium on the CPU, driven over the DevTools protocol: the headless
+// shell if there is one, the one the check's numbers were set on.
+const chromium = await start(os.tmpdir(), ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
+  "--disable-accelerated-2d-canvas"], { shell: true });
+const ws = new WebSocket(chromium.url);
 await new Promise((ok) => ws.addEventListener("open", ok, { once: true }));
 let nextId = 0;
 const waiting = new Map(), thrown = new Map();
@@ -379,12 +361,9 @@ try {
     console.log(`  by eye: ${dir}/slots.png, {phone,desktop}-{0,1}.png`);
   }
 } finally {
-  const gone = new Promise((ok) => chrome.on("exit", ok));
-  await send("Browser.close").catch(() => chrome.kill());
-  await gone;
   ws.close();
+  chromium.close();
   server.close();
-  fs.rmSync(profile, { recursive: true, force: true });
 }
 console.log(missed.length ? `missed ${missed.length} bar(s):\n  ${missed.join("\n  ")}` : "every bar met");
 process.exit(missed.length ? 1 : 0);
