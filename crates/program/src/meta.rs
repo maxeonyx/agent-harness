@@ -4,8 +4,7 @@
 //! `spawn` opens a scope: one call whose members are forks of the caller,
 //! fresh agents in the roles its role starts, or resumes of its
 //! finished children, and which settles with every member's result once
-//! the last is done. `add_sibling` adds one task to the caller's own scope
-//! and returns at once. `compact_and_continue` compacts the caller's
+//! the last is done. `compact_and_continue` compacts the caller's
 //! context once its round is over ([`harness_core::task::Compaction`]), and
 //! `compact_and_report` does too and ends its turn with its report. `attach`
 //! gives back the recorded outputs of calls the caller names, so a
@@ -40,7 +39,6 @@ use serde_json::{Value, json};
 use crate::render::{Values, blocks, carried, text, writers};
 
 pub const SPAWN: &str = "spawn";
-pub const ADD_SIBLING: &str = "add_sibling";
 pub const COMPACT_AND_CONTINUE: &str = "compact_and_continue";
 pub const COMPACT_AND_REPORT: &str = "compact_and_report";
 /// Whether `tool` is a compaction tool.
@@ -64,9 +62,8 @@ pub const SET: &str = "meta";
 
 /// The `meta` set the brain `limb` gives a root in a role that starts
 /// `roles`; `dir` when the task has a working directory, which a fresh
-/// agent works in unless told otherwise; `member` when the task is in a
-/// scope it can add siblings to.
-pub fn set(limb: LimbId, roles: &[&Role], dir: bool, member: bool) -> ToolSet {
+/// agent works in unless told otherwise.
+pub fn set(limb: LimbId, roles: &[&Role], dir: bool) -> ToolSet {
     let mut said = String::from(
         "All the calls of one response start together, and you get all of their results together, once the last \
 has finished. So no call sees another's result from the same response: a call that needs one goes in your next \
@@ -168,17 +165,10 @@ To be woken later (to check on something, or to carry on once a time comes), cal
 until it is due, then wakes you with its `why`, even after your turn has ended or the harness has restarted. It is \
 background work like any other: `wait` on it, `stop` it to cancel it, and you cannot finish while it is pending.",
     );
-    if member {
-        said.push_str(
-            "\n\n`add_sibling` adds members to the scope you are in, given as `spawn` takes them, \
-and returns at once: the agent that started you gets their results with yours.",
-        );
-    }
-    let members = members_schema(roles, dir);
     let spawn = json!({
         "name": SPAWN,
         "description": "Start agents to do parts of your work, together or a step at a time, and wait for all of their results.",
-        "input_schema": members
+        "input_schema": members_schema(roles, dir)
     });
     let carry = json!({ "type": "string", "description": "What you carry: what you did since the checkpoint, what you found and decided and why, and what is left: everything you need to carry on, and everything your report will need (friction, evidence, decisions), including what earlier compactions carried." });
     let mut continues = json!({ "carry": carry });
@@ -290,7 +280,7 @@ and returns at once: the agent that started you gets their results with yours.",
             "required": ["why"]
         }
     });
-    let mut tools = vec![
+    let tools = vec![
         tool(SPAWN, spawn),
         tool(COMPACT_AND_CONTINUE, compact_and_continue),
         tool(COMPACT_AND_REPORT, compact_and_report),
@@ -302,14 +292,6 @@ and returns at once: the agent that started you gets their results with yours.",
         tool(PASS, pass),
         tool(WAKE, wake),
     ];
-    if member {
-        let sibling = json!({
-            "name": ADD_SIBLING,
-            "description": "Add members to the scope you are in, and return at once.",
-            "input_schema": members
-        });
-        tools.push(tool(ADD_SIBLING, sibling));
-    }
     ToolSet {
         sight: Default::default(),
         name: SET.into(),
@@ -330,7 +312,7 @@ and returns at once: the agent that started you gets their results with yours.",
     }
 }
 
-/// The input schema of `spawn` and `add_sibling`: one key per kind of
+/// The input schema of `spawn`: one key per kind of
 /// member, each with exactly the fields that kind takes, so a field that
 /// cannot apply cannot be written. `start` has one key per role in
 /// `roles`, and a `dir` only for a role whose agents work in a directory,
@@ -1051,7 +1033,7 @@ needs, {then}",
     Some((blocks(&said), holds || !stopping))
 }
 
-/// A spawn or add_sibling call's input.
+/// A spawn call's input.
 pub struct Spawn {
     pub members: Vec<Member>,
     /// What its `start` gives every fresh member.
@@ -1087,9 +1069,8 @@ pub enum How {
 /// The keys of `start` that are not roles.
 const SHARED: [&str; 2] = ["brief", "quotes"];
 
-/// A spawn or add_sibling call's input. A key that means nothing to it is
-/// said back rather than dropped.
-pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
+/// A spawn call's input. A key that means nothing to it is said back rather than dropped.
+pub fn parse(input: &[u8]) -> Result<Spawn, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let object = value.as_object().ok_or("the input must be an object")?;
     if let Some(key) = object
@@ -1097,7 +1078,7 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
         .find(|k| !["fork", "resume", "start"].contains(&k.as_str()))
     {
         return Err(format!(
-            "`{key}` means nothing to `{tool}`: it takes `fork`, `resume` and `start`"
+            "`{key}` means nothing to `{SPAWN}`: it takes `fork`, `resume` and `start`"
         ));
     }
     let mut members = Vec::new();
@@ -1159,7 +1140,7 @@ pub fn parse(tool: &str, input: &[u8]) -> Result<Spawn, String> {
     };
     if members.is_empty() {
         return Err(format!(
-            "`{tool}` starts no one: give it a `fork`, a `resume` or a `start`"
+            "`{SPAWN}` starts no one: give it a `fork`, a `resume` or a `start`"
         ));
     }
     Ok(Spawn {
@@ -1230,8 +1211,7 @@ pub(crate) fn string(value: &Value, key: &str) -> Result<Option<String>, String>
 
 /// The member names a spawn's input gives, for the neutral answer a fork
 /// sees: read from any input it was given, as the call was made, in
-/// today's shape or the one list of `tasks` (`task`, for `add_sibling`)
-/// that records from before it hold.
+/// today's shape or the one list of `tasks` that records from before it hold.
 pub(crate) fn names(input: &[u8]) -> Vec<String> {
     let Ok(value) = serde_json::from_slice::<Value>(input) else {
         return Vec::new();
@@ -1239,7 +1219,6 @@ pub(crate) fn names(input: &[u8]) -> Vec<String> {
     let field = |key: &'static str| move |t: &Value| t[key].as_str().map(str::to_owned);
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let mut names: Vec<String> = (list(&value["tasks"]).iter())
-        .chain([&value["task"]])
         .chain(&list(&value["fork"]))
         .filter_map(field("name"))
         .collect();
