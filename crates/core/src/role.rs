@@ -204,6 +204,7 @@ impl Binding {
                 routes.push(Route {
                     tool: tool.name.clone(),
                     limb: *limb,
+                    program: tool.returns.is_some(),
                 });
             }
         }
@@ -217,6 +218,16 @@ impl Binding {
     pub fn limb(&self, tool: &str) -> Option<LimbId> {
         self.routes.iter().find(|r| r.tool == tool).map(|r| r.limb)
     }
+
+    /// What of it a program reaches.
+    pub fn for_program(&self) -> Binding {
+        Binding {
+            routes: (self.routes.iter())
+                .filter(|r| r.program)
+                .cloned()
+                .collect(),
+        }
+    }
 }
 
 /// One tool name in a root, and the limb that runs it.
@@ -224,6 +235,9 @@ impl Binding {
 pub struct Route {
     pub tool: String,
     pub limb: LimbId,
+    /// A program may call it ([`crate::limb::Tool::returns`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program: bool,
 }
 
 /// The model and effort Max chose for one task, over its role's.

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 mod legs;
 
 use crate::attention::Queued;
-use crate::call::{Call, CallEvent, Caller, Outcome as CallOutcome, Owner, Wait};
+use crate::call::{Call, CallEvent, Caller, Outcome as CallOutcome, Owner, RUN, Wait};
 use crate::context::{Entry, EntryId, Legs, Note, Rendered, Span};
 use crate::delivery::{Content, Delivery, Prompt};
 use crate::message::{Kin, MESSAGE, Message, TOLD_AFTER};
@@ -30,7 +30,7 @@ use crate::limb::{
 use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
 use crate::page::Page;
 use crate::resource::{Change, Observation, ResourceKey, Version};
-use crate::role::Role;
+use crate::role::{Binding, Role};
 use crate::schema::Harness;
 use crate::task::{
     Abandoner, Compaction, Created, Drain, Draining, Input, Life, Mandate, Mode, Move, Onto,
@@ -297,6 +297,11 @@ pub struct CallRecord {
     pub settled: Option<Settlement>,
     /// The real outcome of a call first settled as unknown.
     pub late: Option<Settlement>,
+    /// For a call to [`RUN`]: what its program reaches, of the context the
+    /// call was made in, wherever its task's head has gone since.
+    pub routes: Option<Binding>,
+    /// The calls its program has made, in the order it asked for them.
+    pub calls: Vec<CallId>,
 }
 
 /// One hand-off of a background call ([`CallEvent::Passed`]): the task that
@@ -1985,10 +1990,10 @@ impl State {
     /// The agent call whose work `call` is part of: itself, or the call
     /// its background work runs under.
     pub fn agent_call(&self, mut call: CallId) -> CallId {
-        while let Some(Caller::Background { from, .. }) =
+        while let Some(Caller::Background { from: by, .. } | Caller::Program { run: by, .. }) =
             self.calls.get(&call).map(|r| &r.call.caller)
         {
-            call = *from;
+            call = *by;
         }
         call
     }
@@ -2261,14 +2266,18 @@ impl State {
         if made.dispatched.is_none() || made.waits.is_some() {
             return Err(Rejected::Busy);
         }
-        let Caller::Agent { task, .. } = made.call.caller else {
-            return Err(Rejected::NotForTask);
-        };
+        let task = made.call.caller.task().ok_or(Rejected::NotForTask)?;
         let task = self.tasks.get(&task).ok_or(Rejected::Unknown)?;
         let own = |c: &CallId| task.background.contains(c);
-        let in_round =
-            matches!(task.phase(), Some(Phase::Acting(step)) if step.outstanding.contains(&id));
-        if !in_round || !wait.on.iter().all(own) {
+        let can = match made.call.caller {
+            Caller::Agent { .. } => {
+                matches!(task.phase(), Some(Phase::Acting(step)) if step.outstanding.contains(&id))
+            }
+            // On something, and not on itself.
+            Caller::Program { run, .. } => !wait.on.is_empty() && !wait.on.contains(&run),
+            _ => false,
+        };
+        if !can || !wait.on.iter().all(own) {
             return Err(Rejected::NotForTask);
         }
         if let Some(made) = self.calls.get_mut(&id) {
@@ -2284,9 +2293,7 @@ impl State {
     pub fn waited(&self, call: CallId) -> Option<(Vec<CallId>, Vec<CallId>)> {
         let record = self.calls.get(&call)?;
         let wait = record.waits.as_ref()?;
-        let Caller::Agent { task, .. } = record.call.caller else {
-            return None;
-        };
+        let task = record.call.caller.task()?;
         let until = record.settled.as_ref().map(|s| s.at.seq);
         let (landed, running): (Vec<_>, Vec<_>) = (wait.on.iter())
             .filter_map(|c| Some((*c, self.calls.get(c)?)))
@@ -2306,7 +2313,13 @@ impl State {
     /// waits to hear from it ([`State::listening`]), or its task is
     /// stopping ([`Todo::Settle`]). An unread outcome comes after it, in the
     /// next request, as it would have without a wait.
+    ///
+    /// A program's wait is due only when what it waits on holds, or its run
+    /// is stopped.
     fn wait_due(&self, call: CallId, wait: &Wait) -> bool {
+        if self.run_of(call).is_some() {
+            return self.wait_holds(call, wait) || self.stopped(call);
+        }
         let task = self.call_owner(call).and_then(|t| self.tasks.get(&t));
         let Some(task) = task else {
             return true;
@@ -2334,6 +2347,10 @@ impl State {
         }
         if made.abandoned || made.stopping.is_some() {
             return Err(Rejected::Draining);
+        }
+        // Its program calls with its task's tools.
+        if made.routes.is_some() {
+            return Err(Rejected::NotForTask);
         }
         let Owner::Task(from) = made.owner else {
             return Err(Rejected::NotForTask);
@@ -2378,6 +2395,7 @@ impl State {
         }
         let mut thinking = None;
         let mut reader = None;
+        let mut routes = None;
         let (limb, expects) = match &call.caller {
             Caller::Agent { task, .. } => {
                 let task = self.tasks.get(task).ok_or(Rejected::Unknown)?;
@@ -2390,7 +2408,27 @@ impl State {
                     _ => return Err(Rejected::Busy),
                 }
                 let limb = context.binding.limb(&call.tool).map(|l| self.resolved(l));
+                routes = (call.tool == RUN).then(|| context.binding.for_program());
                 (limb, context.expects(limb))
+            }
+            Caller::Program { task, run } => {
+                let started = self.calls.get(run).ok_or(Rejected::Unknown)?;
+                if started.settled.is_some() {
+                    return Err(Rejected::Finished);
+                }
+                if started.owner != Owner::Task(*task) || started.dispatched.is_none() {
+                    return Err(Rejected::NotForTask);
+                }
+                if self.stopped(*run) {
+                    return Err(Rejected::Draining);
+                }
+                let routes = started.routes.as_ref().ok_or(Rejected::NotForTask)?;
+                let limb =
+                    Some(self.resolved(routes.limb(&call.tool).ok_or(Rejected::Unroutable)?));
+                // What its agent has seen. What the program has, the limb
+                // adds, as it does for the calls of one response.
+                let context = self.tasks.get(task).and_then(Task::context);
+                (limb, context.map(|c| c.expects(limb)).unwrap_or_default())
             }
             Caller::Background { task, from, name } => {
                 let started = self.calls.get(from).ok_or(Rejected::Unknown)?;
@@ -2415,6 +2453,7 @@ impl State {
                     return Err(Rejected::Unroutable);
                 }
                 let expects = context.expects(limb);
+                routes = (call.tool == RUN).then(|| context.binding.for_program());
                 let mut task = task.clone();
                 task.apply(record, self)?;
                 reader = Some(task);
@@ -2453,6 +2492,11 @@ impl State {
         if let Caller::Background { task, from, .. } = &call.caller {
             self.leg_work(*task, id, *from);
         }
+        if let Caller::Program { run, .. } = &call.caller
+            && let Some(run) = self.calls.get_mut(run)
+        {
+            run.calls.push(id);
+        }
         self.open.calls.insert(id);
         self.calls.insert(
             id,
@@ -2474,6 +2518,8 @@ impl State {
                 late: None,
                 backgrounded: None,
                 waits: None,
+                routes,
+                calls: Vec::new(),
             },
         );
         Ok(())
@@ -2491,7 +2537,8 @@ impl State {
             Some(first) if first.outcome == CallOutcome::Unknown && made.late.is_none() => true,
             Some(_) => return Err(Rejected::Finished),
         };
-        if !late && self.members(Scope::Spawn(id)).any(|t| !t.is_done()) {
+        // A scope settles once its members have, a program once its calls have.
+        if !late && (self.members(Scope::Spawn(id)).any(|t| !t.is_done()) || self.calling(made)) {
             return Err(Rejected::Busy);
         }
         // Who reads it: whoever awaits it now, or for a late outcome, the
@@ -2499,7 +2546,8 @@ impl State {
         let readers: Vec<&Task> = if late {
             let reader = match (made.owner, &made.call.caller) {
                 (_, Caller::Max { chat, .. }) => *chat,
-                (Owner::Max, _) => None,
+                // Its program was told the first.
+                (_, Caller::Program { .. }) | (Owner::Max, _) => None,
                 (Owner::Task(task), _) => Some(task),
             };
             (reader.and_then(|t| self.tasks.get(&t)))
@@ -2611,7 +2659,7 @@ impl State {
         if made.settled.is_some() {
             return Err(Rejected::Exists);
         }
-        let Caller::Agent { task: from, .. } = made.call.caller else {
+        let Owner::Task(from) = made.call.caller.owner() else {
             return Err(Rejected::NotForTask);
         };
         if made.call.tool != MESSAGE {
@@ -3802,7 +3850,41 @@ impl State {
             Some(Runs::Brain) => record.dispatched.is_none(),
             Some(Runs::Process) => self.connected(limb).is_some() && record.dispatched.is_none(),
         };
-        due && self.acting_on(id, &record.call) && !self.withheld(id)
+        due && self.acting_on(id, &record.call) && !self.withheld(id) && !self.behind(id, record)
+    }
+
+    /// Whether a call waits for an earlier one of its response: a [`RUN`] or
+    /// a [`PRESENT`] for every one before it, and any call for a [`RUN`]
+    /// before it, since a program may do anything the calls around it do. One
+    /// moved to the background holds up only those moved there with it, so
+    /// their order stands when Max's words move a round out.
+    fn behind(&self, id: CallId, record: &CallRecord) -> bool {
+        let Some(response) = (self.open.made_in.get(&id)).and_then(|m| self.model_calls.get(m))
+        else {
+            return false;
+        };
+        let whole = [RUN, PRESENT].contains(&record.call.tool.as_str());
+        (response.calls.iter())
+            .take_while(|c| **c != id)
+            .filter_map(|c| self.calls.get(c))
+            .filter(|c| whole || c.call.tool == RUN)
+            .any(|c| {
+                c.settled.is_none()
+                    && (c.backgrounded.is_none() || c.backgrounded == record.backgrounded)
+            })
+    }
+
+    /// Whether a run's program has calls that have not settled.
+    fn calling(&self, record: &CallRecord) -> bool {
+        record.calls.iter().any(|c| self.open.calls.contains(c))
+    }
+
+    /// The run whose program made `call`, if one did.
+    fn run_of(&self, call: CallId) -> Option<CallId> {
+        match self.calls.get(&call)?.call.caller {
+            Caller::Program { run, .. } => Some(run),
+            _ => None,
+        }
     }
 
     /// Whether the brain owes any of a round's calls its dispatch.
@@ -3987,7 +4069,8 @@ impl State {
                 }
                 continue;
             }
-            let readers = readers.get(id).map_or(&[][..], Vec::as_slice);
+            let readers =
+                (readers.get(&self.run_of(*id).unwrap_or(*id))).map_or(&[][..], Vec::as_slice);
             if self.open.scopes.contains_key(&Scope::Spawn(*id)) {
                 let owner = self
                     .call_owner(*id)
@@ -4019,6 +4102,8 @@ impl State {
             if self.stopped_for(*id, readers) {
                 let due = match (&record.dispatched, runs) {
                     (None, _) => true,
+                    // A program is gone once its calls are.
+                    (Some(_), Runs::Brain) if record.routes.is_some() => !self.calling(record),
                     (Some(_), Runs::Process) => match connection {
                         Some(_) => record.stopping.is_none_or(|s| {
                             needed_by(readers).is_some_and(|by| s.deadline > by.max(s.asked.at))
@@ -4073,8 +4158,10 @@ impl State {
         needed_by(&self.readers(call))
     }
 
-    /// The live tasks reading a call ([`Task::awaited`]).
+    /// The live tasks reading a call ([`Task::awaited`]), or, for a
+    /// program's, its run.
     fn readers(&self, call: CallId) -> Vec<&Task> {
+        let call = self.run_of(call).unwrap_or(call);
         self.live().filter(|t| t.awaits(call)).collect()
     }
 
@@ -4099,6 +4186,9 @@ impl State {
         };
         if record.abandoned {
             return true;
+        }
+        if let Caller::Program { run, .. } = record.call.caller {
+            return self.stopped_for(run, readers);
         }
         if record.call.caller.owner() == Owner::Max || readers.is_empty() {
             return false;

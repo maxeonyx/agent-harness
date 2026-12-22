@@ -140,17 +140,30 @@ pub enum Caller {
         /// refer to it.
         name: String,
     },
+    /// The program `task` started with its call `run` to [`RUN`]: the `n`th
+    /// call it asks for is the `n`th of the run's
+    /// ([`crate::state::CallRecord::calls`]), routed by the binding the run
+    /// was made with. Its program reads its outcome, so no context does; it
+    /// stops when the run does, and the run cannot settle before it.
+    Program { task: TaskId, run: CallId },
     /// Max, in a chat with `chat` (his settlement rides into its next
     /// request), or from the tree, outside any context.
     Max { limb: LimbId, chat: Option<TaskId> },
 }
+
+/// The tool that runs a program ([`Caller::Program`]). Its call has every
+/// call written before it in its response behind it, and the ones after wait
+/// for it ([`crate::state::State`] orders them).
+pub const RUN: &str = "run";
 
 impl Caller {
     /// Whose the call is as it is made, before it is ever passed on: the
     /// task that made it, or Max.
     pub fn owner(&self) -> Owner {
         match self {
-            Caller::Agent { task, .. } | Caller::Background { task, .. } => Owner::Task(*task),
+            Caller::Agent { task, .. }
+            | Caller::Background { task, .. }
+            | Caller::Program { task, .. } => Owner::Task(*task),
             Caller::Max { .. } => Owner::Max,
         }
     }
@@ -159,7 +172,9 @@ impl Caller {
     /// with: the one that made it, or the chat Max made it in.
     pub fn task(&self) -> Option<TaskId> {
         match self {
-            Caller::Agent { task, .. } | Caller::Background { task, .. } => Some(*task),
+            Caller::Agent { task, .. }
+            | Caller::Background { task, .. }
+            | Caller::Program { task, .. } => Some(*task),
             Caller::Max { chat, .. } => *chat,
         }
     }
@@ -291,6 +306,9 @@ impl CallEvent {
 /// interrupted ([`crate::state::Todo::Settle`]). A wait is never moved to
 /// the background, since waiting in the background is not waiting.
 ///
+/// A program's wait ends only on what it names: words reach its agent, not
+/// it. What it waited on still reaches the agent as any landed work does.
+///
 /// Only the caller's own background work is waited on: a call it started
 /// with `background` (a spawn among them), one moved out of its round, or
 /// one passed to it. A question to Max, from an agent whose role lets it
@@ -399,11 +417,13 @@ impl Outcome {
         if let Some(Output {
             model,
             full,
+            value,
             observes: _,
         }) = self.seen()
         {
             out.push(*model);
             out.extend(*full);
+            out.extend(*value);
         }
     }
 }
@@ -419,6 +439,11 @@ pub struct Output {
     /// later reads can see everything. Sent by the limb with the settlement,
     /// into the one value store, so it is readable wherever the limb ran.
     pub full: Option<ValueId>,
+    /// What a program that made the call is given, as JSON
+    /// ([`crate::limb::Tool::returns`]). `None` where that is `model`'s text,
+    /// and for a call no program made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<ValueId>,
     /// The versions this result embodies: the file version a read returned,
     /// the version a write produced, the skill version a load returned. A
     /// later change to any of them reaches the context as a notice.
