@@ -600,6 +600,21 @@ impl Error {
             Some(ErrorCode::DiskFull | ErrorCode::DatabaseBusy)
         ) || e.sqlite_error().is_some_and(|e| e.extended_code == SQLITE_IOERR_SHMSIZE))
     }
+
+    /// Whether the file itself no longer holds what a store wrote, as a power
+    /// cut can leave it: opening it again fails the same way.
+    pub fn damaged(&self) -> bool {
+        match self {
+            Error::Sqlite(e) => matches!(
+                e.sqlite_error_code(),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+            ),
+            Error::Json(_) | Error::Corrupt(_) | Error::Missing(_) => true,
+            Error::Entropy(_) | Error::Version { .. } | Error::Seed(..) | Error::Mismatched(_) => {
+                false
+            }
+        }
+    }
 }
 
 impl fmt::Display for Error {
