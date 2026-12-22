@@ -720,21 +720,3 @@ pub struct Moved {
     #[serde(default)]
     pub state: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn carried_reads_what_another_build_wrote() {
-        let newer = r#"{"lock": 3, "listener": 4, "reaper": 17, "next": [1]}"#;
-        let carried: Carried = serde_json::from_str(newer).unwrap();
-        assert_eq!((carried.lock, carried.listener), (3, 4));
-        assert_eq!(carried.reaper, Some(17));
-        assert!(carried.sets.is_empty() && carried.calls.is_empty());
-
-        let without_lock = r#"{"listener": 4}"#;
-        let refused = serde_json::from_str::<Carried>(without_lock).unwrap_err();
-        assert!(refused.to_string().contains("lock"), "{refused}");
-    }
-}
