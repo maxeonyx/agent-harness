@@ -3558,10 +3558,14 @@ impl State {
         (!replaced).then_some(used)
     }
 
+    /// The task's last model call to end.
+    pub fn last_request(&self, task: TaskId) -> Option<&ModelCallRecord> {
+        self.model_calls.get(self.open.last_turn.get(&task)?)
+    }
+
     /// How the task's last model call to end, ended.
     pub fn last_turn(&self, task: TaskId) -> Option<&Ended> {
-        let id = self.open.last_turn.get(&task)?;
-        self.model_calls.get(id)?.ended.as_ref()
+        self.last_request(task)?.ended.as_ref()
     }
 
     /// The last report of the account's quota.

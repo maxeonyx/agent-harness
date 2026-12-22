@@ -1048,8 +1048,12 @@ impl Brain {
         }
         let head = task.head().expect("a ready task has a context");
         let failures = task.live().map_or(0, |l| l.failures);
-        // Nothing is in flight for a ready task, so every turn has ended.
-        let last = self.state().last_turn(id);
+        // Nothing is in flight for a ready task, so every turn has ended. One
+        // that sent what the head is failed, and says how to go on; after a
+        // compaction since, none has.
+        let last = (self.state().last_request(id))
+            .filter(|m| m.call.head() == head)
+            .and_then(|m| m.ended.as_ref());
         match last.and_then(|e| policy::resend(e, failures)) {
             // Only what it brought can be to blame, since its role's root is
             // everyone's: it goes on without that, once.
@@ -1122,13 +1126,22 @@ impl Brain {
         ) {
             return;
         }
+        if values.iter().any(|v| v.0.len() > Bytes::LIMIT) {
+            let most = Bytes::LIMIT >> 20;
+            let why = format!(
+                "what it was sent since its last turn is over {most} MiB, the most one turn holds"
+            );
+            return self.fail_task(id, why);
+        }
         let appended: Vec<EntryId> = call.entries().into_iter().map(|(e, _)| e).collect();
 
         let request = ModelCallId(self.decider.next().event(0));
-        self.append(Batch {
+        if !self.append(Batch {
             values,
             facts: vec![Fact::ModelCall(request, ModelCallEvent::Sent(call.clone()))],
-        });
+        }) {
+            return self.fail_task(id, "its next request was refused, a bug in the brain");
+        }
 
         let base: Vec<(EntryId, Entry)> = self
             .state()
