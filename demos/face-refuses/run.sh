@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The face answers only its own page. Whoever reaches it can act as Max,
 # and a page he has open elsewhere can reach it through his browser, so a
-# test brain shows both guards:
+# test brain shows each guard:
 #
 # 1. It listens on 127.0.0.1 alone: a connection to this machine's own
 #    network address is refused.
@@ -11,8 +11,10 @@
 #    Chromium first on the face's own page, where both are answered, then
 #    on a page of another site (a stand-in server, reached as localhost
 #    while the face is 127.0.0.1), where both are refused.
+# 3. It refuses another site's name that DNS points at this machine, whose
+#    page a browser takes for the face's own.
 #
-# Fails if either guard lets the probe through, or the probe fails on the
+# Fails if a guard lets the probe through, or the probe fails on the
 # face's own page. Runs on the test brain `face-refuses` on the scripted
 # model and ends it.
 set -euo pipefail
@@ -57,4 +59,10 @@ echo "$out"
 grep -qxF "\"from $face: icon answered, link answered\"" <<<"$out" || { echo "FAIL: the face's own page should be answered"; exit 1; }
 grep -qxF "\"from $elsewhere: icon refused, link refused\"" <<<"$out" || { echo "FAIL: another site's page should be refused"; exit 1; }
 echo "the face answered its own page and refused another site's"
-drive down
+
+# A name of another site's that DNS points here: its page's requests are the
+# face's own to a browser, and only the name tells them apart.
+code=$(curl -s -o /dev/null -w "%{http_code}" -H "Host: another-site.example:$port" "$face/view")
+[ "$code" = 403 ] || { echo "FAIL: a rebound name answered $code, not 403"; exit 1; }
+echo "refused: the face by another site's name for 127.0.0.1"
+drive down --allow 'the face refused "another-site'

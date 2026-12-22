@@ -372,11 +372,11 @@ pub struct Face<S> {
     derived: Mutex<Derived>,
     /// What reads found of the big entries they served most recently.
     cut: bound::Recent,
-    /// The names [`Face::would_refuse`] has said.
+    /// The names [`Face::say_rebindable`] has said.
     rebindable: Mutex<BTreeSet<String>>,
 }
 
-/// How many names [`Face::would_refuse`] says, since whoever sends them can
+/// How many names [`Face::say_rebindable`] says, since whoever sends them can
 /// make up any number.
 const REBINDABLE: usize = 32;
 
@@ -617,7 +617,12 @@ impl<S: Source> Face<S> {
             );
         }
         if let Some(host) = request.rebindable() {
-            self.would_refuse(host, &request.path);
+            self.say_rebindable(host, &request.path);
+            return http::refuse(
+                &mut stream,
+                "403 Forbidden",
+                "over plain HTTP the harness answers localhost and addresses, not this name: open it there, or over HTTPS",
+            );
         }
         if request.post {
             return self.act(&mut stream, &request);
@@ -856,14 +861,14 @@ impl<S: Source> Face<S> {
         }
     }
 
-    /// Say, once for each `host`, that a request to it is one a page Max
-    /// visits could have sent ([`http::Request::rebindable`]). It is answered.
-    fn would_refuse(&self, host: &str, path: &str) {
+    /// Say, once for each `host`, that a request to it was refused, as one a
+    /// page Max visits could have sent ([`http::Request::rebindable`]).
+    fn say_rebindable(&self, host: &str, path: &str) {
         let mut said = self.rebindable.lock().unwrap_or_else(|e| e.into_inner());
         if said.len() < REBINDABLE && said.insert(host.to_owned()) {
             let _ = writeln!(
                 io::stderr(),
-                "harness-brain: the face would refuse {host:?}, asked for {path:?}: DNS decides what the name \
+                "harness-brain: the face refused {host:?}, asked for {path:?}: DNS decides what the name \
                  means, and no browser says its page came over HTTPS"
             );
         }
