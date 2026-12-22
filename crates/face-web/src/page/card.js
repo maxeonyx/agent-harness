@@ -13,6 +13,7 @@ import Bar from "./Bar.svelte";
 import { buildNew } from "./newchat.js";
 import { clearSheet } from "./sheet.js";
 import { drawing, waker } from "./clock.js";
+import { staged } from "./health.js";
 
 // ─── Opening a node ────────────────────────────────────────────────────────
 // The URL names the open node, so back closes it and a middle click opens a
@@ -167,7 +168,7 @@ export async function rename(t, name, undo) {
 
 // Drawn again as what it shows changes, and as the time it says moves on.
 const panelAgain = waker(renderPanel);
-export function renderPanel() { drawing(panelAgain, drawPanel); }
+export function renderPanel() { staged("drawing the card", () => drawing(panelAgain, drawPanel)); }
 function drawPanel() {
   const t = byId[openId];
   if (!t) return;
