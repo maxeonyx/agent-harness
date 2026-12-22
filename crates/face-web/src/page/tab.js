@@ -243,7 +243,7 @@ class Replica {
       if (this.ws !== ws) return;
       clearTimeout(this.behind); clearTimeout(this.lost); // linking again states it again
       count("reconnects: closed");
-      setTimeout(() => this.reconnect(), 1000);
+      setTimeout(() => this.reconnect(ws), 1000);
     };
   }
   // The frames that arrived, written straight into the tab's buffer as one
@@ -353,13 +353,15 @@ class Replica {
   }
   // Behind a login such as Cloudflare Access, a link that drops may be a
   // session that expired: the login redirects the brain's requests away.
-  // Then reload, so the page goes through the login; otherwise link again.
-  async reconnect() {
+  // Then reload, so the page goes through the login; otherwise link again,
+  // unless the tab has linked afresh since `dropped` did.
+  async reconnect(dropped) {
+    if (this.ws !== dropped) return;
     const probe = await fetch("/wiring", { redirect: "manual", cache: "no-store" }).catch(() => null);
     if (probe?.type === "opaqueredirect" || probe?.status === 401 || probe?.status === 403) return location.reload();
     // The brain may be another build now (a relaunch, or a rollback): link as it can.
     if (probe?.ok) can = await probe.json().catch(() => can);
-    if (this.ws) this.connect();
+    if (this.ws === dropped) this.connect();
   }
   // Link afresh, without waiting for the old link to be seen to drop.
   // What arrived on the old link is taken in first: the new one is told it is held.
