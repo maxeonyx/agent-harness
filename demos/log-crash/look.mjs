@@ -55,11 +55,13 @@ await send("Runtime.enable");
 if (sabotage) {
   await send("Page.enable");
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `{
-    const append = Element.prototype.append;
-    Element.prototype.append = function (...nodes) {
-      if (nodes.some((n) => (n?.classList?.contains("bubble") || n?.matches?.(".fold.one")) && n.textContent.includes(${JSON.stringify(sabotage)}))) throw new Error("injected: drawing these words fails");
-      return append.apply(this, nodes);
-    };
+    for (const how of ["append", "before"]) {
+      const real = Element.prototype[how];
+      Element.prototype[how] = function (...nodes) {
+        if (nodes.some((n) => (n?.classList?.contains("bubble") || n?.matches?.(".fold.one")) && n.textContent.includes(${JSON.stringify(sabotage)}))) throw new Error("injected: drawing these words fails");
+        return real.apply(this, nodes);
+      };
+    }
   }` });
 }
 await send("Emulation.setDeviceMetricsOverride", { width: +width, height, deviceScaleFactor: 2, mobile: phone });

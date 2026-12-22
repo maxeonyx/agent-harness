@@ -29,7 +29,9 @@
 //! been linked for [`ABSENT`], and only once nothing it started is left:
 //! it stops every running call (`SIGTERM`,
 //! then `SIGKILL` at the deadline), waits for each to settle, and ends any
-//! orphan it adopted. A second signal makes the stop harder.
+//! orphan it adopted. Asked again, it changes nothing: a scope being stopped
+//! signals the limb and its reaper, which passes the signal on, so one stop
+//! arrives twice.
 //!
 //! A brain that holds more of the limb's records than its state does
 //! ([`harness_substrate::Restored`]) means the state was lost or restored
@@ -48,6 +50,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -123,6 +126,7 @@ pub fn run(
         sets,
         events: events.clone(),
         cancel: Cancel::new(),
+        signalled: Arc::default(),
     };
     if let Some(Arrived {
         from,
@@ -134,9 +138,11 @@ pub fn run(
         for (call, why) in lost {
             served.instance.fail(call, &why);
         }
-        let signalled = events.clone();
+        let told = events.clone();
+        let signalled = served.signalled.clone();
         signals::forward(&SIGNALS, move |s| {
-            let _ = signalled.send(Event::Signal(s));
+            signalled.store(true, Ordering::SeqCst);
+            let _ = told.send(Event::Signal(s));
         })
         .map_err(|e| format!("signals: {e}"))?;
         mask(libc::SIG_UNBLOCK);
@@ -147,9 +153,11 @@ pub fn run(
             named(build)
         );
     } else {
-        let signalled = events.clone();
+        let told = events.clone();
+        let signalled = served.signalled.clone();
         signals::forward(&SIGNALS, move |s| {
-            let _ = signalled.send(Event::Signal(s));
+            signalled.store(true, Ordering::SeqCst);
+            let _ = told.send(Event::Signal(s));
         })
         .map_err(|e| format!("signals: {e}"))?;
     }
@@ -239,7 +247,7 @@ pub fn run(
                         "harness-limb: no brain for {}s: shutting down",
                         ABSENT.as_secs()
                     );
-                    served.down(SHUTDOWN);
+                    served.down();
                 }
                 continue;
             }
@@ -307,12 +315,10 @@ pub fn run(
             }
             Event::Up(up) => ship(&mut conns, link, &*up),
             Event::Signal(signal) => {
-                eprintln!("harness-limb: {}: shutting down", signals::name(signal));
-                served.down(if served.stopping() {
-                    Duration::ZERO
-                } else {
-                    SHUTDOWN
-                });
+                if !served.stopping() {
+                    eprintln!("harness-limb: {}: shutting down", signals::name(signal));
+                    served.down();
+                }
             }
             Event::Stopped => return Ok(ExitCode::SUCCESS),
         }
@@ -511,6 +517,8 @@ struct Served {
     events: Sender<Event>,
     /// The shutdown's own stop: requested once it begins.
     cancel: Cancel,
+    /// Whether a signal has come, maybe not yet taken from the inbox.
+    signalled: Arc<AtomicBool>,
 }
 
 /// What the instance made of what the brain shipped.
@@ -580,7 +588,13 @@ impl Served {
         );
         let why =
             match write_carried(&file, &carried).and_then(|()| run_check(to, self.limb, &file)) {
-                Ok(()) => self.instance.quiet(|| exec(to, self.limb, &file, &fds)),
+                Ok(()) => self.instance.quiet(|| {
+                    // Executing now would forget it.
+                    match self.signalled.load(Ordering::SeqCst) {
+                        true => "it is asked to stop".to_owned(),
+                        false => exec(to, self.limb, &file, &fds),
+                    }
+                }),
                 Err(why) => why,
             };
         let _ = std::fs::remove_file(&file);
@@ -588,22 +602,19 @@ impl Served {
         Attempt::Failed(why)
     }
 
-    /// Stop every call, each to be gone `within` from now, and once nothing
-    /// is left, end what it adopted and say so.
-    fn down(&mut self, within: Duration) {
-        let first = !self.cancel.is_requested();
-        self.cancel.request(Instant::now() + within);
-        self.instance.stop_all(within);
-        if first {
-            let instance = self.instance.clone();
-            let events = self.events.clone();
-            let cancel = self.cancel.clone();
-            thread::spawn(move || {
-                instance.join();
-                end_adopted(&cancel);
-                let _ = events.send(Event::Stopped);
-            });
-        }
+    /// Stop every call, each to be gone [`SHUTDOWN`] from now, and once
+    /// nothing is left, end what it adopted and say so.
+    fn down(&mut self) {
+        self.cancel.request(Instant::now() + SHUTDOWN);
+        self.instance.stop_all(SHUTDOWN);
+        let instance = self.instance.clone();
+        let events = self.events.clone();
+        let cancel = self.cancel.clone();
+        thread::spawn(move || {
+            instance.join();
+            end_adopted(&cancel);
+            let _ = events.send(Event::Stopped);
+        });
     }
 }
 
