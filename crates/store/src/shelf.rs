@@ -99,6 +99,31 @@ impl Shelf {
         }
     }
 
+    /// The seed `id` names, whole on disk on the shelf `from`, here too: one
+    /// file with two names, so none of it is copied.
+    pub(crate) fn link(&self, from: &Shelf, id: ValueId) -> Result<(), Error> {
+        let name = id.0.to_string();
+        let here = self.dir.join(&name);
+        self.make()
+            .and_then(|()| match std::fs::hard_link(from.dir.join(&name), &here) {
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
+                _ => File::open(&self.dir)?.sync_all(),
+            })
+            .map_err(|e| Error::Seed(here, e))
+    }
+
+    /// Make the directory, whole on disk, unless it is there.
+    fn make(&self) -> io::Result<()> {
+        match DirBuilder::new().mode(0o700).create(&self.dir) {
+            Ok(()) => {
+                let beside = (self.dir.parent()).filter(|p| !p.as_os_str().is_empty());
+                File::open(beside.unwrap_or(Path::new(".")))?.sync_all()
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Write a file whole to disk, at `writing` until it is, and then by
     /// its digest: that.
     fn write_as(
@@ -107,14 +132,7 @@ impl Shelf {
         stop: &AtomicBool,
         write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<Digest> {
-        match DirBuilder::new().mode(0o700).create(&self.dir) {
-            Ok(()) => {
-                let beside = (self.dir.parent()).filter(|p| !p.as_os_str().is_empty());
-                File::open(beside.unwrap_or(Path::new(".")))?.sync_all()?;
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
+        self.make()?;
         let file = (OpenOptions::new().write(true).create(true).truncate(true))
             .mode(0o600)
             .open(writing)?;

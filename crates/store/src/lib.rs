@@ -54,6 +54,15 @@
 //! them where they are: up to two seeds, 800 MB on a long-lived brain, in
 //! `DB-seeds/`.
 //!
+//! A relaunch's rehearsal folds every record on a copy of the database, and
+//! keeps what it folded as the copy's seed. The next build opens from that
+//! ([`Store::lend`]), only once the copy is shown to be of this database: the
+//! same replica, and the newest record held here of those the seed is of the
+//! same in both. Records are only added at the end, and each is named by its
+//! number and holds its clock, so one that is the same has the same ones
+//! before it. Once the build writes, the seed is its own
+//! ([`Store::adopt`]).
+//!
 //! `build` is the code that folded it, by its
 //! [`FoldId`](harness_core::build::FoldId), and `state` is empty. A build
 //! from before fold ids writes its own build's id there, and one from before
@@ -161,7 +170,13 @@ pub struct Store {
     path: PathBuf,
     db: Connection,
     replica: ReplicaId,
+    /// A copy of this database whose seeds it may open from
+    /// ([`Store::lend`]).
+    copy: Option<PathBuf>,
 }
+
+/// A stored record, but for its replica: its number, clock, values and JSON.
+type Row = (u64, i64, Vec<u8>, String);
 
 impl Store {
     /// Open the store at `path`, creating it, and minting its place, if it
@@ -191,7 +206,12 @@ impl Store {
         let replica = replica
             .parse()
             .map_err(|_| Error::Corrupt("meta.replica"))?;
-        Ok(Store { path, db, replica })
+        Ok(Store {
+            path,
+            db,
+            replica,
+            copy: None,
+        })
     }
 
     /// Open the store at `path` without writing to it: it must exist, in
@@ -214,7 +234,12 @@ impl Store {
         let replica = replica
             .parse()
             .map_err(|_| Error::Corrupt("meta.replica"))?;
-        Ok(Store { path, db, replica })
+        Ok(Store {
+            path,
+            db,
+            replica,
+            copy: None,
+        })
     }
 
     /// Let a store opened by [`Store::read`] write, as [`Store::open`]'s
@@ -256,6 +281,85 @@ impl Store {
         retain(&tx, fold, back, false)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Open from the newest seed of a copy of this database too, at `beside`
+    /// from its directory, if one is there, newer than this database's own,
+    /// and the copy is of this database.
+    pub fn lend(&mut self, beside: &str) {
+        self.copy = Some(self.path.with_file_name(beside));
+    }
+
+    /// Whether the seed as of record `n` it opened from is the copy's
+    /// ([`Store::lend`]).
+    pub fn lent(&self, n: u64, fold: &str) -> Result<bool, Error> {
+        Ok(self.seed(fold)?.is_none_or(|(own, _)| own < n))
+    }
+
+    /// Make the copy's seed as of record `n`, which it opened from, its own,
+    /// as [`Store::name`] does one written here.
+    pub fn adopt(&self, n: u64, fold: &str, back: Option<&str>) -> Result<(), Error> {
+        match self.copied(fold, n.saturating_sub(1))? {
+            Some((copy, at, id)) if at == n => {
+                self.shelf().link(&copy.shelf(), id)?;
+                self.name(&Written { n, id }, fold, back)
+            }
+            _ => Err(Error::Foreign("it no longer has that seed")),
+        }
+    }
+
+    /// The copy's newest seed of `fold`, as of a record past `after`, if
+    /// there is one; an error if the copy is not of this database.
+    fn copied(&self, fold: &str, after: u64) -> Result<Option<(Store, u64, ValueId)>, Error> {
+        let Some(at) = self.copy.as_deref().filter(|at| at.exists()) else {
+            return Ok(None);
+        };
+        let copy = Store::read(at)?;
+        let Some((n, id)) = copy.seed(fold)?.filter(|(n, _)| *n > after) else {
+            return Ok(None);
+        };
+        if copy.replica != self.replica {
+            return Err(Error::Foreign("it is of another replica"));
+        }
+        if self.head(self.replica)? < n {
+            return Err(Error::Foreign("it has records this database lacks"));
+        }
+        let held = self.upto(n)?;
+        let same = match &held {
+            Some((at, ..)) => copy.upto(*at)? == held,
+            None => false,
+        };
+        if !same {
+            return Err(Error::Foreign("its records are not this database's"));
+        }
+        Ok(Some((copy, n, id)))
+    }
+
+    /// The newest of this replica's own records held, up to its `n`.
+    fn upto(&self, n: u64) -> Result<Option<Row>, Error> {
+        let upto = "SELECT n, clock, vals, record FROM record WHERE replica = ? AND n <= ? \
+                    ORDER BY n DESC LIMIT 1";
+        Ok(self
+            .db
+            .query_row(upto, params![self.replica.to_string(), n], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()?)
+    }
+
+    /// The newest seed of `fold` its rows name.
+    fn seed(&self, fold: &str) -> Result<Option<(u64, ValueId)>, Error> {
+        // A file only ever opened read-only by builds with seeds has none.
+        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
+        if (self.db.query_row(table, [], |_| Ok(())).optional()?).is_none() {
+            return Ok(None);
+        }
+        let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
+        self.db
+            .query_row(newest, [fold], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+            .map(|(n, id)| Ok((n, digest(id)?)))
+            .transpose()
     }
 
     /// Delete every seed [`Store::name`] would, and those whose bytes a
@@ -491,26 +595,20 @@ impl Store {
 
 impl Seeds<Harness> for Store {
     fn newest(&self, fold: &str) -> Result<Option<Seed>, Error> {
-        // A file only ever opened read-only by builds with seeds has none.
-        let table = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seed'";
-        if self
-            .db
-            .query_row(table, [], |_| Ok(()))
-            .optional()?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let newest = "SELECT n, digest FROM seed WHERE build = ? ORDER BY n DESC LIMIT 1";
-        let Some((n, id)) = self
-            .db
-            .query_row(newest, [fold], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?
-        else {
-            return Ok(None);
+        let own = self.seed(fold)?;
+        let copied = self.copied(fold, own.map_or(0, |(n, _)| n));
+        let copied = copied.unwrap_or_else(|why| {
+            say(format_args!(
+                "does not open from the rehearsal's seed: {why}"
+            ));
+            None
+        });
+        let (shelf, n, id) = match (copied, own) {
+            (Some((copy, n, id)), _) => (copy.shelf(), n, id),
+            (None, Some((n, id))) => (self.shelf(), n, id),
+            (None, None) => return Ok(None),
         };
-        let id = digest(id)?;
-        let bytes = self.shelf().read(id)?;
+        let bytes = shelf.read(id)?;
         Ok(bytes.map(|bytes| Seed { n, bytes }))
     }
 
@@ -580,6 +678,8 @@ pub enum Error {
     Seed(PathBuf, std::io::Error),
     /// A seed's file does not hold what its row names.
     Mismatched(PathBuf),
+    /// The copy whose seeds it may open from is not of this database.
+    Foreign(&'static str),
 }
 
 impl Error {
@@ -612,6 +712,7 @@ impl fmt::Display for Error {
                 "the seed file {} does not hold the bytes its name and row say",
                 at.display()
             ),
+            Error::Foreign(why) => write!(f, "the rehearsal's copy: {why}"),
         }
     }
 }
@@ -625,7 +726,8 @@ impl std::error::Error for Error {
             Error::Version { .. }
             | Error::Corrupt(_)
             | Error::Missing(_)
-            | Error::Mismatched(_) => None,
+            | Error::Mismatched(_)
+            | Error::Foreign(_) => None,
         }
     }
 }

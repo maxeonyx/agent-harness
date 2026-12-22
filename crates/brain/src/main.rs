@@ -222,7 +222,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use harness_core::build::{Pathway, Start};
 use harness_core::schema;
@@ -307,7 +307,8 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
   --seed-every N   keep a seed of the state every N of its records (5000),
                    for a demo to see one sooner
   --candidate      open DB only once the gate has passed on it, writing
-                   nothing before: then point the installed link (`build`
+                   nothing before, from the seed its rehearsal left if there
+                   is one: then point the installed link (`build`
                    beside DB) at this build, and launch; otherwise exit 1
   --check DB       run the gate on DB, a copy of a brain's database: fold
                    it from scratch and from a seed and compare, decide
@@ -319,7 +320,7 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
                    the face read-only; print `signed in: yes` or `no` as it
                    reads the login, each pathway that passed, and fail with a
                    line for each that did not (a few real tokens); exit 0
-                   once it passes
+                   once it passes, the state it folded left as DB's seed
   --pathways LIST  with --check, run only these of the gate's pathways,
                    comma-separated: fold and decide, and any of serve,
                    requests and response. Without requests and response it
@@ -652,7 +653,7 @@ fn run() -> Result<(), Failed> {
         None => gate::Listen::Port(port),
     };
     if check.is_some() {
-        gate::gate(
+        let gate::Passed { decider, .. } = gate::gate(
             &db,
             &pathways,
             Open::Refold,
@@ -665,6 +666,20 @@ fn run() -> Result<(), Failed> {
             passed,
             serve,
         )?;
+        let started = Instant::now();
+        match seeding::leave(&decider) {
+            Ok(()) => outln!(
+                "seed: kept beside {} in {:.1}s, as of record {}",
+                db.display(),
+                started.elapsed().as_secs_f64(),
+                decider.head().n
+            ),
+            // The build works; opening it only takes longer.
+            Err(why) => errln!(
+                "harness-brain: kept no seed of its state, so the next to open folds every record: \
+                 {why}"
+            ),
+        }
         if !keep_serving {
             return Ok(());
         }
@@ -698,7 +713,7 @@ fn run() -> Result<(), Failed> {
         None => {
             let gate::Passed { decider, opening } = gate::gate(
                 &db,
-                &Pathway::GATE,
+                &Pathway::CANDIDATE,
                 how,
                 &client,
                 roles.as_deref(),

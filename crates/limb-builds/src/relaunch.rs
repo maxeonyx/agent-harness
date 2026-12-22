@@ -35,9 +35,9 @@
 //!
 //! ```mermaid
 //! flowchart TD
-//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error, control without a name<br/>or more than 30k DOM nodes;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
+//!   R["Rehearsal, beside A, which serves on:<br/>B --check on a copy (gate: lines),<br/>which keeps what it folded as a seed,<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error, control without a name<br/>or more than 30k DOM nodes;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
 //!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
-//!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
+//!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener,<br/>from the rehearsal's seed;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
 //!   T -->|"B's process ends; or A has not started B 330 s after the signal,<br/>or B has not opened 10 min after it started (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
 //!   T -->|"the link names B"| W["Opened: watched for 3 min"]
 //!   W -->|"B's process ends"| Back["Went back: the link is A again,<br/>and A starts, skipping and logging<br/>what it cannot read"]
@@ -72,10 +72,9 @@ use harness_substrate::Open;
 use serde_json::json;
 
 /// How long a candidate gets to open the live database, from its start,
-/// before it is killed: it folds every record (40 to 390 s on the work
-/// brain under load, Dec 2026, until a candidate folds only what changed),
-/// its gate's pathways take a few seconds, and it retries provider trouble
-/// for a minute.
+/// before it is killed. It opens in seconds from the seed its rehearsal
+/// kept; with none that fits it folds every record, 40 to 540 s on the work
+/// brain, Dec 2026.
 const OPENING: Duration = Duration::from_secs(10 * 60);
 /// How long a handing-over brain gets, from the signal, to drain and start
 /// the candidate: its requests in flight get 300 s
@@ -265,7 +264,9 @@ impl Ended {
 /// if its process ends. Returns once, after the window or at the stage
 /// that ended it.
 pub fn relaunch(unit: &str, asked: &Asked, by: Option<CallId>, say: &dyn Fn(&str)) -> Ended {
-    let (_lock, old, next, one_way) = match prepare(unit, asked, say) {
+    // Until it ends, the candidate, or a restart onto it, may open from the
+    // rehearsal's seed.
+    let (_lock, _rehearsed, old, next, one_way) = match prepare(unit, asked, say) {
         Ok(prepared) => prepared,
         Err(why) => {
             return Ended::Refused(format!("{why}\nNothing changed: {unit} was never stopped."));
@@ -353,14 +354,14 @@ fn build_of(argv: &[String]) -> PathBuf {
 }
 
 /// Everything before the running brain is stopped: the refusals, the
-/// build and the rehearsal. The lock held until the relaunch ends, the
-/// running brain, the new build's command line, and what the result says
+/// build and the rehearsal. The lock and the rehearsal's directory, held
+/// until the relaunch ends, the running brain, the new build's command line, and what the result says
 /// of a one-way relaunch it was asked to make.
 fn prepare(
     unit: &str,
     asked: &Asked,
     say: &dyn Fn(&str),
-) -> Result<(File, Running, Vec<String>, String), String> {
+) -> Result<(File, Rehearsed, Running, Vec<String>, String), String> {
     let old = Running::of(unit)?;
     let lock = lock(&old.data().join("relaunch.lock"))?
         .ok_or_else(|| format!("a relaunch of {unit} is under way; wait for it to end"))?;
@@ -374,7 +375,7 @@ fn prepare(
             Start::FLAG
         ));
     }
-    let skipped = rehearse(&next, &help, &old, say)?;
+    let (rehearsed, skipped) = rehearse(&next, &help, &old, say)?;
     let one_way = match skipped.split_first() {
         None => String::new(),
         Some((first, rest)) => {
@@ -400,15 +401,25 @@ fn prepare(
             )
         }
     };
-    Ok((lock, old, next, one_way))
+    Ok((lock, rehearsed, old, next, one_way))
+}
+
+/// The directory of a rehearsal that passed, deleted when dropped.
+struct Rehearsed(PathBuf);
+
+impl Drop for Rehearsed {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
 }
 
 /// Prove the new build's command line `next` beside the running brain
 /// without touching it, in `NAME/rehearsal/`: what the running build could
 /// not read of what the new one wrote, or why it failed, as
 /// `{pathway}: {why}` in the words of the program that failed. The
-/// directory is deleted once the build passes; when it fails it is kept,
-/// with the logs its words name, until the next rehearsal. A pathway the new build predates, by its `--help`
+/// directory is the caller's once the build passes, since the candidate opens
+/// from the seed the build kept there ([`Start::REHEARSED`]); when it fails it
+/// is kept, with the logs its words name, until the next rehearsal. A pathway the new build predates, by its `--help`
 /// ([`predates`]), is skipped and said so: going back to an older build is
 /// never refused for what it never had.
 fn rehearse(
@@ -416,11 +427,12 @@ fn rehearse(
     help: &str,
     running: &Running,
     say: &dyn Fn(&str),
-) -> Result<Vec<String>, String> {
+) -> Result<(Rehearsed, Vec<String>), String> {
     let build = &build_of(next);
-    let dir = running.data().join("rehearsal");
-    remove(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let copy = running.data().join(Start::REHEARSED);
+    let dir = (copy.parent()).ok_or(format!("{} is in no directory", copy.display()))?;
+    remove(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     say(&format!(
         "rehearsing {} beside {}",
         name(build),
@@ -443,11 +455,8 @@ fn rehearse(
             running.commit
         ));
     }
-    let done = rehearse_in(&dir, next, running, &checks, moves, say);
-    if done.is_ok() {
-        remove(&dir);
-    }
-    done
+    let skipped = rehearse_in(dir, &copy, next, running, &checks, moves, say)?;
+    Ok((Rehearsed(dir.to_owned()), skipped))
 }
 
 /// Whether `build`, by its `--help`, is older than the rehearsal's
@@ -464,6 +473,7 @@ fn predates(help: &str, pathway: Pathway) -> bool {
 
 fn rehearse_in(
     dir: &Path,
+    copy: &Path,
     next: &[String],
     running: &Running,
     checks: &dyn Fn(Pathway) -> bool,
@@ -475,11 +485,10 @@ fn rehearse_in(
     let next_login = flag(next, "--login");
     let login: Vec<&str> = next_login.map(|l| vec!["--login", l]).unwrap_or_default();
     // The gate, on a copy of the live database.
-    let copy = dir.join("copy.sqlite");
     Store::open(&running.db)
-        .and_then(|store| store.copy_to(&copy))
+        .and_then(|store| store.copy_to(copy))
         .map_err(|e| format!("copying {}: {e}", running.db.display()))?;
-    let said = check(dir, next, &copy, checks(Pathway::Page), say)?;
+    let said = check(dir, next, copy, checks(Pathway::Page), say)?;
     // Both builds read the new build's login alike.
     if checks(Pathway::SignIn) {
         let theirs = said.lines().find_map(|l| l.strip_prefix("signed in: "));

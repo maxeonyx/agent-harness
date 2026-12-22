@@ -28,9 +28,10 @@
 //!
 //! The rehearsal runs it on a copy of the live database
 //! (`harness-brain --check`); a [`Start::Candidate`] runs it on the live
-//! database, and launches on what it folded and bound once it passes.
-//!
-//! [`Start::Candidate`]: harness_core::build::Start::Candidate
+//! database, all but the pathways that ask the provider
+//! ([`Pathway::CANDIDATE`]), and launches on what it folded and bound once
+//! it passes. The rehearsal leaves what it folded with the copy as a seed
+//! ([`crate::seeding::leave`]), and the candidate opens from that.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -40,7 +41,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use harness_core::build::{Pathway, blames_build};
+use harness_core::build::{Pathway, Start, blames_build};
 use harness_core::fact::Refusal;
 use harness_core::id::ValueId;
 use harness_core::limb::{Host, Offer};
@@ -207,8 +208,14 @@ fn wrong(opened: &Opened<Refusal>) -> Vec<String> {
 
 /// The brain of this build on `store`, opened as `how` says from the seeds
 /// of its fold, saying how it opened and how long that took.
-pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Refusal>), String> {
+pub fn open(
+    mut store: Store,
+    how: Open,
+) -> Result<(schema::Brain<Store>, Opened<Refusal>), String> {
     let fold = own_fold().to_string();
+    if how == Open::Seeded {
+        store.lend(Start::REHEARSED);
+    }
     let started = Instant::now();
     let reads = |e| format!("the database reads: {e}");
     // A refold reads the records more than once, and a check on a live
@@ -221,7 +228,11 @@ pub fn open(store: Store, how: Open) -> Result<(schema::Brain<Store>, Opened<Ref
     let folded = opened.folded;
     let did = match (how, opened.seed) {
         (Open::Seeded, Some(n)) => {
-            format!("opened from the seed at {n}, folding {folded} records after it,")
+            let whose = match decider.storage().lent(n, &fold).map_err(reads)? {
+                true => " the rehearsal kept",
+                false => "",
+            };
+            format!("opened from the seed at {n}{whose}, folding {folded} records after it,")
         }
         (Open::Seeded, None) => format!("folded all {folded} records, with no seed,"),
         (Open::Refold, Some(n)) => {

@@ -261,7 +261,7 @@ pub struct Launched {
 /// brain, a new database. `Candidate` is a relaunch's one start of a new
 /// build onto the live database, told by [`Start::FLAG`]. It writes
 /// nothing, not even its [`Launched`], until every pathway of the gate
-/// ([`Pathway::GATE`]) has passed on that database; then it points the
+/// that needs that database ([`Pathway::CANDIDATE`]) has passed on it; then it points the
 /// installed link at itself and launches, and the sessions resume. If one
 /// fails, it prints which and why and exits, and the unit's restart runs
 /// the installed link: the build before, on the bytes it left, so nothing
@@ -295,6 +295,12 @@ impl Start {
     /// candidate's.
     pub const FLAG: &str = "--candidate";
 
+    /// From the directory of the database, the copy of it a relaunch
+    /// rehearses the candidate on. The rehearsal keeps the state it folded
+    /// there as a seed, so the candidate folds only the records since; the
+    /// relaunch deletes the copy once it ends.
+    pub const REHEARSED: &str = "rehearsal/copy.sqlite";
+
     /// The file beside the database that names the candidate a running
     /// brain hands over to, as JSON: `{"argv": [...], "by": CALL}`. A
     /// relaunch writes it, then signals the brain, which drains, starts
@@ -308,10 +314,10 @@ impl Start {
 /// rehearsal, beside the running brain, then the gate, on the live
 /// database.
 ///
-/// **Concept.** The gate's pathways are the candidate's own check, run in
-/// both places: on a copy of the live database in the rehearsal
-/// (`harness-brain --check`), and on the live database itself before the
-/// candidate writes anything ([`Start::Candidate`]). They need nothing but
+/// **Concept.** The gate's pathways are the candidate's own check, run on a
+/// copy of the live database in the rehearsal (`harness-brain --check`);
+/// those of [`Pathway::CANDIDATE`] run again on the live database itself
+/// before the candidate writes anything ([`Start::Candidate`]). They need nothing but
 /// the database, the provider and a port, and they act on nothing. The
 /// rehearsal's own need a browser, scratch brains or the running build's
 /// code, so they run only there, and the running build judges them by what
@@ -331,7 +337,7 @@ impl Start {
 pub enum Pathway {
     /// Every record of the database folds, and none is skipped. The
     /// 31 Oct refusal of 6881 records; on the live database, the records
-    /// written since the copy; and on a `back` relaunch, that the older
+    /// written since the copy, from the seed the rehearsal kept; and on a `back` relaunch, that the older
     /// build reads everything the newer one wrote.
     Fold,
     /// It decides without acting: what it would write first (its
@@ -393,7 +399,7 @@ pub enum Through {
 }
 
 impl Pathway {
-    /// The gate's pathways, in the order a candidate checks them.
+    /// The gate's pathways, in the order the rehearsal checks them.
     pub const GATE: [Pathway; 5] = [
         Pathway::Fold,
         Pathway::Decide,
@@ -401,6 +407,10 @@ impl Pathway {
         Pathway::Requests,
         Pathway::Response,
     ];
+    /// Those a candidate checks again on the live database, every agent
+    /// waiting on it: not those that ask the provider, which its rehearsal
+    /// asked minutes before.
+    pub const CANDIDATE: [Pathway; 3] = [Pathway::Fold, Pathway::Decide, Pathway::Serve];
     /// The rehearsal's own, after the gate on a copy.
     pub const REHEARSAL: [Pathway; 4] = [
         Pathway::Page,

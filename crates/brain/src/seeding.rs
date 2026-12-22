@@ -17,7 +17,9 @@
 //! A brain shutting down for good writes one as of its last record, and
 //! waits up to [`LAST`] for it, so its next start folds nothing. One handing
 //! over gives up the seed it is writing, since every agent is waiting: the
-//! seed before it stands, for a way back.
+//! seed before it stands, for a way back. One that opened from the seed its
+//! rehearsal left ([`leave`]) makes that its own first, so a restart folds
+//! little however soon it comes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +50,17 @@ const GIVE_UP: Duration = Duration::from_secs(5);
 
 /// How long it waits between looks at a thread it waits for.
 const LOOK: Duration = Duration::from_millis(20);
+
+/// Leave what a rehearsal folded with the copy it folded it from, as that
+/// copy's seed: what the candidate opens from ([`Store::lend`]).
+pub fn leave(decider: &schema::Brain<Store>) -> Result<(), Error> {
+    let store = decider.storage();
+    store.write()?;
+    let snapshot = decider.snapshot();
+    let never = AtomicBool::new(false);
+    let written = (store.shelf()).write(snapshot.n(), &never, |to| snapshot.write(to))?;
+    store.name(&written, decider.fold(), None)
+}
 
 /// Seeds of the brain's state, and the work on them in progress.
 pub struct Seeding {
@@ -96,6 +109,19 @@ impl Seeding {
     /// it comes before the brain serves.
     pub fn new(decider: &schema::Brain<Store>, back: Option<String>, every: u64) -> Seeding {
         let store = decider.storage();
+        let mut last = decider.seeded();
+        if let Some(n) = last
+            && let Err(why) = match store.lent(n, decider.fold()) {
+                Ok(true) => store.adopt(n, decider.fold(), back.as_deref()),
+                other => other.map(|_| ()),
+            }
+        {
+            last = None;
+            errln!(
+                "harness-brain: kept no seed of its state from its rehearsal's: {why}. A restart \
+                 folds every record until it keeps one"
+            );
+        }
         if let Err(why) = store.tidy(decider.fold(), back.as_deref()) {
             errln!("harness-brain: old seeds of its state stay in its database: {why}");
         }
@@ -103,7 +129,7 @@ impl Seeding {
             shelf: store.shelf(),
             back,
             every,
-            last: decider.seeded(),
+            last,
             failed: None,
             job: None,
         };
