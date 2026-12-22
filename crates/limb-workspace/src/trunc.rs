@@ -2,7 +2,7 @@
 //! (github.com/maxeonyx/trunc), with the whole output kept beside it.
 //!
 //! Output is fed in as it arrives and memory stays bounded however much
-//! arrives. The view keeps the first lines, the last lines, and the first
+//! arrives. Up to [`SHORT`] is shown whole. Of more, the view keeps the first lines, the last lines, and the first
 //! and last lines matching an optional pattern with a few lines of context
 //! around each; a pattern only adds lines, it never hides them. Each gap is
 //! marked with the line numbers it hides and how many of them match. Lines
@@ -19,6 +19,9 @@ use harness_core::value::Bytes;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+/// Bytes of output shown whole, however many lines they make: cutting less
+/// than this saves less than the agent spends going back for it.
+const SHORT: usize = 8 * 1024;
 /// Lines kept from the start.
 const FIRST: usize = 30;
 /// Lines kept from the end.
@@ -203,6 +206,13 @@ impl Truncator {
                 text: format!("[{} bytes of binary output, not shown]\n", self.bytes),
                 whole: Some(self.whole.finish()),
             };
+        }
+        if self.bytes <= SHORT {
+            let mut text = String::from_utf8_lossy(&self.whole.finish()).into_owned();
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            return Truncated { text, whole: None };
         }
         let in_body = |k: &Kept| k.line > FIRST && k.line + LAST <= total;
         let mut kept: Vec<Kept> = self

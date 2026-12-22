@@ -197,7 +197,9 @@ fn main() {
             brain.values[&id].len()
         );
     }
-    println!("\n  with an empty grep, only the head and tail:");
+    println!("\n  with no grep, only the head and tail:");
+    brain.call(&mut a, "bash", json!({ "command": "seq 1 5000" }));
+    println!("\n  up to 8 KiB, whole, however many lines:");
     brain.call(&mut a, "bash", json!({ "command": "seq 1 100" }));
 
     title("A long-running command is stopped and its whole process tree ended");
