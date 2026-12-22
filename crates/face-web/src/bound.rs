@@ -135,12 +135,12 @@ fn content(role: Role, text: String) -> Served {
     let mut said = Vec::new();
     results(&mut value, false, &mut said);
     let share = share(said.iter().map(|s| s.len()).collect(), ENTRY).max(LEAST);
-    if said.iter().all(|s| s.len() <= share + LEAST) {
+    if said.iter().all(|s| s.len() <= share.saturating_add(LEAST)) {
         return whole(text);
     }
     let mark = mark(&text);
     for s in said {
-        if s.len() > share + LEAST {
+        if s.len() > share.saturating_add(LEAST) {
             *s = cut(s, share, mark);
         }
     }
