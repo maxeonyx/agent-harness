@@ -393,14 +393,11 @@ function graphOf(crates) {
 }
 
 function gapSummary() {
-  const wrong = m.todoGroups.find((g) => g.slug === "wrong-steps-to-undo");
   const differ = m.terms.filter((t) => t.state !== null);
   const max = Math.max(...m.todoGroups.map((g) => g.items.length));
   return [
-    h("h4", {}, h("a", { href: "#/gaps#wrong-steps-to-undo" }, "Wrong steps to undo"), h("small", {}, " where main went a way the vision doesn't")),
-    h("ul.compact", {}, (wrong?.items ?? []).map((t) => h("li", {}, inline(t)))),
     h("h4", {}, h("a", { href: "#/todo" }, "Open work, by structure")),
-    h("div.bars", {}, m.todoGroups.filter((g) => g !== wrong).map((g) => h("a.barrow", { href: `#/todo#${g.slug}`, class: revisedSec(m.todo, g.slug) ? "rev" : "" },
+    h("div.bars", {}, m.todoGroups.filter((g) => g.items.length > 0).map((g) => h("a.barrow", { href: `#/todo#${g.slug}`, class: revisedSec(m.todo, g.slug) ? "rev" : "" },
       h("span.l", {}, g.n === null ? g.title : [chip(g.n), " ", g.title.replace(/ \(S\d\)$/, "")]),
       h("span.b", {}, h("span", { class: g.n === null ? "" : `s${g.n}`, style: `width:${(100 * g.items.length) / max}%` })),
       h("span.n", {}, g.items.length)))),
@@ -598,16 +595,14 @@ function types() {
 }
 
 function gaps() {
-  const wrong = docSecs(m.todo, (s) => s.slug === "wrong-steps-to-undo");
   return h("div.page", {},
     h("h1", {}, "Gaps"),
-    h("p.lead", {}, "Where main differs from the vision: the wrong steps, then what each crate's own docs say isn't built. The open work toward the vision is in ", h("a", { href: "#/todo" }, "To do"), "."),
-    md(wrong, { path: m.todo.path, route: "gaps" }),
+    h("p.lead", {}, "What each crate's own docs say isn't built. The open work toward the vision is in ", h("a", { href: "#/todo" }, "To do"), "."),
     h("section", { id: "crates" }, h("h2", {}, "Not built, by the crates' own docs"),
       m.crates.filter((c) => c.gaps.length > 0).map((c) => h("div.card", {}, h("h3", {}, crateLink(c), " ", chips(c.structures)),
         render(gapSecs(c, 4),
           { route: `crate/${c.name}`, crate: c.name, path: c.src, changed: changedIn(c.src), lineOffset: c.docsStart - 1 })))),
-    h("section", {}, h("h2", {}, "Open work, by structure"), gapSummary()[3]));
+    h("section", {}, h("h2", {}, "Open work, by structure"), gapSummary()[1]));
 }
 
 function termsView() {
