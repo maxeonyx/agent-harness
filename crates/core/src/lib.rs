@@ -100,8 +100,8 @@
 //!   definition is a versioned
 //!   fact, read by the brain from a role file that is reviewed like code; an
 //!   edit reaches running tasks as a notice and takes effect at their next
-//!   root, and `params` (effort) at their next request, since they are not
-//!   part of the cached prefix.
+//!   root, and `params` (effort) at their next request, which reads the
+//!   same cached prefix ([`model_call::ModelCall::efforts`]).
 //! - **Max acting on a chat's turns.** Edit, going back and choosing
 //!   between versions of a reply are one move: the task back at an entry it
 //!   has been at ([`task::Move::Back`]), what follows read off the entry (a
@@ -111,7 +111,7 @@
 //!   like any message and landing as move and words together. Only the
 //!   context moves: files stay as the path it left made them, and the
 //!   context is told ([`context::Note::Moved`]). The model and effort are a
-//!   setting of the task he turns while it works ([`role::Tuning`]),
+//!   setting of the task that he, and for the effort its agent, turns while it works ([`role::Tuning`]),
 //!   recorded on each request, so each response says what it ran at.
 //! - **Max as a participant.** His words are deliveries, his edits in a
 //!   chat are calls to the agent's own tools, his controls over the tree are
@@ -343,7 +343,7 @@
 //! encoding over those names (an [`context::EntryId`]); a request is a
 //! build record whose input is a content identity and whose output is a
 //! value; several records for one input expose nondeterminism instead of
-//! hiding it, and a model or effort he
+//! hiding it, and a model or effort
 //! changed between them is one input under two definitions; a task's head
 //! is a mutable name for an immutable node, as a branch names a commit, and
 //! its moves are that name's history; provenance lives in the record, not

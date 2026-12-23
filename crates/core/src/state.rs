@@ -1961,6 +1961,14 @@ impl State {
         self.model_calls.get(self.open.requests.get(&entry)?)
     }
 
+    /// The last request on the chain ending at `head`: what the provider was
+    /// last sent of that context.
+    pub fn last_sent(&self, head: EntryId) -> Option<&ModelCallRecord> {
+        let up = |at: &EntryId| self.entries.get(at).and_then(Entry::parent);
+        std::iter::successors(Some(head), up)
+            .find_map(|at| self.response(at).or_else(|| self.request(at)))
+    }
+
     /// The first request to append `entry`, wherever in its appends: the
     /// one whose renders say who wrote its blocks.
     pub fn appended(&self, entry: EntryId) -> Option<&ModelCallRecord> {
@@ -2079,7 +2087,9 @@ impl State {
                 let on_chain = |at: EntryId| {
                     entries.iter().any(|(e, _)| *e == at) || self.descends(call.base, at)
                 };
-                if !call.breakpoints.iter().all(|b| on_chain(*b)) {
+                let mut placed =
+                    (call.breakpoints.iter()).chain(call.efforts.iter().map(|(at, _)| at));
+                if !placed.all(|at| on_chain(*at)) {
                     return Err(Rejected::Detached);
                 }
                 let mut task = task.clone();

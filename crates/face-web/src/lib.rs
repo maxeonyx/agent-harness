@@ -212,6 +212,7 @@ use harness_core::context::{Entry, EntryId, Note, Rendered, Role};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::Refusal;
 use harness_core::id::{ReplicaId, TaskId, Time, Timestamp, ValueId};
+use harness_core::model_call::ModelCall;
 use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
 use harness_face_tab::{FaceKey, FaceRow};
@@ -1009,7 +1010,7 @@ impl<S: Source> Face<S> {
         // block of what the harness sent.
         let (chain, before, sent, mut versions) = {
             let state = self.read();
-            let chain: Vec<(EntryId, Entry, (Value, Option<ValueId>))> = held[kept.clone()]
+            let chain: Vec<(EntryId, Entry, (Value, Option<ModelCall>))> = held[kept.clone()]
                 .iter()
                 .map(|(id, entry)| (*id, entry.clone(), response(&state, *id)))
                 .collect();
@@ -1042,7 +1043,7 @@ impl<S: Source> Face<S> {
         let entries: Vec<Value> = chain
             .into_iter()
             .zip(contents.drain(kept))
-            .map(|((id, entry, (mut response, params)), content)| match entry {
+            .map(|((id, entry, (mut response, call)), content)| match entry {
                 Entry::Root(root) => {
                     let tools = self.source.value(root.tools);
                     let count = (tools.as_deref())
@@ -1059,8 +1060,10 @@ impl<S: Source> Face<S> {
                     })
                 }
                 Entry::Message { message, .. } => {
-                    if let Some(params) = params.and_then(|p| self.source.value(p)) {
-                        response["effort"] = json!(harness_provider::effort(&params));
+                    if let Some(call) = call
+                        && let Some(params) = self.source.value(call.params)
+                    {
+                        response["effort"] = json!(harness_provider::ran_at(&call, &params));
                     }
                     // Each was asked its size, and so served, as the budget
                     // took it.
@@ -1598,9 +1601,10 @@ fn landing(state: &State, task: TaskId, from: EntryId, visited: &mut Visited) ->
 }
 
 /// When an entry that is a response was sent and ended, the context it was
-/// sent with (what it cost), and the model it ran at; with the parameters
-/// it was sent with, whose effort the caller reads from the store.
-fn response(state: &State, entry: EntryId) -> (Value, Option<ValueId>) {
+/// sent with (what it cost), and the model it ran at; with its request, whose
+/// effort the caller works out from the store
+/// ([`harness_provider::ran_at`]).
+fn response(state: &State, entry: EntryId) -> (Value, Option<ModelCall>) {
     let Some(record) = state.response(entry) else {
         return (Value::Null, None);
     };
@@ -1622,7 +1626,7 @@ fn response(state: &State, entry: EntryId) -> (Value, Option<ValueId>) {
         "context": usage.map(|u| u.input + u.cache_read + u.cache_write_short + u.cache_write_long),
         "output": usage.map(|u| u.output),
     });
-    (said, Some(record.call.params))
+    (said, Some(record.call.clone()))
 }
 
 fn now() -> Timestamp {

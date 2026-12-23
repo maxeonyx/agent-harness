@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::{Entry, EntryId, Message, Role, Span};
 use crate::id::{TaskId, Timestamp, ValueId};
+use crate::role::Effort;
 
 /// One request to the provider, as sent.
 ///
@@ -28,7 +29,7 @@ use crate::id::{TaskId, Timestamp, ValueId};
 /// the execution evidence. Several model calls on one head (a retry after a
 /// failure, a resend after a crash) expose the model's
 /// nondeterminism instead of hiding it, as one Bx definition with several
-/// records does; with Max's model or effort changed between them, they are
+/// records does; with the model or effort changed between them, they are
 /// one input under two definitions. Unlike Bx,
 /// the output can never be re-derived, so it *is* the history; and the
 /// provider's cache is a store the harness neither owns nor can address, so
@@ -87,8 +88,18 @@ pub struct ModelCall {
     /// nothing depends on the brain's positions.
     pub renders: Vec<Span>,
     /// The request's other parameters exactly as sent: `max_tokens`,
-    /// thinking, effort, `stream`.
+    /// thinking, and the effort its context began at.
     pub params: ValueId,
+    /// Where the effort changed along the request's chain, in order: from
+    /// after each entry, a user message, the level the model thinks at. The
+    /// level this request ran at is the last, or with none, `params`'.
+    ///
+    /// Each is sent as a message in its place, and `params` keep their
+    /// level, so the provider's cache of everything before it still holds.
+    /// The provider binds what the model thinks to the messages before it, so
+    /// each request on a context repeats the changes of the one before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<(EntryId, Effort)>,
     /// Where it asked the provider to cache: the prefix through each entry,
     /// each on the request's chain, for the provider's default lifetime. A
     /// longer lifetime is a field here when the brain's policy first asks
@@ -141,6 +152,7 @@ impl ModelCall {
             appends,
             renders: _,
             params,
+            efforts: _,
             breakpoints: _,
         } = self;
         out.extend(appends.iter().map(|m| m.content));

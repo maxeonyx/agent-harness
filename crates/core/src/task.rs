@@ -110,8 +110,12 @@ pub struct Task {
     /// creation's, unless Max has since edited the first message of its
     /// context ([`crate::draft::DraftEvent::Opened`] at its start).
     pub mandate: Mandate,
-    /// The model and effort Max chose for it, over its role's.
+    /// The model and effort chosen for it, over its role's.
     pub tuning: Tuning,
+    /// Whether Max chose its effort, here or in the card that started it.
+    /// From then on its agent changes it only when he asks. As with its name, a
+    /// resume carries this on and a fork does not.
+    pub effort_by_max: bool,
     /// What Max last said here about pausing it and everything under it;
     /// `None` if he never has. Whether it is paused now is
     /// [`State::pause`], which also reads its ancestors.
@@ -975,8 +979,9 @@ pub enum TaskEvent {
     Described {},
     /// The harness gives it what it wears ([`Look`]). Stated by the brain.
     Looked(Look),
-    /// Max sets the model and effort its next requests run at
-    /// ([`Tuning`]), the whole setting at once.
+    /// The model and effort its next requests run at ([`Tuning`]), the whole
+    /// setting at once: Max's on his page, or the brain's, as its agent's
+    /// `settings` tool sets the effort.
     Tuned(Tuning),
     Moved(Move),
     /// Its agent asked to move to another directory with its compaction
@@ -1372,6 +1377,8 @@ impl Task {
         let mut formerly = Vec::new();
         let mut named_by_max = false;
         let mut tuning = created.tuning.clone();
+        let chosen = created.tuning.effort.is_some();
+        let mut effort_by_max = chosen && created.by.is_none();
         let (role, workdir, life) = match &created.origin {
             Origin::Fresh {
                 role,
@@ -1399,6 +1406,7 @@ impl Task {
                         formerly.push(source.name.clone());
                     }
                     named_by_max = source.named_by_max;
+                    effort_by_max |= source.effort_by_max && !chosen;
                 }
                 let life = Life::Live(Live::new(context.continued()));
                 (source.role, source.workdir.clone(), life)
@@ -1418,6 +1426,7 @@ impl Task {
             mode: created.mode,
             mandate: created.mandate.clone(),
             tuning,
+            effort_by_max,
             pause: None,
             created: mark,
             since: mark.at,
@@ -1655,7 +1664,14 @@ impl Task {
             TaskEvent::Renamed(name) => self.rename(name, by),
             TaskEvent::Described {} => {}
             TaskEvent::Looked(look) => self.look = Some(look.clone()),
-            TaskEvent::Tuned(tuning) => self.tuning = tuning.clone(),
+            TaskEvent::Tuned(tuning) => {
+                // His pick is one setting at a time. With a new model, a level
+                // that is the role's comes as `None`, whoever chose it.
+                self.effort_by_max |= *by == Author::Max
+                    && tuning.model == self.tuning.model
+                    && tuning.effort != self.tuning.effort;
+                self.tuning = tuning.clone();
+            }
             TaskEvent::Moved(Move::Root(start)) => {
                 if self.life != Life::Starting {
                     return Err(Rejected::Exists);

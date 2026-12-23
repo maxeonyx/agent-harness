@@ -8,9 +8,10 @@
 //! `FirstByte`, and how it ended, with usage, quota, and the bytes the
 //! ending names ([`Client::send`]).
 //!
-//! **Bytes.** The body is spliced from stored value bytes. A breakpoint is
-//! the only addition: `cache_control` is inserted before the closing brace
-//! of the last block of the entry it names. The response's content is
+//! **Bytes.** The body is spliced from stored value bytes. Two things are
+//! added: a breakpoint, as `cache_control` before the closing brace
+//! of the last block of the entry it names, and a change of effort, as a message
+//! after the entry it names. The response's content is
 //! written once, when it is assembled from the stream; a tool use's input
 //! is kept as the model streamed it. Nothing is parsed and written again.
 //!
@@ -86,6 +87,7 @@ pub use request::{IDENTITY, RequestError};
 pub use response::{ToolUse, tool_uses};
 pub use scripted::{SCRIPTED, scripted};
 
+use harness_core::model_call::ModelCall;
 use harness_core::role::Effort;
 
 /// A model on offer, as a face lists it and a role file may name it.
@@ -133,6 +135,14 @@ pub fn current(models: &[Model]) -> Vec<&Model> {
 pub fn effort(params: &[u8]) -> Option<Effort> {
     let params: serde_json::Value = serde_json::from_slice(params).ok()?;
     params["output_config"]["effort"].as_str()?.parse().ok()
+}
+
+/// The effort `call` ran at, given the bytes of its parameters.
+pub fn ran_at(call: &ModelCall, params: &[u8]) -> Option<Effort> {
+    call.efforts
+        .last()
+        .map(|(_, e)| *e)
+        .or_else(|| effort(params))
 }
 
 /// The request parameters with `effort` in place of theirs; `None` when

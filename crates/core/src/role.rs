@@ -266,32 +266,31 @@ pub struct Declared {
     pub runs: Vec<(LimbId, String)>,
 }
 
-/// The model and effort Max chose for one task, over its role's.
+/// The model and effort chosen for one task, over its role's.
 ///
 /// **Concept.** How a task's requests run, as distinct from what it is:
 /// its role and tool sets are its role's for life, but the model and
-/// effort are a dial Max turns while it works, as he does in any chat app.
+/// effort are a dial turned while it works, as Max does in any chat app.
 /// A field left `None` is the role's. Max sets it on a task
 /// ([`crate::task::TaskEvent::Tuned`]) or as he creates one
-/// ([`crate::task::Created::tuning`]), as an agent sets the effort of one
-/// it starts, and it takes effect at the task's
+/// ([`crate::task::Created::tuning`]); an agent sets its own effort, unless
+/// he chose it ([`crate::task::Task::effort_by_max`]), and that of one
+/// it starts. It takes effect at the task's
 /// next request, mid-turn included; a fork, an aside and a resume start
 /// with their source's. The brain renders a new root with its model, and
 /// each request with its model ([`crate::model_call::ModelCall::model`]) and
-/// its effort in the request's `params`, so what each response ran at is
-/// on its record.
+/// where its effort changed ([`crate::model_call::ModelCall::efforts`]), so
+/// what each response ran at is on its record.
 ///
 /// **Vision.** Effort and model per role, and Max in charge of his usage:
 /// a quick question on a cheaper model, a hard problem raised to `xhigh`
 /// halfway through, without a new chat or a new role.
 ///
-/// **Cost.** Either change makes the next request reread the whole context
-/// without its cache: the provider caches per model, and keys the messages'
-/// cache on the top-level effort too. The provider has a per-message effort
-/// that keeps the cache (a system message mid-conversation, in beta); using
-/// it would make an effort change an entry in the context, and waits on a
-/// spike on the subscription. The face shows the cost before Max changes
-/// either on a warm context.
+/// **Cost.** A change of model makes the next request reread the whole context
+/// without its cache, which the provider keeps per model. A change of effort
+/// keeps it: it is sent as a message where it happens, and what came before
+/// is sent as it was. A model that takes no such message rereads the context.
+/// The face shows the cost before Max makes such a change on a warm context.
 ///
 /// **Existing harnesses.** Claude Code's `/model` and `/effort` change the
 /// session and warn when the cache is warm; claude.ai applies a change from

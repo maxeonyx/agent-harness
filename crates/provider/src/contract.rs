@@ -49,7 +49,19 @@ pub fn refusal(request: &Value) -> Option<String> {
     };
     let kind = |b: &Value| b["type"].as_str().unwrap_or_default().to_string();
 
+    let said = messages.iter().rfind(|m| m["role"] != "system");
+    if said.is_some_and(|m| m["role"] == "assistant") {
+        return Some("This model does not support assistant message prefill. The conversation must end with a user message.".into());
+    }
     for i in 0..messages.len() {
+        if messages[i]["role"] == "system" {
+            if blocks(i).is_empty() && messages[i]["output_config"]["effort"].is_null() {
+                return Some(format!(
+                    "messages.{i}: system content must contain at least one block"
+                ));
+            }
+            continue;
+        }
         // A response the output limit cut inside its only block is empty
         // ([`crate::request::body`] leaves it out).
         let empty = messages[i]["content"].as_array().is_some_and(Vec::is_empty);

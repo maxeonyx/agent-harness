@@ -163,6 +163,22 @@ pub(crate) fn paired(contents: &mut [(Role, Vec<u8>)]) {
     }
 }
 
+/// `content` without what the model thought. Every other block keeps its bytes.
+pub(crate) fn without_thinking(content: &[u8]) -> Vec<u8> {
+    let Ok(mut blocks) = serde_json::from_slice::<Vec<&RawValue>>(content) else {
+        return content.to_vec();
+    };
+    blocks.retain(|block| {
+        let block: Value = serde_json::from_str(block.get()).unwrap_or_default();
+        !matches!(
+            block["type"].as_str(),
+            Some("thinking" | "redacted_thinking")
+        )
+    });
+    let kept: Vec<&str> = blocks.iter().map(|b| b.get()).collect();
+    format!("[{}]", kept.join(",")).into_bytes()
+}
+
 /// Whether `block` is a text the API refuses as empty. It takes one inside a
 /// tool result.
 pub(crate) fn blank(block: &Value) -> bool {

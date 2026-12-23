@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use harness_core::context::{Entry, EntryId};
 use harness_core::id::{Timestamp, ValueId};
 use harness_core::model_call::{Ending, ModelCall, Quota, Stop, Usage, Window};
+use harness_core::role::Effort;
 use harness_runtime::{Cancel, Cancelled};
 
 use crate::content::refused;
@@ -79,30 +80,28 @@ pub struct Finished {
     pub quota: Option<Quota>,
 }
 
-/// What `ask` answers the body of `call`. While its answer is a `refusal`, in
+/// What `ask` answers the request that `body` builds. While its answer is a `refusal`, in
 /// the API's words, of one image or document, it is asked again, with a text
 /// there that says why ([`refused`]).
 fn without_refused<T>(
-    call: &ModelCall,
-    base: &[(EntryId, &Entry)],
-    mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
+    mut body: impl FnMut() -> Result<Vec<u8>, request::RequestError>,
     mut ask: impl FnMut(&[u8]) -> Result<T, Error>,
     refusal: impl Fn(&T) -> Option<&String>,
 ) -> Result<T, Error> {
-    let mut body = request::body(call, base, &mut value)?;
+    let mut sent = body()?;
     loop {
-        let answer = ask(&body)?;
+        let answer = ask(&sent)?;
         let Some(why) = refusal(&answer) else {
             return Ok(answer);
         };
-        refused(&body, why);
+        refused(&sent, why);
         // Each time round leaves out one more, noted now or by another request.
-        let without = request::body(call, base, &mut value)?;
-        if without == body {
+        let without = body()?;
+        if without == sent {
             return Ok(answer);
         }
         eprintln!("harness: asked again without what was refused: {why:.200}");
-        body = without;
+        sent = without;
     }
 }
 
@@ -131,12 +130,17 @@ impl Client {
         body: &[u8],
         cancel: &Cancel,
     ) -> Result<Response, Error> {
+        // The provider refuses a change of effort without its beta's name.
+        let beta = match request::changes_effort(body) {
+            true => format!("oauth-2025-04-20,{}", request::EFFORT_BETA),
+            false => "oauth-2025-04-20".to_owned(),
+        };
         let send = |token: &Token| {
             let bearer = token.bearer();
             let headers = [
                 ("authorization", bearer.as_str()),
                 ("anthropic-version", "2023-06-01"),
-                ("anthropic-beta", "oauth-2025-04-20"),
+                ("anthropic-beta", beta.as_str()),
                 ("content-type", "application/json"),
                 ("user-agent", concat!("harness/", env!("CARGO_PKG_VERSION"))),
             ];
@@ -207,15 +211,20 @@ impl Client {
     /// shape, and if not, why. The [scripted](crate::SCRIPTED) model is
     /// counted by nobody: name a real one in `call.model`.
     ///
+    /// The provider's count refuses a change of effort in the messages, where a
+    /// send takes it. So the body counted is the one for a model that takes
+    /// none, and [`Client::ping`] checks that a send still does.
+    ///
     /// `Err` means nothing was counted: the context, the login or the
     /// exchange is unusable.
     pub fn count(
         &self,
         call: &ModelCall,
         base: &[(EntryId, &Entry)],
-        value: impl FnMut(ValueId) -> Option<Vec<u8>>,
+        mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
         cancel: &Cancel,
     ) -> Result<Counted, Error> {
+        let body = || request::body(call, base, false, &mut value);
         let ask = |body: &[u8]| {
             let mut body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body)
                 .map_err(|e| Error::Request(request::RequestError(e.to_string())))?;
@@ -237,7 +246,7 @@ impl Client {
                 },
             })
         };
-        without_refused(call, base, value, ask, |counted| match counted {
+        without_refused(body, ask, |counted| match counted {
             Counted::Refused {
                 status: 400,
                 message,
@@ -249,14 +258,18 @@ impl Client {
     /// Streams the shortest answer `model` gives to a one-word request,
     /// made to use one tool ([`PING`]), on the path every request's response
     /// takes: whether the provider's stream, and a tool use in it, still
-    /// read as this build expects.
+    /// read as this build expects, and it still takes a change of effort.
     pub fn ping(&self, model: &str, cancel: &Cancel) -> Result<Finished, Error> {
+        let mut messages = vec![serde_json::json!({"role": "user", "content": "Say ok."})];
+        if request::takes_effort_changes(model) {
+            messages.push(request::effort_change(Effort::Low));
+        }
         let body = serde_json::json!({
             "model": model,
             "max_tokens": 64,
             "stream": true,
             "system": [{"type": "text", "text": request::IDENTITY}],
-            "messages": [{"role": "user", "content": "Say ok."}],
+            "messages": messages,
             "tools": [{
                 "name": PING,
                 "description": "Say a word.",
@@ -291,13 +304,16 @@ impl Client {
         &self,
         call: &ModelCall,
         base: &[(EntryId, &Entry)],
-        value: impl FnMut(ValueId) -> Option<Vec<u8>>,
+        mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
         cancel: &Cancel,
         mut on: impl FnMut(Progress),
     ) -> Result<Finished, Error> {
-        let local = request::model(call, base) == Some(SCRIPTED);
+        let model = request::model(call, base);
+        let changes = model.is_some_and(request::takes_effort_changes);
+        let body = || request::body(call, base, changes, &mut value);
+        let local = model == Some(SCRIPTED);
         let ask = |body: &[u8]| self.respond(body, local, cancel, &mut on);
-        without_refused(call, base, value, ask, |finished| match &finished.ending {
+        without_refused(body, ask, |finished| match &finished.ending {
             Ending::Failed {
                 status: Some(400),
                 message,

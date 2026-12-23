@@ -1,18 +1,62 @@
 //! A request's wire bytes, spliced from stored values.
 
-use harness_core::context::{Entry, EntryId, Root};
+use harness_core::context::{Entry, EntryId, Role, Root};
 use harness_core::id::ValueId;
 use harness_core::model_call::ModelCall;
+use harness_core::role::Effort;
 
-use crate::content::{acceptable, paired};
+use crate::content::{acceptable, paired, without_thinking};
 use crate::contract::{MAX_BREAKPOINTS, UNMARKABLE};
+use crate::scripted::SCRIPTED;
 use crate::server_tool::answerable;
-use serde_json::Value;
 use serde_json::value::RawValue;
+use serde_json::{Value, json};
 
 /// The identity string the subscription requires as `system[0]`. Without it
 /// Opus refuses with a 429 that pretends to be a rate limit.
 pub const IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
+
+/// The beta a request names when its body [`changes_effort`]. The provider may
+/// refuse a name it has withdrawn, so no other request names it.
+pub const EFFORT_BETA: &str = "mid-conversation-output-config-2026-07-01";
+
+/// Whether `model` takes a message that changes the effort partway through a
+/// context: those the provider lists. For any other, the level goes in the
+/// parameters, which costs the context its cache, where a model wrongly listed
+/// would refuse the request.
+///
+/// If the provider withdraws [`EFFORT_BETA`], an empty list keeps every
+/// context working, for good: what a model thinks without these messages
+/// before it, the provider may refuse once they are back.
+pub fn takes_effort_changes(model: &str) -> bool {
+    [
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+        "claude-mythos-5-1",
+        "claude-mythos-5-2",
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
+        SCRIPTED,
+    ]
+    .contains(&model)
+}
+
+/// The message that changes the effort to `effort`.
+pub(crate) fn effort_change(effort: Effort) -> Value {
+    json!({ "role": "system", "content": [], "output_config": { "effort": effort } })
+}
+
+/// Whether `body` holds a message that changes the effort, the only kind sent
+/// with this role. A tool's input that says the same counts too, and only has
+/// the beta named for nothing.
+pub(crate) fn changes_effort(body: &[u8]) -> bool {
+    const SYSTEM: &[u8] = br#""role":"system""#;
+    body.windows(SYSTEM.len()).any(|w| w == SYSTEM)
+}
 
 /// Why a request could not be built. Nothing was sent.
 #[derive(Debug)]
@@ -40,7 +84,12 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 /// adds `cache_control` to the last block of the entry it names that takes
 /// one (the last `system` block, for a root): a thinking block takes none, so
 /// a message with only those is marked at the entry before it, which caches
-/// a prefix a little shorter. Nothing is parsed and written again, so what
+/// a prefix a little shorter. With `changes`, a change of effort is a message
+/// after the entry it names. Without, as for a model that takes none
+/// ([`takes_effort_changes`]), the last is the parameters' effort, and what was
+/// thought after the first is left out,
+/// since the provider may refuse thinking whose earlier messages have changed.
+/// Nothing is parsed and written again, so what
 /// was stored is what is sent, except a message holding a block the API would
 /// refuse, which is sent [`acceptable`], and a response holding a server
 /// tool use the provider will not answer, which is sent without it
@@ -50,6 +99,7 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 pub fn body(
     call: &ModelCall,
     base: &[(EntryId, &Entry)],
+    changes: bool,
     mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
 ) -> Result<Vec<u8>, RequestError> {
     let Some(&(root_id, Entry::Root(root))) = base.first() else {
@@ -86,6 +136,11 @@ pub fn body(
             "breakpoint at {stray} is not on the request's chain"
         )));
     }
+    if let Some((stray, _)) = call.efforts.iter().find(|(at, _)| !on_chain(*at)) {
+        return Err(RequestError(format!(
+            "effort changed at {stray}, which is not on the request's chain"
+        )));
+    }
     let mut bytes = |id: ValueId| {
         let found = value(id).ok_or_else(|| RequestError(format!("no value {id}")))?;
         if ValueId::of(&found) != id {
@@ -104,7 +159,13 @@ pub fn body(
     let system = bytes(*system)?;
     check_identity(&system)?;
     let tools = bytes(*tools)?;
-    let params = bytes(call.params)?;
+    let mut params = bytes(call.params)?;
+    if let Some((_, effort)) = call.efforts.last()
+        && !changes
+    {
+        params = crate::with_effort(&params, *effort)
+            .ok_or(RequestError("params are not a JSON object".into()))?;
+    }
     let params = members(&params)?;
 
     let mut out = Vec::new();
@@ -125,6 +186,16 @@ pub fn body(
     paired(&mut contents);
     for (_, content) in &mut contents {
         *content = acceptable(std::mem::take(content));
+    }
+    if let Some((first, _)) = call.efforts.first()
+        && !changes
+    {
+        for (_, (_, content)) in (messages.iter().zip(&mut contents))
+            .skip_while(|((id, _), _)| id != first)
+            .filter(|(_, (role, _))| *role == Role::Assistant)
+        {
+            *content = without_thinking(content);
+        }
     }
 
     // Where each breakpoint's mark goes: an offset in the content it marks.
@@ -161,23 +232,27 @@ pub fn body(
     // A response with no blocks (the output limit cut its only one) is
     // left out: the provider refuses an empty message, and merges the user
     // messages either side of it.
-    let contents = contents
-        .into_iter()
-        .zip(marks)
-        .filter(|((_, c), _)| c != b"[]");
-    for (i, ((role, content), mark)) in contents.enumerate() {
-        if i > 0 {
-            out.push(b',');
+    let mut wire: Vec<Vec<u8>> = Vec::new();
+    for (((id, _), (role, content)), mark) in messages.iter().zip(contents).zip(marks) {
+        if content != b"[]" {
+            let content = match mark {
+                Some(at) => splice(&content, at),
+                None => content,
+            };
+            let role = role.as_str();
+            wire.push(
+                [
+                    format!(r#"{{"role":"{role}","content":"#).as_bytes(),
+                    &content,
+                    b"}",
+                ]
+                .concat(),
+            );
         }
-        out.extend_from_slice(b"{\"role\":\"");
-        out.extend_from_slice(role.as_str().as_bytes());
-        out.extend_from_slice(b"\",\"content\":");
-        match mark {
-            Some(at) => out.extend_from_slice(&splice(&content, at)),
-            None => out.extend_from_slice(&content),
-        }
-        out.push(b'}');
+        let here = (call.efforts.iter()).filter(|(at, _)| changes && at == id);
+        wire.extend(here.map(|(_, effort)| effort_change(*effort).to_string().into()));
     }
+    out.extend_from_slice(&wire.join(&b','));
     out.extend_from_slice(b"],\"stream\":true");
     if !params.is_empty() {
         out.push(b',');

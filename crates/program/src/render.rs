@@ -11,7 +11,7 @@ use harness_core::limb::{Instruction, Tool, ToolSet};
 use harness_core::message::{Kin, Message};
 use harness_core::model_call::{Ending, Stop};
 use harness_core::resource::{Observation, Version};
-use harness_core::role::{Binding, Declared};
+use harness_core::role::{Binding, Declared, Effort};
 use harness_core::state::{Delivered, Stale, State};
 use harness_core::task::{Abandoner, Draining, Input, Origin, Scope, Task};
 use harness_core::value::Bytes;
@@ -424,11 +424,12 @@ impl Turn {
     }
 }
 
-/// When a request is rendered: the local time as the agent is told it, and
-/// how many tokens the task's model holds.
+/// When a request is rendered: the local time as the agent is told it, how
+/// many tokens the task's model holds, and the effort if it changes here.
 pub struct Now<'a> {
     pub time: &'a str,
     pub window: u64,
+    pub effort: Option<Effort>,
     /// How any other time is told it.
     pub local: Local<'a>,
 }
@@ -704,9 +705,13 @@ are then.",
         );
     }
     // The clock starts what the harness says; mid-turn, it comes alone
-    // only to say the context is nearly full.
-    let (clock, full) = clock(state, task, now);
-    if (!texts.blocks.is_empty() || full) && !alone(task) {
+    // only to say the context is nearly full, or a change of effort, which
+    // the provider starts only at a message with text in it.
+    let (mut clock, full) = clock(state, task, now);
+    if let Some(effort) = now.effort {
+        clock.push_str(&format!(" Your effort is now `{effort}`."));
+    }
+    if (!texts.blocks.is_empty() || full || now.effort.is_some()) && !alone(task) {
         turn.push(Rendered::Note(Note::Now), vec![text(&clock)]);
     }
     turn.extend(texts);

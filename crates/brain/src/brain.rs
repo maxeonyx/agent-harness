@@ -2749,7 +2749,24 @@ pub fn next(
     let head = task.head().expect("a task that sends has a context");
     let role = state.role(task.role).expect("the task's role");
     let model = task.tuning.model(role).to_owned();
-    let params = role.params;
+    // The effort is a difference: the level the task wants, against the one its
+    // context was last sent at. So nothing is owed for two changes before one
+    // request, or for a request that failed, and a context that a fork, a
+    // compaction or Max goes back to carries on as it was sent.
+    let named = value(role.params);
+    let wanted = (task.tuning.effort).or_else(|| harness_provider::effort(&named));
+    // Only a context that has changes already gets another: the build that may
+    // take this one's place has to know them.
+    let before = (state.last_sent(head))
+        .filter(|sent| !sent.call.efforts.is_empty())
+        .map(|sent| (&sent.call, value(sent.call.params)));
+    let efforts = before
+        .as_ref()
+        .map_or(Vec::new(), |(call, _)| call.efforts.clone());
+    let change = match &before {
+        Some((call, params)) if harness_provider::ran_at(call, params) != wanted => wanted,
+        _ => None,
+    };
     let calls = || {
         state
             .response(head)
@@ -2790,6 +2807,7 @@ pub fn next(
         &render::Now {
             time: &time,
             window,
+            effort: change,
             local: &local,
         },
     );
@@ -2797,22 +2815,22 @@ pub fn next(
         appends.push(user(render::blocks(&turn.blocks), &mut values));
     }
     renders.extend(turn.renders);
-    // Max's effort, when it is not the role's, as parameters of
-    // its own.
-    let params = match task.tuning.effort {
-        Some(effort) => {
-            let named = value(params);
-            match harness_provider::with_effort(&named, effort) {
-                Some(tuned) if harness_provider::effort(&named) != Some(effort) => {
-                    let tuned = Bytes::from(tuned);
-                    let id = tuned.id();
-                    values.push(tuned);
-                    id
-                }
-                _ => params,
-            }
+    // The parameters keep the effort the context began at, as parameters of
+    // its own when that is not the role's.
+    let began = match &before {
+        Some((_, params)) => harness_provider::effort(params),
+        None => wanted,
+    };
+    let params = match began {
+        Some(effort) if harness_provider::effort(&named) != began => {
+            let tuned = harness_provider::with_effort(&named, effort).map(Bytes::from);
+            tuned.map_or(role.params, |tuned| {
+                let id = tuned.id();
+                values.push(tuned);
+                id
+            })
         }
-        None => params,
+        _ => role.params,
     };
     let context = state.context(head);
     let rooted = match &context[0].1 {
@@ -2826,8 +2844,12 @@ pub fn next(
         appends,
         renders,
         params,
+        efforts,
         breakpoints: Vec::new(),
     };
+    if let Some(effort) = change {
+        call.efforts.push((call.head(), effort));
+    }
     let appended: Vec<EntryId> = call.entries().into_iter().map(|(e, _)| e).collect();
     let shared: Vec<EntryId> = [head]
         .into_iter()

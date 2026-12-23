@@ -328,7 +328,8 @@ fn step(messages: &[Value]) -> Step {
         ));
     }
     steps.into_iter().nth(done).unwrap_or_else(|| {
-        let results = messages.last().map(tool_results).unwrap_or_default();
+        let asked = messages.iter().rfind(|m| m["role"] == "user");
+        let results = asked.map(tool_results).unwrap_or_default();
         plain(match results.is_empty() {
             true => "say (scripted) The script is used up.".into(),
             false => {
