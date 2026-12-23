@@ -244,10 +244,8 @@ fn picture(
     if !label.starts_with(CALL) {
         return None;
     }
-    let (_, record) = state.calls().find(|(id, record)| {
-        id.label() == label
-            && record.outcome().is_some()
-            && (under(state, *id, task) || under(state, *id, owner))
+    let (_, record) = state.labelled(&label).find(|(id, record)| {
+        record.outcome().is_some() && (under(state, *id, task) || under(state, *id, owner))
     })?;
     let Some(Outcome::Completed(output)) = record.outcome() else {
         return None;

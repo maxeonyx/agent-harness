@@ -9,6 +9,8 @@
 //! ask for the same is ended, saying what ran.
 
 use std::collections::BTreeSet;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -23,6 +25,7 @@ use harness_core::value::Bytes;
 use harness_program::kept::{self, Kept};
 use harness_program::{open, render, run, shown};
 use harness_script::program::{Asked, Failed, Limits, Program};
+use harness_store::Store;
 use serde_json::Value;
 
 use crate::brain::{Brain, Event};
@@ -33,7 +36,10 @@ const LIMITS: Limits = Limits {
     fuel: 100_000,
 };
 
-type Told = (usize, Result<Value, Failed>);
+/// How its `n`th call came out, and whether that call was a `kept`. What it
+/// names is read by the program's own thread, one at a time: one started
+/// again after a restart is told of every call it ever made.
+type Told = (usize, Outcome, bool);
 
 /// What a program's thread says.
 pub enum Said {
@@ -91,12 +97,23 @@ impl Drop for Running {
 fn drive(
     source: &str,
     tools: &[String],
+    db: &Path,
     stop: Arc<AtomicBool>,
     told: Receiver<Told>,
     say: impl Fn(Said),
 ) {
-    // SAFETY: it only lowers this thread's own priority, below the brain's.
-    unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 19) };
+    let store = match Store::read(db) {
+        Ok(store) => store,
+        Err(e) => {
+            let why = format!("the harness's record cannot be read: {e}");
+            return say(Said::Ended(Ended::failed(why)));
+        }
+    };
+    let value = |id| match store.value(id) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => panic!("the value {id} is stored"),
+        Err(e) => panic!("the store reads: {e}"),
+    };
     let mut program =
         match Program::start(source, tools, LIMITS, move || stop.load(Ordering::Relaxed)) {
             Ok(program) => program,
@@ -116,9 +133,15 @@ fn drive(
         if let Some(value) = program.ended() {
             return ended(value.clone());
         }
-        let Ok((n, outcome)) = told.recv() else {
+        let Ok((n, outcome, kept)) = told.recv() else {
             return ended(Err("it was stopped".into()));
         };
+        let outcome = run::settled(&outcome, &value)
+            .map(|given| match kept {
+                true => Kept::texts(&given, &value),
+                false => given,
+            })
+            .map_err(|(message, value)| Failed { message, value });
         if !program.settle(n, outcome) {
             let why = format!(
                 "run again after a restart, it did not make its call {}",
@@ -166,18 +189,13 @@ impl Brain {
                 .collect();
             news.sort_by_key(|(n, settled)| (settled.at.seq, *n));
             for (n, settled) in news {
-                let mut outcome = run::settled(&settled.outcome, &|v| self.value(v))
-                    .map_err(|(message, value)| Failed { message, value });
-                if let Some(call) = record.calls.get(n).and_then(|c| state.call(*c))
-                    && call.call.tool == kept::KEPT
-                {
-                    outcome = outcome.map(|kept| Kept::texts(&kept, &|v| self.value(v)));
-                }
+                let call = record.calls.get(n).and_then(|c| state.call(*c));
+                let kept = call.is_some_and(|c| c.call.tool == kept::KEPT);
                 if let Some(program) = self.programs.get_mut(&id) {
                     program.told.insert(n);
                     if let Some(tell) = &program.tell {
                         // Refused only by a program that has ended.
-                        let _ = tell.send((n, outcome));
+                        let _ = tell.send((n, settled.outcome.clone(), kept));
                     }
                 }
             }
@@ -217,10 +235,18 @@ impl Brain {
                 let tools: BTreeSet<&str> = routes.map(|r| r.declared()).collect();
                 let tools: Vec<String> = tools.into_iter().map(str::to_owned).collect();
                 let (events, stop) = (self.events.clone(), running.stop.clone());
+                let db = self.decider.storage().path().to_owned();
                 thread::spawn(move || {
-                    drive(&source, &tools, stop, told, |said| {
+                    crate::yield_this_thread();
+                    let say = |said| {
                         let _ = events.send(Event::Program(id, said));
-                    });
+                    };
+                    let run = || drive(&source, &tools, &db, stop, told, say);
+                    if panic::catch_unwind(AssertUnwindSafe(run)).is_err() {
+                        say(Said::Ended(Ended::failed(
+                            "the harness broke on it, a bug in it",
+                        )));
+                    }
                 });
             }
         }

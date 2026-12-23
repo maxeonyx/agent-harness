@@ -26,6 +26,7 @@ use harness_core::state::State;
 use harness_core::task::{Origin, Task};
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Saying};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::meta;
@@ -114,16 +115,11 @@ they were last said at and when, and Max's own words under their labels.",
     }
 }
 
-/// Each value's text as said, and lowercased char for char, so a match's
-/// position in one is its position in the other. A value never changes,
-/// so its text is read from the store once and kept.
+/// Each value's text, lowercased char for char, so a match's position in it
+/// is its position in the text as said, which is read again for the few that
+/// are shown. A value never changes, so it is read for searching once.
 #[derive(Default)]
-pub struct Index(Mutex<HashMap<ValueId, Arc<Words>>>);
-
-struct Words {
-    text: Vec<char>,
-    lower: String,
-}
+pub struct Index(Mutex<HashMap<ValueId, Arc<str>>>);
 
 /// A chat whose own words hold a search.
 pub struct Hit {
@@ -198,16 +194,14 @@ fn draw<'a>(
     }
 }
 
-/// The entries of the context ending at `head` that `claimed` lacks, and if
-/// `replaced`, of those its compactions replaced, in the order they are read,
-/// claimed. What is above a claimed entry is claimed, so no walk goes past
+/// The entries of the context ending at `head`, and of those its compactions
+/// replaced, that `claimed` lacks, in the order they are read, claimed. What is above a claimed entry is claimed, so no walk goes past
 /// one.
 fn claim<'a>(
     state: &'a State,
     head: EntryId,
     claimed: &mut HashSet<EntryId>,
     into: &mut Vec<(EntryId, &'a Entry)>,
-    replaced: bool,
 ) {
     let mut chain = Vec::new();
     let mut next = Some(head);
@@ -218,18 +212,18 @@ fn claim<'a>(
         next = entry.parent();
     }
     for (id, entry) in chain.into_iter().rev() {
-        if replaced && let Some(compacted) = state.compacted(id) {
-            claim(state, compacted.from, claimed, into, replaced);
+        if let Some(compacted) = state.compacted(id) {
+            claim(state, compacted.from, claimed, into);
         }
         into.push((id, entry));
     }
 }
 
-/// Each task's own message entries, oldest task first: with `replaced`, those
-/// a compaction replaced too, whose text can take seconds to read the first
-/// time, so not on the brain's own thread. A task that has
-/// added none has not read its mandate yet, so the mandate stands for them.
-pub fn own_entries(state: &State, replaced: bool) -> OwnWords {
+/// Each task's own message entries, those a compaction replaced included,
+/// oldest task first. Their text can take seconds to read the first time, so
+/// not on the brain's own thread. A task that has added none has not read its
+/// mandate yet, so the mandate stands for them.
+pub fn own_entries(state: &State) -> OwnWords {
     let mut tasks: Vec<_> = state.tasks().collect();
     tasks.sort_by_key(|t| t.created.seq.n);
     let mut claimed = HashSet::new();
@@ -238,7 +232,7 @@ pub fn own_entries(state: &State, replaced: bool) -> OwnWords {
         .map(|t| {
             let mut entries = Vec::new();
             if let Some(head) = t.head() {
-                claim(state, head, &mut claimed, &mut entries, replaced);
+                claim(state, head, &mut claimed, &mut entries);
             }
             let mut own: Vec<_> = (entries.into_iter())
                 .filter_map(|(id, entry)| match entry {
@@ -264,16 +258,16 @@ impl Index {
         let mut found = Vec::new();
         for (task, entries) in tasks.into_iter().rev() {
             let mut hits = entries.iter().filter_map(|&(id, content)| {
-                let (words, at) = self.matches(content, &query, read)?;
-                Some((id, words, at))
+                let at = self.matches(content, &query, read)?;
+                Some((id, content, at))
             });
-            let Some((entry, words, at)) = hits.next_back() else {
+            let Some((entry, content, at)) = hits.next_back() else {
                 continue;
             };
             found.push(Hit {
                 task,
                 entry,
-                snippet: snippet(&words.text, at, query.chars().count()),
+                snippet: snippet(content, at, query.chars().count(), read),
                 hits: hits.count() + 1,
             });
             if found.len() == LIMIT {
@@ -283,27 +277,22 @@ impl Index {
         found
     }
 
-    /// The text of `value` and where `query` (lowercased) first is in it,
-    /// in chars, if it is.
-    fn matches(&self, value: ValueId, query: &str, read: Read) -> Option<(Arc<Words>, usize)> {
-        let words = self.words(value, read)?;
-        let at = words.lower.find(query)?;
-        let at = words.lower[..at].chars().count();
-        Some((words, at))
+    /// Where in the text of `value`, in chars, `query` (lowercased) first is,
+    /// if it is there.
+    fn matches(&self, value: ValueId, query: &str, read: Read) -> Option<usize> {
+        let lower = self.lower(value, read)?;
+        let at = lower.find(query)?;
+        Some(lower[..at].chars().count())
     }
 
-    fn words(&self, value: ValueId, read: Read) -> Option<Arc<Words>> {
+    fn lower(&self, value: ValueId, read: Read) -> Option<Arc<str>> {
         if let Some(w) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&value) {
             return Some(w.clone());
         }
-        let text = said(&read(value)?);
-        let words = Arc::new(Words {
-            lower: lower(&text),
-            text: text.chars().collect(),
-        });
+        let text: Arc<str> = lower(&said(&read(value)?)).into();
         let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        cache.insert(value, words.clone());
-        Some(words)
+        cache.insert(value, text.clone());
+        Some(text)
     }
 }
 
@@ -332,7 +321,7 @@ pub fn find(
     let query = lower(words);
     let mut found: Vec<Found> = (state.sayings().into_iter())
         .filter_map(|saying| {
-            let (text, at) = index.matches(saying.id.words, &query, read)?;
+            let at = index.matches(saying.id.words, &query, read)?;
             Some(Found {
                 at: Some(saying.id.at),
                 said: format!(
@@ -340,12 +329,12 @@ pub fn find(
                     label(saying.id.words),
                     places(state, &saying)
                 ),
-                snippet: snippet(&text.text, at, query.chars().count()),
+                snippet: snippet(saying.id.words, at, query.chars().count(), read),
             })
         })
         .collect();
     if input["max_only"] != json!(true) {
-        let hits = index.chats(own_entries(state, false), words, read);
+        let hits = index.chats(own_entries(state), words, read);
         found.extend(hits.into_iter().map(|hit| {
             let places = match hit.hits {
                 1 => String::new(),
@@ -414,7 +403,7 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
         (_, Ok(entry)) => {
             let task = (state.tasks())
                 .filter_map(|t| Some((t.id, t.head()?)))
-                .find(|(_, head)| state.context(*head).iter().any(|(id, _)| *id == entry))
+                .find(|(_, head)| holding(state, *head, entry).is_some())
                 .map(|(task, _)| task)
                 .ok_or(format!("no chat holds the entry `{at}`"))?;
             (task, entry)
@@ -638,9 +627,26 @@ fn chat(state: &State, task: TaskId) -> String {
 
 /// When `entry` of `task`'s chat was said.
 fn dated(state: &State, task: TaskId, entry: EntryId) -> Option<Timestamp> {
-    let chain = state.context(state.task(task)?.head()?);
-    let i = chain.iter().position(|(id, _)| *id == entry)?;
+    let (chain, i) = holding(state, state.task(task)?.head()?, entry)?;
     dates(state, &chain)[i]
+}
+
+/// The context that holds `entry`, and its place in it: the one ending at
+/// `head`, or the newest of those its compactions replaced.
+fn holding(
+    state: &State,
+    head: EntryId,
+    entry: EntryId,
+) -> Option<(Vec<(EntryId, &Entry)>, usize)> {
+    let mut next = Some(head);
+    while let Some(head) = next {
+        let chain = state.context(head);
+        if let Some(i) = chain.iter().position(|(id, _)| *id == entry) {
+            return Some((chain, i));
+        }
+        next = (chain.iter().rev()).find_map(|(id, _)| Some(state.compacted(*id)?.from));
+    }
+    None
 }
 
 /// When each entry of a chain was said: a response when it came, anything
@@ -707,18 +713,28 @@ pub(crate) fn cut(s: &str, n: usize) -> String {
 /// not blocks (a mandate Max gave, words said in another tool), the words
 /// themselves.
 pub(crate) fn said(bytes: &[u8]) -> String {
-    match serde_json::from_slice::<Vec<Value>>(bytes) {
-        Ok(blocks) if blocks.iter().all(|b| b["type"].is_string()) => (blocks.iter())
-            .filter(|b| b["type"] == "text")
-            .filter_map(|b| b["text"].as_str())
+    /// What of a block is read: a call's input and result can be large.
+    #[derive(Deserialize)]
+    struct Block {
+        #[serde(rename = "type")]
+        kind: String,
+        text: Option<String>,
+    }
+    match serde_json::from_slice::<Vec<Block>>(bytes) {
+        Ok(blocks) => (blocks.into_iter())
+            .filter(|b| b.kind == "text")
+            .filter_map(|b| b.text)
             .collect::<Vec<_>>()
             .join("\n"),
-        _ => String::from_utf8_lossy(bytes).into_owned(),
+        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 
 /// Lowercased one char for one char, so char positions carry over.
 fn lower(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.chars()
         .map(|c| {
             let mut l = c.to_lowercase();
@@ -730,26 +746,18 @@ fn lower(s: &str) -> String {
         .collect()
 }
 
-/// The text around a match at char `at`, `len` chars long, on one line.
-fn snippet(text: &[char], at: usize, len: usize) -> Snippet {
+/// The text of `value` around a match at char `at`, `len` chars long, on one
+/// line.
+fn snippet(value: ValueId, at: usize, len: usize, read: Read) -> Snippet {
+    let text = read(value).map_or_else(String::new, |bytes| said(&bytes));
     let start = at.saturating_sub(BEFORE);
-    let end = (at + len + AFTER).min(text.len());
-    let flat = |r: &[char]| -> String {
-        r.iter()
-            .map(|&c| if c.is_whitespace() { ' ' } else { c })
-            .collect()
-    };
+    let mut near = (text.chars().skip(start)).map(|c| if c.is_whitespace() { ' ' } else { c });
+    let mut take = |n| near.by_ref().take(n).collect::<String>();
+    let (before, matched, after) = (take(at - start), take(len), take(AFTER));
+    let cut = |more| if more { "…" } else { "" };
     Snippet {
-        before: format!(
-            "{}{}",
-            if start > 0 { "…" } else { "" },
-            flat(&text[start..at])
-        ),
-        matched: flat(&text[at..at + len]),
-        after: format!(
-            "{}{}",
-            flat(&text[at + len..end]),
-            if end < text.len() { "…" } else { "" }
-        ),
+        before: format!("{}{before}", cut(start > 0)),
+        matched,
+        after: format!("{after}{}", cut(near.next().is_some())),
     }
 }

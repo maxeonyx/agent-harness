@@ -199,6 +199,9 @@ struct Open {
     requests: OrdMap<EntryId, ModelCallId>,
     /// The model call whose response made each agent call.
     made_in: OrdMap<CallId, ModelCallId>,
+    /// The calls of each label ([`CallId::label`]), in the order they were
+    /// made: it is short, so one can name several.
+    labels: OrdMap<String, Vec<CallId>>,
     /// The first model call to append each entry: what its blocks were
     /// rendered from, and whose request it was.
     appended: OrdMap<EntryId, ModelCallId>,
@@ -2528,6 +2531,7 @@ impl State {
             run.calls.push(id);
         }
         self.open.calls.insert(id);
+        (self.open.labels.entry(id.label()).or_default()).push(id);
         self.calls.insert(
             id,
             CallRecord {
@@ -2887,6 +2891,12 @@ impl State {
 
     pub fn calls(&self) -> impl Iterator<Item = (CallId, &CallRecord)> {
         self.calls.iter().map(|(id, record)| (*id, record))
+    }
+
+    /// The calls a label names, in the order they were made.
+    pub fn labelled(&self, label: &str) -> impl DoubleEndedIterator<Item = (CallId, &CallRecord)> {
+        let ids = self.open.labels.get(label).into_iter().flatten();
+        ids.filter_map(|id| Some((*id, self.calls.get(id)?)))
     }
 
     pub fn model_call(&self, id: ModelCallId) -> Option<&ModelCallRecord> {

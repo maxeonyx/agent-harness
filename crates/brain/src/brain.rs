@@ -42,6 +42,7 @@ use harness_fetch::Page;
 use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Said};
 
 use crate::gate::Passed;
+use crate::laps::{self, Laps};
 use crate::link::{self, Conn, Wire};
 use crate::process::{self, Ended, Process};
 use harness_provider::{Client, Finished, Found, LoginError, Progress, ToolUse};
@@ -49,7 +50,7 @@ use harness_runtime::{Cancel, signals};
 use harness_store::Store;
 
 use crate::seeding::Seeding;
-use crate::{programs, roles};
+use crate::{looks, programs, roles};
 use harness_program::meta::{self, How, Started, Waited};
 use harness_program::policy::Resend;
 use harness_program::run::{self, RUN};
@@ -84,6 +85,8 @@ pub enum Event {
     Tab(Box<Record>),
     /// What the program of a `run` call said.
     Program(CallId, programs::Said),
+    /// What a look-up found.
+    Looked(CallId, looks::Looked),
     /// The page a `read` of a web address asked for, or why there is none.
     Fetched(CallId, Result<Page, String>),
     /// What an agent's web search found, with the model that searched, or
@@ -152,7 +155,7 @@ pub struct Face {
 pub struct Brain {
     pub(crate) decider: schema::Brain<Store>,
     seeding: Seeding,
-    face: Face,
+    pub(crate) face: Face,
     pub(crate) client: Arc<Client>,
     pub(crate) events: Sender<Event>,
     inbox: Receiver<Event>,
@@ -160,6 +163,10 @@ pub struct Brain {
     pub(crate) programs: HashMap<CallId, programs::Running>,
     /// The fetches and web searches running here, by the call that asked.
     pub(crate) fetches: HashMap<CallId, crate::fetches::Running>,
+    /// The look-ups running here.
+    pub(crate) looks: HashSet<CallId>,
+    /// The step of the loop under way.
+    laps: Laps,
     /// Each request's streamed events, for the face.
     feed: Feed,
     /// The limb the brain is, which runs the calls of its own tool sets.
@@ -315,6 +322,8 @@ impl Brain {
             inbox,
             programs: HashMap::new(),
             fetches: HashMap::new(),
+            looks: HashSet::new(),
+            laps: Laps::begin(),
             feed,
             brain,
             models,
@@ -383,10 +392,13 @@ impl Brain {
             }
             self.reap();
             self.pass_limits();
+            self.lap("tidying");
             self.work();
             self.ring();
             self.end_waits();
+            self.lap("ending waits");
             self.run_programs();
+            self.lap("running programs");
             self.run_fetches();
             self.wake();
             self.check_limit();
@@ -394,15 +406,24 @@ impl Brain {
             if self.state().shutdown().is_none() {
                 self.seeding.tend(&self.decider);
             }
-            match self.inbox.recv_timeout(TICK) {
-                Ok(event) => self.handle(event),
-                Err(RecvTimeoutError::Timeout) => {}
+            self.lap("keeping its seed");
+            let mut next = match self.inbox.recv_timeout(TICK) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => unreachable!("the brain holds a sender"),
-            }
-            while let Ok(event) = self.inbox.try_recv() {
+            };
+            self.laps = Laps::begin();
+            while let Some(event) = next {
+                let doing = laps::event(&event);
                 self.handle(event);
+                self.lap(doing);
+                next = self.inbox.try_recv().ok();
             }
         }
+    }
+
+    fn lap(&mut self, doing: &str) {
+        self.laps.lap(|| doing.to_owned());
     }
 
     pub(crate) fn state(&self) -> &State {
@@ -428,9 +449,12 @@ impl Brain {
         for todo in self.state().todo(now) {
             // An earlier item may have moved this one on.
             if self.state().todo(now).contains(&todo) {
-                self.act(todo, now);
+                self.lap("looking for work");
+                self.act(todo.clone(), now);
+                self.laps.lap(|| laps::todo(self.decider.state(), &todo));
             }
         }
+        self.lap("looking for work");
     }
 
     fn act(&mut self, todo: Todo, now: Timestamp) {
@@ -1397,7 +1421,7 @@ impl Brain {
             Owner::Task(task) => self.state().task(task).expect("the calling task").clone(),
         };
         match tool {
-            history::FIND | history::CONTEXT | meta::OUTPUT => self.history(id, &call, &task),
+            history::FIND | history::CONTEXT | meta::OUTPUT => self.look_up(id, &call, &task),
             _ if page::TOOLS.contains(&tool) => self.page(id, &call, &task),
             meta::WAKE => self.set_wake(id, &call),
             kept::KEEP | kept::KEPT => self.kept(id, &call),
@@ -1531,27 +1555,6 @@ impl Brain {
             let reading = client.usage(&Cancel::new());
             let _ = events.send(Event::Usage(call, reading));
         });
-    }
-
-    /// Run an agent's `find`, or its `read` of a chat, of Max's words or of a
-    /// call's output, settling it in the batch of its
-    /// dispatch: it only reads the state and the store.
-    fn history(&mut self, id: CallId, call: &Call, task: &Task) {
-        let mut value = None;
-        let state = self.state();
-        let input = self.arguments(call.input);
-        let read = |v| self.decider.storage().value(v).ok().flatten();
-        let said = match call.tool.as_str() {
-            history::FIND => history::find(state, &self.face.index, &read, &local, &input),
-            meta::OUTPUT => open::output(state, &read, &|v| self.value(v), task, &input).map(|o| {
-                value = Some(o.value);
-                o.model
-            }),
-            _ => history::context(state, &read, &local, &input),
-        };
-        let mut batch = dispatched(id);
-        settled(id, said, value.filter(|_| open::programs(call)), &mut batch);
-        self.answer(id, batch)
     }
 
     /// Run a program's `keep` or `kept`, settling it in the batch of its
@@ -1825,7 +1828,7 @@ waited on nothing: answer, then {}",
     /// Say the batch a meta call's dispatch makes. What an agent asks for
     /// may be what the state refuses: then the call fails with why, and
     /// nothing else is written.
-    fn answer(&mut self, id: CallId, batch: Batch) {
+    pub(crate) fn answer(&mut self, id: CallId, batch: Batch) {
         let Err(why) = self.say(batch) else {
             return;
         };
@@ -2368,6 +2371,7 @@ you as a message when it settles. {finish}"
             Event::Finished(request, finished) => self.finished(request, finished),
             Event::Usage(call, reading) => self.read(call, reading),
             Event::Program(run, said) => self.program_said(run, said),
+            Event::Looked(call, looked) => self.looked(call, looked),
             Event::Fetched(call, page) => self.fetched(call, page),
             Event::Searched(call, found) => self.searched(call, found),
             Event::Signal(signal) => self.signal(signal),
@@ -2825,7 +2829,7 @@ const ENDING: &str = "You are being stopped: nothing new can start, and there is
 Finish tidying up and end your turn with your report.";
 
 /// The batch a call the brain runs is answered in: its dispatch, so far.
-fn dispatched(id: CallId) -> Batch {
+pub(crate) fn dispatched(id: CallId) -> Batch {
     Batch {
         values: Vec::new(),
         facts: vec![Fact::Call(id, CallEvent::Dispatched)],

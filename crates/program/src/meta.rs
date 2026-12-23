@@ -697,10 +697,8 @@ pub fn attach(state: &State, values: Values, task: &Task, input: &[u8]) -> Resul
     let mut said = Vec::new();
     for label in labels.into_iter().map(canonical) {
         let call = state
-            .calls()
-            .find(|(id, record)| {
-                record.outcome().is_some() && id.label() == label && under(state, *id, task.id)
-            })
+            .labelled(&label)
+            .find(|(id, record)| record.outcome().is_some() && under(state, *id, task.id))
             .map(|(id, _)| id)
             .ok_or(format!(
                 "none of your settled calls, or your agents' attached ones, is labelled `{label}`"
@@ -737,10 +735,11 @@ pub fn evidence(
     if labels.is_empty() {
         return Default::default();
     }
-    let mut named: Vec<(usize, CallId)> = (state.calls())
-        .filter(|(id, record)| record.outcome().is_some() && !brought.contains(id))
-        .filter(|(id, _)| under(state, *id, task))
-        .filter_map(|(id, _)| Some((*labels.get(&id.label())?, id)))
+    let mut named: Vec<(usize, CallId)> = (labels.iter())
+        .flat_map(|(label, at)| state.labelled(label).map(|call| (*at, call)))
+        .filter(|(_, (id, record))| record.outcome().is_some() && !brought.contains(id))
+        .filter(|(_, (id, _))| under(state, *id, task))
+        .map(|(at, (id, _))| (at, id))
         .collect();
     named.sort_unstable();
     let (mut calls, mut said, mut size) = (Vec::new(), Vec::new(), 0);
@@ -1712,6 +1711,7 @@ at a time, `run` in the `background` a program that waits, such as `await wait({
 /// briefs and messages quoted, and what he said in other tools.
 pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, String> {
     let label = canonical(label);
+    let named = crate::render::names(&label);
     let words = state.deliveries().flat_map(|d| match &d.delivery.content {
         Content::Words(words) => vec![*words],
         Content::Message(message) => message.quotes.clone(),
@@ -1728,6 +1728,6 @@ pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, Stri
         .chain(answers)
         .chain(state.words_elsewhere())
         .filter(|v| state.heard(parent.id, *v))
-        .find(|v| crate::render::label(*v) == label)
+        .find(|v| named(*v))
         .ok_or(format!("none of Max's words are labelled `{label}`"))
 }

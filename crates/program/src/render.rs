@@ -389,6 +389,14 @@ pub fn label(words: ValueId) -> String {
     format!("{WORDS}{}", &words.to_string()[..8])
 }
 
+/// Whether `label` is what [`label`] calls some words.
+pub fn names(label: &str) -> impl Fn(ValueId) -> bool + use<> {
+    let digits = (label.strip_prefix(WORDS))
+        .filter(|digits| digits.len() == 8)
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok());
+    move |words| words.0.0.first_chunk().copied().map(u32::from_be_bytes) == digits
+}
+
 /// Max's words as content blocks: his messages and answers are blocks
 /// already; a mandate he gave is plain text.
 pub fn words(bytes: &[u8]) -> Vec<String> {

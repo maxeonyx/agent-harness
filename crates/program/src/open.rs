@@ -359,8 +359,8 @@ pub fn output(
     let seen = |id: CallId| {
         under(state, id, task.id) || state.origin(id).is_some_and(|e| context.contains(&e))
     };
-    let (call, record) = (state.calls())
-        .filter(|(id, _)| id.label() == label && seen(*id))
+    let (call, record) = (state.labelled(&label))
+        .filter(|(id, _)| seen(*id))
         .max_by_key(|(id, _)| *id)
         .ok_or(format!(
             "no call of yours, or of an agent you started, is labelled `{label}`"

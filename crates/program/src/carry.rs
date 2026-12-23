@@ -10,12 +10,10 @@
 //! comes when the agent picks it, so no old word stands in the new context as
 //! if it were news. Whatever is said again is dated ([`crate::render::on`]).
 
-use std::cell::LazyCell;
-
 use harness_core::call::{Caller, Outcome};
 use harness_core::context::{Entry, EntryId, Note, Rendered};
 use harness_core::delivery::Content;
-use harness_core::id::{CallId, DeliveryId, TaskId, Timestamp, ValueId};
+use harness_core::id::{CallId, DeliveryId, TaskId, Timestamp, ValueId, WORDS};
 use harness_core::message::Kin;
 use harness_core::role::Binding;
 use harness_core::state::State;
@@ -30,7 +28,7 @@ use crate::open;
 use crate::page;
 use crate::policy;
 use crate::render::{
-    Turn, Values, asked, briefing, carried, label, mandated, on, runs_on, said, text, told,
+    Turn, Values, asked, briefing, carried, label, mandated, names, on, runs_on, said, text, told,
     told_words, words, wrote,
 };
 
@@ -680,9 +678,6 @@ fn his(
             None => found.push((words, at)),
         }
     };
-    // Every word of his there is, so built once, and only for a context
-    // that picked some.
-    let sayings = LazyCell::new(|| state.sayings());
     for (by, at, from) in spans(state, task, onto) {
         match from {
             Rendered::Delivery(id) => {
@@ -722,9 +717,11 @@ fn his(
                 });
                 if let Some(record) = picked {
                     let labels = history::labels(&values(record.call.input));
-                    let named = |words: &ValueId| labels.contains(&label(*words));
-                    for saying in sayings.iter().filter(|s| named(&s.id.words)) {
-                        hear(saying.id.words, state.said_by(saying.id.words, at));
+                    for label in labels.iter().filter(|l| l.starts_with(WORDS)) {
+                        let named = names(label);
+                        for words in state.words().filter(|words| named(*words)) {
+                            hear(words, state.said_by(words, at));
+                        }
                     }
                 }
             }

@@ -34,11 +34,9 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 - **Mandate reminder after a tool round.** Measured cheap and effective (the fork-framing spike), and ready to build (listed in `core/src/context.rs`).
 - **A cache breakpoint for message undo:** "everything up to n-2 messages ago (or something like that)". `program::policy::breakpoints` marks the root, the latest checkpoint, the end of what the request extends, a shared brief and the tail.
 - **A browser role compacts with Max's words copied out by hand.** It holds no `history` set, on purpose, so it can't bring them with `read` as the others do (`program::carry::guide`): it reads pages anyone may have written, and one of them could get it to look up what Max has said and send some out. If the copying costs something, let it `read` only the words it was already given, by their labels.
-- **An agent's `find` doesn't search what a compaction replaced** (`history::own_entries`, `replaced`), as the page's does. It runs on the brain's own thread (`Brain::history`), and the first search after a launch took 9 s on work: run it off the loop first, then search all of it.
 - **Words the importer can't yet tell apart** (`crates/limb-transcripts`). In OpenCode, a program's run from before April 2026 with words of its own each time reads as Max's, and his own opening words typed the same way three times ("hi") are held out, as is a slash command's expansion that opens three sessions. In Claude Code, a message he queued and then withdrew reads as said. `/words` lists what is held out until he says a send was him (`Attributed`), which no page offers.
 - **A change that is undone after an agent was told of it is never told as undone.** `State::stale` says nothing of a resource back at the version the context opened with, so the agent goes on with the change. From reading, not seen; for a role, a file or a skill alike. The fix is in `crates/core`, so batch it.
 - **`Note::Stale.shown` is always empty** (`program/src/render.rs`).
-- **A restart sends a program every `kept` it ever made at once** (`Brain::run_programs`): 100 loads of 4 MiB took 1.7 s of the main thread, and 300 of 8 MiB took 9.4 s and 1.9 GiB.
 
 ## Roles, agents and limbs (S4)
 

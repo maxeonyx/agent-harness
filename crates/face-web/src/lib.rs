@@ -677,7 +677,7 @@ impl<S: Source> Face<S> {
             "/dictation" => self.dictate(stream, &request),
             "/find" => {
                 let query = find::decode(request.query("q").unwrap_or(""));
-                let tasks = history::own_entries(&self.read().clone(), true);
+                let tasks = history::own_entries(&self.read().clone());
                 let mut found = find::find(&self.wiring.index, tasks, &query, &|id| {
                     self.source.value(id)
                 });

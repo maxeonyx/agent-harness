@@ -523,6 +523,15 @@ impl State {
         (times.iter().copied()).find(|&at| self.outside.words.his(SayingId { at, words }))
     }
 
+    /// The words of every send recorded, here and elsewhere, whoever sent
+    /// them: [`State::said`] says whether Max did. With nothing built, unlike
+    /// [`State::sayings`].
+    pub fn words(&self) -> impl Iterator<Item = ValueId> + '_ {
+        (self.said.keys())
+            .chain(self.outside.words.elsewhere.keys())
+            .copied()
+    }
+
     /// Every one of Max's words said in another tool, once each.
     pub fn words_elsewhere(&self) -> impl Iterator<Item = ValueId> + '_ {
         (self.outside.words.elsewhere.keys().copied())

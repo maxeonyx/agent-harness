@@ -304,6 +304,11 @@ impl Store {
         Ok(self.db.execute_batch("COMMIT")?)
     }
 
+    /// The file, for a reader of its own ([`Store::read`]) on another thread.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Where seeds' files are written, from any thread, one at a time.
     pub fn shelf(&self) -> Shelf {
         Shelf::new(&self.path)

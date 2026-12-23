@@ -6,7 +6,9 @@
 # Copies ~/.local/share/agent-harness/NAME/brain.sqlite (NAME is `home`
 # or `work`) to OUT, a new file, as one consistent snapshot: a single
 # read transaction (`VACUUM INTO`), at the lowest CPU and IO priority. It
-# never blocks the brain's writes, and its writes never make it start
+# takes no lock the brain's writes wait for, but it fills the disk they go to,
+# which held the work brain for up to 10 s at a time: take one while nobody
+# would mind. The brain's writes never make it start
 # over, as they make sqlite3's `.backup` do: a `.backup` of the home
 # database ran for 7 minutes, rereading 1.9 GB each time it restarted.
 # Never `.backup` or `cp` a live database; take one snapshot per task and
