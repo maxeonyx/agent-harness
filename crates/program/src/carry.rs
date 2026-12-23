@@ -136,7 +136,7 @@ fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> S
         let compacted = state.compacted(id);
         let by = state.made_by(id).or(compacted.map(|c| c.task));
         if let Some(by) = by.filter(|by| *by != task.id) {
-            if !continues(state, task, by) {
+            if !state.resumes(task.id, by) {
                 found.forked = Some(by);
                 break;
             }
@@ -220,21 +220,6 @@ fn first<'a>(state: &'a State, task: &'a Task) -> &'a Task {
         first = source;
     }
     first
-}
-
-/// Whether `task` is `of`, or a resume of it at any remove.
-fn continues(state: &State, task: &Task, of: TaskId) -> bool {
-    let mut at = Some(task);
-    while let Some(task) = at {
-        if task.id == of {
-            return true;
-        }
-        at = match task.origin {
-            Origin::Resume { from } => state.task(from),
-            _ => None,
-        };
-    }
-    false
 }
 
 /// The carry of a compaction: one user message. On a new root it opens with
@@ -814,7 +799,7 @@ fn owners(
             }
             _ => continue,
         };
-        let to = match continues(state, task, by.id) {
+        let to = match state.resumes(task.id, by.id) {
             true => String::new(),
             false => format!(", to `{}`, which you were forked from", by.name),
         };

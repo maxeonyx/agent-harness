@@ -52,15 +52,7 @@
 //! out kept where the agent can read it ([`trunc`]); the shared-workspace
 //! race.
 //!
-//! **Existing harnesses.** OpenCode cuts tool output at 2000 lines or
-//! 50 KiB and writes the rest to a file
-//! (`ref-opencode/packages/core/src/tool-output.ts:13`); Codex cuts the
-//! middle of a string to a byte or token budget
-//! (`ref-codex/codex-rs/utils/string/src/truncate.rs:36`) and, like this
-//! limb, kills a command's process group
-//! (`ref-codex/codex-rs/core/src/exec.rs:59`).
-//!
-//! **Different here.** The agent chooses what survives truncation; the
+//! The agent chooses what survives truncation; the
 //! stale-write check costs the model nothing, because the brain sends what
 //! the context has observed; and a limb that outlives the brain can still
 //! say how a call ended.

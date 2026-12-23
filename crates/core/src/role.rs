@@ -64,15 +64,7 @@ pub use crate::id::RoleId;
 /// "has available the tools, and only those"; effort and
 /// model per role.
 ///
-/// **Existing harnesses.** Claude Code's agent files (this repository's
-/// `.claude/agents/designer.md`) give a kind a prompt, a model and an
-/// effort, and Oh My Pi's add which kinds it may spawn and a thinking level
-/// (`ref-oh-my-pi/packages/coding-agent/src/task/agents.ts:20`); both filter
-/// one session's tool list per kind, and check the spawn list in the task
-/// tool's own code. In each, a changed definition is either ignored by
-/// running agents or silently re-rendered under them.
-///
-/// **Different here.** The definition is a versioned fact, checked by the
+/// The definition is a versioned fact, checked by the
 /// fold against the task that creates another, not by a filter in a tool;
 /// and a change reaches running agents as a dated notice and takes effect
 /// at their next root.
@@ -292,10 +284,8 @@ pub struct Declared {
 /// is sent as it was. A model that takes no such message rereads the context.
 /// The face shows the cost before Max makes such a change on a warm context.
 ///
-/// **Existing harnesses.** Claude Code's `/model` and `/effort` change the
-/// session and warn when the cache is warm; claude.ai applies a change from
-/// the next response. Both keep it as session state; here it is a fact of
-/// the task, so the phone and the PC show and change the same setting.
+/// It is a fact of the task, not a session's state, so the phone and the PC
+/// show and change the same setting.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tuning {
     /// The provider's name for the model, as a root names it.

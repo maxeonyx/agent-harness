@@ -41,23 +41,7 @@ use crate::resource::Observation;
 /// (critique §5); the shared-workspace race, where a limb can see it coming
 /// ([`Call::expects`]); the throbber's "running a tool, where, since when".
 ///
-/// **Existing harnesses.** After a crash mid-tool, Oh My Pi gives the model
-/// a synthetic result saying the outcome is unknown
-/// (`ref-oh-my-pi/packages/coding-agent/src/session/exit-diagnostics.ts:287`);
-/// Codex injects "aborted" at prompt build without persisting it
-/// (`ref-codex/codex-rs/core/src/context_manager/normalize.rs:21`); Pi
-/// inserts "No result provided"
-/// (`ref-pi/packages/ai/src/api/transform-messages.ts:178`); Goose
-/// re-dispatches the unanswered call
-/// (`ref-goose/crates/goose/src/agents/state_machine/ops_toolcalling.rs:1015`),
-/// which reruns one that must not be. None asks a surviving executor what
-/// happened, and none lets a tool's author say whether a rerun is safe. Pi
-/// and Codex record a shell command Max runs from the prompt as its own kind
-/// of context (`ref-pi/packages/coding-agent/src/core/messages.ts:28`,
-/// `ref-codex/codex-rs/core/src/context/user_shell_command.rs:30`); here
-/// every tool a limb offers Max works that way.
-///
-/// **Different here.** Delivery is at-least-once and execution at-most-once
+/// Delivery is at-least-once and execution at-most-once
 /// per id, owned by the executor; the record of what was asked and what came
 /// back is the brain's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

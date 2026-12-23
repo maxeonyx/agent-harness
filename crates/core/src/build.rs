@@ -74,15 +74,6 @@
 //! instead of reading the database file; and one executable serves every
 //! role, so a build is one digest. None of these changes a type here except
 //! to add one; the candidate's gate is the readiness check of the first.
-//!
-//! **Bx.** Shared: an artifact's identity is the digest of its bytes
-//! ([`BuildId`] is Bx's artifact identity for one executable); a build is
-//! installed once under its name and never overwritten, so going back is
-//! running bytes that still exist, not rebuilding them; anything that pins
-//! a build pins it by digest. Not shared: a build is named by its commit on
-//! disk, not by its resolved inputs (lockfile, toolchain), so two builds of
-//! one commit with another toolchain are told apart only by their digests;
-//! nothing is signed, and the domain trusts the limb that installs.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -105,9 +96,6 @@ use crate::model_call::Cap;
 /// runs cannot be replaced underneath it, and the code that ran before can
 /// always be run again. "Content addressed, same artifact in brain, limb,
 /// and browser."
-///
-/// **Existing harnesses.** Claude Code and its kind name a release by its
-/// version number, and a local build by nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BuildId(pub ValueId);
@@ -151,9 +139,6 @@ impl FromStr for BuildId {
 ///
 /// **Vision.** A relaunch that disrupts nothing: a deploy that leaves the
 /// fold alone pays no full fold.
-///
-/// **Existing harnesses.** Bazel and Nix key an output by the digest of
-/// its inputs; here the output is the state a seed holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FoldId(pub Digest);
 
@@ -270,11 +255,6 @@ pub struct Launched {
 /// is all working, past its health check basically", and "we just
 /// shouldn't resume real sessions until we've at least done a
 /// comprehensive, end to end but not-real health check of some kind".
-///
-/// **Existing harnesses.** Restart into the new code and hope. A
-/// blue-green deploy gates traffic on a readiness probe, but both versions
-/// share a database the new one has already migrated, so going back is not
-/// lossless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
     Installed,

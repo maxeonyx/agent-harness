@@ -79,11 +79,6 @@ pub struct Focus {
 /// resource every waiting task competes for); several tasks needing him
 /// while he watches the tree; [`Focus`], so nothing moves the task he is in
 /// from under him.
-///
-/// **Existing harnesses.** OpenCode, Codex, Pi and Oh My Pi each put one
-/// user-facing session in front of Max at a time; a subagent that needs him
-/// surfaces through its parent's session or not at all. None has a queue
-/// across sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
     pub task: TaskId,

@@ -38,14 +38,8 @@ use crate::id::ValueId;
 /// limb protocol and the store, and changes no fact, so the path stays open;
 /// the limit stands until a value that matters is larger than it.
 ///
-/// **Existing harnesses.** OpenCode saves a large command output to a file
-/// and returns a truncated preview
-/// (`ref-opencode/packages/core/src/tool/plugin/shell.ts:42`); Oh My Pi
-/// records a truncated result with the id of an artifact holding the rest
-/// (`ref-oh-my-pi/packages/coding-agent/src/tools/output-meta.ts:59`). Both
-/// keep the rest on the machine that ran the command. Here the full output
-/// is a value in the one store, cut to the limit by its producer, so it is
-/// readable wherever the limb ran.
+/// A large output is a value in the one store, cut to the limit by its
+/// producer, so it is readable wherever the limb ran.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct Bytes(pub Vec<u8>);
 

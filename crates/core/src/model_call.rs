@@ -23,17 +23,11 @@ use crate::role::Effort;
 /// computed, never stated: it cannot claim a context that does not grow
 /// from the one its task has, and the fold learns the new entries from it.
 ///
-/// It is Bx's build record. The task's role and binding are the
-/// definition, the head's [`EntryId`] is the resolved input's content
-/// identity, the response is the output, and timing, usage and quota are
-/// the execution evidence. Several model calls on one head (a retry after a
-/// failure, a resend after a crash) expose the model's
-/// nondeterminism instead of hiding it, as one Bx definition with several
-/// records does; with the model or effort changed between them, they are
-/// one input under two definitions. Unlike Bx,
-/// the output can never be re-derived, so it *is* the history; and the
-/// provider's cache is a store the harness neither owns nor can address, so
-/// warmth is inferred from these records, not looked up.
+/// One head may have several model calls: a retry after a failure, a resend
+/// after a crash. A model's output can never be derived again, so the record
+/// *is* the history; and the provider's cache is a store the harness neither
+/// owns nor can address, so warmth is inferred from these records, not looked
+/// up.
 ///
 /// **Provider wire** (spike, 2026-10-16, on the subscription):
 /// - Only the parent's breakpoints write cache entries a child can read. A
@@ -55,16 +49,9 @@ use crate::role::Effort;
 /// sent by an earlier brain with no end was lost and is sent again, since
 /// nothing it produced was appended); the subscription's usage window.
 ///
-/// **Existing harnesses.** Oh My Pi's cache warmer refreshes a cache
-/// shortly before expiry when the continuation probability times the miss
-/// cost, minus the refresh cost, clears five cents
-/// (`ref-oh-my-pi/packages/coding-agent/src/session/cache-warmer.ts:216`),
-/// per session; Pi refreshes at 90% of the TTL
-/// (`ref-pi/packages/coding-agent/src/core/cache-warmer.ts:27`); OpenCode
-/// and Goose place breakpoints and count usage afterwards. Here the prefix,
-/// not the session, is the thing that is warm, so the same decision sees
-/// every task sharing it, and has two more options: compact now, or let a
-/// fork's reads keep it warm.
+/// The prefix, not the session, is what is warm, so a decision to keep it
+/// warm sees every task sharing it, and has two more options: compact now, or
+/// let a fork's reads keep it warm.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCall {
     pub task: TaskId,

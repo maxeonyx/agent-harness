@@ -149,13 +149,7 @@ pub const MAX: &str = "max";
 /// ([`LimbRow::Definition`]). A new version may change its name and its
 /// offers, never its host.
 ///
-/// **Existing harnesses.** Codex's exec-server is also a server the harness
-/// connects to, one per machine, but it kills a connection's processes when
-/// the connection closes (`ref-codex/codex-rs/exec-server/README.md:56`).
-/// OpenCode, Pi and Goose run tools in the agent's own process, so a remote
-/// tool means a remote agent.
-///
-/// **Different here.** The work outlives the connection and the brain: a
+/// The work outlives the connection and the brain: a
 /// call's outcome is a record in the limb's own timeline, shipped to
 /// whichever connection comes next. Reaching another machine is the SSH Max
 /// already trusts, with no relay and no tokens of the harness's own.

@@ -224,9 +224,6 @@ impl<'de> Deserialize<'de> for Digest {
 /// **Vision.** "Message contents / large text / images etc should probably
 /// be separate to the event tables themselves" (`tech.md`); compaction that
 /// never destroys the transcript; analytics that read small rows.
-///
-/// **Bx.** The same identity as Bx's artifact (`hash + immutable value`),
-/// and plausibly the same store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ValueId(pub Digest);
 

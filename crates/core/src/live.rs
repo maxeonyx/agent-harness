@@ -20,10 +20,6 @@ use crate::id::{CallId, ModelCallId};
 ///
 /// **Vision.** The throbber ("streaming", "running, 40 lines so far"), and
 /// a log small enough to replay and query.
-///
-/// **Existing harnesses.** OpenCode and Goose write streamed parts into
-/// their message rows as they arrive; Codex and Pi persist the completed
-/// item. Here only completed things are history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Live {
     /// Visible text of a response as it streams: what Max watches, and what

@@ -68,9 +68,8 @@ impl FromStr for EntryId {
 /// first sent it ([`crate::model_call::ModelCall::renders`]), or the
 /// compaction that carried it ([`crate::task::Compaction::renders`]), and the
 /// versions it embodies are in the facts it renders
-/// ([`crate::call::Output::observes`]): Bx's separation of an artifact from
-/// the build record that says how it was made, which keeps identical bytes
-/// one node, as they are one prefix to the provider.
+/// ([`crate::call::Output::observes`]). So identical bytes are one node, as
+/// they are one prefix to the provider.
 ///
 /// **Vision.** The context lifecycle, which Max ranks among the most
 /// interesting parts: append vs rebuild (`context-and-agent-loop.md`),
@@ -90,25 +89,10 @@ impl FromStr for EntryId {
 /// send time and recorded on the request (the provider-wire spike found that
 /// moving them does not change what the prefix matches).
 ///
-/// **Existing harnesses.** Every one rebuilds the request from stored
-/// conversation on every call. Oh My Pi and Pi keep a JSONL tree of entries
-/// with `parentId` and convert it to messages each request; their
-/// compaction keeps a summary plus a replayed tail
-/// (`ref-oh-my-pi/packages/coding-agent/src/session/session-context.ts:355`),
-/// as OpenCode's does (`ref-opencode/packages/schema/src/session-message.ts:255`).
-/// Codex forks by building a filtered copy of the parent's history with tool
-/// calls and reasoning stripped
-/// (`ref-codex/codex-rs/core/src/agent/control/spawn.rs:1023`), so a fork
-/// shares neither its parent's context nor its cache.
-///
-/// **Different here.** The context sent is recorded, never re-derived: it
+/// The context sent is recorded, never re-derived: it
 /// cannot change under the agent, an upgrade cannot re-render old turns, an
 /// inspector shows any request byte for byte, and forks, seeds and resumes
 /// share nodes rather than copies.
-///
-/// **Bx.** Git's and Bx's shape: content named by hash, structure named by
-/// the hash of its encoding over those names. Bx pins a definition's
-/// inputs; here the head pins the whole input of a request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Entry {
     Root(Root),

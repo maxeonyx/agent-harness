@@ -50,16 +50,7 @@ use crate::words::{Attributed, Fix, Redacted, Said};
 /// timesheets over session data; federated brains whose data stays "clear
 /// where it came from".
 ///
-/// **Existing harnesses.** Codex keeps an append-only JSONL rollout per
-/// thread and treats its SQLite as a rebuildable index
-/// (`ref-codex/codex-rs/thread-store/src/local/mod.rs:135`); Pi and Oh My
-/// Pi keep a JSONL entry tree per session; OpenCode and Goose keep mutable
-/// session and message rows in SQLite and broadcast change events beside
-/// them. Each records one conversation at a time, so nothing orders a spawn
-/// against its child's first request, and none records what the environment
-/// did between turns or what Max had seen when he acted.
-///
-/// **Different here.** Every participant is a replica with its own records;
+/// Every participant is a replica with its own records;
 /// the brain includes them into one order of its own, and folds each fact
 /// with who stated it, which it derives from where the record came from.
 #[derive(Clone, Debug)]

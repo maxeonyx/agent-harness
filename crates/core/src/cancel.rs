@@ -50,12 +50,6 @@
 //! because only the agent knows what its work left half done; a misbehaving
 //! one is killed at its deadline all the same.
 //!
-//! **Bx.** An abandoned task's report is a value in its record like any
-//! result, and the abandon itself is a fact, not an exception that unwinds
-//! state: what was done, what was cut and why stay readable. Unlike Bx's
-//! artifacts, a lifecycle and its deadlines change over time, so they live
-//! in the fold, not in the values.
-//!
 //! [`Drain::Abandon`]: crate::task::Drain::Abandon
 //! [`Drain::Stop`]: crate::task::Drain::Stop
 //! [`Prompt::Tidy`]: crate::delivery::Prompt::Tidy

@@ -334,47 +334,6 @@
 //! sending; what to do after a stop short of a turn's end
 //! ([`model_call::Stop`]).
 //!
-//! # Bx
-//!
-//! Shared with Bx: an immutable value is named by its hash
-//! ([`id::ValueId`] is Bx's artifact identity, plausibly the same store),
-//! and Max's words handed on as a quote are that value, not a copy, so
-//! provenance is by identity; structure is named by the hash of its
-//! encoding over those names (an [`context::EntryId`]); a request is a
-//! build record whose input is a content identity and whose output is a
-//! value; several records for one input expose nondeterminism instead of
-//! hiding it, and a model or effort
-//! changed between them is one input under two definitions; a task's head
-//! is a mutable name for an immutable node, as a branch names a commit, and
-//! its moves are that name's history; provenance lives in the record, not
-//! in the value; and a
-//! state, like a Bx snapshot, is an immutable value a reader holds while
-//! the writer moves on.
-//!
-//! The substrate shares with Bx that a record is immutable and keeps its
-//! identity wherever it is held (a follower's record is the same record at
-//! the brain, as a Bx artifact is the same artifact in every store), and
-//! that an id says where it came from: an [`id::EventId`] is provenance, as
-//! a Bx hash is.
-//!
-//! Not shared: a model's output cannot be re-derived, so the record is the
-//! history, not a cache of it; inputs are not pinned, a changed input
-//! becomes a notice instead of a rebuild; the provider's cache is a store
-//! the harness can neither address nor list, so warmth is inferred; nothing
-//! is signed; a state is not content-addressed, and is stored only as a
-//! seed, a cache of the brain's records that only its build reads; tasks
-//! and calls are mutable identities with lifecycles, which Bx's artifacts
-//! are not; going back to an entry does
-//! not go back in the world, since the files a context's calls wrote are
-//! not versioned with it (restoring them would be an act of its workspace's
-//! limb); a limb on another machine runs a build installed there under its
-//! hash, as a Bx artifact is, but who may reach it is the host's own access
-//! control, outside any definition, as Bx keeps trust outside the build; a
-//! replica is a mutable timeline
-//! and a time is not a hash, so the same bytes said twice are two records;
-//! and records are collected by the durability their schema declares, not
-//! by what is still referenced.
-//!
 //! # Provisional
 //!
 //! How it behaves today where Max hasn't ruled; what is open for him is in

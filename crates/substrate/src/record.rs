@@ -85,11 +85,6 @@ pub enum What<S: Schema> {
 /// record it names is not folded. A decider includes a follower's unread
 /// record without folding it. A build that reads it folds it in its place
 /// the next time it opens the records.
-///
-/// **Existing harnesses.** A migration runs forward once, and an older
-/// build then refuses the database (Rails, Django); or a reader skips the
-/// fields it does not know and drops them when it writes the row back
-/// (protobuf).
 #[derive(Clone, Debug)]
 pub struct Unread {
     /// For a receipt: the record it includes.

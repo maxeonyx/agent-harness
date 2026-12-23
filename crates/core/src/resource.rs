@@ -44,23 +44,11 @@ use crate::outside::Thing;
 /// becomes a notice naming the sibling, and a write based on a stale read is
 /// refused); Max's edits during his turn; "your shell state is gone".
 ///
-/// **Existing harnesses.** OpenCode re-reads instructions and skills each
-/// step and appends the diff when one changed
-/// (`ref-opencode/packages/core/src/instruction-discovery.ts:139`); Codex
-/// diffs `AGENTS.md` and the skills catalogue as "world state"
-/// (`ref-codex/codex-rs/core/src/context/world_state/agents_md.rs:44`);
-/// Goose re-reads `AGENTS.md` into a fresh system prompt each request and
-/// says nothing (`ref-goose/crates/goose/src/agents/prompt_manager.rs:90`),
-/// the testimony's failure exactly; Oh My Pi caches instruction files until
-/// an explicit reset (`ref-oh-my-pi/packages/coding-agent/src/capability/fs.ts:10`),
-/// and rejects a stale edit only if the model echoes the hash it was shown
-/// (`ref-oh-my-pi/crates/pi-edit/src/modes/hashline/patcher.rs:434`).
+/// The harness records what each context observed, so neither the notice nor
+/// the stale-write refusal costs the model anything to carry; and one
+/// mechanism carries both "your copy is out of date" and "something happened
+/// you are listening for".
 ///
-/// **Different here.** None tracks a file a context read, a skill it loaded,
-/// or what a fork inherited. Here the harness records what each context
-/// observed, so neither the notice nor the stale-write refusal costs the
-/// model anything to carry; and one mechanism carries both "your copy is
-/// out of date" and "something happened you are listening for".
 /// Untagged, so a limb's key is written as it was before outside things
 /// were resources (`{limb, kind, name}`), and a thing as a [`Thing`]
 /// (`{source, kind, name}`).

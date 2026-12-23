@@ -36,14 +36,8 @@ use crate::message::Message;
 /// cache-expiry compaction, a standing task's event, a background result);
 /// "most other events only piggyback" (`context-and-agent-loop.md`).
 ///
-/// **Existing harnesses.** OpenCode by default, Pi and Goose put a message
-/// typed mid-turn into the next request after the current tool round
-/// (`ref-opencode/packages/core/src/session/prompt.ts:50`); Codex preempts
-/// the stream (`ref-codex/codex-rs/core/src/session/input_queue.rs:292`);
-/// Oh My Pi's steering message "skips remaining tools"
-/// (`ref-oh-my-pi/packages/agent/src/agent.ts:1384`), so typing there also
-/// cancels the rest of the round. Here a delivery waits for the round, and
-/// an interrupt is a separate act recorded on each call it stops.
+/// A delivery waits for the round to end; an interrupt is a separate act,
+/// recorded on each call it stops.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivery {
     pub id: DeliveryId,

@@ -61,16 +61,6 @@ use crate::state::{Mark, State};
 /// [`Mode`]; the throbber; restart (the life says what to redo); and Max's
 /// words never lost (a pending delivery stops a turn from completing the
 /// task, and survives a compaction).
-///
-/// **Existing harnesses.** OpenCode, Codex and Oh My Pi each keep a session
-/// or thread with a status the agent loop keeps current as it runs, and
-/// start a subagent as a child session from a fresh prompt by default (Oh
-/// My Pi: `ref-oh-my-pi/packages/coding-agent/src/prompts/system/subagent-user-prompt.md`;
-/// Codex can instead fork a filtered copy). Pi's `durable` package comes
-/// closest, with owned tasks and joins, but each task is a replaceable
-/// record with a per-kind checkpoint that must be migrated. None treats the
-/// mandate as data the harness can restate, and none folds status from
-/// history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,
@@ -495,13 +485,6 @@ struct Learned {
 /// A member's failure is one of the outcomes its parent reads, not an
 /// exception that cancels its siblings: an agent's failure is information
 /// the parent weighs (Trio's nurseries, without cancel-on-first-error).
-///
-/// **Existing harnesses.** OpenCode's `subagent` tool blocks by default, one
-/// level deep (`ref-opencode/packages/core/src/tool/plugin/subagent.ts:129`);
-/// Oh My Pi's `task` and Codex's `spawn_agent` return at once and deliver
-/// results later (`ref-oh-my-pi/packages/coding-agent/src/tools/settings.ts:892`);
-/// Goose's `delegate` cannot nest; Pi ships none. An asynchronous child can outlive
-/// the turn that started it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Scope {
     /// Max's own scope. It never closes: the tasks he starts live in it, and
@@ -827,9 +810,8 @@ pub enum Drain {
     /// way to redact a message the agent is already answering: stop, then
     /// edit ([`Move::Back`]).
     ///
-    /// **Existing harnesses.** Claude Code's Esc cuts the response and the
-    /// running tools and hands the prompt back; here background work and a
-    /// spawn's members run on, since they are work he still wants.
+    /// Background work and a spawn's members run on: they are work he still
+    /// wants.
     #[serde(rename = "Halt")]
     Stop,
     /// Max wants the words he sent and it has not read heard now, rather
@@ -1212,14 +1194,6 @@ pub enum Move {
     /// **Vision.** Max as a participant who "very, very frequently" changes
     /// his mind: edit and revert as in other chat apps, with nothing lost,
     /// since every version stays in the tree and he can move back to it.
-    ///
-    /// **Existing harnesses.** claude.ai keeps a reply's versions as
-    /// siblings and an edit as a new branch. Claude Code's rewind truncates
-    /// the conversation to before a message and offers to restore the files
-    /// its own edit tools changed; OpenCode's revert restores a git snapshot
-    /// of the worktree. Here the files stay as they are and the context is
-    /// told; restoring them is a separate act a workspace limb could offer
-    /// Max, so going back to keep the code or to drop it are both one act.
     Back {
         to: EntryId,
     },
@@ -1274,20 +1248,6 @@ pub enum Move {
 /// re-sent. "Compaction never destroys the transcript" (critique §3). The
 /// testimony's silent mutation: what the context embodied is kept through
 /// it, so notices and stale-write refusals still hold.
-///
-/// **Existing harnesses.** Oh My Pi, Pi and OpenCode compact by replacing
-/// the conversation with a summary of all of it plus a replayed tail
-/// (`ref-oh-my-pi/packages/coding-agent/src/session/session-context.ts:355`,
-/// `ref-opencode/packages/schema/src/session-message.ts:255`): each
-/// compaction summarises the last summary, the user's words survive only as
-/// the summariser retold them, and the cache starts cold.
-///
-/// **Bx.** Shared: a compaction is a record whose input is the old head and
-/// whose output is the new one, both named by hash; the replaced branch is
-/// never deleted, so it stays addressable; provenance is in the record
-/// ([`Compaction::renders`]), not in the bytes. Not shared: a summary is
-/// written by a model, so the mapping from old head to new is neither
-/// deterministic nor lossless, and is recorded rather than re-derivable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compaction {
     /// The task's own compaction call, settled, once the round that made it
