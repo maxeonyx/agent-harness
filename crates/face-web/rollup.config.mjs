@@ -10,7 +10,14 @@
 // chunks beside them, shared, named for their first module and never
 // hashed: the face hashes the whole build, and a watch build that rewrites
 // the same names leaves nothing stale behind. Every other file (styles, the
-// document's pieces, fonts) is copied as it is.
+// document's pieces, fonts) is copied.
+//
+// What a phone fetches is kept small and asked for early. A font keeps one URL
+// from build to build, named for its bytes. No comment is served, but a
+// licence's; each line keeps its number, so a stack frame reads as the module
+// rollup wrote. And the document names every module `main.js` imports, near or
+// far (`<!-- modules -->`), so the browser asks for all of them at once, not
+// for each as the one before it arrives.
 //
 // Svelte compiles `.svelte` components and `.svelte.js` modules, and any
 // warning it gives fails the build: a reactivity mistake it can see
@@ -26,10 +33,12 @@
 // dev server, its modules must stay one file each under their own names,
 // and a full reload is all the edit loop needs, so Vite would add a dev
 // server and hot reload to switch off and still need this configuration.
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import resolve from "@rollup/plugin-node-resolve";
+import { parse } from "acorn";
 import { compile, compileModule } from "svelte/compiler";
 
 const src = fileURLToPath(new URL("src/page/", import.meta.url));
@@ -65,13 +74,48 @@ function pageModules() {
   };
 }
 
-// Copies every file of the page that is not a module, watched in watch mode.
-function copied() {
+// Code without its comments, but a licence's; the lines stay.
+function uncommented(code) {
+  const comments = [];
+  parse(code, { ecmaVersion: "latest", sourceType: "module", onComment: comments });
+  let out = "", at = 0;
+  for (const { start, end, value } of comments) {
+    if (/^!|@license|@preserve/.test(value)) continue;
+    const before = code.slice(at, start);
+    out += code[end] === "\n" ? before.replace(/[ \t]+$/, "") : `${before} `;
+    out += value.replace(/[^\n]/g, "");
+    at = end;
+  }
+  return out + code.slice(at);
+}
+
+// Copies every file of the page that is not a module, watched in watch mode,
+// each font under the name the face serves from build to build
+// (`/page/files/`), which what names it is given.
+function served() {
   const others = files.filter((f) => !f.endsWith(".js") && !f.endsWith(".svelte"));
+  const read = (f) => readFileSync(join(src, f));
+  let fonts = new Map();
+  const named = (text) => text.replace(/font-[\w-]+\.woff2/g, (f) => {
+    if (!fonts.has(f)) throw new Error(`no font ${f} in src/page`);
+    return `../files/${fonts.get(f)}`;
+  });
   return {
-    name: "copied",
-    buildStart() { for (const f of others) this.addWatchFile(join(src, f)); },
-    generateBundle() { for (const f of others) this.emitFile({ type: "asset", fileName: f, source: readFileSync(join(src, f)) }); },
+    name: "served",
+    buildStart() {
+      for (const f of others) this.addWatchFile(join(src, f));
+      fonts = new Map(others.filter((f) => f.endsWith(".woff2")).map((f) => [f, f.replace(/\.woff2$/, `.${createHash("sha256").update(read(f)).digest("hex").slice(0, 16)}$&`)]));
+    },
+    renderChunk: (code) => ({ code: named(uncommented(code)), map: null }),
+    generateBundle(_, bundle) {
+      const modules = new Set(["main.js"]);
+      for (const m of modules) for (const i of bundle[m].imports) modules.add(i.replace(/^\.\//, ""));
+      const links = [...modules].map((m) => `<link rel="modulepreload" href="/page/{build}/${m}">`).join("\n");
+      for (const f of others) {
+        const source = f.endsWith(".woff2") ? read(f) : named(read(f).toString()).replace("<!-- modules -->", links);
+        this.emitFile({ type: "asset", fileName: fonts.get(f) ?? f, source });
+      }
+    },
   };
 }
 
@@ -83,7 +127,7 @@ const page = {
   input: Object.fromEntries(entries.map((f) => [f.slice(0, -3), join(src, f)])),
   preserveEntrySignatures: "strict",
   makeAbsoluteExternalsRelative: false,
-  plugins: [pageModules(), svelte(), resolve({ exportConditions: ["svelte", "browser", dev ? "development" : "production"] }), copied()],
+  plugins: [pageModules(), svelte(), resolve({ exportConditions: ["svelte", "browser", dev ? "development" : "production"] }), served()],
   output: {
     format: "es",
     // Each package in one chunk, named for it, so a page module's file

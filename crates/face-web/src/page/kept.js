@@ -59,6 +59,11 @@ export async function keptRows() {
   return at ? { as_of: at.as_of, keys, rows: values, ours: at.build === build } : null;
 }
 
+// The page's rows kept by its last open, asked for before the rest of its
+// modules run, which takes a phone most of a second; a worker needs none.
+export const rowsAtOpen = globalThis.document ? keptRows() : Promise.resolve(null);
+rowsAtOpen.catch(() => {}); // its reader (tab.js `boot`) says why
+
 // Keep what changed (`ToKeep` in harness-face-tab): `set` as `[key, row]`
 // strings, `gone` keys; with `fresh`, in place of everything kept.
 export async function keepRows({ as_of, fresh, set, gone }) {

@@ -5,7 +5,7 @@ import { wanted } from "./card.js";
 import { holding, restoreLocal } from "./compose.js";
 import { viewArrived } from "./main.js";
 import * as liveness from "./liveness.js";
-import { build, connection, done, keepRows, keptRows } from "./kept.js";
+import { build, connection, done, keepRows, rowsAtOpen } from "./kept.js";
 import { now, waker } from "./clock.js";
 import { count, measuresWasm, staged } from "./health.js";
 
@@ -51,8 +51,9 @@ function reloadIfIdle() {
 // a tab that links with `&deflate` its messages in binary frames.
 export let can = { dictation: false, checking: null, build: null, hold: false, focus: false, folds: false, trail: false, deflate: false };
 const wire = () => fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).then((c) => {
-  can = c;
   if (c.build && c.build !== build) { stale = true; reloadIfIdle(); }
+  if (JSON.stringify(c) === JSON.stringify(can)) return; // drawing an open card again lays out its whole log
+  can = c;
   render();
 });
 const wired = wire().catch(() => {});
@@ -432,8 +433,8 @@ export let tab = null;
 // build draws them at once if it kept them; rows an older build kept are
 // drawn only once the brain's answer arrives.
 export async function boot() {
-  const read = keptRows().catch((e) => { fail("reading the rows this device kept, so this open waits for all the brain's", e); return null; });
-  const [instance, rows] = await Promise.all([WebAssembly.instantiateStreaming(fetch(new URL("tab.wasm", import.meta.url))), read]);
+  const read = rowsAtOpen.catch((e) => { fail("reading the rows this device kept, so this open waits for all the brain's", e); return null; });
+  const [instance, rows] = await Promise.all([window.tabWasm, read]);
   wasm = instance.instance.exports;
   measuresWasm(() => wasm.memory.buffer.byteLength);
   let id = sessionStorage.getItem("replica");
@@ -444,8 +445,9 @@ export async function boot() {
   // hide: the first PR after `home` ran this build deletes this line.
   indexedDB.deleteDatabase("harness-kept");
   restoreLocal();
-  // Reading the kept rows was a long task: the map is drawn in the next.
-  if (tab.held && rows.ours) { await new Promise((ok) => setTimeout(ok)); viewArrived(); }
+  // Reading the kept rows was a long task: the map is drawn in the next,
+  // while the link is on its way.
+  if (tab.held && rows.ours) setTimeout(viewArrived);
   await wired;
   tab.connect();
   adoptOrphans();

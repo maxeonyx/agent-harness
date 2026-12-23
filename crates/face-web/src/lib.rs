@@ -126,11 +126,14 @@
 //! WebSockets (tungstenite, without its TLS).
 //!
 //! **One build per page.** The document (`/`) is never stored by a browser
-//! or a proxy. Everything it runs, the modules `page/*.js` and the tab's
-//! wasm, is served under its build, `/page/<build>/<name>`, and stored
+//! or a proxy. The modules it runs, `page/*.js`, are served under its
+//! build, `/page/<build>/<name>`, and stored
 //! forever: the build is a hash of the page's files and the wasm, so a
 //! change to any of them is a new path, and a module's relative imports all
-//! come from the build the document named. A build that is not the one
+//! come from the build the document named. The tab's wasm and the fonts,
+//! most of the bytes and seldom changed, are named for their own bytes
+//! instead, `/page/files/<name>`, so a device that has them keeps them from
+//! build to build. A build that is not the one
 //! served now is not found, so `/wiring` names the build served now, and a
 //! tab on another reloads onto it once that loses nothing (`page/tab.js`).
 //! Only what the browser itself holds an identity
@@ -197,6 +200,7 @@ mod view;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind, Write};
 use std::iter;
 use std::net::{TcpListener, TcpStream};
@@ -554,15 +558,6 @@ impl<S: Source> Face<S> {
         Ok(build(files.iter().map(|(n, b)| (*n, &**b))))
     }
 
-    /// What the page runs, by its name in a build: the tab's wasm, or one of
-    /// the page's files.
-    fn asset(&self, name: &str) -> io::Result<Cow<'static, [u8]>> {
-        if name == "tab.wasm" {
-            return Ok(Cow::Borrowed(TAB));
-        }
-        self.page_file(name)
-    }
-
     /// One of the page's files, by its name in `page/`: from disk, read now,
     /// if [`Wiring::page`] says where; otherwise as built in.
     fn page_file(&self, name: &str) -> io::Result<Cow<'static, [u8]>> {
@@ -615,7 +610,9 @@ impl<S: Source> Face<S> {
                     .iter()
                     .map(|name| self.page_text(name))
                     .collect::<io::Result<String>>()?;
-                Ok(document.replace("{build}", &build))
+                Ok(document
+                    .replace("{build}", &build)
+                    .replace("{wasm}", tab_name()))
             }) {
                 Ok(document) => http::respond(
                     &mut stream,
@@ -720,11 +717,15 @@ impl<S: Source> Face<S> {
                             return http::refuse(&mut stream, "500 Internal Server Error", &why);
                         }
                     };
-                    return match self.asset(name) {
-                        Ok(bytes) if build == now => {
-                            http::respond(&mut stream, kind, &bytes, Body::Page)
-                        }
-                        _ => http::not_found(&mut stream),
+                    let file = match build {
+                        "files" if name == tab_name() => Ok(Cow::Borrowed(TAB)),
+                        "files" if kind != JS => self.page_file(name),
+                        _ if build == now => self.page_file(name),
+                        _ => return http::not_found(&mut stream),
+                    };
+                    return match file {
+                        Ok(bytes) => http::respond(&mut stream, kind, &bytes, Body::Page),
+                        Err(_) => http::not_found(&mut stream),
                     };
                 }
                 if let Some(task) = path.strip_prefix("/find/") {
@@ -1642,7 +1643,8 @@ fn now() -> Timestamp {
 /// `build.rs` lists them. A debug build has none. [`Wiring::page`] reads them from disk instead.
 const PAGE: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/page.rs"));
 /// The page's document and its style sheet, joined from these files in this
-/// order, with `{build}` in them the build they make. Its script is the
+/// order, with `{build}` in them the build they make and `{wasm}` the tab's
+/// name ([`tab_name`]). Its script is the
 /// modules `page/*.js`, served at `/page/<build>/<name>`: `main.js` starts
 /// the page, and each module imports what it uses from the others, so a name
 /// lives in one module and says where.
@@ -1665,17 +1667,22 @@ const JS: &str = "text/javascript; charset=utf-8";
 /// The build a page's files make, by name, with the tab's wasm: 16 hex
 /// digits that change with any of them.
 fn build<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
+    hashed((files.collect::<Vec<_>>(), TAB))
+}
+
+fn hashed(it: impl Hash) -> String {
     let mut hasher = DefaultHasher::new();
-    for (name, bytes) in files {
-        (name, bytes).hash(&mut hasher);
-    }
-    TAB.hash(&mut hasher);
+    it.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
 /// The tab, as the page runs it.
 const TAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tab.wasm"));
+/// Its name under `/page/files/`, which changes with its bytes.
+fn tab_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| format!("tab.{}.wasm", hashed(TAB)))
+}
 /// The face's icon, for its web app manifest (`page/manifest.webmanifest`).
 const ICON: &[u8] = include_bytes!("icon.png");
 
