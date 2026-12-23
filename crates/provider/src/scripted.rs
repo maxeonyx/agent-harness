@@ -104,6 +104,20 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
     if let Some(why) = refusal(&request) {
         return refused_by_contract(&why);
     }
+    // Asked for no answer, only to read what is cached: that is all of it.
+    if request["max_tokens"] == 0 {
+        let usage = json!({
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_input_tokens": body.len().div_ceil(4),
+        });
+        let said = json!({ "content": [], "stop_reason": "max_tokens", "usage": usage });
+        return Response {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Body::Local(Box::new(Cursor::new(said.to_string().into_bytes()))),
+        };
+    }
     let messages = request["messages"].as_array().cloned().unwrap_or_default();
     let asked = {
         let mut hasher = DefaultHasher::new();

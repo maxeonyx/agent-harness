@@ -14,7 +14,8 @@ use harness_runtime::{Cancel, Cancelled};
 use crate::content::refused;
 use crate::contract::overflows;
 use crate::login::{Login, Token};
-use crate::response::Assembly;
+use crate::request::For;
+use crate::response::{Assembly, usage};
 use crate::scripted::{self, SCRIPTED, scripted};
 use crate::{Error, Model, TrustError, request};
 use harness_http::Response;
@@ -224,7 +225,7 @@ impl Client {
         mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
         cancel: &Cancel,
     ) -> Result<Counted, Error> {
-        let body = || request::body(call, base, false, &mut value);
+        let body = || request::body(call, base, false, For::Answer, &mut value);
         let ask = |body: &[u8]| {
             let mut body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body)
                 .map_err(|e| Error::Request(request::RequestError(e.to_string())))?;
@@ -310,7 +311,7 @@ impl Client {
     ) -> Result<Finished, Error> {
         let model = request::model(call, base);
         let changes = model.is_some_and(request::takes_effort_changes);
-        let body = || request::body(call, base, changes, &mut value);
+        let body = || request::body(call, base, changes, For::Answer, &mut value);
         let local = model == Some(SCRIPTED);
         let ask = |body: &[u8]| self.respond(body, local, cancel, &mut on);
         without_refused(body, ask, |finished| match &finished.ending {
@@ -321,6 +322,32 @@ impl Client {
             } => Some(message),
             _ => None,
         })
+    }
+
+    /// Sends `call` as [`Client::send`] sent it, for no answer
+    /// ([`For::Cache`]): what that used. `Err` says why it was not read.
+    pub fn refresh(
+        &self,
+        call: &ModelCall,
+        base: &[(EntryId, &Entry)],
+        value: impl FnMut(ValueId) -> Option<Vec<u8>>,
+        cancel: &Cancel,
+    ) -> Result<Usage, String> {
+        let model = request::model(call, base);
+        let changes = model.is_some_and(request::takes_effort_changes);
+        let body = request::body(call, base, changes, For::Cache, value).map_err(|e| e.0)?;
+        let mut response = match model == Some(SCRIPTED) {
+            true => scripted::respond(&body, cancel, &self.seen),
+            false => (self.exchange("POST", PATH, &body, cancel)).map_err(|e| e.to_string())?,
+        };
+        let mut text = String::new();
+        (response.body.read_to_string(&mut text)).map_err(|e| e.to_string())?;
+        if response.status != 200 {
+            return Err(format!("{}: {:.200}", response.status, message(&text)));
+        }
+        let said: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("its answer is not JSON: {e}"))?;
+        (said["usage"].as_object().map(usage)).ok_or("its answer says no usage".into())
     }
 
     /// Sends `body`, to the scripted model if `local`, and reads its response.

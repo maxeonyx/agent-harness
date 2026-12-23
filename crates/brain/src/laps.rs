@@ -79,6 +79,7 @@ pub fn event(event: &Event) -> &'static str {
         Event::FirstByte(_) => "hearing a request begin",
         Event::Finished(..) => "hearing a request end",
         Event::Usage(..) => "hearing the plan's usage",
+        Event::Refreshed(..) => "hearing a context is kept cached",
         Event::Signal(_) => "hearing a signal",
         Event::Roles(_) => "hearing the role files",
         Event::Tab(_) => "hearing a tab",

@@ -2,7 +2,7 @@
 //! repeat.
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ use harness_core::limb::{
 };
 use harness_core::live::Live;
 use harness_core::message;
-use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Window};
+use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Usage, Window};
 use harness_core::role::Tuning;
 use harness_core::schema::{self, Record};
 use harness_core::state::{State, TailRows, Todo};
@@ -79,6 +79,9 @@ pub enum Event {
     /// A reading of the plan's usage, for Max's call, or for the brain's
     /// own while the account's limit holds.
     Usage(Option<CallId>, Result<BTreeMap<String, Window>, String>),
+    /// What sending a waiting agent's last request again used, or why it
+    /// failed ([`crate::warming`]).
+    Refreshed(ModelCallId, Result<Usage, String>),
     /// A signal asking the brain's process to stop.
     Signal(libc::c_int),
     /// The role files as they read now, or why they cannot be read.
@@ -165,6 +168,8 @@ pub struct Brain {
     pub(crate) programs: HashMap<CallId, programs::Running>,
     /// The fetches and web searches running here, by the call that asked.
     pub(crate) fetches: HashMap<CallId, crate::fetches::Running>,
+    /// The requests sent again of those due it now ([`crate::warming`]).
+    pub(crate) warming: BTreeSet<ModelCallId>,
     /// The look-ups running here.
     pub(crate) looks: HashSet<CallId>,
     /// The step of the loop under way.
@@ -326,6 +331,7 @@ impl Brain {
             inbox,
             programs: HashMap::new(),
             fetches: HashMap::new(),
+            warming: BTreeSet::new(),
             looks: HashSet::new(),
             laps: Laps::begin(),
             feed,
@@ -411,6 +417,7 @@ impl Brain {
             self.run_fetches();
             self.wake();
             self.check_limit();
+            self.keep_warm();
             // Its last seed, or none, is decided once it has drained.
             if self.state().shutdown().is_none() {
                 self.seeding.tend(&self.decider);
@@ -1368,6 +1375,9 @@ impl Brain {
     // Calls.
 
     fn dispatch(&mut self, id: CallId) -> Acted {
+        if meta::unmet(self.state(), &|v| self.value(v), id) {
+            return self.fail_call(id, meta::UNMET);
+        }
         let record = self.state().call(id).expect("a call to dispatch");
         let call = record.call.clone();
         let Some(limb) = record.limb else {
@@ -2400,6 +2410,7 @@ you as a message when it settles. {finish}"
             Event::Usage(None, reading) => {
                 let _ = self.read(None, reading);
             }
+            Event::Refreshed(request, used) => self.refreshed(request, used),
             Event::Program(run, said) => self.program_said(run, said),
             Event::Looked(call, looked) => {
                 self.attempt(Todo::Settle(call), |brain| brain.looked(call, looked));
@@ -2552,7 +2563,7 @@ you as a message when it settles. {finish}"
         }
     }
 
-    fn elapsed(&self) -> f64 {
+    pub(crate) fn elapsed(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
 

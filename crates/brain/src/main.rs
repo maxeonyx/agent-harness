@@ -222,6 +222,7 @@ mod process;
 mod programs;
 mod roles;
 mod seeding;
+mod warming;
 
 use std::io::{ErrorKind, Read};
 use std::net::TcpListener;

@@ -371,6 +371,9 @@ pub struct ModelCallRecord {
     pub sent: Mark,
     pub first_byte: Option<Mark>,
     pub ended: Option<Ended>,
+    /// When the provider last read its prefix again to keep it cached
+    /// ([`ModelCallEvent::Refreshed`]).
+    pub refreshed: Option<Mark>,
     /// The entry its response is, for a request that responded.
     pub response: Option<EntryId>,
     /// The calls of its response's tool uses, in order.
@@ -2123,6 +2126,7 @@ impl State {
                         sent: mark,
                         first_byte: None,
                         ended: None,
+                        refreshed: None,
                         response: None,
                         calls: Vec::new(),
                     },
@@ -2134,6 +2138,10 @@ impl State {
                     return Err(Rejected::Finished);
                 }
                 sent.first_byte.get_or_insert(mark);
+            }
+            ModelCallEvent::Refreshed { usage: _ } => {
+                let sent = self.model_calls.get_mut(&id).ok_or(Rejected::Unknown)?;
+                sent.refreshed = Some(mark);
             }
             ModelCallEvent::Ended {
                 ending,
@@ -2347,6 +2355,9 @@ impl State {
     /// stopping ([`Todo::Settle`]). An unread outcome comes after it, in the
     /// next request, as it would have without a wait.
     ///
+    /// A wait on nothing but work its owner has stopped is that work's
+    /// `stop`, which only that work's end, words, or its own time ends.
+    ///
     /// A program's wait is due only when what it waits on holds, or its run
     /// is stopped.
     fn wait_due(&self, call: CallId, wait: &Wait) -> bool {
@@ -2360,8 +2371,15 @@ impl State {
         self.wait_holds(call, wait)
             || task.drain().is_some()
             || self.spoken_to(task, None).is_some()
-            || !task.unread_landed().is_empty()
-            || wait.on.iter().any(|c| !self.listening(*c).is_empty())
+            || !self.stops(wait)
+                && (!task.unread_landed().is_empty()
+                    || wait.on.iter().any(|c| !self.listening(*c).is_empty()))
+    }
+
+    /// Whether all that `wait` is on is work its owner has stopped.
+    fn stops(&self, wait: &Wait) -> bool {
+        !wait.on.is_empty()
+            && (wait.on.iter()).all(|c| self.calls.get(c).is_some_and(|r| r.abandoned))
     }
 
     /// Whether what the wait `call` is on has come as it asks. A wait naming
@@ -3603,7 +3621,11 @@ impl State {
 
     /// The task's last model call to end.
     pub fn last_request(&self, task: TaskId) -> Option<&ModelCallRecord> {
-        self.model_calls.get(self.open.last_turn.get(&task)?)
+        self.model_calls.get(&self.last_requested(task)?)
+    }
+
+    pub fn last_requested(&self, task: TaskId) -> Option<ModelCallId> {
+        self.open.last_turn.get(&task).copied()
     }
 
     /// How the task's last model call to end, ended.
@@ -3979,14 +4001,20 @@ impl State {
     }
 
     /// Whether a call waits for an earlier one of its response: a [`RUN`] or
-    /// a [`PRESENT`] for every one before it, and any call for a [`RUN`]
-    /// before it, since a program may do anything the calls around it do. One
+    /// a [`PRESENT`] for every one before it, any call for a [`RUN`] before
+    /// it, since a program may do anything the calls around it do, and any
+    /// for a wait before it ([`CallRecord::waits`]), since what is written
+    /// after a wait is for once it is over. A wait for words alone holds
+    /// nothing up: what follows it may be all that would ever end it. One
     /// moved to the background holds up only those moved there with it, so
     /// their order stands when Max's words move a round out.
     fn behind(&self, id: CallId, record: &CallRecord) -> bool {
         let whole = [RUN, PRESENT].contains(&record.call.tool.as_str());
         (self.earlier(id))
-            .filter(|(_, c)| whole || c.call.tool == RUN)
+            .filter(|(_, c)| {
+                let waits = (c.waits.as_ref()).is_some_and(|w| w.timed || !w.on.is_empty());
+                whole || waits || c.call.tool == RUN
+            })
             .any(|(_, c)| {
                 c.settled.is_none()
                     && (c.backgrounded.is_none() || c.moved_at() == record.moved_at())
@@ -3994,7 +4022,7 @@ impl State {
     }
 
     /// The calls written before `id` in its response, in order.
-    fn earlier(&self, id: CallId) -> impl Iterator<Item = (CallId, &CallRecord)> {
+    pub fn earlier(&self, id: CallId) -> impl Iterator<Item = (CallId, &CallRecord)> {
         (self.open.made_in.get(&id))
             .and_then(|m| self.model_calls.get(m))
             .into_iter()

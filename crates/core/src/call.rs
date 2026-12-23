@@ -341,7 +341,8 @@ pub struct Wait {
     /// or a message ([`crate::message::Message`]). Any wait also ends at
     /// once while an outcome its task hasn't read is there (one
     /// [`crate::task::Input::Background`] or [`crate::task::Input::Late`]),
-    /// which comes after it.
+    /// which comes after it, unless all it is on has been stopped: that is
+    /// the `stop` that did so, which says how it ended.
     pub on: Vec<CallId>,
     pub until: Until,
     /// It also ends at a time of its own, so no one it waits to hear from

@@ -58,6 +58,17 @@ pub(crate) fn changes_effort(body: &[u8]) -> bool {
     body.windows(SYSTEM.len()).any(|w| w == SYSTEM)
 }
 
+/// What a request is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum For {
+    /// The model's response, as it streams.
+    Answer,
+    /// Nothing but having the provider read what it has cached of the
+    /// context, which keeps it for as long again ([`CACHED_FOR_MS`]). With a
+    /// limit of no output it answers at once, whole, and never streams.
+    Cache,
+}
+
 /// Why a request could not be built. Nothing was sent.
 #[derive(Debug)]
 pub struct RequestError(pub String);
@@ -79,8 +90,9 @@ pub fn model<'a>(call: &'a ModelCall, base: &[(EntryId, &'a Entry)]) -> Option<&
 /// (its appends' contents and its params) that are not committed yet.
 ///
 /// The body is the root's model, tools and system, the messages of `base`
-/// and then `call.appends`, `"stream": true` (this client only streams),
-/// and the members of `call.params`. A breakpoint
+/// and then `call.appends`, `"stream": true` for an answer (this client only
+/// streams one), and the members of `call.params`, with no output asked for
+/// where it is only [`For::Cache`]. A breakpoint
 /// adds `cache_control` to the last block of the entry it names that takes
 /// one (the last `system` block, for a root): a thinking block takes none, so
 /// a message with only those is marked at the entry before it, which caches
@@ -100,6 +112,7 @@ pub fn body(
     call: &ModelCall,
     base: &[(EntryId, &Entry)],
     changes: bool,
+    purpose: For,
     mut value: impl FnMut(ValueId) -> Option<Vec<u8>>,
 ) -> Result<Vec<u8>, RequestError> {
     let Some(&(root_id, Entry::Root(root))) = base.first() else {
@@ -165,6 +178,12 @@ pub fn body(
     {
         params = crate::with_effort(&params, *effort)
             .ok_or(RequestError("params are not a JSON object".into()))?;
+    }
+    if purpose == For::Cache {
+        let mut asked: serde_json::Map<String, Value> = serde_json::from_slice(&params)
+            .map_err(|e| RequestError(format!("params are not a JSON object: {e}")))?;
+        asked.insert("max_tokens".into(), 0.into());
+        params = Value::Object(asked).to_string().into_bytes();
     }
     let params = members(&params)?;
 
@@ -253,7 +272,10 @@ pub fn body(
         wire.extend(here.map(|(_, effort)| effort_change(*effort).to_string().into()));
     }
     out.extend_from_slice(&wire.join(&b','));
-    out.extend_from_slice(b"],\"stream\":true");
+    out.push(b']');
+    if purpose == For::Answer {
+        out.extend_from_slice(b",\"stream\":true");
+    }
     if !params.is_empty() {
         out.push(b',');
         out.extend_from_slice(params);

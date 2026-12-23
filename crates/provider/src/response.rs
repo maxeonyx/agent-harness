@@ -117,23 +117,26 @@ impl Assembly {
     }
 
     pub(crate) fn usage(&self) -> Option<Usage> {
-        let usage = self.usage.as_ref()?;
-        let n = |v: Option<&Value>| v.and_then(Value::as_u64).unwrap_or(0);
-        let creation = usage.get("cache_creation");
-        let (short, long) = match creation {
-            Some(c) => (
-                n(c.get("ephemeral_5m_input_tokens")),
-                n(c.get("ephemeral_1h_input_tokens")),
-            ),
-            None => (n(usage.get("cache_creation_input_tokens")), 0),
-        };
-        Some(Usage {
-            input: n(usage.get("input_tokens")),
-            cache_read: n(usage.get("cache_read_input_tokens")),
-            cache_write_short: short,
-            cache_write_long: long,
-            output: n(usage.get("output_tokens")),
-        })
+        self.usage.as_ref().map(usage)
+    }
+}
+
+/// What a response's `usage` says it used.
+pub(crate) fn usage(said: &Map<String, Value>) -> Usage {
+    let n = |v: Option<&Value>| v.and_then(Value::as_u64).unwrap_or(0);
+    let (short, long) = match said.get("cache_creation") {
+        Some(c) => (
+            n(c.get("ephemeral_5m_input_tokens")),
+            n(c.get("ephemeral_1h_input_tokens")),
+        ),
+        None => (n(said.get("cache_creation_input_tokens")), 0),
+    };
+    Usage {
+        input: n(said.get("input_tokens")),
+        cache_read: n(said.get("cache_read_input_tokens")),
+        cache_write_short: short,
+        cache_write_long: long,
+        output: n(said.get("output_tokens")),
     }
 }
 

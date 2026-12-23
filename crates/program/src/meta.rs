@@ -86,7 +86,9 @@ pub fn set(limb: LimbId, roles: &[&Role], dir: bool, facing: bool) -> ToolSet {
 has finished. So no call sees another's result from the same response: a call that needs one goes in your next \
 response. Calls to your workspace or your browser are the exception: each starts once the calls you wrote before it \
 to the same place have ended, so you can write a file and commit it in one response. So is `run`: it starts once \
-every call before it has ended, and the calls after it wait for it.\n\n\
+every call before it has ended, and the calls after it wait for it. The calls after a `wait` wait for it too, and are \
+not run if it ended without what it was for. They do run when the work it waited for has failed, so put what needs it \
+to succeed in one `run` with the `wait`, and look at `ok` there.\n\n\
 You can start other agents with `spawn`. One call starts a scope: a list of tasks that run at the same time, \
 and its result is each one's result (its last message), once every one of them has finished. Your other calls in \
 the same response run alongside it, and their results wait with its. While they run you wait, so put everything \
@@ -226,7 +228,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         "input_schema": {
             "type": "object",
             "properties": {
-                "on": { "type": "array", "items": { "type": "string" }, "description": "The work's names, or their labels (`call:…`), work you start in the same response included. Default: whatever you have running." },
+                "on": { "type": "array", "items": { "type": "string" }, "description": "The work's names, or their labels (`call:…`), work you started before it in the same response included. Default: whatever you have running." },
                 "all": { "type": "boolean", "description": "Until all of it has landed, not the first." },
                 "after": { "type": "string", "description": "No longer than this: `45s`, `90m`, `2h30m`, `1d`." },
                 "until": { "type": "string", "description": "No later than this time, with its offset from UTC: `2026-12-18T15:00+13:00`." }
@@ -1027,6 +1029,29 @@ pub fn stopped(state: &State, values: Values, call: CallId) -> Bytes {
         Some(target) => blocks(&crate::render::activity(state, values, *target)),
         None => blocks(&[text(STOPPING)]),
     }
+}
+
+/// What a call says that an unmet `wait` kept from running ([`unmet`]).
+pub const UNMET: &str = "Not run: the `wait` before it ended without what it was for. Make this call again if you still want it.";
+
+/// Whether a `wait` written before `call` in its response ended without what
+/// it was for, so `call`, which was to come after that, does not run.
+pub fn unmet(state: &State, values: Values, call: CallId) -> bool {
+    (state.earlier(call))
+        .filter(|(_, record)| record.call.tool == WAIT)
+        .filter_map(|(id, record)| Some((id, record, record.settled.as_ref()?)))
+        .any(|(id, record, settled)| {
+            let Some(wait) = &record.waits else {
+                // What it named had landed before it began, or it failed.
+                return !matches!(settled.outcome, CallOutcome::Completed(_));
+            };
+            let input = values(record.call.input);
+            let named = serde_json::from_slice::<Value>(&input)
+                .is_ok_and(|v| v["on"].as_array().is_some_and(|on| !on.is_empty()));
+            let time = wait_ends(&input, record.made.at).ok().flatten();
+            let came = time.is_some_and(|at| at <= settled.at.at);
+            !(state.wait_holds(id, wait) || came && !named)
+        })
 }
 
 /// What a program's `wait` for `owner` waits for.

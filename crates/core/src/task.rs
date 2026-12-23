@@ -1968,6 +1968,8 @@ impl Task {
                     }
                 }
             }
+            // The provider's cache is no part of a task.
+            ModelCallEvent::Refreshed { .. } => {}
         }
         Ok(())
     }

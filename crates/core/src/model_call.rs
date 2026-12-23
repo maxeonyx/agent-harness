@@ -14,10 +14,10 @@ use crate::role::Effort;
 /// [appended](ModelCall::appends), whose last is its [head](ModelCall::head)),
 /// what those messages were rendered from ([`ModelCall::renders`]), where it
 /// asked the provider to cache, when the response began and ended, how it
-/// ended, and what the provider reported. Every turn and retry is one. A keep-alive (a request that only refreshes a prefix's
-/// lifetime and moves no task) is a new kind of request when the brain's
-/// policy first sends one; it will need a purpose here and a fold rule that
-/// lets its base trail its task's head.
+/// ended, and what the provider reported. Every turn and retry is one. A
+/// request that only keeps a prefix cached adds no context and moves no
+/// task, so it is not one: it is a fact of the request it repeats
+/// ([`ModelCallEvent::Refreshed`]).
 ///
 /// A request names its base and carries its new messages, so its head is
 /// computed, never stated: it cannot claim a context that does not grow
@@ -176,13 +176,18 @@ pub enum ModelCallEvent {
         usage: Option<Usage>,
         quota: Option<Quota>,
     },
+    /// Its prefix was sent again, for no answer, so that the provider keeps
+    /// it cached while the task waits on work of its own: what that used.
+    /// A build from before 24 Dec 2026 (NZDT) keeps this as
+    /// [`crate::fact::Fact::Unknown`].
+    Refreshed { usage: Usage },
 }
 
 impl ModelCallEvent {
     pub(crate) fn values(&self, out: &mut Vec<ValueId>) {
         match self {
             ModelCallEvent::Sent(call) => call.values(out),
-            ModelCallEvent::FirstByte => {}
+            ModelCallEvent::FirstByte | ModelCallEvent::Refreshed { usage: _ } => {}
             ModelCallEvent::Ended {
                 ending,
                 usage: _,

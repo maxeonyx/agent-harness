@@ -39,4 +39,5 @@ pub mod render;
 pub mod run;
 pub mod settings;
 pub mod shown;
+pub mod warm;
 pub mod web;

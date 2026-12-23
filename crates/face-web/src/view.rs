@@ -19,7 +19,7 @@ use harness_core::model_call::{Ending, ModelCallEvent, Window};
 use harness_core::outside::Outcome as Swept;
 use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
-use harness_core::state::{Ended, State, Waiting};
+use harness_core::state::{Ended, ModelCallRecord, State, Waiting};
 use harness_core::task::{
     Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Phase, Scope, Task, TaskEvent,
 };
@@ -72,11 +72,12 @@ fn plain(mandate: &str) -> String {
 /// The model and effort a task's next request runs at, and while its cache
 /// is warm, until when and how many tokens a change would reread without it:
 /// one of model, and one of effort unless it `keeps` the cache.
-fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
-    let warm = last.and_then(|ended| {
+fn tuning(value: Text, t: &Task, role: &Role, last: Option<&ModelCallRecord>) -> Value {
+    let warm = last.and_then(|last| {
+        let ended = last.ended.as_ref()?;
         let u = ended.usage?;
         Some(json!({
-            "until": ended.at.at.0 + harness_provider::request::CACHED_FOR_MS,
+            "until": last.refreshed.unwrap_or(ended.at).at.0 + harness_provider::request::CACHED_FOR_MS,
             "tokens": u.context(),
         }))
     });
@@ -396,7 +397,7 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
         "ended": last.map(|e| e.at.seq.n),
         "role": state.role(t.role).map(|r| r.name.clone()),
         "window": state.role(t.role).map(|r| harness_provider::context_window(t.tuning.model(r))),
-        "tuning": state.role(t.role).map(|r| tuning(value, t, r, last)),
+        "tuning": state.role(t.role).map(|r| tuning(value, t, r, state.last_request(t.id))),
         "workdir": state.workdir(t).map(|w| w.dir),
         // Whether Max has paused it, and on which task: itself or an
         // ancestor.
@@ -859,6 +860,11 @@ pub fn describe(state: &State, fact: &Fact) -> String {
             match event {
                 ModelCallEvent::Sent(_) => format!("{task}: request sent"),
                 ModelCallEvent::FirstByte => format!("{task}: first byte"),
+                ModelCallEvent::Refreshed { usage: u } => format!(
+                    "{task}: context kept cached while it waits ({} read, {} written)",
+                    u.cache_read,
+                    u.cache_write_short + u.cache_write_long
+                ),
                 ModelCallEvent::Ended { ending, usage, .. } => {
                     let tokens = usage.map_or(String::new(), |u| {
                         format!(
