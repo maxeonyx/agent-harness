@@ -186,7 +186,7 @@ async function followLive(s, t, head) {
     }
     of.head = head;
     of.hi = got.length;
-    if (got.entries.length) stick(() => appendLive(s, of, got.entries, t));
+    if (got.entries.length) stick(() => replaceStreamed(s, () => appendLive(s, of, got.entries, t)));
     if (got.at + got.entries.length >= got.length) return true;
   }
 }
@@ -406,9 +406,10 @@ export async function renderLog(t) {
     if (!ok) { s.seen = undefined; return; }
     if (moved) s.head = head;
   }
-  // A row that changes while the chat is first read is drawn after it: the
-  // log opens at its end once, with the chat in it.
-  if (!s.live) await s.following;
+  // A row that changes while the chat is read is drawn after it: the log
+  // opens at its end once, with the chat in it, and a reply that streamed
+  // stays until its entry is there to take its place.
+  await s.following;
   if (s.held) await s.held;
   if (logState !== s || s.seen !== seen) return;
   stick(() => {
@@ -1430,7 +1431,7 @@ function renderTail(s, t) {
   logEl.classList.toggle("unversionable", unmovable(t) !== null);
   showCalls(s, t);
   const { pending } = detailOf(t.id);
-  drawCuts(s, t);
+  replaceStreamed(s, () => drawCuts(s, t));
   const parts = [];
   if (t.waiting?.kind === "model") { const holder = followModel(s, t.waiting.call); parts.push([`model ${t.waiting.call}`, () => holder]); }
   else stopModel(s);
@@ -1454,6 +1455,36 @@ function renderTail(s, t) {
   const o = t.outcome;
   if (o?.kind === "failed") parts.push([`failed ${o.reason}`, () => el("div", "entry card ended", `Failed: ${o.reason}`)]);
   reconcile(s.tail, parts);
+}
+// Entries added (`append`), a reply that streamed or that a
+// Stop cut among them in place of its live text, at once: the browser would keep his view on the live text as
+// the entry came in above it, and at the log's end as that went. His view
+// stays on the words it was on, and so does his selection.
+function replaceStreamed(s, append) {
+  const live = s.model?.holder, last = [...logEl.querySelectorAll(".prose.entry")].at(-1);
+  const top = scrollEl.getBoundingClientRect().top, y = live?.isConnected && live.getBoundingClientRect().top;
+  append();
+  if (typeof y !== "number") return;
+  const entry = [...logEl.querySelectorAll(".prose.entry")].findLast((p) => !live.contains(p));
+  if (!entry || entry === last) return;
+  reselect(live, entry);
+  live.remove();
+  if (y < top) scrollEl.scrollTop += (entry.getBoundingClientRect().top - y) / shrunk();
+}
+// What he has selected in `from`, selected in `entry`, where that reads the same.
+function reselect(from, entry) {
+  const sel = getSelection();
+  if (sel.isCollapsed || !from.contains(sel.anchorNode) || !from.contains(sel.focusNode)) return;
+  const upTo = (node, offset) => { const r = new Range(); r.setStart(from, 0); r.setEnd(node, offset); return r.toString(); };
+  const a = upTo(sel.anchorNode, sel.anchorOffset), b = upTo(sel.focusNode, sel.focusOffset), said = a.length > b.length ? a : b;
+  if (!entry.textContent.startsWith(said)) return;
+  const place = (n) => {
+    const walk = document.createTreeWalker(entry, NodeFilter.SHOW_TEXT);
+    let t = /** @type {Text} */ (walk.nextNode());
+    while (t.length < n) { n -= t.length; t = /** @type {Text} */ (walk.nextNode()); }
+    return /** @type {[Node, number]} */ ([t, n]);
+  };
+  sel.setBaseAndExtent(...place(a.length), ...place(b.length));
 }
 
 // The round's calls on their rows, a row drawn again included: one running
