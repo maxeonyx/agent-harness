@@ -1,5 +1,5 @@
 // One headless browser over the DevTools protocol, and what the app-perf
-// demos read off its main thread. Shared by measure.mjs and deltas.mjs.
+// demos read off its main thread.
 import fs from "node:fs";
 import net from "node:net";
 import { connect, evaluate, start } from "../../dev/chromium.mjs";

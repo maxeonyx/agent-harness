@@ -137,9 +137,8 @@
 //                          every message from the brain (0), and when its
 //                          first node was in the document after the
 //                          navigation began, reported (reload-first-node:
-//                          load moves it; a warm open's map on a phone is
-//                          app-perf deltas' `open-map`, 300 ms); the rows the
-//                          brain's answer then sets, reported
+//                          load moves it); the rows the brain's answer
+//                          then sets, reported
 //                          (reload-answer-rows: what the kept rows lacked);
 //                          of those, the rows it set to what the tab held
 //                          as it reloaded, which the page had not kept

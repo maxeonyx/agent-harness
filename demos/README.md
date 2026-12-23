@@ -104,7 +104,7 @@ Those marked † read the `home` brain, which has to be running on this machine.
 | soak (`node demos/soak/soak.mjs [--quick]`, `--long`, `--tab`) | the page under a day's work, held to budgets | 13 min quick |
 | page-hitches | what made a page hitch, read from the brain's log | 30 s |
 | app-perf (`node demos/app-perf/measure.mjs`) † | where the time goes when Max opens the app and taps around | 2 min a profile |
-| app-perf deltas (`node demos/app-perf/deltas.mjs`) † | a page patched by each update equals one opened fresh, and what each costs | 10 min |
+| app-perf deltas (`node demos/app-perf/deltas.mjs`) † | a page patched by each update equals one opened fresh, a page's rows outlive its closing and a new build, and what the updates weigh | 5 min |
 | app-perf blobs (`node demos/app-perf/blobs.mjs`) | what the blobs cost, and that they look the same | 2 min |
 | app-perf pips (`node demos/app-perf/pips.mjs`) | a blob's compaction dots stay on its outline | 1 min |
 

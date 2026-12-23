@@ -63,7 +63,7 @@ Each version is a moment in Max's day, with what is left of it, by the task that
   - Opening a card on a task whose sheet Max hasn't seen may land at the live end rather than the sheet, since the landing (`land`, `stick` in `log.js`) runs before the `detail:` row says the sheet is there (unconfirmed).
 - **T13, hiding writes nothing.** Left:
   - Two tabs on one device keep into one store, so the map drawn before the brain's answer may show the other tab's rows.
-  - Nothing asserts that a reload draws at once against a time: the soak reports `reload-first-node`, and app-perf deltas' `open` needs a recorded stream from a brain carrying real work.
+  - Nothing asserts that a reload draws at once against a time: the soak reports `reload-first-node`.
   - `apply` in `tab.js` sizes the frames' buffer at 3 bytes a UTF-16 unit, so a cold open's View grows the wasm's memory to three times its size.
 - **T15, faults on the link** (`demos/soak/faults.mjs`). Left:
   - Nothing checks that words or a Stop sent across a cut or a sleep arrive exactly once. Each fault runs once and alone.
