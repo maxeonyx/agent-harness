@@ -450,7 +450,7 @@ impl State {
             .sum::<usize>();
         let only_here = (words.spoken.keys())
             .filter(|id| words.script(**id).is_none())
-            .filter(|id| (words.judged.get(id)).is_none_or(|(_, w)| w.who != Who::Max))
+            .filter(|id| (words.judged.get(*id)).is_none_or(|(_, w)| w.who != Who::Max))
             .count();
         found + only_here
     }
@@ -465,7 +465,7 @@ impl State {
     pub fn held_out(&self) -> Vec<Held> {
         let words = &self.outside.words;
         let mut held: Vec<Held> = (words.held.iter())
-            .filter(|(id, _)| !words.spoken.contains_key(id))
+            .filter(|(id, _)| !words.spoken.contains_key(*id))
             .filter_map(|(id, since)| {
                 let (_, whose) = words.judged.get(id)?;
                 Some(Held {

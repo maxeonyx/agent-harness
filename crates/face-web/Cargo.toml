@@ -12,7 +12,7 @@ harness-face-tab = { path = "../face-tab" }
 harness-substrate = { path = "../substrate" }
 harness-provider = { path = "../provider" }
 harness-program = { path = "../program" }
-imbl = { version = "6", features = ["serde"] }
+imbl = { version = "7.1", features = ["serde"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

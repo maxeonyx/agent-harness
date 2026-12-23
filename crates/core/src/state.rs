@@ -3761,7 +3761,7 @@ impl State {
                     .filter(|c| {
                         now_due(**c)
                             || grace.is_some_and(|grace| {
-                                self.calls.get(c).is_none_or(|r| {
+                                self.calls.get(*c).is_none_or(|r| {
                                     r.waits.is_none()
                                         && now >= crate::cancel::deadline(r.made.at, grace)
                                 })
@@ -3777,7 +3777,7 @@ impl State {
             // Every call of the round at once, but a wait, which his words
             // settle instead.
             Some(Draining::Interrupting) => (step.outstanding.iter())
-                .filter(|c| self.calls.get(c).is_none_or(|r| r.waits.is_none()))
+                .filter(|c| self.calls.get(*c).is_none_or(|r| r.waits.is_none()))
                 .copied()
                 .collect(),
             Some(_) => Vec::new(),
@@ -4041,7 +4041,7 @@ impl State {
             .open
             .model_calls
             .iter()
-            .filter(|id| self.model_calls.get(id).is_some_and(lost))
+            .filter(|id| self.model_calls.get(*id).is_some_and(lost))
             .map(|id| Todo::Lost(*id))
             .collect();
         if self.signed_out.is_some() {

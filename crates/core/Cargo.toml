@@ -7,7 +7,7 @@ description = "The agent harness's core model: tasks, contexts, calls and enviro
 
 [dependencies]
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
-imbl = { version = "6", features = ["serde"] }
+imbl = { version = "7.1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 harness-substrate = { path = "../substrate" }
