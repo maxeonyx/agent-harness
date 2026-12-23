@@ -16,6 +16,7 @@
 //! round on some of that work, and its output is their results, or, naming
 //! none, for words ([`harness_core::call::Wait`]), and no later than its own
 //! time ([`wait_ends`]).
+//! `settings` changes what is the caller's own to set ([`crate::settings`]).
 //! `message` tells one of the caller's kin something, in the batch that
 //! settles it ([`harness_core::message::Message`]). `stop`
 //! abandons one of those calls, and `pass` hands one up the tree
@@ -288,6 +289,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         tool(MESSAGE, Some(TEXT), message),
         tool(STOP, Some(TEXT), stop),
         tool(PASS, Some(TEXT), pass),
+        crate::settings::tool(facing),
         crate::open::opener(
             OUTPUT,
             "`call:…`, the label of an earlier call of yours or of an agent you started: what it returned, all of it where a `run` or a command was cut.",
@@ -346,7 +348,7 @@ fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
     let mut properties = json!({
         "fork": list(
             "Forks of you, each continuing from this point of your context.".into(),
-            json!({ "name": name, "mandate": mandate, "effort": kept_effort_field("yours", "your") }),
+            json!({ "name": name, "mandate": mandate, "effort": effort_field("yours") }),
             vec!["name", "mandate"],
         ),
         "resume": list(
@@ -355,7 +357,7 @@ fn members_schema(roles: &[&Role], dir: bool, chats: bool) -> Value {
                 "agent": { "type": "string", "description": "The name of the finished agent you started." },
                 "mandate": mandate,
                 "quotes": quotes("it, before its new mandate"),
-                "effort": kept_effort_field("what it last ran at", "its")
+                "effort": effort_field("what it last ran at")
             }),
             vec!["agent", "mandate"],
         ),
@@ -413,23 +415,15 @@ pub(crate) fn background_field() -> Value {
     json!({ "type": "string", "description": BACKGROUND_SAYS })
 }
 
-/// A fresh agent's `effort` field, defaulting to `default`.
+/// The `effort` field of an agent a call starts, defaulting to `default`.
 pub(crate) fn effort_field(default: &str) -> Value {
     effort_levels(format!(
         "How hard it thinks: `low` is fastest and cheapest, `xhigh` slowest and most thorough. Default: {default}."
     ))
 }
 
-/// The `effort` field of an agent that continues a context: the provider
-/// caches a context for one effort only, so changing it is what costs.
-fn kept_effort_field(default: &str, whose: &str) -> Value {
-    effort_levels(format!(
-        "How hard it thinks. Default: {default}. Any other pays for {whose} whole context again, uncached."
-    ))
-}
-
-/// The levels a face offers.
-fn effort_levels(description: String) -> Value {
+/// An `effort` field: the levels a face offers.
+pub(crate) fn effort_levels(description: String) -> Value {
     json!({
         "type": "string",
         "enum": Effort::ALL.map(Effort::as_str),

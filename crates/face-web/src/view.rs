@@ -69,7 +69,8 @@ fn plain(mandate: &str) -> String {
 }
 
 /// The model and effort a task's next request runs at, and while its cache
-/// is warm, until when and how many tokens a change would reread without it.
+/// is warm, until when and how many tokens a change would reread without it:
+/// one of model, and one of effort unless it `keeps` the cache.
 fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
     let warm = last.and_then(|ended| {
         let u = ended.usage?;
@@ -81,6 +82,7 @@ fn tuning(value: Text, t: &Task, role: &Role, last: Option<&Ended>) -> Value {
     json!({
         "model": t.tuning.model(role),
         "effort": t.tuning.effort.or_else(|| harness_provider::effort(&value(role.params)?)),
+        "keeps": harness_provider::request::takes_effort_changes(t.tuning.model(role)),
         "warm": warm,
     })
 }

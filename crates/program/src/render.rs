@@ -937,7 +937,7 @@ pub(crate) fn asked(state: &State, values: Values, whose: &str, call: CallId) ->
 /// every tool's but the meta tools that only manage the agent's own work.
 fn labelled(tool: &str) -> bool {
     use crate::meta::*;
-    !compacts(tool) && ![ATTACH, BACKGROUND, STOP, PASS, crate::max::SETTINGS].contains(&tool)
+    !compacts(tool) && ![ATTACH, BACKGROUND, STOP, PASS, crate::settings::SETTINGS].contains(&tool)
 }
 
 /// A call's label as the last block of its result, if it has one.

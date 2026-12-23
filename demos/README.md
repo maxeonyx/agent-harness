@@ -17,6 +17,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | wait | a chat takes each background result as it lands, and answers Max during a wait | 40 s |
 | starts (`node demos/starts/starts.mjs`) | an agent starts in a clone made in the same response, and on its directory's `AGENTS.md` as it is now | 30 s |
 | wake | a program left waiting wakes a chat whose turn has ended, through a brain restart | 1 min |
+| effort (`node demos/effort/effort.mjs`) | an agent changes its own effort mid-turn, and leaves the one Max picked | 30 s |
 | messages | agents tell each other things with `message` | 1 min |
 | open-chat | an orchestrator opens a chat for Max, and hears when it is done or abandoned | 30 s |
 | evidence (`node demos/evidence/evidence.mjs`) | a report that names a call brings that call's real output | 1 min |

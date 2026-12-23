@@ -54,6 +54,7 @@ use crate::{looks, programs, roles};
 use harness_program::meta::{self, How, Started, Waited};
 use harness_program::policy::Resend;
 use harness_program::run::{self, RUN};
+use harness_program::settings::{SETTINGS, settings};
 use harness_program::{carry, filter, history, kept, limit, max, open, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
@@ -1790,17 +1791,24 @@ waited on nothing: answer, then {}",
         } else if call.tool == meta::STOP || call.tool == meta::PASS {
             self.hand(&call.tool, &parent, &input, &mut batch)
                 .map(|said| words(&said))
-        } else if [max::SETTINGS, max::DONE, max::ABANDON].contains(&call.tool.as_str()) {
-            let asked = match call.tool == max::SETTINGS {
-                true => max::settings(self.state(), &parent, &input),
-                false => max::end(self.state(), &parent, &call.tool, &input),
+        } else if [SETTINGS, max::DONE, max::ABANDON].contains(&call.tool.as_str()) {
+            let asked = match call.tool == SETTINGS {
+                true => {
+                    let role = self.state().role(parent.role).expect("the task's role");
+                    let effort = (parent.tuning.effort)
+                        .or_else(|| harness_provider::effort(&self.value(role.params)));
+                    settings(self.state(), &parent, effort, &input)
+                }
+                false => max::end(self.state(), &parent, &call.tool, &input)
+                    .map(|(event, said)| (vec![event], said)),
             };
             match asked {
                 // After its settlement, so an abandon stopping the round
                 // finds this call settled.
-                Ok((event, said)) => {
+                Ok((events, said)) => {
                     settle(id, Ok(words(&said)), &mut batch);
-                    batch.facts.push(Fact::Task(parent.id, event));
+                    let facts = events.into_iter().map(|e| Fact::Task(parent.id, e));
+                    batch.facts.extend(facts);
                     return self.answer(id, batch);
                 }
                 Err(why) => Err(why),
@@ -2646,11 +2654,7 @@ pub fn next(
     // compaction or Max goes back to carries on as it was sent.
     let named = value(role.params);
     let wanted = (task.tuning.effort).or_else(|| harness_provider::effort(&named));
-    // Only a context that has changes already gets another: the build that may
-    // take this one's place has to know them.
-    let before = (state.last_sent(head))
-        .filter(|sent| !sent.call.efforts.is_empty())
-        .map(|sent| (&sent.call, value(sent.call.params)));
+    let before = (state.last_sent(head)).map(|sent| (&sent.call, value(sent.call.params)));
     let efforts = before
         .as_ref()
         .map_or(Vec::new(), |(call, _)| call.efforts.clone());

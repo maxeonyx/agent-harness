@@ -30,7 +30,7 @@ The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says
 | `stop`, `pass`, `message` | As they are |
 | `web_search` | Has a small model search the web, which gives its account and every link |
 | `present`, `done`, `abandon` | As they are, for an agent that talks with Max |
-| `settings` | Sets what is the agent's own to set: the name of its chat with Max |
+| `settings` | Sets what is the agent's own to set: how hard it thinks, and the name of its chat with Max |
 
 The compact tools belong to the compaction design. A role still gets tool sets, and files and the shell are separate sets, so a role can work on files, and run programs, without a shell.
 
@@ -46,7 +46,7 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 
 **`chat` in `spawn`** opens a chat with Max, always in the background. It is in the definition only for an agent that already talks with him: for any other it doesn't exist, rather than being refused. Overloading a start tool once made agents resume by accident, so a fresh model tries the bare definition before it lands; if it gets `resume` wrong, `resume` becomes its own tool.
 
-**`settings`** is one tool for whatever an agent may set about itself, not a `rename`, so another property costs a line of its definition rather than a tool. The name is the agent's to give because it is the one that knows what the work is, and it names the chat beside its first calls, with no request of its own ("rather than doing a separate title agent or whatever OpenCode does, I think just have the agent name itself", 23 Dec 2026). A name Max typed is his: the agent changes it only when he asks, naming his words as `done` does, and only the refusal mentions that. A fork holds the tool with its context and is refused, since its name is what its starter knows it by. Whatever a chat was called before still finds it.
+**`settings`** is one tool for whatever an agent may set about itself, not a `rename`, so another property costs a line of its definition rather than a tool. The name is the agent's to give because it is the one that knows what the work is, and it names the chat beside its first calls, with no request of its own ("rather than doing a separate title agent or whatever OpenCode does, I think just have the agent name itself", 23 Dec 2026). A fork holds the tool with its context and may not set a name, since its name is what its starter knows it by. The effort is any agent's to set, so that a mechanical stretch runs at `low` and a hard decision at `xhigh` in one context: it could already start a fork of itself at any level, and changing its own costs no cache. The answer says the level it had, so it can go back to it. A name Max typed or an effort he picked is his: the agent changes it only when he asks, naming his words as `done` does, and only the refusal mentions that. Both are his for that chat: a resume carries them on, unless it is started at another level, and a fork does not. Whatever a chat was called before still finds it.
 
 **`web_search` is the harness's own,** one request to a small model that holds the provider's search (`crates/provider/src/search.rs`). The provider writes its own tool's text, with today's date in UTC, ahead of everything else in a request that holds it. So when every agent held it, each lost its whole cache at midnight UTC, 13:00 in New Zealand: 49 of 54 steps across that hour, and none of 540 across any other (December 2026).
 

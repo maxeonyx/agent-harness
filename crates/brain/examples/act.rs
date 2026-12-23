@@ -37,6 +37,9 @@
 //! act PORT resume TASK    Resume the paused TASK
 //! act PORT rename TASK NAME
 //!                         Name TASK, as he does by a double-click on its name
+//! act PORT effort TASK LEVEL
+//!                         Set TASK's effort, as he does from its menu, on its
+//!                         role's model
 //! act PORT shown TASK     Say the finished task TASK was on Max's screen,
 //!                         as the page does
 //! act PORT attribute SESSION [ENTRY] WHO
@@ -63,7 +66,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || -> ! {
         eprintln!(
-            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE DIR TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT rename TASK NAME | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO"
+            "usage: act PORT done CHAT | act PORT abandon CHAT MS | act PORT stop CALL | act PORT chat ROLE DIR TEXT | act PORT standing ROLE DIR TEXT | act PORT say CHAT TEXT | act PORT notice CHAT FROM TEXT | act PORT continue TASK TEXT | act PORT halt CHAT | act PORT interrupt CHAT | act PORT unsend CHAT DELIVERY | act PORT back CHAT ENTRY | act PORT pause TASK | act PORT resume TASK | act PORT rename TASK NAME | act PORT effort TASK LEVEL | act PORT shown TASK | act PORT attribute SESSION [ENTRY] WHO"
         );
         exit(2)
     };
@@ -172,6 +175,22 @@ fn main() {
                     facts: vec![harness_core::fact::Fact::Task(
                         task,
                         harness_core::task::TaskEvent::Renamed(name.clone()),
+                    )],
+                })
+            }
+            [effort, task, level] if effort == "effort" => {
+                let (Ok(task), Ok(level)) = (task.parse(), level.parse()) else {
+                    usage()
+                };
+                let tuning = harness_core::role::Tuning {
+                    model: None,
+                    effort: Some(level),
+                };
+                tab.say(harness_core::fact::Batch {
+                    values: Vec::new(),
+                    facts: vec![harness_core::fact::Fact::Task(
+                        task,
+                        harness_core::task::TaskEvent::Tuned(tuning),
                     )],
                 })
             }

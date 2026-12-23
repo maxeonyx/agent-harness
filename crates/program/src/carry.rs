@@ -22,7 +22,6 @@ use harness_core::task::{Mode, Origin, Task};
 use crate::filter;
 use crate::history::{self, Local};
 use crate::kept;
-use crate::max;
 use crate::meta;
 use crate::open;
 use crate::page;
@@ -31,6 +30,7 @@ use crate::render::{
     Turn, Values, asked, briefing, carried, label, mandated, names, on, runs_on, said, text, told,
     told_words, words, wrote,
 };
+use crate::settings::SETTINGS;
 
 /// How to pack, for an agent that has not packed yet.
 const GUIDE: &str = include_str!("compaction-guide.md");
@@ -358,13 +358,24 @@ Your instructions show what you watch as it is now, with what you did before as 
             "Still running in the background, yours to `stop` or `pass`: {running}."
         ));
     }
-    if task.mode == Mode::UserFacing && carry.binding.limb(max::SETTINGS).is_some() {
+    let settable = carry.binding.limb(SETTINGS).is_some();
+    if let Some(effort) = task.tuning.effort
+        && settable
+    {
+        end.push(format!(
+            "Your effort is `{effort}`{}.",
+            match task.effort_by_max {
+                true => ", which Max set".to_owned(),
+                false => format!(": `{SETTINGS}` changes it"),
+            }
+        ));
+    }
+    if task.mode == Mode::UserFacing && settable {
         end.push(match task.named_by_max {
             true => format!("This chat is called `{}`, and its name is Max's.", task.name),
             false => format!(
                 "This chat is called `{}`: if that doesn't say what the work is, rename it with `{}`.",
-                task.name,
-                max::SETTINGS
+                task.name, SETTINGS
             ),
         });
     }
