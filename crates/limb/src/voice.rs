@@ -355,13 +355,13 @@ impl Report {
         Outcome::Failed(self.output(message, Vec::new()))
     }
 
-    /// `resource` is now at `version`, by the report's call when `by`.
-    pub fn changed(&mut self, resource: ResourceKey, version: Version, by: bool) {
+    /// `resource` is now at `version`, which the call `by` made.
+    pub fn changed(&mut self, resource: ResourceKey, version: Version, by: Option<CallId>) {
         self.changes.retain(|c| c.resource != resource);
         self.changes.push(Change {
             resource,
             version,
-            by: self.call.filter(|_| by),
+            by,
             content: None,
             wakes: false,
         });

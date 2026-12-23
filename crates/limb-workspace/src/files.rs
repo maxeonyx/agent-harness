@@ -107,7 +107,7 @@ impl Inner {
             }
             "read" => parse(input).and_then(|i| self.read(root, i, report)),
             "write" => parse(input).and_then(|i| self.write(root, id, i, call, report)),
-            "edit" => parse(input).and_then(|i| self.edit(root, i, call, report)),
+            "edit" => parse(input).and_then(|i| self.edit(root, id, i, call, report)),
             other => Err(format!("the workspace has no tool `{other}`")),
         };
         result
@@ -393,7 +393,7 @@ impl Inner {
         }
         replace(&place.path, input.content.as_bytes())
             .map_err(|e| format!("cannot write {}: {e}", input.path))?;
-        self.changed(report, &place.name, target);
+        self.changed(report, &place.name, target, id);
         let new = &input.content;
         let made = |old: &str| changed(old, new).unwrap_or_else(|| "it is empty".into());
         let (what, was) = match before.as_deref().map(std::str::from_utf8) {
@@ -427,6 +427,7 @@ impl Inner {
     fn edit(
         &self,
         root: &Path,
+        id: CallId,
         input: Edit,
         call: &Call,
         report: &mut Report,
@@ -483,7 +484,7 @@ impl Inner {
         let knew = seen == Some(current) || self.made_by(&call.caller, &place.path);
         replace(&place.path, edited.as_bytes()).map_err(|e| format!("cannot write {path}: {e}"))?;
         let version = Version::Is(Digest::of(edited.as_bytes()));
-        self.changed(report, &place.name, version);
+        self.changed(report, &place.name, version, id);
         let s = if count == 1 { "" } else { "s" };
         let said = format!("Replaced {count} occurrence{s} in {path}.");
         if knew {

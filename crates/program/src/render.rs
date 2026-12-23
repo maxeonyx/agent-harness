@@ -656,11 +656,17 @@ are then.",
                 files.join(", ")
             )));
         }
-        // What comes with its content is shown below, not announced; nor is a
+        // What comes with its content is shown below, not announced; nor is
+        // what the task's own command did, one still running included, nor a
         // picture drawn again, which its reader looks at anew if it matters.
+        let own = |s: &Stale| {
+            (s.by.and_then(|by| state.call(by)))
+                .is_some_and(|by| by.call.caller.task() == Some(task.id))
+        };
         let named = |gone: bool| {
             (names.iter())
                 .filter(|s| s.content.is_none() && (s.now == Version::Gone) == gone)
+                .filter(|s| !own(s))
                 .filter(|s| gone || !picture(s.resource.name()))
                 .map(|s| page::name(&s.resource))
                 .collect::<Vec<_>>()

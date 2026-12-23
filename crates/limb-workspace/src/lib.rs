@@ -629,7 +629,7 @@ impl Inner {
                 .iter()
                 .all(|k| k.resource != o.resource || k.version != seen.version);
             if new {
-                report.changed(o.resource.clone(), seen.version, false);
+                report.changed(o.resource.clone(), seen.version, None);
             }
             watched.insert(o.resource.clone(), seen);
         }
@@ -724,10 +724,10 @@ impl Inner {
         }
     }
 
-    /// A file moved, written by the report's call.
-    pub(crate) fn changed(&self, report: &mut Report, name: &str, version: Version) {
+    /// The call `by` wrote a file.
+    pub(crate) fn changed(&self, report: &mut Report, name: &str, version: Version, by: CallId) {
         for resource in self.keys(name) {
-            report.changed(resource, version, true);
+            report.changed(resource, version, Some(by));
         }
     }
 
@@ -759,9 +759,8 @@ impl Inner {
     /// After call `id`: add every watched resource that moved, which is how
     /// a command's writes, and anyone's outside the harness, reach the
     /// contexts that read them. Each [`Command`] that made a change is
-    /// credited with it, whichever call found it, so its caller is not told
-    /// of its own writes; a change names the call that found it if that
-    /// made it.
+    /// credited with it, whichever call found it, and the change names it (the
+    /// finder, of several), so its caller is not told of its own writes.
     fn rescan(&self, report: &mut Report, id: CallId) {
         let mut watched = lock(&self.watched);
         for change in report.changes() {
@@ -777,7 +776,8 @@ impl Inner {
             if now.version != before.version {
                 let mut commands = lock(&self.commands);
                 let by = makers(&commands, id, &now);
-                report.changed(resource.clone(), now.version, by.contains(&id));
+                let one = by.iter().find(|by| **by == id).or(by.first());
+                report.changed(resource.clone(), now.version, one.copied());
                 for command in by {
                     if let Some(command) = commands.get_mut(&command)
                         && command.knows.contains(resource)
