@@ -324,7 +324,7 @@ impl Client {
     }
 
     /// Sends `body`, to the scripted model if `local`, and reads its response.
-    fn respond(
+    pub(crate) fn respond(
         &self,
         body: &[u8],
         local: bool,

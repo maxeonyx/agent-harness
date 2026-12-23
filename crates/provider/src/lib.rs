@@ -23,6 +23,7 @@
 //! provider's wire format, so the rest of the harness runs as it does for
 //! a real model. [`Client::exchange`] is one call on the login, for
 //! whatever the harness has no call for (`harness-api`, a binary here).
+//! [`Client::search`] is one web search, by a small model.
 //!
 //! **Checking a build.** [`Client::count`] has the provider count a
 //! request's input tokens (`/v1/messages/count_tokens`), which generates
@@ -77,6 +78,7 @@ mod offered;
 pub mod request;
 mod response;
 mod scripted;
+mod search;
 mod server_tool;
 
 pub use client::{Client, Counted, Finished, PING, Progress};
@@ -86,6 +88,7 @@ pub use offered::Offered;
 pub use request::{IDENTITY, RequestError};
 pub use response::{ToolUse, tool_uses};
 pub use scripted::{SCRIPTED, scripted};
+pub use search::{Found, Link};
 
 use harness_core::model_call::ModelCall;
 use harness_core::role::Effort;

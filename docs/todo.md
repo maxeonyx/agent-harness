@@ -41,7 +41,6 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 - **Words the importer can't yet tell apart** (`crates/limb-transcripts`). In OpenCode, a program's run from before April 2026 with words of its own each time reads as Max's, and his own opening words typed the same way three times ("hi") are held out, as is a slash command's expansion that opens three sessions. In Claude Code, a message he queued and then withdrew reads as said. `/words` lists what is held out until he says a send was him (`Attributed`), which no page offers.
 - **A change that is undone after an agent was told of it is never told as undone.** `State::stale` says nothing of a resource back at the version the context opened with, so the agent goes on with the change. From reading, not seen; for a role, a file or a skill alike. The fix is in `crates/core`, so batch it.
 - **`Note::Stale.shown` is always empty** (`program/src/render.rs`).
-- **Web search results stay in a context whole,** which lengthens every later prompt.
 - **A restart sends a program every `kept` it ever made at once** (`Brain::run_programs`): 100 loads of 4 MiB took 1.7 s of the main thread, and 300 of 8 MiB took 9.4 s and 1.9 GiB.
 
 ## Roles, agents and limbs (S4)
@@ -67,6 +66,7 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 - **From 6 Jan 2027, delete what only contexts from before 24 Dec use:**
   - The browser's `browser` and `page`: `crates/limb-browser/src/script.rs`, with `BROWSER`, `PAGE` and `before()` in `tools.rs`, and then `harness-script` as a dependency of that crate if nothing else uses it.
   - `edit`: in `crates/limb-workspace/src/tools.rs` and `files.rs` (with what its `lib.rs` says of it), and `EDIT` and `PAGE_EDIT` in `crates/program/src/open.rs` and `page.rs`. `crates/core/src/page.rs` still names it in a comment.
+  - The provider's own `web_search`: `crates/provider/src/server_tool.rs`, with its use in `request.rs`.
   - The path `page`, which only a context that holds `edit` has for `page:staged`: `PAGE` in `crates/program/src/open.rs`; and what a package from such a context is told of both names: `renamed` in `crates/program/src/carry.rs`.
   - What a context that last read or wrote its page before the page was a resource has seen of it: the `None` of `On::knows` in `crates/program/src/page.rs`. It also lets a new chat's background program that never read the page write over what its agent wrote meanwhile (a file's write does too), but refusing outright would refuse an agent's first write after its own program made the page.
 - **Browser limb.** A tab doesn't survive a limb that crashes (it does one that moves onto a new build), and a browser it launched is left running with no limb (a tab in one a machine keeps goes with the limb); no downloads or live output; a child can't use a tab passed to its parent.

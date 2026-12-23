@@ -12,7 +12,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use harness_confined::Confined;
 use harness_core::build::{BuildId, FoldId, Launch, Launched};
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner};
 use harness_core::context::{Entry, EntryId, Message, Note, Rendered, Role, Span};
@@ -45,7 +44,7 @@ use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Sai
 use crate::gate::Passed;
 use crate::link::{self, Conn, Wire};
 use crate::process::{self, Ended, Process};
-use harness_provider::{Client, Finished, LoginError, Progress, ToolUse};
+use harness_provider::{Client, Finished, Found, LoginError, Progress, ToolUse};
 use harness_runtime::{Cancel, signals};
 use harness_store::Store;
 
@@ -87,6 +86,9 @@ pub enum Event {
     Program(CallId, programs::Said),
     /// The page a `read` of a web address asked for, or why there is none.
     Fetched(CallId, Result<Page, String>),
+    /// What an agent's web search found, with the model that searched, or
+    /// why there is nothing.
+    Searched(CallId, Result<(Found, String), String>),
 }
 
 /// The loop's inbox, made before the brain so a face can hold its sender.
@@ -151,19 +153,19 @@ pub struct Brain {
     pub(crate) decider: schema::Brain<Store>,
     seeding: Seeding,
     face: Face,
-    client: Arc<Client>,
+    pub(crate) client: Arc<Client>,
     pub(crate) events: Sender<Event>,
     inbox: Receiver<Event>,
     /// The programs running here, by their `run` call.
     pub(crate) programs: HashMap<CallId, programs::Running>,
-    /// The pages being fetched here, by the call that asked.
-    pub(crate) fetches: HashMap<CallId, Confined>,
+    /// The fetches and web searches running here, by the call that asked.
+    pub(crate) fetches: HashMap<CallId, crate::fetches::Running>,
     /// Each request's streamed events, for the face.
     feed: Feed,
     /// The limb the brain is, which runs the calls of its own tool sets.
     pub(crate) brain: LimbId,
     /// What its roles' models resolve against.
-    models: roles::Models,
+    pub(crate) models: roles::Models,
     /// The links to limbs this brain is making or has, by id, until their
     /// `attach` exits.
     limbs: HashMap<LimbId, Process>,
@@ -1430,7 +1432,7 @@ impl Brain {
                 kept::KEEP | kept::KEPT => self.kept(id, &call),
                 // Started from the record ([`Brain::run_programs`],
                 // [`Brain::run_fetches`]).
-                RUN | web::FETCH => self.fact(Fact::Call(id, CallEvent::Dispatched)),
+                RUN | web::FETCH | web::SEARCH => self.fact(Fact::Call(id, CallEvent::Dispatched)),
                 _ => self.meta(id, &call),
             };
         }
@@ -2441,6 +2443,7 @@ you as a message when it settles. {finish}"
             Event::Usage(call, reading) => self.read(call, reading),
             Event::Program(run, said) => self.program_said(run, said),
             Event::Fetched(call, page) => self.fetched(call, page),
+            Event::Searched(call, found) => self.searched(call, found),
             Event::Signal(signal) => self.signal(signal),
             Event::Roles(read) => self.roles(read),
             Event::Tab(record) => {
@@ -2876,7 +2879,7 @@ fn user(content: Bytes, values: &mut Vec<Bytes>) -> Message {
 
 /// A time in the machine's own zone, as an agent is told it: `Sun 18 Oct
 /// 2026 10:42 NZDT`.
-fn local(at: Timestamp) -> String {
+pub(crate) fn local(at: Timestamp) -> String {
     let secs = (at.0 / 1000) as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let mut out = [0u8; 64];

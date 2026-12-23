@@ -210,11 +210,9 @@ Claude Code don't apply to you. Your context started on the model `{model}`; Max
 }
 
 /// What `system` says of the [`summary`](summarised) every tool takes: the
-/// schema alone leaves a model's first calls without one. The server tool is
-/// named since the provider runs it, and fails a call with an unknown field.
+/// schema alone leaves a model's first calls without one.
 const SUMMARY: &str = "Every tool call takes a `summary`, written last, after the arguments: what the call does, \
-like `run the tests` or `find where compactions render`. Max reads it in place of the call's input. \
-Only `web_search` doesn't: it refuses a call that has one.";
+like `run the tests` or `find where compactions render`. Max reads it in place of the call's input.";
 
 /// `tool` taking a required `summary` as its input's last property: the
 /// agent's few words on what each call does, which the page shows in place

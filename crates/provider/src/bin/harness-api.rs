@@ -5,6 +5,7 @@
 //! harness-api METHOD PATH [BODY_FILE]
 //! harness-api GET /v1/models
 //! harness-api POST /v1/messages body.json
+//! harness-api search sonnet "QUESTION" # an agent's `web_search`, on that model
 //! harness-api login            # prints the URL to sign in at
 //! harness-api login CODE         # the code claude.ai shows after it
 //! harness-api --login DB ...    # the login in DB, not the machine's
@@ -19,7 +20,7 @@
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-use harness_provider::{Client, Login};
+use harness_provider::{Client, Login, resolve};
 use harness_runtime::Cancel;
 
 fn main() -> ExitCode {
@@ -56,11 +57,12 @@ fn run() -> Result<bool, String> {
             eprintln!("Signed in.");
             return Ok(true);
         }
+        [s, model, query] if s == "search" => return search(login, model, query),
         [method, path] => (method, path, None),
         [method, path, file] => (method, path, Some(file)),
         _ => {
             return Err(
-                "usage: harness-api [--login DB] METHOD PATH [BODY_FILE] | login [CODE]".into(),
+                "usage: harness-api [--login DB] METHOD PATH [BODY_FILE] | search MODEL QUERY | login [CODE]".into(),
             );
         }
     };
@@ -87,4 +89,21 @@ fn run() -> Result<bool, String> {
         out.flush().map_err(|e| e.to_string())?;
     }
     Ok((200..300).contains(&response.status))
+}
+
+/// Prints what `query` finds on the web, as an agent is shown it, and what
+/// it used to stderr.
+fn search(login: Login, model: &str, query: &str) -> Result<bool, String> {
+    let (client, cancel) = (Client::new(login).map_err(|e| e.0)?, Cancel::new());
+    let offered = client.models(&cancel)?;
+    let model = resolve(model, offered.iter().map(|m| m.id.as_str()))
+        .ok_or_else(|| format!("the provider offers no model `{model}`"))?;
+    let date = std::process::Command::new("date")
+        .output()
+        .map_err(|e| format!("date: {e}"))?;
+    let today = String::from_utf8_lossy(&date.stdout);
+    let found = client.search(model, query, today.trim(), &cancel)?;
+    println!("{found}");
+    eprintln!("{model}: {:?}", found.usage);
+    Ok(true)
 }
