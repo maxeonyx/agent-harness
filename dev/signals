@@ -150,8 +150,9 @@ async function stuck(unit) {
   return Object.values(view.rows).flatMap(({ Task: t }) => {
     const w = t?.waiting;
     if (!w || t.pause || !(now - w.since > 600000)) return [];
-    const unmade = w.kind === "calls" ? w.calls.find((c) => c.status === "made") : undefined;
-    const on = unmade !== undefined ? `its ${unmade.tool} call on ${unmade.limb}, not dispatched`
+    // What follows a running call may rightly wait for it, as after a `wait`.
+    const next = w.kind === "calls" ? w.calls.find((c) => ["made", "running"].includes(c.status)) : undefined;
+    const on = next?.status === "made" ? `its ${next.tool} call on ${next.limb}, not dispatched`
       : w.kind === "starting" ? "its start"
       : w.kind === "harness" ? "the brain, to dispatch its round"
       : w.kind === "ready" && !held && !t.failures ? "the brain, to send its request"
