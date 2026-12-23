@@ -187,17 +187,10 @@ pub struct Brain {
     /// When the brain last asked for the plan's usage itself, while the
     /// account's limit held every task.
     checked: Option<Instant>,
-    /// The model and context of each request without a first byte yet:
-    /// fan-out gating.
-    cold: HashMap<ModelCallId, (String, HashSet<EntryId>)>,
     /// Each request in flight: the thread that sends it, joined when it
     /// reports how it ended, and its stop.
     requests: HashMap<ModelCallId, (Cancel, JoinHandle<()>)>,
-    /// The first of Max's tasks this launch found unfinished: the one
-    /// whose result it prints.
-    root: Option<TaskId>,
     started: Instant,
-    reported: bool,
     /// Whether its shutdown hands over to the next build ([`HANDOVER`]).
     handing_over: bool,
     /// What ends its limbs, once it is stopped for good
@@ -333,11 +326,8 @@ impl Brain {
             woke: now(),
             due: HashMap::new(),
             checked: None,
-            cold: HashMap::new(),
             requests: HashMap::new(),
-            root: None,
             started: Instant::now(),
-            reported: false,
             handing_over: false,
             ending: Vec::new(),
         };
@@ -384,8 +374,7 @@ impl Brain {
         }
     }
 
-    /// Run until a signal has shut the brain down. The root's result is
-    /// printed when it is done; the face keeps serving.
+    /// Run until a signal has shut the brain down.
     pub fn run(&mut self) {
         loop {
             if self.down() {
@@ -401,7 +390,6 @@ impl Brain {
             self.run_fetches();
             self.wake();
             self.check_limit();
-            self.report();
             // Its last seed, or none, is decided once it has drained.
             if self.state().shutdown().is_none() {
                 self.seeding.tend(&self.decider);
@@ -1126,27 +1114,19 @@ impl Brain {
         // What follows is read off the head: the response it is, if any,
         // while nothing has moved on from it but its calls' results.
         let state = self.state();
-        let said = state
-            .response(head)
-            .and_then(|m| Some((m, &m.ended.as_ref()?.ending)));
-        match said {
-            Some((
-                _,
-                Ending::Responded {
-                    stop: Stop::Refused,
-                    ..
-                },
-            )) => return self.filtered(&task),
+        let stop = match state.response(head).and_then(|m| m.ended.as_ref()) {
+            Some(ended) => match &ended.ending {
+                Ending::Responded { stop, .. } => Some(stop),
+                _ => None,
+            },
+            None => None,
+        };
+        match stop {
+            Some(Stop::Refused) => return self.filtered(&task),
             // A context the provider no longer accepts starts again from a
             // new root, with the note the agent last packed and what has
             // been said to it since.
-            Some((
-                _,
-                Ending::Responded {
-                    stop: Stop::ContextWindow,
-                    ..
-                },
-            )) => {
+            Some(Stop::ContextWindow) => {
                 if ending || self.started_again(id, head) {
                     let reason = if ending {
                         "its context filled during its tidy-up turn"
@@ -1160,29 +1140,15 @@ impl Brain {
             // A standing task woken after its turn ended starts again from
             // a new root, which shows what it watches as it is now
             // ([`Mode::Standing`]).
-            Some((
-                _,
-                Ending::Responded {
-                    stop: Stop::EndTurn,
-                    ..
-                },
-            )) if task.mode == Mode::Standing && !ending => {
+            Some(Stop::EndTurn) if task.mode == Mode::Standing && !ending => {
                 return self.afresh(&task, carry::Why::Woke);
             }
             _ => {}
         }
-        let Next {
-            call,
-            values,
-            model,
-        } = next(self.state(), &|v| self.value(v), &task, false);
-        if policy::hold(
-            head,
-            &model,
-            self.cold.values().map(|(m, c)| (m.as_str(), c)),
-        ) {
+        if policy::hold(self.state(), &task, self.requests.keys().copied()) {
             return;
         }
+        let Next { call, values, .. } = next(self.state(), &|v| self.value(v), &task, false);
         if values.iter().any(|v| v.0.len() > Bytes::LIMIT) {
             let most = Bytes::LIMIT >> 20;
             let why = format!(
@@ -1190,7 +1156,6 @@ impl Brain {
             );
             return self.fail_task(id, why);
         }
-        let appended: Vec<EntryId> = call.entries().into_iter().map(|(e, _)| e).collect();
 
         let request = ModelCallId(self.decider.next().event(0));
         if !self.append(Batch {
@@ -1216,13 +1181,6 @@ impl Brain {
         }
         let bytes: HashMap<ValueId, Vec<u8>> =
             named.into_iter().map(|v| (v, self.value(v))).collect();
-        self.cold.insert(
-            request,
-            (
-                model,
-                base.iter().map(|(id, _)| *id).chain(appended).collect(),
-            ),
-        );
         let cancel = Cancel::new();
         let client = self.client.clone();
         let events = self.events.clone();
@@ -1298,7 +1256,6 @@ impl Brain {
     }
 
     fn first_byte(&mut self, request: ModelCallId) {
-        self.cold.remove(&request);
         self.fact(Fact::ModelCall(request, ModelCallEvent::FirstByte));
     }
 
@@ -1307,7 +1264,6 @@ impl Brain {
         request: ModelCallId,
         finished: Result<Finished, harness_provider::Error>,
     ) {
-        self.cold.remove(&request);
         if let Some((_, thread)) = self.requests.remove(&request) {
             // Its last act was to send this event.
             thread.join().expect("a request's thread does not panic");
@@ -1420,24 +1376,36 @@ impl Brain {
                 return self.fail_call(id, said);
             }
         }
-        // The brain's own sets are told apart by tool name: Max's reading of
-        // the plan's usage, `history`'s reads, the page's, and the rest,
-        // `meta`'s and `max`'s.
-        if self.state().resolve(limb) == Some(self.brain) {
-            return match call.tool.as_str() {
-                web::USAGE => self.read_usage(id, &call),
-                history::FIND | history::CONTEXT | meta::OUTPUT => self.history(id, &call),
-                tool if page::TOOLS.contains(&tool) => self.page(id, &call),
-                meta::WAKE => self.set_wake(id, &call),
-                kept::KEEP | kept::KEPT => self.kept(id, &call),
-                // Started from the record ([`Brain::run_programs`],
-                // [`Brain::run_fetches`]).
-                RUN | web::FETCH | web::SEARCH => self.fact(Fact::Call(id, CallEvent::Dispatched)),
-                _ => self.meta(id, &call),
-            };
+        if self.state().resolve(limb) != Some(self.brain) {
+            // The limb runs it from its row.
+            return self.fact(Fact::Call(id, CallEvent::Dispatched));
         }
-        // The limb runs it from its row.
-        self.fact(Fact::Call(id, CallEvent::Dispatched));
+        // The brain's own sets are told apart by tool name: Max has only
+        // his reading of the plan's usage, and agents have the rest.
+        let tool = call.tool.as_str();
+        let task = match call.caller.owner() {
+            Owner::Max if tool == web::USAGE => {
+                self.fact(Fact::Call(id, CallEvent::Dispatched));
+                return self.ask_usage(Some(id));
+            }
+            Owner::Max => {
+                return self.fail_call(id, &format!("The harness offers Max no tool `{tool}`."));
+            }
+            Owner::Task(_) if tool == web::USAGE => {
+                return self.fail_call(id, &format!("The harness offers agents no tool `{tool}`."));
+            }
+            Owner::Task(task) => self.state().task(task).expect("the calling task").clone(),
+        };
+        match tool {
+            history::FIND | history::CONTEXT | meta::OUTPUT => self.history(id, &call, &task),
+            _ if page::TOOLS.contains(&tool) => self.page(id, &call, &task),
+            meta::WAKE => self.set_wake(id, &call),
+            kept::KEEP | kept::KEPT => self.kept(id, &call),
+            // Started from the record ([`Brain::run_programs`],
+            // [`Brain::run_fetches`]).
+            RUN | web::FETCH | web::SEARCH => self.fact(Fact::Call(id, CallEvent::Dispatched)),
+            _ => self.meta(id, &call, task),
+        }
     }
 
     /// An agent's `wake`: dispatched and, as a call of its round, moved to
@@ -1550,51 +1518,36 @@ impl Brain {
         }
     }
 
-    /// Run Max's call to the provider off the loop's thread, the way a
-    /// request runs, and settle it when it reports. It only reads, so it is
-    /// not stopped at shutdown: a later brain runs it again.
-    fn read_usage(&mut self, id: CallId, call: &Call) {
-        if !matches!(call.caller, Caller::Max { .. }) {
-            let said = format!("The harness offers agents no tool `{}`.", call.tool);
-            return self.fail_call(id, &said);
-        }
-        self.fact(Fact::Call(id, CallEvent::Dispatched));
+    /// Read the plan's usage off the loop's thread, the way a request runs:
+    /// for Max's call, which settles when it reports, or for the brain. It
+    /// only reads, so it is not stopped at shutdown: a later brain runs
+    /// Max's call again.
+    fn ask_usage(&self, call: Option<CallId>) {
         let client = self.client.clone();
         let events = self.events.clone();
         thread::spawn(move || {
             let reading = client.usage(&Cancel::new());
-            let _ = events.send(Event::Usage(Some(id), reading));
+            let _ = events.send(Event::Usage(call, reading));
         });
     }
 
     /// Run an agent's `find`, or its `read` of a chat, of Max's words or of a
     /// call's output, settling it in the batch of its
     /// dispatch: it only reads the state and the store.
-    fn history(&mut self, id: CallId, call: &Call) {
+    fn history(&mut self, id: CallId, call: &Call, task: &Task) {
         let mut value = None;
-        let said = match call.caller.owner() {
-            Owner::Task(task) => {
-                let state = self.state();
-                let input = self.arguments(call.input);
-                let read = |v| self.decider.storage().value(v).ok().flatten();
-                match call.tool.as_str() {
-                    history::FIND => history::find(state, &self.face.index, &read, &local, &input),
-                    meta::OUTPUT => {
-                        let task = state.task(task).expect("the calling task");
-                        open::output(state, &read, &|v| self.value(v), task, &input).map(|o| {
-                            value = Some(o.value);
-                            o.model
-                        })
-                    }
-                    _ => history::context(state, &read, &local, &input),
-                }
-            }
-            Owner::Max => Err(format!("The harness offers Max no tool `{}`.", call.tool)),
+        let state = self.state();
+        let input = self.arguments(call.input);
+        let read = |v| self.decider.storage().value(v).ok().flatten();
+        let said = match call.tool.as_str() {
+            history::FIND => history::find(state, &self.face.index, &read, &local, &input),
+            meta::OUTPUT => open::output(state, &read, &|v| self.value(v), task, &input).map(|o| {
+                value = Some(o.value);
+                o.model
+            }),
+            _ => history::context(state, &read, &local, &input),
         };
-        let mut batch = Batch {
-            values: Vec::new(),
-            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
-        };
+        let mut batch = dispatched(id);
         settled(id, said, value.filter(|_| open::programs(call)), &mut batch);
         self.answer(id, batch)
     }
@@ -1606,32 +1559,21 @@ impl Brain {
             Ok((said, given)) => (Ok(said), Some(given)),
             Err(why) => (Err(why), None),
         };
-        let mut batch = Batch {
-            values: Vec::new(),
-            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
-        };
+        let mut batch = dispatched(id);
         settled(id, said, value, &mut batch);
         self.answer(id, batch)
     }
 
     /// Run an agent's page tool, settling it in the batch of its dispatch
     /// with what it did ([`page::run`]).
-    fn page(&mut self, id: CallId, call: &Call) {
-        let mut batch = Batch {
-            values: Vec::new(),
-            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
-        };
-        let Owner::Task(task) = call.caller.owner() else {
-            let said = format!("The harness offers Max no tool `{}`.", call.tool);
-            return self.fail_call(id, &said);
-        };
-        let task = self.state().task(task).expect("the calling task").clone();
+    fn page(&mut self, id: CallId, call: &Call, task: &Task) {
+        let mut batch = dispatched(id);
         let input = self.arguments(call.input);
         let done = page::run(
             self.state(),
             &|v| self.value(v),
             &local,
-            &task,
+            task,
             id,
             &call.tool,
             &input,
@@ -1657,12 +1599,7 @@ impl Brain {
             return;
         }
         self.checked = Some(Instant::now());
-        let client = self.client.clone();
-        let events = self.events.clone();
-        thread::spawn(move || {
-            let reading = client.usage(&Cancel::new());
-            let _ = events.send(Event::Usage(None, reading));
-        });
+        self.ask_usage(None);
     }
 
     /// A reading of the plan's usage: Max's call settles with it, and room
@@ -1713,23 +1650,10 @@ impl Brain {
     /// Run a meta call: what it does is said in the same batch as its
     /// dispatch, a spawn's members included, or it fails at once with
     /// nothing done. A tool the brain does not have only fails.
-    fn meta(&mut self, id: CallId, call: &Call) {
-        // The state lets Max call any tool of the brain's, and `meta`
-        // offers him none. Of an agent's background work, only a spawn
-        // comes here ([`meta::background_call`]).
-        let Owner::Task(parent) = call.caller.owner() else {
-            let said = format!("The harness offers Max no tool `{}`.", call.tool);
-            return self.fail_call(id, &said);
-        };
-        let parent = self
-            .state()
-            .task(parent)
-            .expect("the spawning task")
-            .clone();
-        let mut batch = Batch {
-            values: Vec::new(),
-            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
-        };
+    /// Of an agent's background work, only a spawn comes here
+    /// ([`meta::background_call`]).
+    fn meta(&mut self, id: CallId, call: &Call, parent: Task) {
+        let mut batch = dispatched(id);
         let input = self.arguments(call.input);
         // Only a stopping task's tidy-up turn makes calls while it ends: it
         // can attach and report, but nothing new can start.
@@ -2631,34 +2555,6 @@ you as a message when it settles. {finish}"
         outln!("{:>7.1}s {at}  {line}", self.elapsed());
     }
 
-    /// Print the result of the task this launch started once it is done.
-    fn report(&mut self) {
-        if self.reported {
-            return;
-        }
-        if self.root.is_none() {
-            let unfinished = self
-                .state()
-                .tasks()
-                .find(|t| t.scope == Scope::Max && !t.is_done());
-            self.root = unfinished.map(|t| t.id);
-        }
-        let Some(outcome) = self
-            .root
-            .and_then(|r| self.state().task(r))
-            .and_then(Task::outcome)
-        else {
-            return;
-        };
-        let said = match outcome {
-            TaskOutcome::Result { entry } => self.visible(*entry),
-            TaskOutcome::Abandoned { by, report } => self.cancelled(*by, *report),
-            other => format!("{other:?}"),
-        };
-        outln!("\n== the task is done; its result:\n\n{said}\n");
-        self.reported = true;
-    }
-
     /// A call's input as the harness's own tools read it ([`render::arguments`]).
     pub(crate) fn arguments(&self, input: ValueId) -> Vec<u8> {
         render::arguments(&self.value(input))
@@ -2939,6 +2835,14 @@ to start the agents you need, or start your own with `spawn`.",
 /// What an agent being stopped is told of anything new it asks for.
 const ENDING: &str = "You are being stopped: nothing new can start, and there is no next context. \
 Finish tidying up and end your turn with your report.";
+
+/// The batch a call the brain runs is answered in: its dispatch, so far.
+fn dispatched(id: CallId) -> Batch {
+    Batch {
+        values: Vec::new(),
+        facts: vec![Fact::Call(id, CallEvent::Dispatched)],
+    }
+}
 
 /// Settle a call the brain runs in `batch`: completed, saying what `said`
 /// holds, or failed, saying why.

@@ -44,6 +44,5 @@ node demos/browser/look.mjs "$browser"
 echo
 echo "== Max says the work is done, and the chat writes its result"
 drive act done "$chat"
-until grep -q 'the task is done' "$at/brain.log"; do sleep 0.5; done
-sleep 0.5
-sed -n '/the task is done/,$p' "$at/brain.log"
+drive get /view ".rows[\"task:$chat\"].Task.outcome" >/dev/null
+drive log "$chat" --full | tail -n 30

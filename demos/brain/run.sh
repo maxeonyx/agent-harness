@@ -44,9 +44,11 @@ echo
 echo "== launch 2: the same database and limbs, nothing else"
 drive up "$model"
 demos/brain/done.sh brain "$chat"
-until tail -c "+$from" "$at/brain.log" | grep -q 'the task is done'; do sleep 0.5; done
-sleep 0.5
+drive get /view ".rows[\"task:$chat\"].Task.outcome" >/dev/null
 tail -c "+$from" "$at/brain.log"
+
+echo "== its result"
+drive log "$chat" --full | tail -n 30
 
 echo "== the repository afterwards"
 git -C "$dir/repo" log --stat --format='%h %s'

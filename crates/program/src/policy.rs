@@ -1,11 +1,10 @@
 //! Policy: every decision the core leaves open, apart from what a request
 //! renders and how it is worded ([`crate::render`]).
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use harness_core::context::{Entry, EntryId};
-use harness_core::id::Timestamp;
+use harness_core::id::{ModelCallId, Timestamp};
 use harness_core::model_call::Ending;
 use harness_core::resource::ResourceKey;
 use harness_core::state::{Ended, State};
@@ -122,19 +121,31 @@ pub fn breakpoints(
     at
 }
 
-/// Fan-out gating: hold a task's request while another task's request on
-/// the same model whose context contains this task's head has not had its
-/// first byte. Siblings over one cold prefix (forks at one response, fresh
-/// tasks on one seed) then pay one cache write between them instead of one
-/// each. The provider caches per model, so a request on another model
-/// writes nothing this one could read, and is not waited for.
-pub fn hold<'a>(
-    head: EntryId,
-    model: &str,
-    cold: impl IntoIterator<Item = (&'a str, &'a HashSet<EntryId>)>,
-) -> bool {
-    cold.into_iter()
-        .any(|(on, context)| on == model && context.contains(&head))
+/// Fan-out gating: hold a task's request while another's, of the requests in
+/// flight (`flying`), is still writing this one's prefix to the provider's
+/// cache: it is on the same model, its context contains this task's head, and
+/// neither it nor another such has had its first byte. Siblings over one cold
+/// prefix (forks at one response, fresh tasks on one seed) then pay one cache
+/// write between them instead of one each. The provider caches per model, so
+/// a request on another model writes nothing this one could read, and is not
+/// waited for.
+pub fn hold(state: &State, task: &Task, flying: impl IntoIterator<Item = ModelCallId>) -> bool {
+    let (Some(head), Some(role)) = (task.head(), state.role(task.role)) else {
+        return false;
+    };
+    let model = task.tuning.model(role);
+    let mut writing = (flying.into_iter().filter_map(|id| state.model_call(id)))
+        .filter(|m| {
+            let context = state.context(m.call.head());
+            let on = match (&m.call.model, context.first()) {
+                (Some(named), _) => Some(named),
+                (None, Some((_, Entry::Root(root)))) => Some(&root.model),
+                _ => None,
+            };
+            on.is_some_and(|on| on == model) && context.iter().any(|(id, _)| *id == head)
+        })
+        .peekable();
+    writing.peek().is_some() && writing.all(|m| m.first_byte.is_none())
 }
 
 /// How long a call has to stop when no task reading it has a deadline (Max
