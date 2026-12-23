@@ -657,6 +657,7 @@ dependencies = [
  "harness-limb-transcripts",
  "harness-limb-workspace",
  "harness-provider",
+ "harness-runtime",
  "harness-store",
  "harness-substrate",
  "libc",

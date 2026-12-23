@@ -13,6 +13,7 @@ harness-limb-github = { path = "../limb-github" }
 harness-limb-transcripts = { path = "../limb-transcripts" }
 harness-limb-workspace = { path = "../limb-workspace" }
 harness-provider = { path = "../provider" }
+harness-runtime = { path = "../runtime" }
 harness-store = { path = "../store" }
 harness-substrate = { path = "../substrate" }
 libc = "0.2"

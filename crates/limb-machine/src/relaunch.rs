@@ -1,9 +1,9 @@
 //! Relaunching a brain's service onto a target build, as `harness-limb
 //! relaunch` does for `dev/follow` and `dev/serve`.
 //!
-//! It is a process of the build that was running, and outlives the brain it
-//! relaunches, so the judge of the new build, and the way back, never run
-//! the new build's code. [`harness_core::build`] holds the model.
+//! It is a process of the build that runs, which it refuses not to be
+//! ([`Running::of`]), and outlives the brain it relaunches, so the judge of
+//! the new build, and the way back, never run the new build's code. [`harness_core::build`] holds the model.
 //!
 //! A brain runs as the durable systemd user unit `harness-NAME.service`
 //! (see [`start`]), from a build in the store `dev/build` keeps:
@@ -18,7 +18,8 @@
 //! until then, and after going back, they run the build before's.
 //! `NAME/build` beside the database links to the build a restart or a
 //! reboot runs: the last one to open the database. `NAME/previous` links
-//! to the one it took over from: the target `previous`, which runs with
+//! to the one it took over from, and going back puts both links as they
+//! were: the target `previous`, which runs with
 //! the running brain's flags unless asked for others, as any target does.
 //!
 //! A target is `main`, `previous` or a commit ([`target`]), resolved in
@@ -30,8 +31,8 @@
 //! taken when it contains all of `main` (so an unmerged commit can be
 //! relaunched once it is pushed), when it is on `main` and descends from
 //! the running build (so a follower can stop short of `main`'s newest
-//! commit), or when it is the build before, to go back ([`allowed`]).
-//! Nothing merged is undone, except by going back on purpose.
+//! commit) ([`allowed`]).
+//! Nothing merged is undone, except by the target `previous`.
 //!
 //! The relaunch from the running build A onto a new build B
 //! ([`relaunch`]), each stage judged by A's code and by what any build
@@ -42,7 +43,7 @@
 //!   R["Rehearsal, beside A, which serves on:<br/>B --check on the live database, only reading (gate: lines),<br/>leaving a seed of its fold if there is none;<br/>its page, served read-only, opened in headless Chrome<br/>at its map and each live chat: no exception,<br/>page error, control without a name<br/>or more than 30k DOM nodes;<br/>sign-in read alike by A and B;<br/>two scratch brains of B, through A's limb and B's own:<br/>spawn, a bash token, a copy A checks;<br/>A's limb moving onto B's in place<br/>while a bash runs on it;<br/>A folds what they wrote (readback)"]
 //!   R -->|"a pathway fails, or one-way without one_way"| Refused["Refused: A never stopped"]
 //!   R --> T["Takeover: A drains and stops writing;<br/>B starts with --candidate as A's child, on A's listener;<br/>A serves read-only until B has opened, then exits<br/>once its dictations end (a build before handovers:<br/>A stops, then B starts)"]
-//!   T -->|"B's process ends; or A has not started B 330 s after the signal,<br/>or B has not opened 10 min after it started (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
+//!   T -->|"B's process ends; or B has not opened<br/>15 min after the signal (killed)"| Failed["Failed: the unit restarts the link, A,<br/>on the bytes A left"]
 //!   T -->|"the link names B"| W["Opened: watched for 3 min"]
 //!   W -->|"B's process ends"| Back["Went back: the link is A again,<br/>and A starts, skipping and logging<br/>what it cannot read"]
 //!   W -->|"B outlives the window"| Opened["Opened"]
@@ -77,21 +78,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use harness_core::build::{BuildId, Pathway, Start, Through};
 use harness_core::schema;
 use harness_provider::Login;
+use harness_runtime::{Cancel, MARK};
 use harness_store::{Store, Written};
 use harness_substrate::Open;
 use serde_json::json;
 
-/// How long a candidate gets to open the live database, from its start,
-/// before it is killed: seconds from a seed, and with none that loads it
-/// folds every record (40 to 390 s on the work brain under load, Dec 2026).
-const OPENING: Duration = Duration::from_secs(10 * 60);
-/// How long a handing-over brain gets, from the signal, to drain and start
-/// the candidate: its requests in flight get 300 s
-/// (`harness_program::policy::DRAIN`) and are then cut, its loop ends 2 s
-/// after that at most, and the rest is margin for a loaded machine. So Max's
-/// agents wait at most this plus [`OPENING`] before either build serves
-/// them, and then the build before's restart.
-const DRAINING: Duration = Duration::from_secs(330);
+/// How long a candidate gets to open the live database, from the moment the
+/// running brain is asked to hand over, before it is killed. That brain
+/// drains for 300 s at most (`harness_program::policy::DRAIN`), and the
+/// candidate opens in seconds from a seed, but with none that loads folds
+/// every record (40 to 390 s on the work brain under load, Dec 2026). It is
+/// the longest Max's agents wait before the build before is started again.
+const OPENING: Duration = Duration::from_secs(15 * 60);
 /// How long an opened build is watched, so that its process ending goes
 /// back to the build before.
 const WINDOW: Duration = Duration::from_secs(3 * 60);
@@ -135,13 +133,16 @@ pub struct Running {
     pub commit: String,
     db: PathBuf,
     pid: u32,
-    /// Whether it hands over ([`Start::HANDOVER`]): its build says so in
-    /// its `--help`, and its unit gave it a socket to say who its main
-    /// process is.
+    /// The build it took over from, while that is stored.
+    previous: Option<PathBuf>,
+    /// Whether it can hand over ([`Start::HANDOVER`]): its unit gave it a
+    /// socket to say who its main process is.
     hands_over: bool,
 }
 
 impl Running {
+    /// Read off its process, and refused unless this program is of the
+    /// build it runs.
     pub fn of(unit: &str) -> Result<Running, String> {
         let pid = main_pid(unit)?.ok_or_else(|| format!("{unit} is not running"))?;
         let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
@@ -160,6 +161,13 @@ impl Running {
             .filter(|b| b.parent() == Some(&home().join("builds")))
             .ok_or_else(|| format!("{unit} runs {}, not an installed build", exe.display()))?
             .to_path_buf();
+        let own = build.join("bin/harness-limb");
+        if std::env::current_exe().is_ok_and(|me| me != own) {
+            return Err(format!(
+                "the build {unit} runs relaunches it: run {}",
+                own.display()
+            ));
+        }
         let commit = name(&build);
         let db = flag(&argv, "--db")
             .map(PathBuf::from)
@@ -170,16 +178,14 @@ impl Running {
             .iter()
             .map(|a| rebase(a, &link.to_string_lossy(), &build.to_string_lossy()))
             .collect();
-        let notifies = std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|env| {
+        let hands_over = std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|env| {
             env.split(|b| *b == 0)
                 .any(|v| v.starts_with(b"NOTIFY_SOCKET="))
         });
-        let hands_over = notifies
-            && run(Command::new(build.join("bin/harness-brain")).arg("--help"))
-                .is_ok_and(|help| help.contains("SIGUSR2"));
         Ok(Running {
             unit: unit.into(),
             argv,
+            previous: std::fs::canonicalize(db.with_file_name("previous")).ok(),
             build,
             commit,
             db,
@@ -279,17 +285,19 @@ pub fn relaunch(unit: &str, asked: &Asked, say: &dyn Fn(&str)) -> Ended {
     let build = build_of(&next);
     let commit = name(&build);
     let since = SystemTime::now();
-    let link = old.data().join("build");
-    let before = std::fs::symlink_metadata(&link).ok().map(|m| m.ino());
+    let before = std::fs::symlink_metadata(old.data().join("build"))
+        .ok()
+        .map(|m| m.ino());
     let mut candidate = next.clone();
     candidate.push(Start::FLAG.into());
-    let opened = if old.hands_over {
+    // The unit's main process until the candidate has opened.
+    let asked = if old.hands_over {
         say(&format!(
             "handing {unit} over from {} to {commit}: its requests in flight drain, then \
              {commit} gates on its listener, and the face serves throughout",
             old.commit
         ));
-        hand_over(unit, &old, &build, before, &candidate, say)
+        hand_over(unit, &old, &candidate).map(|()| old.pid)
     } else {
         say(&format!(
             "stopping {unit} on {}: its requests in flight drain first",
@@ -306,8 +314,9 @@ pub fn relaunch(unit: &str, asked: &Asked, say: &dyn Fn(&str)) -> Ended {
             };
             return Ended::Failed(format!("{commit} would not start ({why}); {again}."));
         }
-        open(unit, &old, &build, before, since)
+        Ok(started(unit, &build.join("bin/harness-brain"), old.pid))
     };
+    let opened = asked.and_then(|main| open(unit, &old, &build, before, main, since));
     let pid = match opened {
         Ok(pid) => pid,
         Err(why) => {
@@ -477,17 +486,8 @@ fn rehearse(
         }
         !older
     };
-    // The running build's limb moving onto the new one's, which it can
-    // only from a build that has `--carried`.
-    let moves = carries(&running.build.join("bin/harness-limb"));
-    if !moves {
-        say(&format!(
-            "the move onto {commit}'s limb: not checked: {} predates it",
-            running.commit
-        ));
-    }
     let seeds = help.contains("--keep-seed");
-    let done = rehearse_in(&dir, next, running, &checks, moves, seeds, say);
+    let done = rehearse_in(&dir, next, running, &checks, seeds, say);
     if done.is_ok() {
         remove(&dir);
     }
@@ -511,7 +511,6 @@ fn rehearse_in(
     next: &[String],
     running: &Running,
     checks: &dyn Fn(Pathway) -> bool,
-    moves: bool,
     seeds: bool,
     say: &dyn Fn(&str),
 ) -> Result<Vec<String>, String> {
@@ -563,12 +562,13 @@ fn rehearse_in(
             Through::Running => "through-running",
             Through::Own => "through-own",
         });
-        let mark = format!("HARNESS_OWNER_rehearsal_{}", std::process::id());
+        let mark = format!("rehearsal_{}", std::process::id());
         let new = build.join("bin");
-        let onto = (through == Through::Running && moves).then_some(new.as_path());
+        let onto = (through == Through::Running).then_some(new.as_path());
         let done = round_trip(&at, build, &limbs, onto, &login, &mark);
-        end(&mark);
+        let ended = end(&mark);
         done.map_err(|why| format!("{pathway}: {commit}'s scratch brain {why}"))?;
+        ended.map_err(|e| format!("{pathway}: ending {commit}'s scratch brain: {e}"))?;
         skipped.extend(readback(&at.join("scratch.sqlite"))?);
     }
     Ok(skipped)
@@ -972,7 +972,7 @@ impl Scratch<'_> {
             .arg("--limbs")
             .arg(limbs)
             .args(self.login)
-            .env(self.mark, "1")
+            .env(format!("{MARK}{}", self.mark), "1")
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .current_dir(self.dir)
             .stdin(Stdio::null())
@@ -995,7 +995,7 @@ impl Scratch<'_> {
                 .args([port, "chat", "engineer"])
                 .arg(ws)
                 .arg(script)
-                .env(self.mark, "1")
+                .env(format!("{MARK}{}", self.mark), "1")
                 .stdin(Stdio::null())
                 .output()
                 .map_err(|e| format!("could not be acted on: {e}"))?;
@@ -1004,7 +1004,9 @@ impl Scratch<'_> {
             }
             let refused = String::from_utf8_lossy(&chat.stdout);
             if !refused.contains("no role engineer") || Instant::now() > until {
-                return Err(format!("refused a chat: {}", refused.trim()));
+                let failed = String::from_utf8_lossy(&chat.stderr);
+                let why = format!("{refused}{failed}");
+                return Err(format!("refused a chat: {}", why.trim()));
             }
             thread::sleep(EVERY);
         }
@@ -1058,70 +1060,43 @@ fn limb_pid(state: &Path) -> Option<u32> {
     })
 }
 
-/// Whether the `harness-limb` at `exe` can move onto another build in
-/// place: its `serve --help` names `--carried`.
-fn carries(exe: &Path) -> bool {
-    Command::new(exe)
-        .args(["serve", "--help"])
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|out| {
-            String::from_utf8_lossy(&out.stdout).contains("--carried")
-                || String::from_utf8_lossy(&out.stderr).contains("--carried")
-        })
-}
-
 /// End every process carrying `mark`: SIGTERM, and SIGKILL to what is
 /// left after 10 s.
-fn end(mark: &str) {
-    let marked = || -> Vec<i32> {
-        let procs = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-        procs
-            .filter_map(|e| {
-                let pid = e.file_name().to_str()?.parse().ok()?;
-                let environ = std::fs::read(e.path().join("environ")).ok()?;
-                let wanted = format!("{mark}=1");
-                environ
-                    .split(|b| *b == 0)
-                    .any(|v| v == wanted.as_bytes())
-                    .then_some(pid)
-            })
-            .collect()
-    };
-    let signal = |sig| {
-        marked().into_iter().for_each(|pid| {
-            // SAFETY: kill takes plain integers.
-            unsafe { libc::kill(pid, sig) };
-        })
-    };
-    signal(libc::SIGTERM);
+fn end(mark: &str) -> std::io::Result<()> {
     let until = Instant::now() + Duration::from_secs(10);
-    while !marked().is_empty() && Instant::now() < until {
-        thread::sleep(Duration::from_millis(200));
-    }
-    signal(libc::SIGKILL);
+    let mut waiter = Cancel::new().waiter()?;
+    let marked = || harness_runtime::marked(mark);
+    harness_runtime::end(&mut waiter, until, Some(libc::SIGTERM), marked, || None).map(|_| ())
 }
 
-/// Wait for the candidate `unit` runs from `build` to open: it has linked
-/// itself ([`linked`]). Its process, or why it did not open: its process ended
-/// (in its own words), or [`OPENING`] passed and it was killed.
+/// Wait for the candidate in `build` to open: it has linked itself
+/// ([`linked`]). Its process, which is then the unit's main one, or why it
+/// did not open: the unit's main process until then, `main`, ended (the
+/// candidate's own, or the brain before's, which ends if its candidate
+/// does), or [`OPENING`] passed and it was killed, and all the unit runs
+/// with it.
 fn open(
     unit: &str,
     old: &Running,
     build: &Path,
     before: Option<u64>,
+    main: u32,
     since: SystemTime,
 ) -> Result<u32, String> {
     let link = old.data().join("build");
     let opened = || linked(&link, build, before);
-    let pid = started(unit, &build.join("bin/harness-brain"), old.pid);
     let until = Instant::now() + OPENING;
     loop {
         if opened() {
-            return Ok(pid);
+            return match started(unit, &build.join("bin/harness-brain"), old.pid) {
+                0 => Err("it opened, but the unit never named it its main process".into()),
+                pid => Ok(pid),
+            };
         }
-        let gone = pid == 0 || main_pid(unit).is_ok_and(|now| now != Some(pid));
-        if gone && !opened() {
+        // The candidate links itself before it names itself the main
+        // process, so a main process that changed since a look at the link
+        // is the candidate's only if the link names it now.
+        if main_pid(unit).is_ok_and(|now| now != Some(main)) && !opened() {
             return Err(format!("its process ended{}", last_words(unit, since)));
         }
         if Instant::now() > until {
@@ -1144,105 +1119,13 @@ fn linked(link: &Path, build: &Path, before: Option<u64>) -> bool {
         && std::fs::canonicalize(link).is_ok_and(|to| to == build)
 }
 
-/// Hand `unit` over from `old` to the `candidate` command line in `build`:
-/// name it in [`Start::HANDOVER`] and signal the running brain, which
-/// drains and starts it as its child. Each stage has a window of its own,
-/// so a long drain takes nothing from the candidate's: [`DRAINING`] from the
-/// signal until the candidate's process runs, then [`OPENING`] from there.
-/// Then wait as [`open`] does: the candidate's process, which the unit
-/// names its main once it has opened, or why it did not open: the brain
-/// before ended, as it does once the candidate has, or a window passed and
-/// the brain before was killed, which stops the candidate with it.
-fn hand_over(
-    unit: &str,
-    old: &Running,
-    build: &Path,
-    before: Option<u64>,
-    candidate: &[String],
-    say: &dyn Fn(&str),
-) -> Result<u32, String> {
-    let since = SystemTime::now();
+/// Have the brain `old` hand `unit` over to the `candidate` command line:
+/// name it in [`Start::HANDOVER`] and signal that brain, which drains and
+/// starts it as its child.
+fn hand_over(unit: &str, old: &Running, candidate: &[String]) -> Result<(), String> {
     let asked = json!({ "argv": candidate });
     write(&old.data().join(Start::HANDOVER), &asked.to_string())?;
-    systemctl(&["kill", "--kill-whom=main", "-s", "SIGUSR2", unit])?;
-    let exe = build.join("bin/harness-brain");
-    let link = old.data().join("build");
-    let opened = || linked(&link, build, before);
-    // The candidate links itself before it names itself the main process,
-    // so a main process that changed since a look at the link is the
-    // candidate's only if the link names it now.
-    let ended = || main_pid(unit).is_ok_and(|now| now != Some(old.pid)) && !opened();
-    let kill = || {
-        let _ = systemctl(&["kill", "--kill-whom=main", "-s", "SIGKILL", unit]);
-    };
-    let signalled = Instant::now();
-    // A candidate that opened between two looks has ended the brain
-    // before, so it is no child to find: the link says it opened.
-    while !opened() {
-        if let Some(child) = child_running(old.pid, &exe) {
-            say(&format!(
-                "{} drained in {}s and started {} as process {child}, which has {}s to open",
-                old.commit,
-                signalled.elapsed().as_secs(),
-                name(build),
-                OPENING.as_secs()
-            ));
-            break;
-        }
-        if ended() {
-            return Err(format!(
-                "the brain before ended, with no candidate open{}",
-                last_words(unit, since)
-            ));
-        }
-        if signalled.elapsed() > DRAINING {
-            kill();
-            return Err(format!(
-                "the brain before had not drained and started it {}s after the handover began, \
-                 so the brain before was killed{}",
-                DRAINING.as_secs(),
-                last_words(unit, since)
-            ));
-        }
-        thread::sleep(EVERY);
-    }
-    let until = Instant::now() + OPENING;
-    loop {
-        if opened() {
-            return match started(unit, &exe, old.pid) {
-                0 => Err("it opened, but the unit never named it its main process".into()),
-                pid => Ok(pid),
-            };
-        }
-        if ended() {
-            return Err(format!("its process ended{}", last_words(unit, since)));
-        }
-        if Instant::now() > until {
-            kill();
-            return Err(format!(
-                "it had not opened {}s after it started, so the brain before was killed, and \
-                 it with it{}",
-                OPENING.as_secs(),
-                last_words(unit, since)
-            ));
-        }
-        thread::sleep(EVERY);
-    }
-}
-
-/// A child of process `parent` running `exe`, if one runs.
-fn child_running(parent: u32, exe: &Path) -> Option<u32> {
-    let threads = std::fs::read_dir(format!("/proc/{parent}/task")).ok()?;
-    let children: Vec<u32> = (threads.flatten())
-        .filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok())
-        .flat_map(|c| {
-            c.split_whitespace()
-                .filter_map(|p| p.parse().ok())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    (children.into_iter())
-        .find(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|e| e == exe))
+    systemctl(&["kill", "--kill-whom=main", "-s", "SIGUSR2", unit]).map(|_| ())
 }
 
 /// Once a candidate has ended unopened, the unit's restart runs the
@@ -1275,14 +1158,23 @@ fn died(unit: &str, pid: u32, since: SystemTime) -> Option<String> {
 }
 
 /// Go back to the build before: end the new build's brain without its
-/// drain (it is not trusted), point the installed link at the old build,
-/// and start it, as an installed start, which is never refused: it folds
+/// drain (it is not trusted), point the links `build` and `previous` where
+/// they pointed before, and start the old build, as an installed start, which is never refused: it folds
 /// what it can of what the new build wrote, and skips and logs the rest.
 /// What it says is how it went.
 fn back(unit: &str, old: &Running) -> String {
     let _ = systemctl(&["kill", "--kill-whom=main", "-s", "SIGKILL", unit]);
     let _ = systemctl(&["stop", unit]);
-    let relinked = link(&old.data().join("build"), &old.build);
+    let previous = old.data().join("previous");
+    let relinked = link(&old.data().join("build"), &old.build).and_then(|()| match &old.previous {
+        Some(build) => link(&previous, build),
+        None => std::fs::remove_file(&previous)
+            .or_else(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(e),
+            })
+            .map_err(|e| format!("{}: {e}", previous.display())),
+    });
     match relinked.and_then(|()| start(unit, &old.argv, &old.argv)) {
         Ok(()) => format!(
             "{unit} runs {} again; it skips any record it cannot read of what the new build \
@@ -1307,8 +1199,8 @@ fn flag<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
 /// [`allowed`] takes, as a hash or anything else `git rev-parse` reads.
 fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
     if target == "previous" {
-        return std::fs::canonicalize(old.data().join("previous"))
-            .map_err(|_| format!("{} has run no build before {}", old.unit, old.commit));
+        return (old.previous.clone())
+            .ok_or_else(|| format!("{} has run no build before {}", old.unit, old.commit));
     }
     let (builder, main) = source(old, (target != "main").then_some(target), say)?;
     let main = git(&builder, &["rev-parse", "--short=12", &main])?;
@@ -1340,18 +1232,14 @@ fn target(old: &Running, target: &str, say: &dyn Fn(&str)) -> Result<PathBuf, St
 /// one that contains all of `main`, which undoes nothing merged; one on
 /// `main` that descends from the build `old` runs, which undoes nothing
 /// that runs, so a follower can move to main's newest commit that passed
-/// its checks, or to the commit before a one-way change; or the build
-/// before, to go back. Any other commit would undo merged work.
+/// its checks, or to the commit before a one-way change. Any other would
+/// undo merged work, which only the target `previous` does.
 fn allowed(source: &Path, main: &str, old: &Running, commit: &str) -> Result<(), String> {
     if descends(source, main, commit)? {
         return Ok(());
     }
     let on_main = descends(source, commit, main)?;
     if on_main && descends(source, &old.commit, commit)? {
-        return Ok(());
-    }
-    let previous = std::fs::canonicalize(old.data().join("previous")).ok();
-    if previous.is_some_and(|build| name(&build) == commit) {
         return Ok(());
     }
     Err(if on_main {

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::cancel::Waiter;
 
 /// The environment variable that marks a tree is this prefix and its mark.
-const MARK: &str = "HARNESS_OWNER_";
+pub const MARK: &str = "HARNESS_OWNER_";
 /// How often an ending tree is looked at again, since a member can start
 /// another while it is asked to stop.
 const RESCAN: Duration = Duration::from_millis(100);
