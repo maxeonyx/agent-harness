@@ -559,9 +559,8 @@ fn rehearse_in(
         let new = build.join("bin");
         let onto = (through == Through::Running).then_some(new.as_path());
         let done = round_trip(&at, build, &limbs, onto, &login, &mark);
-        let ended = end(&mark);
+        end(&mark, say);
         done.map_err(|why| format!("{pathway}: {commit}'s scratch brain {why}"))?;
-        ended.map_err(|e| format!("{pathway}: ending {commit}'s scratch brain: {e}"))?;
         skipped.extend(readback(&at.join("scratch.sqlite"))?);
     }
     Ok(skipped)
@@ -1054,12 +1053,25 @@ fn limb_pid(state: &Path) -> Option<u32> {
 }
 
 /// End every process carrying `mark`: SIGTERM, and SIGKILL to what is
-/// left after 10 s.
-fn end(mark: &str) -> std::io::Result<()> {
+/// left after 10 s. One that won't end is said and left: it is no fault of
+/// the build rehearsed.
+fn end(mark: &str, say: &dyn Fn(&str)) {
     let until = Instant::now() + Duration::from_secs(10);
-    let mut waiter = Cancel::new().waiter()?;
     let marked = || harness_runtime::marked(mark);
-    harness_runtime::end(&mut waiter, until, Some(libc::SIGTERM), marked, || None).map(|_| ())
+    let ended = (Cancel::new().waiter()).and_then(|mut waiter| {
+        harness_runtime::end(&mut waiter, until, Some(libc::SIGTERM), marked, || None)
+    });
+    match ended {
+        Ok(ended) => ended.survivors.iter().for_each(|m| {
+            say(&format!(
+                "the rehearsal's process {} outlived SIGKILL: {}",
+                m.pid, m.command
+            ));
+        }),
+        Err(e) => say(&format!(
+            "the rehearsal's processes could not be ended: {e}"
+        )),
+    }
 }
 
 /// Wait for the candidate in `build` to open: it has linked itself
