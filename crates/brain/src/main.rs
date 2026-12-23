@@ -788,7 +788,10 @@ fn run() -> Result<(), Failed> {
     inbox.signals()?;
     face.open(inbox.include());
     login.keep_fresh();
-    let seeding = Seeding::new(&decider, way_back(&db), seed_every);
+    let seeding = {
+        let db = db.clone();
+        Seeding::new(&decider, move || way_back(&db), seed_every)
+    };
     let mut brain = Brain::launch(
         gate::Passed { decider, opening },
         seeding,
@@ -896,9 +899,9 @@ fn linked_fold(db: &Path, name: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// How long another build has to say its fold: it only prints it, and a
-/// brain that has taken over waits for it.
-const ASKING: Duration = Duration::from_secs(3);
+/// How long another build has to say its fold. It only prints it, but a busy
+/// disk can take many seconds to read the build.
+const ASKING: Duration = Duration::from_secs(60);
 
 /// The start of what a process writes to `pipe`, far more than a fold ID or
 /// a refusal of the flag.

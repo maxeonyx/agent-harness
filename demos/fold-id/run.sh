@@ -20,8 +20,8 @@
 #    no other. HEAD's audit compares nothing, rather than call that old seed
 #    the state's.
 # 5. HEAD again: it opens from that seed, and folds only the records since.
-# 6. The core's again, over a build that never says its fold: after 3 s it
-#    goes on, says so, and deletes no other fold's seed.
+# 6. The core's again, over a build that never says its fold: it goes on
+#    at once, says so after 60 s, and deletes no other fold's seed.
 #
 # From 2 on each starts as a relaunch starts it (`--candidate`), so the brain
 # itself makes the links `build` and `previous` beside its database, and
@@ -136,7 +136,7 @@ ln -sfn "$work/stuck" "$at/build"
 stay="other builds' seeds stay"
 starts core "opened from the seed at " --candidate --allow "$stay"
 way_back stuck
-for _ in $(seq 100); do
+for _ in $(seq 700); do
     if grep "$stay" "$at/brain.log"; then break; fi
     sleep 0.1
 done

@@ -8,6 +8,10 @@
 //! written at a time: one falling due meanwhile is taken once that one ends,
 //! as of the newest record then.
 //!
+//! Its first job is to ask the build that going back would start what it keys
+//! its seeds by, which can take as long as a busy disk takes to read that
+//! build, and then to delete the seeds that neither build will open.
+//!
 //! One that fails is tried again after [`RETRY`], and one that takes longer
 //! than [`SLOW`] is given up. Each says so on stderr, as the kind `storage`
 //! that `dev/signals` reads and `dev/tell` tells the harness's engineer
@@ -53,7 +57,7 @@ const LOOK: Duration = Duration::from_millis(20);
 pub struct Seeding {
     shelf: Shelf,
     /// The fold of the build that going back would start, whose newest seed
-    /// is kept.
+    /// is kept; none while it isn't known, and every other fold's stay.
     back: Option<String>,
     every: u64,
     /// The record the newest seed kept is as of, if there is one.
@@ -71,6 +75,8 @@ struct Job {
 }
 
 enum Work {
+    /// Asking the build that going back would start for its fold.
+    Asking(JoinHandle<Option<String>>),
     Writing {
         /// The record it is a seed as of.
         n: u64,
@@ -83,6 +89,7 @@ enum Work {
 impl Job {
     fn finished(&self) -> bool {
         match &self.work {
+            Work::Asking(thread) => thread.is_finished(),
             Work::Writing { thread, .. } => thread.is_finished(),
             Work::Sweeping(thread) => thread.is_finished(),
         }
@@ -91,24 +98,25 @@ impl Job {
 
 impl Seeding {
     /// Seeds of `decider`'s state, one every `every` records from the one
-    /// it opened from, beside the newest of the fold `back`. It first
-    /// deletes the seeds nothing will open, which can hold up a commit, so
-    /// it comes before the brain serves.
-    pub fn new(decider: &schema::Brain<Store>, back: Option<String>, every: u64) -> Seeding {
-        let store = decider.storage();
-        if let Err(why) = store.tidy(decider.fold(), back.as_deref()) {
-            errln!("harness-brain: old seeds of its state stay in its database: {why}");
-        }
-        let mut seeding = Seeding {
-            shelf: store.shelf(),
-            back,
+    /// it opened from, beside the newest of the fold that `back` gives, on
+    /// a thread of its own.
+    pub fn new(
+        decider: &schema::Brain<Store>,
+        back: impl FnOnce() -> Option<String> + Send + 'static,
+        every: u64,
+    ) -> Seeding {
+        Seeding {
+            shelf: decider.storage().shelf(),
+            back: None,
             every,
             last: decider.seeded(),
             failed: None,
-            job: None,
-        };
-        seeding.sweep(store);
-        seeding
+            job: Some(Job {
+                stop: Arc::new(AtomicBool::new(false)),
+                started: Instant::now(),
+                work: Work::Asking(thread::spawn(back)),
+            }),
+        }
     }
 
     /// Take in what a thread finished, give up a write that is too slow,
@@ -124,6 +132,8 @@ impl Seeding {
                 SLOW.as_secs() / 60
             );
             match job.work {
+                // It has a limit of its own, and says so.
+                Work::Asking(_) => {}
                 Work::Writing { n, .. } => self.kept_none(
                     n,
                     &format!("it is not written {slow}, and it stays in memory"),
@@ -144,6 +154,7 @@ impl Seeding {
     pub fn finish(&mut self, decider: &schema::Brain<Store>) {
         // One written whole just now may be as of the newest record.
         self.settle(decider);
+        self.ask_no_more();
         let head = decider.head().n;
         if self.last.is_none_or(|last| head > last) {
             if !self.stop(LAST) {
@@ -170,7 +181,14 @@ impl Seeding {
 
     /// Give up what is in progress, for a brain handing over.
     pub fn give_up(&mut self) {
+        self.ask_no_more();
         self.stop(GIVE_UP);
+    }
+
+    /// Leave the build asked for its fold to itself, for a brain that stops:
+    /// it touches nothing here, and the next start asks again.
+    fn ask_no_more(&mut self) {
+        self.job.take_if(|job| matches!(job.work, Work::Asking(_)));
     }
 
     /// Stop what is in progress, if anything is, and wait until its thread
@@ -200,16 +218,26 @@ impl Seeding {
         finished
     }
 
-    /// Take in the thread in progress, if it has finished: name the seed it
-    /// wrote, and delete those that replaces.
+    /// Take in the thread in progress, if it has finished: delete the seeds
+    /// that nothing will open, now that the way back's fold is known, or
+    /// name the seed it wrote, and delete those that replaces.
     fn settle(&mut self, decider: &schema::Brain<Store>) {
         let Some(job) = self.job.take_if(|job| job.finished()) else {
             return;
         };
-        let Work::Writing { n, thread } = job.work else {
-            return;
-        };
         let store = decider.storage();
+        let (n, thread) = match job.work {
+            Work::Asking(thread) => {
+                // If it panicked, which it said, the fold isn't known.
+                self.back = thread.join().ok().flatten();
+                if let Err(why) = store.tidy(decider.fold(), self.back.as_deref()) {
+                    errln!("harness-brain: old seeds of its state stay in its database: {why}");
+                }
+                return self.sweep(store);
+            }
+            Work::Writing { n, thread } => (n, thread),
+            Work::Sweeping(_) => return,
+        };
         let kept = match thread.join() {
             Ok(Ok(written)) => (store.name(&written, decider.fold(), self.back.as_deref()))
                 .map_err(|why| format!("naming it: {why}")),
