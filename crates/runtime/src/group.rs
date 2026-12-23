@@ -26,7 +26,8 @@ const KILL_WAIT: Duration = Duration::from_secs(2);
 /// process it starts inherits. Its members are its leader until it is
 /// reaped, every live process in the group and every process carrying the
 /// mark, so a process that leaves the group (a daemon's double fork) is
-/// still the owner's. It has
+/// still the owner's. What podman starts once for all of a user's containers
+/// ([`podmans`]) is not, whichever command needed it first. It has
 /// ended only when it has no members left: [`Group::end`] asks, waits on
 /// each member's pidfd, kills at the deadline, and says what would not die.
 ///
@@ -302,7 +303,8 @@ fn stat(pid: libc::pid_t) -> Option<(Process, bool)> {
     Some((process, *fields.first()? == "Z"))
 }
 
-/// Whether the process's environment carries `var`.
+/// Whether the process's environment carries `var`, and it is not podman's
+/// own.
 fn carries(pid: libc::pid_t, var: &str) -> bool {
     let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
         return false;
@@ -311,7 +313,23 @@ fn carries(pid: libc::pid_t, var: &str) -> bool {
     environ.split(|b| *b == 0).any(|kv| {
         kv.strip_prefix(var)
             .is_some_and(|rest| rest.first() == Some(&b'='))
-    })
+    }) && !podmans(pid)
+}
+
+/// Whether podman runs the process for all of this user's containers: the
+/// one that holds its user namespace, the network its containers join, and
+/// their DNS. The first command to need one starts it, so it carries that
+/// command's mark, and ending it cuts off everyone's containers. Podman
+/// puts each in a systemd scope of its own; netavark, which starts the DNS,
+/// leaves that scope's name to `systemd-run`.
+fn podmans(pid: libc::pid_t) -> bool {
+    let read = |file| std::fs::read_to_string(format!("/proc/{pid}/{file}")).unwrap_or_default();
+    let cgroup = read("cgroup");
+    let scope = cgroup.trim_end().rsplit('/').next().unwrap_or_default();
+    ["podman-pause-", "rootless-netns-"]
+        .iter()
+        .any(|name| scope.starts_with(name))
+        || read("comm").trim_end() == "aardvark-dns"
 }
 
 /// Now, in clock ticks since boot: the clock of a process's start time in
