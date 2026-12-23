@@ -152,6 +152,8 @@ export function fit(fly = true, keep = false, unseen = false) {
 // where it is, and is only that, not a click on what it pressed. A drag by
 // the card's header moves the card like a window, and stops where let go:
 // on a phone the card fills the screen, and a coast would throw it off.
+// Each move is added to where the camera is, so what else moves it meanwhile
+// (the wheel, the map growing round the open card) adds up with the drag.
 const pointers = new Map();
 export let drag = null;
 let caught = false;  // the press stopped a coast
@@ -161,22 +163,23 @@ map.addEventListener("pointerdown", (e) => {
   caught = stop("coast");
   if (cards(e)) return;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  drag = { moved: caught, start: { x: e.clientX, y: e.clientY }, cam: { ...cam }, pinch: pointers.size === 2 ? pinchOf() : null, trail: [], card: !asleep && !!e.target.closest?.("#panel") };
+  drag = { moved: caught, at: { x: e.clientX, y: e.clientY }, pinch: null, trail: [], card: !asleep && !!e.target.closest?.("#panel") };
 });
 // A touch's click can come after its drag is forgotten.
 map.addEventListener("click", (e) => { if (caught) { caught = false; e.stopPropagation(); e.preventDefault(); } }, true);
 map.addEventListener("pointermove", (e) => {
   if (!pointers.has(e.pointerId) || !drag) return;
+  // Let go where the page could not hear it, outside the window.
+  if (e.pointerType === "mouse" && !(e.buttons & 1)) return lift(e);
+  const before = pointers.size === 2 && pinchOf();
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pointers.size === 2) {
-    const p = pinchOf();
-    if (!drag.pinch) { settle(); drag.pinch = p; drag.cam = { ...cam }; }
-    const k = Math.max(.15, Math.min(3, drag.cam.k * p.d / drag.pinch.d));
-    const wx = (drag.pinch.x - drag.cam.x) / drag.cam.k, wy = (drag.pinch.y - drag.cam.y) / drag.cam.k;
-    cam = { k, x: p.x - wx * k, y: p.y - wy * k };
+  if (before) {
+    if (!drag.pinch) { settle(); drag.pinch = true; }
+    const p = pinchOf(), k = Math.max(.15, Math.min(3, cam.k * p.d / before.d));
+    cam = { k, x: p.x - (before.x - cam.x) / cam.k * k, y: p.y - (before.y - cam.y) / cam.k * k };
     drag.moved = true;
   } else {
-    const dx = e.clientX - drag.start.x, dy = e.clientY - drag.start.y;
+    const dx = e.clientX - drag.at.x, dy = e.clientY - drag.at.y;
     // Back to the last sample from 100 ms ago, for the speed it is let go at:
     // every sample the screen took, not only the one a slow frame was given.
     const samples = e.getCoalescedEvents?.() ?? [];
@@ -190,10 +193,9 @@ map.addEventListener("pointermove", (e) => {
       map.setPointerCapture?.(e.pointerId);
       settle();
       getSelection().removeAllRanges();
-      drag.cam = { x: cam.x - dx, y: cam.y - dy, k: cam.k };
       hideTip();
-    }
-    cam = { ...cam, x: drag.cam.x + dx, y: drag.cam.y + dy };
+    } else cam = { ...cam, x: cam.x + dx, y: cam.y + dy };
+    drag.at = { x: e.clientX, y: e.clientY };
   }
   framed = false;
   applyCamera();
@@ -208,12 +210,14 @@ const lift = (e) => {
       // Not a drag the card took, nor a touch the browser did.
       if (!drag.card && e.type === "pointerup") coast(drag.trail, e.timeStamp);
     }
-    setTimeout(() => { drag = null; }, 0);
+    // Once its click is heard, unless the map is grabbed again before that.
+    const d = drag;
+    setTimeout(() => { if (drag === d) drag = null; });
   }
-  else if (drag) { drag.pinch = null; drag.trail = []; const p = [...pointers.values()][0]; drag.start = p; drag.cam = { ...cam }; }
+  else if (drag) { drag.pinch = null; drag.trail = []; drag.at = [...pointers.values()][0]; }
 };
-map.addEventListener("pointerup", lift);
-map.addEventListener("pointercancel", lift);
+addEventListener("pointerup", lift);
+addEventListener("pointercancel", lift);
 function pinchOf() { const [a, b] = [...pointers.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)) }; }
 map.addEventListener("wheel", (e) => {
   if (e.target.closest("#panel") && !e.ctrlKey && !asleep) return;
@@ -464,7 +468,7 @@ export function coverCheck() {
 // change sizes the page observes, the reply box's own among them, and changed
 // in the observer they come too late for its frame, which the browser reports
 // as an error.
-addEventListener("resize", () => { if (near !== null) applyCamera(); reseat(); refresh(); });
+addEventListener("resize", () => { if (framed && !openId && near !== null) fit(false, true); else if (near !== null) applyCamera(); reseat(); refresh(); });
 new ResizeObserver(() => reseat(() => requestAnimationFrame(coverCheck))).observe($(".compose", panel));
 function reseat(cover = coverCheck) {
   if (flight) { flight.landed.then(() => reseat()); return; }
@@ -475,7 +479,9 @@ function reseat(cover = coverCheck) {
   const r = cardRect(seam);
   sizeCard(seam);
   cardShown = r;
-  cam = camFor(r, was && { x: r.x + r.w / 2, y: r.y, sx: cam.x + (was.x + was.w / 2) * cam.k, sy: cam.y + was.y * cam.k });
+  const at = was && { x: r.x + r.w / 2, y: r.y, sx: cam.x + (was.x + was.w / 2) * cam.k, sy: cam.y + was.y * cam.k };
+  // Asleep, it is the map he is looking at, which stays as it is.
+  cam = asleep && at ? { k: cam.k, x: at.sx - at.x * cam.k, y: at.sy - at.y * cam.k } : camFor(r, at);
   applyCamera(cover);
   refresh();
 }
@@ -616,7 +622,8 @@ function settle() {
 // Everything to where it belongs: the nodes to their places around the open
 // card's seams, the card from `cardFrom` to `cardTo`, the camera to `to`.
 // With no `to` and the card open, the camera keeps the card where it is on
-// screen, and the map moves around it.
+// screen, and the map moves around it: it goes `along` with the card, wherever
+// a drag takes both meanwhile.
 // A card opening, closing or moving is a flight: what else would move
 // waits for it to land rather than cutting it short, but for another card
 // opened or this one closed, which ends it where it is, the card where the
@@ -649,8 +656,8 @@ export function glide(to = null, { T = 240, cardFrom, cardTo, strong = false } =
   const from = new Map([...shown].map(([id, p]) => [id, { ...p }]));
   const goal = new Map([...positions.keys()].map((id) => [id, target(id)]));
   const c0 = { ...cam };
-  if (!to && seam && r0 && r1 && (r0.x !== r1.x || r0.y !== r1.y)) to = { k: cam.k, x: cam.x - (r1.x - r0.x) * cam.k, y: cam.y - (r1.y - r0.y) * cam.k };
-  const still = !to && [...goal].every(([id, p]) => { const f = from.get(id); return f && Math.abs(f.x - p.x) < .5 && Math.abs(f.y - p.y) < .5; })
+  const along = !to && !!seam && !!r0 && !!r1 && (r0.x !== r1.x || r0.y !== r1.y);
+  const still = !to && !along && [...goal].every(([id, p]) => { const f = from.get(id); return f && Math.abs(f.x - p.x) < .5 && Math.abs(f.y - p.y) < .5; })
     && (!r0 && !r1 || r0 && r1 && Math.abs(r0.w - r1.w) < .5 && Math.abs(r0.h - r1.h) < .5 && Math.abs(r0.x - r1.x) < .5 && Math.abs(r0.y - r1.y) < .5);
   if (still) return Promise.resolve();
   if (seam) sizeCard(seam);
@@ -660,12 +667,18 @@ export function glide(to = null, { T = 240, cardFrom, cardTo, strong = false } =
     const f = from.get(id);
     if (!f || f.x !== p.x || f.y !== p.y || f.w !== p.w || f.h !== p.h || f.top !== p.top || f.card !== p.card) moving.set(id, [f ?? p, p]);
   }
-  const s0 = r0 && r1 && atEdge(onScreen(r0, c0)), s1 = s0 && atEdge(onScreen(r1, to ?? c0)), t0 = performance.now();
+  const s0 = !along && r0 && r1 && atEdge(onScreen(r0, c0)), s1 = s0 && atEdge(onScreen(r1, to ?? c0)), t0 = performance.now();
   T = reduced() || document.hidden ? 0 : T;
   const land = T && s0 && (Math.abs(s0.x - s1.x) > .5 || Math.abs(s0.y - s1.y) > .5 || Math.abs(s0.w - s1.w) > .5) ? carry(s0, s1, T, t0) : undefined;
+  let went = 0;  // how far `along`
   return animate("glide", T, (e) => {
     for (const [id, [f, p]] of moving) shown.set(id, { ...p, x: lerp(f.x, p.x, e), y: lerp(f.y, p.y, e) });
     if (to) cam = { k: lerp(c0.k, to.k, e), x: lerp(c0.x, to.x, e), y: lerp(c0.y, to.y, e) };
     if (s0) cardShown = e === 1 ? r1 : inWorld(lerpRect(s0, s1, e), cam);
+    if (along) {
+      cam = { ...cam, x: cam.x - (r1.x - r0.x) * cam.k * (e - went), y: cam.y - (r1.y - r0.y) * cam.k * (e - went) };
+      cardShown = lerpRect(r0, r1, e);
+      went = e;
+    }
   }, new Set(moving.keys()), easeOut, land);
 }
