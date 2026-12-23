@@ -1,4 +1,31 @@
 #!/usr/bin/env node
+// A test brain broken at random, from a seed, until nothing done to it loses
+// work, repeats work or leaves an agent stuck.
+//
+//   demos/breaks/breaks.mjs SEED [COUNT] [--build DIR] [--other DIR]
+//     [--only 0,3,5] [--for SECONDS] [--brain NAME] [-v]
+//
+// Each seed decides what a small tree of scripted agents does (spawns, waits,
+// messages, commands, programs, compactions, resumes, moves of directory),
+// what Max does (writes, interrupts, stops, pauses), and what the world does
+// meanwhile, over the first `--for` seconds (20): the brain, its limb or both
+// killed, asked to stop, frozen or moved onto another build; the link cut or
+// hung; a power cut; an hour's sleep; the clock turned back; the disk full or
+// slow; the model refusing, slow, rate limited or cut off mid-reply. Then it
+// waits until all has come to rest and checks:
+//
+// - every agent has finished or waits for Max, and every call has settled;
+// - each command ran at most once, and did run if its call says so;
+// - every message was heard once, and all Max wrote is there;
+// - the records fold to the state the brain had, and the database is sound;
+// - no process, scope or mark is left, and nothing panicked.
+//
+// A run that fails keeps its directory as `.drive.ignore/NAME-SEED`, with what
+// happened in `run.txt`. `--only` replays a seed with those events alone, by
+// the numbers `-v` shows: how to find the ones that matter. `--other` is the
+// second build that some faults move onto; without it they start `--build`
+// again. A fault reaches only this brain's processes, found by the mark in
+// their environment, and faults.c fakes the disk and the clock for them alone.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -53,7 +80,7 @@ function scripts(r, ledger, dirs) {
       [8, `${say("start")}; sleep ${long}; ${say("end")}`],
       [2, `${say("start")}; seq ${r.int(1, 60000)}; ${say("end")}`],
       [2, `${say("start")}; sleep 1; exit 3`],
-      [2, `trap '' TERM INT HUP; ${say("start")}; for i in $(seq 12); do sleep 1; done; ${say("end")}`],
+      [2, `trap '' TERM INT HUP; ${say("start")}; for i in $(seq 6); do sleep 1; done; ${say("end")}`],
       [2, `${say("start")}; (setsid sleep 400 &) ; sleep 400 & sleep ${r.int(0, 2)}; ${say("end")}`],
     ]);
   };
@@ -99,7 +126,7 @@ function scripts(r, ledger, dirs) {
         say(line);
         const m = /"name":"(a\d+)"/.exec(line);
         if (m && r.chance(0.5)) lines.push(tool("message", { to: m[1], words: r.chance(0.5) ? `Word ${token("M")}.\n${quick()}` : `Word ${token("M")}.\n${bash()}\n${quick()}` }));
-      } else if (kind === "wait") say(tool("wait", r.chance(0.5) ? { on: [running.pop()] } : { all: true, after: "20s" }));
+      } else if (kind === "wait") say(tool("wait", r.chance(0.5) ? { on: [running.pop()] } : { all: true, after: "8s" }));
       else if (kind === "stop") say(tool("stop", { call: running.pop() }));
       else if (kind === "pass") say(tool("pass", { call: running.pop(), why: "It is yours now." }));
       else if (kind === "after") say(tool("wait", { after: `${r.int(1, 4)}s` }));
@@ -111,7 +138,7 @@ function scripts(r, ledger, dirs) {
         // It goes on from its note: the rest of its script.
         say(bash());
         const rest = script(depth, steps - 1 - i);
-        lines.push(tool("compact_and_continue", { carry: rest, ...(r.chance(0.3) ? { dir: r.pick(dirs) } : {}) }));
+        lines.push(tool("compact_and_continue", { carry: rest, ...(r.chance(0.3) ? { dir: r.pick(dirs) } : {}) }), "over");
         return lines.join("\n");
       }
     }
@@ -128,12 +155,13 @@ function plan(seed, ledger, dirs) {
   const s = scripts(r, ledger, dirs);
   const events = [];
   const at = () => r.int(0, length * 1000);
-  const chats = r.int(1, 3);
-  for (let i = 0; i < chats; i++) events.push({ at: i ? at() : 0, what: "chat", words: `Max ${s.token("X")}.\n${s.script(0, r.int(3, 6))}`, dir: r.pick(dirs) });
+  const chats = r.int(1, 2);
+  for (let i = 0; i < chats; i++) events.push({ at: i ? at() : 0, what: "chat", words: `Max ${s.token("X")}.\n${s.script(0, r.int(2, 5))}`, dir: r.pick(dirs) });
   for (let i = r.int(1, 5); i > 0; i--) events.push({ at: at(), what: "say", chat: r.int(0, chats - 1), words: `Max ${s.token("X")}.\n${r.chance(0.6) ? s.bash() + "\n" : ""}${s.script(0, r.int(0, 2))}` });
   for (let i = r.int(0, 3); i > 0; i--) events.push({ at: at(), what: r.pick(["interrupt", "halt", "pause", "stopcall", "stopcall", "unsend", "abandon"]), chat: r.int(0, chats - 1), for: r.int(500, 5000), of: r.int(0, 9) });
   for (let i = r.int(2, 9); i > 0; i--) events.push({
-    at: at(), for: r.int(200, 6000), hard: r.chance(0.3), n: r.int(0, 9),
+    // At a moment, or as something happens in the brain: so many lines into its log.
+    at: at(), ...(r.chance(0.6) ? { line: r.int(30, 300) } : {}), for: r.int(200, 6000), hard: r.chance(0.3), n: r.int(0, 9),
     what: r.of([[4, "kill brain"], [4, "kill limb"], [2, "kill both"], [1, "power cut"], [2, "stop brain"], [1, "stop limb"], [2, "other build"], [1, "candidate"], [3, "cut link"], [2, "hang link"], [3, "lose limb"],
       [1, "freeze brain"], [1, "freeze limb"], [2, "sleep"], [1, "clock back"], [2, "full disk"], [2, "slow disk"]]),
   });
@@ -316,11 +344,21 @@ async function run(seed) {
     async "full disk"(e) { faults({ 1: 28 }); note(`${e.i} the disk is full for ${e.for} ms`); await sleep(e.for); faults({ 1: 0 }); note(`${e.i} it has room again`); },
     async "slow disk"(e) { faults({ 2: e.hard ? 1500 : 200 }); note(`${e.i} the disk is slow for ${e.for} ms`); await sleep(e.for); faults({ 2: 0 }); },
   };
-  let ahead = 0;
+  let ahead = 0, read = 0, counted = 0;
+  // How many lines the brain's log has.
+  const lines = () => {
+    const fd = fs.openSync(file("brain.log"), "r"), b = Buffer.alloc(1 << 16);
+    for (let n; (n = fs.readSync(fd, b, 0, b.length, read)) > 0; read += n) for (let i = 0; i < n; i++) counted += b[i] === 10;
+    fs.closeSync(fd);
+    return counted;
+  };
   const unsent = new Set();
 
+  const soon = async (e) => {
+    while (Date.now() < began + 1500 + (e.line ? length * 2000 : e.at) && !(lines() >= e.line)) await sleep(e.line ? 4 : 20);
+  };
   await Promise.all(events.map(async (e) => {
-    await sleep(Math.max(0, began + 1500 + e.at - Date.now()));
+    await soon(e);
     try { await does[e.what](e); } catch (err) { note(`${e.i} ${e.what}: ${err.stack}`); }
   }));
   await life;
@@ -331,8 +369,11 @@ async function run(seed) {
   const wrong = [];
   const resting = (t) => ["max", "done", "stopped"].includes(t.waiting?.kind) || t.waiting?.kind === "held";
   let last = [], settled = false;
-  const from = Date.now();
-  while (Date.now() - from < 150_000) {
+  // It has stopped short of rest once nothing happens for longer than its
+  // longest wait to try something again.
+  let quiet = Date.now(), upto = 0;
+  while (Date.now() - quiet < 100_000) {
+    if (lines() > upto) { upto = lines(); quiet = Date.now(); }
     if (brains().length === 0) { wrong.push("the brain ended by itself"); note("the brain ended by itself"); await up(); }
     last = await tasks().catch((e) => { note(`view: ${e.message}`); return []; });
     for (const c of paused) if (last.find((t) => t.id === c)?.pause) await act("resume", c);
@@ -341,6 +382,7 @@ async function run(seed) {
   }
   note(settled ? `at rest: ${last.length} tasks` : "not at rest");
   await sleep(1000);
+  if (!settled) note(`its processes: ${processes().map((p) => `\n          ${p.pid} ${p.args.slice(0, 200)}`).join("")}\n${spawnSync("systemctl", ["--user", "status", "harness-limb-*"], { encoding: "utf8" }).stdout}`);
   if (!settled && !last.length) wrong.push("the brain has no chat");
   if (!settled) for (const t of last.filter((t) => !resting(t) || t.background.length || t.pending?.length)) wrong.push(`stuck: ${t.id} ${t.name.slice(0, 30)}: ${JSON.stringify(t.waiting)} trouble ${JSON.stringify(t.trouble)} background ${JSON.stringify(t.background.map((c) => [c.id, c.tool, c.status]))} pending ${JSON.stringify(t.pending)}`);
   for (const t of last) if (t.outcome?.kind === "failed") wrong.push(`failed: ${t.id} ${t.name.slice(0, 30)}: ${JSON.stringify(t.outcome)}`);
@@ -418,8 +460,10 @@ function records(wrong, sent, unsent, ledger, settled) {
   for (const [t, n] of starts) if (n > 1) wrong.push(`ran ${n} times: ${t}`);
   for (const [id, c] of calls) {
     if (c.made?.tool !== "bash") continue;
-    const t = /echo start (C\d+)/.exec(value(c.made.input) ?? "")?.[1];
-    if (!t) continue;
+    const input = JSON.parse(value(c.made.input) ?? "{}");
+    const t = /echo start (C\d+)/.exec(input.command)?.[1];
+    // One for the background only starts the call that runs it.
+    if (!t || input.background) continue;
     const how = c.settled.map(outcome).at(-1);
     if (how === "Completed" && !starts.has(t)) wrong.push(`said to have run, and did not: ${t} call ${id}`);
     wrong.calls = (wrong.calls ?? 0) + 1;

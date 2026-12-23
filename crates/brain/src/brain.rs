@@ -1690,28 +1690,24 @@ impl Brain {
                 meta::Ask::Compact(ask) if !untold => ask.dir,
                 _ => None,
             });
-            let asked = dir.and_then(|dir| match dir {
-                Some(_) if !directory => {
-                    Err("your role works in no directory, so `dir` means nothing to you".to_string())
+            let asked = dir.and_then(|dir| {
+                if dir.is_some() && !directory {
+                    return Err("your role works in no directory, so `dir` means nothing to you".to_string());
                 }
-                Some(dir) => self.workdir(&parent, Some(dir)).and_then(|to| {
-                    match self.state().workdir(&parent) {
-                        Some(now) if now.limb == to.limb && now.dir == to.dir => Err(format!(
-                            "you already work in `{}`",
-                            to.dir.display()
-                        )),
-                        _ => Ok(Some(to)),
-                    }
-                }),
-                None if call.tool == meta::COMPACT_AND_CONTINUE
+                let to = dir.map(|dir| self.workdir(&parent, Some(dir))).transpose()?;
+                // Naming the directory it works in already moves it nowhere.
+                let at = self.state().workdir(&parent);
+                let to = to.filter(|to| !at.is_some_and(|at| at.limb == to.limb && at.dir == to.dir));
+                if to.is_none()
+                    && call.tool == meta::COMPACT_AND_CONTINUE
                     && !predates
-                    && meta::repeats(self.state(), &parent) =>
+                    && meta::repeats(self.state(), &parent)
                 {
-                    Err("you compacted last and have made no other call since, so there is nothing to replace. \
+                    return Err("you compacted last and have made no other call since, so there is nothing to replace. \
 Carry on with your next step, or, if your work is done, call `compact_and_report`"
-                        .to_string())
+                        .to_string());
                 }
-                None => Ok(None),
+                Ok(to)
             });
             asked
                 .map(|moving| {

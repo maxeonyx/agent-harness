@@ -311,8 +311,9 @@ impl Login {
             let claimed: i64 = tx
                 .query_row("SELECT claimed_until FROM login", [], |row| row.get(0))
                 .map_err(failed)?;
-            if claimed <= now_ms() {
-                let mine = now_ms() + CLAIM.as_millis() as i64;
+            let mine = now_ms() + CLAIM.as_millis() as i64;
+            // One past a whole claim from now is by a clock since put back.
+            if claimed <= now_ms() || claimed > mine {
                 tx.execute("UPDATE login SET claimed_until = ?", [mine])
                     .map_err(failed)?;
                 tx.commit().map_err(failed)?;

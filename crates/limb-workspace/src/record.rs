@@ -23,7 +23,7 @@ impl Marks {
 
     /// The call's command is about to start.
     pub fn running(&self, call: CallId) -> io::Result<()> {
-        replace(&self.running.join(call.to_string()), &[])
+        File::create(self.running.join(call.to_string()))?.sync_all()
     }
 
     /// Nothing the call's command started is left.

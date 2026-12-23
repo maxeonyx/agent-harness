@@ -1209,8 +1209,8 @@ fn outcome_content(values: Values, outcome: &Outcome) -> (Value, bool) {
         }
         Outcome::Unknown => (
             said(
-                "The outcome of this call is unknown: the harness stopped while it was running, and this tool is \
-                 not safe to run again blind. It may or may not have had its effects. Check before relying on either.",
+                "The outcome of this call is unknown: the harness lost touch with it while it ran. \
+                 It may or may not have finished, and it was not run again. Check what it did before you rely on it.",
             ),
             true,
         ),
