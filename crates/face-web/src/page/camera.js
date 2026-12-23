@@ -92,8 +92,7 @@ function paintGrid() {
 function rested() {
   const seen = camMoves;
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (camMoves !== seen) return;
-    if (pointers.size) { resting = setTimeout(rested, 150); return; }
+    if (camMoves !== seen || pointers.size) { clearTimeout(resting); resting = setTimeout(rested, 150); return; }
     zooming = false;
     map.classList.remove("zooming");
     paintGrid();
