@@ -100,6 +100,14 @@ const WATCH = `window.flights ??= (() => {
   return sum;
 })()`;
 
+// The path text of all the map's lines, in kB. Only those near the view are in
+// the document, so it is made from the page's own layout.
+const WHOLE = `(async () => {
+  const page = (f) => import(document.querySelector('link[rel="modulepreload"][href$="/' + f + '"]').href);
+  const [{ laid }, { path }] = await Promise.all([page("map.js"), page("layout.js")]);
+  return [...laid.values()].flatMap((l) => l.lines).reduce((n, [, r]) => n + path(r).length, 0) / 1000;
+})()`;
+
 // Flights cut short, as he goes on before a card has landed: each a run of
 // clicks 50 ms apart, from no card open, and the chat whose card must be all
 // that is left, whole, or none. `GONE` is a chat the brain doesn't have:
@@ -190,7 +198,7 @@ export async function cards(S, live, ids, n, budget) {
   const times = [];
   for (let i = 0; i < n; i++) times.push(await click(ids[i % ids.length], i % 5 === 4 ? ids[(i + 1) % ids.length] : null));
   const flown = await evaluate(S, "flights");
-  const whole = await evaluate(S, "[...document.querySelectorAll('#map path')].reduce((n, p) => n + (p.getAttribute('d')?.length ?? 0), 0) / 1000");
+  const whole = await evaluate(S, WHOLE);
   console.log(`  ${flown.flights} flights of ${(flown.frames / flown.flights).toFixed(0)} frames that wrote, ${(flown.lines / flown.flights).toFixed(0)} kB of lines each, at most ${flown.most.toFixed(1)} kB in a frame; the whole map's lines are ${whole.toFixed(1)} kB`);
   await wait(5000);
   const after = await heap(S);
