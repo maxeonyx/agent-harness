@@ -101,8 +101,7 @@ pub struct Message {
     pub call: CallId,
     /// What it says: text.
     pub words: ValueId,
-    /// Max's words it hands on verbatim, by the `max:…` labels its sender
-    /// heard.
+    /// Max's words it hands on verbatim, by their `max:…` labels.
     pub quotes: Vec<ValueId>,
 }
 

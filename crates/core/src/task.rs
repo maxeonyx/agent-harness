@@ -700,10 +700,7 @@ pub struct Mandate {
     pub text: ValueId,
     /// What every member of the spawn is told first.
     pub brief: Option<ValueId>,
-    /// Max's words, each one the creating task has heard: words he sent it,
-    /// the mandate he gave it, his answer to its question, a quote in its
-    /// own mandate, or his words a call's output showed it verbatim, such as
-    /// a search of his chats.
+    /// Max's words, whoever he said them to ([`State::heard`]).
     pub quotes: Vec<ValueId>,
 }
 

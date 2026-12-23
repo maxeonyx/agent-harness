@@ -1656,9 +1656,9 @@ at a time, `run` in the `background` a program that waits, such as `await wait({
     Ok((call, input))
 }
 
-/// Max's words a label names, among those `parent` has heard: his messages,
-/// the mandates he gave, his answers, what briefs and messages quoted, and
-/// what he said in other tools.
+/// Max's words a label names, among those `parent` may quote
+/// ([`State::heard`]): his messages, the mandates he gave, his answers, what
+/// briefs and messages quoted, and what he said in other tools.
 pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, String> {
     let label = canonical(label);
     let words = state.deliveries().flat_map(|d| match &d.delivery.content {
@@ -1678,7 +1678,5 @@ pub fn quoted(state: &State, parent: &Task, label: &str) -> Result<ValueId, Stri
         .chain(state.words_elsewhere())
         .filter(|v| state.heard(parent.id, *v))
         .find(|v| crate::render::label(*v) == label)
-        .ok_or(format!(
-            "no words of Max's you have heard are labelled `{label}`"
-        ))
+        .ok_or(format!("none of Max's words are labelled `{label}`"))
 }

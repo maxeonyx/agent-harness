@@ -510,7 +510,7 @@ pub enum Rejected {
     Detached,
     /// Routed to a task or limb it does not concern.
     NotForTask,
-    /// A quote that is not Max's words heard by the task quoting them, or a
+    /// A quote that is not Max's words, or a
     /// done or abandon on his say-so ([`crate::task::TaskEvent::Close`], an
     /// abandon's `said`) citing words he did not say to that task, or that
     /// none of its requests has read.
@@ -599,7 +599,9 @@ impl std::fmt::Display for Rejected {
             Rejected::Redefined => "a limb's new version changes its host or kind",
             Rejected::Detached => "not on the task's chain",
             Rejected::NotForTask => "does not concern what it is routed to",
-            Rejected::Unheard => "quotes or cites words Max did not say to the task",
+            Rejected::Unheard => {
+                "quotes words that are not Max's, or cites ones he did not say to the task"
+            }
             Rejected::Read => "a request has already read his words",
             Rejected::Author => "its author may not state it",
             Rejected::Minted => "creates something under an id its event did not mint",

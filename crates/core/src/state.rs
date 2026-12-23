@@ -79,8 +79,8 @@ pub use reading::{Refused, TailRows};
 /// its source waits on; a fork starts where its source is; a settled call moves again only from unknown to its real outcome; a
 /// meta call is never run twice; a limb never changes host; a limb states
 /// only its own description, what it found in its directories, its own
-/// calls' outcomes and its own resources' changes, and the brain only what is its to say; a quote is Max's words,
-/// heard by the task that quotes them; and Max's facts say what he had
+/// calls' outcomes and its own resources' changes, and the brain only what is its to say; a quote is Max's words
+/// ([`State::heard`]); and Max's facts say what he had
 /// seen, through the face he used.
 ///
 /// What it leaves to the brain, as policy over these views: what to render
@@ -138,7 +138,7 @@ pub struct State {
     said: OrdMap<ValueId, Timestamp>,
     /// The outside world as read, and Max's words said elsewhere.
     outside: reading::Outside,
-    /// Which of Max's words each task has heard. A task continuing another's
+    /// What each task was given as Max's words. A task continuing another's
     /// context (a fork, resume or aside) starts with its source's set, shared.
     heard: OrdMap<TaskId, OrdSet<ValueId>>,
     /// The replicas the brain accepted as Max's faces.
@@ -2901,14 +2901,11 @@ impl State {
         here.into_iter().chain(elsewhere).min()
     }
 
-    /// Whether `task` has heard Max say `words`: sent to it, given to it as
-    /// its mandate, answered to its question, or quoted in its mandate; or
-    /// said in another tool, which reaches an agent only by `find` and
-    /// `read`, open to any agent that holds them, as all of his words
-    /// are. What it may quote on.
+    /// Whether `task` may quote `words` on as Max's: they are his, said to
+    /// any agent or in any tool, since `find` and `read` open all of his
+    /// words; or it was given them as his, as a script's words are.
     pub fn heard(&self, task: TaskId, words: ValueId) -> bool {
-        self.heard.get(&task).is_some_and(|w| w.contains(&words))
-            || self.said_elsewhere(words).is_some()
+        self.heard.get(&task).is_some_and(|w| w.contains(&words)) || self.said(words).is_some()
     }
 
     pub fn role(&self, id: RoleId) -> Option<&Role> {
