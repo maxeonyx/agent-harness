@@ -523,7 +523,7 @@ export function renderTune(t) {
 // A choice from a short list: a menu over the control that opens it, which
 // goes at a choice, Escape, or a press anywhere else; its control again
 // closes it.
-let closeMenu = null;
+export let closeMenu = null;
 export function menu(opener, items, picked) {
   const again = closeMenu?.opener === opener;
   closeMenu?.();
@@ -558,14 +558,18 @@ export function menu(opener, items, picked) {
   addEventListener("pointerdown", away, true); addEventListener("keydown", keys, true); addEventListener("resize", close);
   (list.querySelector(".on") || list.firstChild).focus();
 }
-// The whole setting at once, with what is its role's left to the role.
+// The whole setting at once, with what is its role's left to the role, and
+// with what he chose just before that the brain has yet to take (`chosen`).
+const chosen = new Map(); // task -> { model?, effort? }
 async function retune(t, now, field, value) {
-  const next = { model: now.model, effort: now.effort, [field]: value };
+  const mine = { ...chosen.get(t?.id), [field]: value }, next = { model: now.model, effort: now.effort, ...mine };
   if (!t) { drafts.set(`new:${field}`, value === now.role[field] ? "" : value); return renderTune(null); }
   const tuning = {};
   if (next.model !== now.role.model) tuning.model = next.model;
   if (next.effort !== now.role.effort) tuning.effort = next.effort;
+  chosen.set(t.id, mine);
   const why = await act({ Task: [t.id, { Tuned: tuning }] });
+  if (chosen.get(t.id) === mine) chosen.delete(t.id);
   if (why) say(`Not changed: ${why}`, true);
 }
 // What a new chat's Created says it runs at.
@@ -744,6 +748,11 @@ function giveBlocks(key, blocks) {
 }
 
 let prev = "";
+// Typed at the end of the box, for him.
+export function put(text) {
+  box.setRangeText(text, box.value.length, box.value.length, "end");
+  onInput();
+}
 // Other words in the box than Max typed or said. What dictation has put
 // there is his now, and the words still coming go after the last.
 function fill(text) {

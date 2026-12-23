@@ -68,10 +68,11 @@
   // written only when it differs, so a row that changes something else
   // leaves the name, and a selection in it, alone.
   $effect(() => {
-    const name = id === NEW ? "New chat" : t?.name ?? "";
+    const name = named ?? (id === NEW ? "New chat" : t?.name ?? "");
     if (!editing && title.textContent !== name) title.textContent = name;
   });
 
+  let named = $state(null); // the name he gave it, until the brain has taken it
   let was = ""; // its name when he began renaming it: its agent may name it meanwhile
   function startRename() {
     if (!t || editing) return;
@@ -86,7 +87,10 @@
     // Before the name stops being editable, which blurs it, and a blur keeps it.
     editing = false;
     title.removeAttribute("contenteditable");
-    if (keep && task && name && name !== was) await rename(task, name, () => { title.textContent = task.name; });
+    if (!keep || !task || !name || name === was) return;
+    named = name;
+    await rename(task, name);
+    if (named === name) named = null;
   }
   function renameKeys(e) {
     if (e.key === "Enter") { e.preventDefault(); endRename(true); }

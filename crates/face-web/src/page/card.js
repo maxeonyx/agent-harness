@@ -7,7 +7,7 @@ import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
 import { dressWindow } from "./ground.js";
-import { buildCompose, dictation, inform, renderComposeState, say, stopDictation } from "./compose.js";
+import { buildCompose, closeMenu, dictation, inform, put, renderComposeState, say, stopDictation } from "./compose.js";
 import { shown } from "./shown.svelte.js";
 import Bar from "./Bar.svelte";
 import { buildNew } from "./newchat.js";
@@ -88,9 +88,11 @@ export function route() {
   if (!to || showable(to)) { if (to !== going) cutFlight(); going = to; }
   const n = ++asked, keep = stay;
   stay = false;
+  early = ""; coming = !!to;
   // One he has already gone on from is passed over. One that fails is
   // reported, a card it left part-way goes, and the next still runs.
-  moving = moving.then(() => n === asked && transition(to, at, keep)).catch((e) => { fail("opening a card", e); if (card && !card.there) drop(); });
+  moving = moving.then(() => n === asked && transition(to, at, keep)).catch((e) => { fail("opening a card", e); if (card && !card.there) drop(); })
+    .finally(() => { if (n === asked) coming = false; });
 }
 // Whether a card has somewhere to open: its task is known and on the map.
 export const showable = (id) => !!view && (id === NEW || !!byId[id] && positions.has(id));
@@ -139,11 +141,20 @@ async function arrive(flown) {
   takeKeys();
 }
 // The keys to the reply box, unless he types somewhere else by now: as soon
-// as there is one, so what he types while the card still flies is not lost.
+// as there is one, with what he typed on his way to it (`early`).
 function takeKeys() {
   if (matchMedia("(pointer: coarse)").matches || document.activeElement?.matches("input, textarea, [contenteditable]")) return;
   $(".compose textarea", panel)?.focus({ preventScroll: true });
+  if (early && $(".compose textarea", panel)) put(early);
+  early = "";
 }
+let early = "", coming = false; // whether the card asked for last is on its way
+addEventListener("keydown", (e) => {
+  if (!coming || (openId === going && !panel.classList.contains("building"))) return;
+  if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, textarea, [contenteditable]")) return;
+  early += e.key;
+  e.preventDefault(); e.stopPropagation();
+}, true);
 // The next piece of card `c`. One that throws costs only itself.
 function build(c) {
   const [what, draw, failed] = c.todo.shift();
@@ -258,8 +269,11 @@ function drop() {
   if (openId) { leave(); openId = null; setSeam(null); focusMoved(); }
   shut();
 }
-// What an open card holds that closing it lets go.
+// What an open card holds that closing it lets go. A name he was giving it is
+// kept, as when he clicks elsewhere (`Bar.svelte`).
 function leave() {
+  $(".title[contenteditable]", panel)?.blur();
+  closeMenu?.();
   closeLog();
   if (dictation) stopDictation();
 }
@@ -296,10 +310,10 @@ function clearPanel(id, at, again) {
   ];
 }
 function placeCompose() { panel.classList.remove("building"); coverCheck(); }
-// Renames task `t`; `undo` puts its name back if the brain refuses.
-export async function rename(t, name, undo) {
+// Renames task `t`, once the brain has taken it.
+export async function rename(t, name) {
   const why = await act({ Task: [t.id, { Renamed: name }] });
-  if (why) { undo(); say(`Not renamed: ${why}`, true); }
+  if (why) say(`Not renamed: ${why}`, true);
 }
 
 // Drawn again as what it shows changes, and as the time it says moves on.

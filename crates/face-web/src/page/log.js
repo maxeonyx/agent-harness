@@ -1475,18 +1475,19 @@ function renderTail(s, t) {
 // Entries added (`append`), a reply that streamed or that a Stop cut among
 // them in place of its live text, at once: the browser would keep his view
 // on the live text as the entry came in above it, and at the log's end as
-// that went. At the end, his view stays there; above it, on the words it was
-// on. His selection stays on its words either way.
+// that went. At the end, his view stays there; above it, on the words of it he
+// was on; past it, on the chat's page, the browser keeps it. His selection stays on its words either way.
 function replaceStreamed(s, append) {
   const live = s.model?.holder, last = [...logEl.querySelectorAll(".prose.entry")].at(-1);
-  const top = scrollEl.getBoundingClientRect().top, y = live?.isConnected && live.getBoundingClientRect().top;
+  const { top } = scrollEl.getBoundingClientRect(), r = live?.isConnected && live.getBoundingClientRect();
+  const reads = r && r.top < top && r.bottom > top && !atEnd;
   append();
-  if (typeof y !== "number") return;
+  if (!r) return;
   const entry = [...logEl.querySelectorAll(".prose.entry")].findLast((p) => !live.contains(p));
   if (!entry || entry === last) return;
   reselect(live, entry);
   live.remove();
-  if (y < top && !atEnd) scrollEl.scrollTop += (entry.getBoundingClientRect().top - y) / shrunk();
+  if (reads) scrollEl.scrollTop += (entry.getBoundingClientRect().top - r.top) / shrunk();
 }
 // What he has selected in `from`, selected in `entry`, where that reads the same.
 function reselect(from, entry) {

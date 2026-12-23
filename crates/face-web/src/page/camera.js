@@ -140,7 +140,8 @@ function latest(big) {
 // move him. Of the map, unless it was framed, the node nearest the middle of
 // the screen and how far from the middle it was, so a map that grew
 // meanwhile still shows him what he was looking at; of the open card,
-// where its corner was; and of its log, the entry at the top (log.js).
+// where its corner was; and of its log, the entry at the top (log.js). Of
+// what is on its way, where it is going.
 const came = performance.getEntriesByType("navigation")[0];
 export const left = came?.type === "navigate" && !document.wasDiscarded ? null : parse(sessionStorage.getItem("place"));
 const keepPlace = () => { if (near !== null) sessionStorage.setItem("place", JSON.stringify({ map: mapPlace(), card: cardPlace(), log: logPlace() })); };
@@ -149,7 +150,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) keepP
 const fromMiddle = (c, p) => ({ k: c.k, x: c.x + p.x * c.k - windowSize.w / 2, y: c.y + p.y * c.k - windowSize.h / 2 });
 const toMiddle = (at, p) => ({ k: at.k, x: windowSize.w / 2 + at.x - p.x * at.k, y: windowSize.h / 2 + at.y - p.y * at.k });
 function mapPlace() {
-  const c = openId ? saved?.cam : cam;
+  const c = openId ? saved?.cam : flight?.to ?? cam;
   if (!c || (openId ? saved.framed : framed)) return null;
   let best = null, far = Infinity;
   for (const [id, p] of positions) {
@@ -158,7 +159,7 @@ function mapPlace() {
   }
   return best;
 }
-const cardPlace = () => openId && cardShown && { id: openId, w: windowSize.w, h: windowSize.h, ...fromMiddle(cam, cardShown) };
+const cardPlace = () => openId && cardShown && { id: openId, w: windowSize.w, h: windowSize.h, ...fromMiddle(flight?.to ?? cam, flight ? cardRect(seam) : cardShown) };
 // The first map as he left it; false if it was framed, or its node is gone.
 export function mapAsLeft() {
   const at = left?.map, p = at && positions.get(at.id);
