@@ -135,7 +135,7 @@ const RIG = (v) => `(async () => {
 
 async function open(dev) {
   const { browserContextId } = await send("Target.createBrowserContext");
-  const tab = await tabIn(session, browserContextId, { ...dev, cpu: 1 }, INIT), { S, s } = tab;
+  const tab = await tabIn(session, browserContextId, { ...dev, cpu: 1 }, INIT), { S } = tab;
   await serve(session, tab, pageDir);
   await S("Page.navigate", { url: `${HOME}/` });
   await wait(2500);
