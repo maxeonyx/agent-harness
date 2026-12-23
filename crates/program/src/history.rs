@@ -119,7 +119,11 @@ they were last said at and when, and Max's own words under their labels.",
 /// is its position in the text as said, which is read again for the few that
 /// are shown. A value never changes, so it is read for searching once.
 #[derive(Default)]
-pub struct Index(Mutex<HashMap<ValueId, Arc<str>>>);
+pub struct Index {
+    texts: Mutex<HashMap<ValueId, Arc<str>>>,
+    /// Held by the agent's search under way ([`find`]).
+    searching: Mutex<()>,
+}
 
 /// A chat whose own words hold a search.
 pub struct Hit {
@@ -219,10 +223,11 @@ fn claim<'a>(
     }
 }
 
-/// Each task's own message entries, those a compaction replaced included,
-/// oldest task first. Their text can take seconds to read the first time, so
-/// not on the brain's own thread. A task that has added none has not read its
-/// mandate yet, so the mandate stands for them.
+/// Each task's own message entries, those a compaction replaced included, but
+/// for those that hold only what calls returned, oldest task first. Their
+/// text can take seconds to read the first time, so not on the brain's own
+/// thread. A task that has added none has not read its mandate yet, so the
+/// mandate stands for them.
 pub fn own_entries(state: &State) -> OwnWords {
     let mut tasks: Vec<_> = state.tasks().collect();
     tasks.sort_by_key(|t| t.created.seq.n);
@@ -235,6 +240,7 @@ pub fn own_entries(state: &State) -> OwnWords {
                 claim(state, head, &mut claimed, &mut entries);
             }
             let mut own: Vec<_> = (entries.into_iter())
+                .filter(|(id, _)| !results(state, *id))
                 .filter_map(|(id, entry)| match entry {
                     Entry::Message { message, .. } => Some((Some(id), message.content)),
                     Entry::Root(_) => None,
@@ -246,6 +252,14 @@ pub fn own_entries(state: &State) -> OwnWords {
             (t.id, own)
         })
         .collect()
+}
+
+/// Whether `entry` holds only what calls returned, which nobody said: most of
+/// what there is to read, so it is not read to be searched.
+fn results(state: &State, entry: EntryId) -> bool {
+    state.appended(entry).is_some_and(|request| {
+        (request.call.renders.iter()).all(|span| matches!(span.from, Rendered::Call(_)))
+    })
 }
 
 impl Index {
@@ -286,12 +300,12 @@ impl Index {
     }
 
     fn lower(&self, value: ValueId, read: Read) -> Option<Arc<str>> {
-        if let Some(w) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&value) {
-            return Some(w.clone());
+        let texts = || self.texts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(text) = texts().get(&value) {
+            return Some(text.clone());
         }
         let text: Arc<str> = lower(&said(&read(value)?)).into();
-        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        cache.insert(value, text.clone());
+        texts().insert(value, text.clone());
         Some(text)
     }
 }
@@ -319,6 +333,9 @@ pub fn find(
         return Err("`words` must say what to find".into());
     }
     let query = lower(words);
+    // One at a time: the first after a launch reads all that was ever said,
+    // which others beside it would each read too. Max's own never waits here.
+    let _searching = index.searching.lock().unwrap_or_else(|e| e.into_inner());
     let mut found: Vec<Found> = (state.sayings().into_iter())
         .filter_map(|saying| {
             let at = index.matches(saying.id.words, &query, read)?;
