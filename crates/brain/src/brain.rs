@@ -175,7 +175,7 @@ pub struct Brain {
     /// The step of the loop under way.
     laps: Laps,
     /// Each request's streamed events, for the face.
-    feed: Feed,
+    pub(crate) feed: Feed,
     /// The limb the brain is, which runs the calls of its own tool sets.
     pub(crate) brain: LimbId,
     /// What its roles' models resolve against.

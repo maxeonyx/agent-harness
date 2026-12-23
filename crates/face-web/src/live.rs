@@ -88,6 +88,12 @@ impl Feed {
         }
     }
 
+    /// What `running` has streamed so far, as much of it as is kept.
+    pub fn so_far(&self, running: Running) -> Option<String> {
+        let streams = self.lock();
+        streams.running.get(&running).map(|(_, text)| text.clone())
+    }
+
     /// Wake `link` on each change from now on, until it hangs up.
     pub(crate) fn listen(&self, link: Sender<Wake>) {
         self.0.bell.listen(link);

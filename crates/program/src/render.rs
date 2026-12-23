@@ -1281,9 +1281,16 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<Strin
     told
 }
 
-/// How much of what a stopped call printed its owner is shown: enough to see
-/// where it was.
-const LAST: usize = 2 << 10;
+/// The last of what a call `printed`, for its owner to see where it is, or
+/// was when stopped: up to 2 KiB, from the start of a line if one is that near.
+pub(crate) fn last(printed: &str) -> &str {
+    let from = printed.ceil_char_boundary(printed.len().saturating_sub(2 << 10));
+    let last = &printed[from..];
+    match last.find('\n') {
+        Some(line) if from > 0 && line + 1 < last.len() => &last[line + 1..],
+        _ => last,
+    }
+}
 
 /// How a call its owner stopped ended, with the last of what it printed.
 fn stopped(state: &State, values: Values, call: CallId, outcome: &Outcome) -> String {
@@ -1304,7 +1311,7 @@ fn stopped(state: &State, values: Values, call: CallId, outcome: &Outcome) -> St
     let printed = printed.join("\n");
     let printed = printed.trim_end();
     let printed = printed.strip_suffix("[interrupted]").unwrap_or(printed);
-    let last = &printed[printed.ceil_char_boundary(printed.len().saturating_sub(LAST))..];
+    let last = last(printed);
     let rest = match last.len() < printed.len() {
         true => format!(" (`read` `{}` for all of it)", call.label()),
         false => String::new(),

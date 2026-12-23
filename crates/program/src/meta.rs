@@ -294,7 +294,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
         crate::settings::tool(facing),
         crate::open::opener(
             OUTPUT,
-            "`call:…`, the label of an earlier call of yours or of an agent you started: what it returned, uncut up to 4 MiB.",
+            "`call:…`, the label of an earlier call of yours or of an agent you started: what it returned, uncut up to 4 MiB, or, of a command still running, the last it has printed.",
         ),
     ];
     ToolSet {

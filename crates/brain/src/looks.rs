@@ -18,6 +18,7 @@ use harness_core::id::{CallId, ValueId};
 use harness_core::state::State;
 use harness_core::task::Task;
 use harness_core::value::Bytes;
+use harness_face_web::{Feed, Running};
 use harness_program::history::Index;
 use harness_program::{history, meta, open, render};
 use harness_store::Store;
@@ -42,11 +43,13 @@ impl Brain {
         let (state, call, task) = (self.state().clone(), call.clone(), task.clone());
         let db = self.decider.storage().path().to_owned();
         let (events, index) = (self.events.clone(), self.face.index.clone());
+        let feed = self.feed.clone();
         thread::spawn(move || {
             crate::yield_this_thread();
-            let looked =
-                panic::catch_unwind(AssertUnwindSafe(|| look(&state, &db, &index, &call, &task)))
-                    .unwrap_or_else(|_| Err("The harness broke on this call, a bug in it.".into()));
+            let looked = panic::catch_unwind(AssertUnwindSafe(|| {
+                look(&state, &db, &index, &feed, &call, &task)
+            }))
+            .unwrap_or_else(|_| Err("The harness broke on this call, a bug in it.".into()));
             let _ = events.send(Event::Looked(id, looked));
         });
         Ok(())
@@ -68,7 +71,7 @@ impl Brain {
     }
 }
 
-fn look(state: &State, db: &Path, index: &Index, call: &Call, task: &Task) -> Looked {
+fn look(state: &State, db: &Path, index: &Index, feed: &Feed, call: &Call, task: &Task) -> Looked {
     let store =
         Store::read(db).map_err(|e| format!("The harness's record cannot be read: {e}."))?;
     let read = |id: ValueId| store.value(id).ok().flatten();
@@ -77,7 +80,8 @@ fn look(state: &State, db: &Path, index: &Index, call: &Call, task: &Task) -> Lo
     match call.tool.as_str() {
         history::FIND => Ok((history::find(state, index, &read, &local, &input)?, None)),
         meta::OUTPUT => {
-            let opened = open::output(state, &read, &value, task, &input)?;
+            let so_far = |id| feed.so_far(Running::Call(id));
+            let opened = open::output(state, &read, &value, &so_far, task, &input)?;
             Ok((opened.model, open::programs(call).then_some(opened.value)))
         }
         _ => Ok((history::context(state, &read, &local, &input)?, None)),

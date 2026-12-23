@@ -25,9 +25,9 @@ use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
 use crate::history::{CONTEXT, Read};
-use crate::meta::{OUTPUT, under};
+use crate::meta::{self, OUTPUT, under};
 use crate::page::{PAGE_EDIT, PAGE_READ, PAGE_WRITE};
-use crate::render::{Values, blocks, carried, text};
+use crate::render::{self, Values, blocks, carried, text};
 use crate::web::FETCH;
 
 const READ: &str = "read";
@@ -283,6 +283,37 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// What the call `name`, still running, has `printed`: the last of it,
+    /// or from the line `input` asks for. The brain holds the newest of it,
+    /// and only since it started, so of a call it was `relaunched` under,
+    /// the later part. A program is told so too, in the text it is given.
+    fn running(name: &str, printed: &str, relaunched: bool, input: &[u8]) -> Opened {
+        let since = match relaunched {
+            true => " since the harness restarted under it",
+            false => "",
+        };
+        let what = match printed.trim().is_empty() {
+            true => format!("It has printed nothing{since}."),
+            false => {
+                format!("The last it has printed{since} (`offset` and `limit` give more of it):")
+            }
+        };
+        let head = format!(
+            "[harness] {name} is still running: `wait` for its end rather than reading this again and again. {what}"
+        );
+        let asked: Value = serde_json::from_slice(input).unwrap_or_default();
+        let whole = asked["offset"].is_null() && asked["limit"].is_null();
+        let (shown, words) = match (whole, render::last(printed)) {
+            (false, _) => part(printed, input),
+            (true, "") => (Vec::new(), String::new()),
+            (true, last) => (vec![text(last)], printed.to_owned()),
+        };
+        Opened {
+            model: blocks(&[vec![text(&head)], shown].concat()),
+            value: Bytes::from(Value::from(format!("{head}\n{words}")).to_string()),
+        }
+    }
+
     /// `shown` after `heads`, and `words` for a program.
     pub fn blocks(mut heads: Vec<String>, shown: &[Value], words: &str) -> Opened {
         heads.extend(shown.iter().map(Value::to_string));
@@ -293,26 +324,32 @@ impl Opened {
     }
 
     /// `whole`, from the line `input` asks for, after `heads`.
-    pub fn of(heads: Vec<String>, whole: &str, input: &[u8]) -> Opened {
-        let input: Value = serde_json::from_slice(input).unwrap_or_default();
-        let number = |key: &str| (input[key].as_u64()).and_then(|n| usize::try_from(n).ok());
-        let first = number("offset").unwrap_or(1).max(1);
-        let lines: Vec<&str> = (whole.split_inclusive('\n').skip(first - 1))
-            .take(number("limit").unwrap_or(usize::MAX))
-            .collect();
-        let mut said = heads;
-        if first > 1 || number("limit").is_some() {
-            said.push(text(&format!(
-                "[from line {first} of {}]",
-                whole.lines().count()
-            )));
-        }
-        said.push(text(&shown(&lines, first)));
+    pub fn of(mut heads: Vec<String>, whole: &str, input: &[u8]) -> Opened {
+        let (shown, words) = part(whole, input);
+        heads.extend(shown);
         Opened {
-            model: blocks(&said),
-            value: Bytes::from(Value::from(lines.concat()).to_string()),
+            model: blocks(&heads),
+            value: Bytes::from(Value::from(words).to_string()),
         }
     }
+}
+
+/// `whole` from the line `input` asks for: the blocks an agent reads, and the
+/// words a program is given.
+fn part(whole: &str, input: &[u8]) -> (Vec<String>, String) {
+    let input: Value = serde_json::from_slice(input).unwrap_or_default();
+    let number = |key: &str| (input[key].as_u64()).and_then(|n| usize::try_from(n).ok());
+    let first = number("offset").unwrap_or(1).max(1);
+    let lines: Vec<&str> = (whole.split_inclusive('\n').skip(first - 1))
+        .take(number("limit").unwrap_or(usize::MAX))
+        .collect();
+    let mut said = Vec::new();
+    if first > 1 || number("limit").is_some() {
+        let all = whole.lines().count();
+        said.push(text(&format!("[from line {first} of {all}]")));
+    }
+    said.push(text(&shown(&lines, first)));
+    (said, lines.concat())
 }
 
 /// `lines`, the first being line `first`, up to [`SHOWN`].
@@ -343,10 +380,12 @@ fn shown(lines: &[&str], first: usize) -> String {
 
 /// An earlier call's whole output, headed by what the call was: one `task`
 /// or an agent under it made, or one in the context `task` was forked with.
+/// Of a command still running, what it has printed, as `so_far` gives it.
 pub fn output(
     state: &State,
     read: Read,
     values: Values,
+    so_far: &dyn Fn(CallId) -> Option<String>,
     task: &Task,
     input: &[u8],
 ) -> Result<Opened, String> {
@@ -365,7 +404,14 @@ pub fn output(
         .ok_or(format!(
             "no call of yours, or of an agent you started, is labelled `{label}`"
         ))?;
-    let outcome = (record.outcome()).ok_or(format!("`{label}` is still running"))?;
+    let Some(outcome) = record.outcome() else {
+        let on_a_limb = (record.dispatched).filter(|d| d.first_to.is_some());
+        let (sent, printed) =
+            (on_a_limb.zip(so_far(call))).ok_or_else(|| format!("`{label}` is still running"))?;
+        let relaunched = (state.launch()).is_some_and(|(at, _)| at.seq > sent.first.seq);
+        let name = meta::background_name(state, call);
+        return Ok(Opened::running(&name, &printed, relaunched, input));
+    };
     let mut said = carried(state, values, "[harness] The", call).into_iter();
     let head = said.next().unwrap_or_default();
     let kept = outcome.seen().and_then(|o| o.full).and_then(read);
