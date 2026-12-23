@@ -61,6 +61,9 @@
 //! What it counts and prints is numbers and paths only: never a word of
 //! Max's, which lives only in values a redaction can purge.
 
+#[macro_use]
+extern crate harness_runtime;
+
 mod claude;
 mod opencode;
 mod store;
@@ -208,7 +211,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
             store,
         };
         if let Err(e) = reader.recall() {
-            eprintln!(
+            errln!(
                 "transcripts: {}: {e}: its store is read as if for the first time",
                 reader.kept.display()
             );
@@ -444,7 +447,7 @@ fn yield_to_everything() {
         ]
     };
     if set.contains(&-1) {
-        eprintln!(
+        errln!(
             "transcripts: its priority not lowered: {}",
             io::Error::last_os_error()
         );
@@ -468,7 +471,7 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
         let (copy, diverged) = match reader.copies.pick(reader.store.as_mut(), &session, copies) {
             Ok(picked) => picked,
             Err(e) => {
-                eprintln!("transcripts: {thing}: {e}");
+                errln!("transcripts: {thing}: {e}");
                 reader.logs.entry(thing.clone()).or_default().failed = Some(e.to_string());
                 found.insert(thing);
                 continue;
@@ -493,7 +496,7 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
             );
             log.failed = read.err().map(|e| e.to_string());
             if let Some(e) = &log.failed {
-                eprintln!("transcripts: {tail}: {e}");
+                errln!("transcripts: {tail}: {e}");
             }
         }
     }
@@ -509,7 +512,7 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
         } else {
             not.join(", ")
         };
-        eprintln!(
+        errln!(
             "transcripts: {}: {} lines read in {:.1} s, {} sends, {} logs read again from the start, {} batches not taken, {} logs held; not his: {}",
             reader.source.0,
             counts.lines,
@@ -568,7 +571,7 @@ fn pass(shared: &Shared, standing: &Standing, reader: &mut Reader) {
         values: Vec::new(),
     });
     if let Err(e) = reader.keep() {
-        eprintln!("transcripts: {}: {e}", reader.kept.display());
+        errln!("transcripts: {}: {e}", reader.kept.display());
     }
 }
 
@@ -628,7 +631,7 @@ fn read(
                 let until = log.cap.map_or(0, |(_, until)| until).max(sent.upto.len);
                 log.cap = Some((sent.entries / 2, until));
             } else {
-                eprintln!(
+                errln!(
                     "transcripts: {thing}: held at its entry ending at byte {}, which the brain did not take",
                     sent.upto.len
                 );

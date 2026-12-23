@@ -28,6 +28,7 @@
 //! - [`keep`] and [`take`] hand descriptors to the image an `execve`
 //!   starts, and [`below`] and [`Group::adopt`] take up the reaper and the
 //!   commands an earlier image started.
+//! - [`errln!`] and [`outln!`] print what may be lost, and never panic.
 //! - [`signals`] turns the process's own signals into messages in its
 //!   owner's inbox.
 //!
@@ -41,6 +42,26 @@
 //! environment is found only once the [`reaper`] adopts it, and a process in
 //! uninterruptible sleep can outlive `SIGKILL`; [`Ended`] names it.
 //! A cgroup per limb would close the first escape.
+
+/// Print a line to stdout, dropping it when it can't be written: `println!`
+/// panics then, on a closed pipe or a log on a full disk, and what a process
+/// says must never stop what it does.
+#[macro_export]
+macro_rules! outln {
+    ($($line:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($line)*);
+    }};
+}
+
+/// Print a line to stderr, dropping it when it can't be written, as [`outln!`].
+#[macro_export]
+macro_rules! errln {
+    ($($line:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($line)*);
+    }};
+}
 
 mod cancel;
 mod exec;

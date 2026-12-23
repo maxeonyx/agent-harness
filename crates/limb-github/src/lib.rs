@@ -58,6 +58,9 @@
 //! Offered as `github={"searches": [...], "token": [...], "every": MS,
 //! "endpoint": "HOST[:PORT]"}`, every field optional.
 
+#[macro_use]
+extern crate harness_runtime;
+
 mod api;
 mod rules;
 
@@ -360,7 +363,7 @@ impl Reader {
                         }
                         _ => pace.poll,
                     };
-                    eprintln!("github: cannot read: {why:?}");
+                    errln!("github: cannot read: {why:?}");
                     self.state(Outcome::Unseen(why), None);
                     wait
                 }
@@ -434,7 +437,7 @@ impl Reader {
             }));
             batch.values.push(Bytes(bytes));
         }
-        eprintln!(
+        errln!(
             "github: read {} pull requests as {} ({}; {} points left this hour); \
              {} changed, {} unread, {} search results withheld, {} not yet judged",
             confirmed.len(),

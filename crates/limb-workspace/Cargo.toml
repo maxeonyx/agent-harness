@@ -26,6 +26,8 @@ unwrap_used = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+# Its stderr is a log, which a full disk refuses: `errln!`.
+print_stderr = "deny"
 expect_used = "deny"
 panic = "deny"
 unreachable = "deny"

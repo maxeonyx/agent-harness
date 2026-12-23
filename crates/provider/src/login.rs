@@ -193,7 +193,7 @@ impl Login {
         match cleared {
             Ok(0) => LoginError::Failed(format!("a token was refused, {why}")),
             Ok(_) => {
-                eprintln!("harness: login: a fresh token was refused, {why}: signed out");
+                errln!("harness: login: a fresh token was refused, {why}: signed out");
                 LoginError::SignedOut
             }
             Err(e) => e,
@@ -208,7 +208,7 @@ impl Login {
             loop {
                 std::thread::sleep(Duration::from_secs(600));
                 if let Err(LoginError::Failed(e)) = login.token() {
-                    eprintln!("harness: login: {e}");
+                    errln!("harness: login: {e}");
                 }
             }
         });
@@ -362,7 +362,7 @@ impl Login {
                 if cleared == 0 {
                     return self.token();
                 }
-                eprintln!("harness: login: {}: signed out", e.why);
+                errln!("harness: login: {}: signed out", e.why);
                 Err(LoginError::SignedOut)
             }
             Err(e) => {

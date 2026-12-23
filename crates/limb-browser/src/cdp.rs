@@ -171,7 +171,7 @@ impl Cdp {
         };
         match answer {
             Ok(Some(Ok(Welcome::Ready { product, profile }))) => {
-                eprintln!("{command}: {product}, the profile {profile}");
+                errln!("{command}: {product}, the profile {profile}");
                 let cdp = Cdp {
                     link: Mutex::new(Box::new(link)),
                     next: AtomicU64::new(1),

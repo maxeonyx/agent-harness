@@ -91,11 +91,11 @@ pub fn yield_to_the_harness() {
         .output();
     match set {
         Ok(out) if out.status.success() => {}
-        Ok(out) => eprintln!(
+        Ok(out) => errln!(
             "agents' commands do not yield to the harness: systemctl said {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ),
-        Err(e) => eprintln!("agents' commands do not yield to the harness: systemctl: {e}"),
+        Err(e) => errln!("agents' commands do not yield to the harness: systemctl: {e}"),
     }
 }
 

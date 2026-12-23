@@ -101,7 +101,7 @@ fn without_refused<T>(
         if without == sent {
             return Ok(answer);
         }
-        eprintln!("harness: asked again without what was refused: {why:.200}");
+        errln!("harness: asked again without what was refused: {why:.200}");
         sent = without;
     }
 }
@@ -422,7 +422,7 @@ impl Client {
             // Refused before the model could say it: the same end as a
             // response that stops because no more fits, with nothing in it.
             if overflows(status, &why) {
-                eprintln!("harness: a context no longer fits, {status}: {why:.200}");
+                errln!("harness: a context no longer fits, {status}: {why:.200}");
                 let nothing = b"[]".to_vec();
                 return Ok(Finished {
                     ending: Ending::Responded {

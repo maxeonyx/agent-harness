@@ -104,6 +104,9 @@
 //! store, and what reached it while it waits is still its sender's to send.
 //! Any other failure is an error, and does not pass by trying again.
 
+#[macro_use]
+extern crate harness_runtime;
+
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{Read, Write};
@@ -277,7 +280,7 @@ impl Store {
                         Ok(_) => break,
                         Err(e) => {
                             if !said {
-                                eprintln!(
+                                errln!(
                                     "harness-store: {}: its log is not written back beside commits, which may be slower: {e}",
                                     db.path().unwrap_or("?")
                                 );

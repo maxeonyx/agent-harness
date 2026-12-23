@@ -69,6 +69,9 @@
 //! **Left to the brain:** breakpoint placement, holding a fan-out until a
 //! first byte, retries, and recording the facts in the journal.
 
+#[macro_use]
+extern crate harness_runtime;
+
 mod client;
 mod content;
 pub mod contract;

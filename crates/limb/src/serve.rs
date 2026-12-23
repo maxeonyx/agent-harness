@@ -147,7 +147,7 @@ pub fn run(
         .map_err(|e| format!("signals: {e}"))?;
         mask(libc::SIG_UNBLOCK);
         let _ = std::fs::remove_file(served.state.carried());
-        eprintln!(
+        errln!(
             "harness-limb: moved from {} onto {}",
             named(from),
             named(build)
@@ -207,7 +207,7 @@ pub fn run(
             let stream = link.and_then(|l| conns.get(&l));
             match stream.map(peer).transpose() {
                 Ok(Some(found)) if found.by == by => target = Some(found),
-                Ok(Some(found)) => eprintln!(
+                Ok(Some(found)) => errln!(
                     "harness-limb: superseded by build {}, but the attach that links it \
                      runs {}: it stays on {}",
                     named(Some(by)),
@@ -215,7 +215,7 @@ pub fn run(
                     named(build)
                 ),
                 Ok(None) => {}
-                Err(why) => eprintln!(
+                Err(why) => errln!(
                     "harness-limb: superseded by build {}, whose executable cannot be found: \
                      {why}",
                     named(Some(by))
@@ -228,12 +228,12 @@ pub fn run(
             match served.move_onto(to, &held) {
                 Attempt::Stays(why) => {
                     if stays.as_ref() != Some(&why) {
-                        eprintln!("harness-limb: stays on {} for now: {why}", named(build));
+                        errln!("harness-limb: stays on {} for now: {why}", named(build));
                         stays = Some(why);
                     }
                 }
                 Attempt::Failed(why) => {
-                    eprintln!(
+                    errln!(
                         "harness-limb: cannot move onto {}, so it stays on {}: {why}",
                         named(Some(to.by)),
                         named(build)
@@ -247,7 +247,7 @@ pub fn run(
             Ok(event) => event,
             Err(RecvTimeoutError::Timeout) => {
                 if link.is_none() && alone_since.elapsed() >= ABSENT && !served.stopping() {
-                    eprintln!(
+                    errln!(
                         "harness-limb: no brain for {}s: shutting down",
                         ABSENT.as_secs()
                     );
@@ -320,7 +320,7 @@ pub fn run(
             Event::Up(up) => ship(&mut conns, link, &*up),
             Event::Signal(signal) => {
                 if !served.stopping() {
-                    eprintln!("harness-limb: {}: shutting down", signals::name(signal));
+                    errln!("harness-limb: {}: shutting down", signals::name(signal));
                     served.down();
                 }
             }
@@ -387,7 +387,7 @@ fn arrive(limb: LimbId, file: &Path) -> Result<(State, File, UnixListener, Arriv
     if let Some(reaper) = carried.reaper
         && let Err(why) = harness_runtime::below(reaper)
     {
-        eprintln!("harness-limb: what its commands leave is not its own: {why}");
+        errln!("harness-limb: what its commands leave is not its own: {why}");
     }
     // Executed from a descriptor, the process is named by its number.
     // SAFETY: prctl with a terminated name.
@@ -547,15 +547,16 @@ impl Served {
         let restored = match self.instance.apply(down) {
             Ok(unsent) => return Ok(Applied::Ship(unsent)),
             Err(Unapplied::Missed(missed)) => {
-                eprintln!("{missed}: this link ends, and the next starts from a whole view");
+                errln!("{missed}: this link ends, and the next starts from a whole view");
                 return Ok(Applied::Missed);
             }
             Err(Unapplied::Restored(restored)) => restored,
         };
-        eprintln!(
+        errln!(
             "the brain holds this limb's records up to {}, past its state's {}: \
              its state was lost or restored, so it starts again as a new replica",
-            restored.upto, restored.next
+            restored.upto,
+            restored.next
         );
         self.instance.stop_all(SHUTDOWN);
         self.instance.join();
@@ -734,7 +735,7 @@ fn open_log(state: &State) -> Result<Log<Harness, Store>, String> {
     let failed = |e: harness_store::Error| format!("{}: {e}", records.display());
     match open() {
         Err(e) if e.damaged() => {
-            eprintln!(
+            errln!(
                 "harness-limb: {}, so it starts again as a new replica; what is left of them is \
                  beside it, in `*.damaged`",
                 failed(e)
@@ -769,7 +770,7 @@ fn read(conn: Conn, stream: UnixStream, events: Sender<Event>) {
                 Ok(down) => {
                     let _ = events.send(Event::Down(conn, Box::new(down)));
                 }
-                Err(e) => eprintln!("from the brain: {e}: {line}"),
+                Err(e) => errln!("from the brain: {e}: {line}"),
             }
         }
         let _ = events.send(Event::Ended(conn));
@@ -827,7 +828,7 @@ fn parse(line: &str) -> Result<LimbDown, serde_json::Error> {
         if skipped.is_empty() {
             return Err(whole);
         }
-        eprintln!(
+        errln!(
             "from the brain: skipping rows this build cannot read: {}",
             skipped.join(", ")
         );
@@ -869,12 +870,13 @@ fn end_adopted(cancel: &Cancel) {
     ) {
         Ok(ended) => {
             for survivor in ended.survivors {
-                eprintln!(
+                errln!(
                     "PID {} `{}` survived SIGKILL",
-                    survivor.pid, survivor.command
+                    survivor.pid,
+                    survivor.command
                 );
             }
         }
-        Err(e) => eprintln!("ending what was left: {e}"),
+        Err(e) => errln!("ending what was left: {e}"),
     }
 }

@@ -54,6 +54,7 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
   - Host windows pile up, since each keeper restart opens new ones. Opening one takes Max's focus for a moment, and may minimise his own window where the profile already has one.
   - Handing over to a new keeper build waits for Max to be idle, and once read him as idle 16519 s while he was chatting (`idle` in `crates/edge/src/windows/build.rs`).
   - The keeper in the VM of his work PC (`crates/edge/src/wsl.rs`) can't bring a window forward, and has been tried only on a throwaway Edge: his own waits on his remote debugging switch.
+  - Its log is a file, and `eprintln!` panics when the disk that holds it is full: the thread that prints dies, and the keeper goes on without it. The limb had the same fault (`harness_runtime::errln!`, which is for Linux only).
   - Unproven on Edge 158: a screenshot of a background tab, whether the Allow dialog takes keyboard focus from his dictation, and clicking it while the PC is locked.
   - To look at in the first real test there: whether a page's question stays on his screen, for him to answer, when the harness's connection closes (`leave` in `crates/limb-browser/src/lib.rs`). No test here has a visible window.
   - To retire on his home PC: the `HarnessEdge` task, its `%LOCALAPPDATA%\harness-edge` profile and `harness-edge-tunnel.service`.

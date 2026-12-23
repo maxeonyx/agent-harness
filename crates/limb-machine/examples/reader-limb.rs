@@ -169,13 +169,13 @@ fn follow(inbox: &Path, state: &Path, voice: &Voice, by: &Performer) {
                 at += line.len() as u64;
                 match batch(&line, by, &mut found) {
                     Ok(batch) => voice.say(batch),
-                    Err(why) => eprintln!("reader: {}: {why}", line.trim_end()),
+                    Err(why) => harness_runtime::errln!("reader: {}: {why}", line.trim_end()),
                 }
                 let pairs: Vec<_> = found.iter().collect();
                 let pairs = serde_json::to_string(&pairs).unwrap_or_default();
                 for (file, text) in [(&mark, at.to_string()), (&kept, pairs)] {
                     if let Err(why) = std::fs::write(file, text) {
-                        eprintln!("reader: {}: {why}", file.display());
+                        harness_runtime::errln!("reader: {}: {why}", file.display());
                     }
                 }
                 line.clear();

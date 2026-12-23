@@ -10,6 +10,9 @@
 //! `relaunch` says each step on stderr, how it ended last, and exits 0 once the new build has opened and outlived its window, 1
 //! otherwise. After `--`, the new build's command line, as
 //! `relaunch::Asked::args` takes it; without, the running brain's.
+#[macro_use]
+extern crate harness_runtime;
+
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
 
@@ -53,11 +56,11 @@ const USAGE: &str =
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let say = |line: &str| eprintln!("{line}");
+    let say = |line: &str| errln!("{line}");
     let done = match args.as_slice() {
         ["relaunch", unit, target, rest @ ..] => {
             let Some((one_way, brain_args)) = relaunch_options(rest) else {
-                eprintln!("{USAGE}");
+                errln!("{USAGE}");
                 return ExitCode::FAILURE;
             };
             let asked = Asked {
@@ -85,7 +88,7 @@ fn main() -> ExitCode {
         _ => return harness_limb::main(&args, SETS),
     };
     done.unwrap_or_else(|why| {
-        eprintln!("harness-limb: {why}");
+        errln!("harness-limb: {why}");
         ExitCode::FAILURE
     })
 }
@@ -113,7 +116,7 @@ fn leave_the_agents(args: &[&str]) {
             .exec()
     });
     let why = why.unwrap_or_else(|e| e);
-    eprintln!("harness-limb: it relaunches in the agents' slice, more slowly: {why}");
+    errln!("harness-limb: it relaunches in the agents' slice, more slowly: {why}");
 }
 
 /// `[--one-way] [-- ARG...]`: whether it is one-way, and the new build's

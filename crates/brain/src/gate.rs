@@ -269,7 +269,7 @@ impl ReadAhead {
         match cat.spawn() {
             Ok(child) => Some(ReadAhead(child)),
             Err(e) => {
-                eprintln!("the fold reads the database alone, more slowly: cat: {e}");
+                errln!("the fold reads the database alone, more slowly: cat: {e}");
                 None
             }
         }

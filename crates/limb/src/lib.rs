@@ -65,6 +65,9 @@
 //!   Note over brain: State::reached is now true, and a task whose directory is Ready can be rooted
 //! ```
 
+#[macro_use]
+extern crate harness_runtime;
+
 mod attach;
 mod calls;
 pub mod scope;
@@ -131,11 +134,11 @@ pub fn main(args: &[&str], sets: &'static [Kind]) -> ExitCode {
         Ok(code) => code,
         // What `attach` says is the limb's own last words, or its own.
         Err(e) if args.first() == Some(&"attach") => {
-            eprintln!("{e}");
+            errln!("{e}");
             ExitCode::FAILURE
         }
         Err(e) => {
-            eprintln!("harness-limb: {e}");
+            errln!("harness-limb: {e}");
             ExitCode::FAILURE
         }
     }

@@ -284,7 +284,7 @@ impl Calls {
             Ok((reader, writer)) => (latest.insert(line, reader), Some(writer)),
             // Without a pipe it runs at once, unordered.
             Err(e) => {
-                eprintln!("the order of task {task}'s calls: {e}");
+                errln!("the order of task {task}'s calls: {e}");
                 (latest.remove(&line), None)
             }
         }

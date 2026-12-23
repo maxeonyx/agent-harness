@@ -50,6 +50,9 @@
 //! exception, a control with no accessible name): a relaunch's rehearsal
 //! opening the new build's page at its map and each live chat.
 
+#[macro_use]
+extern crate harness_runtime;
+
 mod cdp;
 mod chrome;
 mod load;
@@ -178,7 +181,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         Some(pid) => match Group::adopt(pid, &unit(&offer.set, opening.voice.limb())) {
             Ok(group) => Some(group),
             Err(e) => {
-                eprintln!("the browser `{}` it launched: {e}", offer.set);
+                errln!("the browser `{}` it launched: {e}", offer.set);
                 None
             }
         },
@@ -218,7 +221,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         for (connection, event) in inbox {
             let Some(inner) = weak.upgrade() else { return };
             if let Err(why) = harness_limb::guard(|| inner.event(connection, event)) {
-                eprintln!("the browser's event: {why}");
+                errln!("the browser's event: {why}");
             }
         }
     });
@@ -504,7 +507,7 @@ impl Inner {
         if *current == reach {
             return;
         }
-        eprintln!("the browser `{}` is now {}", self.set, reach.place());
+        errln!("the browser `{}` is now {}", self.set, reach.place());
         *current = reach;
         drop(current);
         *lock(&self.cdp) = None;
@@ -649,7 +652,7 @@ impl Inner {
                         held.released = true;
                     }
                 }
-                Err(e) => eprintln!("cannot give the tab {target} up to Max: {e}"),
+                Err(e) => errln!("cannot give the tab {target} up to Max: {e}"),
             }
         });
     }
@@ -734,7 +737,7 @@ impl Inner {
             }
             harness_edge::CLOSING => {
                 let closing = serde_json::from_value::<harness_edge::Closing>(event.params);
-                eprintln!("the Edge keeper is closing `{}`: {closing:?}", self.set);
+                errln!("the Edge keeper is closing `{}`: {closing:?}", self.set);
                 if let Ok(harness_edge::Closing {
                     why: harness_edge::Gone::EdgeClosed,
                 }) = closing
@@ -754,7 +757,7 @@ impl Inner {
                 let mut cdp = lock(&self.cdp);
                 // A connection already replaced says nothing of the new one.
                 if cdp.as_ref().is_some_and(|(n, _)| *n == connection) {
-                    eprintln!(
+                    errln!(
                         "the browser `{}`: its connection closed: {}",
                         self.set,
                         event.params["why"].as_str().unwrap_or("no reason given")
@@ -831,7 +834,7 @@ impl Inner {
             )
         });
         if let Err(e) = answered {
-            eprintln!("the page's dialog: {e}");
+            errln!("the page's dialog: {e}");
         }
     }
 
@@ -948,7 +951,7 @@ impl Inner {
         let off = (self.connect())
             .and_then(|cdp| cdp.call(Some(session), "Network.disable", json!({}), COMMAND));
         if let Err(e) = off {
-            eprintln!("a tab no longer watched: {e}");
+            errln!("a tab no longer watched: {e}");
         }
     }
 
@@ -1280,7 +1283,7 @@ impl Inner {
                             fds: fd.into_iter().collect(),
                         };
                     }
-                    Err(e) => eprintln!("the tab `{name}` cannot move: {e}"),
+                    Err(e) => errln!("the tab `{name}` cannot move: {e}"),
                 }
             }
             if let Some(lost) = held.and_then(|h| h.lost) {

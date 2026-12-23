@@ -74,11 +74,11 @@ pub fn open(
     let mut process = match launch(Some(&scope))? {
         (child, Scoped::In) => child,
         (child, Scoped::Without(why)) => {
-            eprintln!("the browser runs without a scope of its own: {why}");
+            errln!("the browser runs without a scope of its own: {why}");
             child
         }
         (failed, Scoped::Failed(why)) => {
-            eprintln!("the browser runs without a scope of its own: {why}");
+            errln!("the browser runs without a scope of its own: {why}");
             end(failed);
             launch(None)?.0
         }
@@ -112,7 +112,7 @@ pub fn end(mut browser: Group) {
         .waiter()
         .and_then(|mut waiter| browser.end(&mut waiter, Instant::now(), None, || None));
     if let Err(e) = ended {
-        eprintln!("ending the browser: {e}");
+        errln!("ending the browser: {e}");
     }
 }
 

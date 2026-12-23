@@ -192,23 +192,8 @@
 //!   Note over page: chrome.js renderUsage
 //! ```
 
-/// Print a line to stdout, dropping it once nothing reads it: `println!`
-/// panics on a closed pipe, and losing the reader of the brain's output
-/// must never stop the brain, least of all from shutting down.
-macro_rules! outln {
-    ($($line:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), $($line)*);
-    }};
-}
-
-/// Print a line to stderr, dropping it once nothing reads it, as `outln!`.
-macro_rules! errln {
-    ($($line:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($line)*);
-    }};
-}
+#[macro_use]
+extern crate harness_runtime;
 
 mod attempt;
 mod brain;

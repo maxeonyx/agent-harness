@@ -79,7 +79,7 @@ impl Voice {
             // ever. The next instance ends what they left running, finds
             // them started and cut off, and says so.
             Err(e) => {
-                eprintln!("harness-limb: cannot write its records, so it ends: {e}");
+                errln!("harness-limb: cannot write its records, so it ends: {e}");
                 std::process::exit(1);
             }
         }
@@ -216,7 +216,7 @@ impl Voice {
             Some(call) => {
                 self.say(report.batch(vec![Fact::Call(call, CallEvent::Settled(outcome))]))
             }
-            None => eprintln!("a settlement of no call: {outcome:?}"),
+            None => errln!("a settlement of no call: {outcome:?}"),
         }
     }
 
@@ -404,7 +404,7 @@ fn collect(voice: Weak<Voice>) {
                 Ok(true) => Duration::from_millis(100),
                 Ok(false) => Duration::from_secs(60),
                 Err(e) => {
-                    eprintln!("cannot delete values it no longer needs, and tries later: {e}");
+                    errln!("cannot delete values it no longer needs, and tries later: {e}");
                     Duration::from_secs(60)
                 }
             });
@@ -483,10 +483,10 @@ impl Instance {
                 ship = log.unsent(&view.standing).map_err(Unapplied::Restored)?;
             }
             for (n, why) in &view.standing.refused {
-                eprintln!("the brain refused this limb's record {n}: {why}");
+                errln!("the brain refused this limb's record {n}: {why}");
             }
             if let Err(e) = log.cover(&view.standing) {
-                eprintln!("cannot collect the log: {e}");
+                errln!("cannot collect the log: {e}");
             }
         }
         let changed = match view.rows.get(&LimbKey::Definition) {
@@ -502,7 +502,7 @@ impl Instance {
         let sets = self.opened();
         for (name, set) in &sets {
             if let Err(why) = guard(|| set.apply(view, connected)) {
-                eprintln!("the tool set `{name}`, taking the brain's rows: {why}");
+                errln!("the tool set `{name}`, taking the brain's rows: {why}");
             }
         }
         for row in self.voice.calls(view) {
@@ -521,7 +521,7 @@ impl Instance {
             Defined::Limb(limb) => &limb.offers,
             Defined::Legacy(_) => {
                 if connected {
-                    eprintln!(
+                    errln!(
                         "the brain defines this limb as one from before limbs were per machine, \
                          which this build cannot run: it offers nothing"
                     );
@@ -542,10 +542,7 @@ impl Instance {
                     match &opened.set {
                         Ok(set) => {
                             if let Err(why) = guard(|| set.define(&offer.config)).and_then(|r| r) {
-                                eprintln!(
-                                    "the tool set `{}`, taking new settings: {why}",
-                                    offer.set
-                                );
+                                errln!("the tool set `{}`, taking new settings: {why}", offer.set);
                             }
                         }
                         Err(_) => *opened = self.open_set(offer, None, Vec::new()),
@@ -585,7 +582,7 @@ impl Instance {
                 }),
         };
         if let Err(why) = &set {
-            eprintln!("the tool set `{}` cannot open: {why}", offer.set);
+            errln!("the tool set `{}` cannot open: {why}", offer.set);
         }
         Opened {
             config: offer.config.clone(),
@@ -860,7 +857,7 @@ impl Instance {
         self.calls.join();
         for (name, set) in self.opened() {
             if let Err(why) = guard(|| set.close()) {
-                eprintln!("the tool set `{name}`, closing: {why}");
+                errln!("the tool set `{name}`, closing: {why}");
             }
         }
     }

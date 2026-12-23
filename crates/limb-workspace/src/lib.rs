@@ -57,6 +57,9 @@
 //! the context has observed; and a limb that outlives the brain can still
 //! say how a call ended.
 
+#[macro_use]
+extern crate harness_runtime;
+
 pub mod config;
 mod files;
 mod git;
@@ -125,12 +128,12 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
         Ok(orphans) => {
             for call in orphans.into_iter().filter(|c| !opening.moved.contains(c)) {
                 if let Err(e) = shell::end_orphan(call) {
-                    eprintln!("ending what call {call} left running: {e}");
+                    errln!("ending what call {call} left running: {e}");
                 }
                 inner.marks.ran(call);
             }
         }
-        Err(e) => eprintln!("the commands an earlier instance left running: {e}"),
+        Err(e) => errln!("the commands an earlier instance left running: {e}"),
     }
     shell::yield_to_the_harness();
     let inner = Arc::new(inner);
@@ -156,7 +159,7 @@ fn looking<T: Send + Sync + 'static>(
                 thread::sleep(LOOK);
                 let Some(set) = set.upgrade() else { return };
                 if let Err(why) = guard(|| look(&set)) {
-                    eprintln!("the tool set `{name}`, looking for changes: {why}");
+                    errln!("the tool set `{name}`, looking for changes: {why}");
                 }
             }
         })
@@ -462,7 +465,7 @@ impl Inner {
                 branch,
             },
             Err(why) => {
-                eprintln!("the directory {}: {why}", dir.display());
+                errln!("the directory {}: {why}", dir.display());
                 self.say_workdir(&dir, Prepared::Failed { why });
                 let mut dirs = lock(&self.dirs);
                 if let Some(d @ Dir::Preparing) = dirs.get_mut(&dir) {
