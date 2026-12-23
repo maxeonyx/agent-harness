@@ -43,9 +43,10 @@ pub const ABANDON: &str = "abandon";
 /// own from the map.
 const ABANDON_WITHIN: u64 = 120_000;
 
-/// The most characters in a name the agent gives: where the page cuts one it
-/// makes itself (`nameFrom` in crates/face-web/src/page/newchat.js).
-const LONGEST: usize = 40;
+/// The most characters in a name the agent gives. It is told a number of words
+/// instead, which gets shorter names from a model than a number of characters
+/// does; this only refuses a sentence.
+const LONGEST: usize = 50;
 
 /// What `done` and `abandon` add to the instructions.
 const ENDS: &str = "Whether this work is done or abandoned is Max's word, never your judgement. When he tells you \
@@ -99,7 +100,7 @@ fn settings_tool() -> Tool {
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "What Max finds this chat by: a few words that say what the work is, such as `Fix the login timeout`. Set it beside your first calls, once you know the work, and again if the work changes."
+                    "description": "What Max finds this chat by: two to five words that say what the work is, such as `Fix the login timeout`. Set it beside your first calls, once you know the work, and again if the work changes."
                 }
             },
             "required": ["name"]
