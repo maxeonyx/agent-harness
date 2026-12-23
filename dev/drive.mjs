@@ -65,7 +65,9 @@
 // refusal (the scripted model refuses as the API does), or another error
 // line (`dev/log-lines.mjs` says which lines are ordinary). A demo that
 // makes one on purpose names it with `--allow REGEX`, repeatable, which
-// goes anywhere. `down` fails too on a defunct child of any process of the
+// goes anywhere. A harness agent's later calls are not told the same lines
+// again, and what a brain an earlier call brought up had said, `up` prints
+// without failing. `down` fails too on a defunct child of any process of the
 // brain's, and on one that did not end in 15 s of SIGTERM (demos/end.sh).
 //
 // `chat` starts a chat as Max does at a tab, with no browser (the `act`
@@ -217,16 +219,21 @@ async function defunct(brain) {
 // may be refused for that, and say so to Max, before `chat` stops it.
 // Where the look stopped is kept for the next command only once this one
 // succeeds, so a demo that ignores a command's failure (`|| true`) meets
-// the same trouble at its next command.
+// the same trouble at its next command. An agent's next call has moved on:
+// `told` keeps which call heard of trouble, and up to where.
 const TROUBLE = new Set(["page error", "panic", "refusal", "storage", "error line"]);
 const allowed = [/while showing Max: Dictation: login: the harness is not signed in to claude\.ai/];
-let checked;
+let checked, told;
 function trouble(brain) {
   const log = brain.file("brain.log");
   if (!fs.existsSync(log)) return [];
   const fd = fs.openSync(log, "r");
   const size = fs.fstatSync(fd).size;
-  checked ??= Number(brain.read("checked") ?? 0);
+  if (checked === undefined) {
+    checked = Number(brain.read("checked") ?? 0);
+    const heard = JSON.parse(brain.read("told") ?? "null");
+    if (heard && heard.call !== inCall) checked = Math.max(checked, heard.upTo);
+  }
   // A log shorter than what was read is a new one.
   const from = checked > size ? 0 : checked;
   const buf = Buffer.alloc(size - from);
@@ -236,11 +243,18 @@ function trouble(brain) {
   const whole = buf.lastIndexOf(0x0a) + 1;
   const lines = buf.subarray(0, whole).toString("utf8").split("\n");
   checked = from + whole;
-  return lines.flatMap((text, i) => {
+  const found = lines.flatMap((text, i) => {
     const c = classify(text, lines[i + 1]);
     if (!TROUBLE.has(c?.kind) || allowed.some((a) => a.test(text))) return [];
     return [`${c.kind}: ${text}${c.kind === "panic" ? `\n    ${lines[i + 1] ?? ""}` : ""}`];
   });
+  if (found.length > 0) told = checked;
+  return found;
+}
+
+// Keep where the look stopped, for the next command.
+function looked(brain) {
+  if (checked !== undefined) fs.writeFileSync(brain.file("checked"), `${checked}\n`);
 }
 
 function noTrouble(brain) {
@@ -270,9 +284,9 @@ function* candidates(brain) {
   for (let i = 0; i <= high - low; i++) yield low + ((start + i) % (high - low + 1));
 }
 
-// Whether a harness agent's call runs this: what it starts ends with the
-// call, whose scope crates/limb/src/scope.rs names.
-const inCall = /\/harness-call-[^/]*\.scope$/m.test(fs.existsSync("/proc/self/cgroup") ? fs.readFileSync("/proc/self/cgroup", "utf8") : "");
+// The harness agent's call that runs this, if one does: what it starts ends
+// with the call, whose scope crates/limb/src/scope.rs names.
+const inCall = /\/harness-call-([^/]*)\.scope$/m.exec(fs.existsSync("/proc/self/cgroup") ? fs.readFileSync("/proc/self/cgroup", "utf8") : "")?.[1];
 
 async function up(brain, args) {
   const flag = (name, what) => {
@@ -300,7 +314,10 @@ async function up(brain, args) {
     : here(brain);
   if (!fs.existsSync(build.brain)) fail(`${build.brain} does not exist`);
   // What its last life wrote since the last look, a crash's panic included.
-  noTrouble(brain);
+  // The call that brought that life up has gone, if it was another.
+  const before = trouble(brain);
+  if (before.length > 0 && brain.read("call") === inCall) fail(saidInLog(brain, before));
+  if (before.length > 0) console.error(`before this \`up\`, ${saidInLog(brain, before)}`);
   await stop(brain);
   fs.mkdirSync(brain.file("state"), { recursive: true });
   if (!stored) watchPage(brain);
@@ -314,8 +331,12 @@ async function up(brain, args) {
     fs.writeFileSync(brain.file("port"), `${port}\n`);
     fs.writeFileSync(brain.file("bin"), `${path.dirname(build.brain)}\n`);
     fs.writeFileSync(brain.file("pid"), `${launched}\n`);
+    if (inCall) fs.writeFileSync(brain.file("call"), `${inCall}\n`);
     console.log(`brain ${brain.name} on http://localhost:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\n${inCall && held < 0 ? "it ends with this call: `up --hold` in the background keeps one" : `end it with: node dev/drive.mjs down --brain ${brain.name}`}`);
-    if (held >= 0) await hold(brain, launched);
+    if (held >= 0) {
+      looked(brain);
+      await hold(brain, launched);
+    }
     return;
   }
   fail(`no free port in ${process.env.DRIVE_PORTS ?? "4340-4499"}`);
@@ -931,7 +952,10 @@ if (found.length > 0) {
   console.error(saidInLog(brain, found));
   process.exitCode = 1;
 }
-if (process.exitCode !== 1 && checked !== undefined && fs.existsSync(brain.dir)) fs.writeFileSync(brain.file("checked"), `${checked}\n`);
+if (brain !== undefined && fs.existsSync(brain.dir)) {
+  if (process.exitCode !== 1) looked(brain);
+  else if (inCall && told !== undefined) fs.writeFileSync(brain.file("told"), JSON.stringify({ call: inCall, upTo: told }));
+}
 // Exit once what was printed has been written: a pipe takes it in
 // asynchronously, and exiting at once would cut a long log short.
 process.stdout.write("", () => process.exit());

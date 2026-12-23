@@ -41,7 +41,7 @@
 # Every release build on the machine, `--here` too, holds one machine-wide
 # lock, ~/.local/share/agent-harness/build.lock, so two take turns rather
 # than split the CPUs and memory; one that waits says whose build it waits
-# for. Inner-loop clippy and dev builds don't take it.
+# for. A `--here` with nothing to compile doesn't take it. Inner-loop clippy and dev builds don't take it.
 #
 # A relaunch (crates/limb-machine) runs the copy of this script built into
 # the running build: `fetch NAME COMMIT` fetches origin, and the remote
@@ -280,8 +280,12 @@ case ${1:-} in
 --here)
     [[ $# -eq 1 ]] || die "usage: dev/build --here"
     clone=$(git rev-parse --show-toplevel)
-    build_lock "a build of $clone"
-    exes=$(cargo_build "$clone") || die "$clone does not build"
+    # Only cargo knows whether anything is out of date: it finds out by
+    # building with a compiler that refuses (dev/rustc-wrapper).
+    exes=$(exec {lock}</dev/null && HARNESS_NO_COMPILE=1 cargo_build "$clone" 2>/dev/null) || {
+        build_lock "a build of $clone"
+        exes=$(cargo_build "$clone") || die "$clone does not build"
+    }
     dirname "$(grep -m1 '/harness-brain$' <<<"$exes")"
     ;;
 fetch)
