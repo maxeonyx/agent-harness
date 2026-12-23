@@ -4,13 +4,7 @@ Before this harness, Max ran his own fork of OpenCode. In his words: "This harne
 
 ## The fork's features
 
-The features he added to his fork of OpenCode, as of its last release, `v1.14.22-max.21`.
-
-### Releases and updates
-
-- **fork-setup**: removed upstream's release workflows, so the fork had its own release infrastructure.
-- **fork-version-handling**: builds take their version from the exact release tag, e.g. `1.14.22-max.10`.
-- **fork-auto-update**: fork builds check the fork's own releases, and install an update in place from the lobby screen.
+The features he added to his fork of OpenCode that a harness could match, as of its last release, `v1.14.22-max.21`. Its release machinery and its fixes to OpenCode itself are left out.
 
 ### GitHub Copilot
 
@@ -53,16 +47,3 @@ The features he added to his fork of OpenCode, as of its last release, `v1.14.22
 - **tui-header**: header and sidebar accents per project and per session.
 - **prompt-directory**: a `directory:branch` line above the prompt.
 - **compact-ui**: a denser layout, with half-height padding rows.
-
-### Fixes
-
-- **theme-detection-fix**: light/dark terminal detection always said dark, because the luminance was divided by 255 twice.
-- **title-generation-fix**: session titles were never generated, because the user message content was passed as a string.
-- **mcp-auth-timeout**: `opencode mcp auth` hung for about 135 seconds on WSL2, because a port check had no timeout.
-- **system-timezone-locale**: dates use the locale from `LC_ALL` or `LANG`, so New Zealand times show `NZST`, not `GMT+12`.
-
-### Dropped before the last release
-
-- **compaction-system-prompt**: the compaction summariser saw the original agent's instructions as reference material.
-- **remove-compaction-followup**: after compaction, a minimal synthetic "continue" replaced an instructional message that read as the user talking.
-- **tool-triggered-compaction**: a tool result could ask for compaction on the next turn.

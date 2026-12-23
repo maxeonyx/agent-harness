@@ -15,7 +15,6 @@ A personal agent harness. [`docs/vision.md`](docs/vision.md) is Max's vision and
 - [`docs/underview-stories.html`](docs/underview-stories.html): read before designing anything that decides what reaches Max (the graph, questions, user actions, the attention scheduler).
 - [`docs/opencode-fork.md`](docs/opencode-fork.md): read before building a feature his OpenCode fork had, so the behaviour matches.
 - [`demos/README.md`](demos/README.md): read to find the demo that shows what you changed.
-- `vision-critique.md`: an outside review of the notes the vision started from. Evidence, not a ruling.
 
 Code says how it works beside the code: each crate's docs open its `lib.rs` or `main.rs`, with diagrams in mermaid, and each script in `dev/` opens with what it does and how to call it. `crates/core` (package `harness-core`) is the model everything else is written in: read its crate docs first.
 
