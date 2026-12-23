@@ -1456,10 +1456,11 @@ function renderTail(s, t) {
   if (o?.kind === "failed") parts.push([`failed ${o.reason}`, () => el("div", "entry card ended", `Failed: ${o.reason}`)]);
   reconcile(s.tail, parts);
 }
-// Entries added (`append`), a reply that streamed or that a
-// Stop cut among them in place of its live text, at once: the browser would keep his view on the live text as
-// the entry came in above it, and at the log's end as that went. His view
-// stays on the words it was on, and so does his selection.
+// Entries added (`append`), a reply that streamed or that a Stop cut among
+// them in place of its live text, at once: the browser would keep his view
+// on the live text as the entry came in above it, and at the log's end as
+// that went. At the end, his view stays there; above it, on the words it was
+// on. His selection stays on its words either way.
 function replaceStreamed(s, append) {
   const live = s.model?.holder, last = [...logEl.querySelectorAll(".prose.entry")].at(-1);
   const top = scrollEl.getBoundingClientRect().top, y = live?.isConnected && live.getBoundingClientRect().top;
@@ -1469,7 +1470,7 @@ function replaceStreamed(s, append) {
   if (!entry || entry === last) return;
   reselect(live, entry);
   live.remove();
-  if (y < top) scrollEl.scrollTop += (entry.getBoundingClientRect().top - y) / shrunk();
+  if (y < top && !atEnd) scrollEl.scrollTop += (entry.getBoundingClientRect().top - y) / shrunk();
 }
 // What he has selected in `from`, selected in `entry`, where that reads the same.
 function reselect(from, entry) {
