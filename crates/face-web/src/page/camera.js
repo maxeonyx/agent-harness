@@ -4,7 +4,6 @@ import { blobs, chrome, chromeChanged, dot, drawEdges, drawNodes, hitAt, openAt,
 import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
 import { closeNode, go, NEW, openId, saved } from "./card.js";
-import { glideCut, glideNote } from "./glidelog.js";
 import { watch } from "./onscreen.js";
 
 // ─── The camera ────────────────────────────────────────────────────────────
@@ -172,10 +171,10 @@ const lift = (e) => {
   if (!pointers.size) {
     map.classList.remove("grabbing");
     // A touch that dragged is not a tap, so no click comes to forget it.
-    if (drag?.panning) caught = false;
     if (drag?.panning) {
-      const c = drag.card ? { no: "dragged the card" } : e.type === "pointerup" ? coast(drag.trail, e.timeStamp) : { no: "the browser took the touch" };
-      glideNote(e, drag.trail, c);
+      caught = false;
+      // Not a drag the card took, nor a touch the browser did.
+      if (!drag.card && e.type === "pointerup") coast(drag.trail, e.timeStamp);
     }
     setTimeout(() => { drag = null; }, 0);
   }
@@ -544,7 +543,6 @@ function frame(now) {
 function stop(name) {
   const a = anims.get(name);
   if (!a) return false;
-  if (name === "coast") glideCut();
   anims.delete(name);
   a.done();
   return true;
@@ -560,28 +558,22 @@ function stop(name) {
 // a flick at 1, 3 and 6 px/ms goes about 170, 1200 and 3600 px, in 0.35,
 // 0.9 and 1.4 s, where Chromium on Android goes 190, 1300 and 4400.
 const TAU = 1500, FRICTION = .0025;  // ms, px/ms²
-// It returns what it made of the trail, for glidelog.js.
 function coast(trail, t) {
   const a = trail[0], b = trail.at(-1);
-  if (a === undefined || a === b) return { no: "too few samples" };
-  if (t - b.t > 80) return { no: "held still before the lift" };
+  if (a === undefined || a === b || t - b.t > 80) return;
   const dt = Math.max(16, b.t - a.t), vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;
   const v = Math.hypot(vx, vy);
-  if (v < .1) return { no: "too slow", v };
+  if (v < .1) return;
   // The speed is (v + f) e^(-t/TAU) - f, with f = FRICTION TAU: none at T.
   const f = FRICTION * TAU, T = TAU * Math.log(1 + v / f);
   const along = (t) => TAU * (v + f) * (1 - Math.exp(-t / TAU)) - f * t;
-  const D = along(T), c0 = { ...cam }, t0 = performance.now();
-  let frames = 0;
-  const ran = animate("coast", T, (e) => { frames++; cam = { ...cam, x: c0.x + vx / v * D * e, y: c0.y + vy / v * D * e }; }, null, (u) => along(u * T) / D)
-    .then(() => ({ frames, took: performance.now() - t0 }));
-  return { v, D, T, ran };
+  const D = along(T), c0 = { ...cam };
+  animate("coast", T, (e) => { cam = { ...cam, x: c0.x + vx / v * D * e, y: c0.y + vy / v * D * e }; }, null, (u) => along(u * T) / D);
 }
 // Everything that is moving, where it is going, now.
 document.addEventListener("visibilitychange", () => { if (document.hidden) settle(); });
 function settle() {
   if (!anims.size) return;
-  if (anims.has("coast")) glideCut();
   for (const a of anims.values()) { a.step(1); a.done(); }
   anims.clear();
   drawNodes();

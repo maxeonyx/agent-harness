@@ -61,9 +61,9 @@
 //! What it counts and prints is numbers and paths only: never a word of
 //! Max's, which lives only in values a redaction can purge.
 
-pub mod claude;
-pub mod opencode;
-pub mod store;
+mod claude;
+mod opencode;
+mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead};
@@ -143,7 +143,7 @@ impl Paths {
 }
 
 /// Each store an offer's settings name.
-pub fn stores(config: &str) -> Result<Vec<Box<dyn Store>>, String> {
+fn stores(config: &str) -> Result<Vec<Box<dyn Store>>, String> {
     let settings: Settings = harness_limb::settings(config)?;
     let mut stores: Vec<Box<dyn Store>> = Vec::new();
     if let Some(roots) = settings.projects {
