@@ -13,7 +13,7 @@
   let { id, close } = $props();
   let input, words = $state(""), found = $state.raw(null), at = $state(0), how = $state("");
   // The search or the way to a match still wanted: each overtakes the last.
-  let abort = new AbortController(), later = 0, head = null, going = 0;
+  let abort = new AbortController(), later = 0, head = null, sought = "", going = 0;
   onDestroy(() => { clearTimeout(later); abort.abort(); going++; mark(); });
 
   export function focus() {
@@ -22,16 +22,17 @@
   }
   function typed() {
     clearTimeout(later);
-    later = setTimeout(look, 200);
+    later = setTimeout(() => look(), 200);
   }
   const placeOf = (n) => found.places.findLast((p) => p.from <= n);
-  // Searches, and goes to the match he was on if it is still one, or the newest.
-  async function look() {
+  // Searches, and goes `by` on from the match he was on, if it is still one, or
+  // to the newest.
+  async function look(by = 0) {
     clearTimeout(later);
     abort.abort();
     going++;
     abort = new AbortController();
-    const { signal } = abort, q = words.trim(), was = found?.total ? placeOf(at) : null, k = was ? at - was.from : 0;
+    const { signal } = abort, q = sought = words.trim(), was = found?.total ? placeOf(at) : null, k = was ? at - was.from : 0;
     if (!q) { found = null; how = ""; mark(); return; }
     how = "Searching…";
     head = logState?.head;
@@ -41,18 +42,20 @@
     found = got;
     if (!got?.total) { mark(); return; }
     const same = was && got.places.find((p) => p.entry === was.entry && p.at === was.at && p.use === was.use);
-    await to(same ? same.from + Math.min(k, same.n - 1) : got.total - 1);
+    await to(same ? same.from + Math.min(k, same.n - 1) + by : got.total - 1);
   }
   async function to(n) {
     at = (n + found.total) % found.total;
     const p = placeOf(at), mine = ++going, slow = setTimeout(() => { how = "Going there…"; }, 250);
-    const there = await show(p, at - p.from, words);
+    const there = await show(p, at - p.from, words, () => mine === going);
     clearTimeout(slow);
     if (mine === going) how = there ? "" : "It could not be shown";
   }
+  // Words not looked for yet are, first.
   async function step(by) {
-    if (!found || head !== logState?.head) await look();
-    if (found?.total) await to(at + by);
+    if (!found || sought !== words.trim()) await look();
+    else if (head !== logState?.head) await look(by);
+    else if (found.total) await to(at + by);
   }
   function keys(e) {
     if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? 1 : -1); }

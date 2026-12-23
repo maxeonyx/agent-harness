@@ -1,5 +1,6 @@
 import { $, diagram, el, fail, leafEl, panel, scrollEl, unlinked } from "./base.js";
 import DOMPurify from "dompurify";
+import { reconcile, shrunk } from "./log.js";
 import { detailOf } from "./map.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───
@@ -18,8 +19,9 @@ import { detailOf } from "./map.js";
 // a wheel, below.
 // The card opens at the page's top until this tab has landed on that
 // version, then at the live end, the page's end. A change to the page
-// leaves Max where he is on it, and tints for a moment what it changed
-// (`flash`).
+// draws only the blocks it changed, so what Max reads stays under his eyes,
+// with his selection, the folds he opened and the picture he is pressing; and
+// it tints for a moment what it drew.
 const sheetEl = $(".sheet", panel);
 // The versions this tab has landed on, one key each (`shown`).
 const landed = new Set();
@@ -29,44 +31,45 @@ const landed = new Set();
 export function renderSheet(t) {
   const p = detailOf(t.id).page;
   leafEl.hidden = !p;
-  if (!p) { sheetEl.drawn = null; sheetEl.task = null; sheetEl.from = null; return false; }
-  // Rows are replaced only when their value is, so the same page and look
-  // as last time is the same sheet, with no need to compare its text.
-  const from = sheetEl.from;
-  const key = from?.[0] === t.id && from[1] === p && from[2] === t.look ? sheetEl.drawn : JSON.stringify([t.id, p, t.look]);
-  sheetEl.from = [t.id, p, t.look];
-  if (sheetEl.drawn !== key) {
-    sheetEl.drawn = key;
-    const list = p.body?.blocks ?? [], was = sheetEl.task === t.id ? sheetEl.blocks : null;
-    sheetEl.task = t.id;
-    sheetEl.blocks = list.map((b) => JSON.stringify(b));
-    // Where he is on the page is where the scroll is: it stays there,
-    // whatever the browser anchors to.
-    const top = scrollEl.scrollTop;
-    try { sheetEl.replaceChildren(...blocks(list)); }
+  if (!p) { clearSheet(); return false; }
+  // A row is replaced only when its value is, so the same page is the same object.
+  const { task, page } = sheetEl;
+  if (task !== t.id || page !== p) {
+    if (task !== t.id) sheetEl.replaceChildren();
+    sheetEl.task = t.id; sheetEl.page = p;
+    try { change(p.body?.blocks ?? []); }
     catch (e) {
       sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
       fail(`drawing ${t.name}'s page`, e);
     }
-    if (scrollEl.scrollTop !== top) scrollEl.scrollTop = top;
-    if (was) flash(was);
   }
   return !landed.has(shown(t));
 }
 // The page shown no more, once its card has closed.
 export function clearSheet() {
-  sheetEl.drawn = sheetEl.task = sheetEl.blocks = sheetEl.from = null;
+  sheetEl.task = sheetEl.page = null;
   sheetEl.replaceChildren();
 }
-// Each block the page did not hold before (`was`, as JSON) tints for a
-// moment; a change that only took blocks out or moved them tints the page.
-function flash(was) {
-  const old = new Set(was);
-  const now = sheetEl.blocks.map((b, i) => !old.has(b) && sheetEl.children[i]).filter(Boolean);
-  const changed = now.length ? now : JSON.stringify(was) !== JSON.stringify(sheetEl.blocks) ? [sheetEl] : [];
-  for (const b of changed) {
-    b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash");
-    b.addEventListener("animationend", () => b.classList.remove("flash"), { once: true });
+// The page's blocks made those of `list`, one that says the same kept as it
+// is. The scroll stays, whatever the browser anchors to, on the first kept
+// block in view, or with none, where it was. A fold he opened that changed is
+// open again. What is new tints, or the page, if it only lost or moved blocks.
+function change(list) {
+  const was = [...sheetEl.children], top = scrollEl.scrollTop, view = scrollEl.getBoundingClientRect();
+  const folds = () => [...sheetEl.querySelectorAll("details")], named = (d) => d.firstElementChild.textContent;
+  const opened = new Set(folds().filter((d) => d.open).map(named));
+  const tops = was.map((c) => c.getBoundingClientRect()).map((r) => r.bottom > view.top && r.top < view.bottom ? r.top : null);
+  reconcile(sheetEl, list.map((b) => [JSON.stringify(b), () => block(b)]));
+  if (!was.length) return;
+  const now = [...sheetEl.children], fresh = now.filter((c) => !was.includes(c));
+  for (const d of folds()) if (opened.has(named(d)) && fresh.some((c) => c.contains(d))) d.open = true;
+  const at = was.findIndex((c, i) => tops[i] !== null && c.isConnected);
+  const to = at < 0 ? top : scrollEl.scrollTop + (was[at].getBoundingClientRect().top - tops[at]) / shrunk();
+  if (scrollEl.scrollTop !== to) scrollEl.scrollTop = to;
+  const same = now.length === was.length && now.every((c, i) => c === was[i]);
+  for (const c of fresh.length ? fresh : same ? [] : [sheetEl]) {
+    c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash");
+    c.addEventListener("animationend", () => c.classList.remove("flash"), { once: true });
   }
 }
 // Each present is landed on once: a new version, or one presented again.
@@ -80,7 +83,7 @@ export function toSheet(end) {
   return true;
 }
 // How far the view's top is below the page's: negative in the history.
-const below = () => scrollEl.getBoundingClientRect().top - sheetEl.getBoundingClientRect().top;
+const below = () => (scrollEl.getBoundingClientRect().top - sheetEl.getBoundingClientRect().top) / shrunk();
 
 // The page's top holding a wheel going up. The browser's snap cannot
 // (card.css): it snaps a wheel only once its run of ticks ends, long after

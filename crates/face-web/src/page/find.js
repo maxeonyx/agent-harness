@@ -32,8 +32,8 @@ export async function search(words, signal) {
 }
 
 // Match `k` of place `p` drawn, marked and brought to the middle of the view;
-// false if it can't be drawn, or he has gone elsewhere since.
-export async function show(p, k, words) {
+// false if it can't be drawn, or it is no longer `wanted`.
+export async function show(p, k, words, wanted) {
   const s = logState, pattern = patternOf(words);
   if (!s || !pattern) return false;
   s.follow = false;
@@ -41,7 +41,7 @@ export async function show(p, k, words) {
   const path = s.path;
   if (!chunk) return false;
   const roots = s.exact || p.at === "tail" ? [chunk] : await opened(p, chunk);
-  if (logState !== s || s.path !== path) return false;
+  if (logState !== s || s.path !== path || !wanted()) return false;
   const found = matches(roots, pattern), one = found[Math.min(k, found.length - 1)];
   if (one) for (let n = one.startContainer.parentElement; n && n !== chunk.parentElement; n = n.parentElement) unfold(n);
   mark(found, one);

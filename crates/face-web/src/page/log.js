@@ -948,7 +948,7 @@ export function keep(change) {
 }
 // How much smaller than its size the log shows, as a card flies: a distance
 // on the screen over it is one in the log.
-const shrunk = () => scrollEl.getBoundingClientRect().height / scrollEl.offsetHeight || 1;
+export const shrunk = () => scrollEl.getBoundingClientRect().height / scrollEl.offsetHeight || 1;
 
 // Words in a bubble on the right: Max's, or what his user is to an agent.
 // When and how they were sent is on hover.
@@ -1168,22 +1168,24 @@ export function fillMembers(s, toolUse) {
   ]);
 }
 // `into`'s children made those `want` names, in order, each `[key, make]`:
-// a child drawn under its key stays as it is, `make` draws one only for a
-// key not drawn, and a child whose key is gone goes.
-function reconcile(into, want) {
-  const had = new Map([...into.children].map((c) => [c.key, c])), times = new Map();
-  let at = into.firstElementChild;
-  for (const [named, make] of want) {
+// a child drawn under its key stays as it is, and in its place while only
+// others come and go; `make` draws one only for a key not drawn, and a child
+// whose key is gone goes.
+export function reconcile(into, want) {
+  const times = new Map(), wanted = new Map(want.map(([named, make]) => {
     // The same key twice (the same words sent twice) is two children.
-    const n = times.get(named) ?? 0, key = `${named}#${n}`;
+    const n = times.get(named) ?? 0;
     times.set(named, n + 1);
-    let c = had.get(key);
-    had.delete(key);
-    if (!c) { c = make(); c.key = key; }
+    return [`${named}#${n}`, make];
+  }));
+  for (const c of [...into.children]) if (!wanted.has(c.key)) c.remove();
+  const had = new Map([...into.children].map((c) => [c.key, c]));
+  let at = into.firstElementChild;
+  for (const [key, make] of wanted) {
+    const c = had.get(key) ?? Object.assign(make(), { key });
     if (c === at) at = at.nextElementSibling;
     else into.insertBefore(c, at);
   }
-  for (const c of had.values()) c.remove();
 }
 function memberLine(r, name, m) {
   const said = r.results.get(name);
