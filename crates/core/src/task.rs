@@ -79,9 +79,10 @@ pub struct Task {
     /// What it was called before, oldest first: each still finds it
     /// ([`Task::called`]). A resume has its source's too.
     pub formerly: Vec<String>,
-    /// Whether Max gave it its name ([`TaskEvent::Renamed`] by him, here or
-    /// in the task it resumes), so its agent leaves it unless he asks. The
-    /// name it was created with is not his: his page made it, or an agent.
+    /// Whether Max has ever typed it a name ([`TaskEvent::Renamed`] by him,
+    /// here or in a task it resumes). From then on its name is his, whoever
+    /// states the next: its agent changes it only when he asks. The name it
+    /// was created with is not his: his page made it, or an agent.
     pub named_by_max: bool,
     /// Its role. Fixed for life, and inherited by forks, resumes and asides:
     /// models do not reliably honour a role that changes mid-context. A new
@@ -1394,11 +1395,10 @@ impl Task {
                     pending = source.pending.clone();
                     max_actions = source.max_actions.clone();
                     formerly = source.formerly.clone();
-                    if source.name == created.name {
-                        named_by_max = source.named_by_max;
-                    } else {
+                    if source.name != created.name && !formerly.contains(&source.name) {
                         formerly.push(source.name.clone());
                     }
+                    named_by_max = source.named_by_max;
                 }
                 let life = Life::Live(Live::new(context.continued()));
                 (source.role, source.workdir.clone(), life)
@@ -1437,12 +1437,30 @@ impl Task {
         (self.formerly.iter().any(|n| n == name)).then_some(Called::Before)
     }
 
+    /// Those of `tasks` that `name` finds, the one it means last: the newest
+    /// called that now, or else the newest that was. One that another of them
+    /// resumes comes before them all, since its work goes on in that one.
+    pub fn named<'a>(tasks: impl Iterator<Item = &'a Task>, name: &str) -> Vec<&'a Task> {
+        let mut found: Vec<(Called, &Task)> =
+            tasks.filter_map(|t| Some((t.called(name)?, t))).collect();
+        let resumed: Vec<TaskId> = (found.iter())
+            .filter_map(|(_, t)| match t.origin {
+                Origin::Resume { from } => Some(from),
+                _ => None,
+            })
+            .collect();
+        found.sort_by_key(|(called, t)| (!resumed.contains(&t.id), *called, t.created.seq));
+        found.into_iter().map(|(_, t)| t).collect()
+    }
+
     fn rename(&mut self, name: &str, by: &Author) {
         if self.name != name {
             let before = std::mem::replace(&mut self.name, name.to_owned());
-            self.formerly.push(before);
+            if !self.formerly.contains(&before) {
+                self.formerly.push(before);
+            }
         }
-        self.named_by_max = *by == Author::Max;
+        self.named_by_max |= *by == Author::Max;
     }
 
     /// Its live part, once it has started and until it is done.

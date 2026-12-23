@@ -72,9 +72,11 @@
     if (!editing && title.textContent !== name) title.textContent = name;
   });
 
+  let was = ""; // its name when he began renaming it: its agent may name it meanwhile
   function startRename() {
-    if (!t) return;
+    if (!t || editing) return;
     editing = true;
+    was = title.textContent.trim();
     title.contentEditable = "plaintext-only";
     title.focus();
     getSelection().selectAllChildren(title);
@@ -84,7 +86,7 @@
     // Before the name stops being editable, which blurs it, and a blur keeps it.
     editing = false;
     title.removeAttribute("contenteditable");
-    if (keep && task && name && name !== task.name) await rename(task, name, () => { title.textContent = task.name; });
+    if (keep && task && name && name !== was) await rename(task, name, () => { title.textContent = task.name; });
   }
   function renameKeys(e) {
     if (e.key === "Enter") { e.preventDefault(); endRename(true); }

@@ -362,7 +362,7 @@ Your instructions show what you watch as it is now, with what you did before as 
     }
     if task.mode == Mode::UserFacing && carry.binding.limb(max::SETTINGS).is_some() {
         end.push(match task.named_by_max {
-            true => format!("Max named this chat `{}`.", task.name),
+            true => format!("This chat is called `{}`, and its name is Max's.", task.name),
             false => format!(
                 "This chat is called `{}`: if that doesn't say what the work is, rename it with `{}`.",
                 task.name,

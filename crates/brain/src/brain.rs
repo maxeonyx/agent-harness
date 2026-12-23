@@ -2053,16 +2053,10 @@ you as a message when it settles. {finish}"
             let origin = match member.how {
                 How::Fork => Origin::Fork { from: parent.id },
                 How::Resume { agent, ref quotes } => {
-                    let from = state
-                        .tasks()
-                        .filter(|t| state.owner(t.id) == Some(parent.id))
-                        .filter_map(|t| Some((t.called(&agent)?, t)))
-                        // The latest: the one its newest scope holds.
-                        .max_by_key(|(called, t)| match t.scope {
-                            Scope::Spawn(call) => (*called, state.call(call).map(|c| c.made.seq)),
-                            Scope::Max => (*called, None),
-                        })
-                        .map(|(_, t)| t)
+                    let own_agents =
+                        (state.tasks()).filter(|t| state.owner(t.id) == Some(parent.id));
+                    let from = Task::named(own_agents, &agent)
+                        .pop()
                         .ok_or(format!("you started no agent named `{agent}`"))?;
                     own = (quotes.iter())
                         .map(|label| meta::quoted(state, parent, label))

@@ -23,7 +23,7 @@ use harness_core::limb::{Audience, Instruction, TEXT, Tool, ToolSet};
 use harness_core::outside::Source;
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::State;
-use harness_core::task::Origin;
+use harness_core::task::{Origin, Task};
 use harness_core::value::Bytes;
 use harness_core::words::{Place, Saying};
 use serde_json::{Value, json};
@@ -420,11 +420,9 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
             (task, entry)
         }
         _ => {
-            let mut named: Vec<_> = (state.tasks())
-                .filter_map(|t| Some((t.called(at)?, t, t.head()?)))
-                .collect();
-            named.sort_by_key(|(called, t, _)| (*called, t.created.seq.n));
-            let (_, newest, head) = named.pop().ok_or(format!(
+            let mut named = Task::named(state.tasks().filter(|t| t.head().is_some()), at);
+            let found = named.pop().and_then(|t| Some((t, t.head()?)));
+            let (newest, head) = found.ok_or(format!(
                 "no chat is named `{at}`, and it is no task's or entry's id"
             ))?;
             if let Some(now) = meta::now_called(newest, at) {
@@ -432,7 +430,7 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
             }
             if !named.is_empty() {
                 let ids: Vec<String> = (named.iter().rev().take(LIMIT))
-                    .map(|(_, t, _)| t.id.to_string())
+                    .map(|t| t.id.to_string())
                     .collect();
                 others.push_str(&format!(
                     " The newest of that name; the others: {}.",

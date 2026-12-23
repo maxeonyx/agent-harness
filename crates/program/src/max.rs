@@ -176,8 +176,8 @@ Max's. Carry on without it",
                 .map_err(|why| format!("Not renamed: {why}. Leave the name as it is"))?,
             None => {
                 return Err(format!(
-                    "Not renamed: Max named this chat `{}` himself, so leave it. Only if he has asked you for another \
-name since, call again with `said` too: the label (`max:…`) of his words asking",
+                    "Not renamed: Max named this chat, so its name, `{}`, is his: leave it. Only if he has asked you for \
+another, call again with `said` too: the label (`max:…`) of his words asking",
                     task.name
                 ));
             }

@@ -99,6 +99,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Browser limb.** A tab doesn't survive a limb that crashes (it does one that moves onto a new build), and a browser it launched is left running with no limb (a tab in one a machine keeps goes with the limb); no downloads or live output; a child can't use a tab passed to its parent.
 - **MCP client and plugins.** No runtime for either.
 - **`AGENTS.md` above the working directory.** A context gets only its own directory's; his OpenCode fork reads up to the git superproject's root ([opencode-fork.md](opencode-fork.md)).
+- **A name Max asks for in words counts as the agent's,** in a chat he never typed a name for (`Task::named_by_max`), so the agent may change it later without his asking.
 - **Tools on an agent's own environment,** such as items on the graph. Until they exist, "we shouldn't also be mentioning them yet."
 
 ## Replicas and versions (S5)
