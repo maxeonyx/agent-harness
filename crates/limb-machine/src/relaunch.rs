@@ -100,6 +100,13 @@ const ROUND_TRIP: Duration = Duration::from_secs(90);
 /// recently active first; the rest are left unopened, and it says how many.
 /// At about a second a chat it opens the ones he is using.
 const PAGE: Duration = Duration::from_secs(30);
+/// How many times the rehearsal looks at the page before this machine can't
+/// check it. On a Windows host, a connection to a server in its Linux VM is
+/// now and then accepted and never carried (the VM's kernel finds no
+/// contiguous memory for its socket), and others are reset with it. That
+/// comes in bursts of a few minutes, and a look that meets one takes about
+/// one.
+const LOOKS: usize = 5;
 /// The most of what is wrong with a page that a refusal lists.
 const LISTED: usize = 20;
 /// The most DOM nodes the rehearsal's page may hold at any address it
@@ -644,18 +651,30 @@ fn check(
         .lines()
         .find_map(|l| l.strip_prefix("face: "))
         .unwrap_or_default();
-    let looked = look(url, &dir.join("chrome"), say);
+    let log = || std::fs::read_to_string(&errors).unwrap_or_default();
+    // Each look is judged on its own: what an earlier one, which said nothing
+    // sure of the build, made the page report is not counted.
+    let mut before = log().len();
+    let mut looked = look(url, &dir.join("chrome"), say);
+    for _ in 1..LOOKS {
+        let Err(why) = &looked else { break };
+        say(&format!("{}: looking again: {why}", Pathway::Page));
+        before = log().len();
+        looked = look(url, &dir.join("chrome"), say);
+    }
     stop(&mut child);
     let pathway = Pathway::Page;
     let mut looked = looked.map_err(|why| {
-        format!("{pathway}: this machine can't check {commit}'s page now, so the build is not judged: {why}")
+        format!("{pathway}: this machine can't check {commit}'s page now, so the build is not judged: looked {LOOKS} times, and {why}")
     })?;
     // What the page reported to its brain, as `dev/drive.mjs` fails a demo
     // on: the line face-web's `PageReport` writes, which
     // `dev/log-lines.mjs` classifies as a page error.
-    let log = std::fs::read_to_string(&errors).unwrap_or_default();
+    let log = log();
     looked.wrong.extend(
-        log.lines()
+        log.get(before..)
+            .unwrap_or(&log)
+            .lines()
             .filter(|l| l.starts_with("harness-brain: page error in tab "))
             .map(|l| format!("its brain logged: {l}")),
     );
@@ -725,11 +744,10 @@ const LIVE: &str = r#"fetch("/view")
 /// live chat, most recently active first, for as long as [`PAGE`] allows:
 /// what is wrong there, each thing once, with where it was first seen, an
 /// address over [`NODES`] included, and its biggest. Or why this machine
-/// can't run the browser now, or a command to it failed, which says
+/// can't run the browser now, or what it asked failed on the way, which says
 /// nothing sure of the build.
 fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String> {
     let page = harness_limb_browser::Page::launch(profile)?;
-    let started = Instant::now();
     let mut wrong: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut nodes = (0, String::new());
@@ -760,13 +778,14 @@ fn look(url: &str, profile: &Path, say: &dyn Fn(&str)) -> Result<Looked, String>
     };
     // A command that failed says why: one not answered in time is a machine
     // too loaded to answer or a page holding its thread, and a connection
-    // closed is a browser that ended. A false refusal blamed on the page
+    // closed is a browser that ended, or a way to the page that broke. A false refusal blamed on the page
     // holds deploys as surely as a true one, so it is the machine's.
-    let failed = |at: &str, why: String| format!("{at}, the browser stopped answering: {why}");
+    let failed = |at: &str, why: String| format!("{at}, {why}");
     let map = page
         .open(&format!("{url}/"))
         .map_err(|why| failed("at its map", why))?;
     note("at its map", map);
+    let started = Instant::now();
     let listed = page
         .eval(LIVE)
         .map_err(|why| failed("listing its live chats", why))?;

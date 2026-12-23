@@ -7,9 +7,9 @@
 //! build's page runs on real state ([`harness_core::build::Pathway::Page`]).
 //!
 //! What fails is either the page's, which [`Page::open`] says as what is
-//! wrong there, or a browser that does not start or answer, which is an
-//! error: [`Page::launch`]'s (no browser to be had), or
-//! a command to the page that failed. One that does not come back within
+//! wrong there, or the machine's, which is an error: a browser that does
+//! not start ([`Page::launch`]'s), a connection to the page's server that was
+//! lost, or a command to the page that failed. One that does not come back within
 //! [`WITHIN`] is a machine too loaded to answer or a page holding its
 //! thread, which look alike from here.
 
@@ -27,11 +27,6 @@ use crate::{cdp, chrome, machine};
 
 /// How long the browser gets to start, the page to load, and one command.
 const WITHIN: Duration = Duration::from_secs(30);
-/// How many times a page that didn't load is asked for. On a Windows host, a
-/// connection to a server in its Linux VM is now and then accepted and never
-/// carried (the VM's kernel finds no contiguous memory for the socket), and
-/// only a new one gets through.
-const LOADS: usize = 3;
 /// How long the page must make no request and get no message before it
 /// counts as settled at an address: what it fetched has come, been drawn,
 /// and any error reported to the brain.
@@ -101,6 +96,8 @@ pub struct Opened {
 #[derive(Default)]
 struct Seen {
     thrown: Vec<String>,
+    /// The first of its requests whose connection was lost, and how.
+    lost: Option<String>,
     /// Its requests that have not finished, by id.
     requests: HashSet<String>,
     /// When it last made or finished a request, or sent or got a message
@@ -153,8 +150,16 @@ impl Page {
                             seen.requests.insert(request());
                         }
                     }
-                    "Network.loadingFinished" | "Network.loadingFailed" => {
+                    "Network.loadingFinished" => {
                         seen.requests.remove(&request());
+                    }
+                    "Network.loadingFailed" => {
+                        seen.requests.remove(&request());
+                        let why = event.params["errorText"].as_str().unwrap_or_default();
+                        if unreached(why) && seen.lost.is_none() {
+                            let kind = event.params["type"].as_str().unwrap_or("request");
+                            seen.lost = Some(format!("a {kind}: {why}"));
+                        }
                     }
                     "Network.webSocketFrameSent" | "Network.webSocketFrameReceived" => {}
                     _ => return,
@@ -204,18 +209,15 @@ impl Page {
 
     /// Go to `url`, as a link does (a new fragment of the same page moves
     /// within it), let the page settle, and say what it showed there
-    /// ([`Opened`]). Or which command to the browser failed, when one did,
-    /// which says nothing sure of the page.
+    /// ([`Opened`]). Or which command to the browser failed, or that a
+    /// connection to the page's server was lost, when either happened, which
+    /// says nothing sure of the page.
     pub fn open(&self, url: &str) -> Result<Opened, String> {
-        let mut loaded = self.load(url);
-        for _ in 1..LOADS {
-            if loaded.is_ok() {
-                break;
-            }
-            loaded = self.load(url);
-        }
-        let navigated = loaded.map_err(|why| format!("asked for {LOADS} times, {why}"))?;
+        let navigated = self.load(url)?;
         if let Some(error) = navigated["errorText"].as_str() {
+            if unreached(error) {
+                return Err(format!("the page's server was not reached: {error}"));
+            }
             return Ok(Opened {
                 wrong: vec![format!("did not load: {error}")],
                 nodes: 0,
@@ -224,6 +226,11 @@ impl Page {
             });
         }
         self.settle();
+        if let Some(lost) = &crate::lock(&self.seen).lost {
+            return Err(format!(
+                "a connection to the page's server was lost, for {lost}"
+            ));
+        }
         let (nodes, held) = match self.eval(MEASURE)? {
             Ok(measured) => (
                 measured["nodes"].as_u64().unwrap_or_default(),
@@ -408,6 +415,12 @@ fn start(profile: &Path) -> Result<(String, Browser), String> {
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Whether a request that failed with `error` had no answer because its
+/// connection was refused or lost, which is the server's or the way's to it.
+fn unreached(error: &str) -> bool {
+    error.starts_with("net::ERR_CONNECTION_") || error == "net::ERR_EMPTY_RESPONSE"
 }
 
 /// An exception as the browser describes it: its message and stack, or its
