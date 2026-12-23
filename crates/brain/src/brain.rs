@@ -2513,22 +2513,8 @@ you as a message when it settles. {finish}"
                 standing: self.decider.standing(link.replica),
                 rows,
             };
-            // `Superseded` changes on a line of its own: a limb of a build
-            // before it cannot read it, and drops that line whole.
-            let mut before = view.clone();
-            let held = link
-                .publisher
-                .shipped()
-                .and_then(|v| v.rows.get(&LimbKey::Superseded))
-                .cloned();
-            match held {
-                Some(row) => before.rows.insert(LimbKey::Superseded, row),
-                None => before.rows.remove(&LimbKey::Superseded),
-            };
-            for view in [before, view] {
-                if let Some(down) = link.publisher.publish(view) {
-                    let _ = link.wire.send(down);
-                }
+            if let Some(down) = link.publisher.publish(view) {
+                let _ = link.wire.send(down);
             }
         }
     }
