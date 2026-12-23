@@ -43,6 +43,7 @@ aren't, where `replace` says nothing:\n\
 ```js\n\
 const swap = (text, old, now) => {{ const parts = text.split(old); if (parts.length !== 2) throw Error(`${{parts.length - 1}} matches: ${{old}}`); return parts.join(now); }};\n\
 await write({{ path, content: swap(await read({{ path }}), \"the old words\", \"the new\") }});\n\
+await keep({{ swap }});\n\
 ```\n\n"
     )
 }
@@ -80,16 +81,19 @@ pub fn tool(declared: &[Declared]) -> Tool {
     };
     let description = format!(
         "Run a JavaScript program that calls your other tools as functions: one response in place of many. Reach for it \
-when you can already say what your next calls are: the same thing done to many, with a little kept of each, steps that each \
-need only the last one's result, or a lot of output of which you need a little. Only what the program returns or \
-prints comes back to you, and past 16 KiB only its two ends, so have it pick out what you need. \
+when you can already say what your next calls are: the same thing done to many, steps that each \
+need only the last one's result, or a lot of output of which you need a little. Only what it returns or prints comes \
+back, and past 16 KiB only the two ends, so have it pick out what you need. \
 To read files whole, call `read` for each in one response instead.\n\n\
-Each function takes its tool's arguments as one object, without `summary` or `background`, and is awaited: \
-`const text = await read({{ path }})`. Calls you start together, as with `Promise.all`, run at the same time. \
+Await each function, with its tool's arguments as one object, without `summary` or `background`: \
+`const text = await read({{ path }})`. Calls started together, as with `Promise.all`, run at the same time. \
 They give:{data}\n\n\
-{part}{act}A call that fails throws, and what the program doesn't catch ends it, stops its other calls and tells you what had run. \
-It has nothing but these functions and the language: no modules, timers or clock. It survives a restart of the harness, \
-so in `background` it can wait for days."
+{part}`keep` saves values and functions for your later programs without showing you them: `const {{ swap }} = await kept()`. \
+It sets all that is kept, so pass on what you still need: `await keep({{ ...await kept(), answers }})`. A kept function \
+can use only its arguments and the functions here. Keep helpers and results, but read files afresh: writing back old text \
+undoes what changed since.\n\n\
+{act}A call that fails throws; uncaught, it ends the program, stops its other calls and says what had run. \
+There are no modules, timers or clock. It survives a restart, so in `background` it can wait for days."
     );
     let definition = json!({
         "name": RUN,

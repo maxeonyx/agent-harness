@@ -10,7 +10,9 @@
 //! time.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::thread;
 
 use rquickjs::context::intrinsic::{
     Date, Eval, Json as JsonApi, MapSet, Promise as PromiseApi, Proxy, RegExp, RegExpCompiler,
@@ -19,7 +21,8 @@ use rquickjs::context::intrinsic::{
 use rquickjs::function::Rest;
 use rquickjs::promise::PromiseState;
 use rquickjs::{
-    CatchResultExt, Context, Ctx, Exception, Function, IntoJs, Persistent, Promise, Runtime, Value,
+    CatchResultExt, CaughtError, Context, Ctx, Exception, Function, IntoJs, Persistent, Promise,
+    Runtime, Value, context::EvalOptions,
 };
 use serde_json::Value as Json;
 
@@ -87,6 +90,23 @@ impl Drop for Program {
     }
 }
 
+/// What the text of each kept value is run as, before its name.
+const KEPT: &str = "kept:";
+
+/// An error that ended a program, saying why if it is a kept function's that
+/// used a variable of the program it was written in.
+fn told(why: String) -> String {
+    let mut lines = why.lines();
+    let missing = lines.next().is_some_and(|l| l.ends_with(" is not defined"));
+    match missing && lines.next().is_some_and(|l| l.contains(KEPT)) {
+        true => format!(
+            "{}\nA kept function is only its source, so it has no variable from outside itself: pass it in.",
+            why.trim_end()
+        ),
+        false => why,
+    }
+}
+
 impl Program {
     /// Run `source`, the body of an async function, until it waits or
     /// ends. Its only way out is `tools`, each a function of one argument
@@ -136,7 +156,7 @@ impl Program {
                 if !handled {
                     // Reading why it failed may run the program's own code.
                     let why = match Exception::from_value(why.clone()) {
-                        Ok(thrown) => thrown.to_string(),
+                        Ok(thrown) => told(thrown.to_string()),
                         Err(_) => to_json(&ctx, why).map_or_else(|e| e, |j| j.to_string()),
                     };
                     let uncaught = (Persistent::save(&ctx, promise), why);
@@ -148,7 +168,7 @@ impl Program {
             }
         })));
         let main = context.with(|ctx| {
-            globals(&ctx, tools, &shared)
+            globals(&ctx, tools, &shared, limits.memory)
                 .catch(&ctx)
                 .map_err(|e| e.to_string())?;
             // Not by `eval`'s own wrapping, so a syntax error is the program's.
@@ -256,7 +276,7 @@ impl Program {
                             Some((_, why)) => Err(why.clone()),
                             None => to_json(&ctx, value),
                         },
-                        Err(e) => Err(e.to_string()),
+                        Err(e) => Err(told(e.to_string())),
                     },
                 ),
             }
@@ -278,6 +298,7 @@ fn globals<'js>(
     ctx: &Ctx<'js>,
     tools: &[String],
     shared: &Rc<RefCell<Shared>>,
+    memory: usize,
 ) -> rquickjs::Result<()> {
     let globals = ctx.globals();
     ctx.eval::<(), _>(include_str!("date.js"))?;
@@ -304,6 +325,7 @@ fn globals<'js>(
         })?;
         globals.set(tool.as_str(), call)?;
     }
+    keeping(ctx, memory)?;
     let shared = shared.clone();
     let log = Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<Value<'js>>| {
         let line = crate::line(&ctx, args);
@@ -323,4 +345,48 @@ fn globals<'js>(
     let console = rquickjs::Object::new(ctx.clone())?;
     console.set("log", log)?;
     globals.set("console", console)
+}
+
+/// `keep` and `kept` as `keep.js` has them, over the calls of those names.
+fn keeping<'js>(ctx: &Ctx<'js>, memory: usize) -> rquickjs::Result<()> {
+    let mut options = EvalOptions::default();
+    options.filename = Some("keep".into());
+    let keep: Function = ctx.eval_with_options(include_str!("keep.js"), options)?;
+    keep.call((
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String, name: String| {
+            make(&ctx, text, &name)
+        })?,
+        Function::new(ctx.clone(), |text: String| text.len() as f64)?,
+        Function::new(ctx.clone(), move |sources: BTreeMap<String, String>| {
+            // On a stack of its own, and with memory left for a program's work.
+            let loaded = thread::spawn(move || loads(sources, memory / 4 * 3)).join();
+            loaded
+                .unwrap_or_else(|_| Err("it could not be tried".into()))
+                .err()
+        })?,
+    ))
+}
+
+/// The value a kept text makes.
+fn make<'js>(ctx: &Ctx<'js>, text: String, name: &str) -> rquickjs::Result<Value<'js>> {
+    let mut options = EvalOptions::default();
+    options.filename = Some(format!("{KEPT}{name}"));
+    ctx.eval_with_options(text, options)
+}
+
+/// Whether all of `sources` can be made in this much `memory`, by doing it.
+fn loads(sources: BTreeMap<String, String>, memory: usize) -> Result<(), String> {
+    let runtime = Runtime::new().map_err(|e| e.to_string())?;
+    runtime.set_memory_limit(memory);
+    let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+    context.with(|ctx| {
+        let mut made = Vec::new();
+        for (name, text) in sources {
+            made.push(make(&ctx, text, &name).catch(&ctx).map_err(|e| match e {
+                CaughtError::Exception(e) => format!("`{name}`: {e}"),
+                _ => "it takes too much memory".into(),
+            })?);
+        }
+        Ok(())
+    })
 }

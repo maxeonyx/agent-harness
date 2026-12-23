@@ -23,6 +23,7 @@ use harness_core::task::{Origin, Task};
 
 use crate::filter;
 use crate::history::{self, Local};
+use crate::kept;
 use crate::meta;
 use crate::open;
 use crate::page;
@@ -358,6 +359,7 @@ Your instructions show what you watch as it is now, with what you did before as 
             "Still running in the background, yours to `stop` or `pass`: {running}."
         ));
     }
+    end.extend(kept::dropped(state, values, task));
     if carry.binding.limb(history::CONTEXT).is_some() {
         end.push(
             "Whatever else Max has said, and your own work that this replaced, can still be found with `find`."
@@ -630,6 +632,7 @@ mandate that came with it. Pack only what came after that, your earlier notes in
             "Still running in the background, and still yours in the new context: {running}."
         ));
     }
+    facts.extend(kept::standing(state, values, task));
     if holds(page::PAGE_WRITE) {
         facts.push(page::standing(state, local, task));
     }

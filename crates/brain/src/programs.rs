@@ -20,6 +20,7 @@ use harness_core::id::CallId;
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::CallRecord;
 use harness_core::value::Bytes;
+use harness_program::kept::{self, Kept};
 use harness_program::{open, render, run, shown};
 use harness_script::program::{Asked, Failed, Limits, Program};
 use serde_json::Value;
@@ -160,8 +161,13 @@ impl Brain {
                 .collect();
             news.sort_by_key(|(n, settled)| (settled.at.seq, *n));
             for (n, settled) in news {
-                let outcome = run::settled(&settled.outcome, &|v| self.value(v))
+                let mut outcome = run::settled(&settled.outcome, &|v| self.value(v))
                     .map_err(|(message, value)| Failed { message, value });
+                if let Some(call) = record.calls.get(n).and_then(|c| state.call(*c))
+                    && call.call.tool == kept::KEPT
+                {
+                    outcome = outcome.map(|kept| Kept::texts(&kept, &|v| self.value(v)));
+                }
                 if let Some(program) = self.programs.get_mut(&id) {
                     program.told.insert(n);
                     if let Some(tell) = &program.tell {
@@ -258,7 +264,13 @@ impl Brain {
         let at = self.decider.next();
         let mut batch = Batch::default();
         for (n, Asked { tool, input }) in (first..).zip(asked) {
-            let input = Bytes::from(input.to_string());
+            let (input, texts) = match tool == kept::KEEP {
+                true => {
+                    let (kept, texts) = Kept::of(&input);
+                    (kept.bytes(), texts)
+                }
+                false => (Bytes::from(input.to_string()), Vec::new()),
+            };
             // One it had made runs what the record says it ran, whatever this
             // build takes its `path` for.
             if let Some(made) = record.calls.get(n).and_then(|c| state.call(*c)) {
@@ -293,6 +305,7 @@ impl Brain {
             };
             let id = CallId(at.event(batch.facts.len() as u32));
             batch.values.push(input);
+            batch.values.extend(texts);
             batch.facts.push(Fact::Call(id, CallEvent::Made(call)));
         }
         if batch.facts.is_empty() {

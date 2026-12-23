@@ -11,6 +11,7 @@
 //!   response, and what it is told.
 //! - [`meta`], [`max`], [`web`], [`history`]: the tool sets the brain implements itself,
 //!   their tools and what their calls mean.
+//! - [`kept`]: what an agent's programs keep for its later ones.
 //! - [`open`]: `read` and `write`, which open what each set gives.
 //!
 //! **The boundary.** The crate does no I/O: no files, processes, sockets,
@@ -27,6 +28,7 @@
 pub mod carry;
 pub mod filter;
 pub mod history;
+pub mod kept;
 pub mod limit;
 pub mod max;
 pub mod meta;

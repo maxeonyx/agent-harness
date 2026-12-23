@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::filter::Gone;
 use crate::history::Local;
+use crate::kept;
 use crate::limit;
 use crate::meta;
 use crate::open;
@@ -92,7 +93,8 @@ pub fn root(
     workdir: &[Instruction],
 ) -> Result<NewRoot, String> {
     let mut declared = open::declared(sets);
-    if let Some((limb, _)) = sets.iter().find(|(_, s)| s.name == crate::meta::SET) {
+    let programs = (sets.iter()).find(|(_, s)| s.name == crate::meta::SET);
+    if let Some((limb, _)) = programs {
         let tool = run::tool(&declared);
         declared.push(Declared {
             runs: vec![(*limb, tool.name.clone())],
@@ -102,7 +104,10 @@ pub fn root(
     for one in &mut declared {
         one.tool = summarised(&one.tool);
     }
-    let (binding, tools) = Binding::new(&declared).map_err(|d| d.to_string())?;
+    let (mut binding, tools) = Binding::new(&declared).map_err(|d| d.to_string())?;
+    if let Some((limb, _)) = programs {
+        binding.routes.extend(kept::routes(*limb));
+    }
     // [`opened_with`] reads the role from where it is here, in contexts that
     // stay open for days: move it, and that must still find it in those.
     let mut system = vec![text(identity)];

@@ -54,7 +54,7 @@ use crate::{programs, roles};
 use harness_program::meta::{self, How, Started, Waited};
 use harness_program::policy::Resend;
 use harness_program::run::{self, RUN};
-use harness_program::{carry, filter, history, limit, max, open, page, policy, render, web};
+use harness_program::{carry, filter, history, kept, limit, max, open, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -1427,6 +1427,7 @@ impl Brain {
                 history::FIND | history::CONTEXT | meta::OUTPUT => self.history(id, &call),
                 tool if page::TOOLS.contains(&tool) => self.page(id, &call),
                 meta::WAKE => self.set_wake(id, &call),
+                kept::KEEP | kept::KEPT => self.kept(id, &call),
                 // Started from the record ([`Brain::run_programs`],
                 // [`Brain::run_fetches`]).
                 RUN | web::FETCH => self.fact(Fact::Call(id, CallEvent::Dispatched)),
@@ -1593,6 +1594,21 @@ impl Brain {
             facts: vec![Fact::Call(id, CallEvent::Dispatched)],
         };
         settled(id, said, value.filter(|_| open::programs(call)), &mut batch);
+        self.answer(id, batch)
+    }
+
+    /// Run a program's `keep` or `kept`, settling it in the batch of its
+    /// dispatch: what is kept is read off the record.
+    fn kept(&mut self, id: CallId, call: &Call) {
+        let (said, value) = match kept::run(self.state(), &|v| self.value(v), call) {
+            Ok((said, value)) => (Ok(said), value),
+            Err(why) => (Err(why), None),
+        };
+        let mut batch = Batch {
+            values: Vec::new(),
+            facts: vec![Fact::Call(id, CallEvent::Dispatched)],
+        };
+        settled(id, said, value, &mut batch);
         self.answer(id, batch)
     }
 
