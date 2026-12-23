@@ -5,7 +5,7 @@
 //! his config directory (`~/.claude`). The parts of `CLAUDE.md` for an
 //! agent that talks with him ([`FACING`] to [`EVERY`]) go only to a task
 //! that holds the [`limb::MAX`] set. `skill` loads one skill and observes
-//! the version it returned. It looks again every [`LOOK`] and after each
+//! the version it returned. It looks again every [`crate::LOOK`] and after each
 //! call, so when Max edits a skill, his `CLAUDE.md` or the skills it
 //! offers, the set describes itself again and every context that read the
 //! old version is told at its next turn: the next root renders what he
@@ -17,27 +17,22 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
-use std::thread;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use harness_core::call::Outcome;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{Digest, canonical};
 use harness_core::limb::{self, Audience, Instruction, LimbKey, LimbRow, Offer, TEXT, Tool};
 use harness_core::resource::{Change, Observation, ResourceKey, Version};
-use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, guard, lock};
+use harness_limb::{Opening, Ran, Report, Rows, Running, ToolSet, Voice, lock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::absolute;
 use crate::keyring::Keyring;
+use crate::{absolute, looking};
 
 /// The tool set's name.
 pub const SET: &str = "config";
-
-/// How often it looks for Max's edits between calls.
-const LOOK: Duration = Duration::from_secs(2);
 
 /// The file of Max's own instructions, relative to the directory, and the
 /// name of the resource it is among the set's instructions.
@@ -111,23 +106,8 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         watched: Mutex::default(),
         keyring: Keyring::default(),
     });
-    let set = Arc::downgrade(&config);
-    thread::Builder::new()
-        .name("config-look".into())
-        .spawn(move || look(&set))
-        .map_err(|e| format!("cannot start looking for Max's edits: {e}"))?;
+    looking(SET, &config, Config::refresh)?;
     Ok(config)
-}
-
-/// Look for Max's edits every [`LOOK`] while the set is open.
-fn look(set: &Weak<Config>) {
-    loop {
-        thread::sleep(LOOK);
-        let Some(set) = set.upgrade() else { return };
-        if let Err(why) = guard(|| set.refresh()) {
-            eprintln!("the tool set `{SET}`, looking for Max's edits: {why}");
-        }
-    }
 }
 
 struct Config {

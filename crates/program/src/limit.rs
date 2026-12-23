@@ -12,7 +12,7 @@ use harness_core::id::{CallId, LimbId};
 
 use harness_core::resource::ResourceKey;
 use harness_core::state::{CallRecord, Current, State};
-use harness_core::task::{PRESENT, Phase, Task};
+use harness_core::task::{PRESENT, Phase, Scope, Task};
 
 use crate::meta::WAIT;
 
@@ -46,8 +46,8 @@ pub(crate) fn before(state: &State, call: CallId) -> Option<CallId> {
 }
 
 /// The calls of rounds to move to the background now: of each task's, those
-/// at their time limit, and those that run after them, so their order
-/// stands.
+/// at their time limit, and those that run after them, a spawn whose agent
+/// starts after them included, so their order stands.
 pub fn moves(state: &State) -> Vec<CallId> {
     let mut tasks: Vec<_> = state
         .open_calls()
@@ -87,7 +87,8 @@ fn of_round(state: &State, task: &Task) -> Vec<CallId> {
             m.call.tool == RUN
                 || [RUN, PRESENT].contains(&record.call.tool.as_str())
                 || limb(state, m) == limb(state, record)
-        });
+        }) || (!moved.is_empty()
+            && (state.members(Scope::Spawn(*call))).any(|t| state.preceded(t)));
         if after || reached(state, *call).is_some() {
             moved.push((*call, record));
         }

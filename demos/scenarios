@@ -23,3 +23,5 @@ seeds
 soak --quick timeout 20
 # Two-step compaction, and the opening it makes.
 compaction
+# An agent starts on the directory it was given, as it is then.
+starts

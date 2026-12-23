@@ -1436,7 +1436,8 @@ impl Brain {
         }
     }
 
-    /// Settle every `wait` whose own time has come. One that came while no
+    /// Settle every `wait` whose time has come, its own or the harness's
+    /// ([`meta::unanswered`]). One that came while no
     /// brain ran settles at the first look after.
     fn end_waits(&mut self) {
         let now = now();
@@ -1454,6 +1455,7 @@ impl Brain {
                 None => {
                     // Checked when it was dispatched.
                     let ends = meta::wait_ends(&self.value(input), made).ok().flatten();
+                    let ends = ends.or_else(|| meta::unanswered(self.state(), id));
                     let due = ends.unwrap_or(Timestamp(i64::MAX));
                     self.due.insert(id, due);
                     due

@@ -141,9 +141,35 @@ pub fn open(_offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, Strin
         Err(e) => eprintln!("the commands an earlier instance left running: {e}"),
     }
     shell::yield_to_the_harness();
-    Ok(Arc::new(Workspace {
-        inner: Arc::new(inner),
-    }))
+    let inner = Arc::new(inner);
+    looking(WORKSPACE, &inner, Inner::restate_changed)?;
+    Ok(Arc::new(Workspace { inner }))
+}
+
+/// How often a set looks at what a new root renders of it, for what changed
+/// outside its calls, such as Max's edits.
+const LOOK: Duration = Duration::from_secs(2);
+
+/// Have `set`, named `name`, `look` every [`LOOK`] while it is open.
+fn looking<T: Send + Sync + 'static>(
+    name: &'static str,
+    set: &Arc<T>,
+    look: fn(&T),
+) -> Result<(), String> {
+    let set = Arc::downgrade(set);
+    thread::Builder::new()
+        .name(format!("{name}-look"))
+        .spawn(move || {
+            loop {
+                thread::sleep(LOOK);
+                let Some(set) = set.upgrade() else { return };
+                if let Err(why) = guard(|| look(&set)) {
+                    eprintln!("the tool set `{name}`, looking for changes: {why}");
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("cannot start looking for changes: {e}"))
 }
 
 /// The workspace's [`harness_limb::Check`]: whether this build reads what
@@ -192,8 +218,9 @@ struct Inner {
     outputs: Outputs,
     /// Each directory the brain asks for, by the name it gave.
     dirs: Mutex<BTreeMap<PathBuf, Dir>>,
-    /// The agents working here, by name: what their commands' scopes say.
-    agents: Mutex<BTreeMap<TaskId, String>>,
+    /// The agents working in each directory, by name, which their commands'
+    /// scopes say.
+    agents: Mutex<BTreeMap<PathBuf, BTreeMap<TaskId, String>>>,
     /// What each task's own calls did, so that it is not refused for it.
     own: Mutex<HashMap<TaskId, Own>>,
     /// The commands running now.
@@ -286,8 +313,10 @@ impl ToolSet for Workspace {
     }
 
     /// Make each new directory ready, on a thread of its own, and forget
-    /// those no longer asked for. A new link hears each again, and a
-    /// directory that could not be made is tried again.
+    /// those no longer asked for. One whose agents have all changed is new:
+    /// the brain stopped asking for it between two views, and waits to hear
+    /// of it again. A new link hears each again, and a directory that could
+    /// not be made is tried again.
     fn apply(&self, rows: &Rows, connected: bool) {
         let inner = &self.inner;
         let mut wanted = BTreeMap::new();
@@ -295,10 +324,22 @@ impl ToolSet for Workspace {
         for (key, row) in &rows.rows {
             if let (LimbKey::Workdir(dir), LimbRow::Workdir { branch, agents: a }) = (key, row) {
                 wanted.insert(dir.clone(), branch.clone());
-                agents.extend(a.iter().map(|(t, n)| (*t, n.clone())));
+                agents.insert(dir.clone(), a.clone());
             }
         }
-        *lock(&inner.agents) = agents;
+        let anew: Vec<PathBuf> = {
+            let mut before = lock(&inner.agents);
+            let stayed = |dir: &PathBuf, now: &BTreeMap<TaskId, String>| {
+                now.is_empty()
+                    || (before.get(dir)).is_some_and(|b| now.keys().any(|t| b.contains_key(t)))
+            };
+            let anew = (agents.iter())
+                .filter(|(dir, now)| !stayed(dir, now))
+                .map(|(dir, _)| dir.clone())
+                .collect();
+            *before = agents;
+            anew
+        };
         let mut restate = Vec::new();
         {
             let mut dirs = lock(&inner.dirs);
@@ -307,6 +348,7 @@ impl ToolSet for Workspace {
                 match dirs.get(&dir) {
                     None => {}
                     Some(Dir::Failed) if connected => {}
+                    Some(Dir::Failed | Dir::Ready { .. }) if anew.contains(&dir) => {}
                     Some(Dir::Ready { .. }) if connected => {
                         restate.push(dir);
                         continue;
@@ -462,8 +504,9 @@ impl Inner {
         if !always && now == *instructions {
             return;
         }
-        *instructions = now.clone();
-        drop(dirs);
+        instructions.clone_from(&now);
+        // Said before another look can say what it finds, so the last said
+        // is the newest.
         self.say_workdir(dir, Prepared::Ready { instructions: now });
     }
 
@@ -562,11 +605,16 @@ impl Inner {
             output.observes.extend(made);
         }
         self.did(running.id, running.call, &outcome, ran);
-        let ready: Vec<PathBuf> = lock(&self.dirs).keys().cloned().collect();
-        for dir in ready {
+        self.restate_changed();
+        outcome
+    }
+
+    /// State the instructions of each ready directory where they changed.
+    fn restate_changed(&self) {
+        let dirs: Vec<PathBuf> = lock(&self.dirs).keys().cloned().collect();
+        for dir in dirs {
             self.restate(&dir, false);
         }
-        outcome
     }
 
     /// Watch what the brain's live contexts embody: report each resource
@@ -1069,7 +1117,8 @@ impl Inner {
         let who = match caller.owner() {
             Owner::Max => "Max".to_string(),
             Owner::Task(task) => lock(&self.agents)
-                .get(&task)
+                .values()
+                .find_map(|agents| agents.get(&task))
                 .cloned()
                 .unwrap_or_else(|| task.to_string()),
         };

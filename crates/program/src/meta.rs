@@ -139,7 +139,9 @@ the call returns at once, and when he marks it done, its last message comes to y
         }
         said.push_str(match dir {
             true => "\n\nA fresh agent in a role that works in a directory works in yours, as a fork does, or in the `dir` you give it: \
-relative to yours, absolute, or `~/…`. To give it a clone of its own, make the clone first and name it as its `dir`.",
+relative to yours, absolute, or `~/…`. It starts once the calls to your workspace written before its `spawn` have ended, whether or not they worked. \
+So to give it a clone of its own, make the clone just before the `spawn`, in the same response if you like, name it as its `dir`, \
+and say in its mandate which repository and branch it should find there.",
             false => "\n\nA fresh agent in a role that works in a directory works in the `dir` you give it: absolute, or `~/…`.",
         });
     }
@@ -490,6 +492,24 @@ pub fn wait_ends(input: &[u8], made: Timestamp) -> Result<Option<Timestamp>, Str
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let until = string(&value, "until")?.filter(|u| !["any", "all"].contains(&u.as_str()));
     due(until.as_deref(), string(&value, "after")?.as_deref(), made)
+}
+
+/// How long a chat waits for words it gave no time for ([`unanswered`]):
+/// under an hour, so its context is still cached when it goes on.
+const UNANSWERED: i64 = 50 * 60_000;
+
+/// When the wait `call`, which names no time, ends anyway: one for words
+/// alone, by a task that only Max might ever write to again. He can't see
+/// that it waits on him, since its turn has not ended, so it ends its turn
+/// instead. An agent that ends with its turn has an owner to answer it,
+/// whose own waits end when a member waits to hear from it
+/// ([`State::listening`]).
+pub fn unanswered(state: &State, call: CallId) -> Option<Timestamp> {
+    let record = state.call(call)?;
+    let task = state.task(state.call_owner(call)?)?;
+    let alone = record.waits.as_ref()?.on.is_empty();
+    let answered = task.closes() && state.owner(task.id).is_some();
+    (alone && !answered).then(|| Timestamp(record.made.at.0 + UNANSWERED))
 }
 
 /// The time `at`, or `after` it is asked `from`; `None` for neither.
@@ -1311,6 +1331,12 @@ pub fn waited(state: &State, values: Values, call: CallId, timed: bool) -> Optio
         };
         said.push(text(&match (stopping, owner) {
             (true, _) => "[harness] You are being stopped, so this wait ended.".to_owned(),
+            (false, _) if timed && !wait.timed && wait.on.is_empty() => {
+                "[harness] Nobody has written to you in 50 minutes, so this wait ended. If you need something from Max, \
+end your turn with it: that puts you in his queue, and a message still wakes you. If you are waiting for another agent, \
+`wait` again."
+                    .to_owned()
+            }
             (false, _) if timed => "[harness] The time you gave this wait has come.".to_owned(),
             (false, _) if !listening.is_empty() => format!(
                 "[harness] {} waits to hear from you, so waiting on it would wait forever: tell it what it \

@@ -25,7 +25,8 @@ use crate::id::{
 };
 use crate::legacy::{self, LimbKind, Now};
 use crate::limb::{
-    Audience, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir, kind,
+    Audience, Branch, Defined, Description, Host, Limb, LimbKey, LimbRow, Prepared, Reach, Workdir,
+    kind,
 };
 use crate::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Quota, Stop, Usage, Window};
 use crate::page::Page;
@@ -460,13 +461,14 @@ pub enum Hold {
 /// to "why is nothing happening?".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Waiting {
-    /// On its limbs, before its first root: the limbs hosting its tool sets
-    /// that have not connected and described themselves (a process
-    /// starting), and the limb of its working directory while that is not
-    /// ready (a clone being made). Empty when they all are, and the brain
-    /// is rooting it. Each says why its last process failed, or why its
-    /// directory could not be made ([`Reach::Failed`],
-    /// [`Prepared::Failed`]): Max sees why it is stuck, and can stop it.
+    /// On its limbs, before its first root, or one in a directory it moves
+    /// to: the limbs hosting its tool sets that have not connected and
+    /// described themselves (a process starting), and the limb of that
+    /// directory while it is not ready, or the calls that may make it still
+    /// run. Empty when they all are, and the brain is rooting it. Each says
+    /// why its last process failed, or why its directory could not be made
+    /// ([`Reach::Failed`], [`Prepared::Failed`]): Max sees why it is stuck,
+    /// and can stop it.
     Starting {
         limbs: Vec<(LimbId, Option<String>)>,
         since: Timestamp,
@@ -1405,8 +1407,20 @@ impl State {
         }
         self.open.scopes.entry(task.scope).or_default().push(id);
         self.leg_start(&task, creator, record.at);
+        if let Some(workdir) = self.workdir(&task) {
+            self.forget(&workdir);
+        }
         self.put(task);
         Ok(())
+    }
+
+    /// Before a task asks for `workdir`: if its limb is not asked for the
+    /// directory now, it has forgotten it, and makes it ready afresh for the
+    /// task, so what it found there before is stale.
+    fn forget(&mut self, workdir: &Workdir) {
+        if !self.workdirs(workdir.limb).contains_key(&workdir.dir) {
+            self.prepared.remove(&(workdir.limb, workdir.dir.clone()));
+        }
     }
 
     /// The task whose meta call `by` creates a task, if that call may: it
@@ -1575,7 +1589,7 @@ impl State {
         let task = self.tasks.get(&id).ok_or(Rejected::Unknown)?;
         let mut root = None;
         let mut compacted = None;
-        let mut unasked = None;
+        let mut asks = None;
         match event {
             TaskEvent::Moved(Move::Root(start)) => {
                 self.check_start(task, start)?;
@@ -1593,12 +1607,7 @@ impl State {
             }
             TaskEvent::Moving(Some(workdir)) => {
                 self.check_workdir(task.role, Some(workdir), &BTreeMap::new())?;
-                // A directory its limb is not asked for now, it has forgotten,
-                // and makes ready afresh: what it found there before is stale.
-                let key = LimbKey::Workdir(workdir.dir.clone());
-                if !self.wanted_of(workdir.limb).contains_key(&key) {
-                    unasked = Some((workdir.limb, workdir.dir.clone()));
-                }
+                asks = Some(workdir.clone());
             }
             TaskEvent::Moved(Move::Back { to }) => {
                 if !self.been_at(task, *to) {
@@ -1706,8 +1715,8 @@ impl State {
         if let Some(root) = root {
             self.insert_entry(root.id(), Entry::Root(root.clone()));
         }
-        if let Some(dir) = unasked {
-            self.prepared.remove(&dir);
+        if let Some(workdir) = asks {
+            self.forget(&workdir);
         }
         if let Some((carry, kept, report)) = compacted {
             let last = report.as_ref().unwrap_or(&carry).id();
@@ -3097,25 +3106,48 @@ impl State {
         rows
     }
 
-    /// [`State::limb_rows`] but the watermarks.
-    fn wanted_of(&self, limb: LimbId) -> BTreeMap<LimbKey, LimbRow> {
-        let mut workdirs: BTreeMap<PathBuf, LimbRow> = BTreeMap::new();
-        let mut working = |workdir: Option<Workdir>, task: Option<&Task>| {
-            let workdir = workdir.filter(|w| w.limb == limb)?;
-            let row = workdirs
-                .entry(workdir.dir.clone())
-                .or_insert(LimbRow::Workdir {
-                    branch: None,
-                    agents: BTreeMap::new(),
-                });
-            if let (LimbRow::Workdir { branch, agents }, Some(task)) = (row, task) {
+    /// The working directories `limb` is asked for: each one a dispatched
+    /// call runs in, and each a live agent works in, starts in or moves to,
+    /// with those agents. One an agent will start in or move to is asked for
+    /// once the calls written with that have run ([`State::preceded`]),
+    /// since they may be what makes it.
+    fn workdirs(
+        &self,
+        limb: LimbId,
+    ) -> BTreeMap<PathBuf, (Option<Branch>, BTreeMap<TaskId, String>)> {
+        let mut dirs: BTreeMap<PathBuf, (Option<Branch>, BTreeMap<TaskId, String>)> =
+            BTreeMap::new();
+        let mut ask = |workdir: Option<Workdir>, task: Option<&Task>| {
+            let Some(workdir) = workdir.filter(|w| w.limb == limb) else {
+                return;
+            };
+            let (branch, agents) = dirs.entry(workdir.dir).or_default();
+            if let Some(task) = task {
                 if branch.is_none() {
-                    branch.clone_from(&workdir.branch);
+                    *branch = workdir.branch;
                 }
                 agents.insert(task.id, task.name.clone());
             }
-            Some(workdir.dir)
         };
+        for call in self.open.calls.iter().filter_map(|c| self.calls.get(c)) {
+            if call.limb == Some(limb) && call.dispatched.is_some_and(|d| d.first_to.is_some()) {
+                let caller = call.call.caller.task().and_then(|t| self.tasks.get(&t));
+                ask(caller.and_then(|t| self.workdir(t)), None);
+            }
+        }
+        for task in self.live() {
+            if task.life != Life::Starting {
+                ask(self.workdir(task), Some(task));
+            }
+            if !self.preceded(task) {
+                ask(self.destination(task), Some(task));
+            }
+        }
+        dirs
+    }
+
+    /// [`State::limb_rows`] but the watermarks.
+    fn wanted_of(&self, limb: LimbId) -> BTreeMap<LimbKey, LimbRow> {
         let mut rows: BTreeMap<LimbKey, LimbRow> = BTreeMap::new();
         for id in self.open.calls.iter() {
             let Some(c) = self.calls.get(id).filter(|c| c.limb == Some(limb)) else {
@@ -3125,7 +3157,9 @@ impl State {
                 continue;
             };
             let caller = c.call.caller.task();
-            let dir = working(caller.and_then(|t| self.workdir(self.tasks.get(&t)?)), None);
+            let dir = (caller.and_then(|t| self.workdir(self.tasks.get(&t)?)))
+                .filter(|w| w.limb == limb)
+                .map(|w| w.dir);
             let set = caller.and_then(|t| self.set_for(limb, t, &c.call.tool));
             let row = LimbRow::Call {
                 call: c.call.clone(),
@@ -3151,14 +3185,10 @@ impl State {
                 LimbRow::Definition(Defined::Limb(definition.clone())),
             );
         }
-        for task in self.live() {
-            working(self.workdir(task), Some(task));
-            working(task.moving.clone(), None);
-        }
         rows.extend(
-            workdirs
-                .into_iter()
-                .map(|(dir, row)| (LimbKey::Workdir(dir), row)),
+            (self.workdirs(limb).into_iter()).map(|(dir, (branch, agents))| {
+                (LimbKey::Workdir(dir), LimbRow::Workdir { branch, agents })
+            }),
         );
         let mut known: Vec<Observation> = Vec::new();
         for context in self.live().filter_map(Task::context) {
@@ -3643,10 +3673,37 @@ impl State {
         limbs
     }
 
+    /// The directory the task's next new root is for: the one it moves to,
+    /// or else its own.
+    fn destination(&self, task: &Task) -> Option<Workdir> {
+        task.moving.clone().or_else(|| self.workdir(task))
+    }
+
+    /// Whether calls written with what starts or moves the task still run,
+    /// so its directory may not be there yet. A fresh agent takes its turn
+    /// among its parent's calls as another call to the machine would: it
+    /// starts once those written before its spawn on its limb have ended,
+    /// but for any that only runs in the background. A task moves once its
+    /// round is over.
+    pub fn preceded(&self, task: &Task) -> bool {
+        match (&task.life, task.scope) {
+            (Life::Starting, Scope::Spawn(spawn)) => {
+                let limb = self.workdir(task).map(|w| w.limb);
+                limb.is_some()
+                    && (self.earlier(self.agent_call(spawn)))
+                        .any(|(id, c)| c.settled.is_none() && c.limb == limb && !self.held(id))
+            }
+            (Life::Live(_), _) => {
+                task.moving.is_some() && matches!(task.phase(), Some(Phase::Acting(_)))
+            }
+            _ => false,
+        }
+    }
+
     /// Why the task's working directory could not be made, as its limb's
     /// current connection found.
     fn unmade(&self, task: &Task) -> Option<&str> {
-        let workdir = self.workdir(task)?;
+        let workdir = self.destination(task).filter(|_| !self.preceded(task))?;
         let (_, since) = self.connected(workdir.limb)?;
         match self.prepared(workdir.limb, &workdir.dir)? {
             Readied {
@@ -3659,11 +3716,12 @@ impl State {
 
     /// The limbs a task waits on before a new root, each with why its last
     /// process failed or its directory could not be made: each hosting its
-    /// tool sets that is not [reached](State::reached), and its working
-    /// directory's while the directory has not been ready since the limb's
+    /// tool sets that is not [reached](State::reached), and that of the
+    /// directory the root is for while what makes it still runs
+    /// ([`State::preceded`]), or it has not been ready since the limb's
     /// current connection.
     fn unready(&self, task: &Task) -> Vec<(LimbId, Option<String>)> {
-        let workdir = self.workdir(task);
+        let workdir = self.destination(task);
         let mut waits = Vec::new();
         for limb in self.hosts(task) {
             if !self.reached(limb) {
@@ -3673,6 +3731,10 @@ impl State {
             let Some(workdir) = workdir.as_ref().filter(|w| w.limb == limb) else {
                 continue;
             };
+            if self.preceded(task) {
+                waits.push((limb, None));
+                continue;
+            }
             let since = self.connected(limb).map(|(_, mark)| mark.seq);
             match self.prepared(limb, &workdir.dir) {
                 Some(Readied {
@@ -3687,6 +3749,13 @@ impl State {
             }
         }
         waits
+    }
+
+    /// Whether a ready task that is moving waits for the directory it moves
+    /// to. One that cannot be made does not hold it: it stays where it is,
+    /// and is told why.
+    fn arriving(&self, task: &Task) -> bool {
+        task.moving.is_some() && self.unmade(task).is_none() && !self.unready(task).is_empty()
     }
 
     /// Whether the brain can use a limb now: the brain itself, or a limb on
@@ -3905,19 +3974,23 @@ impl State {
     /// moved to the background holds up only those moved there with it, so
     /// their order stands when Max's words move a round out.
     fn behind(&self, id: CallId, record: &CallRecord) -> bool {
-        let Some(response) = (self.open.made_in.get(&id)).and_then(|m| self.model_calls.get(m))
-        else {
-            return false;
-        };
         let whole = [RUN, PRESENT].contains(&record.call.tool.as_str());
-        (response.calls.iter())
-            .take_while(|c| **c != id)
-            .filter_map(|c| self.calls.get(c))
-            .filter(|c| whole || c.call.tool == RUN)
-            .any(|c| {
+        (self.earlier(id))
+            .filter(|(_, c)| whole || c.call.tool == RUN)
+            .any(|(_, c)| {
                 c.settled.is_none()
                     && (c.backgrounded.is_none() || c.moved_at() == record.moved_at())
             })
+    }
+
+    /// The calls written before `id` in its response, in order.
+    fn earlier(&self, id: CallId) -> impl Iterator<Item = (CallId, &CallRecord)> {
+        (self.open.made_in.get(&id))
+            .and_then(|m| self.model_calls.get(m))
+            .into_iter()
+            .flat_map(|response| &response.calls)
+            .take_while(move |c| **c != id)
+            .filter_map(|c| Some((*c, self.calls.get(c)?)))
     }
 
     /// Whether a run's program has calls that have not settled.
@@ -3966,6 +4039,10 @@ impl State {
         };
         Some(match phase {
             Phase::Ready if self.gated(t) => Waiting::Paused { since },
+            Phase::Ready if self.arriving(t) => Waiting::Starting {
+                limbs: self.unready(t),
+                since,
+            },
             Phase::Ready => Waiting::Ready { since },
             Phase::Thinking(call) => {
                 let sent = self.model_calls.get(call)?;
@@ -4078,7 +4155,9 @@ impl State {
                 (Some(Phase::Listening), None) if lingering => {
                     todo.push(Todo::Linger(task.id));
                 }
-                (Some(Phase::Ready), None) if !self.gated(task) && self.hold(now).is_none() => {
+                (Some(Phase::Ready), None)
+                    if !self.gated(task) && self.hold(now).is_none() && !self.arriving(task) =>
+                {
                     todo.push(Todo::Send(task.id));
                 }
                 // The tidy-up turn: asked for once, then sent, paused or not.
