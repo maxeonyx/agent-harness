@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Frees the build output of agents' clones that are finished with it.
+# Frees the build output of agents' clones that are finished with it, in
+# place or in the trash.
 #
 #   dev/reclaim [DIR...]         say what a run would free, and why
 #   dev/reclaim --run [DIR...]   free it, printing what each clone freed
@@ -23,6 +24,11 @@
 # only the clone's own target. RUSTUP_AUTO_INSTALL=0 stops it downloading
 # an old clone's pinned toolchain just to clean: such a clone is reported
 # and left.
+#
+# What agents trashed out of DIR (safe-rm) is on the same disk, and nothing
+# empties the trash, so a target there, by itself or inside a trashed clone,
+# is freed too once no process is in it. Everything else in the trash stays,
+# to be restored.
 #
 # "Nobody is using it" reads /proc, so it can't see a build inside a
 # container or a box with its own PID namespace, or another user's
@@ -160,6 +166,48 @@ stale_because() {
   fi
 }
 
+# Frees the targets in the trash that came from the given directories, into
+# reclaim's own freed and failed.
+reclaim_trash() {
+  local run=$1 trash=${XDG_DATA_HOME:-~/.local/share}/Trash info from entry target d bytes size out empty
+  shift
+  # cargo clean wants a package, and a target trashed by itself has none.
+  empty=$(mktemp -d)
+  mkdir "$empty/src"
+  touch "$empty/src/lib.rs"
+  printf '[package]\nname = "empty"\n' >"$empty/Cargo.toml"
+  for info in "$trash"/info/*.trashinfo; do
+    [[ -f $info ]] || continue
+    from=$(sed -n 's/^Path=//p' "$info")
+    entry=$trash/files/$(basename "$info" .trashinfo)
+    for d in "$@"; do
+      [[ $from == "$(realpath "$d")"/* ]] || continue
+      for target in "$entry" "$entry/target"; do
+        # Cargo's own files: other caches have a CACHEDIR.TAG too.
+        [[ ! -L $target && -f $target/CACHEDIR.TAG && -f $target/.rustc_info.json ]] || continue
+        bytes=$(du -sB1 "$target" | cut -f1)
+        size=$(numfmt --to=iec "$bytes")
+        held=$(held_paths)
+        if held "$entry"; then
+          echo "keep  $size $target: trashed from $from, but a process is working in it"
+        elif ((!run)); then
+          echo "free  $size $target: trashed from $from"
+        elif out=$(cd "$empty" && cargo clean --target-dir "$target" 2>&1); then
+          echo "freed $size $target: trashed from $from"
+          freed=$((freed + bytes))
+          [[ -e $entry ]] || rm -f "$info"
+        else
+          echo "error $size $target: trashed from $from, but cargo clean failed: $out" >&2
+          failed=1
+        fi
+      done
+    done
+  done
+  rm "$empty/src/lib.rs" "$empty/Cargo.toml"
+  rm -f "$empty/Cargo.lock"
+  rmdir "$empty/src" "$empty"
+}
+
 reclaim() {
   local run=$1
   shift
@@ -204,6 +252,7 @@ reclaim() {
       fi
     fi
   done
+  reclaim_trash "$run" "${dirs[@]}"
   ((run)) && echo "Freed $(numfmt --to=iec "$freed") in all."
   return $failed
 }
