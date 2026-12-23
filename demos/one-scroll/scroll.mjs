@@ -43,7 +43,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { start } from "../../dev/chromium.mjs";
+import { evaluate, start } from "../../dev/chromium.mjs";
 
 const [port, paged, plain, how, out, brain = "one-scroll"] = process.argv.slice(2);
 const phone = how === "touch", clicks = how === "clicks", W = phone ? 412 : 1280, H = phone ? 915 : 900;
@@ -56,11 +56,7 @@ chromium.listeners.add((m) => {
   frames?.push(Buffer.from(m.params.data, "base64"));
   send("Page.screencastFrameAck", { sessionId: m.params.sessionId });
 });
-const js = async (x) => {
-  const r = await send("Runtime.evaluate", { expression: x, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) throw new Error(`${x.slice(0, 80)}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
-  return r.result.value;
-};
+const js = (x) => evaluate(send, x);
 const until = async (what, x) => {
   for (let i = 0; i < 300; i++) { if (await js(x)) return; await sleep(100); }
   console.error(`waited 30 s for ${what}`); process.exit(1);

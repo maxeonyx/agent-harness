@@ -40,7 +40,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { buildPage } from "../crates/face-web/page.mjs";
-import { start } from "./chromium.mjs";
+import { evaluate as evaluateIn, start } from "./chromium.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PAGE = buildPage(path.join(ROOT, "crates/face-web/page-check.ignore"));
@@ -221,11 +221,7 @@ async function tab(theme, size) {
   await s("Page.enable");
   await s("Runtime.enable");
   await s("Page.navigate", { url: `${BASE}?theme=${theme}` });
-  const evaluate = async (expression) => {
-    const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-    return r.result.value;
-  };
+  const evaluate = (expression) => evaluateIn(s, expression);
   for (let i = 0; !(await evaluate("!!window.__ready").catch(() => false)); i++) {
     if (i > 300) throw new Error(`${theme}: the view never loaded: ${thrown.get(sessionId) ?? "no error"}`);
     await new Promise((ok) => setTimeout(ok, 100));

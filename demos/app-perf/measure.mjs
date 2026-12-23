@@ -46,23 +46,22 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DESKTOP, evaluate, kb, launch, load, mainThread, netNamed, PHONE, quantile, tabIn as plainTab, throttled, traced as tracedIn, wait } from "./chromium.mjs";
+import { documentOf, HOME } from "./saved.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
 const pageDir = opt("--page", null) && path.resolve(opt("--page"));
 const only = opt("--only", null), runs = +opt("--runs", 1);
-const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 const NET = netNamed(opt("--net", "none"));
 const link = await throttled(HOME, only === "relink" ? null : NET);
 const BUDGET = { down: 200e3, longest: 50 };
 const failures = [];
 
-const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.css", "card.css", "sheet.css", "compose.css", "phone.css", "body.html", "tail.html"];
 // DIR's page goes under the brain's own build, which the tab checks against
 // the brain's (`/wiring`): under any other it would reload itself.
 const BUILD = (await (await fetch(`${HOME}/`)).text()).match(/\/page\/([0-9a-f]{16})\//)[1];
-const documentHtml = pageDir && DOCUMENT.map((f) => fs.readFileSync(path.join(pageDir, f), "utf8")).join("").replaceAll("{build}", BUILD);
+const documentHtml = pageDir && documentOf(pageDir, BUILD);
 
 const browser = await launch(here);
 const { send, listeners } = browser;

@@ -17,7 +17,7 @@
 // context's length.
 import fs from "node:fs";
 import path from "node:path";
-import { wait } from "../app-perf/chromium.mjs";
+import { evaluate, until, wait } from "../app-perf/chromium.mjs";
 import { close } from "./cards.mjs";
 
 const MB = 2 ** 20;
@@ -64,17 +64,6 @@ export async function longChat(drive, dir, { turns = 24, calls = 24 } = {}) {
   return id;
 }
 
-async function evaluate(S, expression) {
-  const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-  return r.result.value;
-}
-async function until(S, expression, s) {
-  for (const end = Date.now() + s * 1000; !(await evaluate(S, expression));) {
-    if (Date.now() > end) throw new Error(`waited ${s} s for ${expression}`);
-    await wait(20);
-  }
-}
 async function heap(S) {
   await S("HeapProfiler.collectGarbage");
   await S("HeapProfiler.collectGarbage");

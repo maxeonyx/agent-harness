@@ -2,9 +2,9 @@
 // demos read off its main thread. Shared by measure.mjs and deltas.mjs.
 import fs from "node:fs";
 import net from "node:net";
-import { connect, start } from "../../dev/chromium.mjs";
+import { connect, evaluate, start } from "../../dev/chromium.mjs";
 
-export { connect };
+export { connect, evaluate };
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const load = () => fs.readFileSync("/proc/loadavg", "utf8").split(" ").slice(0, 3).join(" ");
@@ -103,10 +103,11 @@ export async function throttled(target, net0 = null) {
 export const launch = (dir) => start(dir, ["--disable-features=LocalNetworkAccessChecks",
   "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-gpu-rasterization"]);
 
-export async function evaluate(S, expression) {
-  const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
-  return r.result.value;
+// Until `expression` holds in the tab, for up to `s` seconds.
+export async function until(S, expression, s) {
+  for (const end = Date.now() + s * 1000; !(await evaluate(S, expression)); await wait(50)) {
+    if (Date.now() > end) throw new Error(`waited ${s} s for ${expression}`);
+  }
 }
 
 // A tab in browser context `contextId`, emulating device `dev`, with

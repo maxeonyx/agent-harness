@@ -14,7 +14,7 @@
 // and every request but a GET refused. The view is the brain's /view,
 // fetched once and kept beside this file as view.ignore.json; --view FILE
 // draws another, at the time --clock says. A and B are two chats' task ids
-// (default: the two with the largest contexts in the largest project). Up
+// (default: the two with the largest contexts in the project with the most at work). Up
 // to ten agents work while it measures: a row changes ten times a second,
 // and whichever of A and B is open streams a reply.
 //
@@ -50,6 +50,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DESKTOP, evaluate, launch, load, mainThread, PHONE, quantile, tabIn, traced, wait } from "../app-perf/chromium.mjs";
+import { BUILD, HOME, savedView, serve } from "../app-perf/saved.mjs";
 import { buildPage } from "../../crates/face-web/page.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -58,46 +59,32 @@ const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt 
 const pageDir = path.resolve(opt("--page", "") || buildPage(path.join(here, "page.ignore")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
 const runs = +opt("--runs", 5), check = args.includes("--check"), film = opt("--film", null), only = opt("--only", null), raw = opt("--raw", null);
-const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 
-if (!fs.existsSync(viewFile)) {
-  const r = await fetch(`${HOME}/view`);
-  if (!r.ok) throw new Error(`GET ${HOME}/view: ${r.status}`);
-  fs.writeFileSync(viewFile, await r.text());
-}
-const view = JSON.parse(fs.readFileSync(viewFile, "utf8"));
+const view = JSON.parse(await savedView(viewFile));
 const clock = +opt("--clock", Date.now());
 const tasks = Object.entries(view.rows).filter(([k]) => k.startsWith("task:")).map(([, r]) => r.Task);
 const [A, B] = opt("--chats", "")?.split(",").filter(Boolean).length === 2 ? opt("--chats").split(",") : largest();
 function largest() {
   const by = new Map();
-  for (const t of tasks) by.set(t.look.root, [...by.get(t.look.root) ?? [], t]);
-  const most = [...by.values()].sort((a, b) => b.length - a.length)[0].filter((t) => t.head && t.waiting?.kind !== "done" && !t.outcome);
-  return most.sort((a, b) => (b.tokens?.context ?? 0) - (a.tokens?.context ?? 0)).slice(0, 2).map((t) => t.id);
+  for (const t of tasks) if (t.head && t.waiting?.kind !== "done" && !t.outcome) by.set(t.look.root, [...by.get(t.look.root) ?? [], t]);
+  return [...by.values()].sort((a, b) => b.length - a.length)[0].sort((a, b) => (b.tokens?.context ?? 0) - (a.tokens?.context ?? 0)).slice(0, 2).map((t) => t.id);
 }
 // A and B at work, streaming a reply.
 for (const id of [A, B]) Object.assign(view.rows[`task:${id}`].Task, { outcome: null, waiting: { kind: "model", call: `${id}.live`, since: clock, streaming: true } });
 const busy = tasks.filter((t) => t.waiting?.kind === "model" || t.waiting?.kind === "calls").map((t) => t.id).slice(0, 10);
 
-// The document as the face joins it (crates/face-web/src/lib.rs, DOCUMENT).
-const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.css", "card.css", "sheet.css", "compose.css", "phone.css", "body.html", "tail.html"];
-const BUILD = "0000000000000000";
-const documentHtml = DOCUMENT.map((f) => fs.readFileSync(path.join(pageDir, f), "utf8")).join("").replaceAll("{build}", BUILD);
-const liveBuild = (await (await fetch(`${HOME}/`)).text()).match(/\/page\/([0-9a-f]{16})\//)[1];
 const MORE = ["cc,benchmark", "cc", "benchmark", "blink.user_timing"];
 const session = await launch(here);
-const { send, listeners, close } = session;
+const { send, close } = session;
 
-// Run in the page before its scripts: the clock at --clock and running on,
-// and no link to the brain.
+// Run in the page before its scripts: the clock at --clock and running on.
 const INIT = `{ const off = ${clock} - Date.now(), D0 = Date; window.Date = class extends D0 { constructor(...a) { a.length ? super(...a) : super(D0.now() + off); } static now() { return D0.now() + off; } };
   ${args.includes("--no-blobs") ? `HTMLCanvasElement.prototype.getContext = new Proxy(HTMLCanvasElement.prototype.getContext, { apply: (f, c, a) => a[0] === "webgl2" ? null : Reflect.apply(f, c, a) });` : ""}
   ${film ? `let rate = 1, r0 = 0, p0 = 0; const real = performance.now.bind(performance), raf = window.requestAnimationFrame.bind(window), later = window.setTimeout.bind(window), at = () => p0 + (real() - r0) * rate;
   window.slowed = (by) => { p0 = at(); r0 = real(); rate = 1 / by; };
   performance.now = at; window.requestAnimationFrame = (f) => raf(() => f(at())); window.setTimeout = (f, ms = 0, ...a) => later(f, ms / rate, ...a);
   Object.defineProperty(Event.prototype, "timeStamp", { get: at });
-  const start = Object.getOwnPropertyDescriptor(Animation.prototype, "startTime"); Object.defineProperty(Animation.prototype, "startTime", { get: start.get, set() { start.set.call(this, document.timeline.currentTime); } });` : ""}
-  window.WebSocket = class extends EventTarget { static OPEN = 1; readyState = 0; send() {} close() {} }; }`;
+  const start = Object.getOwnPropertyDescriptor(Animation.prototype, "startTime"); Object.defineProperty(Animation.prototype, "startTime", { get: start.get, set() { start.set.call(this, document.timeline.currentTime); } });` : ""} }`;
 // Run in the page once it is up: the view taken, the agents at work, and
 // the flights marked. A flight is marked where its input is and where the
 // page says it has landed; the marks name times on the trace's clock.
@@ -149,20 +136,7 @@ const RIG = (v) => `(async () => {
 async function open(dev) {
   const { browserContextId } = await send("Target.createBrowserContext");
   const tab = await tabIn(session, browserContextId, { ...dev, cpu: 1 }, INIT), { S, s } = tab;
-  // A read the page gave up on is gone before it is answered.
-  const gone = (e) => { if (!/Invalid InterceptionId|Session with given id/.test(e.message)) throw e; };
-  listeners.add((msg) => { if (msg.sessionId === s && msg.method === "Fetch.requestPaused") serve(msg).catch(gone); });
-  async function serve(msg) {
-    const { requestId, request } = msg.params, url = new URL(request.url), prefix = `/page/${BUILD}/`;
-    const file = url.pathname.startsWith(prefix) && path.join(pageDir, url.pathname.slice(prefix.length));
-    const body = (bytes, type) => S("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: type }], body: Buffer.from(bytes).toString("base64") });
-    if (request.method !== "GET" || url.pathname === "/view") return S("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
-    if (url.pathname === "/") return body(documentHtml, "text/html");
-    if (file && fs.existsSync(file)) return body(fs.readFileSync(file), file.endsWith(".js") ? "text/javascript" : "application/octet-stream");
-    if (url.pathname.startsWith(prefix)) return S("Fetch.continueRequest", { requestId, url: `${HOME}/page/${liveBuild}/${url.pathname.slice(prefix.length)}` });
-    return S("Fetch.continueRequest", { requestId });
-  }
-  await S("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+  await serve(session, tab, pageDir);
   await S("Page.navigate", { url: `${HOME}/` });
   await wait(2500);
   await evaluate(S, RIG(view));

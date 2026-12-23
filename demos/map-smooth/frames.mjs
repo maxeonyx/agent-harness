@@ -25,7 +25,8 @@
 // and saves each gesture's screen at rest before it and after it.
 import fs from "node:fs";
 import path from "node:path";
-import { launch, wait } from "../app-perf/chromium.mjs";
+import { evaluate, launch, wait } from "../app-perf/chromium.mjs";
+import { BUILD, documentOf, HOME, savedView, serve } from "../app-perf/saved.mjs";
 import { buildPage } from "../../crates/face-web/page.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -34,40 +35,17 @@ const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt 
 const pageDir = path.resolve(opt("--page", "") || buildPage(path.join(here, "page.ignore")));
 const viewFile = opt("--view", path.join(here, "view.ignore.json"));
 const shots = opt("--shots", null), out = opt("--out", null), only = opt("--only", null), check = args.includes("--check");
-const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 
-if (!fs.existsSync(viewFile)) {
-  const r = await fetch(`${HOME}/view`);
-  if (!r.ok) throw new Error(`GET ${HOME}/view: ${r.status}`);
-  fs.writeFileSync(viewFile, await r.text());
-}
-const view = fs.readFileSync(viewFile, "utf8");
+const view = await savedView(viewFile);
 
-// The document as the face joins it (crates/face-web/src/lib.rs, DOCUMENT).
-const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.css", "card.css", "sheet.css", "compose.css", "phone.css", "body.html", "tail.html"];
-const BUILD = "0000000000000000";
-const documentHtml = DOCUMENT.map((f) => fs.readFileSync(path.join(pageDir, f), "utf8")).join("").replaceAll("{build}", BUILD).replace("</body>", `<style>${opt("--css", "")}</style></body>`);
+const documentHtml = documentOf(pageDir, BUILD).replace("</body>", `<style>${opt("--css", "")}</style></body>`);
 
-const { send, listeners, tab, close } = await launch(here);
+const browser = await launch(here), { send, listeners, tab, close } = browser;
 
 // A tab at a size, on the page in DIR, with the view drawn.
 async function open(dev) {
   const { targetId, s, S } = await tab();
-  listeners.add(async (msg) => {
-    if (msg.sessionId !== s || msg.method !== "Fetch.requestPaused") return;
-    const { requestId, request } = msg.params, url = new URL(request.url);
-    const file = url.pathname.startsWith(`/page/${BUILD}/`) && path.join(pageDir, url.pathname.slice(`/page/${BUILD}/`.length));
-    const body = (text, type) => S("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: type }], body: Buffer.from(text).toString("base64") });
-    if (request.method !== "GET" || url.pathname === "/view") return S("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
-    if (url.pathname === "/") return body(documentHtml, "text/html");
-    if (file && fs.existsSync(file)) return body(fs.readFileSync(file), file.endsWith(".js") ? "text/javascript" : "application/octet-stream");
-    // The tab's wasm, and whatever else the page has not got: the home brain's, by its build.
-    if (url.pathname.startsWith(`/page/${BUILD}/`)) return S("Fetch.continueRequest", { requestId, url: `${HOME}/page/${await liveBuild()}/${url.pathname.slice(`/page/${BUILD}/`.length)}` });
-    return S("Fetch.continueRequest", { requestId });
-  });
-  await S("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
-  // No link to the brain: a websocket that never opens.
-  await S("Page.addScriptToEvaluateOnNewDocument", { source: "window.WebSocket = class extends EventTarget { static OPEN = 1; readyState = 0; send() {} close() {} };" });
+  await serve(browser, { S, s }, pageDir, documentHtml);
   await S("Emulation.setDeviceMetricsOverride", { width: dev.w, height: dev.h, deviceScaleFactor: dev.dpr, mobile: dev.touch });
   if (dev.touch) await S("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await S("Page.enable");
@@ -84,15 +62,6 @@ async function open(dev) {
     await new Promise((r) => setTimeout(r, 3000));
   })()`);
   return { S, targetId };
-}
-let live = null;
-async function liveBuild() {
-  return live ??= (await (await fetch(`${HOME}/`)).text()).match(/\/page\/([0-9a-f]{16})\//)[1];
-}
-async function evaluate(S, expression) {
-  const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
-  return r.result.value;
 }
 
 // ─── The gestures ──────────────────────────────────────────────────────────

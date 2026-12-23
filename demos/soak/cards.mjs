@@ -32,21 +32,9 @@
 //   cards-open-ms          from the click to the card's log drawn, p95
 //                          (reported; the V3 input budget, 100 ms, is a
 //                          time, so the long run's)
-import { quantile, wait } from "../app-perf/chromium.mjs";
+import { evaluate, quantile, until, wait } from "../app-perf/chromium.mjs";
 
 const MB = 2 ** 20;
-
-async function evaluate(S, expression) {
-  const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-  return r.result.value;
-}
-async function until(S, expression, s) {
-  for (const end = Date.now() + s * 1000; !(await evaluate(S, expression));) {
-    if (Date.now() > end) throw new Error(`waited ${s} s for ${expression}`);
-    await wait(50);
-  }
-}
 
 // The workers the tab runs, by DevTools session: the browser says when each
 // starts and ends.

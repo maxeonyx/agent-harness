@@ -131,6 +131,14 @@ export async function connect(url) {
   return { send, listeners, close: () => ws.close() };
 }
 
+// What `expression` comes to in the tab `S` sends to, a promise awaited, or
+// what it threw.
+export async function evaluate(S, expression) {
+  const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+}
+
 // A browser for this script, in which it sees only its own:
 //   send       a command, as `connect`'s, but that a tab it opens is in a
 //              context of its own, and a context it makes goes with it

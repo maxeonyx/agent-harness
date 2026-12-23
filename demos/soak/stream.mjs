@@ -30,19 +30,7 @@
 //                          it and is taken to the end (0)
 import fs from "node:fs";
 import path from "node:path";
-import { wait } from "../app-perf/chromium.mjs";
-
-async function evaluate(S, expression) {
-  const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-  return r.result.value;
-}
-async function until(S, expression, s) {
-  for (const end = Date.now() + s * 1000; !(await evaluate(S, expression));) {
-    if (Date.now() > end) throw new Error(`waited ${s} s for ${expression}`);
-    await wait(100);
-  }
-}
+import { evaluate, until, wait } from "../app-perf/chromium.mjs";
 
 // Counts what is written into the live text and the live regions, per
 // mutation callback: one draw, since each draw is a task of its own.

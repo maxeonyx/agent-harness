@@ -228,7 +228,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { connect, DESKTOP, kb, launch, quantile, tabIn, traced, wait } from "../app-perf/chromium.mjs";
+import { connect, DESKTOP, evaluate, kb, launch, quantile, tabIn, traced, until, wait } from "../app-perf/chromium.mjs";
 import { cards, close, workers } from "./cards.mjs";
 import { contextBytes, headMoves, longChat, openCard, screenful } from "./longchat.mjs";
 import { streaming } from "./stream.mjs";
@@ -528,17 +528,6 @@ async function open(browser, dev, init = "") {
   await until(t.S, "document.querySelectorAll('#nodes .node').length > 0", 120);
   await wait(5000);
   return { ...t, l };
-}
-async function evaluate(S, expression) {
-  const r = await S("Runtime.evaluate", { expression, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-  return r.result.value;
-}
-async function until(S, expression, s) {
-  for (const end = Date.now() + s * 1000; !(await evaluate(S, expression));) {
-    if (Date.now() > end) throw new Error(`waited ${s} s for ${expression}`);
-    await wait(250);
-  }
 }
 
 // Drags the map until nothing of any node is in the viewport, as Max pans
