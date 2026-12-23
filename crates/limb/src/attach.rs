@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use harness_core::id::LimbId;
 
 use crate::State;
-use crate::scope::{own_slice, user_manager};
+use crate::scope::{end, own_slice, user_manager};
 
 /// How long a starting limb gets to listen.
 const START: Duration = Duration::from_secs(30);
@@ -76,27 +76,31 @@ fn start(limb: LimbId, state: &State, from: u64) -> Result<UnixStream, String> {
         .append(true)
         .open(state.log())
         .map_err(|e| format!("{}: {e}", state.log().display()))?;
-    let mut command = if user_manager() {
-        let mut c = Command::new("systemd-run");
-        c.args(["--user", "--scope", "--quiet", "--collect"])
-            .arg(format!("--unit=harness-limb-{limb}"));
-        if let Some(slice) = own_slice() {
-            c.arg(format!("--slice={slice}"));
-        }
-        c.arg("--").arg(&exe);
-        c
-    } else {
-        Command::new(&exe)
+    let unit = format!("harness-limb-{limb}");
+    let spawn = || {
+        let mut command = if user_manager() {
+            let mut c = Command::new("systemd-run");
+            c.args(["--user", "--scope", "--quiet", "--collect"])
+                .arg(format!("--unit={unit}"));
+            if let Some(slice) = own_slice() {
+                c.arg(format!("--slice={slice}"));
+            }
+            c.arg("--").arg(&exe);
+            c
+        } else {
+            Command::new(&exe)
+        };
+        command
+            .arg("serve")
+            .arg(limb.to_string())
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log.try_clone()?)
+            .spawn()
     };
-    let log2 = log.try_clone().map_err(|e| e.to_string())?;
-    let mut child = command
-        .arg("serve")
-        .arg(limb.to_string())
-        .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(log2)
-        .spawn()
-        .map_err(|e| format!("{} serve: {e}", exe.display()))?;
+    let failed = |e: io::Error| format!("{} serve: {e}", exe.display());
+    let mut child = spawn().map_err(failed)?;
+    let mut again = true;
     let until = Instant::now() + START;
     loop {
         if let Ok(stream) = UnixStream::connect(state.socket()) {
@@ -104,7 +108,17 @@ fn start(limb: LimbId, state: &State, from: u64) -> Result<UnixStream, String> {
         }
         // Ended, and no other instance holds the state: it could not start.
         if matches!(child.try_wait(), Ok(Some(_))) && !state.running() {
-            return Err(state.last_words(from));
+            if !std::mem::take(&mut again) {
+                return Err(state.last_words(from));
+            }
+            // The scope of one that was killed lasts as long as anything it
+            // left there does, and no other can take its name. One that is
+            // only just starting gets a moment to say it runs.
+            thread::sleep(ENDING);
+            if !state.running() {
+                end(&unit);
+                child = spawn().map_err(failed)?;
+            }
         }
         if Instant::now() >= until {
             return Err(format!(

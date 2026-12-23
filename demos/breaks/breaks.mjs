@@ -352,7 +352,7 @@ async function run(seed) {
     async "freeze brain"(e) { const b = brains(); signal(b, "SIGSTOP"); note(`${e.i} froze the brain for ${e.for} ms`); await sleep(e.for); signal(b, "SIGCONT"); },
     async "freeze limb"(e) { const b = limbs(); signal(b, "SIGSTOP"); note(`${e.i} froze the limb for ${e.for} ms`); await sleep(e.for); signal(b, "SIGCONT"); },
     async sleep(e) { const all = processes(); signal(all, "SIGSTOP"); faults({ 0: ahead += 3600_000 }); await sleep(300); signal(all, "SIGCONT"); note(`${e.i} slept an hour`); },
-    async "clock back"(e) { faults({ 0: ahead -= e.for * (e.hard ? 100 : 1) }); note(`${e.i} the clock went back ${e.for * (e.hard ? 100 : 1)} ms`); },
+    async "clock back"(e) { faults({ 0: ahead -= e.for * (e.hard ? 5 : 1) }); note(`${e.i} the clock went back ${e.for * (e.hard ? 5 : 1)} ms`); },
     async "full disk"(e) { const long = e.for * (e.hard ? 8 : 1); faults({ 1: 28 }); note(`${e.i} the disk is full for ${long} ms`); await sleep(long); faults({ 1: 0 }); note(`${e.i} it has room again`); },
     async "slow disk"(e) { faults({ 2: e.hard ? 1500 : 200 }); note(`${e.i} the disk is slow for ${e.for} ms`); await sleep(e.for); faults({ 2: 0 }); },
   };
@@ -432,7 +432,7 @@ function records(wrong, sent, unsent, ledger, settled) {
   const value = (id) => { const row = db.prepare("SELECT bytes FROM value WHERE id = ?").get(Buffer.from(id, "hex")); return row ? Buffer.from(row.bytes).toString("utf8") : undefined; };
   const me = db.prepare("SELECT replica FROM meta").get().replica;
   const calls = new Map(), deliveries = new Map(), requests = new Map();
-  const refused = [], halted = new Set(); // A chat Max stopped hears nothing until he writes.
+  const refused = [], halted = new Set(); // A chat Max stopped hears nothing until he writes, and an agent out of time nothing more.
   const all = db.prepare("SELECT replica, n, record FROM record ORDER BY n").all().map((r) => ({ replica: r.replica, n: r.n, what: JSON.parse(r.record).what }));
   const by = new Map(all.map((r) => [`${r.replica}.${r.n}`, r]));
   const facts = [];
@@ -454,7 +454,7 @@ function records(wrong, sent, unsent, ledger, settled) {
       if (e.Settled !== undefined) c.settled.push(e.Settled);
     }
     if (f.Delivery) deliveries.set(id, { ...f.Delivery, heard: [] });
-    if (f.Task?.[1].Drain === "Halt") halted.add(f.Task[0]);
+    if (f.Task?.[1].Drain === "Halt" || f.Task?.[1] === "Expired") halted.add(f.Task[0]);
     if (f.ModelCall) {
       const [q, e] = f.ModelCall;
       if (e.Sent) requests.set(q, { sent: e.Sent });

@@ -201,11 +201,22 @@ impl Spawn {
 /// cleared its environment, and so escaped the limb's own ending of it.
 /// Nothing, quietly, where there is no such scope.
 pub fn kill(unit: &str) {
+    systemctl(&["kill", "--signal=SIGKILL"], unit);
+}
+
+/// [`kill`] it, and wait until its name is free.
+pub fn end(unit: &str) {
+    kill(unit);
+    systemctl(&["stop"], unit);
+}
+
+fn systemctl(ask: &[&str], unit: &str) {
     if !user_manager() {
         return;
     }
     let _ = Command::new("systemctl")
-        .args(["--user", "kill", "--signal=SIGKILL", "--quiet"])
+        .args(["--user", "--quiet"])
+        .args(ask)
         .arg(format!("{unit}.scope"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
