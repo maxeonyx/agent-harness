@@ -772,7 +772,7 @@ fn picture(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
     let (was, seen) = (fitted.was, fitted.seen);
     if was != seen {
         let said = format!(
-            "[{} × {} pixels, shown to you at {} × {}: to see part of it at full size, crop the file and `read` that]",
+            "[{} × {} pixels, shown to you at {} × {}: to see part of it at full size, crop it, as with `uv run -q --no-project --with pillow python`, and `read` that]",
             was.0, was.1, seen.0, seen.1
         );
         blocks.insert(0, serde_json::json!({ "type": "text", "text": said }));
