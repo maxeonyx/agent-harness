@@ -19,12 +19,12 @@
 //   cards-flight-moves     times the page itself moved a card in flight (0:
 //                          its motion is the browser's own, so drawing the
 //                          words doesn't hold it up)
-//   cards-flight-lines     the most of the map's lines written in one
-//                          flight, as path text (100 kB: a flight writes
-//                          the runs it cuts through once and the lines it
-//                          bends each frame, 8 kB on a busy box and 36 at
-//                          CI's frame rate; this map's whole lines, some
-//                          15 kB, on each of its frames would be over 200)
+//   cards-flight-lines     the most of the map's lines written in one frame
+//                          of a flight, as path text, of all the map's (20%:
+//                          a flight writes the runs it cuts through once and
+//                          the lines it bends each frame, 3% at the most and
+//                          under 1% in most, never the whole map's. A frame's
+//                          share, so the screen's frame rate doesn't move it)
 //   cards-cut-broken       flights cut short 50 ms in by another click
 //                          (`cutShort`) that left anything but what was
 //                          asked for last: one whole card, or none (0)
@@ -78,7 +78,7 @@ const CLOSED = "document.querySelector('#panel').hidden";
 const escape = async (S) => {
   for (const type of ["keyDown", "keyUp"]) await S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
 };
-const close = async (S) => {
+export const close = async (S) => {
   await escape(S);
   await until(S, CLOSED, 2).catch(() => escape(S));
   await until(S, CLOSED, 30).catch(async (e) => {
@@ -89,9 +89,9 @@ const close = async (S) => {
 // Counts, in the page, what is written while a card flies: from the frame
 // the browser starts moving it to the one it stops.
 const WATCH = `window.flights ??= (() => {
-  const panel = document.querySelector("#panel"), log = panel.querySelector(".log"), sum = { flights: 0, inFlight: 0, landed: 0, moves: 0, lines: 0 };
+  const panel = document.querySelector("#panel"), log = panel.querySelector(".log"), sum = { flights: 0, inFlight: 0, landed: 0, moves: 0, frames: 0, lines: 0, most: 0 };
   const flying = () => panel.getAnimations().find((a) => a.playState === "running");
-  let last = null, lines = 0, chat = null;
+  let last = null, frame = null, lines = 0, chat = null;
   new MutationObserver((records) => {
     if (!records.some((m) => [...m.addedNodes].some((e) => e.classList?.contains("chunk"))) || chat === location.hash) return;
     chat = location.hash;
@@ -101,12 +101,13 @@ const WATCH = `window.flights ??= (() => {
   new MutationObserver((records) => {
     const now = flying();
     if (!now) return;
-    if (now !== last) { last = now; lines = 0; sum.flights++; }
+    if (now !== last) { last = now; frame = null; sum.flights++; }
+    if (frame !== document.timeline.currentTime) { frame = document.timeline.currentTime; lines = 0; sum.frames++; }
     for (const m of records) {
-      if (m.attributeName === "d") lines += m.target.getAttribute("d").length / 1000;
+      if (m.attributeName === "d") { const kB = m.target.getAttribute("d").length / 1000; lines += kB; sum.lines += kB; }
       else if (m.target === panel && m.oldValue !== null && /transform: ([^;]*)/.exec(m.oldValue)?.[1] !== panel.style.transform) sum.moves++;
     }
-    sum.lines = Math.max(sum.lines, lines);
+    sum.most = Math.max(sum.most, lines);
   }).observe(document.querySelector("#map"), { subtree: true, attributes: true, attributeFilter: ["d", "style"], attributeOldValue: true });
   return sum;
 })()`;
@@ -201,6 +202,8 @@ export async function cards(S, live, ids, n, budget) {
   const times = [];
   for (let i = 0; i < n; i++) times.push(await click(ids[i % ids.length], i % 5 === 4 ? ids[(i + 1) % ids.length] : null));
   const flown = await evaluate(S, "flights");
+  const whole = await evaluate(S, "[...document.querySelectorAll('#map path')].reduce((n, p) => n + (p.getAttribute('d')?.length ?? 0), 0) / 1000");
+  console.log(`  ${flown.flights} flights of ${(flown.frames / flown.flights).toFixed(0)} frames that wrote, ${(flown.lines / flown.flights).toFixed(0)} kB of lines each, at most ${flown.most.toFixed(1)} kB in a frame; the whole map's lines are ${whole.toFixed(1)} kB`);
   await wait(5000);
   const after = await heap(S);
   const painters = [...live.values()].filter((u) => u.endsWith("/paint-worker.js")).length;
@@ -211,7 +214,7 @@ export async function cards(S, live, ids, n, budget) {
   if (flown.flights < n) throw new Error(`${n} cards opened and closed, and only ${flown.flights} flights seen: this no longer counts what a flight writes`);
   budget("cards-words-landed", flown.landed, "cards", Math.floor((flown.landed + flown.inFlight) / 2));
   budget("cards-flight-moves", flown.moves, "writes", 0);
-  budget("cards-flight-lines", Math.round(flown.lines), "kB", 100);
+  budget("cards-flight-lines", Math.round((100 * flown.most) / whole), "percent", 20);
   budget("cards-open-ms", Math.round(quantile(times, 0.95)), "ms");
   await cutShort(S, ids, budget);
 }

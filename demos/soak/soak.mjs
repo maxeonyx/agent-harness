@@ -5,7 +5,7 @@
 // link, never the page's own variables.
 //
 //   node demos/soak/soak.mjs [--quick] [--work X] [--brain NAME]
-//   node demos/soak/soak.mjs --long [--hours H] [--work X] [--brain NAME]
+//   node demos/soak/soak.mjs --long [--cycles N] [--work X] [--brain NAME]
 //   node demos/soak/soak.mjs --tab WS-URL --url TEXT [--secs S]
 //
 // The work is the 17 Dec 2026 work brain's shape (TODAY below: its
@@ -54,7 +54,7 @@
 //                          once they closed (cards-painter-idle, 0); while
 //                          they fly, the moves the page itself made
 //                          (cards-flight-moves, 0) and the most of the map's
-//                          lines one writes (cards-flight-lines, 100 kB);
+//                          lines a frame writes (cards-flight-lines, 20%);
 //                          those whose words came only once they landed
 //                          (cards-words-landed, half); flights cut short by
 //                          another click that didn't end as one whole card,
@@ -171,16 +171,26 @@
 // rows (its parent, state, outcome, end and closing). A layout is a
 // call into layout-worker.js on a worker, as the trace shows it.
 //
-// `--long` (hours, default 8) is the run after a version's changes are in, on
-// the phone profile (390x844, DPR 2, CPU 4x slower): the work grows from X
-// (default 1) to 10x through the run, the streamers stream throughout,
-// and each minute a sample of the tab's JS heap, DOM nodes, and the
-// longest task since the last (from a PerformanceObserver the soak puts
-// in the tab), and every 10 min the renderer's and GPU's private
-// footprint (a light memory dump), into .drive.ignore/NAME-long.jsonl. It
-// reports the longest task and the heap and footprint at the start, end
-// and peak; no limits yet (`-`): V4 sets the longest task's, T0 the 8 h
-// memory's.
+// `--long` is a day in one document, compressed: whether the page, or the
+// brain serving it, grows or slows with use. It repeats one cycle, `--cycles`
+// times (default 100, about an hour): four agents reply for 10 s while the
+// map is dragged, seven chats are opened and closed, the longest scrolled to
+// its top and back; a chat starts another, is opened, and is abandoned; the
+// tab is hidden over a turn, and shown; the link is cut over another. Each
+// cycle does the same work, so what it leaves is what a day of use leaves.
+// After each, once the page has collected its garbage, a line goes to
+// .drive.ignore/NAME-long.jsonl, and at the end each count's middle value
+// over the last fifth of the cycles is set against the second fifth's, the
+// first being warm-up (`long-WHAT-a-cycle`, by which it grew each cycle):
+//   heap, wasm    the page's JS heap (20 kB) and its WebAssembly memory (0)
+//   nodes, listeners, documents   what the browser holds for it (10, 15, 0:
+//                 the abandoned chat stays on the map, as 5 and 9)
+//   rows          the rows the link has handed it, reported: 1, that chat's
+//   brain         the brain's memory that no file backs (1000 kB: its state
+//                 grows by what the cycle recorded, about 200)
+//   open          the middle one of the cycle's opens, click to log drawn
+//   page-ms, brain-ms   the page's main thread's time, and the brain's CPU,
+//                 reported, as is open: the machine's load moves them
 //
 // `--tab` reads one tab of a browser that is already open, read-only: the
 // first page target whose URL contains TEXT, in the browser whose DevTools
@@ -218,9 +228,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { connect, DESKTOP, kb, launch, PHONE, tabIn, traced, wait } from "../app-perf/chromium.mjs";
-import { cards, workers } from "./cards.mjs";
-import { contextBytes, headMoves, longChat, screenful } from "./longchat.mjs";
+import { connect, DESKTOP, kb, launch, quantile, tabIn, traced, wait } from "../app-perf/chromium.mjs";
+import { cards, close, workers } from "./cards.mjs";
+import { contextBytes, headMoves, longChat, openCard, screenful } from "./longchat.mjs";
 import { streaming } from "./stream.mjs";
 import { DELAY_MS, Mirror, proxy } from "./faults.mjs";
 
@@ -241,7 +251,7 @@ const flag = (name) => { const at = args.indexOf(name); return at >= 0 && args.s
 function die(why) { console.error(why); process.exit(2); }
 
 const tab = option("--tab"), url = option("--url"), secs = Number(option("--secs", 30));
-const long = flag("--long"), hours = Number(option("--hours", 8));
+const long = flag("--long"), cycles = Number(option("--cycles", 100));
 flag("--quick");
 const work = Number(option("--work", 1)), name = option("--brain", "soak");
 if (args.length) die(`unknown: ${args.join(" ")}`);
@@ -321,7 +331,7 @@ async function grow(x) {
   console.log(`work: ${tasks} tasks, grown in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 }
 // Streams for the whole run: four lines a second.
-const streamer = () => chat(`Stream.\nslow 250 long ${Math.ceil((long ? hours * 3600 : 3600) * 4)}`);
+const streamer = () => chat("Stream.\nslow 250 long 14400");
 
 async function brain() {
   try { down(); } catch { /* none yet */ }
@@ -589,20 +599,17 @@ async function soak() {
   try {
     await brain();
     await grow(work);
-    let longest = null;
-    if (!long) {
-      const t0 = Date.now();
-      longest = await longChat(drive, path.join(at, "long"));
-      console.log(`a long chat, built in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
-    }
+    const t0 = Date.now();
+    const longest = await longChat(drive, path.join(at, "long"));
+    console.log(`a long chat, built in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
     const streamers = [];
-    for (let i = 0; i < STREAMERS; i++) streamers.push(await streamer());
+    for (let i = 0; i < STREAMERS && !long; i++) streamers.push(await streamer());
     const probe = await chat("Probe.\nsay ready");
     await settle(probe, 120);
     browser = await launch(at);
-    const t = await open(browser, long ? PHONE : DESKTOP, long ? LONGTASKS : "");
+    const t = await open(browser, DESKTOP);
     errors.push(...t.errors);
-    if (long) await longRun(browser, t);
+    if (long) await longRun(t, probe, longest);
     else await quick(browser, t, probe, longest, streamers);
     errors.push(...t.errors.filter((e) => !errors.includes(e)), ...t.l.unread);
   } finally {
@@ -945,42 +952,81 @@ async function reload(t) {
   budget("reload-rows-off", off.length, "rows", 0);
 }
 
-// What the long run's tab keeps of its long tasks: the longest since it
-// was last read, and how many.
-const LONGTASKS = `window.__soak = { longest: 0, count: 0 };
-new PerformanceObserver((l) => { for (const e of l.getEntries()) { __soak.longest = Math.max(__soak.longest, e.duration); __soak.count++; } }).observe({ type: "longtask", buffered: true });`;
-
-async function longRun(browser, t) {
-  const out = `${at}-long.jsonl`; // beside the brain's directory, which its end wipes
-  fs.writeFileSync(out, "");
-  const { pid } = counted((await traced(browser, t, () => wait(3000))).events, page());
-  const end = Date.now() + hours * 3600e3, steps = Math.max(1, Math.round(10 - work));
-  let grown = work, nextGrow = Date.now() + (hours * 3600e3) / (steps + 1), longest = 0, n = 0;
-  const samples = [];
-  while (Date.now() < end) {
-    const row = { at: new Date().toISOString(), work: grown, ...(await metrics(t.S)) };
-    const lt = await evaluate(t.S, "(() => { const r = { ...__soak }; __soak.longest = 0; return r; })()");
-    row.longest = lt.longest;
-    longest = Math.max(longest, lt.longest);
-    if (n++ % 10 === 0) Object.assign(row, await footprint(browser, pid));
-    samples.push(row);
-    fs.appendFileSync(out, JSON.stringify(row) + "\n");
-    if (Date.now() > nextGrow && grown < 10) { await grow(1); grown++; nextGrow += (hours * 3600e3) / (steps + 1); }
-    await wait(60_000);
-  }
-  const series = (k) => samples.map((s) => s[k]).filter((v) => Number.isFinite(v));
-  const report = (k, unit) => {
-    const xs = series(k);
-    if (!xs.length) return;
-    budget(`long-${k}-start`, xs[0], unit);
-    budget(`long-${k}-end`, xs.at(-1), unit);
-    budget(`long-${k}-peak`, Math.max(...xs), unit);
+// The page's memory once it has collected its garbage, and the brain's, with
+// the time each has run so far.
+async function held(S) {
+  await S("HeapProfiler.collectGarbage");
+  await S("HeapProfiler.collectGarbage");
+  const m = Object.fromEntries((await S("Performance.getMetrics")).metrics.map((x) => [x.name, x.value]));
+  const { result: memory } = await S("Runtime.evaluate", { expression: "WebAssembly.Memory.prototype" });
+  const { objects } = await S("Runtime.queryObjects", { prototypeObjectId: memory.objectId, objectGroup: "held" });
+  const wasm = await S("Runtime.callFunctionOn", { objectId: objects.objectId, functionDeclaration: "function () { return this.reduce((n, m) => n + m.buffer.byteLength, 0); }", returnByValue: true });
+  await S("Runtime.releaseObjectGroup", { objectGroup: "held" });
+  const pid = fs.readFileSync(path.join(at, "pid"), "utf8").trim();
+  const ticks = fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ").slice(11, 13).reduce((n, x) => n + Number(x), 0);
+  const anonymous = /^Anonymous: +([0-9]+)/m.exec(fs.readFileSync(`/proc/${pid}/smaps_rollup`, "utf8"));
+  return {
+    heap: m.JSHeapUsedSize / 1e3, wasm: wasm.result.value / 1e3, nodes: m.Nodes, listeners: m.JSEventListeners, documents: m.Documents,
+    rows: link0.tab().rows.size, brain: Number(anonymous[1]) * 1.024, pageMs: m.TaskDuration * 1e3, brainMs: ticks * 10,
   };
-  budget("long-longest-task", longest, "ms");
-  report("heap", "MB");
-  report("nodes", "nodes");
-  report("renderer", "MB");
-  report("gpu", "MB");
+}
+
+async function longRun(t, probe, longest) {
+  const { S } = t, out = `${at}-long.jsonl`; // beside the brain's directory, which its end wipes
+  fs.writeFileSync(out, "");
+  const agents = [];
+  for (let i = 0; i < 4; i++) agents.push(await chat(`Agent ${i}.\nsay ready`));
+  for (const id of agents) await settle(id, 120);
+  const samples = [];
+  let last = await held(S);
+  for (let n = 1; n <= cycles; n++) {
+    const opens = [], look = async (id, then = () => wait(500)) => { opens.push(await openCard(S, id)); await then(); await close(S); await wait(300); };
+    for (const id of agents) await drive("say", id, `Cycle ${n}.\nslow 100 long 100`);
+    await drag(S, 300, 200);
+    await drag(S, -300, -200);
+    for (const id of [...agents, probe, chats[0]]) await look(id);
+    await look(longest, async () => {
+      for (const way of [-1, 1]) for (let i = 0; i < 20; i++) { await evaluate(S, `document.querySelector("#panel .scroll").scrollBy(0, ${way * 1.8} * innerHeight)`); await wait(100); }
+    });
+
+    const root = await chat(`Day ${n}.\ntool spawn ${JSON.stringify({ fork: [{ name: "leaf", mandate: "say done" }] })}\nsay spawned`);
+    await settle(root, 120);
+    await look(root);
+    await promisify(execFile)(await drive("bin", "act"), [port(), "abandon", root, "0"]);
+
+    await evaluate(S, visibility(true));
+    await drive("say", probe, "Hidden.\nsay while hidden");
+    await settle(probe, 120);
+    await evaluate(S, visibility(false));
+    const cut = link0.cut();
+    await drive("say", probe, "Cut.\nsay through a cut link");
+    await cut;
+    for (const id of [probe, ...agents]) await settle(id, 120);
+    await wait(3000);
+
+    const now = await held(S);
+    const row = { n, at: new Date().toISOString(), ...now, open: quantile(opens, 0.5), pageMs: now.pageMs - last.pageMs, brainMs: now.brainMs - last.brainMs };
+    last = now;
+    samples.push(row);
+    fs.appendFileSync(out, `${JSON.stringify(row)}\n`);
+  }
+  const fifth = Math.max(1, Math.floor(cycles / 5));
+  const report = (what, key, unit, limit) => {
+    const middle = (from) => quantile(samples.slice(from, from + fifth).map((x) => x[key]), 0.5);
+    const early = middle(cycles > fifth ? fifth : 0), late = middle(cycles - fifth);
+    console.log(`  ${what}: ${early.toFixed(0)} → ${late.toFixed(0)} ${unit}`);
+    budget(`long-${what}-a-cycle`, (late - early) / Math.max(1, cycles - 2 * fifth), unit, limit);
+  };
+  report("heap", "heap", "kB", 20);
+  report("wasm", "wasm", "kB", 0);
+  report("nodes", "nodes", "nodes", 10);
+  report("listeners", "listeners", "listeners", 15);
+  report("documents", "documents", "documents", 0);
+  report("rows", "rows", "rows");
+  report("brain", "brain", "kB", 1000);
+  report("open", "open", "ms");
+  report("page-ms", "pageMs", "ms");
+  report("brain-ms", "brainMs", "ms");
   console.log(`samples in ${out}`);
 }
 

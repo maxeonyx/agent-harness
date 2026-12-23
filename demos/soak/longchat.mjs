@@ -18,6 +18,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { wait } from "../app-perf/chromium.mjs";
+import { close } from "./cards.mjs";
 
 const MB = 2 ** 20;
 
@@ -108,10 +109,6 @@ export async function openCard(S, id) {
   await until(S, OPEN, 60);
   return performance.now() - t0;
 }
-export async function closeCard(S) {
-  for (const type of ["keyDown", "keyUp"]) await S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  await until(S, CLOSED, 30);
-}
 
 // The stage: the long chat opened from the map, scrolled up 1.8 screens at
 // a time (pages within two are read) to its top, about 26 pages, with
@@ -145,7 +142,7 @@ export async function closeCard(S) {
 //                      agent's words), with none of them opened, once
 //                      the chat is opened (0: built when opened, T18)
 export async function screenful(S, net, id, budget) {
-  if (!(await evaluate(S, CLOSED))) await closeCard(S);
+  if (!(await evaluate(S, CLOSED))) await close(S);
   await wait(1000);
   net.start();
   await openCard(S, id);
@@ -227,7 +224,7 @@ export async function screenful(S, net, id, budget) {
   budget("chat-heap-scrolled", +((back - opened) / MB).toFixed(2), "MB");
   budget("chat-show-all", await showAll(S, step), "wrong", 0);
   await evaluate(S, "delete window.__eye, delete window.__step, delete window.__at, delete window.__kept");
-  await closeCard(S);
+  await close(S);
 }
 // The stage: one more turn on the long chat, open as Max watches it (two
 // of its steps, then a reply), so its head moves at each request and each
@@ -267,7 +264,7 @@ export async function headMoves(browser, s, S, id, drive, budget) {
   budget("head-move-versions", most("versions"), "entries", 0);
   budget("head-move-chain", most("chain"), "entries");
   budget("head-move-reads", seen.length, "reads");
-  await closeCard(S);
+  await close(S);
 }
 // What is wrong with the hole in the last read of `f63` drawn, after
 // scrolling up with `step` until one is, once its Show all is clicked, its

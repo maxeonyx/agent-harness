@@ -149,7 +149,6 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **A shader theme's first painting holds the page's frames,** since its WebGL program compiles in the GPU process that composites them: under SwiftShader (`dev/frames.mjs`) its first open drops 32 frames against 11 with art off. Unmeasured on Max's phone. The painter gives up after its own fixed 30 s (`painter.js`); `Design::paint_ms` and `Fault` (`crates/core/src/design.rs`) describe a deadline of the design's, reported as a record, and nothing builds that.
 - **Home's Edge reaches only the `home` brain.** Home's Caddy fronts only `home` and the dashboard, so the dashboard's links to other brains open only inside the VM. One path rule would reach any: every absolute URL in the page made relative (`head.html`, `tail.html`, `chrome.js`, `tab.js`, `compose.js`, `log.js`), the dashboard linking `/PORT/`, and Caddy routing `https://HOST/PORT/` to `127.0.0.1:PORT` for ports 4320-4499.
 - **What the page, the face and the link cost:** [fast-page.md](fast-page.md) has the series of versions, its budgets and its build tasks.
-- **`demos/soak` holds a card's flight to 100 kB of line paths,** set at GitHub's frame rate. At a real screen's it writes 127 kB, so the budget needs to be a frame's.
 
 ## Provider and cache
 

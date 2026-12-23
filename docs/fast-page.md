@@ -85,8 +85,8 @@ So an append recomposes its block and the blocks above it. Everything else keeps
 
 One demo, `demos/soak` (T14), runs two ways, split by what they measure. Max, 29 Apr: cheap tests in the inner loop, expensive ones in the outer.
 
-- **Quick, on main after a push, minutes.** A short scripted run at today's shape (the long run grows to ten times it: building 10× takes today's brain tens of minutes at one core, since each fold derives every row, so quick moves to 10× once V6 limits derivation), asserting the budgets that are counts: bytes, wakeups, layouts per change, DOM writes per update, blocks recomposed and nodes moved per append, rows equal to a fresh tab's, text resent, ranges joining up. Counts don't depend on how fast or loaded the machine is, so the run doesn't flake, needs no phone profile, and can be capped hard: CI runs it on main, and by hand it runs in `harness-soak.slice` (inside `harness.slice`) at one core (`CPUQuota=100%`) and idle IO, like the long run, with its browser in the same slice (Chromium has no session bus there, over which it would move itself out to `app.slice`). The cap costs only wall time. A breach fails the verdict.
-- **Long, by hand, hours.** The budgets that are times and memory: latency percentiles, the longest task, heap and renderer memory flat over 8 h, on the phone profile. It runs on `main` once a version is in, by hand, one run at a time, at no more than one core (`CPUQuota=100%`) and idle IO, so Max's machine stays responsive. A breach is a todo item for the version that set the budget.
+- **Quick, on main after a push, minutes.** A short scripted run at today's shape (building ten times it takes today's brain tens of minutes at one core, since each fold derives every row, so quick moves to 10× once V6 limits derivation), asserting the budgets that are counts: bytes, wakeups, layouts per change, DOM writes per update, blocks recomposed and nodes moved per append, rows equal to a fresh tab's, text resent, ranges joining up. Counts don't depend on how fast or loaded the machine is, so the run doesn't flake, needs no phone profile, and can be capped hard: CI runs it on main, and by hand it runs in `harness-soak.slice` (inside `harness.slice`) at one core (`CPUQuota=100%`) and idle IO, like the long run, with its browser in the same slice (Chromium has no session bus there, over which it would move itself out to `app.slice`). The cap costs only wall time. A breach fails the verdict.
+- **Long, by hand, about an hour.** A day in one document, compressed: a hundred cycles of the same work (agents replying, cards opened and scrolled, a chat started and abandoned, the tab hidden and shown, the link cut), so whatever grows from one to the next is what a day of use leaves. It holds the page's memory, nodes and listeners, and the brain's memory, to a limit a cycle, and reports the times. It runs capped like the quick one. A breach is a todo item.
 
 Beside the soak's, the deploy rehearsal holds one count budget on each machine's own database: each address its page opens (`look` in `crates/limb-machine/src/relaunch.rs`) holds at most 30,000 DOM nodes, so a page that draws far more than it shows on Max's biggest projects is refused before it deploys, on any machine's load. A breach refuses the build.
 
@@ -189,12 +189,12 @@ Each version is a moment in Max's day. What is built is described where it is wr
 
 ### The soak
 
-- **T14, the soak demo** (`demos/soak`; how to run its quick, long and `--tab` modes is its top comment). Still to add: T6's DOM writes as a count budget (a MutationObserver over the page while an agent whose card is closed takes a turn: none but its node's marks), the chat 100× today's longest, two tabs laying out alike, and hide/show cycles in the long run.
+- **T14, the soak demo** (`demos/soak`; how to run its quick, long and `--tab` modes is its top comment). Still to add: T6's DOM writes as a count budget (a MutationObserver over the page while an agent whose card is closed takes a turn: none but its node's marks), the chat 100× today's longest, and two tabs laying out alike.
 - **T16, a real hour replayed** (demo). An hour of Max's real work, from `dev/snapshot`, redacted (text replaced with filler of the same length, names hashed, sizes and shapes kept), replayed into a throwaway brain at its own pace or faster, under the soak's assertions in its long mode. Done when it runs from a snapshot with one command and leaves no unredacted text on disk.
 
 ## Budgets
 
-At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten agents streaming at once), the times on the phone profile. Each holds from its version on. "Quick" budgets are counts, asserted after each push; "long" ones are times and memory, from the long run; "rehearsal" ones are counts on each machine's own data, before each deploy.
+At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten agents streaming at once), the times on the phone profile. Each holds from its version on. "Quick" budgets are counts, asserted after each push; "long" ones are times and memory, measured by hand (app-perf, fly-cost, the soak's `--long` and `--tab`); "rehearsal" ones are counts on each machine's own data, before each deploy.
 
 | What | Budget | From | Check |
 |---|---|---|---|
@@ -212,8 +212,8 @@ At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten a
 | Page work for one task's update | < 2 ms | V3 | long |
 | Input to response (open a card, type) | p95 < 100 ms to something moving, for a card a frame or two; its words readable by 150 ms, before it lands | V3 | long |
 | A Step's arrival to its pixels | p95 < 50 ms | V3 | long |
-| 50 cards opened and closed | heap back within 2 MB of where it started | V3 | long |
-| A card's flight | its motion the browser's own, the log's words drawn in it, a flight cut short left as one whole card or none and never moved by the cut, and the lines it writes under 100 kB on the soak's map (the whole map's on each frame would be over 200); its longest task under 50 ms on the phone (demos/fly-cost) | V3 | quick; the time by hand |
+| 50 cards opened and closed | heap back within 2 MB of where it started | V3 | quick |
+| A card's flight | its motion the browser's own, the log's words drawn in it, a flight cut short left as one whole card or none and never moved by the cut, and the lines it writes in any frame under a fifth of the map's; its longest task under 50 ms on the phone (demos/fly-cost) | V3 | quick; the time by hand |
 | One append in the biggest project | its block and the blocks above it recomposed; others moved only rigidly, rows below a grown gap together | V4 | quick |
 | A finish or compaction that deepens the past | its own block and those above it recomposed; the band moved as one transform | V4 | quick |
 | One append's page work | < 2 ms | V4 | long |
@@ -224,7 +224,7 @@ At ten times today's work (the 17 Dec work snapshot's tasks and legs ×10, ten a
 | A page added or dropped in the log | the text at the view's top moves < 1 px | V5 | quick |
 | A week of history | adds < 10% to boot bytes, rows and memory | V6 | quick |
 | Any address of the page on real data: the map and each live chat of a copy of the machine's database | < 30,000 DOM nodes once settled (under 5,000 on work on 22 Dec); its biggest accessibility tree and longest task reported | V5 | rehearsal |
-| 8 h at 10× | renderer footprint < 150 MB (345-390 MB today): V8 in every isolate < 40 (76-106), Blink's object heap committed < 2× live (101 for 10), malloc and PartitionAlloc < 60 together (100-130), wasm < 20 (16); its tiles and WebGL in the GPU process < 50 (52-120); each flat within 10% | V6 | long |
+| Hours of use at 10× | renderer footprint < 150 MB (345-390 MB today): V8 in every isolate < 40 (76-106), Blink's object heap committed < 2× live (101 for 10), malloc and PartitionAlloc < 60 together (100-130), wasm < 20 (16); its tiles and WebGL in the GPU process < 50 (52-120); each flat however long it is used, which `--long` holds at today's size | V6 | long |
 
 ## What changes for Max, and how what he relies on is kept
 
