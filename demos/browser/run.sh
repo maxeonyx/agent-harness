@@ -15,16 +15,12 @@ sed -e "s|RECEIPTS|file://$site/receipts.html|" -e "s|CLAIM|file://$site/claim.h
 trap 'drive down' EXIT
 drive down --wipe
 drive up "${MODEL:-sonnet/low}" ${LOGIN:+--login "$LOGIN"}
-port=$(cat "$at/port")
-c() { curl -sS "http://127.0.0.1:$port$1"; }
-root='.rows[] | .Task // empty | select(.owner == null)'
-waits_on_max() { [ "$(c /view 2>/dev/null | jq -r "$root | .waiting.kind")" = max ]; }
 
 echo "== Max asks a chat, in the chat role:"
 cat "$dir/mandate.md"
 echo
 chat=$(drive chat chat "$dir" "$(cat "$dir/mandate.md")")
-until waits_on_max; do sleep 1; done
+drive get --timeout 3600 /view ".rows[\"task:$chat\"].Task.waiting.kind == \"max\"" >/dev/null
 grep -E 'browser|tab|passed|spawn|responded' "$at/brain.log" | cut -c1-170
 echo
 # The browser the limb launched, whose profile is in the browser set's state,
@@ -37,17 +33,17 @@ node demos/browser/look.mjs "$browser"
 
 echo
 echo "== Handed to Max: the tab, still open"
-handed=$(c /view | jq -c "$root | .handed[]")
+handed=$(drive task "$chat" | jq -c ".handed[]")
 echo "$handed" | jq -r '"  \(.id)  \(.tool) `\(.name // "")`"' 2>/dev/null || echo "$handed"
 call=$(echo "$handed" | jq -r 'select(.tool == "tab") | .id' | head -1)
 echo
 echo "== Max has checked it and closes the tab: Stop on the call"
-"$(drive bin act)" "$port" stop "$call"
-until [ -z "$(c /view | jq -c "$root | .handed[]")" ]; do sleep 0.5; done
+drive act stop "$call"
+drive get /view ".rows[\"task:$chat\"].Task.handed | length == 0" >/dev/null
 node demos/browser/look.mjs "$browser"
 echo
 echo "== Max says the work is done, and the chat writes its result"
-"$(drive bin act)" "$port" done "$chat"
+drive act done "$chat"
 until grep -q 'the task is done' "$at/brain.log"; do sleep 0.5; done
 sleep 0.5
 sed -n '/the task is done/,$p' "$at/brain.log"

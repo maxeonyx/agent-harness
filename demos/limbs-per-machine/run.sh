@@ -50,8 +50,7 @@ done
 
 say "stopping the chat whose command ran setsid sleep 4242 & sleep 4243"
 ps -eo pid,args | grep -E '[s]leep 424[23]'
-port=$(cat .drive.ignore/limbs-per-machine/port)
-"$(node dev/drive.mjs bin $B act)" "$port" abandon "$S" 0
+node dev/drive.mjs act $B abandon "$S" 0
 sleep 3
 echo "left running:"
 ps -eo pid,args | grep -E '[s]leep 424[23]' || echo "  no sleep 4242 or 4243"

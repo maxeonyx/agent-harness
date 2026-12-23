@@ -12,9 +12,9 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | Demo | What it shows | Time |
 |---|---|---|
 | scripted | the scripted model: a tool call, a fork, a streamed reply, a reply of only a thought | 25 s |
-| brain | an orchestrator, a fork and an engineer build a small repo, through a `kill -9` of the brain | 30 s |
+| brain | a chat, a fork and an engineer build a small repo, through a `kill -9` of the brain | 30 s |
 | chat-turns | a chat ends its turn while its background work runs; an agent on its own can't | 40 s |
-| wait | an orchestrator takes each background result as it lands, and answers Max during a wait | 40 s |
+| wait | a chat takes each background result as it lands, and answers Max during a wait | 40 s |
 | wake | a program left waiting wakes a chat whose turn has ended, through a brain restart | 1 min |
 | messages | agents tell each other things with `message` | 1 min |
 | open-chat | an orchestrator opens a chat for Max, and hears when it is done or abandoned | 30 s |

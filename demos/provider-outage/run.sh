@@ -9,15 +9,14 @@
 # Scripted: no model call.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-brain=provider-outage
-drive() { node dev/drive.mjs "$1" --brain $brain "${@:2}"; }
-node dev/drive.mjs down --brain $brain --wipe
-node dev/drive.mjs up --brain $brain
-at=.drive.ignore/$brain
-port=$(cat "$at/port")
+# The 400 is this demo's own, so it doesn't fail it.
+drive() { node dev/drive.mjs "$1" --brain provider-outage --allow 'scripted: this request is invalid' "${@:2}"; }
+drive down --wipe
+drive up
+at=.drive.ignore/provider-outage
 dir=$PWD/$at/dir
 mkdir -p "$dir"
-trouble() { curl -s "http://127.0.0.1:$port/view" | jq -c --arg id "$1" '.. | objects | select(.id? == $id and has("trouble")) | {failures, trouble, outcome}' | head -1; }
+trouble() { drive task "$1" | jq -c '{failures, trouble, outcome}'; }
 
 echo "== a chat whose request the provider refuses with 503, six times over"
 chat=$(drive chat chat "$dir" 'flaky 503x6 say Back, after the provider came back.')

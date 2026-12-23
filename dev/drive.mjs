@@ -7,6 +7,9 @@
 //   node dev/drive.mjs say CHAT WORDS
 //   node dev/drive.mjs settle CHAT [--timeout S]
 //   node dev/drive.mjs log CHAT [--full]
+//   node dev/drive.mjs act VERB ARG...
+//   node dev/drive.mjs task CHAT|NAME
+//   node dev/drive.mjs get ROUTE [JQ]
 //   node dev/drive.mjs bin EXE
 //   node dev/drive.mjs page [--size WxH[@DPR] | --size phone] [--mic WAV] [--timeout S] [--log FILE] STEP...
 //   node dev/drive.mjs down [--wipe]
@@ -19,7 +22,7 @@
 // `up` builds this clone, uncommitted work and all (dev/build --here, which
 // waits its turn for the machine's build lock), or with --build DIR, or
 // HARNESS_BUILD=DIR in its environment (as `dev/scenarios --build` sets it), runs a stored build (dev/build COMMIT prints one) and its roles/.
-// `bin EXE` prints where the brain's build keeps EXE (`harness-api`, `act`),
+// `bin EXE` prints where the brain's build keeps EXE (`harness-api`),
 // so a demo runs the build its brain runs rather than naming target/release.
 // It ends the
 // brain if it still runs (SIGTERM, then SIGKILL after 10 s), and starts it
@@ -73,7 +76,11 @@
 // waits on Max or is done, and fails at once on trouble, a failure, or a
 // limb that cannot start. `log` prints its transcript: what each said, each
 // tool call with its result cut short (all of it with --full), its state
-// and its children's.
+// and its children's. `act` is anything else Max does at a tab (`stop CALL`,
+// `done CHAT`, …: crates/brain/examples/act.rs lists them): it prints how
+// the brain took it, and fails if the brain refuses. `task` prints a chat's
+// row of the view as JSON, by its id or its name, and `get` what the face
+// serves at ROUTE (`/view`), once the jq test JQ holds of it if one is given.
 //
 // `page` opens the face in a fresh headless Chromium at 1920x1080 (or a
 // phone: 390x844, touch, twice the pixels), its microphone a tone or, with
@@ -152,9 +159,7 @@ function brainOf(name) {
 async function stop(brain) {
   stopPage(brain);
   const pid = Number(brain.read("pid"));
-  const ours = () => {
-    try { return fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`${brain.mark}=1`); } catch { return false; }
-  };
+  const ours = () => marked(brain, pid);
   if (!pid || !ours()) return;
   process.kill(pid, "SIGTERM");
   for (let i = 0; i < 100 && ours(); i++) await sleep(100);
@@ -291,7 +296,7 @@ async function up(brain, args) {
   const model = args[0] ?? "scripted";
   // The page is served from disk only for this clone's own build.
   const build = stored
-    ? { brain: path.join(stored, "bin/harness-brain"), act: path.join(stored, "bin/act"), page: [] }
+    ? { brain: path.join(stored, "bin/harness-brain"), page: [] }
     : here(brain);
   if (!fs.existsSync(build.brain)) fail(`${build.brain} does not exist`);
   // What its last life wrote since the last look, a crash's panic included.
@@ -307,7 +312,6 @@ async function up(brain, args) {
     const launched = await launch(brain, build, model, port, log, roles, flags);
     if (launched === "taken") continue;
     fs.writeFileSync(brain.file("port"), `${port}\n`);
-    fs.writeFileSync(brain.file("act"), `${build.act}\n`);
     fs.writeFileSync(brain.file("bin"), `${path.dirname(build.brain)}\n`);
     fs.writeFileSync(brain.file("pid"), `${launched}\n`);
     console.log(`brain ${brain.name} on http://localhost:${port}/ (pid ${launched}; every role on ${model})\nlog ${log}\n${inCall && held < 0 ? "it ends with this call: `up --hold` in the background keeps one" : `end it with: node dev/drive.mjs down --brain ${brain.name}`}`);
@@ -325,11 +329,11 @@ function bin(brain, exe) {
   return found ?? fail(`the build ${brain.name} runs has no ${exe} in ${dir}`);
 }
 
-// This clone built by dev/build --here: its harness-brain and act, and
+// This clone built by dev/build --here: its harness-brain, and
 // its page as the watch build writes it (`watchPage`).
 function here(brain) {
   const dir = execFileSync(path.join(repo, "dev/build"), ["--here"], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
-  return { brain: path.join(dir, "harness-brain"), act: path.join(dir, "examples/act"), page: ["--page", brain.file("page")] };
+  return { brain: path.join(dir, "harness-brain"), page: ["--page", brain.file("page")] };
 }
 
 // The page's watch build for the brain (crates/face-web/rollup.config.mjs,
@@ -427,8 +431,7 @@ async function down(brain, wipe) {
 // What Max does at a tab, with no browser: one act of `act`, a tab
 // replica. Its last line says how the brain took it.
 function act(brain, ...args) {
-  const exe = fs.existsSync(brain.file("act")) ? fs.readFileSync(brain.file("act"), "utf8").trim() : fail(`brain ${brain.name} has not been brought up`);
-  const r = spawnSync(exe, [String(brain.port), ...args], { encoding: "utf8" });
+  const r = spawnSync(bin(brain, "act"), [String(brain.port), ...args], { encoding: "utf8" });
   const last = (r.stdout ?? "").trim().split("\n").pop();
   const why = last.startsWith("refused:") ? last : (r.stderr ?? "").trim().split("\n").pop() || last;
   if (r.status !== 0) fail(why || `act ${args[0]}: ${r.error?.message ?? `exit ${r.status}`}`);
@@ -469,21 +472,35 @@ async function whole(brain, head) {
 }
 
 // What the face serves: the view (every task's state) and a context's chain.
-function get(brain, route) {
+const get = async (brain, route) => JSON.parse(await fetched(brain, route));
+function fetched(brain, route) {
   const port = brain.port;
   return new Promise((resolve, reject) => {
     http.get({ host: "127.0.0.1", port, path: route }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (d) => { body += d; });
-      res.on("end", () => res.statusCode === 200 ? resolve(JSON.parse(body)) : reject(new Failed(`${route}: ${res.statusCode} ${body}`)));
+      res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Failed(`${route}: ${res.statusCode} ${body}`)));
     }).on("error", (e) => reject(new Failed(`brain ${brain.name} does not answer on ${port} (${e.message}): node dev/drive.mjs up --brain ${brain.name}`)));
   });
 }
 
+// What it serves at `route`, once the jq test holds of it.
+async function served(brain, route, test) {
+  for (const deadline = Date.now() + timeout; ; await sleep(200)) {
+    const body = await fetched(brain, route);
+    if (test === undefined) return body;
+    const jq = spawnSync("jq", ["-e", test], { input: body, encoding: "utf8" });
+    if (jq.status === 0) return body;
+    if (jq.status === 3) fail(`${test}: ${jq.stderr.trim()}`);
+    if (Date.now() > deadline) fail(`waited ${timeout / 1000} s for ${route} to be ${test}: ${body}`);
+  }
+}
+
 async function task(brain, id) {
   const { rows } = await get(brain, "/view");
-  return { task: rows[`task:${id}`]?.Task ?? fail(`no chat ${id} on brain ${brain.name}`), rows };
+  const named = () => Object.values(rows).find((r) => r?.Task?.name === id)?.Task;
+  return { task: rows[`task:${id}`]?.Task ?? named() ?? fail(`no chat ${id} on brain ${brain.name}`), rows };
 }
 
 const clock = (ms) => new Date(ms).toLocaleTimeString("en-NZ", { timeZone: "Pacific/Auckland", hour12: false });
@@ -896,9 +913,12 @@ try {
   else if (command === "settle") console.log(state(await settle(brain, rest[0] ?? fail("usage: settle CHAT"))));
   else if (command === "log") await log(brain, rest[0] ?? fail("usage: log CHAT [--full]"), rest[1] === "--full");
   else if (command === "down") await down(brain, rest[0] === "--wipe");
+  else if (command === "act") console.log(act(brain, ...rest));
+  else if (command === "task") console.log(JSON.stringify((await task(brain, rest[0] ?? fail("usage: task CHAT|NAME"))).task));
+  else if (command === "get") console.log(await served(brain, rest[0] ?? fail("usage: get ROUTE [JQ]"), rest[1]));
   else if (command === "bin") console.log(bin(brain, rest[0] ?? fail("usage: bin EXE")));
   else if (command === "page") await page(brain, rest);
-  else fail(`usage: node dev/drive.mjs up|chat|say|settle|log|bin|page|down [--brain NAME] ... (see the top of dev/drive.mjs)`);
+  else fail(`usage: node dev/drive.mjs up|chat|say|settle|log|act|task|get|bin|page|down [--brain NAME] ... (see the top of dev/drive.mjs)`);
 } catch (e) {
   if (!(e instanceof Failed)) throw e;
   console.error(e.message);

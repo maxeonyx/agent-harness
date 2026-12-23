@@ -13,7 +13,7 @@
 // Free (scripted), under 1 min; it takes its brain down.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,14 +22,14 @@ const at = join(repo, ".drive.ignore/evidence");
 const drive = (command, ...args) =>
   execFileSync("node", ["dev/drive.mjs", command, "--brain", "evidence", ...args], { cwd: repo, encoding: "utf8" }).trim();
 const tool = (name, input = {}) => `tool ${name} ${JSON.stringify(input)}`;
-const get = async (path) => (await fetch(`http://127.0.0.1:${readFileSync(join(at, "port"), "utf8").trim()}${path}`)).json();
-const results = async (chat) => (await get(`/context/${chat}?after=`)).entries
+const get = (route) => JSON.parse(drive("get", route));
+const results = async (chat) => get(`/context/${chat}?after=`).entries
   .flatMap((e) => (e.content ? JSON.parse(e.content) : []))
   .filter((b) => b.type === "tool_result")
   .map((b) => (typeof b.content === "string" ? b.content : b.content.map((c) => c.text ?? "").join("\n")));
 // What came to `chat` that it did not write: results, and the messages that
 // bring those of work that went to the background.
-const given = async (chat) => (await get(`/context/${chat}?after=`)).entries
+const given = async (chat) => get(`/context/${chat}?after=`).entries
   .filter((e) => e.role === "user" && e.content)
   .flatMap((e) => JSON.parse(e.content))
   .flatMap((b) => (b.type === "tool_result" ? b.content : b))
@@ -49,7 +49,7 @@ async function forked(chat, name, calls, end) {
   let labels = [], fork;
   for (const until = Date.now() + 180_000; labels.length < calls.length && Date.now() < until;) {
     await new Promise((r) => setTimeout(r, 300));
-    fork = Object.values((await get("/view")).rows).map((r) => r.Task).find((t) => t?.name === name)?.id;
+    fork = Object.values(get("/view").rows).map((r) => r.Task).find((t) => t?.name === name)?.id;
     if (fork) labels = (await results(fork)).slice(-calls.length).map((r) => r.match(/\[(call:\w+)\]$/)?.[1]).filter(Boolean);
   }
   drive("say", fork, end(labels));

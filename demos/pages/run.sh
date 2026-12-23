@@ -10,6 +10,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 drive() { node dev/drive.mjs "$1" --brain pages "${@:2}"; }
+# The root value `$2` (tools, system) of chat `$1`'s context.
+root() { drive get "/value/$(drive get "/context/$(drive task "$1" | jq -r .head)?after=" | jq -r ".entries[0].$2.value")"; }
 shots=$PWD/demos/pages/shots.ignore
 dir=$PWD/target/pages
 mkdir -p "$shots" "$dir"
@@ -25,9 +27,7 @@ tool present {}'
 drive settle "$chat" --timeout 120
 drive page --timeout 60 open "$chat" text "ah-graph is 3 s slower" sleep 4000 shot "$shots/edited.png"
 drive log "$chat"
-port=$(cat .drive.ignore/pages/port)
-head=$(curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$chat" '.rows[] | select(.Task.id == $id) | .Task.head')
-tools=$(curl -s "http://127.0.0.1:$port/value/$(curl -s "http://127.0.0.1:$port/context/$head?after=" | jq -r '.entries[0].tools.value')" | jq -r '.[].name' | sort -u | tr '\n' ' ')
+tools=$(root "$chat" tools | jq -r '.[].name' | sort -u | tr '\n' ' ')
 echo
 echo "== its tools: $tools"
 for t in read write run present; do
@@ -37,12 +37,10 @@ if grep -qwE 'edit|page_write|page_edit|page_read|describe|ask|cite|withdraw|pas
   echo "FAIL: the chat holds a tool it should not" >&2
   exit 1
 fi
-version=$(curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$chat" '.rows[] | select(.Task.id == $id) | .Task.page.version')
-echo "== its page is at version $version: $shots/written.png, then $shots/edited.png"
+echo "== its page: $shots/written.png, then $shots/edited.png"
 eng=$(drive chat engineer "$dir" "say ready")
 drive settle "$eng" --timeout 120
-head=$(curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$eng" '.rows[] | select(.Task.id == $id) | .Task.head')
-line=$(curl -s "http://127.0.0.1:$port/value/$(curl -s "http://127.0.0.1:$port/context/$head?after=" | jq -r '.entries[0].system.value')" | grep -oE 'Your report is the message itself[^\\"]*' | head -1)
+line=$(root "$eng" system | grep -oE 'Your report is the message itself[^\\"]*' | head -1)
 if [ -z "$line" ]; then
   echo "FAIL: the engineer is not told its report is the message itself" >&2
   exit 1

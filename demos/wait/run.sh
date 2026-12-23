@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# An orchestrator acts on each piece of its background work as it lands,
-# and Max is answered while that work runs. A scripted orchestrator starts three
+# A chat acts on each piece of its background work as it lands,
+# and Max is answered while that work runs. A scripted chat starts three
 # background spawns (forks that sleep 3, 14 and 22 s), then `wait`s
 # (the default): each wait returns the next fork's whole
 # result, and it reviews that one. Max writes 8 s in, during its second
@@ -16,7 +16,7 @@ drive down --wipe >/dev/null
 drive up
 repo=$PWD/.drive.ignore/wait/repo
 demos/brain/scratch.sh "$repo" >/dev/null
-# The orchestrator's script: one line per response.
+# The chat's script: one line per response.
 mandate=$(python3 - <<'PY'
 import json
 def fork(name, secs):
@@ -31,10 +31,10 @@ print("\n".join([
 ]))
 PY
 )
-chat=$(drive chat orchestrator "$repo" "$mandate")
-echo "== $(at) the orchestrator $chat starts a, b and c in the background, and waits"
+chat=$(drive chat chat "$repo" "$mandate")
+echo "== $(at) the chat $chat starts a, b and c in the background, and waits"
 sleep 8
-echo "== $(at) a has landed and been reviewed; the orchestrator waits again:"
+echo "== $(at) a has landed and been reviewed; the chat waits again:"
 drive log "$chat"
 echo "== $(at) Max writes during the wait"
 drive say "$chat" 'say Heard you, Max: b and c still run, and I review each as it lands.
@@ -50,7 +50,6 @@ until drive log "$chat" | grep -q "^agent: All three reviewed"; do sleep 1; done
 echo "== $(at) b started a turn, it reviewed b; c started another, it reviewed c:"
 drive log "$chat"
 echo "== its joins on the map: where each fork's result came back into its context"
-port=$(cat .drive.ignore/wait/port)
-curl -s "http://127.0.0.1:$port/view" | jq -r --arg c "legs:$chat" '
+drive get /view | jq -r --arg c "legs:$chat" '
   .rows as $r | $r[$c].Legs.legs[] | select(.began == "join")
   | "join at \(.at / 1000 | localtime | strftime("%T")) takes in " + ([.on[1:][] | .leg | split("/")[0] | $r["task:" + .].Task.name] | join(", "))'

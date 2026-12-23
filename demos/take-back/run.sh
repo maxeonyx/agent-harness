@@ -17,42 +17,39 @@ at=.drive.ignore/take-back
 drive down --wipe >/dev/null
 drive up >/dev/null
 port=$(cat "$at/port")
-act() { "$(drive bin act)" "$port" "$@"; }
-task() { curl -s "http://127.0.0.1:$port/view" | jq --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
-kind() { task "$1" | jq -r .waiting.kind; }
-# What its card shows unread, on its detail row.
-detail() { curl -s "http://127.0.0.1:$port/view" | jq --arg id "$1" '.rows["detail:" + $id].Detail // {}'; }
-unread() { detail "$1" | jq -r '[.pending[]? | select(.id) | .id][0] // empty'; }
+kind() { drive task "$1" | jq -r .waiting.kind; }
+# The first of his words it hasn't read, as its card shows them.
+unread() { drive get /view | jq -r --arg id "$1" '[.rows["detail:" + $id].Detail.pending[]? | .id // empty][0] // empty'; }
 mkdir -p "$at/work"
 
 echo "== Mid-stream: Max writes, then takes it back"
 m=$(drive chat chat "$PWD/$at/work" "slow 300 long 60")
 sleep 3
-act say "$m" "say I should never be read." >/dev/null
+drive act say "$m" "say I should never be read." >/dev/null
 sleep 1
 d=$(unread "$m")
 echo "his unread words: $d"
-act unsend "$m" "$d"
+drive act unsend "$m" "$d"
 echo "unread after taking back: [$(unread "$m")]"
 drive settle "$m" >/dev/null
 echo "after the reply ends it is: $(kind "$m"); its transcript:"
 drive log "$m" --full | grep -v "^    Line"
 echo "taking them back again:"
-act unsend "$m" "$d" || true
+drive act unsend "$m" "$d" || true
 
 echo
 echo "== After a stop: words move it on, taking them back stops it again"
 s=$(drive chat chat "$PWD/$at/work" "slow 500 long 200")
 sleep 3
-act halt "$s"
+drive act halt "$s"
 sleep 2
 echo "stopped: $(kind "$s")"
-act pause "$s"
-act say "$s" "say Unheard." >/dev/null
+drive act pause "$s"
+drive act say "$s" "say Unheard." >/dev/null
 sleep 1
 echo "with his words (paused, so it waits to send): $(kind "$s")"
-act unsend "$s" "$(unread "$s")"
-act resume "$s"
+drive act unsend "$s" "$(unread "$s")"
+drive act resume "$s"
 sleep 2
 echo "taken back and resumed: $(kind "$s")"
 
@@ -60,13 +57,13 @@ echo
 echo "== Read already"
 r=$(drive chat chat "$PWD/$at/work" "slow 500 long 200")
 sleep 3
-act say "$r" "say Heard." >/dev/null
+drive act say "$r" "say Heard." >/dev/null
 sleep 1
 d=$(unread "$r")
-act interrupt "$r"
+drive act interrupt "$r"
 sleep 2
 echo "taking back words its request has read:"
-act unsend "$r" "$d" || true
+drive act unsend "$r" "$d" || true
 
 echo
 echo "Open http://localhost:$port/ (#$m, #$s, #$r)"

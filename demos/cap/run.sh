@@ -9,16 +9,14 @@
 # Scripted: no model call.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-brain=cap
-drive() { node dev/drive.mjs "$1" --brain $brain "${@:2}"; }
-node dev/drive.mjs down --brain $brain --wipe
-node dev/drive.mjs up --brain $brain --cap 58/50
-at=.drive.ignore/$brain
-port=$(cat "$at/port")
+drive() { node dev/drive.mjs "$1" --brain cap "${@:2}"; }
+drive down --wipe
+drive up --cap 58/50
+at=.drive.ignore/cap
 dir=$PWD/$at/dir
 mkdir -p "$dir"
-harness() { curl -s "http://127.0.0.1:$port/view" | jq -c '.rows.usage.Usage | {cap, capped, usage: .windows}'; }
-waiting() { curl -s "http://127.0.0.1:$port/view" | jq -c --arg id "$1" '.. | objects | select(.id? == $id and has("waiting")) | .waiting | {kind, until}' | head -1; }
+harness() { drive get /view | jq -c '.rows.usage.Usage | {cap, capped, usage: .windows}'; }
+waiting() { drive task "$1" | jq -c '.waiting | {kind, until}'; }
 
 echo "== under both caps: a reply reporting 30% and 20%, then another chat is answered"
 first=$(drive chat chat "$dir" $'used 30/20 say The plan is at 30% and 20%.')

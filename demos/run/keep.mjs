@@ -44,18 +44,16 @@ function relaunch(when) {
 // The text of each block the last message to the task's agent holds.
 async function shown(task) {
   drive("settle", task);
-  const port = readFileSync(join(at, "port"), "utf8").trim();
-  const read = await (await fetch(`http://127.0.0.1:${port}/context/${task}?after=`)).json();
+  const read = JSON.parse(drive("get", `/context/${task}?after=`));
   const theirs = read.entries.filter((e) => e.role === "user" && e.content);
   return theirs.map((e) => JSON.parse(e.content).map((b) => b.type === "tool_result" ? b.content.map((c) => c.text ?? "").join("\n") : b.text ?? "").join("\n"));
 }
 // The entry the chat's context ends at, and a move of it back to one.
 async function head() {
-  const port = readFileSync(join(at, "port"), "utf8").trim();
-  return (await (await fetch(`http://127.0.0.1:${port}/context/${chat}?after=`)).json()).entries.at(-1).id;
+  return JSON.parse(drive("get", `/context/${chat}?after=`)).entries.at(-1).id;
 }
 async function back(to) {
-  execFileSync(drive("bin", "act"), [readFileSync(join(at, "port"), "utf8").trim(), "back", chat, to]);
+  drive("act", "back", chat, to);
   drive("settle", chat);
   messages = (await shown(chat)).length;
   console.log("--    moved the chat back");

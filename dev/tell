@@ -72,8 +72,10 @@ if [[ -n $outside ]]; then
 
 $text" 9>&- || exit 1
 else
-    read -r act port < <(systemctl --user show -p ExecStart --value "$unit" |
-        sed -nE 's/.*path=(\S+)\/harness-brain .*--port "?([0-9]+).*/\1 \2/p')
+    # The brain is a process of the unit: a test one's is `drive.mjs up --hold`.
+    read -r act port < <(cd "/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value "$unit")" &&
+        while read -r pid; do tr '\0' ' ' <"/proc/$pid/cmdline"; echo; done <cgroup.procs |
+        sed -nE 's/^(\S+)\/harness-brain .*--port ([0-9]+).*/\1 \2/p')
     # A test brain's build keeps it with cargo's examples.
     [[ -x $act/act ]] && act+=/act || act+=/examples/act
     # The deadline keeps a stalled brain from holding up the caller.

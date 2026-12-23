@@ -17,8 +17,7 @@ at=$PWD/.drive.ignore/interrupt
 drive down --wipe
 drive up
 mkdir -p "$at/dir"
-port=$(cat "$at/port")
-kind() { curl -s "http://127.0.0.1:$port/view" | jq -r --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id) | .waiting.kind'; }
+kind() { drive task "$1" | jq -r .waiting.kind; }
 
 echo "== mid-stream: Stop while the reply that asks for a tool streams"
 out=$(drive page chat chat "slow 1500 tool bash {\"command\":\"touch $at/dir/streamed-call-ran\",\"summary\":\"Touch a file\"}" \

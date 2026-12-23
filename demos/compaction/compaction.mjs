@@ -36,7 +36,7 @@ const port = readFileSync(join(at, "port"), "utf8").trim();
 
 // The text of each block the chat's context holds, by who said it.
 async function context(chat) {
-  const read = await (await fetch(`http://127.0.0.1:${port}/context/${chat}?after=`)).json();
+  const read = JSON.parse(drive("get", `/context/${chat}?after=`));
   return read.entries.flatMap((e) => (e.content ? JSON.parse(e.content) : []).map((b) => ({
     role: e.role,
     text: b.type === "tool_result" ? b.content.map((c) => c.text ?? "").join("\n") : b.text ?? "",
@@ -105,7 +105,7 @@ const heard = async (text) => {
 };
 const asked = (blocks) => blocks.some((b) => b.text.includes("Tell me when it's out")) && blocks.some((b) => /^\[harness\] Max wrote this on /.test(b.text));
 check("woken by a result after showing its page, it still opens with what Max last asked", asked(await heard("Packed after the result.")));
-execFileSync(readFileSync(join(at, "act"), "utf8").trim(), [port, "notice", woken, "dev/watch", `The deploy is healthy.\n${tool("compact_and_continue", { carry: "say Packed after the notice." })}`]);
+drive("act", "notice", woken, "dev/watch", `The deploy is healthy.\n${tool("compact_and_continue", { carry: "say Packed after the notice." })}`);
 const noticed = await heard("Packed after the notice.");
 check("a notice that began the turn comes as the script's, beside what Max last asked",
   asked(noticed) && noticed.some((b) => b.text.includes("`dev/watch`") && b.text.includes("not Max")) && noticed.some((b) => b.text.includes("The deploy is healthy.")));

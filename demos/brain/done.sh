@@ -4,7 +4,6 @@
 # done, so its next turn writes its result. Usage: done.sh BRAIN CHAT
 set -euo pipefail
 brain=$1 chat=$2
-port=$(cat ".drive.ignore/$brain/port")
-c() { curl -sS "http://127.0.0.1:$port$1"; }
-until [ "$(c /view 2>/dev/null | jq -r ".rows[\"task:$chat\"].Task.waiting.kind")" = max ]; do sleep 0.5; done
-"$(node dev/drive.mjs bin act --brain "$brain")" "$port" done "$chat"
+drive() { node dev/drive.mjs "$1" --brain "$brain" "${@:2}"; }
+drive get --timeout 86400 /view ".rows[\"task:$chat\"].Task.waiting.kind == \"max\"" >/dev/null
+drive act done "$chat"

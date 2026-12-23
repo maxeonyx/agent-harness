@@ -135,17 +135,10 @@ offer=$(jq -cn --arg o "$opencode" --arg c "$commands" '{opencode: [$o], command
 up() { drive up scripted --offer "transcripts=$offer" >/dev/null; }
 up
 
-view() {
-  curl -s "http://127.0.0.1:$(cat "$at/port")/outside" | jq -c '{sayings, whose: .whose["opencode.demo-box"]}'
-}
-until_view() {
-  for _ in $(seq 300); do
-    if view | jq -e "$1" >/dev/null 2>&1; then view; return; fi
-    sleep 0.2
-  done
-  echo "timed out waiting for: $1" >&2
-  view >&2
-  exit 1
+# His sayings, and the sends by whose, once the jq test `$1` holds of them.
+outside() {
+  local seen='{sayings, whose: .whose["opencode.demo-box"]}'
+  drive get /outside "$seen | $1" | jq -c "$seen"
 }
 # Every send in the record, with whose its store says it is.
 said() {
@@ -165,20 +158,17 @@ print("\n".join(sorted(facts)))
 EOF
 }
 expect() { # WHAT JQ
-  local out
-  out=$(until_view "$2")
-  echo "$out"
-  echo "$out" | jq -e "$2" >/dev/null || { echo "NOT AS EXPECTED: $1" >&2; exit 1; }
+  outside "$2" || { echo "NOT AS EXPECTED: $1" >&2; exit 1; }
 }
 
 # Each send held out of his words, as `/words` lists it.
 held() {
-  curl -s "http://127.0.0.1:$(cat "$at/port")/words" |
+  drive get /words |
     jq -r '.held[] | [.places[0].thing.name, (.whose.who | tostring), (.words[:28] | tojson), (if .was_his then "his until \(.because | sub(".*session:"; ""))" else "" end), .whose.evidence] | @tsv'
 }
 expect_held() { # WHAT JQ over /words
   local out
-  out=$(curl -s "http://127.0.0.1:$(cat "$at/port")/words")
+  out=$(drive get /words)
   echo "$out" | jq -e "$2" >/dev/null || { echo "NOT AS EXPECTED: $1" >&2; echo "$out" | jq -c . >&2; exit 1; }
 }
 # Another session opened by "hi", appended to the database as OpenCode
@@ -196,11 +186,10 @@ for id, at, text in [(f"msg_hi{i}", t, "hi"), (f"msg_hi{i}_then", t + 500, then)
 db.commit()
 EOF
 }
-act() { "$(drive bin act)" "$(cat "$at/port")" "$@"; }
 session() { echo "opencode.demo-box/session:$1"; }
 
 echo "== Every send recorded, with whose its store says it is"
-until_view '.whose | add == 20' >/dev/null
+outside '.whose | add == 20' >/dev/null
 said
 echo
 echo "== His sayings, and what is held out of them"
@@ -234,14 +223,14 @@ echo
 echo "== Max says, from a tab: the \"hi\" of ses_hi1 was his"
 # As his tab states it (the `act` example, a tab with no browser), with
 # the session and entry `/words` gives.
-act attribute "$(session ses_hi1)" msg_hi1 max
+drive act attribute "$(session ses_hi1)" msg_hi1 max
 expect "that \"hi\" is his" \
   '.sayings == 13 and .whose == {"Max": 13, "Program": 3, "Agent": 1, "Unknown": 5}'
 echo "== ses_hi2 was an agent's, but the send after its \"hi\" was his"
-act attribute "$(session ses_hi2)" agent
+drive act attribute "$(session ses_hi2)" agent
 expect "both of ses_hi2's sends are the agent's" \
   '.sayings == 12 and .whose == {"Max": 12, "Program": 3, "Agent": 3, "Unknown": 4}'
-act attribute "$(session ses_hi2)" msg_hi2_then max
+drive act attribute "$(session ses_hi2)" msg_hi2_then max
 expect "his word on the send wins over his word on its session" \
   '.sayings == 13 and .whose == {"Max": 13, "Program": 3, "Agent": 2, "Unknown": 4}'
 
@@ -278,4 +267,4 @@ expect "his new message taken" \
   '.sayings == 15 and .whose == {"Max": 15, "Program": 3, "Agent": 2, "Unknown": 5}'
 expect_held "the torn message still listed" \
   '[.unreadable[] | [.session, .entry, .why]] == [["opencode.demo-box/session:ses_boat", "msg_torn", "not an entry"]]'
-curl -s "http://127.0.0.1:$(cat "$at/port")/words" | jq -c '.unreadable[]'
+drive get /words | jq -c '.unreadable[]'

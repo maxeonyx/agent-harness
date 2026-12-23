@@ -17,19 +17,18 @@ mandate=demos/brain/mandate.md
 trap 'drive down' EXIT
 drive down --wipe
 
-echo "== launch 1: the orchestrator starts on $mandate, every role on $model"
+echo "== launch 1: the chat starts on $mandate, every role on $model"
 drive up "$model"
-port=$(cat "$at/port")
-chat=$(drive chat orchestrator "$dir/repo" "$(cat "$mandate")")
+chat=$(drive chat chat "$dir/repo" "$(cat "$mandate")")
 echo "chat $chat"
 # Kill it while a check.sh is running: a bash call, which may not be rerun.
 # The face's view, read as the page reads it.
 # A call's input is not on the rows: the page reads it from /input/<call>.
 running_check() {
   local id
-  for id in $(curl -sS "http://127.0.0.1:$port/view" |
+  for id in $(drive get /view |
     jq -r '.rows[] | .Task // empty | .waiting.calls[]? | select(.tool == "bash") | .id'); do
-    curl -sS "http://127.0.0.1:$port/input/$id" | grep -q check.sh && return 0
+    drive get "/input/$id" | grep -q check.sh && return 0
   done
   return 1
 }

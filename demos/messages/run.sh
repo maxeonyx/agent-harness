@@ -30,7 +30,7 @@ mkdir -p "$dir"
 kid="$(tool message '{to: "owner", words: "say Thanks, kid: I read you.", summary: "tell the owner"}')
 $(tool bash '{command: "sleep 120; echo kid slept", summary: "sleep"}')
 say I slept and woke."
-chat=$(drive chat orchestrator "$dir" "$(tool spawn '{fork: [{name: "kid", mandate: $m}], background: "kid", summary: "start kid"}' --arg m "$kid")
+chat=$(drive chat chat "$dir" "$(tool spawn '{fork: [{name: "kid", mandate: $m}], background: "kid", summary: "start kid"}' --arg m "$kid")
 say Started kid.")
 echo "== $(at) 1. kid tells the chat $chat, which waits on Max, something"
 until drive log "$chat" | grep -q "^agent: Thanks, kid"; do sleep 0.5; done
@@ -47,16 +47,14 @@ say Told kid." >/dev/null
 drive settle "$chat" >/dev/null
 drive log "$chat" | grep "Delivered"
 told=$(date +%s)
-port=$(cat .drive.ignore/messages/port)
-view() { curl -s "http://127.0.0.1:$port/view"; }
-kid_id=$(view | jq -r '.rows | to_entries[] | select(.value.Task.name? == "kid") | .value.Task.id')
+kid_id=$(drive task kid | jq -r .id)
 until drive log "$kid_id" | grep -q "^agent: Heard you, owner"; do sleep 1; done
 echo "== $(at) kid read it $(($(date +%s) - told)) s after it was told:"
 drive log "$kid_id" --full | grep -A6 "which started you"
 
 echo
 echo "== $(at) 3. Max's chat A tells his chat B something, by task id"
-b=$(drive chat orchestrator "$dir" "say I am B.")
+b=$(drive chat chat "$dir" "say I am B.")
 drive settle "$b" >/dev/null
 drive say "$chat" "$(tool message '{to: "nobody", words: "say Hi.", summary: "tell nobody"}')
 $(tool message '{to: $b, words: "say B heard A.", summary: "tell B"}' --arg b "$b")
@@ -70,14 +68,14 @@ echo
 echo "== $(at) 4. an owner waits on a member that waits for words"
 listener="$(tool wait '{summary: "wait for words"}')
 say Owner answered."
-owner=$(drive chat orchestrator "$dir" "$(tool spawn '{fork: [{name: "listener", mandate: $m}], background: "listener", summary: "start listener"}' --arg m "$listener")
+owner=$(drive chat chat "$dir" "$(tool spawn '{fork: [{name: "listener", mandate: $m}], background: "listener", summary: "start listener"}' --arg m "$listener")
 $(tool wait '{on: ["listener"], summary: "wait on listener"}')
 $(tool message '{to: "listener", words: "say Owner answered.", summary: "answer listener"}')
 $(tool wait '{on: ["listener"], summary: "wait on listener"}')
 say Listener done.")
 until drive log "$owner" | grep -q "^agent: Listener done"; do sleep 0.5; done
 drive log "$owner" | sed -n '/waits to hear from you/,$p'
-listener=$(view | jq -r '.rows | to_entries[] | select(.value.Task.name? == "listener") | .value.Task.id')
+listener=$(drive task listener | jq -r .id)
 echo "== $(at) listener: $(drive settle "$listener")"
 drive log "$listener" | sed -n '/wait for words/,$p'
 echo "== $(at) owner: $(drive settle "$owner")"

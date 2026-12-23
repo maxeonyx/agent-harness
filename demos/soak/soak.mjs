@@ -828,7 +828,7 @@ async function folding(t, probe) {
   await press("Shift", 16);
   await wait(3000);
   budget("card-shown", (await row(hidden.id)).unshown ? 1 : 0, "tasks", 0);
-  const took = await promisify(execFile)(await drive("bin", "act"), [port(), "shown", "0123456789abcdef.1.0"]).then((r) => r.stdout.trim().split("\n").pop(), (e) => `${e.stdout ?? ""}${e.stderr ?? ""}`.trim());
+  const took = await drive("act", "shown", "0123456789abcdef.1.0").catch((e) => e.stderr.trim());
   if (took !== "included") console.log(`  a Shown of a task the brain doesn't hold: ${took}`);
   budget("shown-unknown", took === "included" ? 0 : 1, "records", 0);
 
@@ -836,7 +836,7 @@ async function folding(t, probe) {
   const gone = await chat(spawning("abandoned"));
   await settle(gone, 120);
   const kid = await finished(gone, "abandoned");
-  await promisify(execFile)(await drive("bin", "act"), [port(), "abandon", gone, "0"]);
+  await drive("act", "abandon", gone, "0");
   let folded = false;
   for (let i = 0; i < 20 && !folded; i++) { await wait(500); folded = !!(await view()).folds[gone]; }
   await wait(3000);
@@ -992,7 +992,7 @@ async function longRun(t, probe, longest) {
     const root = await chat(`Day ${n}.\ntool spawn ${JSON.stringify({ fork: [{ name: "leaf", mandate: "say done" }] })}\nsay spawned`);
     await settle(root, 120);
     await look(root);
-    await promisify(execFile)(await drive("bin", "act"), [port(), "abandon", root, "0"]);
+    await drive("act", "abandon", root, "0");
 
     await evaluate(S, visibility(true));
     await drive("say", probe, "Hidden.\nsay while hidden");

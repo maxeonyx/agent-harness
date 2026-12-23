@@ -17,15 +17,10 @@ drive() { node dev/drive.mjs "$1" --brain chat-turns "${@:2}"; }
 at() { TZ=Pacific/Auckland date +%T; }
 drive down --wipe >/dev/null
 drive up
-port=$(cat .drive.ignore/chat-turns/port)
-view() { curl -s "http://127.0.0.1:$port/view"; }
-id_of() { view | jq -r --arg n "$1" '.rows[] | .Task? // empty | select(.name == $n) | .id'; }
 # What a task waits on, and the background work it still owns.
 state() {
-  view | jq -r --arg id "$1" '.rows["task:" + $id].Task
-    | "waiting: \(.waiting.kind // "nothing"); background: \([.background[] | .tool] | join(", ") | if . == "" then "none" else . end)"'
+  drive task "$1" | jq -r '"waiting: \(.waiting.kind // "nothing"); background: \([.background[] | .tool] | join(", ") | if . == "" then "none" else . end)"'
 }
-act() { "$(drive bin act)" "$port" "$@"; }
 # The harness's words to the agent, from its full log after the line
 # matching $2 (a fork's log starts with its parent's context).
 told() { drive log "$1" --full | sed -n "/${2:-.}/,\$p" | grep -o '\[harness\] Max wrote to you[^"]*\|Started `[^`]*` ([^)]*) in the background[^"]*\|Your turn ended, but[^"]*' | sort -u; }
@@ -33,7 +28,7 @@ repo=$PWD/.drive.ignore/chat-turns/repo
 demos/brain/scratch.sh "$repo" >/dev/null
 bg() { printf 'tool bash {"command": "sleep %s; echo %s done", "background": "%s"}' "$2" "$1" "$1"; }
 
-chat=$(drive chat orchestrator "$repo" "$(bg job 10)
+chat=$(drive chat chat "$repo" "$(bg job 10)
 say job runs in the background; I will tell you when it lands.
 say job has landed.")
 echo "== $(at) the chat $chat starts job in the background and ends its turn"
@@ -64,11 +59,11 @@ fork_script="$(bg fjob 8)\ntool wait {}"
 fork_script=${fork_script//\"/\\\"}
 drive say "$chat" "tool spawn {\"fork\": [{\"name\": \"fork\", \"mandate\": \"$fork_script\"}]}
 say The fork has reported."
-until [ -n "$(id_of fork)" ]; do sleep 0.2; done
-fork=$(id_of fork)
+drive get /view 'any(.rows[]; .Task?.name == "fork")' >/dev/null
+fork=$(drive task fork | jq -r .id)
 sleep 3
 echo "== $(at) Max writes to the fork during its wait"
-act say "$fork" "say Heard you, Max: fjob still runs.
+drive act say "$fork" "say Heard you, Max: fjob still runs.
 tool wait {}
 say fjob done: my result."
 drive settle "$chat" >/dev/null

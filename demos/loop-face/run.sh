@@ -27,12 +27,9 @@ B=loop-face at=.drive.ignore/loop-face shots=${SHOTS:-demos/loop-face/shots.igno
 drive() { node dev/drive.mjs "$1" --brain "$B" "${@:2}"; }
 drive down --wipe >/dev/null
 drive up >/dev/null
-port=$(cat "$at/port")
-act() { "$(drive bin act)" "$port" "$@"; }
 mkdir -p "$at/work" "$shots"
-task() { curl -s "http://127.0.0.1:$port/view" | jq -c --arg id "$1" '.rows[] | objects | .Task? // empty | select(.id == $id)'; }
-kind() { task "$1" | jq -r .waiting.kind; }
-unread() { curl -s "http://127.0.0.1:$port/view" | jq --arg id "$1" '[.rows["detail:" + $id].Detail.pending[]? | select(.id != null)] | length'; }
+kind() { drive task "$1" | jq -r .waiting.kind; }
+unread() { drive get /view | jq --arg id "$1" '[.rows["detail:" + $id].Detail.pending[]? | select(.id != null)] | length'; }
 fails=0
 # A page run, once more if its Chromium failed to start.
 page() {
@@ -82,7 +79,7 @@ i=$(drive chat chat "$PWD/$at/work" "slow 200 long 900")
 sleep 10
 probe=$(probe phone "$i" "$shots/no-interrupt-probe-phone.png")
 check "with nothing of his unread, the tap areas" "$(balls)" "centre max stop"
-act say "$i" "say Heard at once." >/dev/null
+drive act say "$i" "say Heard at once." >/dev/null
 sleep 1
 probe=$(probe phone "$i" "$shots/interrupt-probe-phone.png")
 check "with his words unread, the tap areas" "$(balls)" "centre interrupt max stop"

@@ -155,24 +155,10 @@ offer=$(jq -cn --arg l "$live" --arg m "$mirror" --arg o "$opencode" --arg c "$c
 up() { drive up scripted --offer "transcripts=$offer" >/dev/null; }
 up
 
-view() {
-  local port
-  port=$(cat "$at/port")
-  curl -s "http://127.0.0.1:$port/outside" | jq -c '{sayings,
-    logs: [.tails[] | {log, upto}], refused: (.refused | length),
+# What it has taken of them, once it is `$1` sayings.
+taken() {
+  drive get /outside ".sayings == $1" | jq -c '{sayings, refused: (.refused | length),
     health: [.health[] | select(.source | endswith(".demo-box")) | {source, unread}]}'
-}
-until_view() {
-  for _ in $(seq 300); do
-    if view | jq -e "$1" >/dev/null 2>&1; then
-      view | jq -c "${2:-.}"
-      return
-    fi
-    sleep 0.2
-  done
-  echo "timed out waiting for: $1" >&2
-  view >&2
-  exit 1
 }
 # Every Said fact in the record, with its words: one line each, sorted.
 said() {
@@ -206,7 +192,7 @@ echo "== The first import: one fact per send, each in the session it was sent in
 # A send in two entries (typed, then queued) is one saying in two places;
 # A's first send, in both the live A and its older rewritten copy, is
 # stated from each, one saying in one place, and from C, a copy's place.
-until_view '.sayings == 18' '{sayings, refused, health}'
+taken 18
 expected='1792036876512  claude-code.demo-box/000000000011  "Keep the plan short —\n  and quote me exactly: «café» 🌿  "
 1792036876512  claude-code.demo-box/000000000011  "Keep the plan short —\n  and quote me exactly: «café» 🌿  "
 1792036876512  claude-code.demo-box/000000000011  "TEXT"
@@ -249,7 +235,7 @@ echo "== The brain and its limb restarted: no fact added"
 drive down >/dev/null
 up
 sleep 8
-until_view '.sayings == 18' '{sayings}'
+taken 18
 same
 
 echo
@@ -276,11 +262,11 @@ data = {"time": {"created": at}, "text": "Order the cedar.", "files": [], "agent
 db.execute("INSERT INTO session_message VALUES ('msg_17', 'ses_boat', 'user', ?, ?, ?, ?)", (at, at, json.dumps(data), at))
 db.commit()
 EOF
-until_view '.sayings == 19' '{sayings}'
+taken 19
 diff <(echo "$first") <(said) | grep '^>' || true
 
 echo
 echo "== B deleted from the mirror: its saying stays"
 rm "$mirror/current/-home-sam-widgets/$sid_b.jsonl"
 sleep 6
-until_view '.sayings == 19' '{sayings}'
+taken 19
