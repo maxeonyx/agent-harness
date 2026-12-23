@@ -76,7 +76,7 @@ pub fn files() -> Vec<Tool> {
     vec![
         tool(
             "read",
-            "the file's text, whole and without line numbers (a PDF's under a `[page N]` line for each), or the names in a directory as an array",
+            "the file's text, whole and without line numbers (a PDF's under a `[page N]` line for each), or a directory's names as an array, its directories ending `/`",
             "Read a file as whole numbered lines, or list a directory. Returns the lines asked for, \
              stopping before the line that would pass 64 KiB and saying the offset to read on from. \
              A PNG, JPEG, GIF or WebP image is shown as an image, and a PDF as text and pictures, 10 pages at most, \
