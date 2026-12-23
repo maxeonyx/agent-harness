@@ -42,8 +42,9 @@
 //   spawn-layouts          the same over three spawns, one at a time (0)
 //   usage-tick-bytes       what a usage reading adds to the link: the
 //                          bytes the rows outside the answering chat's own
-//                          carry over a turn whose response reports usage,
-//                          less the same turn's without (1000)
+//                          and his queue carry over a turn whose response
+//                          reports usage, less the same turn's without
+//                          (1000)
 //   cards-heap-left        50 cards, the probe's, the biggest project's
 //                          first chat's and four streamers', each
 //                          opened by a click on its node (or its link, off
@@ -647,13 +648,15 @@ async function quick(browser, t, probe, longest, streamers) {
   console.log(`  ${c.layouts} layouts for ${changes} changes to projects`);
   budget("spawn-layouts", Math.max(0, c.layouts - changes), "layouts", 0);
 
-  // Bytes outside the chat's own rows over one turn on it.
+  // Bytes outside the chat's own rows over one turn on it. Nor the queue's:
+  // the turn takes the chat out and puts it back, which the link sends as
+  // one step or two, by how fast the machine is.
   const turn = async (words) => {
     const t0 = Date.now();
     await drive("say", probe, words);
     await settle(probe, 120);
     await wait(3000);
-    return t.l.since(t0).flatMap((f) => f.sizes ?? []).filter(([k]) => !k.endsWith(probe)).reduce((n, [, b]) => n + b, 0);
+    return t.l.since(t0).flatMap((f) => f.sizes ?? []).filter(([k]) => k !== "queue" && !k.endsWith(probe)).reduce((n, [, b]) => n + b, 0);
   };
   const plain = await turn("Plain.\nsay quiet");
   const used = await turn("Used.\nused 61/30 say quiet");
