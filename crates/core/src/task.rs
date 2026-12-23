@@ -76,6 +76,13 @@ pub struct Task {
     pub id: TaskId,
     /// Short and descriptive, growing with depth (`tk-prodsync-findfiles`).
     pub name: String,
+    /// What it was called before, oldest first: each still finds it
+    /// ([`Task::called`]). A resume has its source's too.
+    pub formerly: Vec<String>,
+    /// Whether Max gave it its name ([`TaskEvent::Renamed`] by him, here or
+    /// in the task it resumes), so its agent leaves it unless he asks. The
+    /// name it was created with is not his: his page made it, or an agent.
+    pub named_by_max: bool,
     /// Its role. Fixed for life, and inherited by forks, resumes and asides:
     /// models do not reliably honour a role that changes mid-context. A new
     /// version of the role reaches it at its next root.
@@ -959,6 +966,8 @@ pub enum Outcome {
 pub enum TaskEvent {
     Created(Box<Created>),
     ModeSet(Mode),
+    /// Max renames it, or the brain does, for the agent of his chat, whose
+    /// `settings` tool names it.
     Renamed(String),
     /// What its agent said about itself, in records only: it folds to
     /// nothing.
@@ -1339,6 +1348,14 @@ impl Compaction {
     }
 }
 
+/// How a name finds a task ([`Task::called`]). What one is called now comes
+/// before what another used to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Called {
+    Before,
+    Now,
+}
+
 impl Task {
     /// The task its creation describes, reading its source from the
     /// brain's state. A fresh task starts with no context; any other
@@ -1351,6 +1368,8 @@ impl Task {
     ) -> Result<Task, Rejected> {
         let mut pending = Vec::new();
         let mut max_actions = Vec::new();
+        let mut formerly = Vec::new();
+        let mut named_by_max = false;
         let mut tuning = created.tuning.clone();
         let (role, workdir, life) = match &created.origin {
             Origin::Fresh {
@@ -1374,6 +1393,12 @@ impl Task {
                 if resume {
                     pending = source.pending.clone();
                     max_actions = source.max_actions.clone();
+                    formerly = source.formerly.clone();
+                    if source.name == created.name {
+                        named_by_max = source.named_by_max;
+                    } else {
+                        formerly.push(source.name.clone());
+                    }
                 }
                 let life = Life::Live(Live::new(context.continued()));
                 (source.role, source.workdir.clone(), life)
@@ -1382,6 +1407,8 @@ impl Task {
         Ok(Task {
             id,
             name: created.name.clone(),
+            formerly,
+            named_by_max,
             role,
             workdir,
             moving: None,
@@ -1400,6 +1427,22 @@ impl Task {
             look: None,
             life,
         })
+    }
+
+    /// Whether `name` is what it is called, or was.
+    pub fn called(&self, name: &str) -> Option<Called> {
+        if self.name == name {
+            return Some(Called::Now);
+        }
+        (self.formerly.iter().any(|n| n == name)).then_some(Called::Before)
+    }
+
+    fn rename(&mut self, name: &str, by: &Author) {
+        if self.name != name {
+            let before = std::mem::replace(&mut self.name, name.to_owned());
+            self.formerly.push(before);
+        }
+        self.named_by_max = *by == Author::Max;
     }
 
     /// Its live part, once it has started and until it is done.
@@ -1504,7 +1547,7 @@ impl Task {
             return self.after_done(record);
         }
         match &record.fact {
-            Fact::Task(id, event) if *id == self.id => self.event(event, at, world),
+            Fact::Task(id, event) if *id == self.id => self.event(event, &record.by, at, world),
             Fact::ModelCall(id, event) => self.model_call(*id, event, at, world),
             Fact::Call(id, event) => self.call(*id, event, at, world),
             Fact::Delivery(delivery) if delivery.to == self.id => {
@@ -1526,7 +1569,7 @@ impl Task {
     fn after_done(&mut self, record: &Stated) -> Result<(), Rejected> {
         match &record.fact {
             Fact::Task(id, TaskEvent::Renamed(name)) if *id == self.id => {
-                self.name = name.clone();
+                self.rename(name, &record.by);
                 Ok(())
             }
             // A finished chat is still the top of the area its resumes and
@@ -1554,7 +1597,13 @@ impl Task {
         }
     }
 
-    fn event(&mut self, event: &TaskEvent, at: Timestamp, world: &State) -> Result<(), Rejected> {
+    fn event(
+        &mut self,
+        event: &TaskEvent,
+        by: &Author,
+        at: Timestamp,
+        world: &State,
+    ) -> Result<(), Rejected> {
         match event {
             TaskEvent::Created(_) => return Err(Rejected::Exists),
             TaskEvent::ModeSet(mode) => {
@@ -1585,7 +1634,7 @@ impl Task {
                     }
                 }
             }
-            TaskEvent::Renamed(name) => self.name = name.clone(),
+            TaskEvent::Renamed(name) => self.rename(name, by),
             TaskEvent::Described {} => {}
             TaskEvent::Looked(look) => self.look = Some(look.clone()),
             TaskEvent::Tuned(tuning) => self.tuning = tuning.clone(),

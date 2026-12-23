@@ -30,6 +30,7 @@ The set agreed with Max on 22 Dec 2026. Vision S4 says what a role is; this says
 | `stop`, `pass`, `message` | As they are |
 | `web_search` | As it is (the provider's) |
 | `present`, `done`, `abandon` | As they are, for an agent that talks with Max |
+| `settings` | Sets what is the agent's own to set: the name of its chat with Max |
 
 The compact tools belong to the compaction design. A role still gets tool sets, and files and the shell are separate sets, so a role can work on files, and run programs, without a shell.
 
@@ -44,6 +45,8 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 **A time limit ends the waiting, not the command,** when an agent waits on it: `bash` answers with what was printed so far and the command runs on in the background, for the agent to `wait` for or `stop`. The calls written after it that would have waited for it move there too. Where nobody is there to decide, the limit stops the command: in a program, whose call throws, and in the background, where the agent gave the limit on purpose. `crates/program/src/limit.rs` has how.
 
 **`chat` in `spawn`** opens a chat with Max, always in the background. It is in the definition only for an agent that already talks with him: for any other it doesn't exist, rather than being refused. Overloading a start tool once made agents resume by accident, so a fresh model tries the bare definition before it lands; if it gets `resume` wrong, `resume` becomes its own tool.
+
+**`settings`** is one tool for whatever an agent may set about itself, not a `rename`, so another property costs a line of its definition rather than a tool. The name is the agent's to give because it is the one that knows what the work is, and it names the chat beside its first calls, with no request of its own ("rather than doing a separate title agent or whatever OpenCode does, I think just have the agent name itself", 23 Dec 2026). A name Max typed is his: the agent changes it only when he asks, naming his words as `done` does, and only the refusal mentions that. A fork holds the tool with its context and is refused, since its name is what its starter knows it by. Whatever a chat was called before still finds it.
 
 **Citing a call:** a report cites `[call:…]`, in brackets, and that call's real output goes to whoever reads the report. Without the brackets a label only names the call: a fresh agent's passing mentions brought 16 KiB nobody wanted. To bring an earlier call's output across a compaction, an agent `read`s `call:…` beside the compaction, like anything else it wants to open with.
 

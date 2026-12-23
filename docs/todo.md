@@ -99,7 +99,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **Browser limb.** A tab doesn't survive a limb that crashes (it does one that moves onto a new build), and a browser it launched is left running with no limb (a tab in one a machine keeps goes with the limb); no downloads or live output; a child can't use a tab passed to its parent.
 - **MCP client and plugins.** No runtime for either.
 - **`AGENTS.md` above the working directory.** A context gets only its own directory's; his OpenCode fork reads up to the git superproject's root ([opencode-fork.md](opencode-fork.md)).
-- **Tools on an agent's own chat and environment,** such as its chat's title and items on the graph. Until they exist, "we shouldn't also be mentioning them yet."
+- **Tools on an agent's own environment,** such as items on the graph. Until they exist, "we shouldn't also be mentioning them yet."
 
 ## Replicas and versions (S5)
 
@@ -141,7 +141,6 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **A text CRDT for drafts** edited on two devices; today a conflict opens a second draft.
 - **The attach button** needs a real design.
 - **Notifications on a closed app** (Web Push): "Nah, dw about push notifications on android - but a good feature for later!!"
-- **A chat's name is its own words, not a title:** the first clause of its mandate no other chat is named after (`nameFrom` in `newchat.js`, `name_from` in `brain/examples/device/mod.rs`). Max expected a title generator: "I guess we just didn't make that yet."
 - **Dictation that follows its chat.** Dictation goes into the box of the chat it started in; Max wants it to carry on into that chat while he browses elsewhere: "slightly complicated, so I'd leave it out of this deployment", and "it needs a design pass. It needs to be seen how this interacts with many other features of the harness". Today the mic, the sample and the log's blob share one dictation (`dictate` in `compose.js`).
 - **Map lines that run along each other.** Max: "some lines are going parallel and overlapping with each other. That is a problem separate to the erase." Where many ports crowd a small dot their tapers overlap in the last row before it, and two lines can cross at a few degrees. A crossing under 30° gets no gap (`STEEP`, `layout.js`), so the line over simply covers the one under; the layout should avoid it.
 - **The work view keeps the underview overview's look.** Max is moving his work from the underview overview page to the harness, and on 2 Dec said the overview's style is "really good... we haven't managed to keep that in the new harness design. A lot of the new harness is like kind of worse. For example, the gold styling, we did a really good job of that, but we haven't done that in the harness yet." He also said the harness "does things like areas better, because it doesn't actually do areas, it just does the graph." So the work view takes the overview's styling (the underview repo's `design/overview/`) and keeps the map's graph where the overview has areas.

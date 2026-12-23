@@ -1859,8 +1859,12 @@ waited on nothing: answer, then {}",
         } else if call.tool == meta::STOP || call.tool == meta::PASS {
             self.hand(&call.tool, &parent, &input, &mut batch)
                 .map(|said| words(&said))
-        } else if call.tool == max::DONE || call.tool == max::ABANDON {
-            match max::end(self.state(), &parent, &call.tool, &input) {
+        } else if [max::SETTINGS, max::DONE, max::ABANDON].contains(&call.tool.as_str()) {
+            let asked = match call.tool == max::SETTINGS {
+                true => max::settings(self.state(), &parent, &input),
+                false => max::end(self.state(), &parent, &call.tool, &input),
+            };
+            match asked {
                 // After its settlement, so an abandon stopping the round
                 // finds this call settled.
                 Ok((event, said)) => {
@@ -2043,7 +2047,7 @@ you as a message when it settles. {finish}"
             .iter()
             .map(|label| meta::quoted(state, parent, label))
             .collect::<Result<Vec<_>, String>>()?;
-        for member in spawn.members {
+        for mut member in spawn.members {
             // A resume's own quotes.
             let mut own = Vec::new();
             let origin = match member.how {
@@ -2051,16 +2055,19 @@ you as a message when it settles. {finish}"
                 How::Resume { agent, ref quotes } => {
                     let from = state
                         .tasks()
-                        .filter(|t| state.owner(t.id) == Some(parent.id) && t.name == agent)
+                        .filter(|t| state.owner(t.id) == Some(parent.id))
+                        .filter_map(|t| Some((t.called(&agent)?, t)))
                         // The latest: the one its newest scope holds.
-                        .max_by_key(|t| match t.scope {
-                            Scope::Spawn(call) => state.call(call).map(|c| c.made.seq),
-                            Scope::Max => None,
+                        .max_by_key(|(called, t)| match t.scope {
+                            Scope::Spawn(call) => (*called, state.call(call).map(|c| c.made.seq)),
+                            Scope::Max => (*called, None),
                         })
+                        .map(|(_, t)| t)
                         .ok_or(format!("you started no agent named `{agent}`"))?;
                     own = (quotes.iter())
                         .map(|label| meta::quoted(state, parent, label))
                         .collect::<Result<Vec<_>, String>>()?;
+                    member.name.clone_from(&from.name);
                     Origin::Resume { from: from.id }
                 }
                 How::Fresh { role, dir } => {
@@ -2168,10 +2175,13 @@ you as a message when it settles. {finish}"
     /// them.
     fn settle_scope(&mut self, id: CallId) {
         let mut observes = Vec::new();
+        let input = self.state().call(id).expect("a spawn to settle").call.input;
+        let mut names = meta::names(&self.value(input)).into_iter();
         let results: Vec<(String, Vec<String>)> = self
             .state()
             .members(Scope::Spawn(id))
             .map(|t| {
+                let name = names.next().unwrap_or_else(|| t.name.clone());
                 let mut said = match t.outcome() {
                     Some(TaskOutcome::Result { entry }) => {
                         let report = self.visible(*entry);
@@ -2235,7 +2245,10 @@ you as a message when it settles. {finish}"
                     &t.name,
                     &t.unread_landed(),
                 ));
-                (t.name.clone(), said)
+                if let Some(now) = meta::now_called(t, &name) {
+                    said.insert(0, render::text(&format!("[harness] {now}")));
+                }
+                (name, said)
             })
             .collect();
         let model = meta::result(&results);

@@ -924,7 +924,7 @@ pub(crate) fn asked(state: &State, values: Values, whose: &str, call: CallId) ->
 /// every tool's but the meta tools that only manage the agent's own work.
 fn labelled(tool: &str) -> bool {
     use crate::meta::*;
-    !compacts(tool) && ![ATTACH, BACKGROUND, STOP, PASS].contains(&tool)
+    !compacts(tool) && ![ATTACH, BACKGROUND, STOP, PASS, crate::max::SETTINGS].contains(&tool)
 }
 
 /// A call's label as the last block of its result, if it has one.
@@ -1376,11 +1376,14 @@ pub(crate) fn told(state: &State, local: Local, delivered: &Delivered, when: &st
     let Some((from, kin)) = state.teller(delivered) else {
         return format!("[harness] An agent wrote this{on}{when}:");
     };
-    let name = state.task(from).map_or("an agent", |t| t.name.as_str());
-    let relation = match kin {
-        Kin::Owner => "which started you",
-        Kin::Member => "which you started",
-        Kin::Peer => "another of Max's chats",
+    let from = state.task(from);
+    let name = from.map_or("an agent", |t| t.name.as_str());
+    let first = from.and_then(|t| t.formerly.first());
+    let relation = match (kin, first) {
+        (Kin::Owner, _) => "which started you".to_owned(),
+        (Kin::Member, Some(first)) if first != name => format!("which you started as `{first}`"),
+        (Kin::Member, _) => "which you started".to_owned(),
+        (Kin::Peer, _) => "another of Max's chats".to_owned(),
     };
     format!("[harness] `{name}`, {relation}, wrote this{on}{when}:")
 }

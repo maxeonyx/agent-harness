@@ -28,6 +28,7 @@ use harness_core::value::Bytes;
 use harness_core::words::{Place, Saying};
 use serde_json::{Value, json};
 
+use crate::meta;
 use crate::open::opener;
 use crate::render::{blocks, label, text};
 
@@ -420,18 +421,23 @@ pub fn context(state: &State, read: Read, local: Local, input: &[u8]) -> Result<
         }
         _ => {
             let mut named: Vec<_> = (state.tasks())
-                .filter(|t| t.name == at)
-                .filter_map(|t| Some((t, t.head()?)))
+                .filter_map(|t| Some((t.called(at)?, t, t.head()?)))
                 .collect();
-            named.sort_by_key(|(t, _)| t.created.seq.n);
-            let (newest, head) = named.pop().ok_or(format!(
+            named.sort_by_key(|(called, t, _)| (*called, t.created.seq.n));
+            let (_, newest, head) = named.pop().ok_or(format!(
                 "no chat is named `{at}`, and it is no task's or entry's id"
             ))?;
+            if let Some(now) = meta::now_called(newest, at) {
+                others = format!(" {now}");
+            }
             if !named.is_empty() {
                 let ids: Vec<String> = (named.iter().rev().take(LIMIT))
-                    .map(|(t, _)| t.id.to_string())
+                    .map(|(_, t, _)| t.id.to_string())
                     .collect();
-                others = format!(" The newest of that name; the others: {}.", ids.join(", "));
+                others.push_str(&format!(
+                    " The newest of that name; the others: {}.",
+                    ids.join(", ")
+                ));
             }
             (newest.id, head)
         }

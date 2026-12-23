@@ -19,11 +19,12 @@ use harness_core::id::{CallId, DeliveryId, TaskId, Timestamp, ValueId};
 use harness_core::message::Kin;
 use harness_core::role::Binding;
 use harness_core::state::State;
-use harness_core::task::{Origin, Task};
+use harness_core::task::{Mode, Origin, Task};
 
 use crate::filter;
 use crate::history::{self, Local};
 use crate::kept;
+use crate::max;
 use crate::meta;
 use crate::open;
 use crate::page;
@@ -358,6 +359,16 @@ Your instructions show what you watch as it is now, with what you did before as 
         end.push(format!(
             "Still running in the background, yours to `stop` or `pass`: {running}."
         ));
+    }
+    if task.mode == Mode::UserFacing && carry.binding.limb(max::SETTINGS).is_some() {
+        end.push(match task.named_by_max {
+            true => format!("Max named this chat `{}`.", task.name),
+            false => format!(
+                "This chat is called `{}`: if that doesn't say what the work is, rename it with `{}`.",
+                task.name,
+                max::SETTINGS
+            ),
+        });
     }
     end.extend(kept::dropped(state, values, task));
     if carry.binding.limb(history::CONTEXT).is_some() {

@@ -38,7 +38,7 @@ use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::role::{Effort, Role, UnknownEffort};
 use harness_core::state::State;
 pub use harness_core::task::SPAWN;
-use harness_core::task::{OPEN_CHAT, Outcome, Phase, Scope, Task};
+use harness_core::task::{Called, OPEN_CHAT, Outcome, Phase, Scope, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
@@ -874,15 +874,12 @@ pub fn owned(state: &State, owner: &Task, input: &[u8]) -> Result<(CallId, Strin
 /// Why nothing of `owner`'s that runs in the background goes by `name`, and
 /// what does run.
 fn not_running(state: &State, owner: &Task, name: &str) -> String {
-    let spawned = |t: &&Task| {
-        matches!(t.scope, Scope::Spawn(c) if owner.background.contains(&c))
-            && t.name == name
-            && !t.is_done()
-    };
-    let what = match (
-        settled(state, owner, name),
-        state.tasks().find(spawned).map(|t| t.scope),
-    ) {
+    let spawned = (state.tasks())
+        .filter(|t| matches!(t.scope, Scope::Spawn(c) if owner.background.contains(&c)))
+        .filter(|t| !t.is_done())
+        .filter_map(|t| Some((t.called(name)?, t.scope)))
+        .max_by_key(|(called, _)| *called);
+    let what = match (settled(state, owner, name), spawned.map(|(_, scope)| scope)) {
         (_, Some(Scope::Spawn(call))) => format!(
             "`{name}` is an agent that {} started: `{STOP}` that to stop all it started, or `message` `{name}`",
             background_name(state, call)
@@ -1054,10 +1051,26 @@ pub struct Telling {
     pub said: String,
 }
 
+/// How `to`, a name or a task id, finds `task`.
+fn finds(task: &Task, to: &str) -> Option<Called> {
+    match task.id.to_string() == to {
+        true => Some(Called::Now),
+        false => task.called(to),
+    }
+}
+
+/// What an agent that knows `task` by `name` is told first, if it is called
+/// something else now.
+pub fn now_called(task: &Task, name: &str) -> Option<String> {
+    (task.called(name) == Some(Called::Before))
+        .then(|| format!("`{name}` is called `{}` now.", task.name))
+}
+
 /// What a `message` by `from` asks for. Its `to` names one of `from`'s kin
 /// ([`Kin`]): `owner`, or a name or task id among them, a live one before
-/// one that has finished. A name that matches no kin fails saying who can
-/// be reached; one that matches several live ones lists their ids.
+/// one that has finished, then one called that now before one that was. A
+/// name that matches no kin fails saying who can be reached; one that
+/// matches several live ones lists their ids.
 pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, String> {
     let value: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let to = value["to"]
@@ -1082,18 +1095,27 @@ pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, Stri
     let kin: Vec<(&Task, Kin)> = (state.tasks())
         .filter_map(|t| Some((t, state.kin(from.id, t.id)?)))
         .collect();
-    let named: Vec<&Task> = (kin.iter())
-        .filter(|(t, k)| match to {
-            "owner" => *k == Kin::Owner,
-            _ => t.name == to || t.id.to_string() == to,
+    let named: Vec<(bool, Called, &Task)> = (kin.iter())
+        .filter_map(|(t, k)| {
+            let called = match to {
+                "owner" => (*k == Kin::Owner).then_some(Called::Now),
+                _ => finds(t, to),
+            };
+            Some((!t.is_done(), called?, *t))
         })
-        .map(|(t, _)| *t)
         .collect();
-    let live: Vec<&Task> = named.iter().copied().filter(|t| !t.is_done()).collect();
-    let recipient = match (live.as_slice(), named.last()) {
+    let best = named.iter().map(|(live, called, _)| (*live, *called)).max();
+    let named: Vec<&Task> = (named.iter())
+        .filter(|(live, called, _)| Some((*live, *called)) == best)
+        .map(|(_, _, t)| *t)
+        .collect();
+    let first = |t: &Task| now_called(t, to).map_or(String::new(), |now| format!("{now} "));
+    let recipient = match (named.as_slice(), named.last()) {
+        (_, Some(done)) if done.is_done() => {
+            return Err(format!("{}{}", first(done), finished(state, from, done)));
+        }
         ([one], _) => *one,
-        ([], Some(done)) => return Err(finished(state, from, done)),
-        ([], None) => return Err(unreachable(state, from, to, &kin)),
+        ([], _) => return Err(unreachable(state, from, to, &kin)),
         (many, _) => {
             let ids: Vec<String> = many.iter().map(|t| format!("`{}`", t.id)).collect();
             return Err(format!(
@@ -1113,7 +1135,7 @@ pub fn message(state: &State, from: &Task, input: &[u8]) -> Result<Telling, Stri
         to: recipient.id,
         words: words.to_owned(),
         quotes,
-        said: delivered(state, recipient),
+        said: format!("{}{}", first(recipient), delivered(state, recipient)),
     })
 }
 
@@ -1168,8 +1190,10 @@ fn finished(state: &State, from: &Task, done: &Task) -> String {
 /// who can pass it on, or whom it can reach.
 fn unreachable(state: &State, from: &Task, to: &str, kin: &[(&Task, Kin)]) -> String {
     let known = (state.tasks())
-        .filter(|t| t.id != from.id && (t.name == to || t.id.to_string() == to))
-        .max_by_key(|t| (!t.is_done(), t.created.at));
+        .filter(|t| t.id != from.id)
+        .filter_map(|t| Some((finds(t, to)?, t)))
+        .max_by_key(|(called, t)| (!t.is_done(), *called, t.created.at))
+        .map(|(_, t)| t);
     let why = match known {
         None => format!("No agent is named `{to}`."),
         Some(known) => {
@@ -1569,10 +1593,11 @@ pub(crate) fn string(value: &Value, key: &str) -> Result<Option<String>, String>
     }
 }
 
-/// The member names a spawn's input gives, for the neutral answer a fork
-/// sees: read from any input it was given, as the call was made, in
-/// today's shape or the one list of `tasks` that records from before it hold.
-pub(crate) fn names(input: &[u8]) -> Vec<String> {
+/// The names a spawn's input gives its members, in the order it creates
+/// them, for its result and for the neutral answer a fork sees: read from
+/// any input it was given, as the call was made, in today's shape or the
+/// one list of `tasks` that records from before it hold.
+pub fn names(input: &[u8]) -> Vec<String> {
     let Ok(value) = serde_json::from_slice::<Value>(input) else {
         return Vec::new();
     };
@@ -1593,8 +1618,8 @@ pub(crate) fn names(input: &[u8]) -> Vec<String> {
     names
 }
 
-/// A scope's result: each member's outcome under its name, as a tool
-/// result's content.
+/// A scope's result: each member's outcome under the name its spawn gave
+/// it, as a tool result's content.
 pub fn result(members: &[(String, Vec<String>)]) -> Bytes {
     let body: Vec<String> = members
         .iter()
