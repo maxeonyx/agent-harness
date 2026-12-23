@@ -108,7 +108,7 @@ export function closeLog(all = true) {
 // or a context a compaction replaced); `only(i)`, the part of entry `i` it
 // draws. A page is `{ of, from, to, before, entries, chunks }`, a gap
 // `{ of, from, to, px, el }`.
-const NEAR = 2, FAR = 4, PAGE = 40, GUESS = 120;
+const NEAR = 2, FAR = 4, PAGE = 40, FIRST = 12, GUESS = 120;
 const starts = (e, i) => i === 0 || e.role === "assistant";
 
 // Entries of the context ending at `head` as the query `q` names them
@@ -128,9 +128,11 @@ const pageOf = (of, got, from, to) => ({
 });
 
 // The chat's own context, opened at its tail: a gap for what comes before
-// the tail's first whole turn, then the tail, which follows the chat.
+// the tail's first whole turn, then the tail, which follows the chat. The
+// tail is short, FIRST entries, so his chat is there to read soonest; what is
+// near above it is read next (`fill`).
 async function openLive(s, t, head) {
-  const got = await readRange(s, head, `limit=${PAGE}`);
+  const got = await readRange(s, head, `limit=${FIRST}`);
   if (s.held) await s.held;
   if (!got || logState !== s) return !!got;
   const of = { head, lo: 0, hi: got.length, end: null, d: s, only: () => undefined, parts: [] };
