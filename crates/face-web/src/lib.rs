@@ -221,7 +221,6 @@ use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
 use harness_face_tab::{FaceKey, FaceRow};
 use harness_program::history;
-use harness_provider::image;
 use harness_substrate::Standing;
 use imbl::OrdMap;
 use serde::de::IgnoredAny;
@@ -1238,12 +1237,12 @@ fn reference(id: ValueId, bytes: Option<&[u8]>) -> Value {
 /// The `n`th image at any depth of `blocks`, content blocks.
 fn nth_image(stream: &mut impl Write, mut blocks: Value, n: usize) -> io::Result<()> {
     let (mut i, mut found) = (0, None);
-    image::each_image(&mut blocks, &mut |source| {
+    harness_picture::each_image(&mut blocks, &mut |source| {
         if i == n {
             let kind = source["media_type"]
                 .as_str()
                 .filter(|k| k.starts_with("image/"));
-            found = image::decoded(source)
+            found = harness_picture::decoded(source)
                 .map(|bytes| (kind.unwrap_or("application/octet-stream").to_owned(), bytes));
         }
         i += 1;
@@ -1288,9 +1287,9 @@ fn by_reference(at: &str, content: Vec<u8>) -> String {
         return String::from_utf8_lossy(&content).into_owned();
     };
     let mut n = 0;
-    image::each_image(&mut blocks, &mut |source| {
-        if let Some(bytes) = image::decoded(source) {
-            if let Some((width, height)) = image::dimensions(&bytes) {
+    harness_picture::each_image(&mut blocks, &mut |source| {
+        if let Some(bytes) = harness_picture::decoded(source) {
+            if let Some((width, height)) = harness_picture::dimensions(&bytes) {
                 source["width"] = width.into();
                 source["height"] = height.into();
             }

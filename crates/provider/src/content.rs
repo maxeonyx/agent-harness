@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::image::fit;
+use harness_picture::fit;
 
 /// What [`acceptable`] made of each content, or `None` for one sent as it is:
 /// a content is judged once, not on every request that holds it. Scaling one

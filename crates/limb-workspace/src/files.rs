@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use harness_core::call::{Call, Caller, Outcome, Output};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, Digest, ValueId};
@@ -70,10 +72,6 @@ pub(crate) const READ_BUDGET: usize = 64 * 1024;
 /// Lines a failed edit's look starts before its `old`, in a file too
 /// large to show whole.
 const LEAD: usize = 20;
-
-/// The largest image `read` shows: the provider's limit on an image, as
-/// base64, is 5 MB.
-const IMAGE_BUDGET: usize = 3 * 1024 * 1024;
 
 /// The largest file the tools take, since each holds the whole of it.
 const FILE_LIMIT: u64 = 256 << 20;
@@ -277,18 +275,8 @@ impl Inner {
         }
         let bytes = contents(&place.path).map_err(|e| format!("cannot read {shown}: {e}"))?;
         let observes = self.observations(&place.name, Version::Is(Digest::of(&bytes)));
-        if let Some(media) = image(&bytes) {
-            if bytes.len() > IMAGE_BUDGET {
-                return Err(format!(
-                    "{shown} is a {} KiB image; an image is shown only up to {} KiB. Scale it down first.",
-                    bytes.len() / 1024,
-                    IMAGE_BUDGET / 1024
-                ));
-            }
-            let blocks = serde_json::json!([{
-                "type": "image",
-                "source": { "type": "base64", "media_type": media, "data": base64(&bytes) },
-            }]);
+        if harness_picture::is(&bytes) {
+            let blocks = picture(bytes).map_err(|why| format!("cannot show {shown}: {why}"))?;
             return Ok(Outcome::Completed(Output {
                 model: report.value(blocks.to_string().into_bytes()),
                 full: None,
@@ -517,7 +505,7 @@ impl Inner {
         let kept = self.outputs.keep(call, &whole);
         let said = match kept {
             Ok(path) => format!(
-                "[cut to fit; the whole output is in {}: `read` it, or search it with `bash`]\n",
+                "[cut to fit; the whole output is in {}, to `read` or to search with `bash`. A file you want whole, `read` itself]\n",
                 path.display()
             ),
             Err(e) => format!("[cut to fit; the whole output could not be kept: {e}]\n"),
@@ -757,32 +745,30 @@ fn budgeted<'a>(lines: impl Iterator<Item = &'a str>, first: usize, numbered: bo
     text
 }
 
-/// The media type of an image the provider can be shown, by its first bytes.
-fn image(bytes: &[u8]) -> Option<&'static str> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
-        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
-        _ if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => Some("image/webp"),
-        _ => None,
+/// The image `bytes` are, as content blocks for a model: itself, and its
+/// size where it is seen smaller than it is. It is recorded as it was unless
+/// that is too large, since Max can be shown it too.
+fn picture(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+    let fitted = harness_picture::fitted(&bytes)?;
+    let bytes = match fitted.smaller {
+        Some(smaller) if bytes.len() > harness_picture::MAX_BYTES => smaller,
+        _ => bytes,
+    };
+    let mut blocks = vec![serde_json::json!({
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": fitted.media_type,
+            "data": STANDARD.encode(bytes),
+        },
+    })];
+    let (was, seen) = (fitted.was, fitted.seen);
+    if was != seen {
+        let said = format!(
+            "[{} × {} pixels, shown to you at {} × {}: to see part of it at full size, crop the file and `read` that]",
+            was.0, was.1, seen.0, seen.1
+        );
+        blocks.insert(0, serde_json::json!({ "type": "text", "text": said }));
     }
-}
-
-/// Standard base64, padded.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
-        for i in 0..4 {
-            out.push(match i <= chunk.len() {
-                true => ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char,
-                false => '=',
-            });
-        }
-    }
-    out
+    Ok(blocks.into())
 }

@@ -10,6 +10,7 @@ harness-body = { path = "../body" }
 harness-core = { path = "../core" }
 harness-face-tab = { path = "../face-tab" }
 harness-substrate = { path = "../substrate" }
+harness-picture = { path = "../picture" }
 harness-provider = { path = "../provider" }
 harness-program = { path = "../program" }
 imbl = { version = "7.1", features = ["serde"] }

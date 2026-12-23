@@ -557,6 +557,7 @@ dependencies = [
  "harness-body",
  "harness-core",
  "harness-face-tab",
+ "harness-picture",
  "harness-program",
  "harness-provider",
  "harness-substrate",
@@ -682,10 +683,12 @@ dependencies = [
 name = "harness-limb-workspace"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "harness-confined",
  "harness-core",
  "harness-limb",
  "harness-pdf",
+ "harness-picture",
  "harness-program",
  "harness-runtime",
  "harness-substrate",
@@ -707,6 +710,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-picture"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "harness-program"
 version = "0.0.0"
 dependencies = [
@@ -723,6 +735,7 @@ dependencies = [
  "base64",
  "harness-core",
  "harness-http",
+ "harness-picture",
  "harness-runtime",
  "image",
  "ring",

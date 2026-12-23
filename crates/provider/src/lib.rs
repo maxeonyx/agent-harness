@@ -72,7 +72,6 @@
 mod client;
 mod content;
 pub mod contract;
-pub mod image;
 mod login;
 mod offered;
 pub mod request;

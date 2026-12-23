@@ -8,7 +8,7 @@
 use serde_json::Value;
 
 use crate::content::blank;
-use crate::image::{each_image, fit};
+use harness_picture::{each_image, fit};
 
 /// The blocks the provider refuses a `cache_control` on: "messages.N.
 /// content.M.thinking.cache_control: Extra inputs are not permitted", which
