@@ -4,6 +4,7 @@
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -1196,16 +1197,7 @@ impl Brain {
             .into_iter()
             .map(|(id, entry)| (id, entry.clone()))
             .collect();
-        let mut named = vec![call.params];
-        named.extend(call.appends.iter().map(|m| m.content));
-        for (_, entry) in &base {
-            match entry {
-                Entry::Root(root) => named.extend([root.system, root.tools]),
-                Entry::Message { message, .. } => named.push(message.content),
-            }
-        }
-        let bytes: HashMap<ValueId, Vec<u8>> =
-            named.into_iter().map(|v| (v, self.value(v))).collect();
+        let db = self.decider.storage().path().to_owned();
         let cancel = Cancel::new();
         let client = self.client.clone();
         let events = self.events.clone();
@@ -1213,21 +1205,27 @@ impl Brain {
         let stop = cancel.clone();
         let thread = thread::spawn(move || {
             let base: Vec<(EntryId, &Entry)> = base.iter().map(|(id, e)| (*id, e)).collect();
-            let finished = client.send(
-                &call,
-                &base,
-                |id| bytes.get(&id).cloned(),
-                &stop,
-                |progress| match progress {
-                    Progress::FirstByte => {
-                        let _ = events.send(Event::FirstByte(request));
-                    }
-                    Progress::Text(chunk) => feed.push(Live::Model {
-                        call: request,
-                        chunk,
-                    }),
-                },
-            );
+            // It reads the whole context, megabytes of it with a few images.
+            let send = |store: Store| {
+                client.send(
+                    &call,
+                    &base,
+                    |id| store.value(id).ok().flatten(),
+                    &stop,
+                    |progress| match progress {
+                        Progress::FirstByte => {
+                            let _ = events.send(Event::FirstByte(request));
+                        }
+                        Progress::Text(chunk) => feed.push(Live::Model {
+                            call: request,
+                            chunk,
+                        }),
+                    },
+                )
+            };
+            let finished = Store::read(&db)
+                .map_err(|e| harness_provider::Error::Io(io::Error::other(e.to_string())))
+                .and_then(send);
             let _ = events.send(Event::Finished(request, finished));
         });
         self.requests.insert(request, (cancel, thread));
