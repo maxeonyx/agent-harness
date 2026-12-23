@@ -980,7 +980,7 @@ impl Brain {
                 Some((start, values)) => (Onto::Fresh(Box::new(start)), values),
             },
         };
-        let calls = round(task, Some(call));
+        let calls = round(self.state(), task, Some(call));
         let packed = Packed {
             why: carry::Why::Packed,
             by: Some(call),
@@ -1045,7 +1045,7 @@ impl Brain {
         let Some((start, values)) = self.restart(task.id) else {
             return;
         };
-        let calls = round(task, None);
+        let calls = round(self.state(), task, None);
         let packed = Packed {
             why,
             by: None,
@@ -2882,15 +2882,17 @@ struct Packed<'a> {
 }
 
 /// The results of a task's round that have not reached it, but `except`'s:
-/// what a compaction carries.
-fn round(task: &Task, except: Option<CallId>) -> Vec<CallId> {
-    task.pending
-        .iter()
+/// what a compaction carries, in the order the agent wrote them, whichever
+/// ended first.
+fn round(state: &State, task: &Task, except: Option<CallId>) -> Vec<CallId> {
+    let mut calls: Vec<CallId> = (task.pending.iter())
         .filter_map(|p| match *p {
             Input::Result(c) if Some(c) != except => Some(c),
             _ => None,
         })
-        .collect()
+        .collect();
+    calls.sort_by_key(|c| state.call(*c).map(|record| record.made.seq));
+    calls
 }
 
 /// The id of `limb`, stating it in `facts` if it is new or differs from
