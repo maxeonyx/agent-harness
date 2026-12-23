@@ -19,7 +19,7 @@
 //! `settings` changes what is the caller's own to set ([`crate::settings`]).
 //! `message` tells one of the caller's kin something, in the batch that
 //! settles it ([`harness_core::message::Message`]). `stop`
-//! abandons one of those calls, and `pass` hands one up the tree
+//! abandons one of those calls and answers with how it ended, and `pass` hands one up the tree
 //! ([`harness_core::call::Owner`]). Their effects (the members' `Created`
 //! facts) are appended in the same batch as the `Dispatched`, so a crash leaves both or
 //! neither, and a restart never spawns twice.
@@ -248,7 +248,7 @@ what it returns wakes you: `run` in the `background` with `await wait({ after: \
     });
     let stop = json!({
         "name": STOP,
-        "description": "Stop one of your running background calls. Its outcome still comes to you as a message.",
+        "description": "Stop one of your running background calls, and get how it ended, with the last of what it printed. If it is slow to stop, as an agent that tidies up first can be, that comes to you as a message instead.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -952,9 +952,10 @@ pub fn wait(state: &State, owner: &Task, input: &[u8], timed: bool) -> Result<Wa
     let (mut on, mut landed) = (Vec::new(), Vec::new());
     match &value["on"] {
         // Naming nothing is waiting on all of it: a wait for words alone
-        // while work runs would outlast the work.
-        Value::Null => on.clone_from(&owner.background),
-        Value::Array(names) if names.is_empty() => on.clone_from(&owner.background),
+        // while work runs would outlast the work. What is stopping is left
+        // to its `stop`, unless there is nothing else.
+        Value::Null => on = lasting(state, owner),
+        Value::Array(names) if names.is_empty() => on = lasting(state, owner),
         Value::Array(names) => {
             for n in names {
                 let n = n.as_str().ok_or("`on` must be a list of names")?;
@@ -995,6 +996,37 @@ pub fn wait(state: &State, owner: &Task, input: &[u8], timed: bool) -> Result<Wa
         said.push_str(&format!(" Still running: {}.", names(&on)));
     }
     Ok(Waiting::Holds(said))
+}
+
+/// The background work of `owner` that nobody is stopping, or all of it if
+/// it is all stopping.
+fn lasting(state: &State, owner: &Task) -> Vec<CallId> {
+    let stopping = |c: &CallId| state.call(*c).is_some_and(|r| r.abandoned);
+    let lasting: Vec<CallId> = (owner.background.iter().copied())
+        .filter(|c| !stopping(c))
+        .collect();
+    match lasting.is_empty() {
+        true => owner.background.clone(),
+        false => lasting,
+    }
+}
+
+/// How long a `stop` waits, in ms, for what it stops to end: a command ends
+/// within seconds, and an agent may take minutes to tidy up.
+pub const STOP_WAITS: i64 = 10_000;
+
+/// What a `stop` says of a call that has not ended yet.
+pub const STOPPING: &str =
+    "Still stopping: how it ended comes to you as a message, with no need to `wait` for it.";
+
+/// The output of the `stop` made as `call`: how what it stops ended, if it
+/// has.
+pub fn stopped(state: &State, values: Values, call: CallId) -> Bytes {
+    let (landed, _) = state.waited(call).unwrap_or_default();
+    match landed.first() {
+        Some(target) => blocks(&crate::render::activity(state, values, *target)),
+        None => blocks(&[text(STOPPING)]),
+    }
 }
 
 /// What a program's `wait` for `owner` waits for.
@@ -1292,7 +1324,7 @@ fn landed_names(state: &State, calls: &[CallId]) -> String {
 }
 
 /// How a background call is named to its owner: its name and its label.
-fn background_name(state: &State, call: CallId) -> String {
+pub(crate) fn background_name(state: &State, call: CallId) -> String {
     match state.call(call).map(|r| &r.call.caller) {
         Some(Caller::Background { name, .. }) => format!("`{name}` (`{}`)", call.label()),
         _ => format!("`{}`", call.label()),

@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use harness_core::build::{BuildId, FoldId, Launch, Launched};
-use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner};
+use harness_core::call::{Call, CallEvent, Caller, Outcome, Output, Owner, Until, Wait};
 use harness_core::context::{Entry, EntryId, Message, Note, Rendered, Role, Span};
 use harness_core::delivery::{Content, Delivery, Prompt};
 use harness_core::fact::{Batch, Fact, Refusal};
@@ -1464,7 +1464,8 @@ impl Brain {
     }
 
     /// Settle every `wait` whose time has come, its own or the harness's
-    /// ([`meta::unanswered`]). One that came while no
+    /// ([`meta::unanswered`]), and every `stop` that has waited its time
+    /// ([`meta::STOP_WAITS`]). One that came while no
     /// brain ran settles at the first look after.
     fn end_waits(&mut self) {
         let now = now();
@@ -1472,7 +1473,8 @@ impl Brain {
         let open = |id: &CallId| state.call(*id).is_some_and(|c| c.settled.is_none());
         self.due.retain(|id, _| open(id));
         let waits: Vec<(CallId, ValueId, Timestamp)> = (state.open_calls())
-            .filter(|(_, r)| r.call.tool == meta::WAIT && r.dispatched.is_some())
+            .filter(|(_, r)| [meta::WAIT, meta::STOP].contains(&r.call.tool.as_str()))
+            .filter(|(_, r)| r.dispatched.is_some())
             .filter(|(_, r)| r.limb.and_then(|l| state.resolve(l)) == Some(self.brain))
             .map(|(id, r)| (id, r.call.input, r.made.at))
             .collect();
@@ -1481,7 +1483,10 @@ impl Brain {
                 Some(due) => *due,
                 None => {
                     // Checked when it was dispatched.
-                    let ends = meta::wait_ends(&self.value(input), made).ok().flatten();
+                    let ends = match self.state().call(id).map(|c| c.call.tool.as_str()) {
+                        Some(meta::STOP) => Some(Timestamp(made.0 + meta::STOP_WAITS)),
+                        _ => meta::wait_ends(&self.value(input), made).ok().flatten(),
+                    };
                     let ends = ends.or_else(|| meta::unanswered(self.state(), id));
                     let due = ends.unwrap_or(Timestamp(i64::MAX));
                     self.due.insert(id, due);
@@ -1790,8 +1795,29 @@ waited on nothing: answer, then {}",
                 }));
                 words(&telling.said)
             })
-        } else if call.tool == meta::STOP || call.tool == meta::PASS {
-            self.hand(&call.tool, &parent, &input, &mut batch)
+        } else if call.tool == meta::STOP {
+            // Moved out of its round, as a wait can be (above), nothing
+            // reads what it would wait for.
+            let waits = matches!(call.caller, Caller::Agent { .. })
+                && (self.state().call(id)).is_some_and(|c| c.backgrounded.is_none());
+            match meta::owned(self.state(), &parent, &input) {
+                Ok((target, _)) => {
+                    batch.facts.push(Fact::Call(target, CallEvent::Abandon));
+                    if waits {
+                        let wait = Wait {
+                            on: vec![target],
+                            until: Until::Any,
+                            timed: true,
+                        };
+                        batch.facts.push(Fact::Call(id, CallEvent::Waits(wait)));
+                        return self.answer(id, batch);
+                    }
+                    Ok(words(meta::STOPPING))
+                }
+                Err(why) => Err(why),
+            }
+        } else if call.tool == meta::PASS {
+            self.hand(&parent, &input, &mut batch)
                 .map(|said| words(&said))
         } else if [SETTINGS, max::DONE, max::ABANDON].contains(&call.tool.as_str()) {
             let asked = match call.tool == SETTINGS {
@@ -1917,23 +1943,11 @@ you as a message when it settles. {finish}"
         }
     }
 
-    /// A `stop` or `pass` of one of `parent`'s running background calls:
-    /// its fact, appended to `batch`, and what the call says.
-    fn hand(
-        &self,
-        tool: &str,
-        parent: &Task,
-        input: &[u8],
-        batch: &mut Batch,
-    ) -> Result<String, String> {
+    /// A `pass` of one of `parent`'s running background calls: its fact,
+    /// appended to `batch`, and what the call says.
+    fn hand(&self, parent: &Task, input: &[u8], batch: &mut Batch) -> Result<String, String> {
         let state = self.state();
         let (target, why) = meta::owned(state, parent, input)?;
-        if tool == meta::STOP {
-            batch.facts.push(Fact::Call(target, CallEvent::Abandon));
-            return Ok(
-                "Stopping it: its outcome comes to you as a message, with no need to `wait` for it.".into(),
-            );
-        }
         if state.call(target).is_some_and(|c| c.routes.is_some()) {
             return Err(
                 "a running program calls with your tools, so it cannot be handed over: `wait` for it, or `stop` it"
@@ -2220,9 +2234,9 @@ you as a message when it settles. {finish}"
         });
     }
 
-    /// A wait is due to settle: with the results of what it waits on that
-    /// has landed, completed, or, if its task is stopping, interrupted. Its
-    /// own time has come when `timed`.
+    /// A wait, or a `stop`, is due to settle: with the results of what it
+    /// waits on that has landed, completed, or, for a wait whose task is
+    /// stopping, interrupted. Its own time has come when `timed`.
     fn settle_wait(&mut self, id: CallId, timed: bool) {
         let record = self.state().call(id).expect("a wait to settle");
         if let Caller::Program { task, .. } = record.call.caller {
@@ -2237,7 +2251,10 @@ you as a message when it settles. {finish}"
             self.append(batch);
             return;
         }
-        let waited = meta::waited(self.state(), &|v| self.value(v), id, timed);
+        let waited = match record.call.tool == meta::STOP {
+            true => Some((meta::stopped(self.state(), &|v| self.value(v), id), true)),
+            false => meta::waited(self.state(), &|v| self.value(v), id, timed),
+        };
         let Some((model, completed)) = waited else {
             return self.fail_call(id, "The harness lost what this wait was on.");
         };

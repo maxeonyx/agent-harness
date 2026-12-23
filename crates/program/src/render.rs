@@ -168,6 +168,13 @@ fn opened_with(state: &State, values: Values, task: &Task) -> Option<String> {
     Some(system[2]["text"].as_str()?.to_owned())
 }
 
+/// Whether a file's name says it is a picture.
+fn picture(name: &str) -> bool {
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
 /// What an agent is told when its role is no longer the one its context
 /// opened with: the paragraphs (a line each) that came and went, since
 /// nothing it can read holds them and its context can't be opened again.
@@ -649,10 +656,12 @@ are then.",
                 files.join(", ")
             )));
         }
-        // What comes with its content is shown below, not announced.
+        // What comes with its content is shown below, not announced; nor is a
+        // picture drawn again, which its reader looks at anew if it matters.
         let named = |gone: bool| {
             (names.iter())
                 .filter(|s| s.content.is_none() && (s.now == Version::Gone) == gone)
+                .filter(|s| gone || !picture(s.resource.name()))
                 .map(|s| page::name(&s.resource))
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -1220,6 +1229,9 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<Strin
         return vec![text("[harness] A call you made has settled.")];
     };
     let (content, _) = outcome_content(values, outcome);
+    if record.abandoned && ![meta::WAKE, meta::SPAWN].contains(&record.call.tool.as_str()) {
+        return vec![text(&stopped(state, values, call, outcome))];
+    }
     let said: Vec<_> = content
         .as_array()
         .into_iter()
@@ -1267,6 +1279,42 @@ pub(crate) fn activity(state: &State, values: Values, call: CallId) -> Vec<Strin
     let blocks = content.as_array().into_iter().flatten();
     told.extend(blocks.filter(|b| b["type"] != "text").map(Value::to_string));
     told
+}
+
+/// How much of what a stopped call printed its owner is shown: enough to see
+/// where it was.
+const LAST: usize = 2 << 10;
+
+/// How a call its owner stopped ended, with the last of what it printed.
+fn stopped(state: &State, values: Values, call: CallId, outcome: &Outcome) -> String {
+    let (blocks, ended) = match outcome {
+        Outcome::Interrupted { partial } => (
+            partial.as_ref().map(|o| values(o.model)),
+            "is stopped".to_owned(),
+        ),
+        _ => (
+            serde_json::to_vec(&outcome_content(values, outcome).0).ok(),
+            "had ended by itself".to_owned(),
+        ),
+    };
+    let blocks: Vec<Value> = (blocks.as_deref())
+        .and_then(|b| serde_json::from_slice(b).ok())
+        .unwrap_or_default();
+    let printed: Vec<&str> = blocks.iter().filter_map(|b| b["text"].as_str()).collect();
+    let printed = printed.join("\n");
+    let printed = printed.trim_end();
+    let printed = printed.strip_suffix("[interrupted]").unwrap_or(printed);
+    let last = &printed[printed.ceil_char_boundary(printed.len().saturating_sub(LAST))..];
+    let rest = match last.len() < printed.len() {
+        true => format!(" (`read` `{}` for all of it)", call.label()),
+        false => String::new(),
+    };
+    let last = match last.trim().is_empty() {
+        true => " It printed nothing.".to_owned(),
+        false => format!(" The last it printed{rest}:\n{last}"),
+    };
+    let name = meta::background_name(state, call);
+    format!("[harness] {name} {ended}.{last}")
 }
 
 /// A background call passed to `task`: whose it was, why, and that it is
