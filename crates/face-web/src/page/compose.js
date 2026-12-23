@@ -478,9 +478,9 @@ function finishedLine(t) {
 // ─── Model and effort ──────────────────────────────────────────────────────
 // The bottom edge of the box, at its right: the model and effort the chat's
 // next request runs at, each a section of its own. Choosing its role's
-// leaves it to the role. While its cache is warm, each other model says what
-// it costs: the whole context read again without the cache. Effort is not in
-// the cached prefix, so changing it costs nothing. A new chat's choice is
+// leaves it to the role. While its cache is warm, each other choice says what
+// it costs: the context read again without the cache, all of it for a model,
+// and all but its root for an effort. A new chat's choice is
 // kept with its draft and goes into the fact that starts it.
 export const modelName = (id) => view.models?.find((m) => m.id === id)?.name || id;
 function tuneOf(t) {
@@ -498,16 +498,16 @@ export function renderTune(t) {
   if (pill.dataset.key === key) return;
   pill.dataset.key = key;
   const cost = warm ? `rereads ${kTokens(warm)}` : "";
-  const pick = (list, chosen, name, field, cost = "") => {
+  const pick = (list, chosen, name, field) => {
     const b = el("button", "pick", name(chosen)); b.type = "button";
     b.onclick = () => menu(b, list.map((v) => ({ v, name: name(v), on: v === chosen, cost: v === chosen ? "" : cost })), (v) => retune(t, now, field, v));
     return b;
   };
   const models = view.models.map((m) => m.id);
   if (!models.includes(now.model)) models.push(now.model);
-  pill.title = warm ? `Changing the model reads the whole context again without the cache: ${kTokens(warm)} tokens` : "The model and effort its next request runs at";
+  pill.title = warm ? `Changing either reads the context again without the cache: ${kTokens(warm)} tokens` : "The model and effort its next request runs at";
   pill.replaceChildren(
-    pick(models, now.model, modelName, "model", cost),
+    pick(models, now.model, modelName, "model"),
     pick(view.efforts, now.effort, capital, "effort"),
   );
 }
