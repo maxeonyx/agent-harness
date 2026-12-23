@@ -33,9 +33,11 @@
 # dev/signals finds but the provider's own errors (an outage of its), more
 # than 5 defunct children, the disk over 85%, a failed unit of the harness's,
 # three failed probes in a row of the face (or 30 of the tunnel: a shorter
-# one is a network's blip), three failed presses in an hour, and this script's commands
-# writing to stderr (kept in uptime-probe.err until told). When the brain has
-# been down for 10 minutes, an engineer starts outside it instead.
+# one is a network's blip), three failed presses in an hour, this script's commands
+# writing to stderr (kept in uptime-probe.err until told), and dev/signals
+# failing twice in a row (once is a stall of the machine: signals.failed keeps
+# what it said). When the brain has been down for 10 minutes, an engineer
+# starts outside it instead.
 set -euo pipefail
 
 state=~/.local/state/agent-harness
@@ -96,13 +98,25 @@ probe() {
   fi
 }
 
+# How the errors in the file $1 start, on one line: a trace names its cause first.
+start() { head -n 8 "$1" | tr -s '[:space:]' ' '; }
+
 # Tells the harness's engineer (dev/tell) of what needs fixing: what the
 # brain's signals say, the outages in the log, the machine's own trouble and
 # this script's errors since the last time.
 signals() {
-  local report errs=$state/uptime-probe.err day
+  local report errs=$state/uptime-probe.err failed=$state/signals.failed day
   day=$(date +%F)
-  report=$(nice -n 19 "$here/signals" "$brain" --json) || { echo "dev/uptime-probe: dev/signals $brain failed" >&2; return 0; }
+  if ! report=$(nice -n 19 "$here/signals" "$brain" --json 2>"$failed.now"); then
+    if [ -e "$failed" ]; then
+      printf 'signals %s\tdev/signals %s failed twice in a row, so nothing it finds is told: %s\n' "$day" "$brain" "$(start "$failed.now")" |
+        "$here/tell" "$brain" dev/uptime-probe || true
+    fi
+    mv "$failed.now" "$failed"
+    return 0
+  fi
+  cat "$failed.now" >&2
+  rm -f "$failed" "$failed.now"
   {
     jq -r --arg day "$day" '
       (now * 1000 - 86400000) as $yesterday
@@ -125,7 +139,7 @@ signals() {
       $NF ~ /^press=fail/ { n++; last = $NF } END { if (n >= 3) print key "\tdictation failed " n " of the last hour'"'"'s 12 test presses, the last with " last }'
     if [ -s "$errs" ]; then
       printf 'stderr %s\tdev/uptime-probe'"'"'s own commands wrote to stderr: %s\n' \
-        "$(head -n 1 "$errs" | sed -E 's/[0-9]+/N/g')" "$(tail -n 3 "$errs" | tr '\n' ' ')"
+        "$(head -n 1 "$errs" | sed -E 's/[0-9]+/N/g')" "$(start "$errs")"
     fi
   } | "$here/tell" "$brain" dev/uptime-probe && : >"$errs" || true
 }
