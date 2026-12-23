@@ -486,17 +486,32 @@ fn yield_this_thread() {
     disk_priority(0, true);
 }
 
-/// Return to the OS the memory this process has freed. Opening frees
-/// hundreds of megabytes, between what the state keeps, and glibc returns
-/// by itself only what is free at the top of its heap, so without this the
-/// brain would hold it for as long as it runs.
+/// Return to the OS the memory this process frees, from now on. Opening
+/// frees hundreds of megabytes, and so do the contexts of the requests the
+/// agents make at once, all of it between what the state keeps. glibc left to
+/// itself returns little of either, so the brain would hold its busiest
+/// minute's memory for as long as it runs.
 fn give_memory_back() {
-    // SAFETY: malloc_trim takes an integer and touches only free memory.
-    unsafe { libc::malloc_trim(0) };
+    // glibc's own threshold to start with, which it raises for good, up to 32
+    // MiB, with each bigger block freed. Setting it holds it there, so big
+    // blocks go back as they are freed, and so does the end of each heap.
+    const MAPPED_FROM: libc::c_int = 128 << 10;
+    // SAFETY: mallopt takes two integers and sets how malloc behaves.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, MAPPED_FROM) };
+    // What is freed between smaller blocks goes back each minute: 16 ms for
+    // 100 MB on Max's state, 1 ms for none.
+    thread::spawn(|| {
+        loop {
+            thread::sleep(Duration::from_secs(60));
+            // SAFETY: malloc_trim takes an integer and touches only free memory.
+            unsafe { libc::malloc_trim(0) };
+        }
+    });
 }
 
 fn run() -> Result<(), Failed> {
     let taking = handover::take()?;
+    give_memory_back();
     let mut args = std::env::args().skip(1);
     let (mut db, mut port, mut roles, mut model) = (None, None, None, None);
     let (mut page, mut login, mut check, mut start) = (None, None, None, Start::Installed);
@@ -766,7 +781,6 @@ fn run() -> Result<(), Failed> {
             (decider, opening)
         }
     };
-    give_memory_back();
     if gating {
         yield_the_disk(false);
     }
