@@ -132,9 +132,9 @@ function plan(seed, ledger, dirs) {
   for (let i = 0; i < chats; i++) events.push({ at: i ? at() : 0, what: "chat", words: `Max ${s.token("X")}.\n${s.script(0, r.int(3, 6))}`, dir: r.pick(dirs) });
   for (let i = r.int(1, 5); i > 0; i--) events.push({ at: at(), what: "say", chat: r.int(0, chats - 1), words: `Max ${s.token("X")}.\n${r.chance(0.6) ? s.bash() + "\n" : ""}${s.script(0, r.int(0, 2))}` });
   for (let i = r.int(0, 3); i > 0; i--) events.push({ at: at(), what: r.pick(["interrupt", "halt", "pause", "stopcall", "stopcall", "unsend", "abandon"]), chat: r.int(0, chats - 1), for: r.int(500, 5000), of: r.int(0, 9) });
-  for (let i = r.int(1, 5); i > 0; i--) events.push({
+  for (let i = r.int(2, 9); i > 0; i--) events.push({
     at: at(), for: r.int(200, 6000), hard: r.chance(0.3), n: r.int(0, 9),
-    what: r.of([[4, "kill brain"], [4, "kill limb"], [2, "kill both"], [1, "power cut"], [2, "stop brain"], [1, "stop limb"], [2, "other build"], [1, "candidate"], [3, "cut link"], [2, "hang link"],
+    what: r.of([[4, "kill brain"], [4, "kill limb"], [2, "kill both"], [1, "power cut"], [2, "stop brain"], [1, "stop limb"], [2, "other build"], [1, "candidate"], [3, "cut link"], [2, "hang link"], [3, "lose limb"],
       [1, "freeze brain"], [1, "freeze limb"], [2, "sleep"], [1, "clock back"], [2, "full disk"], [2, "slow disk"]]),
   });
   events.sort((a, b) => a.at - b.at);
@@ -235,9 +235,15 @@ async function run(seed) {
   const chats = [], sent = [], paused = new Set();
   const does = {
     async chat(e) {
-      const got = await act("chat", "chat", e.dir, e.words);
-      note(`${e.i} chat: ${got}`);
-      const id = /^chat (\S+)/.exec(got)?.[1];
+      const title = e.words.split(".")[0];
+      let id;
+      // The brain may die as he sends it, before or after it has it.
+      while (!(id ??= (await tasks().catch(() => [])).find((t) => t.name === title)?.id)) {
+        const got = await act("chat", "chat", e.dir, e.words);
+        note(`${e.i} chat: ${got}`);
+        id = /^chat (\S+)/.exec(got)?.[1];
+        if (!id) { await sleep(500); await life; }
+      }
       if (id) { chats.push(id); sent.push({ chat: id, words: e.words }); }
     },
     async say(e) {
@@ -290,6 +296,19 @@ async function run(seed) {
     async candidate(e) { running = running === build && other ? path.resolve(other) : build; note(`${e.i} onto ${path.basename(running)}, as a candidate`); await up("--again", "--candidate"); },
     async "cut link"(e) { for (let i = 0; i <= (e.hard ? 3 : 0); i++) { signal(links(), "SIGKILL"); await sleep(300); } note(`${e.i} cut the link`); },
     async "hang link"(e) { const l = links(); signal(l, "SIGSTOP"); note(`${e.i} hung the link for ${e.for} ms`); await sleep(e.for); signal(l, e.hard ? "SIGKILL" : "SIGCONT"); },
+    // Unreached, not dead: what is stopped meanwhile settles as unknown, and
+    // then for real once the limb is back.
+    async "lose limb"(e) {
+      const l = limbs();
+      signal(l, "SIGSTOP");
+      signal(links(), "SIGKILL");
+      note(`${e.i} the limb can't be reached for ${e.for} ms`);
+      await sleep(500);
+      const calls = (await tasks().catch(() => [])).flatMap((t) => [...t.background, ...(t.waiting?.calls ?? [])]).filter((c) => c.tool === "bash");
+      if (calls.length) { const c = calls[e.n % calls.length]; note(`${e.i} stop ${c.tool} ${c.id}: ${await act("stop", c.id)}`); }
+      await sleep(e.for);
+      signal(l, "SIGCONT");
+    },
     async "freeze brain"(e) { const b = brains(); signal(b, "SIGSTOP"); note(`${e.i} froze the brain for ${e.for} ms`); await sleep(e.for); signal(b, "SIGCONT"); },
     async "freeze limb"(e) { const b = limbs(); signal(b, "SIGSTOP"); note(`${e.i} froze the limb for ${e.for} ms`); await sleep(e.for); signal(b, "SIGCONT"); },
     async sleep(e) { const all = processes(); signal(all, "SIGSTOP"); faults({ 0: ahead += 3600_000 }); await sleep(300); signal(all, "SIGCONT"); note(`${e.i} slept an hour`); },
@@ -322,6 +341,7 @@ async function run(seed) {
   }
   note(settled ? `at rest: ${last.length} tasks` : "not at rest");
   await sleep(1000);
+  if (!settled && !last.length) wrong.push("the brain has no chat");
   if (!settled) for (const t of last.filter((t) => !resting(t) || t.background.length || t.pending?.length)) wrong.push(`stuck: ${t.id} ${t.name.slice(0, 30)}: ${JSON.stringify(t.waiting)} trouble ${JSON.stringify(t.trouble)} background ${JSON.stringify(t.background.map((c) => [c.id, c.tool, c.status]))} pending ${JSON.stringify(t.pending)}`);
   for (const t of last) if (t.outcome?.kind === "failed") wrong.push(`failed: ${t.id} ${t.name.slice(0, 30)}: ${JSON.stringify(t.outcome)}`);
 
@@ -358,7 +378,7 @@ function records(wrong, sent, unsent, ledger, settled) {
   const value = (id) => { const row = db.prepare("SELECT bytes FROM value WHERE id = ?").get(Buffer.from(id, "hex")); return row ? Buffer.from(row.bytes).toString("utf8") : undefined; };
   const me = db.prepare("SELECT replica FROM meta").get().replica;
   const calls = new Map(), deliveries = new Map(), requests = new Map();
-  const included = new Map(), refused = [];
+  const refused = [], halted = new Set(); // A chat Max stopped hears nothing until he writes.
   const all = db.prepare("SELECT replica, n, record FROM record ORDER BY n").all().map((r) => ({ replica: r.replica, n: r.n, what: JSON.parse(r.record).what }));
   const by = new Map(all.map((r) => [`${r.replica}.${r.n}`, r]));
   const facts = [];
@@ -380,6 +400,7 @@ function records(wrong, sent, unsent, ledger, settled) {
       if (e.Settled !== undefined) c.settled.push(e.Settled);
     }
     if (f.Delivery) deliveries.set(id, { ...f.Delivery, heard: [] });
+    if (f.Task?.[1].Drain === "Halt") halted.add(f.Task[0]);
     if (f.ModelCall) {
       const [q, e] = f.ModelCall;
       if (e.Sent) requests.set(q, { sent: e.Sent });
@@ -408,14 +429,17 @@ function records(wrong, sent, unsent, ledger, settled) {
   wrong.facts = facts.length;
   wrong.refused = refused;
   wrong.deliveries = deliveries;
+  const unanswered = new Map();
   for (const [q, { sent: s, ended }] of requests) {
     if (settled && !ended) wrong.push(`a request with no end: ${q}`);
-    if (!ended || !ended.ending?.Responded) continue;
-    for (const { from } of s.renders ?? []) if (from.Delivery) deliveries.get(from.Delivery)?.heard.push(q);
+    // One sent again after a request nothing answered goes on from what that said.
+    s.hears = [...(unanswered.get(`${s.task} ${s.base}`) ?? []), ...(s.renders ?? []).flatMap(({ from }) => from.Delivery ?? [])];
+    if (!ended?.ending?.Responded) { unanswered.set(`${s.task} ${s.breakpoints.at(-1)}`, s.hears); continue; }
+    for (const id of s.hears) deliveries.get(id)?.heard.push(q);
   }
   for (const [id, d] of deliveries) {
     if (d.heard.length > 1) wrong.push(`heard ${d.heard.length} times: delivery ${id} in ${d.heard}`);
-    if (settled && d.heard.length === 0 && !unsent.has(id)) wrong.push(`never heard: delivery ${id} to ${d.to ?? d.task}: ${JSON.stringify(d).slice(0, 300)}`);
+    if (settled && d.heard.length === 0 && !unsent.has(id) && !halted.has(d.to)) wrong.push(`never heard: delivery ${id} to ${d.to ?? d.task}: ${JSON.stringify(d).slice(0, 300)}`);
   }
   for (const s of sent) {
     const t = /Max (X\d+)\./.exec(s.words)[1];
