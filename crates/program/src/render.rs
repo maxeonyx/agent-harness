@@ -306,17 +306,21 @@ fn quoted(
     out
 }
 
-/// What frames Max's words, `when` he wrote them.
-pub(crate) fn max_wrote(words: ValueId, when: &str) -> String {
-    format!(
-        "[harness] Max wrote this{when} (`{}` quotes it in a brief):",
-        label(words)
-    )
+/// What frames `words`, which came at `at` as Max's do: `when` he wrote
+/// them, or a script did.
+pub(crate) fn wrote(state: &State, words: ValueId, at: Timestamp, when: &str) -> String {
+    match state.script(words, at) {
+        Some(script) => script_wrote(script, when),
+        None => format!(
+            "[harness] Max wrote this{when} (`{}` quotes it in a brief):",
+            label(words)
+        ),
+    }
 }
 
 /// The framing of words a script sent to the chat, which came as Max's own
 /// would ([`State::script`]).
-pub(crate) fn script_wrote(script: &str, when: &str) -> String {
+fn script_wrote(script: &str, when: &str) -> String {
     format!("[harness] `{script}`, a script and not Max, wrote this{when}:")
 }
 
@@ -489,10 +493,10 @@ pub fn turn(
             if body.is_empty() {
                 continue;
             }
-            let when = on(now.local, *at);
-            let (framing, from) = match state.script(*id, *at) {
-                Some(script) => (script_wrote(script, &when), Note::Continue),
-                None => (max_wrote(*id, &when), Note::Kept { words: *id }),
+            let framing = wrote(state, *id, *at, &on(now.local, *at));
+            let from = match state.script(*id, *at) {
+                Some(_) => Note::Continue,
+                None => Note::Kept { words: *id },
             };
             let blocks = [text(&framing)].into_iter().chain(body).collect();
             texts.push(Rendered::Note(from), blocks);
@@ -583,10 +587,8 @@ pub fn turn(
                         Some(_) => when(state, task, delivered, true),
                         None => when(state, task, delivered, mid_turn),
                     };
-                    said.push(text(&match state.script(*words, delivered.at.at) {
-                        Some(script) => script_wrote(script, &format!("{on}{at}")),
-                        None => max_wrote(*words, &format!("{on}{at}")),
-                    }));
+                    let when = format!("{on}{at}");
+                    said.push(text(&wrote(state, *words, delivered.at.at, &when)));
                 }
                 if let Content::Message(_) = content {
                     said.push(text(&told(
@@ -831,21 +833,21 @@ pub(crate) fn mandated(
     let given = on(local, crate::carry::given(state, task));
     // Max's words are a block of their own after the harness's framing,
     // so a face shows them as he wrote them.
-    let script = state.script(task.mandate.text, task.created.at);
+    let (words, at) = (task.mandate.text, task.created.at);
     let framing = match (task.origin.clone(), task.scope) {
-        (_, Scope::Max) if let Some(script) = script => Some(script_wrote(script, &given)),
-        (Origin::Resume { .. }, Scope::Max) if task.by.is_none() => Some(format!(
-            "[harness] Max has reopened this chat after it finished. He wrote{given} (`{}` quotes it in a brief):",
-            label(task.mandate.text)
-        )),
-        (_, Scope::Max) => Some(format!(
-            "[harness] Max wrote this{given} (`{}` quotes it in a brief):",
-            label(task.mandate.text)
-        )),
+        (Origin::Resume { .. }, Scope::Max)
+            if task.by.is_none() && state.script(words, at).is_none() =>
+        {
+            Some(format!(
+                "[harness] Max has reopened this chat after it finished. He wrote{given} (`{}` quotes it in a brief):",
+                label(words)
+            ))
+        }
+        (_, Scope::Max) => Some(wrote(state, words, at, &given)),
         (_, Scope::Spawn(_)) => None,
     };
     match framing {
-        Some(framing) => vec![text(&framing), text(&said(values, task.mandate.text))],
+        Some(framing) => vec![text(&framing), text(&said(values, words))],
         None => vec![text(&mandate(state, values, &given, task, carried))],
     }
 }
@@ -1301,14 +1303,6 @@ fn delivery(
     task: &Task,
     delivered: &Delivered,
 ) -> Vec<String> {
-    // A fork works in the same directory as the agent it was forked from.
-    let shared = match task.origin {
-        Origin::Fork { .. } | Origin::Aside { .. } => {
-            " You share your working directory with the agent you were forked from and its other forks: \
-change back only what you changed yourself."
-        }
-        Origin::Fresh { .. } | Origin::Resume { .. } => "",
-    };
     let said = match &delivered.delivery.content {
         Content::Words(words) => return self::words(&values(*words)),
         Content::Message(message) => {
@@ -1337,6 +1331,14 @@ started, was stopped where it was. It has been taken up again since: check your 
 half done, then carry on with what you are told next.",
                 )];
             };
+            // A fork works in the same directory as the agent it was forked from.
+            let shared = match task.origin {
+                Origin::Fork { .. } | Origin::Aside { .. } => {
+                    " You share your working directory with the agent you were forked from and its other forks: \
+change back only what you changed yourself."
+                }
+                Origin::Fresh { .. } | Origin::Resume { .. } => "",
+            };
             let left = (s.deadline.0 - delivered.at.at.0).max(0) / 1000;
             let by = match s.by {
                 Abandoner::Max => "Max has abandoned this task: the work is no longer needed",
@@ -1352,21 +1354,9 @@ report of where things stand: what is done, what is not, and anything left that 
 Start nothing new. This is your last turn."
             )
         }
-        Content::Prompt(Prompt::Park) => format!(
-            "Max is pausing this work for now. Bring it to a safe point: finish or undo what is half done, so \
-nothing is left broken or half-written, and start nothing new.{shared} Work you have running in the \
-background is yours to keep or stop: keep what should still be running when Max comes back. If your \
-context has grown long, end with `compact_and_report`, so you resume from a short one; otherwise end \
-your turn. Either way, your last message is a short note of where things stand and what you will do next. You will wait, paused, until Max \
-resumes you; this is not the end of your task."
-        ),
-        Content::Prompt(Prompt::Resume) => {
-            "Max has resumed you. Carry on from where you left off.".to_owned()
-        }
-        Content::Prompt(Prompt::Unblocked) => {
-            "Every other agent the context you were forked from started is done, and its results wait on this \
-aside. Tell Max; he decides when this aside is done."
-                .to_owned()
+        // Said only by builds from before pausing cut nothing.
+        Content::Prompt(Prompt::Park | Prompt::Resume | Prompt::Unblocked) => {
+            "Carry on from where you left off.".to_owned()
         }
     };
     vec![text(&format!("[harness] {said}"))]

@@ -30,8 +30,8 @@ use crate::open;
 use crate::page;
 use crate::policy;
 use crate::render::{
-    Turn, Values, asked, briefing, carried, label, mandated, on, runs_on, said, script_wrote, text,
-    told, told_words, words,
+    Turn, Values, asked, briefing, carried, label, mandated, on, runs_on, said, text, told,
+    told_words, words, wrote,
 };
 
 /// How to pack, for an agent that has not packed yet.
@@ -411,17 +411,11 @@ to you earlier is left out:"
     for said in since.said {
         match said {
             Said::Words { words: id, at } => {
-                let when = on(local, at);
-                let (framing, from) = match state.script(id, at) {
+                let framing = wrote(state, id, at, &on(local, at));
+                let from = match state.script(id, at) {
                     // `Note::Kept` is for Max's words alone.
-                    Some(script) => (script_wrote(script, &when), Note::Compacted),
-                    None => (
-                        format!(
-                            "[harness] Max wrote this{when} (`{}` quotes it in a brief):",
-                            label(id)
-                        ),
-                        Note::Kept { words: id },
-                    ),
+                    Some(_) => Note::Compacted,
+                    None => Note::Kept { words: id },
                 };
                 let words = words(&values(id));
                 // Words he sent empty, with only the answers he pressed.
