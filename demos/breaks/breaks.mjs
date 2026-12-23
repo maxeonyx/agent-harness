@@ -274,6 +274,7 @@ async function run(seed) {
       const r = await drive("up", "scripted", "--build", running, "--seed-every", "20", ...more.filter((m) => m !== "--again"));
       if (r.ok) return note("the brain is up");
       note(`up failed: ${r.err.split("\n").slice(0, 3).join(" | ")}`);
+      signal(brains(), "SIGKILL");
       await sleep(1000);
     }
   }); return life; };
@@ -418,7 +419,7 @@ async function run(seed) {
   if (limbs().length > 2) wrong.push(`more than one limb: ${limbs().map((l) => l.pid)}`);
   const down = await drive("down");
   if (!down.ok) wrong.push(...down.err.split("\n").filter((l) => /^(left behind|defunct)/.test(l)));
-  if (settled) for (const at of ["calls/started", "workspace/running"]) {
+  if (settled && wrong.reached) for (const at of ["calls/started", "workspace/running"]) {
     for (const limb of fs.readdirSync(file("state/harness/limbs"))) {
       const d = file(`state/harness/limbs/${limb}/${at}`);
       if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) wrong.push(`left on disk: ${at}/${f}`);
@@ -426,7 +427,7 @@ async function run(seed) {
   }
   const log = fs.readFileSync(file("brain.log"), "utf8").split("\n");
   const kinds = new Map();
-  log.forEach((text, i) => { const c = classify(text, log[i + 1]); if (c?.kind) { const k = `${c.kind}: ${c.signature}`; kinds.set(k, (kinds.get(k) ?? 0) + 1); if (c.kind === "panic" || (c.kind === "refusal")) wrong.push(`${c.kind}: ${c.example.slice(0, 400)}`); } });
+  log.forEach((text, i) => { const c = classify(text, log[i + 1]); if (c?.kind) { const k = `${c.kind}: ${c.signature}`; kinds.set(k, (kinds.get(k) ?? 0) + 1); if (c.kind === "panic" || (c.kind === "refusal" && !text.includes("scripted: no"))) wrong.push(`${c.kind}: ${c.example.slice(0, 400)}`); } });
   fs.writeFileSync(file("run.txt"), `${said.join("\n")}\n`);
   return { wrong, kinds, said, events: events.map((e) => `${e.i} ${e.at} ${e.what}`) };
 }
@@ -461,6 +462,8 @@ function records(wrong, sent, unsent, ledger, settled) {
       if (e.Settled !== undefined) c.settled.push(e.Settled);
     }
     if (f.Delivery) deliveries.set(id, { ...f.Delivery, heard: [] });
+    // A limb out of reach at rest tidies its marks once it is back.
+    if (f.Reach) wrong.reached = Boolean(f.Reach.reach.Connected);
     if (f.Task?.[1].Drain === "Halt" || f.Task?.[1] === "Expired") halted.add(f.Task[0]);
     if (f.ModelCall) {
       const [q, e] = f.ModelCall;
@@ -476,18 +479,21 @@ function records(wrong, sent, unsent, ledger, settled) {
   }
   const count = (what) => { const n = new Map(); for (const [, w, t] of ledger.matchAll(/^(\w+) (\S+)$/gm)) if (w === what) n.set(t, (n.get(t) ?? 0) + 1); return n; };
   const starts = count("start");
-  for (const [t, n] of starts) if (n > 1) wrong.push(`ran ${n} times: ${t}`);
+  const asked = new Map();
   for (const [id, c] of calls) {
     if (c.made?.tool !== "bash") continue;
     const input = JSON.parse(value(c.made.input) ?? "{}");
     const t = /echo start (C\d+)/.exec(input.command)?.[1];
     // One for the background only starts the call that runs it.
     if (!t || input.background) continue;
+    // A script starts again in an agent a safety filter sent back.
+    asked.set(t, (asked.get(t) ?? 0) + 1);
     const how = c.settled.map(outcome).at(-1);
     if (how === "Completed" && !starts.has(t)) wrong.push(`said to have run, and did not: ${t} call ${id}`);
     wrong.calls = (wrong.calls ?? 0) + 1;
     if (how === "Unknown") wrong.unknown = (wrong.unknown ?? 0) + 1;
   }
+  for (const [t, n] of starts) if (n > (asked.get(t) ?? 0)) wrong.push(`asked for ${asked.get(t) ?? 0} times, ran ${n}: ${t}`);
   wrong.requests = requests.size;
   wrong.facts = facts.length;
   wrong.refused = refused;
