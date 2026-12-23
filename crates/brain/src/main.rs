@@ -784,6 +784,7 @@ fn run() -> Result<(), Failed> {
     if gating {
         yield_the_disk(false);
     }
+    (decider.storage().write_back()).map_err(|e| format!("the database's log: {e}"))?;
     let inbox = Inbox::new();
     inbox.signals()?;
     face.open(inbox.include());

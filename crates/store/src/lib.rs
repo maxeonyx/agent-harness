@@ -87,7 +87,13 @@
 //!
 //! Write-ahead log, with a full sync at each commit: a commit that returned
 //! survives a crash of the process or the machine, and one that had not is
-//! wholly there or wholly absent. A second connection that only reads the
+//! wholly there or wholly absent. SQLite is built to sync with `fdatasync`
+//! (`.cargo/config.toml`): `fsync` also waits for the file system's journal,
+//! and so for what every other program on the machine is writing. A brain's log
+//! is written back by a second connection ([`Store::write_back`]), which is
+//! safe from SQLite 3.51.3 on: one before it can corrupt a file that two
+//! connections write and write back at the same instant
+//! (<https://sqlite.org/wal.html#walresetbug>). A second connection that only reads the
 //! file (a face reading value bytes, the `sqlite3` shell) never blocks the
 //! writer. Two others may write, each holding the lock for no more than a
 //! row: the login, where a brain keeps it in its own file, and a relaunch's
@@ -156,6 +162,14 @@ pub use shelf::{Shelf, Written};
 /// burst past it gives its space back.
 const LOG_BYTES: i64 = 64 << 20;
 
+/// How often the log is written back, where a thread does it
+/// ([`Store::write_back`]).
+const WRITE_BACK: Duration = Duration::from_secs(5);
+
+/// How often it goes on at once, for what was committed meanwhile. A log
+/// written back whole is written over by the next commit rather than grown.
+const CATCH_UP: usize = 4;
+
 /// How long one try at the file's lock lasts.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 
@@ -169,7 +183,8 @@ const COLLECTING: Duration = Duration::from_millis(10);
 const FREE_BYTES: i64 = 64 << 20;
 
 /// One replica's storage. Opened by the one process of that replica; other
-/// connections to the file only read.
+/// connections to the file only read, but for the one that writes its log
+/// back ([`Store::write_back`]).
 pub struct Store {
     path: PathBuf,
     db: Connection,
@@ -236,6 +251,44 @@ impl Store {
         self.db.pragma_update(None, "query_only", false)?;
         durable(&self.db)?;
         self.db.execute_batch(SEED)?;
+        Ok(())
+    }
+
+    /// Have a thread write the log back into the database, for as long as this
+    /// process runs. A commit then waits for its own bytes to reach the disk,
+    /// and never for the many pages, all over a large file, that a thousand
+    /// before it changed. Should the thread fail or fall behind, the commit
+    /// that takes the log past [`LOG_BYTES`] does it.
+    pub fn write_back(&self) -> Result<(), Error> {
+        let page: i64 = (self.db).pragma_query_value(None, "page_size", |row| row.get(0))?;
+        let db = Connection::open(&self.path)?;
+        durable(&db)?;
+        (self.db).pragma_update(None, "wal_autocheckpoint", LOG_BYTES / page)?;
+        thread::spawn(move || {
+            let mut said = false;
+            loop {
+                thread::sleep(WRITE_BACK);
+                for _ in 0..CATCH_UP {
+                    let left = db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                        Ok(row.get::<_, i64>(1)? - row.get::<_, i64>(2)?)
+                    });
+                    match left {
+                        Ok(1..) => {}
+                        Ok(_) => break,
+                        Err(e) => {
+                            if !said {
+                                eprintln!(
+                                    "harness-store: {}: its log is not written back beside commits, which may be slower: {e}",
+                                    db.path().unwrap_or("?")
+                                );
+                            }
+                            said = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        });
         Ok(())
     }
 

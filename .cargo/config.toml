@@ -1,3 +1,8 @@
 [build]
 # Relative to this file's parent's parent: the repo root.
 rustc-wrapper = "dev/rustc-wrapper"
+
+[env]
+# SQLite's own default is `fsync`, which waits for the file system's journal
+# too (crates/store, "Durability").
+LIBSQLITE3_FLAGS = "-DHAVE_FDATASYNC"
