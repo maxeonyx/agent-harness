@@ -13,9 +13,9 @@
 //! ends first, A exits, and the unit starts the installed link again.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{PipeReader, Read, Write};
 use std::net::TcpListener;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -54,29 +54,17 @@ pub fn take() -> Result<Option<Taking>, String> {
     };
     // SAFETY: called first in `main`, before any other thread runs.
     unsafe { std::env::remove_var(ENV) };
-    let fds: Vec<RawFd> = fds
-        .split(' ')
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("{ENV}={fds}: {e}"))?;
-    let [listener, done] = fds[..] else {
-        return Err(format!("{ENV} names {} descriptors, not 2", fds.len()));
+    let taken = |fd: &str| {
+        let fd = fd.parse().map_err(std::io::Error::other)?;
+        harness_runtime::take(fd)
     };
-    for fd in [listener, done] {
-        // SAFETY: fcntl on a descriptor; a bad one fails, and says so.
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-            return Err(format!(
-                "{ENV}: descriptor {fd}: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-    }
-    // SAFETY: A passed these two to this process alone, which owns them now.
-    Ok(Some(unsafe {
-        Taking {
-            listener: TcpListener::from_raw_fd(listener),
-            done: File::from_raw_fd(done),
-        }
+    let (listener, done) = fds
+        .split_once(' ')
+        .ok_or_else(|| format!("{ENV}={fds}: not two descriptors"))?;
+    let failed = |e| format!("{ENV}={fds}: {e}");
+    Ok(Some(Taking {
+        listener: taken(listener).map_err(failed)?.into(),
+        done: taken(done).map_err(failed)?.into(),
     }))
 }
 
@@ -128,20 +116,14 @@ pub fn hand_over<S: Source>(db: &Path, listener: &TcpListener, face: &Face<S>) -
 
 /// Start the candidate, as A's child, with the listener and a pipe's
 /// writing end: its process, and the pipe's reading end.
-fn start(db: &Path, listener: &TcpListener) -> Result<(u32, File), String> {
+fn start(db: &Path, listener: &TcpListener) -> Result<(u32, PipeReader), String> {
     let at = db.with_file_name(Start::HANDOVER);
     let asked = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()));
     let _ = std::fs::remove_file(&at);
     let asked: Asked =
         serde_json::from_slice(&asked?).map_err(|e| format!("{}: {e}", at.display()))?;
     let (program, args) = asked.argv.split_first().ok_or("it names no command")?;
-    let mut fds = [0 as RawFd; 2];
-    // SAFETY: pipe2 writes two descriptors.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
-        return Err(format!("a pipe: {}", std::io::Error::last_os_error()));
-    }
-    // SAFETY: both were just made, and are owned here alone.
-    let (opened, done) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+    let (opened, done) = std::io::pipe().map_err(|e| format!("a pipe: {e}"))?;
     let passed = [listener.as_raw_fd(), done.as_raw_fd()];
     let mut command = Command::new(program);
     command
@@ -151,12 +133,9 @@ fn start(db: &Path, listener: &TcpListener) -> Result<(u32, File), String> {
     // async-signal-safe.
     unsafe {
         command.pre_exec(move || {
-            for fd in passed {
-                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
+            passed
+                .into_iter()
+                .try_for_each(|fd| harness_runtime::keep(fd, true))
         });
     }
     let child = command.spawn().map_err(|e| format!("{program}: {e}"))?;
