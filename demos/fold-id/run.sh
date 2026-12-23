@@ -43,9 +43,10 @@ mkdir -p "$work/dir"
 git clone -q "$repo" "$work/clone"
 
 # The build of the scratch clone's tree as it is, in $work/$1.
+# Lightly optimised: without, a brain takes over a minute to open its roles.
 build() {
     echo "building $1"
-    (cd "$work/clone" && nice -n 19 cargo build -q --locked --workspace --bins --example act)
+    (cd "$work/clone" && CARGO_PROFILE_DEV_OPT_LEVEL=1 nice -n 19 cargo build -q --locked --workspace --bins --example act)
     mkdir -p "$work/$1/bin"
     cp "$work/clone/target/debug/"{harness-brain,harness-limb,examples/act} "$work/$1/bin/"
     cp -r roles "$work/$1/roles"
