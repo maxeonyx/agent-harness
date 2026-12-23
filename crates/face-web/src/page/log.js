@@ -2,7 +2,7 @@ import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens
 import { act, can } from "./tab.js";
 import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, trailOf, unbegun } from "./map.js";
 import { chipDot, dress, trouble } from "./draw.js";
-import { flight } from "./camera.js";
+import { flight, left } from "./camera.js";
 import { go } from "./card.js";
 import { dictate, editMessage, inform, micOn, modelName, notice, readOnly, say, sending, takeBack } from "./compose.js";
 import { layer, session } from "./blobs.js";
@@ -41,8 +41,12 @@ export function openLog(id, at, exact = false) {
   const tail = el("div", "tail");
   const nearEnd = watching(1, (_, near) => { if (logState?.tail !== tail) return; logState.near = near; if (near) logState.model?.redraw(); });
   const atTail = watching(0, (_, on) => { if (logState?.tail !== tail) return; logState.seeing = on; if (on) unseen(logState, 0); });
+  // As he left it, over what the link names.
+  back ??= left?.log ?? {};
+  const was = back.id === id ? back : null;
+  back = {};
   logState = {
-    id, at, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
+    id, at: was ? was.at : at, off: was?.off, exact, head: undefined, live: null, rows: new Map(), group: null, follow: true,
     pieces: same?.pieces ?? new Map(), whole: same?.whole ?? new Map(), watchers: new Map(), following: Promise.resolve(true),
     model: null, tail, near: true, seeing: true, unseen: 0, abort, inSight, nearby, soon, nearEnd, atTail,
     // The pages a landing goes through, which stay though they are far.
@@ -62,6 +66,23 @@ export function openLog(id, at, exact = false) {
   logEl.classList.toggle("exact", exact);
   return logState;
 }
+// Where he is in the open log: the entry at the top of the view, and how
+// far from the top it starts, or neither at its end; null with none open, or
+// on its page. The log opened first after a reload opens there (`left`).
+export function logPlace() {
+  const s = logState;
+  if (!s) return null;
+  if (s.off !== undefined && s.at) return { id: s.id, at: s.at, off: s.off };
+  if (atEnd) return { id: s.id };
+  const top = scrollEl.getBoundingClientRect().top;
+  let at = null;
+  for (const c of logEl.querySelectorAll(".chunk")) {
+    if (at && !at.contains(c)) break;
+    if (c.getBoundingClientRect().bottom > top) at = c;
+  }
+  return at && { id: s.id, at: at.dataset.entry, off: (at.getBoundingClientRect().top - top) / shrunk() };
+}
+let back;
 // The open log, for what draws into it: everything drawn is drawn into the
 // open log, while it is open (a read that comes after it closed checks it is
 // still the one it was read for), so drawing with none open is a mistake.
@@ -413,8 +434,10 @@ export async function renderLog(t) {
 // call's result, a turn of only tools) is marked as that block. One of a
 // version Max moved away from lands where the two versions part. The face
 // says where it is drawn (`/place`).
+// Where he left it (`off`, `logPlace`), it comes back as it was, unsaid.
 async function land(s, t, at) {
-  s.at = null;
+  const { off } = s, tell = off === undefined ? inform : () => {};
+  s.at = null; s.off = undefined;
   s.follow = false;
   if (detailOf(t.id).page !== null) sheetSeen(t);
   let found = chunkOf(at);
@@ -422,8 +445,8 @@ async function land(s, t, at) {
     const place = await getJson(`/place/${s.id}/${at}`, `finding ${at} in the chat`, null, { cache: "no-store", signal: s.abort.signal });
     if (logState !== s) return;
     if (!place) return say("That place in the chat could not be looked up: open the link again to retry", true);
-    if (!place.entry) return inform("The link names a place this chat does not have, so it opened at its end");
-    if (!place.through) inform("The link names a place in another version of this chat: this is where that version parts from this one");
+    if (!place.entry) return tell("The link names a place this chat does not have, so it opened at its end");
+    if (!place.through) tell("The link names a place in another version of this chat: this is where that version parts from this one");
     const slow = setTimeout(() => notice("Going to that place in the chat…"), 500);
     found = await reach(s, place.through ?? [], place.entry);
     clearTimeout(slow);
@@ -433,6 +456,10 @@ async function land(s, t, at) {
   let shows = found;
   while (shows && !shows.offsetHeight) shows = shows.previousElementSibling;
   const node = shows?.classList.contains("chunk") ? shows : found;
+  if (off !== undefined) {
+    const v = scrollEl.getBoundingClientRect(), r = node.getBoundingClientRect(), scale = shrunk();
+    return passing(() => { scrollEl.scrollTop += (r.top - v.top) / scale - Math.max(off, 40 - r.height / scale); });
+  }
   centre(node);
   node.classList.remove("revealed"); void node.offsetWidth; node.classList.add("revealed");
   node.addEventListener("animationend", () => node.classList.remove("revealed"), { once: true });

@@ -1,10 +1,11 @@
-import { $, el, fail, lerp, nextFrame, panel, phone, reduced, windowSize } from "./base.js";
+import { $, el, fail, lerp, nextFrame, panel, parse, phone, reduced, windowSize } from "./base.js";
 import { byId, centre, graph, look, positions, shown, trailOf, view } from "./map.js";
 import { blobs, chrome, chromeChanged, dot, drawEdges, drawNames, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
 import { closeNode, go, NEW, openId, saved } from "./card.js";
 import { watch } from "./onscreen.js";
+import { logPlace } from "./log.js";
 
 // ─── The camera ────────────────────────────────────────────────────────────
 const map = $("#map"), world = $("#world"), under = $("#under"), grid = $("#grid");
@@ -133,6 +134,43 @@ function latest(big) {
   let best = null;
   for (const n of chats.length ? chats : big) if (!best || (when.get(n.t.id) ?? 0) > (when.get(best.t.id) ?? 0)) best = n;
   return best?.id ?? null;
+}
+// Where he was, kept over a reload: the page reloads itself onto each new
+// build, and a phone lets go of a page in the background, and neither may
+// move him. Of the map, unless it was framed, the node nearest the middle of
+// the screen and how far from the middle it was, so a map that grew
+// meanwhile still shows him what he was looking at; of the open card,
+// where its corner was; and of its log, the entry at the top (log.js).
+const came = performance.getEntriesByType("navigation")[0];
+export const left = came?.type === "navigate" && !document.wasDiscarded ? null : parse(sessionStorage.getItem("place"));
+const keepPlace = () => { if (near !== null) sessionStorage.setItem("place", JSON.stringify({ map: mapPlace(), card: cardPlace(), log: logPlace() })); };
+addEventListener("pagehide", keepPlace);
+document.addEventListener("visibilitychange", () => { if (document.hidden) keepPlace(); });
+const fromMiddle = (c, p) => ({ k: c.k, x: c.x + p.x * c.k - windowSize.w / 2, y: c.y + p.y * c.k - windowSize.h / 2 });
+const toMiddle = (at, p) => ({ k: at.k, x: windowSize.w / 2 + at.x - p.x * at.k, y: windowSize.h / 2 + at.y - p.y * at.k });
+function mapPlace() {
+  const c = openId ? saved?.cam : cam;
+  if (!c || (openId ? saved.framed : framed)) return null;
+  let best = null, far = Infinity;
+  for (const [id, p] of positions) {
+    const at = fromMiddle(c, centre(p)), d = Math.hypot(at.x, at.y);
+    if (d < far) { far = d; best = { id, ...at }; }
+  }
+  return best;
+}
+const cardPlace = () => openId && cardShown && { id: openId, w: windowSize.w, h: windowSize.h, ...fromMiddle(cam, cardShown) };
+// The first map as he left it; false if it was framed, or its node is gone.
+export function mapAsLeft() {
+  const at = left?.map, p = at && positions.get(at.id);
+  if (!p) return false;
+  framed = false;
+  cam = toMiddle(at, centre(p));
+  return true;
+}
+// The camera he had card `id`, at `r`, in; none in a window of another size.
+export function cardAsLeft(id, r) {
+  const at = left?.card;
+  return at?.id === id && at.w === windowSize.w && at.h === windowSize.h ? toMiddle(at, r) : null;
 }
 // `unseen`: nothing drawn yet, as what is to draw it comes next.
 export function fit(fly = true, keep = false, unseen = false) {

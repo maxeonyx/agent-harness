@@ -2,7 +2,7 @@ import { mount, unmount } from "svelte";
 import { $, el, fail, leafEl, logEl, nextFrame, panel } from "./base.js";
 import { act, can, digest, focusMoved } from "./tab.js";
 import { byId, parentOf, positions, view } from "./map.js";
-import { cam, camFor, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, near, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
+import { cam, camFor, cardAsLeft, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, near, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
@@ -136,7 +136,13 @@ async function arrive(flown) {
   c.release();
   if (!await flown) return;
   c.there = true;
-  if (!matchMedia("(pointer: coarse)").matches) $(".compose textarea", panel)?.focus({ preventScroll: true });
+  takeKeys();
+}
+// The keys to the reply box, unless he types somewhere else by now: as soon
+// as there is one, so what he types while the card still flies is not lost.
+function takeKeys() {
+  if (matchMedia("(pointer: coarse)").matches || document.activeElement?.matches("input, textarea, [contenteditable]")) return;
+  $(".compose textarea", panel)?.focus({ preventScroll: true });
 }
 // The next piece of card `c`. One that throws costs only itself.
 function build(c) {
@@ -219,7 +225,7 @@ function takeOff(to, entry, stays) {
   const log = logState;
   log.held = new Promise((r) => { card.release = () => { log.held = null; r(); }; });
   if (byId[to]) renderLog(byId[to]);
-  card.to = camFor(r, at);
+  card.to = (atOnce && cardAsLeft(to, r)) || camFor(r, at);
   return fly(card.to, { T: atOnce ? 0 : OPENS, cardFrom: was ?? dotRect(to), cardTo: r });
 }
 // Open the node a route asked for before the view knew it, once it does.
@@ -285,7 +291,7 @@ function clearPanel(id, at, again) {
   panel.classList.add("building");
   return [
     ["head", () => { bar = mount(Bar, { target: panel, anchor: $(".body", panel), props: { id, onExact: (on) => { openLog(id, null, on); renderPanel(); } } }); }],
-    ["reply box", () => { buildCompose(id); placeCompose(); }, () => { $(".compose", panel).replaceChildren(el("div", "finished", "The reply box could not be drawn; the page reported it to the brain's log.")); placeCompose(); }],
+    ["reply box", () => { buildCompose(id); placeCompose(); takeKeys(); }, () => { $(".compose", panel).replaceChildren(el("div", "finished", "The reply box could not be drawn; the page reported it to the brain's log.")); placeCompose(); }],
     id === NEW ? ["fields", buildNew] : ["log", renderPanel],
   ];
 }

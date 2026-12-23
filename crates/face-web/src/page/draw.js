@@ -1,6 +1,6 @@
 import { $, el, set, svgEl, windowSize } from "./base.js";
 import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
-import { cam, cardShown, drag, edgesLayer, fit, framed, glide, near, nodesLayer, seam, seamFor, setFramed, setSeam, sight } from "./camera.js";
+import { cam, cardShown, drag, edgesLayer, fit, framed, glide, mapAsLeft, near, nodesLayer, seam, seamFor, setFramed, setSeam, sight } from "./camera.js";
 import { layer, MARK, session, STATES } from "./blobs.js";
 import { ICON, ROLE } from "./icons.js";
 import { filled, LIFE, LINE, path } from "./layout.js";
@@ -669,8 +669,8 @@ export function refresh() {
       if (glided.positions !== positions || glided.seam !== seam) {
         glided = { positions, seam };
         // The first map is drawn once, where the camera then is: with a chat
-        // to open, where its card takes it.
-        if (!shownBefore && framed && !openId) fit(false, true, showable(hashed().task));
+        // to open, where its card takes it; or where he left it.
+        if (!shownBefore && framed && !openId && !mapAsLeft()) fit(false, true, showable(hashed().task));
         glide(null, { T: shownBefore ? 420 : 0 });
       }
       if (changed && shownBefore && framed && !openId) fit(true, true);

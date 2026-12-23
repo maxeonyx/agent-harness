@@ -23,8 +23,9 @@ import { count, measuresWasm, staged } from "./health.js";
 // serves (`can.build`); a tab on another reloads onto it once nothing would
 // be lost or cut off: nothing `holding` in the box, every record the brain's,
 // and Max not typing (a key in the last 10 s), or not looking. A focused box
-// alone is no reason to wait: an open card focuses it, and the card and the
-// words in it come back after the reload. Asked again as each of those can
+// alone is no reason to wait: an open card focuses it, and the card, the words
+// in it and his place come back after the reload (`left`, camera.js). A name
+// or a search he is typing would not, so it waits while he is in one. Asked again as each of those can
 // change: as the brain answers, as Max stops typing, and as the page hides.
 let stale = false;
 let typedAt = -Infinity;
@@ -34,7 +35,7 @@ function reloadIfIdle() {
   if (!stale) return;
   const typing = !document.hidden && now() - typedAt < 10_000;
   typingEnds.set(typing ? typedAt + 10_000 : Infinity);
-  if (!typing && !holding() && tab?.settled()) location.reload();
+  if (!typing && !document.activeElement?.matches("input, [contenteditable]") && !holding() && tab?.settled()) location.reload();
 }
 
 // The face's wiring. Read again each time the tab links, since a brain that
