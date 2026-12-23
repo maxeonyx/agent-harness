@@ -107,7 +107,14 @@ function scripts(r, ledger, dirs) {
     const kid = depth < 2 ? `await spawn({fork: [{name: "${token("p")}", mandate: ${JSON.stringify(script(depth + 1, r.int(1, 2)))}}]});` : "";
     return tool("run", { program: `const out = await Promise.allSettled([${c()}, ${c()}]);\n${r.chance(0.5) ? kid : ""}${r.chance(0.3) ? 'await wait({after: "2s"});' : ""}\nawait bash({command: ${JSON.stringify(command())}}).catch(() => {});\nreturn out.map((o) => o.status);`, ...(r.chance(0.3) ? { background: token("prog") } : {}) });
   }
+  // Replies that end a context or the agent, with nothing run that starting
+  // again would run twice.
+  const ends = () => r.pick([
+    "full", "error 400 scripted: no", "garble", tool("compact_and_continue", { carry: "error 400 scripted: no" }), tool("compact_and_continue", { carry: "full" }),
+    "refuse cyber say a\nafter a stop\nsay b\nover", "refuse cyber say a\nafter a stop\nrefuse cyber say b\nover", `flaky 503 cut bash {"comm\n${quick()}`,
+  ]);
   function member(depth) {
+    if (r.chance(0.2)) return { name: token("a"), mandate: ends() };
     return { name: token("a"), mandate: script(depth + 1, r.int(1, 4)) };
   }
   function spawn(depth, background) {
@@ -158,7 +165,7 @@ function scripts(r, ledger, dirs) {
     else lines.push(mishap() + quick());
     return lines.join("\n");
   }
-  return { script, quick, bash, token };
+  return { script, quick, bash, token, ends };
 }
 
 // Everything a run does to a brain, and when, in order.
@@ -169,7 +176,7 @@ function plan(seed, ledger, dirs) {
   const at = () => r.int(0, length * 1000);
   const chats = r.int(1, 2);
   for (let i = 0; i < chats; i++) events.push({ at: i ? at() : 0, what: "chat", words: `Max ${s.token("X")}.\n${s.script(0, r.int(2, 5))}`, dir: r.pick(dirs) });
-  for (let i = r.int(1, 5); i > 0; i--) events.push({ at: at(), what: "say", chat: r.int(0, chats - 1), words: `Max ${s.token("X")}.\n${r.chance(0.6) ? s.bash() + "\n" : ""}${s.script(0, r.int(0, 2))}` });
+  for (let i = r.int(1, 5); i > 0; i--) events.push({ at: at(), what: "say", chat: r.int(0, chats - 1), words: r.chance(0.2) ? `Max ${s.token("X")}.\n${s.ends()}` : `Max ${s.token("X")}.\n${r.chance(0.6) ? s.bash() + "\n" : ""}${s.script(0, r.int(0, 2))}` });
   for (let i = r.int(0, 3); i > 0; i--) events.push({ at: at(), what: r.pick(["interrupt", "halt", "pause", "stopcall", "stopcall", "unsend", "abandon"]), chat: r.int(0, chats - 1), for: r.int(500, 5000), of: r.int(0, 9) });
   for (let i = r.int(2, 9); i > 0; i--) events.push({
     // At a moment, or as something happens in the brain: so many lines into its log.
@@ -397,7 +404,7 @@ async function run(seed) {
   if (!settled) note(`its processes: ${processes().map((p) => `\n          ${p.pid} ${p.args.slice(0, 200)}`).join("")}\n${spawnSync("systemctl", ["--user", "status", "harness-limb-*"], { encoding: "utf8" }).stdout}`);
   if (!settled && !last.length) wrong.push("the brain has no chat");
   if (!settled) for (const t of last.filter((t) => !resting(t) || t.background.length || t.pending?.length)) wrong.push(`stuck: ${t.id} ${t.name.slice(0, 30)}: ${JSON.stringify(t.waiting)} trouble ${JSON.stringify(t.trouble)} background ${JSON.stringify(t.background.map((c) => [c.id, c.tool, c.status]))} pending ${JSON.stringify(t.pending)}`);
-  for (const t of last) if (t.outcome?.kind === "failed") wrong.push(`failed: ${t.id} ${t.name.slice(0, 30)}: ${JSON.stringify(t.outcome)}`);
+  for (const t of last) if (t.outcome?.kind === "failed" && !/scripted: no|context filled again|safety filter|could not read/.test(t.outcome.reason)) wrong.push(`failed: ${t.id} ${t.name.slice(0, 30)}: ${JSON.stringify(t.outcome)}`);
 
   const audited = spawnSync(path.join(running, "bin/harness-brain"), ["--audit", file("brain.sqlite")], { encoding: "utf8", env: env() });
   const verdict = `${audited.stdout}${audited.stderr}`.trim();
