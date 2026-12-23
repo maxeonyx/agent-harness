@@ -110,9 +110,10 @@ const REL = `(() => { const v = document.querySelector(".pane > .scroll"), h = d
   return Math.round(v.getBoundingClientRect().top - h.getBoundingClientRect().top) + 0; })()`;
 const rel = () => js(REL);
 // Puts the view's top `r` below the page's top: the chat's scroll first,
-// then, where the page scrolls on its own, the page's.
+// then, where the page scrolls on its own, the page's. As the page's own
+// jumps do (log.js, `centre`), it passes the stop.
 const at = async (r) => {
-  await js(`(() => { const v = document.querySelector(".pane > .scroll"), h = document.querySelector(".sheet"), inner = [...v.querySelectorAll(".leaf")];
+  await js(`(() => { document.querySelector(".pane > .scroll").style.scrollSnapType = "none"; requestAnimationFrame(() => { document.querySelector(".pane > .scroll").style.scrollSnapType = ""; }); const v = document.querySelector(".pane > .scroll"), h = document.querySelector(".sheet"), inner = [...v.querySelectorAll(".leaf")];
     for (const s of inner) s.scrollTop = 0;
     for (const s of [v, ...inner]) s.scrollTop += h.getBoundingClientRect().top - v.getBoundingClientRect().top + ${r}; })()`);
   await sleep(400);

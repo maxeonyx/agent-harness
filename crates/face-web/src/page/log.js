@@ -439,7 +439,15 @@ async function land(s, t, at) {
 // from its top if it is taller than the view.
 export function centre(what) {
   const v = scrollEl.getBoundingClientRect(), r = what.getBoundingClientRect(), scale = shrunk();
-  scrollEl.scrollTop += (r.top - v.top) / scale - Math.max(scrollEl.clientHeight / 8, (scrollEl.clientHeight - r.height / scale) / 2);
+  passing(() => { scrollEl.scrollTop += (r.top - v.top) / scale - Math.max(scrollEl.clientHeight / 8, (scrollEl.clientHeight - r.height / scale) / 2); });
+}
+// The page's own scroll from its page into the history, past the stop at the
+// page's top (card.css), which is a finger's: the stop is off as the browser
+// takes the scroll's end, and back on in the next frame.
+function passing(scroll) {
+  scrollEl.style.scrollSnapType = "none";
+  scroll();
+  requestAnimationFrame(() => { scrollEl.style.scrollSnapType = ""; });
 }
 const chunkOf = (id) => $(`:scope > .chunk[data-entry="${id}"]`, logEl);
 // Entry `id` of log `s`, drawn: its chunk. It is in the context reached
@@ -1707,7 +1715,7 @@ news.type = "button";
 news.hidden = true;
 news.onclick = () => {
   if (leafEl.hidden) toBottom();
-  else logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" });
+  else passing(() => logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" }));
 };
 function unseen(s, n) {
   s.unseen = n;
