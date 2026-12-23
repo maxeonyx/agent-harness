@@ -74,7 +74,13 @@ const away = () => { if (!tipClosing) tipClosing = setTimeout(hideTip, 200); };
 // Out of the window, the pointer says no more of where it is.
 document.documentElement.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && tipFor && !tipFor.pinned && !tip.hidden) away(); });
 addEventListener("pointerdown", (e) => { if (tipFor?.pinned && !tip.contains(e.target)) hideTip(); }, true);
-addEventListener("keydown", (e) => { if (e.key === "Escape" && tipFor && !tip.hidden) { e.stopPropagation(); hideTip(); } }, true);
+// One he opened takes the Escape; one that came up because the pointer lies on
+// a node goes with it, and what he pressed it for closes too.
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !tipFor || tip.hidden) return;
+  if (tipFor.pinned) e.stopPropagation();
+  hideTip();
+}, true);
 
 // Its words, drawn again as they change, and as the time they say moves on;
 // a line that has not changed is left as it is, so what Max selected in it

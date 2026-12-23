@@ -60,17 +60,11 @@ const OPEN = "!document.querySelector('#panel').hidden && !!document.querySelect
 const CLOSED = "document.querySelector('#panel').hidden";
 
 // Escape, and the wait until the card has closed; what the tab says of itself
-// if it doesn't. A hover's tip, where the mouse rests on a node, takes an
-// Escape for itself, and can show at any moment, so a card still open after 2 s
-// gets a second one.
-const escape = async (S) => {
-  for (const type of ["keyDown", "keyUp"]) await S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-};
+// if it doesn't.
 export const close = async (S) => {
-  await escape(S);
-  await until(S, CLOSED, 2).catch(() => escape(S));
+  for (const type of ["keyDown", "keyUp"]) await S("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await until(S, CLOSED, 30).catch(async (e) => {
-    throw new Error(`${e.message}: ${await evaluate(S, "JSON.stringify({ hash: location.hash, state: history.state, visibility: document.visibilityState, focus: document.activeElement?.tagName + '.' + document.activeElement?.className, log: document.querySelector('#panel .log').childElementCount })")}`);
+    throw new Error(`${e.message}: ${await evaluate(S, "JSON.stringify({ hash: location.hash, state: history.state, visibility: document.visibilityState, focus: document.activeElement?.tagName + '.' + document.activeElement?.className, tip: document.querySelector('#tip').hidden ? null : document.querySelector('#tip').textContent, log: document.querySelector('#panel .log').childElementCount })")}`);
   });
 };
 
