@@ -2,7 +2,7 @@
 //! (github.com/maxeonyx/trunc), with the whole output kept beside it.
 //!
 //! Output is fed in as it arrives and memory stays bounded however much
-//! arrives. Up to [`READ_BUDGET`] is shown whole. Of more, the view keeps the
+//! arrives. Up to [`WHOLE`] is shown whole. Of more, the view keeps the
 //! first lines, the last lines, and the first and last lines matching an
 //! optional pattern with a few lines of context around each; a pattern only
 //! adds lines, it never hides them. Each gap is
@@ -20,8 +20,10 @@ use harness_core::value::Bytes;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::files::READ_BUDGET;
-
+/// The most output shown whole. What an agent sees stays in its context for
+/// every later request, so this is where going back for what a cut hid costs
+/// more than showing it. The tools' words state it.
+const WHOLE: usize = 32 * 1024;
 /// Lines kept from the start.
 const FIRST: usize = 30;
 /// Lines kept from the end.
@@ -207,7 +209,7 @@ impl Truncator {
                 whole: Some(self.whole.finish()),
             };
         }
-        if self.bytes <= READ_BUDGET {
+        if self.bytes <= WHOLE {
             let mut text = String::from_utf8_lossy(&self.whole.finish()).into_owned();
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');

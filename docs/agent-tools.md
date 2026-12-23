@@ -50,7 +50,7 @@ The compact tools belong to the compaction design. A role still gets tool sets, 
 
 **Citing a call:** a report cites `[call:…]`, in brackets, and that call's real output goes to whoever reads the report. Without the brackets a label only names the call: a fresh agent's passing mentions brought 16 KiB nobody wanted. To bring an earlier call's output across a compaction, an agent `read`s `call:…` beside the compaction, like anything else it wants to open with.
 
-**Bash output is cut by size alone:** up to 64 KiB is shown whole, the same as a `read`. When 16 KiB was the limit, agents went back for what was cut four times in five, however long it was (23 Dec 2026).
+**Bash output is cut by size alone:** up to 32 KiB is shown whole. With the limit at 16 KiB, agents went back for what was cut so often that showing it is cheaper; with it at 64 KiB, results over 32 KiB cost two to three times what they saved, being read again at every later request (45 of them, 23 Dec 2026).
 
 ## `run`
 
