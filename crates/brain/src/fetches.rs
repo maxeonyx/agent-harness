@@ -6,9 +6,10 @@
 use std::thread;
 
 use harness_confined::Confined;
-use harness_core::call::{CallEvent, Outcome};
+use harness_core::call::CallEvent;
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::CallId;
+use harness_core::state::Todo;
 use harness_fetch::{Content, Page};
 use harness_program::open::{self, Opened};
 use harness_program::web;
@@ -16,6 +17,7 @@ use harness_provider::{Found, resolve};
 use harness_runtime::Cancel;
 use serde_json::json;
 
+use crate::attempt::Acted;
 use crate::brain::{Brain, Event, local, now, settled};
 
 /// How many run at once, however many a program asks for: the rest wait.
@@ -63,8 +65,7 @@ impl Brain {
         for id in open {
             if state.stopped(id) {
                 self.fetches.remove(&id);
-                let outcome = Outcome::Interrupted { partial: None };
-                self.fact(Fact::Call(id, CallEvent::Settled(outcome)));
+                self.attempt(Todo::Settle(id), |brain| brain.interrupted(id));
             } else if !self.fetches.contains_key(&id) && self.fetches.len() < AT_ONCE {
                 let tool = &state.call(id).expect("an open call").call.tool;
                 let started = match tool == web::SEARCH {
@@ -77,7 +78,7 @@ impl Brain {
                     Ok(running) => {
                         self.fetches.insert(id, running);
                     }
-                    Err(why) => self.fail_call(id, &why),
+                    Err(why) => self.attempt(Todo::Settle(id), |brain| brain.fail_call(id, &why)),
                 }
             }
         }
@@ -114,9 +115,9 @@ impl Brain {
     }
 
     /// A search ended: its call settles, unless it was stopped meanwhile.
-    pub(crate) fn searched(&mut self, id: CallId, found: Result<(Found, String), String>) {
+    pub(crate) fn searched(&mut self, id: CallId, found: Result<(Found, String), String>) -> Acted {
         if self.fetches.remove(&id).is_none() {
-            return;
+            return Ok(());
         }
         let (found, model) = match found {
             Ok(found) => found,
@@ -129,13 +130,13 @@ impl Brain {
         self.append(Batch {
             values,
             facts: vec![Fact::Call(id, CallEvent::Settled(outcome))],
-        });
+        })
     }
 
     /// A fetch ended: its call settles, unless it was stopped meanwhile.
-    pub(crate) fn fetched(&mut self, id: CallId, page: Result<Page, String>) {
+    pub(crate) fn fetched(&mut self, id: CallId, page: Result<Page, String>) -> Acted {
         if self.fetches.remove(&id).is_none() {
-            return;
+            return Ok(());
         }
         let call = &self.state().call(id).expect("a fetch that ran").call;
         let input = self.arguments(call.input);
@@ -151,6 +152,6 @@ impl Brain {
         });
         let mut batch = Batch::default();
         settled(id, said, value, &mut batch);
-        self.append(batch);
+        self.append(batch)
     }
 }

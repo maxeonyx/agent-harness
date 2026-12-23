@@ -22,6 +22,7 @@ use harness_program::history::Index;
 use harness_program::{history, meta, open, render};
 use harness_store::Store;
 
+use crate::attempt::Acted;
 use crate::brain::{Brain, Event, local, settled};
 
 /// How many run at once: the rest wait, undispatched, for one to end.
@@ -33,9 +34,9 @@ pub type Looked = Result<(Bytes, Option<Bytes>), String>;
 
 impl Brain {
     /// Begin a look-up, if it is not under way and there is room for it.
-    pub(crate) fn look_up(&mut self, id: CallId, call: &Call, task: &Task) {
+    pub(crate) fn look_up(&mut self, id: CallId, call: &Call, task: &Task) -> Acted {
         if self.looks.len() >= AT_ONCE || !self.looks.insert(id) {
-            return;
+            return Ok(());
         }
         // Cheap: its maps are shared.
         let (state, call, task) = (self.state().clone(), call.clone(), task.clone());
@@ -48,13 +49,14 @@ impl Brain {
                     .unwrap_or_else(|_| Err("The harness broke on this call, a bug in it.".into()));
             let _ = events.send(Event::Looked(id, looked));
         });
+        Ok(())
     }
 
     /// Settle the call a look-up answers, unless it was stopped meanwhile.
-    pub(crate) fn looked(&mut self, id: CallId, looked: Looked) {
+    pub(crate) fn looked(&mut self, id: CallId, looked: Looked) -> Acted {
         self.looks.remove(&id);
         if self.state().call(id).is_none_or(|c| c.settled.is_some()) {
-            return;
+            return Ok(());
         }
         let (said, value) = match looked {
             Ok((said, value)) => (Ok(said), value),

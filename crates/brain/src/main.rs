@@ -210,6 +210,7 @@ macro_rules! errln {
     }};
 }
 
+mod attempt;
 mod brain;
 mod fetches;
 mod gate;

@@ -20,7 +20,7 @@ use harness_core::call::{Call, CallEvent, Caller, Outcome, Output};
 use harness_core::fact::{Batch, Fact};
 use harness_core::id::{CallId, ValueId};
 use harness_core::resource::{Observation, ResourceKey, Version};
-use harness_core::state::CallRecord;
+use harness_core::state::{CallRecord, Todo};
 use harness_core::value::Bytes;
 use harness_program::kept::{self, Kept};
 use harness_program::{open, render, run, shown};
@@ -28,6 +28,7 @@ use harness_script::program::{Asked, Failed, Limits, Program};
 use harness_store::Store;
 use serde_json::Value;
 
+use crate::attempt::Acted;
 use crate::brain::{Brain, Event};
 
 /// A program's own computing, between two of its calls settling: seconds.
@@ -207,14 +208,17 @@ impl Brain {
                 .map(|c| Fact::Call(*c, CallEvent::Abandon))
                 .collect();
             if !left.is_empty() {
-                self.append(Batch {
+                let left = Batch {
                     values: Vec::new(),
                     facts: left,
-                });
+                };
+                self.attempt(Todo::Settle(id), |brain| brain.append(left));
             } else if (record.calls.iter())
                 .all(|c| state.call(*c).is_some_and(|c| c.settled.is_some()))
             {
-                self.settle_program(id, record, &ended);
+                self.attempt(Todo::Settle(id), |brain| {
+                    brain.settle_program(id, record, &ended)
+                });
             }
         }
     }
@@ -446,7 +450,7 @@ impl Brain {
     }
 
     /// Settle a run whose program has ended and whose calls all have.
-    fn settle_program(&mut self, id: CallId, record: &CallRecord, ended: &Ended) {
+    fn settle_program(&mut self, id: CallId, record: &CallRecord, ended: &Ended) -> Acted {
         let (mut batch, output) = self.program_output(id, record, ended);
         let outcome = match ended.value {
             Ok(_) => Outcome::Completed(output),
@@ -455,18 +459,18 @@ impl Brain {
         batch
             .facts
             .push(Fact::Call(id, CallEvent::Settled(outcome)));
-        self.append(batch);
+        self.append(batch)
     }
 
     /// Settle a run that was stopped, its calls all gone, once its thread
     /// has said what it had printed.
-    pub(crate) fn stopped_program(&mut self, id: CallId) {
+    pub(crate) fn stopped_program(&mut self, id: CallId) -> Acted {
         let ended = match self.programs.get_mut(&id) {
             None => Ended::failed("it was stopped"),
             Some(program) => {
                 program.stop();
                 match &program.ended {
-                    None => return,
+                    None => return Ok(()),
                     Some(ended) => ended.clone(),
                 }
             }
@@ -478,7 +482,7 @@ impl Brain {
             id,
             CallEvent::Settled(Outcome::Interrupted { partial }),
         ));
-        self.append(batch);
+        self.append(batch)
     }
 
     /// What a program's end says to its agent, which has seen what its
