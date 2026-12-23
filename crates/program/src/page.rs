@@ -401,7 +401,7 @@ fn edit(on: &On, input: Value) -> Result<Done, String> {
 }
 
 /// What writing the page says: staged, what that changed of what was staged
-/// `before`, and each problem with how to write it instead.
+/// `before`, and each problem that is new with how to write it instead.
 fn staged(state: &State, owner: TaskId, before: Option<&str>, markdown: &str) -> String {
     let shown = state.page(owner).is_some_and(|p| !p.versions.is_empty());
     let mut said = match before.map(|before| changed(before, markdown)) {
@@ -415,17 +415,31 @@ fn staged(state: &State, owner: TaskId, before: Option<&str>, markdown: &str) ->
         }
         false => " Max sees it when you `present` it.",
     });
-    let (_, problems) = harness_body::body(markdown, KINDS);
+    // One that was there before stays unsaid, since its writer left it so.
+    let old = before.map(problems).unwrap_or_default();
+    let mut problems = problems(markdown);
+    problems.retain(|(_, line, problem)| {
+        !old.iter()
+            .any(|(_, was, had)| (was, had) == (line, problem))
+    });
     if !problems.is_empty() {
         said.push_str(" It is drawn as well as it can be, but these differ from what you wrote:");
-        for f in problems {
-            let at = f
-                .line
-                .map_or("The page".to_string(), |l| format!("Line {l}"));
-            said.push_str(&format!("\n- {at}: {}", explain(&f.problem)));
+        for (line, _, problem) in problems {
+            let at = line.map_or("The page".to_string(), |l| format!("Line {l}"));
+            said.push_str(&format!("\n- {at}: {}", explain(&problem)));
         }
     }
     said
+}
+
+/// Each problem of `markdown`: the line it is at, that line's text, and what
+/// it is.
+fn problems(markdown: &str) -> Vec<(Option<u32>, Option<&str>, Problem)> {
+    let (_, found) = harness_body::body(markdown, KINDS);
+    let text = |line: u32| markdown.lines().nth((line as usize).saturating_sub(1));
+    (found.into_iter())
+        .map(|f| (f.line, f.line.and_then(text), f.problem))
+        .collect()
 }
 
 /// What a problem means to the agent, and how to write it instead.
