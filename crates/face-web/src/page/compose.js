@@ -40,7 +40,7 @@ let lockedUntil = 0;
 // changed until the brain has included it; then the draft's row holds it.
 const local = new Map();  // draft id -> { staged, text, v }
 const bound = new Map();  // session -> the draft this tab writes to
-const saving = new Map(); // session -> pending save timer
+const saving = new Map(); // session -> its pending save: { timer, by }, saved by then at the latest
 const leaving = new Set(); // drafts being sent or thrown away: no longer the box's
 const parsed = new Map(); // draft id -> its row's text, parsed
 const empty = () => ({ staged: [], text: "" });
@@ -68,13 +68,20 @@ function contentOf(id) {
 const texts = new WeakMap();
 const asText = (staged) => texts.get(staged) ?? texts.set(staged, JSON.stringify(staged)).get(staged);
 const keyOf = (session) => draftOf(session) || `new:${session}`;
-// A change to the draft, saved at the next pause in typing, or at once.
+// A change to the draft, saved at the next pause in typing, by LONGEST after
+// the first change not saved, or at once; and as the page hides or goes, which
+// may be the last this tab runs.
+const PAUSE = 600, LONGEST = 3000;  // ms
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveAll(); });
+addEventListener("pagehide", () => saveAll());
+const saveAll = () => { for (const session of [...saving.keys()]) saveNow(session); };
 function edit(session, change, now) {
   const id = keyOf(session);
   const was = contentOf(id.startsWith("new:") ? null : id);
   local.set(id, { ...was, ...local.get(id), ...change, v: (local.get(id)?.v || 0) + 1 });
-  clearTimeout(saving.get(session));
-  saving.set(session, setTimeout(() => save(session), now ? 0 : 600));
+  const { timer, by = performance.now() + LONGEST } = saving.get(session) ?? {};
+  clearTimeout(timer);
+  saving.set(session, { timer: setTimeout(() => save(session), now ? 0 : Math.min(PAUSE, by - performance.now())), by });
 }
 // One record per pause: the whole content, or the draft's discarding once
 // it is empty.
@@ -112,7 +119,7 @@ async function save(session) {
 // What waits to be saved, saved now: before the box goes to another of the
 // session's drafts, since the save is of whichever draft the box is on.
 function saveNow(session) {
-  if (saving.has(session)) { clearTimeout(saving.get(session)); save(session); }
+  if (saving.has(session)) { clearTimeout(saving.get(session).timer); save(session); }
 }
 // Forget what this tab changed once the brain holds it: then the draft's
 // row is the truth, whichever device changed it last.
@@ -155,11 +162,13 @@ export function sending(session) {
     .map(([, e]) => ({ at: r.clock, content: said.values.find((v) => typeof v === "string" && digest(v) === e.Send.text) })));
 }
 // A chat not started yet, and its fields, have no session: theirs are kept
-// in this tab.
+// in this tab, and its words on this device too, for the next tab that has
+// written none of its own: a tab closed on a new chat loses nothing.
 const unborn = (key) => key === NEW || key.startsWith("new:");
-const keptHere = (key) => ({ ...empty(), ...parse(sessionStorage.getItem(`draft:${key}`) || "{}") });
+const keptHere = (key) => ({ ...empty(), ...parse(sessionStorage.getItem(`draft:${key}`) ?? (key === NEW ? localStorage.getItem("draft:new") : null) ?? "{}") });
 const keepHere = (key, change) => {
-  try { sessionStorage.setItem(`draft:${key}`, JSON.stringify({ ...keptHere(key), ...change })); return null; }
+  const c = JSON.stringify({ ...keptHere(key), ...change });
+  try { sessionStorage.setItem(`draft:${key}`, c); if (key === NEW) localStorage.setItem("draft:new", c); return null; }
   catch (e) { fail(`keeping the draft ${key} in this tab`, e); return "too big to keep in this tab"; }
 };
 const draftContent = (key) => unborn(key) ? keptHere(key) : contentOf(keyOf(key));
@@ -366,7 +375,6 @@ async function attach(key, files) {
 function stage() {
   const key = box.dataset.key, text = box.value;
   if (!text.trim()) return;
-  clearTimeout(saving.get(key));
   const why = change(key, { staged: [...draftContent(key).staged, { type: "text", text }], text: "" });
   if (why) return say(`Not staged: ${why}`, true);
   fill("");
@@ -709,7 +717,7 @@ async function submit() {
 // What is staged leaves the box as it is sent: what Max types while it
 // goes is a draft of its own. The draft it was in is the send's.
 export function takeWords(key) {
-  clearTimeout(saving.get(key));
+  clearTimeout(saving.get(key)?.timer);
   saving.delete(key);
   const draft = unborn(key) ? null : draftOf(key);
   if (draft) leaving.add(draft);

@@ -45,7 +45,8 @@ function show(id, at) {
   if (backing) { afterBack = [id, at]; return; }
   const hash = at ? `#${id}@${at}` : `#${id}`;
   if (location.hash === hash) return route();
-  if (history.state?.node) history.replaceState({ node: id, doc: history.state.doc }, "", hash);
+  // Whoever put the card's hash there: a link followed in it leaves no state.
+  if (location.hash) history.replaceState({ node: id, doc: history.state?.doc }, "", hash);
   else history.pushState({ node: id, doc: DOC }, "", hash);
   route();
 }
@@ -313,7 +314,7 @@ function drawPanel() {
 // What the record creates is named
 // by its time and the fact that creates it; `after` rides along.
 export async function start(h, text, files, after = []) {
-  const mandate = digest(text), words = files.length ? JSON.stringify(files.map((a) => a.block)) : null;
+  const from = asked, mandate = digest(text), words = files.length ? JSON.stringify(files.map((a) => a.block)) : null;
   let id;
   const why = await act((at) => {
     const out = [], next = () => `${at}.${out.length}`;
@@ -325,7 +326,8 @@ export async function start(h, text, files, after = []) {
     if (words) out.push({ Delivery: { id: next(), to: id, content: { Words: digest(words) } } });
     return [...out, ...after];
   }, words ? [text, words] : [text]);
-  if (!why) pendingOpen = { id, stays: true };
+  // Shown where he sent it from, unless he has gone on from there meanwhile.
+  if (!why && asked === from && !backing) pendingOpen = { id, stays: true };
   return why;
 }
 export const resume = (t, text, files, after) => start({ name: t.name, scope: "Max", origin: { Resume: { from: t.id } } }, text, files, after);

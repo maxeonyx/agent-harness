@@ -202,6 +202,7 @@ class Replica {
           if (w.Put) store.put({ at: w.Put.at, replica: this.id, record: w.Put });
           else store.delete(w.Drop);
         }
+        tx.commit(); // now: a page on its way out hears of no write, and waits for none
         await done(tx);
         this.unwritten = false;
       } catch (e) {
