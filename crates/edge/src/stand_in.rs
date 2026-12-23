@@ -1,12 +1,11 @@
-//! The keeper's platform on Linux, standing in for Windows so the keeper
-//! can be tried there: chrome-headless-shell for Edge, two browser
-//! contexts for Max's and Kibra's profiles. There is no Allow prompt to click.
+//! The keeper's platform anywhere, standing in for Max's Edge so the keeper
+//! can be tried: a browser that already runs, and in it two browser contexts
+//! of the keeper's own for his and Kibra's profiles, which go when its
+//! connection does. The browser may have others' tabs in it, which no client
+//! sees. There is no Allow prompt to click.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::net::TcpStream;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -22,92 +21,40 @@ const PROFILES: [(&str, &str, &str); 2] = [
     ("Kibra", "Profile 1", "Kibra"),
 ];
 
-/// chrome-headless-shell at `program`, with its user data in `dir`,
-/// started only when a client asks. It ends with the keeper, however the
-/// keeper ends: the kernel kills it (`setpriv --pdeathsig`).
+/// The browser at the websocket `url`.
 pub struct StandIn {
-    program: PathBuf,
-    dir: PathBuf,
-    running: Arc<AtomicBool>,
+    url: String,
+    /// The contexts it made for [`PROFILES`], in their order.
+    contexts: Mutex<Vec<String>>,
 }
 
 impl StandIn {
-    pub fn new(program: PathBuf, dir: PathBuf) -> StandIn {
+    pub fn new(url: String) -> StandIn {
         StandIn {
-            program,
-            dir,
-            running: Arc::default(),
+            url,
+            contexts: Mutex::default(),
         }
     }
 
     fn sighting(&self) -> Sighting {
-        if !self.running.load(Ordering::SeqCst) {
-            return Sighting::NotRunning;
-        }
-        match port_file(&self.dir.join("DevToolsActivePort")) {
-            Some(url) => Sighting::Listening(url),
-            None => Sighting::SwitchOff,
+        let host = self.url.trim_start_matches("ws://").split('/').next();
+        match TcpStream::connect(host.unwrap_or_default()) {
+            Ok(_) => Sighting::Listening(self.url.clone()),
+            Err(_) => Sighting::NotRunning,
         }
     }
-}
-
-/// The browser websocket URL a `DevToolsActivePort` names: its port on
-/// the first line, its path on the second.
-fn port_file(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let mut lines = text.lines();
-    let port = lines.next()?.trim();
-    let path = lines.next()?.trim();
-    Some(format!("ws://127.0.0.1:{port}{path}"))
 }
 
 impl Platform for StandIn {
     fn watch(&self, seen: &dyn Fn(Sighting)) -> String {
-        // Edge on Windows is watched by its port file's directory; the
-        // stand-in looks five times a second, which is plenty for a demo.
         loop {
             seen(self.sighting());
-            thread::sleep(Duration::from_millis(200));
+            thread::sleep(Duration::from_secs(1));
         }
     }
 
     fn start(&self) -> Result<(), String> {
-        let _ = std::fs::remove_file(self.dir.join("DevToolsActivePort"));
-        let mut browser = Command::new("setpriv");
-        browser
-            .args(["--pdeathsig", "KILL", "--"])
-            .arg(&self.program)
-            .arg("--remote-debugging-port=0")
-            .arg(format!("--user-data-dir={}", self.dir.display()))
-            .arg("--no-first-run")
-            // Neither the machine's keyring, which is Max's, nor its session
-            // bus, by which it would leave the scope that ends it.
-            .arg("--password-store=basic")
-            .env("DBUS_SESSION_BUS_ADDRESS", "disabled")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // The kernel takes the thread that starts it for its parent, so that
-        // thread lasts as long as it does.
-        let (started, starts) = mpsc::channel();
-        let running = self.running.clone();
-        thread::spawn(move || {
-            let mut child = match browser.spawn() {
-                Ok(child) => child,
-                Err(e) => return started.send(Err(e)),
-            };
-            running.store(true, Ordering::SeqCst);
-            let told = started.send(Ok(()));
-            if let Err(e) = child.wait() {
-                eprintln!("waiting on the stand-in's browser: {e}");
-            }
-            running.store(false, Ordering::SeqCst);
-            told
-        });
-        match starts.recv() {
-            Ok(started) => started.map_err(|e| format!("setpriv: {e}")),
-            Err(e) => Err(format!("the thread that starts the browser ended: {e}")),
-        }
+        Err(format!("nothing answers at {}", self.url))
     }
 
     fn allow(&self) -> Result<(), String> {
@@ -144,15 +91,15 @@ impl Platform for StandIn {
     }
 
     fn profiles(&self, browser: &Browser, _: &[String]) -> Result<Vec<Profile>, String> {
-        let mut contexts = Vec::new();
         let listed = browser.call("Target.getBrowserContexts", json!({}))?;
-        for id in listed["browserContextIds"].as_array().into_iter().flatten() {
-            if let Some(id) = id.as_str() {
-                contexts.push(id.to_string());
-            }
-        }
+        let there = listed["browserContextIds"].as_array();
+        let mut contexts = (self.contexts.lock()).unwrap_or_else(PoisonError::into_inner);
+        contexts.retain(|id| there.is_some_and(|there| there.contains(&json!(id))));
         while contexts.len() < PROFILES.len() {
-            let made = browser.call("Target.createBrowserContext", json!({}))?;
+            let made = browser.call(
+                "Target.createBrowserContext",
+                json!({ "disposeOnDetach": true }),
+            )?;
             let id = made["browserContextId"]
                 .as_str()
                 .ok_or("Target.createBrowserContext named no browserContextId")?;
@@ -160,7 +107,7 @@ impl Platform for StandIn {
         }
         Ok(PROFILES
             .iter()
-            .zip(contexts)
+            .zip(contexts.iter().cloned())
             .map(|((identity, dir, name), context)| Profile {
                 identity: identity.to_string(),
                 dir: dir.to_string(),

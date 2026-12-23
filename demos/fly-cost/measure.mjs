@@ -33,7 +33,8 @@
 // flight would take on a box with nothing else on it. `built` is the log
 // entries drawn while it flew, and `wrote` the attributes the page wrote on
 // the map's and the card's elements a frame.
-// It rasters on the CPU and composites on SwiftShader (chromium.mjs), so
+// One launched for it rasters on the CPU and composites on SwiftShader
+// (chromium.mjs), so
 // what a frame costs a GPU is not in it, and `first` and `dropped` say
 // little on a box that is busy. The blobs' WebGL runs on SwiftShader too,
 // in the page's own thread: --no-blobs leaves them out.
@@ -173,8 +174,8 @@ async function open(dev) {
 }
 
 // The CPU time of `n` runs of the fixed job, each its own task, least first.
-async function job({ S }, n) {
-  const { events } = await traced(session, () => evaluate(S, `(async () => { for (let i = 0; i < ${n}; i++) await new Promise((r) => setTimeout(() => { performance.mark("the job"); job(); r(); }, 15)); return 1; })()`), MORE);
+async function job(tab, n) {
+  const { events } = await traced(session, tab, () => evaluate(tab.S, `(async () => { for (let i = 0; i < ${n}; i++) await new Promise((r) => setTimeout(() => { performance.mark("the job"); job(); r(); }, 15)); return 1; })()`), MORE);
   const { all, tops } = mainThread(events);
   return events.filter((e) => e.name === "the job" && e.pid === all[0].pid).map((m) => tops.find((t) => t.ts <= m.ts && t.end >= m.ts)?.cpu).filter((c) => c > 0).sort((a, b) => a - b);
 }
@@ -231,7 +232,7 @@ async function measure(t, fly) {
   const slowed = quantile(await job(t, 20), .5) / (t.least * t.dev.cpu);
   await evaluate(t.S, "wrote.attributes = wrote.entries = 0, 1");
   let how;
-  const { events } = await traced(session, async () => { await wait(150); how = await fly(t); await landing(t); await wait(500); }, MORE);
+  const { events } = await traced(session, t, async () => { await wait(150); how = await fly(t); await landing(t); await wait(500); }, MORE);
   const w = await evaluate(t.S, "({ ...wrote, input: window.input })");
   const m = read(events, w);
   for (const k of ["longest", "after", "main"]) m[k] /= slowed;

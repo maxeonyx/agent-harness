@@ -490,18 +490,18 @@ async function metrics(S) {
 }
 
 // Traces the tab for `s` seconds as it is, and reports what it did.
-async function idle(browser, l, prefix, s, limits) {
+async function idle(browser, t, prefix, s, limits) {
   const from = Date.now();
-  const { events } = await traced(browser, () => wait(s * 1000));
-  const c = counted(events, prefix), frames = l.since(from);
+  const { events } = await traced(browser, t, () => wait(s * 1000));
+  const c = counted(events, prefix), frames = t.l.since(from);
   budget("idle-animation-frames", c.frames, "frames", limits ? 0 : "-");
   budget("idle-wakeups", ((c.frames + c.timers) * 4) / s, "per-4s", limits ? 1 : "-");
-  budget("idle-layouts", Math.max(0, c.layouts - l.changes(from)), "layouts", limits ? 0 : "-");
+  budget("idle-layouts", Math.max(0, c.layouts - t.l.changes(from)), "layouts", limits ? 0 : "-");
   budget("idle-link-messages", frames.length, "messages");
   budget("idle-link-bytes", frames.reduce((n, f) => n + f.bytes, 0), "bytes");
   budget("idle-live-bytes", frames.filter((f) => f.kind === "Live").reduce((n, f) => n + f.bytes, 0), "bytes", limits ? 0 : "-");
   budget("idle-workers", c.workers, "workers");
-  console.log(`  in ${s} s: ${c.frames} animation frames, ${c.timers} timers, ${c.commits} commits, ${c.workers} workers, ${c.layouts} layouts for ${l.changes(from)} changes to projects, ${frames.length} link messages (${kb(frames.reduce((n, f) => n + f.bytes, 0))}), longest task ${c.longest.toFixed(0)} ms`);
+  console.log(`  in ${s} s: ${c.frames} animation frames, ${c.timers} timers, ${c.commits} commits, ${c.workers} workers, ${c.layouts} layouts for ${t.l.changes(from)} changes to projects, ${frames.length} link messages (${kb(frames.reduce((n, f) => n + f.bytes, 0))}), longest task ${c.longest.toFixed(0)} ms`);
   return c;
 }
 
@@ -626,7 +626,7 @@ async function quick(browser, t, probe, longest, streamers) {
   const seen = await panTo(t.S, streamers);
   if (seen === 0) throw new Error("no streamer's node came into view to watch");
   await wait(3000);
-  const { events: busy } = await traced(browser, () => wait(10000));
+  const { events: busy } = await traced(browser, t, () => wait(10000));
   const b = counted(busy, prefix);
   budget("live-animation-frames", b.frames / 10, "per-s", 10);
   budget("live-main-ms", Math.round(b.busy / 10), "ms-per-s");
@@ -636,11 +636,11 @@ async function quick(browser, t, probe, longest, streamers) {
   console.log("idle, panned off every node, ten agents streaming:");
   await panAway(t.S);
   await wait(3000);
-  await idle(browser, t.l, prefix, 30, true);
+  await idle(browser, t, prefix, 30, true);
 
   console.log("three spawns, one at a time:");
   const from = Date.now();
-  const { events } = await traced(browser, async () => {
+  const { events } = await traced(browser, t, async () => {
     for (let i = 0; i < 3; i++) {
       await drive("say", probe, `Spawn ${i}.\ntool spawn ${JSON.stringify({ fork: [{ name: `s${i}`, mandate: "say done" }] })}\nsay spawned`);
       await settle(probe, 120);
@@ -683,7 +683,7 @@ async function quick(browser, t, probe, longest, streamers) {
   await evaluate(t.S, `location.hash = "#${probe}"`);
   await until(t.S, "!document.querySelector('#panel').hidden", 30);
   await reload(t);
-  await appends(browser);
+  await appends(browser, t);
 
   console.log("faults on the link, each through a turn:");
   /** @param {string} fault @param {() => Promise<void>} why @param {number | "-"} limit */
@@ -771,10 +771,10 @@ WebAssembly.instantiateStreaming = (...a) => compile(...a).then((x) => { __boot.
 // nothing else. The spawn, and the root going on, move the rows below it.
 // A landing that carried nothing is no append's: the project drawn from its
 // kept layout, laid by its worker too.
-async function appends(browser) {
+async function appends(browser, t) {
   const root = chats[0];
   const member = (name, secs) => ({ name, mandate: `tool bash ${JSON.stringify({ command: `sleep ${secs}` })}\nsay done` });
-  const { events } = await traced(browser, async () => {
+  const { events } = await traced(browser, t, async () => {
     await drive("say", root, `Append.\ntool spawn ${JSON.stringify({ fork: [member("first", 5), member("second", 20)] })}\nsay appended`);
     await settle(root, 180);
     await wait(3000);
@@ -870,7 +870,7 @@ async function shown(browser, t, probe) {
   console.log(`  the page kept rows ${keptVisible} times over the turn while visible`);
   budget("hidden-store-writes", Math.max(0, t.l.stored(hid) - 2 * queued.length), "writes", 0); // a keep writes both of its stores
   t0 = Date.now();
-  const { events } = await traced(browser, async () => { await evaluate(t.S, visibility(false)); await wait(3000); });
+  const { events } = await traced(browser, t, async () => { await evaluate(t.S, visibility(false)); await wait(3000); });
   const after = t.l.since(t0), caught = after.findIndex((f) => f.sizes?.some(([k]) => k === `task:${probe}`));
   budget("shown-steps", caught < 0 ? Infinity : caught + 1, "messages", 1);
   budget("shown-longest-task", counted(events, page()).longest, "ms");
@@ -953,7 +953,7 @@ new PerformanceObserver((l) => { for (const e of l.getEntries()) { __soak.longes
 async function longRun(browser, t) {
   const out = `${at}-long.jsonl`; // beside the brain's directory, which its end wipes
   fs.writeFileSync(out, "");
-  const { pid } = counted((await traced(browser, () => wait(3000))).events, page());
+  const { pid } = counted((await traced(browser, t, () => wait(3000))).events, page());
   const end = Date.now() + hours * 3600e3, steps = Math.max(1, Math.round(10 - work));
   let grown = work, nextGrow = Date.now() + (hours * 3600e3) / (steps + 1), longest = 0, n = 0;
   const samples = [];
@@ -993,10 +993,9 @@ async function readTab() {
     const S = (m, p) => browser.send(m, p, sessionId);
     await S("Network.enable");
     await S("Performance.enable");
-    const l = link(browser, sessionId);
     console.log(`${target.url}, ${await evaluate(S, "document.visibilityState")}:`);
     const prefix = new URL(target.url).origin;
-    const c = await idle(browser, l, prefix, secs, false);
+    const c = await idle(browser, { S, l: link(browser, sessionId) }, prefix, secs, false);
     budget("tab-longest-task", c.longest, "ms");
     const m = await metrics(S);
     budget("tab-heap", m.heap, "MB");

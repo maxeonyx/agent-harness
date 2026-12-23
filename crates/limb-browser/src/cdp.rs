@@ -256,7 +256,35 @@ impl Cdp {
             Err(RecvTimeoutError::Disconnected) => Err("the browser's connection closed".into()),
         }
     }
+
+    /// `Page.navigate` in a tab's `session`: its answer, once a port just
+    /// opened on this machine has had time to reach the browser
+    /// ([`REACHES`]).
+    pub fn navigate(
+        &self,
+        session: Option<&str>,
+        url: &str,
+        within: Duration,
+    ) -> Result<Json, String> {
+        let asked = Instant::now();
+        let here = ["http://127.0.0.1:", "http://localhost:"];
+        loop {
+            let went = self.call(session, "Page.navigate", json!({ "url": url }), within)?;
+            if went["errorText"] != "net::ERR_CONNECTION_REFUSED"
+                || !here.iter().any(|here| url.starts_with(here))
+                || asked.elapsed() > REACHES
+            {
+                return Ok(went);
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
 }
+
+/// How long an address on this machine that refuses a page may be one the
+/// browser can't reach yet: a browser on the Windows host reaches a port
+/// opened in its Linux VM only some hundreds of milliseconds later.
+const REACHES: Duration = Duration::from_secs(3);
 
 /// Why the keeper has no connection, in words for the agent, naming what
 /// would fix it. `profile` is the one the client asked for.

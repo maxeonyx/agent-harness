@@ -1,8 +1,10 @@
-// One headless Chromium over the DevTools protocol, and what the app-perf
+// One headless browser over the DevTools protocol, and what the app-perf
 // demos read off its main thread. Shared by measure.mjs and deltas.mjs.
 import fs from "node:fs";
 import net from "node:net";
-import { start } from "../../dev/chromium.mjs";
+import { connect, start } from "../../dev/chromium.mjs";
+
+export { connect };
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const load = () => fs.readFileSync("/proc/loadavg", "utf8").split(" ").slice(0, 3).join(" ");
@@ -91,43 +93,15 @@ export async function throttled(target, net0 = null) {
   return link;
 }
 
-// Chromium started with its profile in `dir`. Its GPU is SwiftShader, and it
-// composites on it as a phone composites on its GPU: with --disable-gpu
-// it would composite in software, reading every WebGL canvas back onto
-// the main thread at each commit (40 ms a frame for a full-screen one on
-// the phone slowed 4x, against 0.4 composited on the GPU). It rasters on
-// the CPU: with SwiftShader's GPU raster, the raster time the demos read
-// stays ~0.1 ms whatever the map draws. CHROME_FLAGS replaces the
-// flags. Its session is `connect`'s; `close` ends both.
-export async function launch(dir) {
-  const chromium = await start(dir, ["--disable-features=LocalNetworkAccessChecks",
-    ...(process.env.CHROME_FLAGS ?? "--use-angle=swiftshader --enable-unsafe-swiftshader --disable-gpu-rasterization").split(" ").filter(Boolean)]);
-  const browser = await connect(chromium.url);
-  return { ...browser, pid: chromium.pid, close: () => { browser.close(); chromium.close(); } };
-}
-
-// A DevTools session with the browser at `url`, its `ws://…/devtools/browser/…`
-// address: `send(method, params, sessionId)`, and `listeners` hear every event.
-export async function connect(url) {
-  const ws = new WebSocket(url);
-  await new Promise((ok, no) => {
-    ws.addEventListener("open", ok, { once: true });
-    ws.addEventListener("error", () => no(new Error(`no DevTools session at ${url}`)), { once: true });
-  });
-  let nextId = 0;
-  const pending = new Map(), listeners = new Set();
-  ws.addEventListener("message", (m) => {
-    const msg = JSON.parse(m.data);
-    if (msg.id !== undefined) { const p = pending.get(msg.id); pending.delete(msg.id); msg.error ? p.no(new Error(`${p.method}: ${msg.error.message}`)) : p.ok(msg.result); }
-    else for (const l of listeners) l(msg);
-  });
-  const send = (method, params = {}, sessionId) => new Promise((ok, no) => {
-    const id = ++nextId;
-    pending.set(id, { ok, no, method });
-    ws.send(JSON.stringify({ id, method, params, sessionId }));
-  });
-  return { send, listeners, close: () => ws.close() };
-}
+// The browser `start` gives (dev/chromium.mjs), its profile, if it is launched,
+// in `dir`. A launched one's GPU is SwiftShader, and it composites on it as a
+// phone composites on its GPU: with --disable-gpu it would composite in
+// software, reading every WebGL canvas back onto the main thread at each
+// commit (40 ms a frame for a full-screen one on the phone slowed 4x, against
+// 0.4 composited on the GPU). It rasters on the CPU: with SwiftShader's GPU
+// raster, the raster time the demos read stays ~0.1 ms whatever the map draws.
+export const launch = (dir) => start(dir, ["--disable-features=LocalNetworkAccessChecks",
+  "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-gpu-rasterization"]);
 
 export async function evaluate(S, expression) {
   const r = await S("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
@@ -138,10 +112,8 @@ export async function evaluate(S, expression) {
 // A tab in browser context `contextId`, emulating device `dev`, with
 // `init` run before each document's first script. `errors` collects what
 // the page throws or logs as an error.
-export async function tabIn({ send, listeners }, contextId, dev, init) {
-  const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId: contextId });
-  const { sessionId: s } = await send("Target.attachToTarget", { targetId, flatten: true });
-  const S = (m, p) => send(m, p, s);
+export async function tabIn({ listeners, tab }, contextId, dev, init) {
+  const { targetId, s, S } = await tab(contextId);
   const errors = [];
   listeners.add((msg) => {
     if (msg.sessionId !== s) return;
@@ -157,16 +129,19 @@ export async function tabIn({ send, listeners }, contextId, dev, init) {
   return { S, s, targetId, errors };
 }
 
-// A trace of the browser while `fn` runs, with `more` categories.
+// A trace while `fn` runs of the tab whose session's commands go through `S`,
+// with `more` categories: its own pages, across its navigations, and the
+// browser's GPU process and browser process, which work for every program's
+// tabs in a browser that is shared.
 const CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "toplevel"];
-export async function traced({ send, listeners }, fn, more = []) {
+export async function traced({ listeners }, { S }, fn, more = []) {
   const events = [];
   const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
   listeners.add(collect);
-  await send("Tracing.start", { traceConfig: { includedCategories: [...CATEGORIES, ...more], recordMode: "recordAsMuchAsPossible" }, transferMode: "ReportEvents" });
+  await S("Tracing.start", { traceConfig: { includedCategories: [...CATEGORIES, ...more], recordMode: "recordAsMuchAsPossible" }, transferMode: "ReportEvents" });
   const r = await fn();
   const done = new Promise((ok) => listeners.add(function l(m) { if (m.method === "Tracing.tracingComplete") { listeners.delete(l); ok(); } }));
-  await send("Tracing.end");
+  await S("Tracing.end");
   await done;
   listeners.delete(collect);
   return { r, events };

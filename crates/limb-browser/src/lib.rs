@@ -6,8 +6,10 @@
 //! directory. Each instance of the kind ([`harness_core::limb::kind`]) is
 //! one profile, and its settings say how it is reached ([`Reach`]): a
 //! browser it launches, in a systemd scope of its own and with a profile of
-//! its own in the set's state (`browser`), or a profile of Max's own Edge
-//! through the Edge keeper (`browser:max`, `browser:kibra`). Either way it
+//! its own in the set's state, or, on a machine that keeps a browser for the
+//! harness ([`machine`]), a browser context of its own there (`browser`); or
+//! a profile of Max's own Edge through the Edge keeper (`browser:max`,
+//! `browser:kibra`). Either way it
 //! drives it over the Chrome DevTools Protocol ([`cdp`]). It connects at
 //! the first call that needs it, so a browser that cannot be reached fails
 //! only those calls, in band, with words that say what would fix it.
@@ -43,7 +45,7 @@
 //! the limb moves onto another build, it dismisses those in agents' tabs
 //! and leaves those in Max's for him; the next call there says so.
 //!
-//! Beside the tool set, a [`Page`] in a headless browser of its own is
+//! Beside the tool set, a [`Page`] in a browser or browser context of its own is
 //! opened at one address after another, saying what is wrong at each (an
 //! exception, a control with no accessible name): a relaunch's rehearsal
 //! opening the new build's page at its map and each live chat.
@@ -51,11 +53,13 @@
 mod cdp;
 mod chrome;
 mod load;
+mod machine;
 mod script;
 mod step;
 mod tools;
 
 use std::collections::{HashMap, HashSet};
+use std::net::TcpStream;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +80,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 pub use crate::load::{Opened, Page};
+use crate::machine::Context;
 use crate::step::{Answer, Report as Happened, Seen, Used};
 use crate::tools::{
     BROWSER, CLICK, EVALUATE, FILL, FRONT, GOTO, LOOK, PAGE, PRESS, SCREENSHOT, TAB, TABS, TYPE,
@@ -108,10 +113,12 @@ const SHOWN: usize = 40_000;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reach {
-    /// A browser the limb launches on a profile of the set's own:
-    /// `chrome`, or Playwright's chrome-headless-shell; with
+    /// The harness's own: a browser the limb launches on a profile of the
+    /// set's own, `chrome`, or Playwright's chrome-headless-shell; with
     /// `--headless=new` if `headless`, for a full Chrome on a machine with
-    /// no display.
+    /// no display. On a machine that keeps a browser for the harness
+    /// ([`machine`]), a context in that one, and naming a `chrome` is
+    /// refused.
     Launch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chrome: Option<PathBuf>,
@@ -141,9 +148,14 @@ impl Reach {
     /// Where the browser is, in words for the instructions.
     fn place(&self) -> String {
         match self {
-            Reach::Launch { .. } => {
-                "a browser on this machine with no window: Max cannot see it".into()
-            }
+            Reach::Launch { .. } => match machine::shared() {
+                Ok(None) => "a browser on this machine with no window: Max cannot see it".into(),
+                Ok(Some(_)) | Err(_) => {
+                    "a browser of the harness's own with no window: Max cannot see it. It starts \
+                     signed in to nothing, and a login made there lasts only while a tab is open"
+                        .into()
+                }
+            },
             Reach::Keeper { profile, .. } => format!(
                 "Max's own Edge on his desktop, in the profile `{profile}`, logged in as its \
                  owner. The tabs you open are in the background of that profile's window: Max \
@@ -172,6 +184,14 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         },
         None => None,
     };
+    // One an older build launched, on a machine that now keeps a browser.
+    let process = match process {
+        Some(old) if machine::shared()?.is_some() => {
+            chrome::end(old);
+            None
+        }
+        process => process,
+    };
     let (events, inbox) = mpsc::channel();
     let inner = Arc::new(Inner {
         set: offer.set.clone(),
@@ -181,6 +201,7 @@ pub fn open(offer: &Offer, opening: &Opening) -> Result<Arc<dyn ToolSet>, String
         cdp: Mutex::default(),
         connections: AtomicU64::default(),
         process: Mutex::new(process),
+        context: Mutex::new((carried.context).map(|id| Context { id, held: None })),
         events,
         targets: Mutex::default(),
         sessions: Mutex::default(),
@@ -227,6 +248,10 @@ pub fn check(_offer: &Offer, state: &str, moved: &[&Moved]) -> Result<(), String
 struct CarriedBrowser {
     #[serde(default)]
     launched: Option<i32>,
+    /// The context its tabs are in, which each `tab` call that moves with
+    /// it holds.
+    #[serde(default)]
+    context: Option<String>,
     /// [`Inner::told`].
     #[serde(default)]
     told: HashMap<String, Vec<String>>,
@@ -276,6 +301,8 @@ struct Inner {
     connections: AtomicU64,
     /// The browser it launched, if it did.
     process: Mutex<Option<Group>>,
+    /// The context it works in, in a browser it shares.
+    context: Mutex<Option<Context>>,
     /// Where the browser's events go, with the connection they came on.
     events: Sender<(u64, cdp::Event)>,
     /// Every page the browser has, by target id.
@@ -398,15 +425,22 @@ impl ToolSet for Browser {
         let told = std::mem::take(&mut *lock(&inner.told));
         *lock(&inner.cdp) = None;
         let launched = lock(&inner.process).take().map(|g| g.leader());
-        serde_json::to_string(&CarriedBrowser { launched, told })
-            .map_err(|e| format!("what the browser set carries: {e}"))
+        // With no tab to hold it, it goes with this image.
+        let tabs = lock(&inner.held).values().any(|h| h.target.is_some());
+        let context = lock(&inner.context).take();
+        let carried = CarriedBrowser {
+            launched,
+            context: context.filter(|_| tabs).map(|c| c.id),
+            told,
+        };
+        serde_json::to_string(&carried).map_err(|e| format!("what the browser set carries: {e}"))
     }
 
     fn resume(
         &self,
         running: &Running<'_>,
         state: &str,
-        _fds: Vec<OwnedFd>,
+        fds: Vec<OwnedFd>,
         report: &mut Report,
     ) -> Ran {
         let tab: CarriedTab = match serde_json::from_str(state) {
@@ -414,6 +448,9 @@ impl ToolSet for Browser {
             Err(e) => return report.failed(&format!("what the tab carried: {e}")).into(),
         };
         let inner = &self.inner;
+        if let (Some(fd), Some(context)) = (fds.into_iter().next(), &mut *lock(&inner.context)) {
+            context.held.get_or_insert(TcpStream::from(fd));
+        }
         let held = Held {
             name: tab.name,
             task: tab.task,
@@ -433,6 +470,7 @@ impl ToolSet for Browser {
 
     fn close(&self) {
         *lock(&self.inner.cdp) = None;
+        *lock(&self.inner.context) = None;
         if let Some(process) = lock(&self.inner.process).take() {
             chrome::end(process);
         }
@@ -470,6 +508,7 @@ impl Inner {
         *current = reach;
         drop(current);
         *lock(&self.cdp) = None;
+        *lock(&self.context) = None;
         if let Some(old) = lock(&self.process).take() {
             chrome::end(old);
         }
@@ -491,8 +530,39 @@ impl Inner {
             let _ = events.send((number, e));
         };
         let reach = lock(&self.reach).clone();
-        let connection = Arc::new(match &reach {
-            Reach::Launch { chrome, headless } => {
+        let shared = match &reach {
+            Reach::Launch { .. } => machine::shared()?,
+            Reach::Keeper { .. } => None,
+        };
+        if shared.is_none() {
+            *lock(&self.context) = None;
+        }
+        let connection = Arc::new(match (&reach, shared) {
+            (Reach::Launch { chrome, .. }, Some(shared)) => {
+                if let Some(old) = process.take() {
+                    chrome::end(old);
+                }
+                if let Some(chrome) = chrome {
+                    return Err(format!(
+                        "the set `{}` names {} to launch, on a machine that keeps a browser for \
+                         the harness and launches none (browser.json): name `launch` alone",
+                        self.set,
+                        chrome.display()
+                    ));
+                }
+                let url = shared.url()?;
+                let cdp = cdp::Cdp::connect(&url, events)?;
+                let known = cdp.call(None, "Target.getBrowserContexts", json!({}), COMMAND)?;
+                let known = known["browserContextIds"].as_array();
+                let mut context = lock(&self.context);
+                if !(context.as_ref())
+                    .is_some_and(|c| known.is_some_and(|known| known.contains(&json!(c.id))))
+                {
+                    *context = Some(Context::new(&url)?);
+                }
+                cdp
+            }
+            (Reach::Launch { chrome, headless }, None) => {
                 let limb = self.voice.limb();
                 let unit = unit(&self.set, limb);
                 let browser = chrome::open(chrome.as_deref(), *headless, &self.state, unit, limb)?;
@@ -504,10 +574,13 @@ impl Inner {
                 }
                 cdp::Cdp::connect(&browser.url, events)?
             }
-            Reach::Keeper {
-                destination,
-                profile,
-            } => {
+            (
+                Reach::Keeper {
+                    destination,
+                    profile,
+                },
+                _,
+            ) => {
                 if let Some(old) = process.take() {
                     chrome::end(old);
                 }
@@ -583,6 +656,10 @@ impl Inner {
 
     fn target_info(&self, info: &Json) {
         if info["type"] != "page" {
+            return;
+        }
+        // In a browser it shares, the others' tabs are not there for it.
+        if (lock(&self.context).as_ref()).is_some_and(|c| info["browserContextId"] != c.id) {
             return;
         }
         let Some(id) = info["targetId"].as_str() else {
@@ -1096,7 +1173,10 @@ impl Inner {
     /// A new tab, once it has loaded `url`; closed again if it can't.
     fn open_at(&self, url: &str, cancel: &Cancel) -> Result<String, String> {
         let cdp = self.connect()?;
-        let blank = json!({ "url": "about:blank" });
+        let mut blank = json!({ "url": "about:blank" });
+        if let Some(context) = &*lock(&self.context) {
+            blank["browserContextId"] = json!(context.id);
+        }
         let created = cdp.call(None, "Target.createTarget", blank, COMMAND)?;
         let target = created["targetId"]
             .as_str()
@@ -1185,11 +1265,19 @@ impl Inner {
                     lost: held.lost.clone(),
                     url: seen.url.clone(),
                 };
-                match serde_json::to_string(&tab) {
-                    Ok(state) => {
+                // What keeps its context open, if it is in one.
+                let keeps = (lock(&self.context).as_ref())
+                    .and_then(|c| c.held.as_ref())
+                    .map(|held| held.try_clone().map(OwnedFd::from))
+                    .transpose();
+                let moved = keeps.map_err(|e| e.to_string()).and_then(|fd| {
+                    Ok((fd, serde_json::to_string(&tab).map_err(|e| e.to_string())?))
+                });
+                match moved {
+                    Ok((fd, state)) => {
                         return Ran::Moved {
                             state,
-                            fds: Vec::new(),
+                            fds: fd.into_iter().collect(),
                         };
                     }
                     Err(e) => eprintln!("the tab `{name}` cannot move: {e}"),
@@ -1736,12 +1824,11 @@ impl Inner {
         let cdp = self.connect()?;
         let session = self.session(&cdp, target)?;
         let before = lock(&self.loads).get(&session).copied().unwrap_or(0);
-        let went = cdp.call(
-            Some(&session),
-            "Page.navigate",
-            json!({ "url": url }),
-            COMMAND,
-        )?;
+        let there = match machine::shared()? {
+            Some(shared) if lock(&self.context).is_some() => shared.address(url),
+            _ => url.to_owned(),
+        };
+        let went = cdp.navigate(Some(&session), &there, COMMAND)?;
         if let Some(error) = went["errorText"].as_str() {
             return Err(format!("{url}: {error}"));
         }

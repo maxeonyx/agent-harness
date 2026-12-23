@@ -77,7 +77,7 @@
 //! reached from a [`everyday::Desktop`]: Windows itself (`windows`, with a
 //! named pipe), or the Linux VM on it (`wsl`, with a Unix socket), where
 //! nothing of ours may run on Windows and Max clicks Allow himself. To try
-//! the keeper, `stand_in` is chrome-headless-shell with a browser context
+//! the keeper, `stand_in` is any headless browser with a browser context
 //! per profile (`demos/edge-keeper`).
 //!
 //! ```mermaid

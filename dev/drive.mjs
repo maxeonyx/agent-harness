@@ -13,7 +13,7 @@
 //
 // A brain is everything in .drive.ignore/NAME/: its port, pid, database,
 // log (brain.log), its limbs' state (state/), and the last page run's log
-// (page.log). Everything it starts, and every Chromium `page` starts for
+// (page.log). Everything it starts, and every Chromium `page` launches for
 // it, carries one mark (demos/end.sh), named for the brain and this clone.
 //
 // `up` builds this clone, uncommitted work and all (dev/build --here, which
@@ -112,7 +112,7 @@
 // reports the errors it handles), and the first control without an
 // accessible name, checked once the page links and after each step. Every run keeps its whole log, each console
 // line and exception timed against each step, in .drive.ignore/NAME/page.log
-// (or --log FILE). Its Chromium ends with it, killed or not.
+// (or --log FILE). Its browser (dev/chromium.mjs) ends with it, killed or not.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -564,32 +564,32 @@ async function log(brain, id, full) {
 
 // ─── The page ──────────────────────────────────────────────────────────────
 
-// One Chromium, its one tab, and what the page said while we drove it.
+// In the page: a microphone that plays `file`, a WAV, once from when it opens,
+// or without one a tone, so that a page can dictate.
+const microphone = (file) => `if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => {
+  const ctx = new AudioContext(), out = ctx.createMediaStreamDestination();
+  const wav = ${JSON.stringify(file && fs.readFileSync(file, "base64"))};
+  const source = wav ? ctx.createBufferSource() : ctx.createOscillator();
+  if (wav) source.buffer = await ctx.decodeAudioData(Uint8Array.fromBase64(wav).buffer);
+  source.connect(out);
+  source.start();
+  return out.stream;
+};`;
+
+// One browser, its one tab, and what the page said while we drove it.
 class Browser {
-  // Its Chromium carries the brain's mark, so `down` finds it.
+  // A launched one carries the brain's mark, so `down` finds it.
   static async open(brain, size, log, mic) {
-    // An exit ends Chromium; a signal alone would not run its cleanup.
+    // An exit ends a launched one; a signal alone would not run its cleanup.
     for (const [signal, n] of Object.entries({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 })) process.on(signal, () => process.exit(128 + n));
-    const chromium = await start(brain.dir, [
-      // WebGL2 drawn on the CPU where there is no GPU, as on a VM: without
-      // it the page has no blobs, and shows their balls as plain buttons.
-      "--enable-unsafe-swiftshader",
-      // A microphone that plays a tone, granted without asking, so a page can dictate.
-      "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
-      ...(mic ? [`--use-file-for-fake-audio-capture=${mic}%noloop`] : []),
-      `--window-size=${size.width},${size.height}`,
-    ], { env: { [brain.mark]: "1" } });
+    // WebGL2 drawn on the CPU where there is no GPU, as on a VM: without it
+    // the page has no blobs, and shows their balls as plain buttons.
+    const chromium = await start(brain.dir, ["--enable-unsafe-swiftshader"], { env: { [brain.mark]: "1" } });
     const b = new Browser(chromium, size, log, brain);
-    // It listens before its first tab is listed, under load.
-    let tab;
-    for (let i = 0; i < 100 && !tab; i++) {
-      tab = (await (await fetch(`${chromium.http}/json/list`)).json()).find((t) => t.type === "page");
-      if (!tab) await sleep(100);
-    }
-    if (!tab) { b.close(); fail("Chromium opened no tab"); }
-    b.ws = new WebSocket(tab.webSocketDebuggerUrl);
-    await new Promise((r, j) => { b.ws.onopen = r; b.ws.onerror = () => j(new Failed("no DevTools connection")); });
-    b.ws.onmessage = (e) => b.receive(JSON.parse(e.data));
+    const tab = await chromium.tab();
+    b.send = (method, params) => tab.S(method, params).catch((e) => fail(e.message));
+    chromium.listeners.add((m) => { if (m.sessionId === tab.s) b.receive(m); });
+    await b.send("Page.addScriptToEvaluateOnNewDocument", { source: microphone(mic) });
     await b.send("Runtime.enable");
     await b.send("Log.enable");
     await b.send("Page.enable");
@@ -599,7 +599,7 @@ class Browser {
   }
 
   constructor(chromium, size, log, brain) {
-    Object.assign(this, { close: chromium.close, size, log, brain, next: 0, waiting: new Map(), errors: [], console: [], started: Date.now() });
+    Object.assign(this, { close: chromium.close, size, log, brain, errors: [], console: [], started: Date.now() });
     fs.writeFileSync(log, "");
   }
 
@@ -608,19 +608,8 @@ class Browser {
     fs.appendFileSync(this.log, `${((Date.now() - this.started) / 1000).toFixed(3).padStart(8)}  ${line}\n`);
   }
 
-  send(method, params = {}) {
-    const id = ++this.next;
-    this.ws.send(JSON.stringify({ id, method, params }));
-    return new Promise((resolve, reject) => this.waiting.set(id, { method, resolve, reject }));
-  }
-
   receive(m) {
-    if (m.id !== undefined) {
-      const w = this.waiting.get(m.id);
-      this.waiting.delete(m.id);
-      if (m.error !== undefined) w.reject(new Failed(`${w.method}: ${m.error.message}`));
-      else w.resolve(m.result);
-    } else if (m.method === "Runtime.exceptionThrown") {
+    if (m.method === "Runtime.exceptionThrown") {
       this.errors.push(described(m.params.exceptionDetails));
       this.note(`threw: ${this.errors.at(-1)}`);
     } else if (m.method === "Runtime.consoleAPICalled") {

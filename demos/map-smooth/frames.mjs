@@ -6,8 +6,7 @@
 // It needs a brain answering at $BRAIN (default http://127.0.0.1:4320,
 // the home brain), read-only: its /view once (saved beside this file as
 // view.ignore.json and reused; --view FILE draws another), and its tab's
-// wasm, by its build. And Playwright's Chromium (~/.cache/ms-playwright),
-// or $CHROME.
+// wasm, by its build. Which browser: dev/chromium.mjs.
 //
 // It draws the view on the page built in DIR (default: this clone's page,
 // built into demos/map-smooth/page.ignore by crates/face-web/page.mjs) in one headless Chromium: the document and
@@ -49,13 +48,11 @@ const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.cs
 const BUILD = "0000000000000000";
 const documentHtml = DOCUMENT.map((f) => fs.readFileSync(path.join(pageDir, f), "utf8")).join("").replaceAll("{build}", BUILD).replace("</body>", `<style>${opt("--css", "")}</style></body>`);
 
-const { send, listeners, close } = await launch(here);
+const { send, listeners, tab, close } = await launch(here);
 
 // A tab at a size, on the page in DIR, with the view drawn.
 async function open(dev) {
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
-  const { sessionId: s } = await send("Target.attachToTarget", { targetId, flatten: true });
-  const S = (m, p) => send(m, p, s);
+  const { targetId, s, S } = await tab();
   listeners.add(async (msg) => {
     if (msg.sessionId !== s || msg.method !== "Fetch.requestPaused") return;
     const { requestId, request } = msg.params, url = new URL(request.url);
@@ -146,13 +143,13 @@ async function measure(S, gesture) {
   const events = [];
   const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
   listeners.add(collect);
-  await send("Tracing.start", { traceConfig: { includedCategories: CATEGORIES, recordMode: "recordAsMuchAsPossible" }, transferMode: "ReportEvents" });
+  await S("Tracing.start", { traceConfig: { includedCategories: CATEGORIES, recordMode: "recordAsMuchAsPossible" }, transferMode: "ReportEvents" });
   await wait(100);
   const t0 = await evaluate(S, "performance.now()");
   await gesture(S);
   const f = await evaluate(S, "window.__f.stop = true; window.__f");
   const done = new Promise((r) => listeners.add(function l(m) { if (m.method === "Tracing.tracingComplete") { listeners.delete(l); r(); } }));
-  await send("Tracing.end");
+  await S("Tracing.end");
   await done;
   listeners.delete(collect);
   const ts = f.t.filter((t) => t >= t0);
@@ -229,14 +226,14 @@ function breakdown(events, frames) {
 }
 
 // The tiles the browser holds for the page, in MB, from a memory dump.
-async function tiles() {
+async function tiles(S) {
   const events = [];
   const collect = (msg) => { if (msg.method === "Tracing.dataCollected") events.push(...msg.params.value); };
   listeners.add(collect);
   const done = new Promise((r) => listeners.add(function l(m) { if (m.method === "Tracing.tracingComplete") { listeners.delete(l); r(); } }));
-  await send("Tracing.start", { traceConfig: { includedCategories: ["disabled-by-default-memory-infra"], memoryDumpConfig: { triggers: [] } }, transferMode: "ReportEvents" });
-  await send("Tracing.requestMemoryDump", { deterministic: true, levelOfDetail: "detailed" });
-  await send("Tracing.end");
+  await S("Tracing.start", { traceConfig: { includedCategories: ["disabled-by-default-memory-infra"], memoryDumpConfig: { triggers: [] } }, transferMode: "ReportEvents" });
+  await S("Tracing.requestMemoryDump", { deterministic: true, levelOfDetail: "detailed" });
+  await S("Tracing.end");
   await done;
   listeners.delete(collect);
   return events.filter((e) => e.ph === "v").reduce((s, e) => s + parseInt(e.args?.dumps?.allocators?.["cc/tile_memory"]?.attrs?.size?.value ?? "0", 16), 0) / 1e6;
@@ -332,7 +329,7 @@ for (const dev of DEVICES) {
     await wait(500);
     await S("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await wait(6000);
-    const tileMB = await tiles();
+    const tileMB = await tiles(S);
     const r = { name: `${dev.name}, zoom out`, device: dev.name, gesture: "zoom out", zoom: "3 to .15", tileMB };
     results.push({ ...r, tries: [r] });
     console.log(`  zoom out from 3 to .15, 6 s after it rests: ${tileMB.toFixed(1)} MB of tiles`);

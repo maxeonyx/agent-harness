@@ -48,23 +48,18 @@ const scratch = path.join(import.meta.dirname, "../../.drive.ignore/earlier-scro
 fs.mkdirSync(scratch, { recursive: true });
 const phone = +width < 600, height = phone ? 844 : 900;
 const chromium = await start(scratch, [`--window-size=${width},${height}`]);
-let tab;
-for (let i = 0; i < 100 && !tab; i++, await sleep(100)) tab = (await (await fetch(`${chromium.http}/json/list`)).json()).find((t) => t.type === "page");
-const ws = new WebSocket(tab.webSocketDebuggerUrl);
-await new Promise((r) => { ws.onopen = r; });
-let next = 0;
-const waiting = new Map(), errors = [];
+const { s: session, S } = await chromium.tab();
+const errors = [];
 let doing = "opening", quiet = Date.now();
 const reads = new Set(); // of the chat's entries, under way
-ws.onmessage = (m) => {
-  const d = JSON.parse(m.data);
+chromium.listeners.add((d) => {
+  if (d.sessionId !== session) return;
   if (d.method === "Network.loadingFailed" && !d.params.canceled && reads.has(d.params.requestId)) errors.push(`${doing}: a read failed, ${d.params.errorText}`);
-  if (d.id) { waiting.get(d.id)?.(d); waiting.delete(d.id); }
-  else if (d.method === "Network.requestWillBeSent" && d.params.request.url.includes("/context/")) reads.add(d.params.requestId);
+  if (d.method === "Network.requestWillBeSent" && d.params.request.url.includes("/context/")) reads.add(d.params.requestId);
   else if (["Network.loadingFinished", "Network.loadingFailed"].includes(d.method) && reads.delete(d.params.requestId)) quiet = Date.now();
   else if (d.method === "Runtime.exceptionThrown") errors.push(`${doing}: ${d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text}`);
-};
-const send = (method, params = {}) => new Promise((r) => { const id = ++next; waiting.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+});
+const send = (method, params) => S(method, params).then((result) => ({ result }), (error) => ({ error }));
 const ev = async (expr) => (await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
 const snap = async (file) => fs.writeFileSync(file, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).result.data, "base64"));
 

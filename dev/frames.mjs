@@ -5,10 +5,10 @@
 //   node dev/frames.mjs URL ID... [--runs N] [--art off] [--throttle X] [--trace FILE]
 //
 // URL is a drive brain's face (`node dev/drive.mjs up`, then http://127.0.0.1:PORT/), each ID a
-// chat on it that wears a theme. Each run starts a fresh headless Chromium, so the browser's cache
+// chat on it that wears a theme. Each run starts a fresh headless browser (dev/chromium.mjs), so the browser's cache
 // and IndexedDB start empty, as a 390x844 phone at 3x with touch and its CPU slowed X times (6 by
 // default; DevTools slows the page's thread, not workers), compositing on a GPU as a phone does,
-// with SwiftShader standing in for it: headless Chromium composites in software by default, which
+// with SwiftShader standing in for it in a Chromium launched for this: headless Chromium composites in software by default, which
 // reads each WebGL canvas (the map's) back on the page's thread at every commit, so the page waits
 // there for whatever else the GPU process is doing, a worker's painting included. For each chat in turn it opens the chat
 // by its link, turns the phone to 844x390 and back, and shrinks it to 390x500 (a keyboard) and back;
@@ -45,20 +45,9 @@ const RECORD = `
 
 async function browser() {
   const chromium = await start(os.tmpdir(), ["--enable-gpu", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]);
-  const ws = new WebSocket(chromium.url);
-  await new Promise((ok) => ws.addEventListener("open", ok, { once: true }));
-  let next = 0;
-  const waiting = new Map(), events = [];
-  ws.addEventListener("message", (e) => {
-    const m = JSON.parse(e.data);
-    if (m.id === undefined) return events.push(m);
-    const w = waiting.get(m.id); waiting.delete(m.id);
-    if (m.error) w.no(new Error(`${w.method}: ${m.error.message}`)); else w.ok(m.result);
-  });
-  const send = (method, params = {}, sessionId) => new Promise((ok, no) => { const id = ++next; waiting.set(id, { ok, no, method }); ws.send(JSON.stringify({ id, method, params, sessionId })); });
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
-  const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-  const s = (m, p) => send(m, p, sessionId);
+  const events = [];
+  chromium.listeners.add((m) => events.push(m));
+  const { S: s } = await chromium.tab();
   const ev = async (expression) => {
     const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
@@ -75,8 +64,7 @@ async function browser() {
     events.length = 0;
     return loaded;
   };
-  const close = () => { ws.close(); chromium.close(); };
-  return { s, ev, size, load, events, send, close };
+  return { s, ev, size, load, events, close: chromium.close };
 }
 
 // What happened on the page's thread from `t0` for WINDOW ms.
@@ -106,7 +94,7 @@ for (let run = 0; run < RUNS; run++) {
   await sleep(3000);
   for (const [i, id] of ids.entries()) {
     const tracing = TRACE && run === 0 && i === ids.length - 1;
-    if (tracing) await b.send("Tracing.start", { transferMode: "ReturnAsStream", traceConfig: { includedCategories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "cc", "blink", "toplevel", "gpu", "__metadata"] } });
+    if (tracing) await b.s("Tracing.start", { transferMode: "ReturnAsStream", traceConfig: { includedCategories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "cc", "blink", "toplevel", "gpu", "__metadata"] } });
     let t = await now(b);
     await b.ev(`location.hash = ${JSON.stringify("#" + id)}`);
     note("open", { ...(await windowOf(b, t)), chat: id, panel: await shown(b) });
@@ -132,10 +120,10 @@ for (let run = 0; run < RUNS; run++) {
 
 async function trace(b) {
   const done = new Promise((ok) => { const t = setInterval(() => { const m = b.events.find((e) => e.method === "Tracing.tracingComplete"); if (m) { clearInterval(t); ok(m.params.stream); } }, 50); });
-  await b.send("Tracing.end");
+  await b.s("Tracing.end");
   const stream = await done;
   let text = "";
-  for (;;) { const r = await b.send("IO.read", { handle: stream }); text += r.base64Encoded ? Buffer.from(r.data, "base64").toString() : r.data; if (r.eof) break; }
+  for (;;) { const r = await b.s("IO.read", { handle: stream }); text += r.base64Encoded ? Buffer.from(r.data, "base64").toString() : r.data; if (r.eof) break; }
   fs.writeFileSync(TRACE, text);
   const all = JSON.parse(text), list = all.traceEvents ?? all, threads = new Map();
   for (const e of list) if (e.name === "thread_name") threads.set(`${e.pid}:${e.tid}`, e.args.name);

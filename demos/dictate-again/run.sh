@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Dictation pressed again at once: on the desktop, with Chromium's fake
-# microphone (a tone) and the dictation endpoint on the home brain's
+# Dictation pressed again at once: on the desktop, with a fake
+# microphone (`page`'s, a tone) and the dictation endpoint on the home brain's
 # login. In a chat waiting on Max, a click on its blob's microphone starts
 # dictation; a click stops it and, while its last words are still coming,
 # a second click starts it again, and it is listening a moment later; and

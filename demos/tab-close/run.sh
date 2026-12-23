@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # An agent's own tab, and the popup it opens, on the scripted model in the
-# `browser` role (a Chromium the limb launches). The agent opens a tab, the
+# `browser` role (the harness's own browser). The agent opens a tab, the
 # page opens a popup, `tabs` lists both, and the agent stops its tab. The
 # popup is listed as the agent's ("yours"), since its tab opened it, and
 # the `tab` call's result is a plain success, "Closed the tab `t` …". It

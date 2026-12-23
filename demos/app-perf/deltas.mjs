@@ -615,10 +615,18 @@ console.log(`page from ${repo} (${execFileSync("git", ["-C", repo, "rev-parse", 
 // A page in a context of its own, opened on `msg` (a View) at `clock`; one
 // not `moving` keeps a copy of the marks it gives the canvas, for `read`.
 async function pageOn(msg, clock, moving = false) {
+  const tab = await blank(clock, moving);
+  await show(tab, msg, clock, moving);
+  return tab;
+}
+async function blank(clock, moving) {
   const { browserContextId } = await ITS.send("Target.createBrowserContext", { disposeOnDetach: true });
   const tab = await tabIn(ITS, browserContextId, PHONE, init(clock));
   tab.context = browserContextId;
   await tab.S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: moving ? "no-preference" : "reduce" }] });
+  return tab;
+}
+async function show(tab, msg, clock, moving) {
   await tab.S("Page.navigate", { url: `${HOME}/` });
   for (let i = 0; ; i++) {
     if (await evaluate(tab.S, `!!window.__links && __links.at(-1)?.readyState === 1`).catch(() => false)) break;
@@ -627,7 +635,6 @@ async function pageOn(msg, clock, moving = false) {
   }
   if (!moving) await hookMarks(tab);
   await feed(tab, msg, clock, "open");
-  return tab;
 }
 // A copy of the marks the page gives the canvas from now on, for `read`, and
 // of those it gave before (a map drawn from what the page kept).
@@ -713,11 +720,10 @@ async function compareStream(stream, { skip = -1, quiet = false } = {}) {
 // was first drawn after the navigation began, and the longest main-thread
 // task in that time.
 async function openIn(context, msg, clock, label) {
-  let tab;
-  const { events } = await traced(ITS, async () => {
-    tab = await tabIn(ITS, context, PHONE, init(clock));
-    tab.context = context;
-    await tab.S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  const tab = await tabIn(ITS, context, PHONE, init(clock));
+  tab.context = context;
+  await tab.S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  const { events } = await traced(ITS, tab, async () => {
     await tab.S("Page.navigate", { url: `${HOME}/` });
     for (let i = 0; !(await evaluate(tab.S, `!!window.__links && __links.at(-1)?.readyState === 1`).catch(() => false)); i++) {
       if (i > 600) throw new Error("the page did not open its link in a minute");
@@ -823,9 +829,9 @@ async function closed(stream) {
 
 // ─── Cost ──────────────────────────────────────────────────────────────────
 async function costStream(stream) {
-  let tab;
-  const { events } = await traced(ITS, async () => {
-    tab = await pageOn(stream.open.msg, stream.open.clock, motion);
+  const tab = await blank(stream.open.clock, motion);
+  const { events } = await traced(ITS, tab, async () => {
+    await show(tab, stream.open.msg, stream.open.clock, motion);
     await wait(1500);
     await evaluate(tab.S, `console.timeStamp("deltas idle")`);
     await wait(3000);

@@ -20,14 +20,14 @@
 //! it on), and `connect` starts the keeper as the user unit
 //! `harness-edge.service` if none answers at the default socket; its log is
 //! `journalctl --user -u harness-edge`. Anywhere, `keep --stand-in
-//! CHROME_HEADLESS_SHELL DIR` keeps a stand-in for Edge.
+//! WS_URL` keeps a stand-in for Edge, the browser at that DevTools address.
 
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::thread;
 
 #[cfg(unix)]
-const USAGE: &str = "usage: harness-edge keep [--user-data DIR | --stand-in CHROME_HEADLESS_SHELL DIR] [--socket PATH]\n       harness-edge connect [--socket PATH]";
+const USAGE: &str = "usage: harness-edge keep [--user-data DIR | --stand-in WS_URL] [--socket PATH]\n       harness-edge connect [--socket PATH]";
 #[cfg(windows)]
 const USAGE: &str = "usage: harness-edge keep | connect | profiles | sighting | allow [SECONDS]";
 
@@ -67,8 +67,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 user_data = Some(PathBuf::from(dir));
                 rest = after;
             }
-            ("--stand-in", [program, dir, after @ ..]) => {
-                stand_in = Some((PathBuf::from(program), PathBuf::from(dir)));
+            ("--stand-in", [url, after @ ..]) => {
+                stand_in = Some(url.clone());
                 rest = after;
             }
             _ => return Err(format!("{flag:?} is not understood here\n{USAGE}")),
@@ -85,15 +85,12 @@ fn run(args: &[String]) -> Result<(), String> {
     match command.as_str() {
         "keep" => {
             let platform: Arc<dyn Platform> = match stand_in {
-                Some((program, dir)) => {
-                    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                    Arc::new(StandIn::new(program, dir))
-                }
+                Some(url) => Arc::new(StandIn::new(url)),
                 None if Wsl::here() => Arc::new(Everyday::new(Wsl::new(user_data)?)),
                 None => {
                     return Err(
                         "this machine is not a VM on a Windows PC with Edge: give --stand-in \
-                         CHROME_HEADLESS_SHELL DIR"
+                         WS_URL"
                             .into(),
                     );
                 }

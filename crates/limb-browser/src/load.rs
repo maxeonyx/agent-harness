@@ -1,4 +1,5 @@
-//! A page in a headless browser of its own, opened at one address after
+//! A page in a headless browser of its own, or a context of its own in the
+//! one the machine keeps for the harness ([`crate::machine`]), opened at one address after
 //! another, and what is wrong at each: an exception it throws, or a
 //! control with no name assistive technology can read out; and how big it
 //! is there: its DOM, its accessibility tree, and the longest its thread
@@ -7,7 +8,7 @@
 //!
 //! What fails is either the page's, which [`Page::open`] says as what is
 //! wrong there, or a browser that does not start or answer, which is an
-//! error: [`Page::launch`]'s (no headless shell, no browser started), or
+//! error: [`Page::launch`]'s (no browser to be had), or
 //! a command to the page that failed. One that does not come back within
 //! [`WITHIN`] is a machine too loaded to answer or a page holding its
 //! thread, which look alike from here.
@@ -22,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
-use crate::{cdp, chrome};
+use crate::{cdp, chrome, machine};
 
 /// How long the browser gets to start, the page to load, and one command.
 const WITHIN: Duration = Duration::from_secs(30);
@@ -63,15 +64,17 @@ fn control(role: &str) -> bool {
         .any(|line| line == role && !line.starts_with('#'))
 }
 
-/// One page in Playwright's chrome-headless-shell, launched for it alone
-/// on a fresh profile. Dropped, it ends the browser.
+/// One page, in Playwright's chrome-headless-shell, launched for it alone
+/// on a fresh profile, or in a context made for it alone in the browser the
+/// machine keeps. Dropped, it ends either.
 pub struct Page {
     cdp: cdp::Cdp,
     session: Option<String>,
     seen: Arc<Mutex<Seen>>,
     loads: Receiver<()>,
     // Dropped after the connection, so the browser closes first.
-    _browser: Browser,
+    browser: Option<Browser>,
+    _context: Option<machine::Context>,
 }
 
 /// What a page showed at an address.
@@ -102,45 +105,19 @@ struct Seen {
 
 impl Page {
     /// A blank page in a browser started on the profile `profile`, made
-    /// anew; or why this machine can't run one now.
+    /// anew, or in the one the machine keeps; or why this machine has none
+    /// now.
     pub fn launch(profile: &Path) -> Result<Page, String> {
-        let program = chrome::playwright().ok_or(
-            "Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright: \
-             `npx playwright install chromium-headless-shell` installs it",
-        )?;
-        let _ = std::fs::remove_dir_all(profile);
-        std::fs::create_dir_all(profile).map_err(|e| format!("{}: {e}", profile.display()))?;
-        let browser = Browser(
-            Command::new(&program)
-                .arg("--remote-debugging-port=0")
-                .arg(format!("--user-data-dir={}", profile.display()))
-                .arg("--no-first-run")
-                // Without it the browser waits on the system keyring, and the
-                // page never loads.
-                .arg("--password-store=basic")
-                // With a session bus, it moves itself into a scope of its own
-                // in app.slice, out of any cap on the limb.
-                .env("DBUS_SESSION_BUS_ADDRESS", "disabled")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("{}: {e}", program.display()))?,
-        );
-        let port_file = profile.join("DevToolsActivePort");
-        let started = Instant::now();
-        let endpoint = loop {
-            if let Some(endpoint) = chrome::running(&port_file) {
-                break endpoint;
+        let (endpoint, context, browser) = match machine::shared()? {
+            Some(shared) => {
+                let url = shared.url()?;
+                let context = machine::Context::new(&url)?;
+                (url, Some(context), None)
             }
-            if started.elapsed() > WITHIN {
-                return Err(format!(
-                    "{} did not start within {}s",
-                    program.display(),
-                    WITHIN.as_secs()
-                ));
+            None => {
+                let (url, browser) = start(profile)?;
+                (url, None, Some(browser))
             }
-            thread::sleep(Duration::from_millis(100));
         };
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (loaded, loads) = mpsc::channel();
@@ -183,7 +160,10 @@ impl Page {
         let target = cdp.call(
             None,
             "Target.createTarget",
-            json!({"url": "about:blank"}),
+            match &context {
+                None => json!({"url": "about:blank"}),
+                Some(own) => json!({"url": "about:blank", "browserContextId": own.id}),
+            },
             WITHIN,
         )?;
         let attached = cdp.call(
@@ -212,7 +192,8 @@ impl Page {
             session,
             seen,
             loads,
-            _browser: browser,
+            _context: context,
+            browser,
         })
     }
 
@@ -222,7 +203,9 @@ impl Page {
     /// which says nothing sure of the page.
     pub fn open(&self, url: &str) -> Result<Opened, String> {
         while self.loads.try_recv().is_ok() {}
-        let navigated = self.call("Page.navigate", json!({"url": url}))?;
+        let navigated = (self.cdp)
+            .navigate(self.session.as_deref(), url, WITHIN)
+            .map_err(|why| format!("Page.navigate: {why}"))?;
         if let Some(error) = navigated["errorText"].as_str() {
             return Ok(Opened {
                 wrong: vec![format!("did not load: {error}")],
@@ -355,7 +338,52 @@ impl Page {
 impl Drop for Page {
     fn drop(&mut self) {
         // Closed, it ends its own helper processes; the kill is the fallback.
-        let _ = self.cdp.call(None, "Browser.close", json!({}), WITHIN);
+        if self.browser.is_some() {
+            let _ = self.cdp.call(None, "Browser.close", json!({}), WITHIN);
+        }
+    }
+}
+
+/// Playwright's chrome-headless-shell, started on the profile `profile`,
+/// made anew, and its websocket URL.
+fn start(profile: &Path) -> Result<(String, Browser), String> {
+    let program = chrome::playwright().ok_or(
+        "Playwright's chrome-headless-shell was not found in ~/.cache/ms-playwright: \
+         `npx playwright install chromium-headless-shell` installs it",
+    )?;
+    let _ = std::fs::remove_dir_all(profile);
+    std::fs::create_dir_all(profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+    let browser = Browser(
+        Command::new(&program)
+            .arg("--remote-debugging-port=0")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("--no-first-run")
+            // Without it the browser waits on the system keyring, and the
+            // page never loads.
+            .arg("--password-store=basic")
+            // With a session bus, it moves itself into a scope of its own
+            // in app.slice, out of any cap on the limb.
+            .env("DBUS_SESSION_BUS_ADDRESS", "disabled")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", program.display()))?,
+    );
+    let port_file = profile.join("DevToolsActivePort");
+    let started = Instant::now();
+    loop {
+        if let Some(endpoint) = chrome::running(&port_file) {
+            return Ok((endpoint, browser));
+        }
+        if started.elapsed() > WITHIN {
+            return Err(format!(
+                "{} did not start within {}s",
+                program.display(),
+                WITHIN.as_secs()
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 

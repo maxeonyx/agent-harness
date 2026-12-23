@@ -8,4 +8,4 @@
 4. The script reads the browser over DevTools as he would see it: the form filled in, and not submitted.
 5. He stops the call (`act PORT stop CALL`, the Stop button on it in the page), which closes the tab. Then he says the work is done, and the chat writes its result.
 
-The browser is the limb's `browser` set, which launches Playwright's `chrome-headless-shell` with a profile of its own. The brain's `--browser SET=REACH` says otherwise (`harness-brain --help`); Max's own Edge is reached through the Edge keeper (`demos/edge-client`).
+The browser is the limb's `browser` set, which launches Playwright's `chrome-headless-shell` with a profile of its own, or works in a browser context of its own in the headless browser that `~/.config/agent-harness/browser.json` names, on a machine that launches none. The brain's `--browser SET=REACH` says otherwise (`harness-brain --help`); Max's own Edge is reached through the Edge keeper (`demos/edge-client`).

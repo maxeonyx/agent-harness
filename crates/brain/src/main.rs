@@ -278,7 +278,9 @@ usage: harness-brain --db DB --port PORT [--candidate] [--refold] [--login DB] [
   --browser SET=REACH
                    a browser tool set of the machine's limb, repeatable:
                    SET is `browser` or an instance (`browser:max`); REACH
-                   is `launch` (Playwright's headless shell), `launch:PATH`
+                   is `launch` (Playwright's headless shell, or the browser
+                   named by ~/.config/agent-harness/browser.json, where a
+                   machine launches none), `launch:PATH`
                    or `headless:PATH` (a browser to launch, with a window
                    or not), or `keeper:[DEST]/PROFILE` (the profile of
                    Max's Edge whose account or name is PROFILE, through

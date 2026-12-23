@@ -729,7 +729,7 @@ const LIVE: &str = r#"fetch("/view")
     .sort((a, b) => b.at - a.at)
     .map(({ t }) => [t.id, t.name ?? ""]))"#;
 
-/// Open the page at `url` in headless Chrome, at its map and then at each
+/// Open the page at `url` in a headless browser, at its map and then at each
 /// live chat, most recently active first, for as long as [`PAGE`] allows:
 /// what is wrong there, each thing once, with where it was first seen, an
 /// address over [`NODES`] included, and its biggest. Or why this machine

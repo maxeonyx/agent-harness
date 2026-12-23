@@ -49,25 +49,13 @@ const [port, paged, plain, how, out, brain = "one-scroll"] = process.argv.slice(
 const phone = how === "touch", clicks = how === "clicks", W = phone ? 412 : 1280, H = phone ? 915 : 900;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const chromium = await start(path.dirname(path.resolve(out)), [...(clicks ? ["--window-position=0,0"] : []), `--window-size=${W},${H}`], { headed: clicks });
-let tab;
-for (let i = 0; i < 100 && !tab; i++) {
-  tab = (await (await fetch(`${chromium.http}/json/list`)).json()).find((t) => t.type === "page");
-  if (!tab) await sleep(100);
-}
-const ws = new WebSocket(tab.webSocketDebuggerUrl);
-await new Promise((r) => (ws.onopen = r));
-let n = 0, frames = null;
-const waiting = new Map();
-const send = (method, params = {}) => new Promise((r) => { const id = ++n; waiting.set(id, r); ws.send(JSON.stringify({ id, method, params })); })
-  .then((m) => { if (m.error) throw new Error(`${method}: ${m.error.message}`); return m.result; });
-ws.onmessage = (e) => {
-  const m = JSON.parse(e.data);
-  if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
-  if (m.method === "Page.screencastFrame") {
-    frames?.push(Buffer.from(m.params.data, "base64"));
-    send("Page.screencastFrameAck", { sessionId: m.params.sessionId });
-  }
-};
+const { s: session, S: send } = await chromium.tab();
+let frames = null;
+chromium.listeners.add((m) => {
+  if (m.sessionId !== session || m.method !== "Page.screencastFrame") return;
+  frames?.push(Buffer.from(m.params.data, "base64"));
+  send("Page.screencastFrameAck", { sessionId: m.params.sessionId });
+});
 const js = async (x) => {
   const r = await send("Runtime.evaluate", { expression: x, returnByValue: true, awaitPromise: true });
   if (r.exceptionDetails) throw new Error(`${x.slice(0, 80)}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);

@@ -28,7 +28,7 @@ name: swap
 description: Runs a command and holds a tab, for the limb-swap demo.
 model: sonnet
 effort: low
-tools: [meta, workspace, browser]
+tools: [meta, workspace, shell, browser]
 starts: []
 ---
 You run what you are told.

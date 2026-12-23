@@ -27,8 +27,10 @@ chat=$(drive chat chat "$dir" "$(cat "$dir/mandate.md")")
 until waits_on_max; do sleep 1; done
 grep -E 'browser|tab|passed|spawn|responded' "$at/brain.log" | cut -c1-170
 echo
-# The browser the limb launched, whose profile is in the browser set's state.
-browser=$(ls -d "$at"/state/harness/limbs/*/browser/profile)
+# The browser the limb launched, whose profile is in the browser set's state,
+# or the one the machine keeps.
+browser=$(ls -d "$at"/state/harness/limbs/*/browser/profile 2>/dev/null \
+  || jq -r .attach "${XDG_CONFIG_HOME:-$HOME/.config}/agent-harness/browser.json")
 echo
 echo "== What the browser shows, read over DevTools"
 node demos/browser/look.mjs "$browser"

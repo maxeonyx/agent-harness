@@ -2,7 +2,7 @@
 // A stand-in for the Edge keeper (crates/edge), speaking its protocol on a
 // Unix socket: NUL-ended JSON frames, the client's Hello first, then the
 // keeper's Welcome, then CDP with flattened sessions. Behind it is a
-// headless shell of its own standing in for Max's Edge, with one tab of
+// browser of its own (dev/chromium.mjs) standing in for Max's Edge, with one tab of
 // "Max's" open. It checks what a real keeper refuses: a method with no
 // session outside BROWSER_METHODS, and closing a tab the client did not
 // open or has released.
@@ -23,34 +23,17 @@ const BROWSER_METHODS = ["Browser.getVersion", "Target.setDiscoverTargets", "Tar
   "Target.closeTarget", "Harness.release"];
 
 // The browser standing in for Max's Edge.
-const chromium = await start(path.dirname(socket), [], { page: "data:text/html,<title>Max's inbox</title><h1>Inbox</h1>", shell: true });
-const edge = new WebSocket(chromium.url);
-await new Promise((r) => edge.addEventListener("open", r, { once: true }));
+const edge = await start(path.dirname(socket));
+await edge.send("Target.createTarget", { url: "data:text/html,<title>Max's inbox</title><h1>Inbox</h1>" });
 
-let next = 1;
-const answers = new Map(); // keeper's id -> [client, client's id, method, params]
 const clients = new Set();
-edge.addEventListener("message", ({ data }) => {
-  const m = JSON.parse(data);
-  if (m.id !== undefined) {
-    const [client, id, method] = answers.get(m.id) ?? [];
-    answers.delete(m.id);
-    if (client && method === "Target.createTarget" && m.result) client.opened.add(m.result.targetId);
-    if (client?.resolve) return client.resolve(m);
-    if (client) send(client, { ...m, id });
-    return;
-  }
-  for (const c of clients) send(c, m);
-});
-const product = await call(null, "Browser.getVersion", {}).then((v) => v.product);
+const { product } = await edge.send("Browser.getVersion");
 
-function call(_client, method, params) {
-  return new Promise((resolve) => {
-    const id = next++;
-    answers.set(id, [{ resolve: (m) => resolve(m.result), opened: new Set() }, id, method, params]);
-    edge.send(JSON.stringify({ id, method, params }));
-  });
-}
+// Whether a target is in the stand-in, which may share its browser with others.
+const context = (await edge.send("Target.getTargets")).targetInfos.find((t) => edge.opened.has(t.targetId)).browserContextId;
+const theirs = (info) => info.browserContextId === context;
+edge.listeners.add((m) => { if (!m.params.targetInfo || theirs(m.params.targetInfo)) for (const c of clients) send(c, m); });
+
 function send(client, message) {
   client.socket.write(JSON.stringify(message) + "\0");
 }
@@ -91,9 +74,11 @@ net.createServer((s) => {
         continue;
       }
       if (!frame.sessionId) log(frame.method);
-      const id = next++;
-      answers.set(id, [client, frame.id, frame.method, frame.params]);
-      edge.send(JSON.stringify({ ...frame, id }));
+      edge.send(frame.method, frame.params, frame.sessionId).then((result) => {
+        if (frame.method === "Target.createTarget") client.opened.add(result.targetId);
+        if (frame.method === "Target.getTargets") result.targetInfos = result.targetInfos.filter(theirs);
+        send(client, { id: frame.id, result });
+      }, (e) => send(client, { id: frame.id, error: { code: -32000, message: e.message } }));
     }
   });
   s.on("close", () => clients.delete(client));
@@ -105,7 +90,7 @@ process.on("SIGUSR1", async () => {
   for (const c of [...clients]) {
     send(c, { method: "Harness.closing", params: { why: "EdgeClosed" } });
     c.socket.end();
-    for (const t of c.opened) if (!c.released.has(t)) await call(null, "Target.closeTarget", { targetId: t });
+    for (const t of c.opened) if (!c.released.has(t)) await edge.send("Target.closeTarget", { targetId: t });
   }
 });
 const end = () => { fs.rmSync(socket, { force: true }); process.exit(0); };

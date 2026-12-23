@@ -2935,7 +2935,7 @@ fn brain_limb(id: LimbId, roles: Option<&Path>) -> Limb {
 /// `shell` in it; `config`
 /// over Max's config directory, with the skills `skills.txt` beside the
 /// role files names; the sets `offered` (`--browser`, `--offer`), with
-/// `browser` launching Playwright's headless shell unless they name it.
+/// `browser` as the harness's own unless they name it.
 fn local_limb(
     id: LimbId,
     found: Option<&Limb>,

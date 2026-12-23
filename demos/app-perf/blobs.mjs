@@ -129,7 +129,7 @@ async function idle(dev, code, query = "") {
   const t = await tab(dev, code, false, query);
   await wait(2000);
   const t0 = await evaluate(t.S, "__gl.clears = __gl.frames = 0; performance.now()");
-  const { events } = await traced(browser, () => wait(8000));
+  const { events } = await traced(browser, t, () => wait(8000));
   const { clears, frames, t1 } = await evaluate(t.S, "({ clears: __gl.clears, frames: __gl.frames, t1: performance.now() })");
   const secs = (t1 - t0) / 1000, { xs, tops } = mainThread(events);
   const self = (n) => xs.filter((e) => e.name === n).reduce((a, e) => a + (e.tdur ?? e.dur) / 1000, 0) / secs;

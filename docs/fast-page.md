@@ -139,7 +139,7 @@ Each version is a moment in Max's day. What is built is described where it is wr
   - The count of turns landed while he is scrolled up counts turns that land, not a reply still streaming.
   - A result's image is fetched when its row opens, so opening one shows its room empty for a moment.
 - **T19, a card flies on the browser's own frames** (`carry`, `depart` in `camera.js`; `arrive` in `card.js`; measured by `demos/fly-cost`). Left:
-  - Whether a flight holds a real screen's frame rate is unmeasured: headless Chromium rasters and composites in software.
+  - Whether a flight holds a real screen's frame rate is unmeasured: a Chromium the scripts launch rasters and composites in software, and one a machine keeps (`dev/chromium.mjs`) has a real GPU but no screen.
   - Drawing the log holds the page's thread, so the map parting behind the card can hitch as the words come; the card doesn't.
   - Three chats clicked in quick succession: the first one's picture goes at once if it is still closing when the second one's is taken, since a new view transition ends the one before (`depart`).
   - A chat asked for from an open card that has not come in 5 s is given up, with a word in the card (`expect`): the brain never says that it has no such chat.

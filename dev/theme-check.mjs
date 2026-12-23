@@ -4,7 +4,7 @@
 //   node dev/theme-check.mjs [THEME...] [--out DIR] [--size WxH]...
 //
 // For each theme (default: all of them, from crates/face-web/src/page/theme-*.js), in a headless
-// Chromium with shaders and 2D canvas on the CPU (SwiftShader: the slow case), painted for the chat
+// browser, one launched for this with shaders and 2D canvas on the CPU (SwiftShader: the slow case), painted for the chat
 // window a page is read in, laid out as the page lays out its text column. Every painting
 // comes from the painter (painter.js) in its worker, as the face's do, so a ground that touches
 // `document`, or letters in a face other than its display face, fails here as it would there:
@@ -34,7 +34,7 @@
 // list of themes, to the theme-*.js files: a name with no file breaks the page of any area wearing
 // it, and a file with no name is never worn. A study checked by name before it is listed passes.
 // Prints a row per render and the bars it missed, and exits 1 if any was missed.
-// Chromium is $CHROME, or the newest in ~/.cache/ms-playwright. DIR defaults to theme-check.ignore/.
+// Which browser: dev/chromium.mjs. DIR defaults to theme-check.ignore/.
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -204,33 +204,19 @@ const server = http.createServer((req, res) => {
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const BASE = `http://127.0.0.1:${server.address().port}/`;
 
-// One Chromium on the CPU, driven over the DevTools protocol: the headless
-// shell if there is one, the one the check's numbers were set on.
+// One browser, driven over the DevTools protocol. Launched for this, it draws
+// on the CPU, the slow case; one the machine keeps draws as it does, which with
+// a GPU is faster, so its paint times pass bars a phone may not.
 const chromium = await start(os.tmpdir(), ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
-  "--disable-accelerated-2d-canvas"], { shell: true });
-const ws = new WebSocket(chromium.url);
-await new Promise((ok) => ws.addEventListener("open", ok, { once: true }));
-let nextId = 0;
-const waiting = new Map(), thrown = new Map();
-ws.addEventListener("message", (e) => {
-  const m = JSON.parse(e.data);
+  "--disable-accelerated-2d-canvas"]);
+const thrown = new Map();
+chromium.listeners.add((m) => {
   if (m.method === "Runtime.exceptionThrown") thrown.set(m.sessionId, m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
-  if (m.id === undefined) return;
-  const w = waiting.get(m.id);
-  waiting.delete(m.id);
-  if (m.error) w.no(new Error(`${w.method}: ${m.error.message}`)); else w.ok(m.result);
-});
-const send = (method, params = {}, sessionId) => new Promise((ok, no) => {
-  const id = ++nextId;
-  waiting.set(id, { ok, no, method });
-  ws.send(JSON.stringify({ id, method, params, sessionId }));
 });
 
 // A fresh tab at a size, on the view for a theme; its evaluate and screenshot.
 async function tab(theme, size) {
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
-  const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-  const s = (method, params) => send(method, params, sessionId);
+  const { targetId, s: sessionId, S: s } = await chromium.tab();
   await s("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.dpr, mobile: !!size.mobile });
   await s("Page.enable");
   await s("Runtime.enable");
@@ -247,7 +233,7 @@ async function tab(theme, size) {
   if (size.throttle > 1) await s("Emulation.setCPUThrottlingRate", { rate: size.throttle });
   const capture = () => s("Page.captureScreenshot", { format: "png" });
   const shot = async (file) => fs.writeFileSync(file, Buffer.from((await capture()).data, "base64"));
-  return { evaluate, capture, shot, close: () => send("Target.closeTarget", { targetId }) };
+  return { evaluate, capture, shot, close: () => chromium.send("Target.closeTarget", { targetId }) };
 }
 
 // In the page: paint one identity for the window, time it, measure the cover ink against the
@@ -361,7 +347,6 @@ try {
     console.log(`  by eye: ${dir}/slots.png, {phone,desktop}-{0,1}.png`);
   }
 } finally {
-  ws.close();
   chromium.close();
   server.close();
 }

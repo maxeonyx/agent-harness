@@ -134,7 +134,7 @@ async function tabIn(contextId, dev) {
 }
 
 // ─── A trace of the main thread ────────────────────────────────────────────
-const traced = (fn) => tracedIn(browser, fn, args.includes("--why") ? ["disabled-by-default-devtools.timeline.stack"] : []);
+const traced = (tab, fn) => tracedIn(browser, tab, fn, args.includes("--why") ? ["disabled-by-default-devtools.timeline.stack"] : []);
 // Each named thread's CPU a second over a trace `secs` long, but the
 // renderer's main thread: its top-level tasks' thread time, the busiest
 // thread of each name.
@@ -256,7 +256,7 @@ async function open(tab, label) {
     if (msg.method === "Network.webSocketFrameReceived") { bytes.ws = (bytes.ws ?? 0) + msg.params.response.payloadData.length; bytes.wsFrames = (bytes.wsFrames ?? 0) + 1; }
   };
   listeners.add(onNet);
-  const { r: { events }, top } = await profiled(S, () => traced(async () => {
+  const { r: { events }, top } = await profiled(S, () => traced(tab, async () => {
     await S("Page.navigate", { url: `${link.url}/` });
     // Until the map is drawn and the view handled (up to 5 minutes, as a
     // weak network takes), then a quiet second.
@@ -304,7 +304,7 @@ async function interaction(tab, dev, label, act, ms = 1500) {
   const { S } = tab;
   await evaluate(S, `__t.ev.length = 0; __t.long.length = 0; window.__t0 = performance.now(); 1`);
   const why = args.includes("--why");
-  const { r: { events }, top, incl } = await (why ? (f) => profiled(S, f) : async (f) => ({ r: await f() }))(() => traced(async () => { await act(); await wait(ms); }));
+  const { r: { events }, top, incl } = await (why ? (f) => profiled(S, f) : async (f) => ({ r: await f() }))(() => traced(tab, async () => { await act(); await wait(ms); }));
   if (opt("--trace", null)) fs.writeFileSync(path.join(opt("--trace"), `${dev.name} ${label.split(":")[0].replace(/[^\w ]/g, "")}.json`), JSON.stringify({ traceEvents: events }));
   const r = await evaluate(S, `({ ev: __t.ev, long: __t.long, frames: __t.frames.filter((t) => t >= __t0), t0: __t0, marks: __t.marks.filter((m) => m.t >= __t0), ws: __t.ws.filter((w) => w.t0 >= __t0) })`);
   const dt = r.frames.slice(1).map((t, i) => t - r.frames[i]);
@@ -335,7 +335,7 @@ async function relink(tab) {
   console.log(`  hidden 31 s: heard ${heard.filter((w) => w.kind === "Step").length} Steps (${kb(heard.filter((w) => w.kind === "Step").reduce((a, w) => a + w.bytes, 0))}) and ${heard.filter((w) => w.kind === "Live").length} Live pieces; shown over ${NET?.name ?? "no"} network (load ${load()})`);
   link.net = NET;
   const conns = link.conns.length;
-  const { r: rows, events } = await traced(async () => {
+  const { r: rows, events } = await traced(tab, async () => {
     const shown = await evaluate(S, `__hide(false); performance.now()`);
     for (let i = 0; ; i++) {
       const r = await evaluate(S, `__t.ws.find((w) => w.n === __t.socks && __t.socks > ${hid.n} && (w.kind === "View" || w.kind === "Step")) ?? null`);
@@ -397,7 +397,7 @@ for (const dev of DEVICES.filter((d) => !only || d.name === only || (only === "r
     await evaluate(tab.S, `__t.still = true; __t.ws.length = 0; __t.long.length = 0; __t.gl = { clears: 0, draws: 0, blobs: 0 }; 1`);
     await wait(500);
     const t0 = await evaluate(tab.S, `__t.gl.clears = __t.gl.draws = __t.gl.blobs = 0; performance.now()`);
-    const { events } = await traced(() => wait(SECS * 1000));
+    const { events } = await traced(tab, () => wait(SECS * 1000));
     const heard = await evaluate(tab.S, `({ ws: __t.ws, gl: __t.gl, t1: performance.now() })`);
     const secs = (heard.t1 - t0) / 1000, steps = heard.ws.filter((w) => w.kind === "Step");
     const { xs, tops } = mainThread(events);

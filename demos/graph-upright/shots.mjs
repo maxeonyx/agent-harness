@@ -20,7 +20,9 @@
 // round the chat named CHAT (the start of its name).
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import { open, playwright } from "./face.mjs";
+import os from "node:os";
+import { start } from "../../dev/chromium.mjs";
+import { open } from "./face.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
@@ -29,18 +31,17 @@ const [LEFT, RIGHT] = (opt("--labels") ?? "Now,With change").split(",");
 const FOLDED = args.includes("--folded");
 if (FOLDED) args.splice(args.indexOf("--folded"), 1);
 const [VIEW, CLOCK, PORT, OUT, ...named] = args;
-const { chromium } = await playwright();
 const view = fs.readFileSync(VIEW, "utf8");
 const layouts = WITH ? [NOW && fs.readFileSync(NOW, "utf8"), fs.readFileSync(WITH, "utf8")] : [null];
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-const b = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+const b = await start(os.tmpdir(), ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]);
 try {
   const sizes = [["desktop", 1920, 1080, 1, false], ["phone", 390, 844, 2, true]];
   for (const [size, w, h, dpr, mobile] of sizes.filter(([s]) => !SIZE || s === SIZE)) {
     const pages = [];
     for (const layout of layouts) pages.push(await open(b, { port: PORT, view, clock: +CLOCK, size: [w, h, dpr, mobile], layout, hide: true, folded: FOLDED }));
     // Areas by their place in the map, since two may share a name.
-    const all = await pages[0].page.evaluate(() => window.M.graph.comps.map((c) => window.M.shortName(c.root)));
+    const all = await pages[0].evaluate(() => window.M.graph.comps.map((c) => window.M.shortName(c.root)));
     const areas = !named.length ? [...all.keys()] : named.flatMap((n) => {
       const i = all.findIndex((a) => a.startsWith(n));
       if (i < 0) console.error(`no area named ${n}…`);
@@ -48,7 +49,7 @@ try {
     });
     for (const area of areas) {
       // Each layout's box round the area: x0, x1, y0, y1, and round the chat AT names: f0, f1.
-      const boxes = await Promise.all(pages.map(({ page }) => page.evaluate(({ area, at }) => {
+      const boxes = await Promise.all(pages.map((page) => page.evaluate(({ area, at }) => {
         const c = window.M.graph.comps[area];
         let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, f0 = Infinity, f1 = -Infinity;
         for (const n of c.nodes) {
@@ -64,7 +65,7 @@ try {
       const k = AT ? Math.min(1, w / (wide + 60)) : Math.min(w / (wide + 160), h / (tall + 120));
       const name = `${OUT}-${String(area).padStart(2, "0")}-${slug(all[area])}${AT ? "-" + slug(AT) : ""}${FOLDED ? "-folded" : ""}`, out = `${name}-${size}.png`;
       const halves = [];
-      for (const [i, { page }] of pages.entries()) {
+      for (const [i, page] of pages.entries()) {
         const { x0, x1, y0, y1, f0, f1 } = boxes[i];
         const y = !AT ? h / 2 - ((y0 + y1) / 2) * k : AT === "top" ? 40 - y0 * k : AT === "bottom" ? h - 40 - y1 * k : h / 2 - ((f0 + f1) / 2) * k;
         await page.evaluate(async (to) => {
@@ -73,7 +74,7 @@ try {
           await new Promise((r) => setTimeout(r, 2500));
         }, { k, x: w / 2 - ((x0 + x1) / 2) * k, y });
         const path = pages.length > 1 ? `${name}-${size}.half${i}.ignore.png` : out;
-        await page.screenshot({ path, timeout: 0 });
+        await page.shot(path);
         halves.push(path);
       }
       if (pages.length > 1) {
@@ -85,8 +86,8 @@ try {
       }
       console.log("wrote", out, "at scale", k.toFixed(3));
     }
-    for (const { ctx } of pages) await ctx.close();
+    for (const page of pages) await page.close();
   }
 } finally {
-  await b.close();
+  b.close();
 }

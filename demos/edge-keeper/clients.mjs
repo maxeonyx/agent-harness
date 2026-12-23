@@ -1,11 +1,25 @@
 // Starts the keeper and drives two clients through it; see run.sh.
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import net from "node:net";
+import { start } from "../../dev/chromium.mjs";
 
-const [bin, shell, dir] = process.argv.slice(2);
+const [bin, dir] = process.argv.slice(2);
 const socket = `${dir}/keeper.sock`;
 const log = `${dir}/keeper.log`;
-const keeper = spawn("sh", ["-c", `exec "$0" keep --stand-in "$1" "$2/browser" --socket "$3" 2>"$4"`, bin, shell, dir, socket, log], { detached: true, stdio: "ignore" });
+// The keeper reaches the browser through here, so that Edge can close for it
+// while the browser, which others may use, runs on.
+const browser = await start(dir), { hostname, port, pathname } = new URL(browser.url);
+const through = new Set();
+const edge = net.createServer((s) => {
+  const b = net.connect(+port, hostname);
+  through.add(s);
+  s.on("error", () => b.destroy()).on("close", () => { through.delete(s); b.destroy(); }).pipe(b);
+  b.on("error", () => s.destroy()).on("close", () => s.destroy()).pipe(s);
+});
+await new Promise((ok) => edge.listen(0, "127.0.0.1", ok));
+const at = `ws://127.0.0.1:${edge.address().port}${pathname}`;
+const keeper = spawn("sh", ["-c", `exec "$0" keep --stand-in "$1" --socket "$2" 2>"$3"`, bin, at, socket, log], { detached: true, stdio: "ignore" });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -84,11 +98,14 @@ try {
   await sleep(300);
   console.log("kibra: Target.getTargets →", tabs(await kibra.call("Target.getTargets")));
   await max.drop();
-  console.log("Edge closes (the stand-in's browser is killed)");
-  for (const pid of execFileSync("ps", ["-o", "pid=", "--ppid", String(keeper.pid)]).toString().trim().split(/\s+/)) process.kill(Number(pid));
+  console.log("Edge closes");
+  edge.close();
+  for (const s of through) s.destroy();
   await kibra.closed;
   console.log("kibra: its channel closed");
 } finally {
   process.kill(-keeper.pid);
+  browser.close();
+  edge.close();
   console.log("\n== the keeper's log\n" + readFileSync(log, "utf8"));
 }

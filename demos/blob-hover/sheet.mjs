@@ -198,7 +198,7 @@ async function cost(code) {
   const t = await tab(code, "branch", false);
   await wait(2000);
   const t0 = await evaluate(t.S, "__gl.clears = 0; performance.now()");
-  const { events } = await traced(browser, () => wait(6000));
+  const { events } = await traced(browser, t, () => wait(6000));
   const { clears, t1 } = await evaluate(t.S, "({ clears: __gl.clears, t1: performance.now() })");
   const secs = (t1 - t0) / 1000;
   await send("Target.closeTarget", { targetId: t.targetId });

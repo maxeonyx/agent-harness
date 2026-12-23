@@ -2,7 +2,7 @@
 //! it runs, starting it, its Allow prompt, its profiles) and the channel
 //! its clients reach it by. [`crate::everyday`] fills them with Max's Edge,
 //! reached on Windows itself or from the Linux VM on it, and the stand-in
-//! ([`crate::stand_in`]) with chrome-headless-shell.
+//! ([`crate::stand_in`]) with any other browser.
 //! Every call blocks; the keeper gives each its own thread.
 
 use std::io::{self, Read, Write};
