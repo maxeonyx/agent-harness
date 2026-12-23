@@ -326,16 +326,12 @@ impl Config {
             .and_then(|Skill { name }| {
                 let name = canonical(&name);
                 let name = name.strip_prefix("skill:").unwrap_or(&name).to_owned();
-                if !self
-                    .skills()
-                    .found
-                    .iter()
-                    .any(|(offered, _)| *offered == name)
-                {
-                    return Err(format!("no skill `{name}`; the index lists them all"));
-                }
-                let bytes = fs::read(self.skill_file(&name))
-                    .map_err(|e| format!("cannot read skill `{name}`: {e}"))?;
+                // The index leaves out some of his skills, and a brief may
+                // name one of those.
+                let bytes = fs::read(self.skill_file(&name)).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => format!("Max has no skill `{name}`"),
+                    _ => format!("cannot read skill `{name}`: {e}"),
+                })?;
                 let version = Version::Is(Digest::of(&bytes));
                 Ok((String::from_utf8_lossy(&bytes).into_owned(), name, version))
             });
