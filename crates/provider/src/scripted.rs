@@ -45,7 +45,8 @@
 //! A verb may follow `slow MS` (MS before each streamed piece),
 //! `flaky STATUS` (the first time this client sees the request, it is
 //! refused with STATUS; a retry gets the step; `flaky STATUSxN`, the first
-//! N times) and `think "TEXT"` (the
+//! N times; `flaky drop`, `flaky limit:3` and so on, that verb in place of a
+//! refusal) and `think "TEXT"` (the
 //! response opens with a thinking block of TEXT, a JSON string), and
 //! `text "TEXT"` (then a text block of TEXT, as a reply that also uses a
 //! tool says something first):
@@ -57,6 +58,8 @@
 //! whatever it is: `refuse cyber tool bash {"command": "ls"}`. The lines
 //! after a line `after a stop` are the script from the harness's next word
 //! of such a stop on, and after another, from the one after that.
+//! A line `over` ends the script: a fork's mandate is followed by the words
+//! its agent was last given, which are not its own.
 //! Text without a verb is echoed. Once the script is used up, the reply
 //! quotes the tool results it was sent, and the turn ends.
 
@@ -129,11 +132,16 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
         *n += 1;
         *n
     };
-    let step = step(&messages);
-    if let Some((status, times)) = step.flaky
-        && asked <= times
+    let mut step = step(&messages);
+    if let Some((what, times)) = &step.flaky
+        && asked <= *times
     {
-        return refused(status, &format!("flaky: refused {asked} of {times} times"));
+        match what.parse() {
+            Ok(status) => {
+                return refused(status, &format!("flaky: refused {asked} of {times} times"));
+            }
+            Err(_) => step.act = what.replace(':', " "),
+        }
     }
     let (verb, rest) = step.act.split_once(' ').unwrap_or((&step.act, ""));
     let rest = rest.trim();
@@ -262,8 +270,8 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
 /// One response's worth of the script.
 struct Step {
     slow: Duration,
-    /// The status to refuse with, and how many times.
-    flaky: Option<(u16, u32)>,
+    /// The status to refuse with, or the verb to do, and how many times.
+    flaky: Option<(String, u32)>,
     /// How full it reports the plan's 5-hour and weekly windows, in percent.
     used: Option<(u8, u8)>,
     /// The category a safety filter stops it for, `-` for none given.
@@ -334,7 +342,8 @@ fn step(messages: &[Value]) -> Step {
         .iter()
         .filter(|m| m["role"] == "assistant")
         .count();
-    let steps: Vec<Step> = script.lines().filter_map(parse).collect();
+    let own = script.lines().take_while(|line| *line != OVER);
+    let steps: Vec<Step> = own.filter_map(parse).collect();
     if steps.is_empty() {
         return plain(format!(
             "say (scripted) You said: {script}\\n\\nStart a line with one of {} to script a reply.",
@@ -390,7 +399,7 @@ fn parse(line: &str) -> Option<Step> {
                     }
                     _ => {
                         let (status, times) = n.split_once('x').unwrap_or((n, "1"));
-                        step.flaky = Some((status.parse().ok()?, times.parse().ok()?));
+                        step.flaky = Some((status.to_owned(), times.parse().ok()?));
                     }
                 }
                 rest = after.trim();
@@ -448,6 +457,9 @@ const STOPPED: &str = "safety filter stopped your last reply";
 
 /// The line that divides a script at such a stop.
 const AFTER_STOP: &str = "\nafter a stop\n";
+
+/// The line a script ends at, whatever words follow it.
+const OVER: &str = "over";
 
 /// The words in a message that are not the harness's, joined: a script,
 /// or `None` if it has none. In a message that opens a compacted context it
