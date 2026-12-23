@@ -8,8 +8,11 @@
      the card's bottom bar instead. */
   body.covered #bottom { display: none; }
   #corner { display: inline-flex; gap: .9em; align-items: center; }
+  /* Over the map, on a plate of its own as the buttons are, so neither its
+     words nor a name under it runs into the other. */
+  #bottom #corner { padding: 0 .8em; border-radius: 999px; }
   .spacer { flex: 1; pointer-events: none !important; }
-  #bottom .icon { background: rgba(250, 249, 245, .88); backdrop-filter: blur(6px); border: 1px solid var(--line); }
+  #bottom :is(#corner, .icon) { background: rgba(250, 249, 245, .88); backdrop-filter: blur(6px); border: 1px solid var(--line); }
   #bottom #new { width: 2.7em; height: 2.7em; background: var(--ink); border-color: var(--ink); color: var(--paper); }
   #usage { position: relative; display: inline-flex; gap: 1.1em; align-items: center; }
   #usage .gauges { display: inline-flex; gap: 1.1em; align-items: center; padding: .25em .1em; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }

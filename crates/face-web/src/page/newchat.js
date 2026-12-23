@@ -79,49 +79,51 @@ export async function startNew(text, files) {
 }
 
 // ─── Finding a chat ────────────────────────────────────────────────────────
-// Ctrl+K, /, or the find button: the chats whose name, mandate or words match are listed
-// under the box, newest first, each with what matched, and stay lit on the
-// map while the rest fades. Enter or a click opens one at the match; the
-// arrows choose; Esc lets it go. The words are searched by the face
+// Ctrl+K, /, or the find button: the chats he may mean are listed under the
+// box, each with what matched, and stay lit on the map while the rest fades.
+// Those named so are listed at once, newest first; a search of all that was
+// said takes seconds, and what it finds, newest first too, is listed beneath
+// them, a chat's match in its words a row of its own, so that no row he has
+// seen moves or changes what it opens. Enter or a click opens one, at the
+// match; the arrows choose; Esc lets it go. The words are searched by the face
 // (`/find`), which holds every context; the page holds only the open one.
-const findEl = $("#find"), foundEl = $("#found");
+const findEl = $("#find"), foundEl = $("#found"), noteEl = el("div", "none");
 export let finding = "", found = new Set();
-let hits = [], chosen = 0, asking = 0, answer = "";
+let hits = [], chosen = 0, asking = 0;
 export function startFind() { findEl.hidden = false; findEl.focus(); findEl.select(); }
 function endFind() {
-  findEl.hidden = foundEl.hidden = true; findEl.value = ""; finding = ""; found = new Set(); hits = [];
+  findEl.hidden = foundEl.hidden = true; findEl.value = ""; finding = ""; found = new Set(); hits = []; asking++;
   findEl.blur(); if (view) drawMap();
 }
 findEl.addEventListener("input", () => {
   finding = findEl.value.trim().toLowerCase();
   const q = finding, ask = ++asking;
-  // Names are in the view: they list at once; what was said, mandates
-  // included, follows.
-  hits = q ? [...view.tasks].filter((t) => t.name.toLowerCase().includes(q))
-    .map((t) => ({ task: t.id })) : [];
-  answer = "Searching what was said…";
-  showFound();
+  hits = []; found = new Set();
+  foundEl.replaceChildren(noteEl);
+  foundEl.hidden = !q;
+  addFound(q ? view.tasks.filter((t) => t.name.toLowerCase().includes(q)).map((t) => ({ task: t.id })) : []);
+  noteEl.textContent = "Searching what was said…";
+  noteEl.hidden = false;
   if (!q) return;
   setTimeout(() => {
     if (ask !== asking) return;
     getJson(`/find?q=${encodeURIComponent(q)}`, `finding chats that said ${JSON.stringify(q)}`, null).then((said) => {
       if (ask !== asking) return;
-      const picked = hits[chosen]?.task, named = new Map(hits.map((h) => [h.task, h]));
-      for (const h of said ?? []) named.set(h.task, { ...named.get(h.task), ...h });
-      hits = [...named.values()];
-      answer = said ? "Nothing said matches" : "The search failed: type again to retry";
-      showFound(picked);
+      addFound(said ?? []);
+      noteEl.textContent = said ? "Nothing said matches" : "The search failed: type again to retry";
+      noteEl.hidden = !!said && hits.length > 0;
     });
   }, 150);
 });
-// The hits listed, `picked`'s chosen, or the first: what was said comes a
-// moment after the names, and must not change what Enter opens.
-function showFound(picked) {
+// `more` listed under what is.
+function addFound(more) {
   // A task folded away (`folded`, its fold's root) matches through its fold.
   const seq = (h) => byId[h.task]?.created.seq ?? byId[h.folded]?.created.seq ?? -1;
-  hits = hits.filter((h) => byId[h.task] || byId[h.folded]).sort((a, b) => seq(b) - seq(a));
-  found = new Set(hits.flatMap((h) => (h.folded ? [h.task, h.folded] : [h.task])));
-  foundEl.replaceChildren(...hits.map((h, i) => {
+  more = more.filter((h) => byId[h.task] || byId[h.folded]).sort((a, b) => seq(b) - seq(a));
+  const from = hits.length;
+  hits.push(...more);
+  for (const h of more) { found.add(h.task); if (h.folded) found.add(h.folded); }
+  noteEl.before(...more.map((h, i) => {
     const row = el("button", "hit");
     row.type = "button";
     row.append(el("span", "name", byId[h.task]?.name ?? h.name));
@@ -132,12 +134,10 @@ function showFound(picked) {
       row.append(words);
     }
     row.onmousedown = (e) => e.preventDefault();
-    row.onclick = () => open(i);
+    row.onclick = () => open(from + i);
     return row;
   }));
-  foundEl.hidden = !finding;
-  if (finding && !hits.length) foundEl.append(el("div", "none", answer));
-  choose(Math.max(0, hits.findIndex((h) => h.task === picked)));
+  if (!from) choose(0);
   drawMap();
 }
 function choose(i) {
