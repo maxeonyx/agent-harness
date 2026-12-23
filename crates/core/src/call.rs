@@ -163,6 +163,10 @@ pub enum Caller {
 /// for it ([`crate::state::State`] orders them).
 pub const RUN: &str = "run";
 
+/// The tool that waits ([`Wait`]). Its call waits for each before it in its
+/// response to have been sent, and the ones after wait for it.
+pub const WAIT: &str = "wait";
+
 impl Caller {
     /// Whose the call is as it is made, before it is ever passed on: the
     /// task that made it, or Max.

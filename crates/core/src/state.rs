@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 mod legs;
 
 use crate::attention::Queued;
-use crate::call::{Call, CallEvent, Caller, Outcome as CallOutcome, Owner, RUN, Wait};
+use crate::call::{Call, CallEvent, Caller, Outcome as CallOutcome, Owner, RUN, WAIT, Wait};
 use crate::context::{Entry, EntryId, Legs, Note, Rendered, Span};
 use crate::delivery::{Content, Delivery, Prompt};
 use crate::message::{Kin, MESSAGE, Message, TOLD_AFTER};
@@ -4004,16 +4004,19 @@ impl State {
     /// a [`PRESENT`] for every one before it, any call for a [`RUN`] before
     /// it, since a program may do anything the calls around it do, and any
     /// for a wait before it ([`CallRecord::waits`]), since what is written
-    /// after a wait is for once it is over. A wait for words alone holds
-    /// nothing up: what follows it may be all that would ever end it. One
-    /// moved to the background holds up only those moved there with it, so
+    /// after a wait is for once it is over. A wait for words alone, once
+    /// sent, holds nothing up: what follows it may be all that would ever
+    /// end it. A [`WAIT`] itself waits for each before it to have been sent,
+    /// since it may name work they start. One moved to the background holds up only those moved there with it, so
     /// their order stands when Max's words move a round out.
     fn behind(&self, id: CallId, record: &CallRecord) -> bool {
         let whole = [RUN, PRESENT].contains(&record.call.tool.as_str());
         (self.earlier(id))
             .filter(|(_, c)| {
                 let waits = (c.waits.as_ref()).is_some_and(|w| w.timed || !w.on.is_empty());
-                whole || waits || c.call.tool == RUN
+                let waiting = record.call.tool == WAIT || c.call.tool == WAIT;
+                let unsent = waiting && c.dispatched.is_none();
+                whole || waits || unsent || c.call.tool == RUN
             })
             .any(|(_, c)| {
                 c.settled.is_none()

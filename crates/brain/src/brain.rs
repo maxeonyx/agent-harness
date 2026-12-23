@@ -1259,8 +1259,8 @@ impl Brain {
     // Calls.
 
     fn dispatch(&mut self, id: CallId) -> Acted {
-        if meta::unmet(self.state(), &|v| self.value(v), id) {
-            return self.fail_call(id, meta::UNMET);
+        if meta::cut_short(self.state(), &|v| self.value(v), id) {
+            return self.fail_call(id, meta::CUT_SHORT);
         }
         let record = self.state().call(id).expect("a call to dispatch");
         let call = record.call.clone();

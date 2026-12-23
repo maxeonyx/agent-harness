@@ -26,9 +26,9 @@
 
 use std::collections::BTreeMap;
 
-pub use harness_core::call::BACKGROUND;
 use harness_core::call::BACKGROUND_SAYS;
 use harness_core::call::Outcome as CallOutcome;
+pub use harness_core::call::{BACKGROUND, WAIT};
 use harness_core::call::{Call, Caller, Owner, RUN, SUMMARY, Until, Wait};
 use harness_core::context::Rendered;
 use harness_core::delivery::Content;
@@ -54,7 +54,6 @@ pub fn compacts(tool: &str) -> bool {
 
 /// The member of a `spawn` that is a chat for Max.
 const CHAT: &str = "chat";
-pub const WAIT: &str = "wait";
 pub const STOP: &str = "stop";
 pub const PASS: &str = "pass";
 /// What a context from before [`evidence`] declares to do the same.
@@ -87,8 +86,8 @@ has finished. So no call sees another's result from the same response: a call th
 response. Calls to your workspace or your browser are the exception: each starts once the calls you wrote before it \
 to the same place have ended, so you can write a file and commit it in one response. So is `run`: it starts once \
 every call before it has ended, and the calls after it wait for it. The calls after a `wait` wait for it too, and are \
-not run if it ended without what it was for. They do run when the work it waited for has failed, so put what needs it \
-to succeed in one `run` with the `wait`, and look at `ok` there.\n\n\
+not run if something else cut it short. They do run when its time came, or the work it waited for has failed, so put \
+what needs it to succeed in one `run` with the `wait`, and look at `ok` there.\n\n\
 You can start other agents with `spawn`. One call starts a scope: a list of tasks that run at the same time, \
 and its result is each one's result (its last message), once every one of them has finished. Your other calls in \
 the same response run alongside it, and their results wait with its. While they run you wait, so put everything \
@@ -1031,12 +1030,13 @@ pub fn stopped(state: &State, values: Values, call: CallId) -> Bytes {
     }
 }
 
-/// What a call says that an unmet `wait` kept from running ([`unmet`]).
-pub const UNMET: &str = "Not run: the `wait` before it ended without what it was for. Make this call again if you still want it.";
+/// What a call says that a `wait` cut short kept from running ([`cut_short`]).
+pub const CUT_SHORT: &str = "Not run: something else ended the `wait` before it. Make this call again if you still want it.";
 
-/// Whether a `wait` written before `call` in its response ended without what
-/// it was for, so `call`, which was to come after that, does not run.
-pub fn unmet(state: &State, values: Values, call: CallId) -> bool {
+/// Whether a `wait` written before `call` in its response failed, or ended
+/// before its work had landed or its time came, so `call`, which was to come
+/// after that, does not run.
+pub fn cut_short(state: &State, values: Values, call: CallId) -> bool {
     (state.earlier(call))
         .filter(|(_, record)| record.call.tool == WAIT)
         .filter_map(|(id, record)| Some((id, record, record.settled.as_ref()?)))
@@ -1045,12 +1045,9 @@ pub fn unmet(state: &State, values: Values, call: CallId) -> bool {
                 // What it named had landed before it began, or it failed.
                 return !matches!(settled.outcome, CallOutcome::Completed(_));
             };
-            let input = values(record.call.input);
-            let named = serde_json::from_slice::<Value>(&input)
-                .is_ok_and(|v| v["on"].as_array().is_some_and(|on| !on.is_empty()));
-            let time = wait_ends(&input, record.made.at).ok().flatten();
-            let came = time.is_some_and(|at| at <= settled.at.at);
-            !(state.wait_holds(id, wait) || came && !named)
+            let time = wait_ends(&values(record.call.input), record.made.at);
+            let came = (time.ok().flatten()).is_some_and(|at| at <= settled.at.at);
+            !(came || state.wait_holds(id, wait))
         })
 }
 
