@@ -8,10 +8,11 @@
 // 4x) and a desktop (1920x1080), in a fresh browser context: open the app
 // cold, then again warm (same context, caches full), then tap around. The
 // tab links to the brain as a tab does and hears its view, but says nothing:
-// every websocket send is dropped but a `&hold` link's first frame (the
-// rows the page holds, which carries no records), and every request but a
-// GET refused, so the brain holds nothing new (a link with no records sent is stored
-// nowhere: crates/substrate/src/view.rs, `Publisher`). With --page DIR the
+// every websocket send is dropped but the two that carry no records, a `&hold`
+// link's first frame (the rows the page holds) and what the page shows (its
+// `Want`, without which the brain sends it no rows), and every request but a
+// GET refused, so the brain holds nothing new (a link with no records sent is
+// stored nowhere: crates/substrate/src/view.rs, `Publisher`). With --page DIR the
 // document and scripts come from DIR instead of the brain's build. The tab
 // reaches the brain through a proxy that carries it over --net's link
 // (chromium.mjs `NETS`; default none, the box's loopback) and counts its
@@ -34,9 +35,8 @@
 // it, down split by message kind (the live feed it forwards again is
 // `Live`); the time until those rows were handled; the longest main-thread
 // task. It fails over the budgets: down 200 kB, longest task 50 ms. The
-// bytes up are the page's as it sent them: the Hold reaches the brain, so
-// down is what the brain answers to it; anything after it is dropped, so
-// what the brain would answer to that is not counted. The brain's work while hidden is whatever
+// bytes up are the page's as it sent them, less its records, which are
+// dropped, so what the brain would answer to those is not counted. The brain's work while hidden is whatever
 // the home brain is doing: the run says how many Steps and Live pieces the
 // hidden page heard.
 //
@@ -78,7 +78,7 @@ const PROBE = `(() => {
   window.WebSocket = class extends W {
     constructor(u, p) { super(u, p); this.n = ++T.socks; this.hold = /[?&]hold(&|$)/.test(String(u)); mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
     send(d) {
-      const passed = this.hold && !T.sent.some((s) => s.n === this.n);
+      const passed = (this.hold && !T.sent.some((s) => s.n === this.n)) || String(d).startsWith('{"Want"');
       T.sent.push({ n: this.n, bytes: d?.length ?? d?.byteLength ?? 0, passed });
       if (passed) super.send(d); else T.dropped++;
     }
@@ -260,10 +260,11 @@ async function open(tab, label) {
     await S("Page.navigate", { url: `${link.url}/` });
     // Until the map is drawn and the view handled (up to 5 minutes, as a
     // weak network takes), then a quiet second.
-    for (let i = 0; i < 3000; i++) {
+    for (let i = 0; ; i++) {
       await wait(100);
       const ok = await evaluate(S, `!!(window.__t && __t.marks.some((m) => m.n === "nodes painted") && __t.ws.some((w) => w.bytes > 1000))`).catch(() => false);
       if (ok) break;
+      if (i > 3000) throw new Error("the page drew no map, or heard no rows, in 5 minutes");
     }
     await wait(3000);
   }));
