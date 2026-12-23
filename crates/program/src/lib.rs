@@ -5,6 +5,8 @@
 //!   the wording of everything the harness says to a model.
 //! - [`carry`]: a compaction: what the agent is told before it packs, and
 //!   the message its new context opens with.
+//! - [`onward`]: what a task whose turn it is to send does next, from how
+//!   its last request ended.
 //! - [`policy`]: retries and backoff, breakpoint placement, fan-out gating
 //!   on first byte, and how long things get to stop.
 //! - [`filter`]: what a task goes back to when a safety filter stops its
@@ -32,6 +34,7 @@ pub mod kept;
 pub mod limit;
 pub mod max;
 pub mod meta;
+pub mod onward;
 pub mod open;
 pub mod page;
 pub mod policy;

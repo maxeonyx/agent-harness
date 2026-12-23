@@ -28,7 +28,7 @@ use harness_core::limb::{
 };
 use harness_core::live::Live;
 use harness_core::message;
-use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Stop, Usage, Window};
+use harness_core::model_call::{Cap, Ending, ModelCall, ModelCallEvent, Usage, Window};
 use harness_core::role::Tuning;
 use harness_core::schema::{self, Record};
 use harness_core::state::{State, TailRows, Todo};
@@ -53,7 +53,7 @@ use harness_store::Store;
 use crate::seeding::Seeding;
 use crate::{looks, programs, roles};
 use harness_program::meta::{self, How, Started, Waited};
-use harness_program::policy::Resend;
+use harness_program::onward::{Onward, onward};
 use harness_program::run::{self, RUN};
 use harness_program::settings::{SETTINGS, settings};
 use harness_program::{carry, filter, history, kept, limit, max, open, page, policy, render, web};
@@ -1064,41 +1064,6 @@ impl Brain {
         self.compacted(task, packed, onto, values, None)
     }
 
-    /// Whether `head`, a request's, is the first since its agent compacted.
-    fn just_packed(&self, head: EntryId) -> bool {
-        let state = self.state();
-        // One that appended nothing ended at the carry itself.
-        let base = state.request(head).map_or(head, |r| r.call.base);
-        state.compacted(base).is_some_and(|c| c.by.is_some())
-    }
-
-    /// Whether the harness has already started `task` again for a request the
-    /// provider refused, [`policy::STARTED_AGAIN`] responses or fewer before
-    /// `head` in the same turn: what filled its context, or was refused in
-    /// it, is likely back, and would be each time.
-    fn started_again(&self, task: TaskId, head: EntryId) -> bool {
-        let state = self.state();
-        let (mut at, mut responses) = (Some(head), 0);
-        while let Some(entry) = at
-            && responses <= policy::STARTED_AGAIN
-        {
-            if let Some(c) = state.compacted(entry).filter(|c| c.task == task) {
-                let woke = state.yielded(c.from);
-                if c.by.is_none() || woke {
-                    return !woke;
-                }
-                at = Some(c.from);
-                continue;
-            }
-            if state.yielded(entry) {
-                return false;
-            }
-            responses += u32::from(state.response(entry).is_some());
-            at = state.entry(entry).and_then(Entry::parent);
-        }
-        false
-    }
-
     /// How to pack for a compaction by `tool`, and what `task` has to pack.
     fn guide(&self, task: &Task, tool: &str) -> String {
         let state = self.state();
@@ -1117,63 +1082,21 @@ impl Brain {
 
     fn send(&mut self, id: TaskId, now: Timestamp) -> Acted {
         let task = self.state().task(id).expect("a task to send for").clone();
-        let ending = task.ends();
         if self.compact(&task)? {
             return Ok(());
         }
-        let head = task.head().expect("a ready task has a context");
-        let failures = task.live().map_or(0, |l| l.failures);
-        // Nothing is in flight for a ready task, so every turn has ended. One
-        // that sent what the head is failed, and says how to go on; after a
-        // compaction since, none has.
-        let last = (self.state().last_request(id))
-            .filter(|m| m.call.head() == head)
-            .and_then(|m| m.ended.as_ref());
-        match last.and_then(|e| policy::resend(e, failures)) {
-            // Only what it brought can be to blame, since its role's root is
-            // everyone's: it goes on without that, once.
-            Some(Resend::Fail(_))
-                if !ending && self.just_packed(head) && !self.started_again(id, head) =>
-            {
-                return self.afresh(&task, carry::Why::Refused);
+        match onward(self.state(), &task) {
+            Onward::Send { after } if after.is_some_and(|at| now < at) => return Ok(()),
+            Onward::Send { .. } => {}
+            Onward::Afresh(why) => return self.afresh(&task, why),
+            Onward::Back { to, fail } => {
+                self.moved(id, Move::Back { to }, Vec::new())?;
+                return fail.map_or(Ok(()), |why| self.fail_task(id, why));
             }
-            Some(Resend::Fail(why)) => return self.fail_task(id, why),
-            Some(Resend::At(at)) if now < at => return Ok(()),
-            _ => {}
-        }
-        // What follows is read off the head: the response it is, if any,
-        // while nothing has moved on from it but its calls' results.
-        let state = self.state();
-        let stop = match state.response(head).and_then(|m| m.ended.as_ref()) {
-            Some(ended) => match &ended.ending {
-                Ending::Responded { stop, .. } => Some(stop),
-                _ => None,
-            },
-            None => None,
-        };
-        match stop {
-            Some(Stop::Refused) => return self.filtered(&task),
-            // A context the provider no longer accepts starts again from a
-            // new root, with the note the agent last packed and what has
-            // been said to it since.
-            Some(Stop::ContextWindow) => {
-                if ending || self.started_again(id, head) {
-                    let reason = if ending {
-                        "its context filled during its tidy-up turn"
-                    } else {
-                        "its context filled again soon after the harness had started it afresh"
-                    };
-                    return self.fail_task(id, reason);
-                }
-                return self.afresh(&task, carry::Why::Full);
+            Onward::ToMax { turn } => {
+                return self.say_task(id, TaskEvent::Drain(Drain::ToMax { turn }));
             }
-            // A standing task woken after its turn ended starts again from
-            // a new root, which shows what it watches as it is now
-            // ([`Mode::Standing`]).
-            Some(Stop::EndTurn) if task.mode == Mode::Standing && !ending => {
-                return self.afresh(&task, carry::Why::Woke);
-            }
-            _ => {}
+            Onward::Fail(why) => return self.fail_task(id, why),
         }
         if policy::hold(self.state(), &task, self.requests.keys().copied()) {
             return Ok(());
@@ -1195,7 +1118,7 @@ impl Brain {
 
         let base: Vec<(EntryId, Entry)> = self
             .state()
-            .context(head)
+            .context(call.base)
             .into_iter()
             .map(|(id, entry)| (id, entry.clone()))
             .collect();
@@ -1232,45 +1155,6 @@ impl Brain {
         });
         self.requests.insert(request, (cancel, thread));
         Ok(())
-    }
-
-    /// Go on from `task`'s last response, which a safety filter stopped
-    /// ([`filter`]): from before what probably set it off. Stopped again soon
-    /// after, a chat waits for Max, and goes on once something new reaches
-    /// it; a task without him ends, its context back at a place it can be
-    /// resumed from.
-    fn filtered(&mut self, task: &Task) -> Acted {
-        let state = self.state();
-        let head = task.head().expect("a task with a response has a head");
-        let (turn, record) = (state.model_calls())
-            .find(|(_, m)| m.response == Some(head) && m.call.task == task.id)
-            .map_or((None, state.response(head)), |(id, m)| (Some(id), Some(m)));
-        let record = record.expect("a response is a model call's");
-        let said = (record.ended.as_ref())
-            .and_then(|e| filter::stopped(&e.ending))
-            .unwrap_or_default();
-        if task.ends() {
-            let why = "Anthropic's safety filter stopped its reply during its tidy-up turn";
-            return self.fail_task(task.id, format!("{why}{}", filter::given(&said)));
-        }
-        let again = filter::again(state, record);
-        // One it resumed from, which no move of its own goes back past.
-        let Some(turn) = turn else {
-            return self.afresh(task, carry::Why::Filtered);
-        };
-        if !again && self.just_packed(record.call.head()) {
-            return self.afresh(task, carry::Why::Filtered);
-        }
-        let to = filter::back_to(state, task, record, again);
-        let chat = task.mode == Mode::UserFacing;
-        if again && chat && task.pending.is_empty() {
-            return self.fact(Fact::Task(task.id, TaskEvent::Drain(Drain::ToMax { turn })));
-        }
-        self.moved(task.id, Move::Back { to }, Vec::new())?;
-        match again && !chat {
-            true => self.fail_task(task.id, filter::ended(&said)),
-            false => Ok(()),
-        }
     }
 
     fn first_byte(&mut self, request: ModelCallId) {

@@ -55,38 +55,34 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
     if failures == 0 {
         return None;
     }
-    let backoff = |paid| Timestamp(last.at.at.0 + backoff_ms(failures, paid));
-    let Ending::Failed {
-        status,
-        message,
-        retry,
-        unreadable,
-    } = &last.ending
-    else {
-        return Some(Resend::At(backoff(false)));
-    };
-    let said = match status {
-        Some(s) => format!("{s}: {message}"),
-        None => message.clone(),
-    };
-    Some(if *unreadable {
-        Resend::Fail(format!(
-            "this build could not read the provider's response, {said}"
-        ))
-    } else if last.ending.recurs() {
-        Resend::Fail(format!("the provider rejected the request, {said}"))
-    } else {
-        let backoff = backoff(*status == Some(200));
-        Resend::At(retry.map_or(backoff, |r| r.max(backoff)))
+    let after = |paid| Timestamp(last.at.at.0 + backoff_ms(failures, paid));
+    Some(match &last.ending {
+        Ending::Failed {
+            status,
+            message,
+            unreadable,
+            ..
+        } if last.ending.recurs() => {
+            let said = match status {
+                Some(s) => format!("{s}: {message}"),
+                None => message.clone(),
+            };
+            Resend::Fail(match unreadable {
+                true => format!("this build could not read the provider's response, {said}"),
+                false => format!("the provider rejected the request, {said}"),
+            })
+        }
+        Ending::Failed { status, retry, .. } => {
+            let after = after(*status == Some(200));
+            Resend::At(retry.map_or(after, |r| r.max(after)))
+        }
+        Ending::Responded { .. }
+        | Ending::Limited { .. }
+        | Ending::SignedOut
+        | Ending::Cut { .. }
+        | Ending::Lost => Resend::At(after(false)),
     })
 }
-
-/// How many responses a task the harness started again for a refused request
-/// has to give before it would start it again for another, or one that a
-/// safety filter stopped before it goes on from another stop: about 200k tokens
-/// of ordinary work, which an agent that only reads back what filled its
-/// context does not reach. Without it, that one would go round for ever.
-pub const STARTED_AGAIN: u32 = 50;
 
 /// Where a request asks the provider to cache, at most the provider's four
 /// places: the end of the root, the task's [`checkpoint`], the end of the

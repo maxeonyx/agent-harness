@@ -19,7 +19,6 @@ use harness_core::task::{Input, Task};
 
 use crate::history;
 use crate::open;
-use crate::policy;
 use crate::render::Values;
 
 /// How much of a call that went is shown, in characters.
@@ -41,10 +40,6 @@ pub fn stopped(ending: &Ending) -> Option<Filtered> {
     }
 }
 
-fn is_stopped(record: &ModelCallRecord) -> bool {
-    (record.ended.as_ref()).is_some_and(|e| stopped(&e.ending).is_some())
-}
-
 /// What the provider said of it, in brackets, with a space before.
 pub fn given(filtered: &Filtered) -> String {
     match (&filtered.category, &filtered.explanation) {
@@ -55,31 +50,6 @@ pub fn given(filtered: &Filtered) -> String {
             format!(" (category `{category}`, its explanation: \"{why}\")")
         }
     }
-}
-
-/// Whether another of the task's responses was stopped soon before
-/// `record`'s: in the same turn, [`policy::STARTED_AGAIN`] responses or
-/// fewer before it.
-pub fn again(state: &State, record: &ModelCallRecord) -> bool {
-    let mut before: Vec<&ModelCallRecord> = (state.model_calls())
-        .map(|(_, m)| m)
-        .filter(|m| m.call.task == record.call.task && m.response.is_some())
-        .filter(|m| m.sent.seq < record.sent.seq)
-        .collect();
-    before.sort_by_key(|m| std::cmp::Reverse(m.sent.seq));
-    (before.into_iter().take(policy::STARTED_AGAIN as usize))
-        .take_while(|m| {
-            !m.ended.as_ref().is_some_and(|e| {
-                matches!(
-                    e.ending,
-                    Ending::Responded {
-                        stop: Stop::EndTurn,
-                        ..
-                    }
-                )
-            })
-        })
-        .any(is_stopped)
 }
 
 /// Where `task` goes back to from `record`'s response, which was stopped:
