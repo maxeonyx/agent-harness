@@ -16,6 +16,7 @@ import { drawing, waker } from "./clock.js";
 // actions as rows, until Escape or a click elsewhere.
 const tip = $("#tip");
 export let tipFor = null;
+// Where the pointer last was on the node, once it has moved there.
 let tipTimer = 0, tipClosing = 0, leftAt = null;
 export function hoverable(target, id) {
   target.style.webkitTouchCallout = "none";
@@ -25,10 +26,7 @@ export function hoverable(target, id) {
     const travelling = tipFor && tipFor.target !== target && inTriangle(e.clientX, e.clientY);
     tipTimer = setTimeout(() => openTip({ id, target }), tip.hidden || travelling ? 300 : 0);
   });
-  target.addEventListener("pointerleave", (e) => {
-    clearTimeout(tipTimer);
-    if (tipFor?.target === target && !tipFor.pinned) leftAt = { x: e.clientX, y: e.clientY };
-  });
+  target.addEventListener("pointerleave", () => clearTimeout(tipTimer));
   target.addEventListener("contextmenu", (e) => { e.preventDefault(); openTip({ id, target, pinned: { x: e.clientX, y: e.clientY } }); });
   // A long press on touch, where the browser sends no contextmenu of its own.
   let press = null;
@@ -68,12 +66,13 @@ function inTriangle(x, y) {
 const within = (node, x, y) => { const r = node.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
 addEventListener("pointermove", (e) => {
   if (!tipFor || tipFor.pinned || tip.hidden || e.pointerType !== "mouse") return;
-  const x = e.clientX, y = e.clientY;
-  if (within(tip, x, y) || (tipFor.target.isConnected && within(tipFor.target, x, y)) || inTriangle(x, y)) {
-    clearTimeout(tipClosing); tipClosing = 0;
-    if (within(tip, x, y)) leftAt = null;
-  } else if (!tipClosing) tipClosing = setTimeout(hideTip, 200);
+  const x = e.clientX, y = e.clientY, onTip = within(tip, x, y), on = tipFor.target.matches(":hover");
+  if (onTip) leftAt = null; else if (on) leftAt = { x, y };
+  if (onTip || on || inTriangle(x, y)) { clearTimeout(tipClosing); tipClosing = 0; } else away();
 });
+const away = () => { if (!tipClosing) tipClosing = setTimeout(hideTip, 200); };
+// Out of the window, the pointer says no more of where it is.
+document.documentElement.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && tipFor && !tipFor.pinned && !tip.hidden) away(); });
 addEventListener("pointerdown", (e) => { if (tipFor?.pinned && !tip.contains(e.target)) hideTip(); }, true);
 addEventListener("keydown", (e) => { if (e.key === "Escape" && tipFor && !tip.hidden) { e.stopPropagation(); hideTip(); } }, true);
 

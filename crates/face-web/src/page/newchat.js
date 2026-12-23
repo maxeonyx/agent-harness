@@ -106,19 +106,20 @@ findEl.addEventListener("input", () => {
     if (ask !== asking) return;
     getJson(`/find?q=${encodeURIComponent(q)}`, `finding chats that said ${JSON.stringify(q)}`, null).then((said) => {
       if (ask !== asking) return;
-      const named = new Map(hits.map((h) => [h.task, h]));
+      const picked = hits[chosen]?.task, named = new Map(hits.map((h) => [h.task, h]));
       for (const h of said ?? []) named.set(h.task, { ...named.get(h.task), ...h });
       hits = [...named.values()];
       answer = said ? "Nothing said matches" : "The search failed: type again to retry";
-      showFound();
+      showFound(picked);
     });
   }, 150);
 });
-function showFound() {
+// The hits listed, `picked`'s chosen, or the first: what was said comes a
+// moment after the names, and must not change what Enter opens.
+function showFound(picked) {
   // A task folded away (`folded`, its fold's root) matches through its fold.
   const seq = (h) => byId[h.task]?.created.seq ?? byId[h.folded]?.created.seq ?? -1;
   hits = hits.filter((h) => byId[h.task] || byId[h.folded]).sort((a, b) => seq(b) - seq(a));
-  chosen = 0;
   found = new Set(hits.flatMap((h) => (h.folded ? [h.task, h.folded] : [h.task])));
   foundEl.replaceChildren(...hits.map((h, i) => {
     const row = el("button", "hit");
@@ -136,7 +137,7 @@ function showFound() {
   }));
   foundEl.hidden = !finding;
   if (finding && !hits.length) foundEl.append(el("div", "none", answer));
-  choose(0);
+  choose(Math.max(0, hits.findIndex((h) => h.task === picked)));
   drawMap();
 }
 function choose(i) {
