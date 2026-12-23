@@ -1,4 +1,4 @@
-import { $, getJson } from "./base.js";
+import { $, bare, getJson } from "./base.js";
 import { centre, logState, reach, showAll } from "./log.js";
 
 // ─── Finding words in the open chat ───────────────────────────────────────
@@ -14,11 +14,13 @@ import { centre, logState, reach, showAll } from "./log.js";
 /** @typedef {{ through: string[], entry: string, at: string, use: string | null, n: number, from: number }} Place */
 
 // Every place of the open chat that holds `words`, in the order it is read,
-// and how many matches in all; null if the read fails or is given up.
+// how many matches in all, and the log they are places of, as it is drawn now
+// (`live`, up to `head`); null if the read fails or is given up.
 export async function search(words, signal) {
   const s = logState, pattern = patternOf(words);
   if (!s || !pattern) return null;
-  const got = await getJson(`/find/${s.id}?q=${encodeURIComponent(words)}`, `finding ${JSON.stringify(words)} in the chat`, null, { cache: "no-store", signal });
+  const live = s.live, head = live?.head;
+  const got = await getJson(`/find/${s.id}?q=${encodeURIComponent(words)}&head=${head ?? ""}`, `finding ${JSON.stringify(words)} in the chat`, null, { cache: "no-store", signal });
   if (!got || logState !== s) return null;
   const through = (c) => { const up = got.contexts[c]; return up ? [...through(up[0]), up[1]] : []; };
   const paths = got.contexts.map((_, c) => through(c)), tail = matches([s.tail], pattern).length;
@@ -28,23 +30,30 @@ export async function search(words, signal) {
   // As sent, the log is the chat's own context alone.
   for (const [c, entry, at, use, n] of got.places) if (!s.exact || c === 0) add({ through: paths[c], entry, at, use, n });
   if (tail > 0) add({ through: [], entry: "", at: "tail", use: null, n: tail });
-  return { places, total };
+  return { places, total, live, head };
 }
 
-// Match `k` of place `p` drawn, marked and brought to the middle of the view;
-// false if it can't be drawn, or it is no longer `wanted`.
-export async function show(p, k, words, wanted) {
+// Whether the log has been drawn afresh since `found` was: a compaction
+// landed, so its places are elsewhere.
+export const redrawn = (found) => found.live !== logState?.live;
+// Match `k` of place `p` of `found` drawn, marked and brought to the middle of
+// the view; false if it can't be drawn, or it is no longer `wanted`.
+export async function show(found, p, k, words, wanted) {
   const s = logState, pattern = patternOf(words);
-  if (!s || !pattern) return false;
+  // A log drawn afresh goes back to where he was, unless he is on his way
+  // elsewhere by then, as he is now.
+  await s?.landing;
+  if (!s || !pattern || redrawn(found) || !wanted()) return false;
+  s.at = null; s.off = undefined;
   s.follow = false;
   const chunk = p.at === "tail" ? s.tail : await reach(s, p.through, p.entry);
   const path = s.path;
   if (!chunk) return false;
   const roots = s.exact || p.at === "tail" ? [chunk] : await opened(p, chunk);
-  if (logState !== s || s.path !== path || !wanted()) return false;
-  const found = matches(roots, pattern), one = found[Math.min(k, found.length - 1)];
+  if (logState !== s || s.path !== path || redrawn(found) || !wanted()) return false;
+  const all = matches(roots, pattern), one = all[Math.min(k, all.length - 1)];
   if (one) for (let n = one.startContainer.parentElement; n && n !== chunk.parentElement; n = n.parentElement) unfold(n);
-  mark(found, one);
+  mark(all, one);
   centre(one ?? roots[0] ?? chunk);
   return true;
 }
@@ -84,10 +93,10 @@ function unfold(node) {
   if (node.cutShort) node.classList.add("full");
 }
 
-// What matches `words`, as find.rs's `matcher`; null for none.
+// What in bare text matches `words`, as find.rs's `matcher`; null for none.
 function patternOf(words) {
-  const each = words.trim().split(/\s+/).map((w) => w.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
-  return each[0] ? new RegExp(each.join("\\s+"), "giu") : null;
+  const each = bare(words).trim().split(/\s+/).map((w) => w.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
+  return each[0] ? new RegExp(each.join("\\s+"), "gu") : null;
 }
 // What the page draws beside an entry's own words, and what of it is another place.
 const NOT_WORDS = "button, .meta, .versions, .moves, .compaction, .thought, .row[data-use], .fold > .head, .source, .stopped, .who, .k, .hole";
@@ -108,14 +117,27 @@ function matches(roots, pattern) {
       nodes.push(n); starts.push(text.length);
       text += n.nodeValue;
     }
+    // Where in `text` each letter of it bare comes from; a match holds its
+    // letters' marks.
+    const from = /** @type {number[]} */ ([]);
+    let looked = "", last = 0;
+    for (const c of text) {
+      const letters = bare(c);
+      looked += letters;
+      for (let k = 0; k < letters.length; k++) from.push(last);
+      last += c.length;
+    }
+    from.push(last);
     // The node holding offset `at`, looked for on from the last one's.
     let i = 0;
     const point = (at) => { while (i + 1 < nodes.length && starts[i + 1] <= at) i++; return i; };
-    for (const m of text.matchAll(pattern)) {
-      const range = document.createRange(), a = point(m.index), last = m.index + m[0].length - 1;
-      range.setStart(nodes[a], m.index - starts[a]);
-      const b = point(last);
-      range.setEnd(nodes[b], last + 1 - starts[b]);
+    for (const m of looked.matchAll(pattern)) {
+      let next = m.index + m[0].length;
+      while (from[next] === from[next - 1]) next++;
+      const range = document.createRange(), first = from[m.index], end = from[next], a = point(first);
+      range.setStart(nodes[a], first - starts[a]);
+      const b = point(end - 1);
+      range.setEnd(nodes[b], end - starts[b]);
       out.push(range);
     }
   }

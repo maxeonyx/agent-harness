@@ -453,7 +453,7 @@ async function land(s, t, at) {
   if (detailOf(t.id).page !== null) sheetSeen(t);
   let found = chunkOf(at);
   if (!found) {
-    const place = await getJson(`/place/${s.id}/${at}`, `finding ${at} in the chat`, null, { cache: "no-store", signal: s.abort.signal });
+    const place = await getJson(`/place/${s.id}/${at}?head=${s.live?.head ?? ""}`, `finding ${at} in the chat`, null, { cache: "no-store", signal: s.abort.signal });
     if (logState !== s) return;
     if (!place) return say("That place in the chat could not be looked up: open the link again to retry", true);
     if (!place.entry) return tell("The link names a place this chat does not have, so it opened at its end");
@@ -494,10 +494,11 @@ const chunkOf = (id) => $(`:scope > .chunk[data-entry="${id}"]`, logEl);
 // through the compactions whose carries `through` names, outermost first
 // (as `/place` and `/find` say), each read only as far as it takes. The last
 // entries of a context its compaction shows apart, so the last chunk is the
-// one with its words. Null if it can't be read, or he has gone elsewhere since.
+// one with its words. Null if it can't be read, or he has gone elsewhere or
+// the log has been drawn afresh since.
 export async function reach(s, through, id) {
-  const had = s.path, path = s.path = new Set(), current = () => logState === s && s.path === path;
-  let of = s.live, inside = logEl;
+  const had = s.path, path = s.path = new Set(), live = s.live, current = () => logState === s && s.path === path && s.live === live;
+  let of = live, inside = logEl;
   for (const carry of through) {
     await readAround(s, of, carry, STEP);
     if (!current()) return null;

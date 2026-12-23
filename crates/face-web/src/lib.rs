@@ -219,6 +219,7 @@ use harness_core::id::{ReplicaId, TaskId, Time, Timestamp, ValueId};
 use harness_core::model_call::ModelCall;
 use harness_core::schema::Record;
 use harness_core::state::{Delivered, State};
+use harness_core::task::Task;
 use harness_face_tab::{FaceKey, FaceRow};
 use harness_program::history;
 use harness_substrate::Standing;
@@ -729,10 +730,10 @@ impl<S: Source> Face<S> {
                 }
                 if let Some(task) = path.strip_prefix("/find/") {
                     let query = find::decode(request.query("q").unwrap_or(""));
-                    return self.find_in(&mut stream, task, &query);
+                    return self.find_in(&mut stream, task, &query, request.query("head"));
                 }
                 if let Some(at) = path.strip_prefix("/place/") {
-                    return self.place(&mut stream, at);
+                    return self.place(&mut stream, at, request.query("head"));
                 }
                 if let Some(at) = path.strip_prefix("/image/") {
                     return self.image(&mut stream, at);
@@ -1107,17 +1108,22 @@ impl<S: Source> Face<S> {
         )
     }
 
-    /// `/find/TASK?q=WORDS`: every place in the log of TASK's chat that
-    /// holds WORDS ([`find::places`]). The fold is held only to list what
-    /// the log draws; what each entry says is read after.
-    fn find_in(&self, stream: &mut impl Write, task: &str, query: &str) -> io::Result<()> {
+    /// `/find/TASK?q=WORDS&head=HEAD`: every place in the log of TASK's chat,
+    /// as [`log_at`] HEAD, that holds WORDS ([`find::places`]). The fold is
+    /// held only to list what the log draws; what each entry says is read after.
+    fn find_in(
+        &self,
+        stream: &mut impl Write,
+        task: &str,
+        query: &str,
+        head: Option<&str>,
+    ) -> io::Result<()> {
         let value = |id| self.source.value(id);
         let state = self.read().clone();
         let Some(task) = task.parse().ok().and_then(|t| state.task(t)) else {
             return http::not_found(stream);
         };
-        let log = task.head().map(|h| history::log(&state, h));
-        let log = log.unwrap_or_default();
+        let log = log_at(&state, task, head);
         let chain: Vec<(EntryId, Entry, ())> = (log.entries.iter())
             .map(|(_, id, entry)| (*id, (*entry).clone(), ()))
             .collect();
@@ -1129,12 +1135,13 @@ impl<S: Source> Face<S> {
         http::respond(stream, "application/json", body.as_bytes(), Body::Output)
     }
 
-    /// `/place/TASK/AT`: where in the log of TASK's chat entry AT is drawn, or
-    /// the entry that started background work AT: the carries to go through to
-    /// the context that holds it, outermost first (`through`), and the entry.
+    /// `/place/TASK/AT?head=HEAD`: where in the log of TASK's chat, as
+    /// [`log_at`] HEAD, entry AT is drawn, or the entry that started
+    /// background work AT: the carries to go through to the context that holds
+    /// it, outermost first (`through`), and the entry.
     /// `through` is null if the log draws it nowhere: an entry of a version of
     /// the chat Max moved away from, or, if `entry` is null, none at all.
-    fn place(&self, stream: &mut impl Write, at: &str) -> io::Result<()> {
+    fn place(&self, stream: &mut impl Write, at: &str, head: Option<&str>) -> io::Result<()> {
         let state = self.read().clone();
         let at = at.split_once('/');
         let Some((task, at)) = at.and_then(|(t, at)| Some((state.task(t.parse().ok()?)?, at)))
@@ -1148,8 +1155,7 @@ impl<S: Source> Face<S> {
                 let mut work = state.legs(task.id)?.work.iter();
                 Some(work.find(|w| w.call == call)?.at)
             });
-        let log = task.head().map(|h| history::log(&state, h));
-        let log = log.unwrap_or_default();
+        let log = log_at(&state, task, head);
         let held = log.entries.iter().find(|(_, id, _)| Some(*id) == entry);
         let through = held.map(|(context, ..)| {
             let up = iter::successors(log.contexts[*context], |(c, _)| log.contexts[*c]);
@@ -1225,6 +1231,17 @@ impl<S: Source> Face<S> {
             None => http::not_found(stream),
         }
     }
+}
+
+/// The log of `task`'s chat, up to the entry `head` names, which a page has
+/// drawn: the chat may have moved on since, or compacted, and what the page is
+/// told must be of what it shows. Up to the chat's end if it names none.
+fn log_at<'a>(state: &'a State, task: &Task, head: Option<&str>) -> history::Log<'a> {
+    let drawn = head.and_then(|h| h.parse().ok());
+    (drawn.filter(|h| state.entry(*h).is_some()))
+        .or(task.head())
+        .map(|h| history::log(state, h))
+        .unwrap_or_default()
 }
 
 /// A value the page fetches from `/value/VALUE` when it shows it, and its

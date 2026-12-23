@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use harness_core::context::{Entry, EntryId, Role};
 use harness_core::id::ValueId;
 use harness_program::history::{Index, Log, OwnWords};
+use harness_program::letters::bare;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use serde_json::{Value, json};
 
 /// The chats of `tasks` (each with its own entries) whose words hold
@@ -78,8 +79,8 @@ impl At {
 }
 
 /// Every place in `log` that holds `query`, in the order it is read. Words
-/// match in any case, whatever white space is between them, in the text as
-/// it is drawn: Markdown without its marks. `by` is who wrote each block of
+/// match by their bare letters ([`bare`]), whatever white space is between
+/// them, in the text as it is drawn: Markdown without its marks. `by` is who wrote each block of
 /// an entry the harness sent, as [`crate::authors`] says it, and `cuts` the
 /// replies his Stop cut, by the entry each followed.
 ///
@@ -104,7 +105,7 @@ pub fn places(
                 .map(|b| blocks(&b))
                 .unwrap_or_default();
             let mut found = |at: At, tool: Option<&str>, text: &str| {
-                let n = query.find_iter(text).count();
+                let n = query.find_iter(&bare(text)).count();
                 if n > 0 {
                     places.push(json!([context, id.to_string(), at.name(), tool, n]));
                 }
@@ -298,17 +299,13 @@ fn plain(markdown: &str) -> String {
     out
 }
 
-/// What matches `query`: its words, in any case, with any white space
-/// between them. None for no words, or too many for one pattern.
+/// What in bare text matches `query`: its words, with any white space between
+/// them. None for no words, or too many for one pattern.
 fn matcher(query: &str) -> Option<Regex> {
+    let query = bare(query);
     let words: Vec<String> = query.split_whitespace().map(regex::escape).collect();
     (!words.is_empty())
-        .then(|| {
-            RegexBuilder::new(&words.join(r"\s+"))
-                .case_insensitive(true)
-                .build()
-                .ok()
-        })
+        .then(|| Regex::new(&words.join(r"\s+")).ok())
         .flatten()
 }
 

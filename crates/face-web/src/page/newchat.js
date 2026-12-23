@@ -1,4 +1,4 @@
-import { $, capital, el, getJson, panel } from "./base.js";
+import { $, bare, capital, el, getJson, panel } from "./base.js";
 import { byId, view } from "./map.js";
 import { fit } from "./camera.js";
 import { drawMap } from "./draw.js";
@@ -96,12 +96,12 @@ function endFind() {
   findEl.blur(); if (view) drawMap();
 }
 findEl.addEventListener("input", () => {
-  finding = findEl.value.trim().toLowerCase();
+  finding = bare(findEl.value.trim());
   const q = finding, ask = ++asking;
   hits = []; found = new Set();
   foundEl.replaceChildren(noteEl);
   foundEl.hidden = !q;
-  addFound(q ? view.tasks.filter((t) => t.name.toLowerCase().includes(q)).map((t) => ({ task: t.id })) : []);
+  addFound(q ? view.tasks.filter((t) => bare(t.name).includes(q)).map((t) => ({ task: t.id })) : []);
   noteEl.textContent = "Searching what was said…";
   noteEl.hidden = false;
   if (!q) return;

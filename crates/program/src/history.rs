@@ -14,6 +14,7 @@
 //! the order across machines is as good as their clocks agree.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use harness_core::context::{Entry, EntryId, Rendered, Role};
@@ -29,6 +30,7 @@ use harness_core::words::{Place, Saying};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::letters::{bare, whence};
 use crate::meta;
 use crate::open::opener;
 use crate::render::{blocks, label, text};
@@ -115,9 +117,8 @@ they were last said at and when, and Max's own words under their labels.",
     }
 }
 
-/// Each value's text, lowercased char for char, so a match's position in it
-/// is its position in the text as said, which is read again for the few that
-/// are shown. A value never changes, so it is read for searching once.
+/// Each value's text, [`bare`]; the text as said is read again for the few
+/// that are shown. A value never changes, so it is read for searching once.
 #[derive(Default)]
 pub struct Index {
     texts: Mutex<HashMap<ValueId, Arc<str>>>,
@@ -265,7 +266,7 @@ fn results(state: &State, entry: EntryId) -> bool {
 impl Index {
     /// The chats whose own words hold `query`, newest first.
     pub fn chats(&self, tasks: OwnWords, query: &str, read: Read) -> Vec<Hit> {
-        let query = lower(query.trim());
+        let query = bare(query.trim());
         if query.is_empty() {
             return Vec::new();
         }
@@ -281,7 +282,7 @@ impl Index {
             found.push(Hit {
                 task,
                 entry,
-                snippet: snippet(content, at, query.chars().count(), read),
+                snippet: snippet(content, at, read),
                 hits: hits.count() + 1,
             });
             if found.len() == LIMIT {
@@ -291,20 +292,19 @@ impl Index {
         found
     }
 
-    /// Where in the text of `value`, in chars, `query` (lowercased) first is,
-    /// if it is there.
-    fn matches(&self, value: ValueId, query: &str, read: Read) -> Option<usize> {
-        let lower = self.lower(value, read)?;
-        let at = lower.find(query)?;
-        Some(lower[..at].chars().count())
+    /// Where in the bare text of `value` `query`, bare too, first is, if it is
+    /// there.
+    fn matches(&self, value: ValueId, query: &str, read: Read) -> Option<Range<usize>> {
+        let at = self.text(value, read)?.find(query)?;
+        Some(at..at + query.len())
     }
 
-    fn lower(&self, value: ValueId, read: Read) -> Option<Arc<str>> {
+    fn text(&self, value: ValueId, read: Read) -> Option<Arc<str>> {
         let texts = || self.texts.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(text) = texts().get(&value) {
             return Some(text.clone());
         }
-        let text: Arc<str> = lower(&said(&read(value)?)).into();
+        let text: Arc<str> = bare(&said(&read(value)?)).into();
         texts().insert(value, text.clone());
         Some(text)
     }
@@ -329,10 +329,10 @@ pub fn find(
 ) -> Result<Bytes, String> {
     let input: Value = serde_json::from_slice(input).map_err(|e| format!("invalid input: {e}"))?;
     let words = input["words"].as_str().unwrap_or("").trim();
-    if words.is_empty() {
+    let query = bare(words);
+    if query.is_empty() {
         return Err("`words` must say what to find".into());
     }
-    let query = lower(words);
     // One at a time: the first after a launch reads all that was ever said,
     // which others beside it would each read too. Max's own never waits here.
     let _searching = index.searching.lock().unwrap_or_else(|e| e.into_inner());
@@ -346,7 +346,7 @@ pub fn find(
                     label(saying.id.words),
                     places(state, &saying)
                 ),
-                snippet: snippet(saying.id.words, at, query.chars().count(), read),
+                snippet: snippet(saying.id.words, at, read),
             })
         })
         .collect();
@@ -747,34 +747,21 @@ pub(crate) fn said(bytes: &[u8]) -> String {
     }
 }
 
-/// Lowercased one char for one char, so char positions carry over.
-fn lower(s: &str) -> String {
-    if s.is_ascii() {
-        return s.to_ascii_lowercase();
-    }
-    s.chars()
-        .map(|c| {
-            let mut l = c.to_lowercase();
-            match (l.next(), l.next()) {
-                (Some(one), None) => one,
-                _ => c,
-            }
-        })
-        .collect()
-}
-
-/// The text of `value` around a match at char `at`, `len` chars long, on one
-/// line.
-fn snippet(value: ValueId, at: usize, len: usize, read: Read) -> Snippet {
+/// The text of `value` around a match, which is at the bytes `at` of its
+/// bare text, on one line.
+fn snippet(value: ValueId, at: Range<usize>, read: Read) -> Snippet {
     let text = read(value).map_or_else(String::new, |bytes| said(&bytes));
-    let start = at.saturating_sub(BEFORE);
-    let mut near = (text.chars().skip(start)).map(|c| if c.is_whitespace() { ' ' } else { c });
-    let mut take = |n| near.by_ref().take(n).collect::<String>();
-    let (before, matched, after) = (take(at - start), take(len), take(AFTER));
-    let cut = |more| if more { "…" } else { "" };
+    let at = whence(&text, at);
+    let line = |s: &str| s.replace(char::is_whitespace, " ");
+    let (before, after) = (&text[..at.start], &text[at.end..]);
+    let from = before
+        .char_indices()
+        .nth_back(BEFORE - 1)
+        .map_or(0, |(i, _)| i);
+    let more = if from > 0 { "…" } else { "" };
     Snippet {
-        before: format!("{}{before}", cut(start > 0)),
-        matched,
-        after: format!("{after}{}", cut(near.next().is_some())),
+        before: format!("{more}{}", line(&before[from..])),
+        matched: line(&text[at]),
+        after: line(&cut(after, AFTER)),
     }
 }

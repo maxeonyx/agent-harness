@@ -28,6 +28,10 @@ export const ago = (ms) => {
   flips(ms + ((Math.floor(s / step) + 1) * step - 0.5) * 1000);
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m` : `${Math.floor(s / 86400)}d`;
 };
+// `text` as words are looked for in it: its letters without case, accents or
+// macrons, as the brain's searches take them (`letters.rs`).
+export const bare = (text) => /[^\0-\x7f]/.test(text)
+  ? Array.from(text, (c) => c.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")).join("") : text.toLowerCase();
 // A role's or an effort's name, as it reads on the page.
 export const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 // The window's size, read once each time it changes: read after a write to
