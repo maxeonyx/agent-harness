@@ -151,7 +151,10 @@ const pageOf = (of, got, from, to) => ({
 // The chat's own context, opened at its tail: a gap for what comes before
 // the tail's first whole turn, then the tail, which follows the chat. The
 // tail is short, FIRST entries, so his chat is there to read soonest; what is
-// near above it is read next (`fill`).
+// near above it is read next (`fill`). In place of the context the log drew
+// before, if it did, it goes in at once as that comes out, and he stays where
+// he was reading: at the end, on its page, or on the entry he was at, which
+// may now lie in a context a compaction replaced (`land`).
 async function openLive(s, t, head) {
   const got = await readRange(s, head, `limit=${FIRST}`);
   if (s.held) await s.held;
@@ -161,10 +164,17 @@ async function openLive(s, t, head) {
   if (k < 0) k = 0;
   const from = got.at + k, page = pageOf(of, got, from, got.length);
   const into = new DocumentFragment();
+  s.rows.clear(); s.group = null;
   if (from > 0) { const g = gap(of, 0, from, from * GUESS); of.parts.push(g); into.append(g.el); }
   of.parts.push(page);
   into.append(staged("drawing the log", () => drawPage(page, t)));
-  stick(() => s.tail.before(into));
+  stick(() => {
+    const place = s.live && !s.follow && !s.at ? logPlace() : null;
+    if (s.live) forget(s.live);
+    s.tail.before(into);
+    if (place?.at) { s.at = place.at; s.off = place.off; }
+    else if (place) scrollEl.scrollTop = scrollEl.scrollHeight;
+  });
   watchPage(page);
   s.live = of;
   drawCuts(s, t);
@@ -179,7 +189,7 @@ async function followLive(s, t, head) {
     const page = of.parts[of.parts.length - 1], last = page.entries[page.entries.length - 1];
     const got = await readRange(s, head, `after=${last.id}&limit=${PAGE}`);
     if (!got || logState !== s || s.live !== of) return !!got;
-    if (got.reset) { forget(of); s.live = null; s.rows.clear(); s.group = null; return openLive(s, t, head); }
+    if (got.reset) return openLive(s, t, head);
     if (got.at !== page.to) {
       fail(`loading the context ending at ${head}`, new Error(`the face sent entries from ${got.at}, where the log wanted from ${page.to}`));
       return false;
@@ -420,7 +430,7 @@ export async function renderLog(t) {
   if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t);
   const fresh = renderSheet(t);
   const drawn = s.head || !t.head;
-  if (s.at && s.head) land(s, t, s.at);
+  if (s.at && s.head) s.landing = land(s, t, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
   // A page opens at its top once its chat is drawn above it; a version
   // that comes while the chat is open leaves Max where he is.
   else if (fresh && drawn) {
@@ -916,10 +926,11 @@ function drawPast(d, into, entries, i, t, only) {
   drawEntry(d, chunk, entries, i, t, only);
   into.append(chunk);
 }
-// A change that leaves what Max sees where it was: the block at the top of
-// the view (the innermost, where a context a compaction replaced is drawn
-// inside one) is read before the change and put back in the same frame, so
-// whatever the change adds or takes away above it, the text under his eyes
+// A change that leaves what Max sees where it was. At the log's end that is
+// the end, unless he is on his way to an entry (`land`); above it, the block at
+// the top of the view (the innermost, where a context a compaction replaced is
+// drawn inside one) is read before the change and put back in the same frame,
+// so whatever the change adds or takes away above it, the text under his eyes
 // does not move.
 export function keep(change) {
   const top = scrollEl.getBoundingClientRect().top;
@@ -930,7 +941,9 @@ export function keep(change) {
   }
   const y = at?.getBoundingClientRect().top;
   change();
-  if (at?.isConnected) scrollEl.scrollTop += (at.getBoundingClientRect().top - y) / shrunk();
+  const s = logState;
+  if (atEnd && !s?.at && !s?.landing) scrollEl.scrollTop = scrollEl.scrollHeight;
+  else if (at?.isConnected) scrollEl.scrollTop += (at.getBoundingClientRect().top - y) / shrunk();
 }
 // How much smaller than its size the log shows, as a card flies: a distance
 // on the screen over it is one in the log.
@@ -1661,6 +1674,8 @@ function mandateCard(title) {
 // box growing), so that is done here too, as the browser says it resized,
 // before it says whether the end is still in view.
 let atEnd = true, tall = 0;
+// The same, asked of the layout: for a change the browser has yet to see.
+const endShown = () => scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop < 1;
 new IntersectionObserver(([e]) => { atEnd = e.isIntersecting; }, { root: scrollEl }).observe($(".anchor", panel));
 new ResizeObserver(([e]) => {
   if (atEnd && e.contentRect.height < tall) scrollEl.scrollTop = scrollEl.scrollHeight;
