@@ -96,7 +96,7 @@ function theLog() {
 export function closeLog(all = true) {
   const s = logState;
   if (!s) return;
-  logState = null;
+  logState = gliding = null;
   s.abort.abort();
   for (const o of [s.inSight, s.nearby, s.cuts, s.soon, s.nearEnd, s.atTail]) o.disconnect();
   clearTimeout(s.model?.timer);
@@ -944,6 +944,7 @@ export function keep(change) {
   const s = logState;
   if (atEnd && !s?.at && !s?.landing) scrollEl.scrollTop = scrollEl.scrollHeight;
   else if (at?.isConnected) scrollEl.scrollTop += (at.getBoundingClientRect().top - y) / shrunk();
+  gliding?.();
 }
 // How much smaller than its size the log shows, as a card flies: a distance
 // on the screen over it is one in the log.
@@ -1645,7 +1646,14 @@ const docking = CSS.supports("animation-timeline: scroll()") && new Intersection
 if (docking) docking.observe($(".end", panel));
 // How loud Max is while he dictates, 0 to 1; null when he is not.
 export const hear = (level) => blobSession.hear(level);
-const toBottom = () => scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" });
+const toBottom = () => glide(() => scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" }));
+// A scroll to the log's end, which moves as the pages it passes are read and
+// drawn, and which any other write of the scroll stops (`keep`): `gliding`
+// sets it off again, until it is there or he scrolls himself.
+let gliding = null;
+function glide(scroll) { gliding = scroll; scroll(); }
+scrollEl.addEventListener("scrollend", () => { if (leafEl.hidden ? endShown() : logState?.seeing) gliding = null; else gliding?.(); });
+for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) panel.addEventListener(type, () => { gliding = null; }, { capture: true, passive: true });
 function unread(t) {
   const c = mandateCard(`From ${byId[t.owner]?.name || "its owner"}`);
   $(".body", c).append(markdown(mandateOf(t.id).text));
@@ -1791,7 +1799,7 @@ news.type = "button";
 news.hidden = true;
 news.onclick = () => {
   if (leafEl.hidden) toBottom();
-  else passing(() => logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" }));
+  else glide(() => passing(() => logState?.tail.scrollIntoView({ block: "end", behavior: "smooth" })));
 };
 function unseen(s, n) {
   s.unseen = n;
