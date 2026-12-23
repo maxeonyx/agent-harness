@@ -105,6 +105,7 @@ In [the vision](vision.md) or the [glossary](glossary.md), with nothing built an
 - **A shader theme's first painting holds the page's frames,** since its WebGL program compiles in the GPU process that composites them (under SwiftShader, 32 dropped frames against 11). Unmeasured on Max's phone.
 - **Home's Edge reaches only the `home` brain,** so the dashboard's links to other brains open only inside the VM. One path rule would reach any: every absolute URL in the page made relative, the dashboard linking `/PORT/`, and Caddy routing `https://HOST/PORT/` to `127.0.0.1:PORT` for ports 4320-4499.
 - **Pins at the screen's edge pile up:** with more than about 30 chats waiting off the screen, their pins (`placeMarks`, draw.js) join into a solid band, and none can be told from the next.
+- **The first find after a launch that has to read everything takes minutes:** 89 to 134 s on the work brain (24 Dec 2026), and 0.2 to 0.6 s after. It is almost all reading 5 GB of values at random, one by one, on a busy disk (`history::Index`); matching is under a second of it. A find that fills its 30 chats sooner stops there.
 
 ## Provider and cache
 
