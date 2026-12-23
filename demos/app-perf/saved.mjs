@@ -7,11 +7,12 @@ import path from "node:path";
 export const HOME = process.env.BRAIN ?? "http://127.0.0.1:4320";
 export const BUILD = "0000000000000000"; // The build `serve` gives the page.
 const named = (await (await fetch(`${HOME}/`)).text());
-const running = named.match(/\/page\/([0-9a-f]{16})\//)[1], wasm = named.match(/tab\.[0-9a-f]{16}\.wasm/)[0];
+// An older build's document names no wasm: its page fetches it by its build.
+const running = named.match(/\/page\/([0-9a-f]{16})\//)[1], wasm = named.match(/tab\.[0-9a-f]{16}\.wasm/)?.[0];
 
 // The document as the face joins it (crates/face-web/src/lib.rs, DOCUMENT).
 const DOCUMENT = ["head.html", "base.css", "chrome.css", "map.css", "overlays.css", "card.css", "sheet.css", "compose.css", "phone.css", "body.html", "tail.html"];
-export const documentOf = (dir, build) => DOCUMENT.map((f) => fs.readFileSync(path.join(dir, f), "utf8")).join("").replaceAll("{build}", build).replace("{wasm}", wasm);
+export const documentOf = (dir, build) => DOCUMENT.map((f) => fs.readFileSync(path.join(dir, f), "utf8")).join("").replaceAll("{build}", build).replace("{wasm}", wasm ?? "");
 
 // HOME's /view as text, fetched once and kept in `file`.
 export async function savedView(file) {
