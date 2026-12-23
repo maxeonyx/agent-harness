@@ -2,7 +2,7 @@ import { mount, unmount } from "svelte";
 import { $, el, fail, leafEl, logEl, nextFrame, panel } from "./base.js";
 import { act, can, digest, focusMoved } from "./tab.js";
 import { byId, parentOf, positions, view } from "./map.js";
-import { cam, camFor, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
+import { cam, camFor, cardRect, cardShown, closing, coverCheck, cutFlight, depart, dotRect, fly, framed, framing, heldAt, near, newPoint, seam, seamFor, setCardShown, setFramed, setSeam } from "./camera.js";
 import { nodeEls, render } from "./draw.js";
 import { hideTip } from "./hover.js";
 import { closeLog, logState, openLog, renderLog } from "./log.js";
@@ -25,11 +25,11 @@ export let openId = null, saved = null, moving = Promise.resolve();
 // The card on screen, none while the panel is hidden: whose it is; what of it
 // is still to build (`todo`), what lets its log be drawn (`release`), and the
 // camera it opens to (`to`); and whether it is `there`, whole and in its
-// place. It is open while `openId` names it, and else closing. A flight that
+// place; and whether it opens `atOnce`. It is open while `openId` names it, and else closing. A flight that
 // is cut leaves it part-way, and whatever was asked for instead moves it on
 // or lets it finish (`finish`): so what shows ends as one whole card, or none.
 /** @typedef {[string, () => void, (() => void)?]} Piece What it is, what draws it, and what does if that throws. */
-/** @type {{ id: string, todo: Piece[], release: () => void, to: any, there: boolean } | null} */
+/** @type {{ id: string, todo: Piece[], release: () => void, to: any, there: boolean, atOnce: boolean } | null} */
 let card = null;
 // Whether the next routed takes the open card's place (`goStaying`); where
 // the last routed that could be shown goes; and how many were routed.
@@ -92,7 +92,7 @@ export function route() {
   moving = moving.then(() => n === asked && transition(to, at, keep)).catch((e) => { fail("opening a card", e); if (card && !card.there) drop(); });
 }
 // Whether a card has somewhere to open: its task is known and on the map.
-const showable = (id) => !!view && (id === NEW || !!byId[id] && positions.has(id));
+export const showable = (id) => !!view && (id === NEW || !!byId[id] && positions.has(id));
 // How a task id is written: core's event id, `{replica}.{n}.{i}`.
 const TASK = /^[0-9a-f]{16}\.\d+\.\d+$/;
 // The task this tab waits to show or shows, which its Focus names: a folded
@@ -121,13 +121,14 @@ async function transition(to, entry, stays) {
   await arrive(flown);
 }
 // The card on its way to open: a piece of it built in each frame, then its
-// log drawn, while the browser moves it. Cut, it stops where it is.
+// log drawn, while the browser moves it; all of it at once in one that takes
+// no time. Cut, it stops where it is.
 async function arrive(flown) {
   const c = card;
   let up = true;
   flown.then((landed) => { up = landed; });
   while (c.todo.length) {
-    await nextFrame();
+    if (!c.atOnce) await nextFrame();
     if (!up) return;
     build(c);
   }
@@ -198,7 +199,10 @@ function takeOff(to, entry, stays) {
   // new chat's is built first: it is as tall as what it holds.
   panel.hidden = false;
   const todo = clearPanel(to, entry, from === to && to !== NEW);
-  card = { id: to, todo, release: () => {}, to: null, there: false };
+  // A page opened on a chat's link shows it at once: there was no map yet for
+  // it to grow out of.
+  const atOnce = near === null;
+  card = { id: to, todo, release: () => {}, to: null, there: false, atOnce };
   if (to === NEW) while (todo.length) build(card);
   setSeam(seamFor(to));
   const r = cardRect(seam);
@@ -215,7 +219,7 @@ function takeOff(to, entry, stays) {
   log.held = new Promise((r) => { card.release = () => { log.held = null; r(); }; });
   if (byId[to]) renderLog(byId[to]);
   card.to = camFor(r, at);
-  return fly(card.to, { T: OPENS, cardFrom: was ?? dotRect(to), cardTo: r });
+  return fly(card.to, { T: atOnce ? 0 : OPENS, cardFrom: was ?? dotRect(to), cardTo: r });
 }
 // Open the node a route asked for before the view knew it, once it does.
 export function openPending() {

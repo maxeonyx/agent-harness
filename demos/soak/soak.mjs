@@ -532,24 +532,37 @@ async function open(browser, dev, init = "") {
 
 // Drags the map until nothing of any node is in the viewport, as Max pans
 // away: each drag goes the shortest way the nodes' bounding box can leave
-// the screen. A node's element doesn't hold all it draws: a big node's is
-// its blob's centre alone, a box of no size, and the canvas draws its blob
-// in a BIG (64) css px square around that, at zoom 1, as the soak keeps it.
+// the screen. Only a node near the view has an element, so where each is
+// comes from the page's own modules. A big node's blob is drawn in a BIG
+// (64) css px square around its centre, at zoom 1, as the soak keeps it.
 // So a node counts as in view while its box comes within REACH of the
 // screen, else the blob of a streaming agent past the edge stays drawn
 // and animating, and the idle stage counts its frames. Each drag aims
 // 50 px past REACH, so the last is never a press that moves less than a
 // drag's 5 px, which the map takes for a click.
 const REACH = 64;
-const away = `(() => { let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity; for (const n of document.querySelectorAll('#nodes .node')) { const q = n.getBoundingClientRect(); l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } return [[-(r + ${REACH} + 50), 0], [innerWidth - l + ${REACH} + 50, 0], [0, -(b + ${REACH} + 50)], [0, innerHeight - t + ${REACH} + 50]].sort((p, q) => Math.hypot(...p) - Math.hypot(...q))[0]; })()`;
-const inView = `[...document.querySelectorAll('#nodes .node')].filter((n) => { const r = n.getBoundingClientRect(); return r.right + ${REACH} > 0 && r.bottom + ${REACH} > 0 && r.left - ${REACH} < innerWidth && r.top - ${REACH} < innerHeight; })`;
+// Where the map's nodes are on the screen, those in `ids` or all, and the
+// screen's size.
+const nodesAt = (S, ids = null) => evaluate(S, `(async () => {
+  const page = (f) => import(document.querySelector('link[rel="modulepreload"][href$="/' + f + '"]').href);
+  const [{ shown }, { cam }] = await Promise.all([page("map.js"), page("camera.js")]), ids = ${JSON.stringify(ids)};
+  const nodes = [...shown].filter(([id]) => !ids || ids.includes(id)).map(([id, s]) => ({ id, left: cam.x + s.x * cam.k, top: cam.y + s.y * cam.k, right: cam.x + (s.x + s.w) * cam.k, bottom: cam.y + (s.y + s.h) * cam.k }));
+  return { nodes, w: innerWidth, h: innerHeight };
+})()`);
+const around = (nodes) => nodes.reduce((b, n) => ({ left: Math.min(b.left, n.left), top: Math.min(b.top, n.top), right: Math.max(b.right, n.right), bottom: Math.max(b.bottom, n.bottom) }));
 async function panAway(S) {
-  for (let i = 0; i < 40 && (await evaluate(S, `${inView}.length`)) > 0; i++) {
-    const [dx, dy] = (await evaluate(S, away)).map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
+  const look = async () => {
+    const { nodes, w, h } = await nodesAt(S);
+    return { nodes, w, h, inView: nodes.filter((r) => r.right + REACH > 0 && r.bottom + REACH > 0 && r.left - REACH < w && r.top - REACH < h) };
+  };
+  let at = await look();
+  for (let i = 0; i < 40 && at.inView.length > 0; i++) {
+    const { left, top, right, bottom } = around(at.nodes), past = REACH + 50;
+    const [dx, dy] = [[-(right + past), 0], [at.w - left + past, 0], [0, -(bottom + past)], [0, at.h - top + past]].sort((p, q) => Math.hypot(...p) - Math.hypot(...q))[0].map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
     await drag(S, dx, dy);
+    at = await look();
   }
-  const left = await evaluate(S, `${inView}.map((n) => { const r = n.getBoundingClientRect(); return \`\${n.className} at \${r.left | 0},\${r.top | 0} \${r.width | 0}x\${r.height | 0}\`; })`);
-  if (left.length > 0) throw new Error(`${left.length} nodes still in view after panning away, in a viewport of ${await evaluate(S, "`${innerWidth}x${innerHeight}`")}: ${left.slice(0, 5).join(", ")}`);
+  if (at.inView.length > 0) throw new Error(`${at.inView.length} nodes still in view after panning away, in a viewport of ${at.w}x${at.h}: ${at.inView.slice(0, 5).map((n) => `${n.id} at ${n.left | 0},${n.top | 0}`).join(", ")}`);
 }
 
 // One drag of the map by dx, dy, from a point of the map's background
@@ -570,15 +583,17 @@ async function drag(S, dx, dy) {
 // screen as they go, as Max watches agents at work; returns how many are
 // in view.
 async function panTo(S, ids) {
-  const sel = JSON.stringify(ids.map((id) => `#nodes .node[href="#${id}"]`).join(", "));
-  const middle = `(() => { const r = [...document.querySelectorAll(${sel})].map((n) => n.getBoundingClientRect()); if (!r.length) return [0, 0]; const x = (Math.min(...r.map((q) => q.left)) + Math.max(...r.map((q) => q.right))) / 2, y = (Math.min(...r.map((q) => q.top)) + Math.max(...r.map((q) => q.bottom))) / 2; return [innerWidth / 2 - x, innerHeight / 2 - y]; })()`;
-  await until(S, `document.querySelector(${sel}) !== null`, 60);
-  for (let i = 0; i < 20; i++) {
-    const [dx, dy] = (await evaluate(S, middle)).map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
+  let at = await nodesAt(S, ids);
+  for (let i = 0; i < 60 && at.nodes.length === 0; i++) { await wait(1000); at = await nodesAt(S, ids); }
+  if (at.nodes.length === 0) throw new Error(`none of ${ids.join(", ")} came to be on the map in 60 s`);
+  for (let i = 0; i < 40; i++) {
+    const { left, top, right, bottom } = around(at.nodes);
+    const [dx, dy] = [at.w / 2 - (left + right) / 2, at.h / 2 - (top + bottom) / 2].map((d) => Math.sign(d) * Math.min(Math.abs(d), 600));
     if (Math.hypot(dx, dy) < 20) break;
     await drag(S, dx, dy);
+    at = await nodesAt(S, ids);
   }
-  return evaluate(S, `[...document.querySelectorAll(${sel})].filter((n) => { const r = n.getBoundingClientRect(); return r.left > 0 && r.top > 0 && r.right < innerWidth && r.bottom < innerHeight; }).length`);
+  return at.nodes.filter((r) => r.left > 0 && r.top > 0 && r.right < at.w && r.bottom < at.h).length;
 }
 
 // ─── The runs ─────────────────────────────────────────────────────────────
@@ -805,8 +820,8 @@ async function folding(t, probe) {
   await evaluate(t.S, `location.hash = "#${probe}"`);
   await until(t.S, "!document.querySelector('#panel').hidden", 30);
   const far = chats[0];
-  const where = `(() => { const r = document.querySelector('#nodes a[href="#${far}"]')?.getBoundingClientRect(); return r ? Math.max(-r.right, -r.bottom, r.left - innerWidth, r.top - innerHeight) : null; })()`;
-  const off = await evaluate(t.S, where);
+  const { nodes: [r], w, h } = await nodesAt(t.S, [far]);
+  const off = r ? Math.max(-r.right, -r.bottom, r.left - w, r.top - h) : null;
   if (off === null || off < 400) throw new Error(`the biggest project's chat is ${off === null ? "not drawn" : `${off | 0} px from the viewport`} with the probe's card open, so work finishing under it would not be off screen`);
   await Promise.all([typing(20_000), (async () => { await drive("say", far, spawning("offscreen")); await settle(far, 120); })()]);
   const hidden = await finished(far, "offscreen");

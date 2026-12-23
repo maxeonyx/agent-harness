@@ -1,6 +1,6 @@
 import { $, el, fail, lerp, nextFrame, panel, phone, reduced, windowSize } from "./base.js";
 import { byId, centre, graph, look, positions, shown, trailOf, view } from "./map.js";
-import { blobs, chrome, chromeChanged, dot, drawEdges, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
+import { blobs, chrome, chromeChanged, dot, drawEdges, drawNames, drawNodes, hitAt, openAt, placeMarks, refresh } from "./draw.js";
 import { onFrame } from "./blobs.js";
 import { hideTip } from "./hover.js";
 import { closeNode, go, NEW, openId, saved } from "./card.js";
@@ -22,8 +22,40 @@ export let framed = true;  // follows the map's growth until Max moves it himsel
 // to a quarter of the one they were drawn at, since a picture with far more
 // detail than it shows fills the memory. The ground's dots are scaled with
 // them, and painted again at their spacing at rest and past 2x.
+// What of the world is near the view: the view, ROOM px of the screen wider
+// each way and ROOM px of the world (a name reaches that far from its node),
+// out to whole squares, SQUARE px at its own size and twice that at each
+// halving, so it is new only every so many frames of a pan or a zoom. draw.js draws only that much of the lines and names, so wherever
+// the camera goes, what it comes to show is drawn before the frame that
+// shows it.
+const ROOM = 512, SQUARE = 512;
+export let near = null;
+// What of it is in view, or within EDGE px of the screen of it, as of the
+// last frame drawn: enough for what is drawn again each frame.
+const EDGE = 128;
+export let sight = null;
+// `near` for the camera as it is: whether it is new.
+function nearNow() {
+  const at = (x, y) => [(x - cam.x) / cam.k, (y - cam.y) / cam.k], [x0, y0] = at(-EDGE, -EDGE), [x1, y1] = at(windowSize.w + EDGE, windowSize.h + EDGE);
+  sight = { x0, y0, x1, y1 };
+  const room = ROOM * Math.max(1, 1 / cam.k), square = SQUARE * 2 ** Math.max(0, Math.ceil(-Math.log2(cam.k)));
+  const lo = (at) => Math.floor((-at / cam.k - room) / square) * square, hi = (at, size) => Math.ceil(((size - at) / cam.k + room) / square) * square;
+  const n = { x0: lo(cam.x), y0: lo(cam.y), x1: hi(cam.x, windowSize.w), y1: hi(cam.y, windowSize.h) };
+  if (near !== null && n.x0 === near.x0 && n.y0 === near.y0 && n.x1 === near.x1 && n.y1 === near.y1) return false;
+  near = n;
+  return true;
+}
+// The nodes and lines where they are shown, those in `ids` having moved, and
+// whatever the camera has come near.
+function drawMoved(ids, going = false) {
+  const come = nearNow();
+  if (come) drawNames();
+  if (ids) drawNodes(ids);
+  if (come || ids) drawEdges(ids ?? new Set(), going);
+}
 let resting = 0, shownK = 1, zooming = false, drawnK = 1, gridAt = 1, camMoves = 0;
 function applyCamera(cover = coverCheck) {
+  drawMoved(null);
   // Whole pixels, so the open card's text stays sharp.
   const x = Math.round(cam.x), y = Math.round(cam.y);
   world.style.transform = under.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${cam.k})`;
@@ -103,14 +135,15 @@ function latest(big) {
   for (const n of chats.length ? chats : big) if (!best || (when.get(n.t.id) ?? 0) > (when.get(best.t.id) ?? 0)) best = n;
   return best?.id ?? null;
 }
-export function fit(fly = true, keep = false) {
+// `unseen`: nothing drawn yet, as what is to draw it comes next.
+export function fit(fly = true, keep = false, unseen = false) {
   if (!keep) focus = null;
   if (openId) { if (saved) saved.framed = true; closeNode(); return; }
   const c = framing();
   if (!c) return;
   framed = true;
   if (fly) glide(c, { T: 420 });
-  else { cam = c; applyCamera(); }
+  else { cam = c; if (!unseen) applyCamera(); }
 }
 
 // Dragging the ground, the wheel and a pinch move the map. Over the open
@@ -432,7 +465,7 @@ export function coverCheck() {
 // change sizes the page observes, the reply box's own among them, and changed
 // in the observer they come too late for its frame, which the browser reports
 // as an error.
-addEventListener("resize", () => { reseat(); refresh(); });
+addEventListener("resize", () => { if (near !== null) applyCamera(); reseat(); refresh(); });
 new ResizeObserver(() => reseat(() => requestAnimationFrame(coverCheck))).observe($(".compose", panel));
 function reseat(cover = coverCheck) {
   if (flight) { flight.landed.then(() => reseat()); return; }
@@ -512,7 +545,7 @@ const easeOut = (u) => 1 - Math.pow(1 - u, 3), EASE_OUT = "cubic-bezier(.3333, 1
 // `ended` runs as it ends, however it does, before what waits on it.
 function animate(name, T, step, ids = null, ease = easeOut, ended = () => {}) {
   anims.get(name)?.done();
-  if (document.hidden || T === 0) { anims.delete(name); step(1); ended(); if (ids) { drawNodes(ids); drawEdges(ids); } applyCamera(); return Promise.resolve(); }
+  if (document.hidden || T === 0) { anims.delete(name); step(1); ended(); drawMoved(ids); applyCamera(); return Promise.resolve(); }
   return new Promise((done) => {
     const a = { t0: performance.now(), T, step, ids, ease, done: () => { clearTimeout(late); ended(); done(); } };
     const late = setTimeout(() => {
@@ -520,7 +553,7 @@ function animate(name, T, step, ids = null, ease = easeOut, ended = () => {}) {
       anims.delete(name);
       a.done();
       a.step(1);
-      if (ids) { drawNodes(ids); drawEdges(ids); }
+      drawMoved(ids);
       applyCamera();
     }, T + LATE);
     anims.set(name, a);
@@ -535,7 +568,7 @@ function frame(now) {
     if (a.ids) { ids = ids ? new Set([...ids, ...a.ids]) : a.ids; going ||= u < 1; }
     if (u >= 1) { anims.delete(name); a.done(); }
   }
-  if (ids) { drawNodes(ids); drawEdges(ids, going); }
+  drawMoved(ids, going);
   applyCamera();
   return anims.size > 0;
 }
@@ -576,6 +609,7 @@ function settle() {
   if (!anims.size) return;
   for (const a of anims.values()) { a.step(1); a.done(); }
   anims.clear();
+  nearNow();
   drawNodes();
   drawEdges();
   applyCamera();
@@ -605,7 +639,7 @@ export function cutFlight() {
   if (!a) return;
   a.step(a.ease(Math.min(1, (performance.now() - a.t0) / a.T)));
   stop("glide");
-  if (a.ids) { drawNodes(a.ids); drawEdges(a.ids, true); }
+  drawMoved(a.ids, true);
   applyCamera();
 }
 export function glide(to = null, { T = 240, cardFrom, cardTo, strong = false } = {}) {

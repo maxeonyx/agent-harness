@@ -129,7 +129,7 @@ async function walk(dev, code) {
   listeners.add((msg) => {
     if (msg.sessionId !== t.s || msg.method !== "Fetch.requestPaused") return;
     const { requestId, request } = msg.params, p = new URL(request.url).pathname;
-    const [body, type] = p === "/blobs.js" ? [code, "text/javascript"] : [PAGE, "text/html"];
+    const [body, type] = p === "/blobs.js" ? [code, "text/javascript"] : /^\/icons[\w-]*\.js$/.test(p) ? [fs.readFileSync(path.join(repo, path.dirname(FILE), p), "utf8"), "text/javascript"] : [PAGE, "text/html"];
     t.S("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: type }], body: Buffer.from(body).toString("base64") });
   });
   await t.S("Fetch.enable", { patterns: [{ urlPattern: `${ORIGIN}/*` }] });

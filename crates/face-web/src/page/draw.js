@@ -1,11 +1,12 @@
 import { $, el, set, svgEl, windowSize } from "./base.js";
 import { BIG, byId, centre, glyph, graph, isDone, label, laid, layout, look, positions, radius, remeasure, routes, shortName, shown, stateOf, successor, view, waitingOn, whenRelaid } from "./map.js";
-import { cam, cardShown, drag, edgesLayer, fit, framed, glide, nodesLayer, seam, seamFor, setFramed, setSeam } from "./camera.js";
-import { ICON, layer, MARK, ROLE, session, STATES } from "./blobs.js";
+import { cam, cardShown, drag, edgesLayer, fit, framed, glide, near, nodesLayer, seam, seamFor, setFramed, setSeam, sight } from "./camera.js";
+import { layer, MARK, session, STATES } from "./blobs.js";
+import { ICON, ROLE } from "./icons.js";
 import { filled, LIFE, LINE, path } from "./layout.js";
 import { fillTip, hoverable, tipFor } from "./hover.js";
 import { notify, renderCorner } from "./chrome.js";
-import { go, goStaying, moving, NEW, openId, renderPanel } from "./card.js";
+import { go, goStaying, hashed, moving, NEW, openId, renderPanel, showable } from "./card.js";
 import { renderOthers, syncCompose } from "./compose.js";
 import { drawing, past, waker } from "./clock.js";
 import { staged } from "./health.js";
@@ -18,6 +19,9 @@ import { watch } from "./onscreen.js";
 // big node, a mark for every other); and, over them in the world, each big
 // node's and running chip's name and the place it is pressed, and the open
 // card. A small dot has no element: a press on the ground finds it (`hitAt`).
+// Lines and elements are in the document only `near` the view (camera.js), so
+// what they cost goes by what Max is looking at, not by how much his agents
+// have ever done.
 export const nodeEls = new Map();
 export const blobs = layer($("#map"));
 // `sessions` and `handles` are exported for demos/app-perf/deltas.mjs to read.
@@ -76,9 +80,10 @@ export function drawMap() {
   drawNodes();
   dressNodes();
 }
-// The elements and blobs for the nodes laid out, made and removed, and each
-// new node shown where it grows from: a function of the layout, which holds
-// every input of `elOf`, so it runs only when the layout changed.
+// The blobs for the nodes laid out, made and removed, the elements of those
+// gone removed, and each new node shown where it grows from: a function of
+// the layout, which holds every input of `elOf`, so it runs only when the
+// layout changed.
 let built = null;
 const bigs = new Set();
 function build() {
@@ -86,37 +91,41 @@ function build() {
   for (const [id, h] of handles) if (!positions.has(id) || !graph.nodes.get(id)?.big || positions.get(id).card) { h.remove(); handles.delete(id); }
   for (const id of shown.keys()) if (!positions.has(id)) shown.delete(id);
   bigs.clear();
+  const grows = shown.size > 0;
   for (const [id, p] of positions) {
     const n = graph.nodes.get(id);
     // A new node grows out of what it hangs from.
     if (!shown.has(id)) {
-      const from = n?.deps.map((d) => shown.get(d)).find(Boolean);
+      const from = grows && n?.deps.map((d) => shown.get(d)).find(Boolean);
       shown.set(id, from && !p.card ? { ...p, x: from.x + from.w / 2 - p.w / 2, y: from.y + from.top - p.top } : { ...p });
     }
     if (n?.big && !p.card) {
       bigs.add(id);
       if (!handles.has(id) && blobs) handles.set(id, blobs.put(BIG, sessionOf(n)));
     }
-    const kind = elOf(id);
-    if (!kind || nodeEls.has(id)) continue;
-    const a = el(kind === "work" ? "div" : "a", "node");
-    if (kind === "card") a.append(el("span", "name"));
-    else a.append(el("span", "hit"), el("span", "name"));
-    if (kind === "work") {
-      const g = el("span", "g");
-      g.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICON.tools.path}"/></svg>`;
-      a.append(g);
-      a.addEventListener("click", () => { if (!drag?.moved) openAt(graph.nodes.get(id)); });
-    } else {
-      a.href = `#${id}`;
-      a.addEventListener("click", (e) => { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); if (!drag?.moved) go(id); });
-    }
-    hoverable(a, id);
-    nodesLayer.append(a);
-    nodeEls.set(id, a);
   }
   const showing = new Set([...bigs].map((id) => graph.nodes.get(id).t.id));
   for (const t of sessions.keys()) if (!showing.has(t)) sessions.delete(t);
+}
+// Node `id`'s element, of `kind`, dressed.
+function newNode(id, kind) {
+  const a = el(kind === "work" ? "div" : "a", "node");
+  if (kind === "card") a.append(el("span", "name"));
+  else a.append(el("span", "hit"), el("span", "name"));
+  if (kind === "work") {
+    const g = el("span", "g");
+    g.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICON.tools.path}"/></svg>`;
+    a.append(g);
+    a.addEventListener("click", () => { if (!drag?.moved) openAt(graph.nodes.get(id)); });
+  } else {
+    a.href = `#${id}`;
+    a.addEventListener("click", (e) => { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); if (!drag?.moved) go(id); });
+  }
+  hoverable(a, id);
+  dressEl(id, a);
+  nodesLayer.append(a);
+  nodeEls.set(id, a);
+  return a;
 }
 // What each element and blob shows, read from the rows as they are now: a
 // task's state, and what one task's row shows on another's node (a
@@ -127,27 +136,26 @@ function dressNodes() {
   // The graph is ahead of the layout while a card flies (`refresh`): a
   // node gone from it keeps its element until then, as it was.
   for (const id of bigs) { const n = graph.nodes.get(id); if (n) sessionOf(n); }
-  const folded = new Map(graph.comps.filter((c) => c.folded).map((c) => [c.root.id, c]));
-  for (const [id, a] of nodeEls) {
-    const n = graph.nodes.get(id), kind = elOf(id);
-    if (!kind) continue;
-    const faded = finding && !found.has(n?.t.id ?? id) ? " unmatched" : "";
-    if (kind === "card") {
-      const fc = folded.get(id), t = byId[id];
-      if (!fc || !t) continue;
-      set(a, "className", `node archived${n?.fold?.new ? " new" : ""}${faded}`);
-      if (a.style.getPropertyValue("--st") !== colours(t).fill) a.style.setProperty("--st", colours(t).fill);
-      set(a.style, "width", `${positions.get(id).w}px`);
-      set($(".name", a), "textContent", shortName(t));
-      if (n?.fold) set(a, "ariaLabel", foldName(n));
-    } else {
-      set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${id === openId ? " selected" : ""}${faded}`);
-      set($(".name", a), "textContent", label(n));
-      if (n.fold) set(a, "ariaLabel", foldName(n));
-    }
-  }
+  for (const [id, a] of nodeEls) dressEl(id, a);
   if (dressMarks()) blobs?.marks(marks, nmarks);
   if (tipFor) fillTip();
+}
+function dressEl(id, a) {
+  const n = graph.nodes.get(id), kind = elOf(id);
+  if (!kind) return;
+  const faded = finding && !found.has(n?.t.id ?? id) ? " unmatched" : "";
+  if (kind === "card") {
+    const t = byId[id];
+    if (!t) return;
+    set(a, "className", `node archived${n?.fold?.new ? " new" : ""}${faded}`);
+    if (a.style.getPropertyValue("--st") !== colours(t).fill) a.style.setProperty("--st", colours(t).fill);
+    set(a.style, "width", `${positions.get(id).w}px`);
+    set($(".name", a), "textContent", shortName(t));
+  } else {
+    set(a, "className", `node ${kind}${n.yours ? " yours" : ""}${n.fold?.new ? " new" : ""}${id === openId ? " selected" : ""}${faded}`);
+    set($(".name", a), "textContent", label(n));
+  }
+  if (n?.fold) set(a, "ariaLabel", foldName(n));
 }
 // What a fold says to a screen reader: what it holds, and whether Max has
 // seen it.
@@ -160,7 +168,8 @@ function elOf(id) {
 }
 
 // Every node where it is shown now, or only those in `ids`, which moved: the
-// elements moved, the blobs placed, and the marks written for the canvas.
+// elements near the view moved, made or let go, the blobs placed, and the
+// marks written for the canvas.
 // Which nodes have a mark is decided in a pass over every node, which keeps
 // where each node's mark is (`slots`), so a pass over the moved nodes writes
 // only where theirs are, and `dressMarks` only what theirs show. The open
@@ -173,11 +182,18 @@ const INK = rgb(20, 20, 19), PAPER = rgb(250, 249, 245), STRETCH = rgb(131, 129,
 // A ring is in the colour of the life it is on, one step darker.
 const RING = { ink: rgb(143, 141, 134), tool: rgb(111, 138, 161), max: rgb(201, 124, 66) };
 function place(id, s) {
-  const c = centre(s), a = nodeEls.get(id);
+  const c = centre(s);
+  let a = nodeEls.get(id);
+  if (!isNear(s.x, s.y, s.x + s.w, s.y + s.h)) { if (a) { a.remove(); nodeEls.delete(id); a = null; } }
+  else if (!a) { const kind = elOf(id); if (kind) a = newNode(id, kind); }
   if (a) a.style.transform = s.card ? `translate(${s.x}px, ${s.y}px)` : `translate(${c.x}px, ${c.y}px)`;
   handles.get(id)?.at(c.x, c.y);
   return c;
 }
+// Whether a box of the world touches rect `q` of it: what is near the view, unless given.
+const isNear = (x0, y0, x1, y1, q = near) => q !== null && x1 >= q.x0 && x0 <= q.x1 && y1 >= q.y0 && y0 <= q.y1;
+// The elements near the view, once what is near has changed.
+export function drawNames() { for (const [id, s] of shown) if (nodeEls.has(id) || elOf(id)) place(id, s); }
 // A node shown as `s` with a mark: a finished call is a gear (drawEdges),
 // and Max's running one a card.
 const marked = (n, s) => n && !n.big && !s.card && !(n.kind === "chip" && (!n.running || n.yours));
@@ -255,7 +271,7 @@ export function hitAt(sx, sy) {
   let best = null, bd = r;
   for (const [id, s] of shown) {
     const n = graph.nodes.get(id);
-    if (!n || n.big || s.card || nodeEls.has(id)) continue;
+    if (!n || n.big || s.card || elOf(id)) continue;
     const c = centre(s), d = Math.hypot(c.x - x, c.y - y);
     if (d < bd) { bd = d; best = n; }
   }
@@ -286,20 +302,31 @@ export function openAt(n) {
 // move with one piece keeps its shape, so it is drawn as laid out, in that
 // piece's layer; any other line a move bends, so it is drawn anew each
 // frame, where it is shown, in the project's bent share, in a layer of its
-// own that stays. A piece's share of a project is cut into runs of a
-// hundred or so lines or gears, each drawn in its own paths, and a run that
-// holds what it held is not drawn again, whatever layer it moves to. So an open or
+// own that stays. A piece's share of a project is cut into runs by where its
+// lines and gears are, each drawn in its own paths, and a run that holds
+// what it held is not drawn again, whatever layer it moves to; one that is
+// not near the view is in none, and is drawn once it comes near. So an open or
 // a new agent draws again only the runs it cuts through, not its whole
 // project, and a frame of the fly only the lines it bends. At rest
 // everything is one piece, so the map is one layer.
-const endsOf = new WeakMap();
-const ends = (key, r) => endsOf.get(r) ?? endsOf.set(r, key.split(">")).get(r);
+//
+// What follows from a line alone is worked out once, when first asked for:
+// its two ends, by its key; its path as laid out; the box that is in.
+const once = (of) => { const got = new WeakMap(); return (r, key) => got.get(r) ?? got.set(r, of(r, key)).get(r); };
+const ends = once((_, key) => key.split(">"));
+const asLaid = once((r) => path(r));
+const boxOf = once(({ P }) => {
+  const b = [...NOWHERE];
+  for (let i = 0; i < P.length; i++) { const k = i & 1; if (P[i] < b[k]) b[k] = P[i]; if (P[i] > b[k + 2]) b[k + 2] = P[i]; }
+  return b;
+});
+// How far a line's two ends are shown from where they are laid out.
+const move = (id) => { const p = positions.get(id), s = shown.get(id); return s && p ? [s.x - p.x, s.y - p.y] : [0, 0]; };
+const moves = (key, r) => ends(r, key).map(move);
 function bend(key) {
   const r = routes.get(key);
   if (!r) return null;
-  const [from, to] = ends(key, r);
-  const move = (id) => { const p = positions.get(id), s = shown.get(id); return s && p ? [s.x - p.x, s.y - p.y] : [0, 0]; };
-  const m0 = move(from), m1 = move(to);
+  const [m0, m1] = moves(key, r);
   if (!m0[0] && !m0[1] && !m1[0] && !m1[1]) return null;
   const y0 = r.P[1], y1 = r.P[r.P.length - 1];
   return ([x, y]) => {
@@ -310,7 +337,7 @@ function bend(key) {
 // A line where it is shown, or as laid out (`bent` false): its path.
 function line(key, r, bent) {
   const at = bent && bend(key), ats = r.gaps.map((g) => bent && bend(g.over));
-  return !at && ats.every((a) => !a) ? r.d : path(r, at, ats);
+  return !at && ats.every((a) => !a) ? asLaid(r) : path(r, at, ats);
 }
 const ink = (r) => (filled(r) ? { fill: r.colour } : { fill: "none", stroke: r.colour, "stroke-width": LIFE, "stroke-linejoin": "round" });
 // A layer of lines: its group, moved by `at`, holding one for each project
@@ -346,26 +373,40 @@ const COLOURS = [...Object.values(LINE), ...Object.values(GEAR)];
 const rankOf = (kind, colour) => "ufsg".indexOf(kind) * COLOURS.length + COLOURS.indexOf(colour);
 // A share: lines (their `keys` and `routes`) or gears (each one's colour,
 // centre and radius) that move with one piece, or all of a project's `bent`
-// lines; the `paths` it is drawn in, by their keys, in the `layer` they are
-// in; and whether they show what it holds (`drawn`). Its lines and gears are
-// in its project's own frame.
-const share = (bent = false) => ({ bent, keys: [], routes: [], gears: [], paths: new Map(), layer: null, drawn: false });
+// lines; the `box` they are in; the `paths` it is drawn in, by their keys,
+// in the `layer` they are in; and whether they show what it holds (`drawn`).
+// Its lines and gears are in its project's own frame.
+const share = (bent = false) => ({ bent, box: null, keys: [], routes: [], gears: [], paths: new Map(), layer: null, drawn: false });
 const sameList = (a, b) => a.length === b.length && a.every((v, j) => v === b[j]);
 const sameGear = (a, b) => a === b || !!a && !!b && a.colour === b.colour && a.x === b.x && a.y === b.y && a.radius === b.radius;
 const sameGears = (a, b) => a.length === b.length && a.every((v, j) => sameGear(v, b[j]));
+// Boxes, as [x0, y0, x1, y1]; and the box share `S` is in, all of what it holds.
+const NOWHERE = [Infinity, Infinity, -Infinity, -Infinity];
+const around = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+const shareBox = (S) => S.box ??= S.gears.reduce((b, g) => around(b, [g.x - g.radius, g.y - g.radius, g.x + g.radius, g.y + g.radius]), S.routes.reduce((b, r) => around(b, boxOf(r)), NOWHERE));
+// Whether box `b` of project `P`, moved by x and y, is near the view (`isNear`).
+const boxNear = (b, P, x, y, q = near) => isNear(b[0] + P.dx + x, b[1] + P.dy + y, b[2] + P.dx + x, b[3] + P.dy + y, q);
 const undraw = (S) => { for (const p of S.paths.values()) p.remove(); S.layer = null; };
 // Share `S` of project `P` in layer `L`, drawn if it isn't: its lines where
 // they are shown if it is bent, else as laid out. Its lines of one kind and
 // colour are one path, as are its gears of one colour.
 function putShare(L, P, S) {
-  if (!S.drawn) drawShare(S);
+  if (!S.drawn) drawShare(S, P);
   for (const p of S.paths.values()) {
     const g = groupOf(L, P, p.rank);
     if (p.parentNode !== g) g.append(p);
   }
   S.layer = L;
 }
-function drawShare(S) {
+// Whether line `r` of project `P`, bent, may be in sight: it lies within the
+// boxes it would be in had all of it moved with either end. It is drawn
+// again each frame, so only where it shows.
+function bentInSight(key, r, P) {
+  const at = ([x, y], [x0, y0, x1, y1]) => [x0 + x, y0 + y, x1 + x, y1 + y];
+  const [a, b] = moves(key, r).map((m) => at(m, boxOf(r)));
+  return boxNear(around(a, b), P, 0, 0, sight);
+}
+function drawShare(S, P) {
   const W = new Map(), add = (kind, colour, d, attrs) => {
     const k = `${kind}${colour}`;
     let w = W.get(k);
@@ -373,7 +414,9 @@ function drawShare(S) {
     w.parts.push(d);
   };
   for (let j = 0; j < S.keys.length; j++) {
-    const r = S.routes[j], d = line(S.keys[j], r, S.bent);
+    const r = S.routes[j];
+    if (S.bent && !bentInSight(S.keys[j], r, P)) continue;
+    const d = line(S.keys[j], r, S.bent);
     if (d) add(r.gaps.length || r.dashed ? "u" : r.W ? "f" : "s", r.colour, d, ink(r));
   }
   for (const { colour, x, y, radius } of S.gears) add("g", colour, gear(x, y, radius), { fill: colour, "fill-rule": "evenodd" });
@@ -393,48 +436,44 @@ function drawShare(S) {
 // A project's lines and gears in runs: `rows`, each line's
 // key and route, its ends by their boxes, and the lines over it by their
 // rows; `gears`, by its boxes (null for a node with none); and `runs`, each
-// some rows or some gears, and the share that holds all of it. Where a run
-// ends is said by what is in it, so a line or a gear more or less changes
-// the run it is in and no other. The runs a pass before had (`was`, by
-// their first) are the same runs, drawn again only for what changed, and
-// their project (`project`, where it sits its `at`) the same project.
-// Shorter runs are drawn again less, but every path costs each frame that
-// draws anything: with 600 paths, 10 ms to sort them into layers; with 200, 2.
-const RUN = 128;
-function runEnds(key) {
-  let h = 0;
-  for (let i = 0; i < key.length; i++) h = Math.imul(h, 31) + key.charCodeAt(i) | 0;
-  return (h ^ h >>> 15) % RUN === 0;
+// some rows or some gears, and the share that holds all of it. A run is what
+// starts in one band of the project's own frame, BAND px deep or, for the
+// lines longer than that, four times or sixteen or as many as it takes: so it
+// is about as long as what it holds, and a line or a gear more or less
+// changes the run it is in and no other. The runs the project had before
+// (`was`) are the same runs by their names, drawn again only for what
+// changed, and it is the same `project` (where it sits its `at`, and `dx`
+// and `dy`). Shorter runs are drawn again less, but every path costs each
+// frame that draws anything: with 600 paths, 10 ms to sort them into layers;
+// with 200, 2.
+const BAND = 1024;
+// Which band: a number of its own for each place and depth.
+function bandOf(y0, y1) {
+  let deep = BAND;
+  while (y1 - y0 > deep) deep *= 4;
+  return Math.max(0, Math.floor(y0 / deep)) * 64 + Math.log2(deep);
 }
-function runsOf(l, was, taken) {
+function runsOf(l, was) {
   const box = new Map(l.boxes.map(([id], k) => [id, k])), row = new Map(l.lines.map(([key], i) => [key, i]));
-  const rows = l.lines.map(([key, r]) => { const [a, b] = ends(key, r); return { key, r, a: box.get(a) ?? -1, b: box.get(b) ?? -1, over: r.gaps.map((g) => row.get(g.over) ?? -1) }; });
+  const rows = l.lines.map(([key, r]) => { const [a, b] = ends(r, key); return { key, r, a: box.get(a) ?? -1, b: box.get(b) ?? -1, over: r.gaps.map((g) => row.get(g.over) ?? -1) }; });
   const runs = new Map();
-  const cut = (kind, keys) => {
-    let run = null;
-    keys.forEach((key, i) => {
-      if (!run) runs.set(`${kind} ${key}`, run = { kind, of: [], whole: null });
-      run.of.push(i);
-      if (runEnds(key)) run = null;
-    });
+  const put = (kind, name, i) => {
+    let run = runs.get(name);
+    if (!run) runs.set(name, run = { kind, of: [], whole: null });
+    run.of.push(i);
   };
-  cut("lines", l.lines.map(([key]) => key));
-  cut("gears", l.boxes.map(([id]) => id));
-  let project = null;
+  // Named by their bands, the gears' below none and the lines' from none up.
+  rows.forEach(({ r }, i) => { const [, y0, , y1] = boxOf(r); put("lines", bandOf(y0, y1), i); });
+  l.boxes.forEach(([, p], i) => { const y = p.y + l.y0; put("gears", -1 - bandOf(y, y), i); });
   for (const [name, run] of runs) {
-    const old = was.get(name), before = old?.whole;
-    was.delete(name);
-    project ??= old?.project;
+    const before = was?.runs.get(name)?.whole;
     run.whole = before ?? share();
     if (run.kind === "gears") continue;
     const keys = run.of.map((i) => rows[i].key), routes = run.of.map((i) => rows[i].r);
     if (before && sameList(before.keys, keys) && sameList(before.routes, routes)) continue;
-    Object.assign(run.whole, { keys, routes, drawn: false });
+    Object.assign(run.whole, { keys, routes, box: null, drawn: false });
   }
-  project = project && !taken.has(project) ? project : { at: null };
-  taken.add(project);
-  for (const run of runs.values()) run.project = project;
-  return { rows, runs, gears: [], project };
+  return { rows, runs, gears: [], project: was?.project ?? { at: null, dx: 0, dy: 0 } };
 }
 // Its gears read again from the graph.
 function readGears(l, w) {
@@ -447,7 +486,7 @@ function readGears(l, w) {
   let fresh = false;
   for (const { kind, of, whole } of w.runs.values()) if (kind === "gears") {
     const gears = of.map((k) => w.gears[k]).filter(Boolean);
-    if (!sameGears(whole.gears, gears)) { Object.assign(whole, { gears, drawn: false }); fresh = true; }
+    if (!sameGears(whole.gears, gears)) { Object.assign(whole, { gears, box: null, drawn: false }); fresh = true; }
   }
   return fresh;
 }
@@ -480,10 +519,11 @@ let split = new Map();
 let rest = null, moved = [], bentLayer = null, live = new Set();
 // Which project's layout each node is in, for the layout it is of.
 let projectOf = new Map(), indexed = null;
-// The lines where the nodes are shown, or where they are after the nodes in
-// `ids` moved: only a project one of them is in is shared out again. While
-// they are `going` on, pieces that come to move as one stay two: at the end
-// of a glide they meet a few at a time, and each time would share it out.
+// The lines near the view where the nodes are shown, or where they are after
+// the nodes in `ids` moved: only a project one of them is in is shared out
+// again. While they are `going` on, pieces that come to move as one stay
+// two: at the end of a glide they meet a few at a time, and each time would
+// share it out.
 export function drawEdges(ids, going = false) {
   if (indexed !== positions) {
     projectOf = new Map();
@@ -501,10 +541,10 @@ export function drawEdges(ids, going = false) {
     if (!q) pieces.push(q = { x, y, shares: [] });
     return q;
   };
-  // The projects as they were: those laid again take theirs from `runs`.
-  let runs = null;
-  const taken = new Set([...laid.values()].map((l) => was.get(l)?.lines === l.lines && was.get(l).project));
-  const runsBefore = () => runs ??= new Map([...was.values()].flatMap((w) => [...w.runs]));
+  // The projects as they were, by their first nodes: how one laid again finds
+  // what it was.
+  let firsts = null;
+  const wasOf = (l) => (firsts ??= new Map([...was.values()].map((w) => [w.boxes[0]?.[0], w]))).get(l.boxes[0]?.[0]);
   split = new Map();
   for (const l of laid.values()) {
     let w = was.get(l);
@@ -520,7 +560,7 @@ export function drawEdges(ids, going = false) {
         part.push(j);
       }
       const anew = w?.lines !== l.lines;
-      if (anew) w = runsOf(l, runsBefore(), taken);
+      if (anew) w = runsOf(l, wasOf(l));
       const gears = (anew || !touched || w.graph !== graph) && readGears(l, w);
       if (going && !anew && !gears) {
         const now = [];
@@ -528,11 +568,11 @@ export function drawEdges(ids, going = false) {
       }
       if (anew || gears || !sameList(w.part, part)) shareOut(w, part);
       Object.assign(w, { boxes: l.boxes, lines: l.lines, graph, at });
-      w.project.at = `translate(${l.dx} ${-l.y0})`;
-      w.bent.drawn = false;
+      Object.assign(w.project, { at: `translate(${l.dx} ${-l.y0})`, dx: l.dx, dy: -l.y0 });
     }
     split.set(l, w);
-    for (const [S, j] of w.shares) pieceAt(w.at[j]).shares.push([S, w.project]);
+    w.bent.drawn = false;
+    for (const [S, j] of w.shares) if (boxNear(shareBox(S), w.project, w.at[j].x, w.at[j].y)) pieceAt(w.at[j]).shares.push([S, w.project]);
     if (w.bent.keys.length) bent.push([w.bent, w.project]);
   }
   // Each piece to a layer: the one that has not moved to the one at rest;
@@ -628,9 +668,12 @@ export function refresh() {
       if (!changed) staged("dressing the map", dressNodes);
       if (glided.positions !== positions || glided.seam !== seam) {
         glided = { positions, seam };
+        // The first map is drawn once, where the camera then is: with a chat
+        // to open, where its card takes it.
+        if (!shownBefore && framed && !openId) fit(false, true, showable(hashed().task));
         glide(null, { T: shownBefore ? 420 : 0 });
       }
-      if (changed && framed && !openId) fit(shownBefore, true);
+      if (changed && shownBefore && framed && !openId) fit(true, true);
       shownBefore = true;
       staged("drawing the page", render);
       watch();

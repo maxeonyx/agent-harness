@@ -1259,10 +1259,10 @@ export const LINE = { ink: "#a3a19a", faint: "#d5d3cb", tool: "#87a0b4", max: "#
 // is (`at`), in the project's own frame, with y from its top row and the
 // present row at `y0`; how far it reaches, across from `x0` to `x1` and
 // down to `y1`; any dots it had to misplace (`misplaced`); and each edge's
-// line as drawn, keyed "from>to": its points and widths, gaps,
-// colour, whether it is dashed, and its path as laid out (`d`), kept from the
-// composer's last project while those are the same. Dashed into what is
-// planned, but for a solid one's line from its own leg. A line takes its
+// line as drawn, keyed "from>to": its points and widths, gaps, colour, and
+// whether it is dashed, the same object as the composer's last project had
+// while those are the same (its path follows from them: `path`). Dashed
+// into what is planned, but for a solid one's line from its own leg. A line takes its
 // life's colour and keeps it: a life's own line and its start the colour
 // into the dot it reaches, an old version's faint, a result how its life
 // ended. Each dot and line has a `mark`, a number for all it is, and the
@@ -1277,8 +1277,8 @@ export function project(ns, composer = new Composer()) {
   const was = composer.drawn, drawn = new Map();
   const lines = edges.map((e) => {
     const p = was.get(e.key), r = { P: e.P, W: e.W, gaps: e.gaps, dashed: dashed(e), colour: colour(e) };
-    const kept = p && p.P === r.P && p.W === r.W && p.gaps === r.gaps && p.dashed === r.dashed;
-    const line = kept && p.colour === r.colour ? p : Object.assign(r, { d: kept ? p.d : path(r), mark: lineMark(e.key, r) });
+    const kept = p && p.P === r.P && p.W === r.W && p.gaps === r.gaps && p.dashed === r.dashed && p.colour === r.colour;
+    const line = kept ? p : Object.assign(r, { mark: lineMark(e.key, r) });
     drawn.set(e.key, line);
     return [e.key, line];
   });
@@ -1292,7 +1292,6 @@ export function project(ns, composer = new Composer()) {
 const mixed = (h, v) => Math.imul(h ^ Math.round(v * 1000), 16777619);
 const list = (h, vs) => { h = mixed(h, vs?.length ?? -1); for (const v of vs ?? []) h = mixed(h, v); return h; };
 const text = (h, s) => { h = mixed(h, s.length); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h; };
-// A line's `d` follows from the rest (`path`).
 function lineMark(key, { P, W, gaps, dashed, colour }) {
   let h = text(mixed(text(0, key), dashed ? 1 : 0), colour);
   h = list(list(h, P), W);
