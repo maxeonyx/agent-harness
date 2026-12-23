@@ -23,7 +23,7 @@ use harness_limb::{Ran, Report, Running, lock};
 
 use crate::record::replace;
 use crate::shell::{self, Ended, Watched};
-use crate::trunc::{Truncated, Truncator};
+use crate::trunc::{Truncated, Truncator, recorded};
 use crate::{Inner, absolute, canonical};
 
 const DEFAULT_TIMEOUT: u64 = 120_000;
@@ -154,7 +154,7 @@ impl Inner {
     }
 
     /// Run on a `bash` call that moved from an earlier image of the limb,
-    /// from what its command carried and its output's read end.
+    /// from what its command carried and its descriptors.
     pub(crate) fn resume_bash(
         &self,
         running: &Running<'_>,
@@ -163,14 +163,8 @@ impl Inner {
         report: &mut Report,
     ) -> Result<Ran, String> {
         let input: Bash = parse(running.input)?;
-        let [output] = <[OwnedFd; 1]>::try_from(fds).map_err(|fds| {
-            format!(
-                "it moved with {} descriptors, not its output's one",
-                fds.len()
-            )
-        })?;
         let pattern = pattern(input.grep.as_deref())?;
-        let command = shell::resume(running.id, carried, output, pattern)?;
+        let command = shell::resume(running.id, carried, fds, pattern)?;
         self.follow(running, command, report)
     }
 
@@ -194,13 +188,10 @@ impl Inner {
         .map_err(|e| format!("cannot run the command: {e}"))?;
         let ran = match watched {
             Watched::Ran(ran) => ran,
-            Watched::Moved(carried, output) => {
+            Watched::Moved(carried, fds) => {
                 let state = serde_json::to_string(&carried)
                     .map_err(|e| format!("what the command carries: {e}"))?;
-                return Ok(Ran::Moved {
-                    state,
-                    fds: vec![output],
-                });
+                return Ok(Ran::Moved { state, fds });
             }
         };
         // What outlived SIGKILL stays recorded, for the next instance.
@@ -513,7 +504,7 @@ impl Inner {
 
     /// The view of an output, and the whole of it when the view left some
     /// out: kept as a file the agent can `read` or search, which the view
-    /// names, and as a value for Max.
+    /// names, and, as much as a record holds, as a value for Max.
     fn shown(
         &self,
         call: CallId,
@@ -531,7 +522,7 @@ impl Inner {
             ),
             Err(e) => format!("[cut to fit; the whole output could not be kept: {e}]\n"),
         };
-        (output.text + &said, Some(report.value(whole)))
+        (output.text + &said, Some(report.value(recorded(whole))))
     }
 
     /// The version of the file at `place` that `call`'s caller last saw, if

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use harness_core::id::CallId;
 use harness_limb::scope::{self, Scope};
 use harness_limb::{Limit, SHUTDOWN};
-use harness_runtime::{Cancel, Ended as TreeEnded, Group, Member, Wake};
+use harness_runtime::{Cancel, Ended as TreeEnded, Group, Member};
 
 use crate::trunc::{Truncated, Truncator};
 
@@ -40,6 +40,21 @@ pub struct Ran {
 /// How long what a command leaves behind gets to exit after `SIGTERM`,
 /// when the command exits or reaches its time limit, before `SIGKILL`.
 const GRACE: Duration = Duration::from_secs(2);
+/// How long its output gathers in its pipe between reads, at least: one
+/// that prints a byte at a time is read many at once.
+const REST: Duration = Duration::from_millis(10);
+/// How many times as long as a read took it rests after: one that prints
+/// without end waits on its full pipe, taking a tenth of a CPU here and
+/// less than one of its own, however short its lines.
+const SPARED: u32 = 9;
+/// The bytes its pipe is asked to hold, so that resting costs a command
+/// with a lot to say little: 25 MB/s, but for the shortest lines.
+const PIPE: libc::c_int = 256 << 10;
+/// How often what it printed is sent on to be shown.
+const SHOW: Duration = Duration::from_millis(200);
+/// The most of it sent at once, its newest: more than a screen shows, and
+/// faster than anyone reads.
+const SHOWN: usize = 64 << 10;
 
 /// The mark a call's processes carry in their environment, which the
 /// limb's next instance finds them by if this one is killed.
@@ -113,8 +128,8 @@ pub struct Command {
 pub enum Watched {
     Ran(Ran),
     /// Its call is moving onto another build: what it carries, and its
-    /// output's read end.
-    Moved(Carried, OwnedFd),
+    /// descriptors: its output's read end, and what was read of it whole.
+    Moved(Carried, Vec<OwnedFd>),
 }
 
 /// What a running command carries onto another build: its tree's leader,
@@ -195,23 +210,26 @@ pub fn start(
 /// included, so a build that can't is not moved onto while it runs.
 pub fn check(carried: &str) -> Result<(), String> {
     let carried: Carried = serde_json::from_str(carried).map_err(|e| e.to_string())?;
-    Truncator::carried(&carried.truncator, None).map(drop)
+    Truncator::carried(&carried.truncator, None, None).map(drop)
 }
 
 /// Take up the command `call` that an earlier image of the limb started,
-/// from what it carried and its output's read end, its output's view
-/// picking lines by `pattern` as it did.
+/// from what it carried and its descriptors ([`Watched::Moved`]), its
+/// output's view picking lines by `pattern` as it did. A build before the
+/// whole output had a descriptor of its own gives the first alone.
 pub fn resume(
     call: CallId,
     carried: &str,
-    output: OwnedFd,
+    fds: Vec<OwnedFd>,
     pattern: Option<Regex>,
 ) -> Result<Command, String> {
     let carried: Carried =
         serde_json::from_str(carried).map_err(|e| format!("what the command carried: {e}"))?;
     let group = Group::adopt(carried.leader, &mark(call))
         .map_err(|e| format!("its process {}: {e}", carried.leader))?;
-    let truncator = Truncator::carried(&carried.truncator, pattern)?;
+    let mut fds = fds.into_iter();
+    let output = fds.next().ok_or("it moved without its output")?;
+    let truncator = Truncator::carried(&carried.truncator, fds.next(), pattern)?;
     let now = (Instant::now(), SystemTime::now());
     let until = (carried.until).map(|u| now.0 + u.duration_since(now.1).unwrap_or_default());
     Ok(Command {
@@ -226,8 +244,9 @@ pub fn resume(
 
 /// Watch a command until it exits, reaches its time limit (unless `limit`
 /// is lifted by then, or `outlives`, given its output so far, lets it run
-/// on), or `cancel` is requested, handing each whole piece
-/// of its output to `progress`; then end what is left of the tree:
+/// on), or `cancel` is requested, handing its
+/// output to `progress` as it comes, a few times a second, and only the
+/// newest of a flood; then end what is left of the tree:
 /// `SIGTERM` to each process, and `SIGKILL` at the deadline (the cancel's,
 /// or a short grace), and kill what is left in its scope, `setsid` or not.
 /// Returns only once nothing of the tree is left, or what is left has
@@ -246,8 +265,13 @@ pub fn watch(
 ) -> io::Result<Watched> {
     let mut waiter = cancel.waiter()?;
     let moved = moving.waiter()?;
+    let mut rested = Instant::now();
     let ended = loop {
-        command.output.drain(&mut progress);
+        let began = Instant::now();
+        if rested <= began && command.output.drain() {
+            rested = Instant::now() + (began.elapsed() * SPARED).clamp(REST, SHOW);
+        }
+        command.output.show(&mut progress);
         if let Some(status) = command.group.exited() {
             break Ended::Exited(status);
         }
@@ -257,19 +281,24 @@ pub fn watch(
         if moving.is_requested() {
             return command.carry();
         }
-        let mut fds = vec![
-            (command.group.exits(), libc::POLLIN),
-            (moved.fd(), libc::POLLIN),
-        ];
-        fds.extend(command.output.watch().map(|fd| (fd, libc::POLLIN)));
-        if waiter.wait(&fds, command.until)? == Wake::TimedOut {
-            command.output.drain(&mut progress);
+        let now = Instant::now();
+        if command.until.is_some_and(|until| until <= now) {
             if limit.is_lifted() || outlives(&command.output.truncator) {
                 command.until = None;
                 continue;
             }
             break Ended::TimedOut(command.timeout.unwrap_or_default());
         }
+        let mut fds = vec![
+            (command.group.exits(), libc::POLLIN),
+            (moved.fd(), libc::POLLIN),
+        ];
+        let resting = (rested > now).then_some(rested);
+        if resting.is_none() {
+            fds.extend(command.output.watch().map(|fd| (fd, libc::POLLIN)));
+        }
+        let next = [command.until, resting, command.output.due()];
+        waiter.wait(&fds, next.into_iter().flatten().min())?;
     };
     let deadline = match ended {
         Ended::Stopped => cancel.deadline().unwrap_or_else(Instant::now),
@@ -283,7 +312,7 @@ pub fn watch(
         ..
     } = command;
     let tree = group.end(&mut waiter, deadline, Some(libc::SIGTERM), || {
-        output.drain(&mut progress);
+        output.drain();
         output.watch()
     })?;
     if unscoped.is_none() {
@@ -291,7 +320,7 @@ pub fn watch(
     }
     // A process that left the tree's reach may hold the output open; it
     // does not hold the call.
-    output.drain(&mut progress);
+    output.drain();
     Ok(Watched::Ran(Ran {
         ended,
         output: output.truncator.finish(),
@@ -304,16 +333,17 @@ impl Command {
     /// What it carries onto another build, leaving it running.
     fn carry(self) -> io::Result<Watched> {
         let now = (Instant::now(), SystemTime::now());
+        let (truncator, whole) = self.output.truncator.carry().map_err(io::Error::other)?;
         let carried = Carried {
             leader: self.group.leader(),
             unit: self.unit,
             unscoped: self.unscoped,
             until: (self.until).map(|u| now.1 + u.saturating_duration_since(now.0)),
             timeout: self.timeout,
-            truncator: self.output.truncator.carry().map_err(io::Error::other)?,
+            truncator,
             tail: self.output.tail,
         };
-        Ok(Watched::Moved(carried, self.output.fd))
+        Ok(Watched::Moved(carried, vec![self.output.fd, whole]))
     }
 }
 
@@ -325,47 +355,87 @@ struct Output {
     truncator: Truncator,
     /// A character split across two reads, held until it is whole.
     tail: Vec<u8>,
+    /// What is not yet sent on to be shown, and when that may next be.
+    unshown: String,
+    show_at: Instant,
 }
 
 impl Output {
     fn new(fd: OwnedFd, truncator: Truncator, tail: Vec<u8>) -> Output {
+        // Refused a larger pipe, it reads the one it has, more slowly.
         // SAFETY: fcntl on the pipe's read end, which this owns.
-        unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        unsafe {
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE);
+        }
         Output {
             fd,
             open: true,
             truncator,
             tail,
+            unshown: String::new(),
+            show_at: Instant::now(),
         }
     }
 
-    /// Take everything the pipe holds now, each whole piece of text to
-    /// `progress`.
-    fn drain(&mut self, progress: &mut impl FnMut(String)) {
-        let mut buffer = [0; 8192];
-        while self.open {
+    /// Take what the pipe holds now, and say whether it held any: no more
+    /// than it can hold, since a command can print faster than it is read,
+    /// and whoever drains it has a stop, a time limit and a move to look at.
+    fn drain(&mut self) -> bool {
+        // SAFETY: fcntl on the pipe's read end, which this owns.
+        let holds = unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        let holds = usize::try_from(holds).unwrap_or(PIPE as usize);
+        let mut buffer = [0; 64 << 10];
+        let mut taken = 0;
+        while self.open && taken < holds {
             // SAFETY: a read into a buffer of its length, on a descriptor
             // this owns.
-            let n = unsafe { libc::read(self.fd.as_raw_fd(), buffer.as_mut_ptr().cast(), 8192) };
+            let n = unsafe {
+                libc::read(
+                    self.fd.as_raw_fd(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
             match n {
                 0 => self.open = false,
                 n if n > 0 => {
                     let bytes = &buffer[..n as usize];
+                    taken += bytes.len();
                     self.truncator.feed(bytes);
                     self.tail.extend_from_slice(bytes);
                     let whole = match std::str::from_utf8(&self.tail) {
                         Err(e) if e.error_len().is_none() => e.valid_up_to(),
                         _ => self.tail.len(),
                     };
-                    progress(String::from_utf8_lossy(&self.tail[..whole]).into_owned());
+                    let text = String::from_utf8_lossy(&self.tail[..whole]);
+                    self.unshown.push_str(&text);
+                    let over = self.unshown.len().saturating_sub(SHOWN);
+                    let over = self.unshown.ceil_char_boundary(over);
+                    self.unshown.drain(..over);
                     self.tail.drain(..whole);
                 }
                 _ => match io::Error::last_os_error().kind() {
-                    io::ErrorKind::WouldBlock => return,
+                    io::ErrorKind::WouldBlock => break,
                     io::ErrorKind::Interrupted => {}
                     _ => self.open = false,
                 },
             }
+        }
+        taken > 0
+    }
+
+    /// When to [`Output::show`] what it holds, if anything.
+    fn due(&self) -> Option<Instant> {
+        (!self.unshown.is_empty()).then_some(self.show_at)
+    }
+
+    /// Send on what it holds, once it is due.
+    fn show(&mut self, progress: &mut impl FnMut(String)) {
+        let now = Instant::now();
+        if self.due().is_some_and(|due| due <= now) {
+            progress(std::mem::take(&mut self.unshown));
+            self.show_at = now + SHOW;
         }
     }
 

@@ -15,6 +15,9 @@
 //! lost, only one call away.
 
 use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{FromRawFd, OwnedFd};
 
 use harness_core::value::Bytes;
 use regex::Regex;
@@ -114,18 +117,31 @@ impl Truncator {
         }
     }
 
-    /// What it holds, to carry onto another build.
-    pub fn carry(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|e| format!("its output's view: {e}"))
+    /// What it holds, to carry onto another build: its view, and the whole
+    /// output's bytes in a file of memory, since tens of megabytes of them
+    /// as JSON would take the new build longer than it has to check them.
+    pub fn carry(&self) -> Result<(String, OwnedFd), String> {
+        let state = serde_json::to_string(self).map_err(|e| format!("its output's view: {e}"))?;
+        let whole = (self.whole.carry()).map_err(|e| format!("the whole of its output: {e}"))?;
+        Ok((state, whole))
     }
 
     /// A view of a command's output carried from another build
     /// ([`Truncator::carry`]), going on from where it was: `pattern`, the
-    /// one it was made with, picks lines from the middle.
-    pub fn carried(state: &str, pattern: Option<Regex>) -> Result<Truncator, String> {
+    /// one it was made with, picks lines from the middle. Without `whole`,
+    /// it reads only the view, or all that a build which carried no file
+    /// of the whole output put in it.
+    pub fn carried(
+        state: &str,
+        whole: Option<OwnedFd>,
+        pattern: Option<Regex>,
+    ) -> Result<Truncator, String> {
         let mut truncator: Truncator =
             serde_json::from_str(state).map_err(|e| format!("its output's view: {e}"))?;
         truncator.select = pattern;
+        if let Some(whole) = whole {
+            (truncator.whole.take(whole)).map_err(|e| format!("the whole of its output: {e}"))?;
+        }
         Ok(truncator)
     }
 
@@ -340,7 +356,9 @@ fn gap(from: usize, to: usize, matching: Option<usize>) -> String {
 /// much arrives.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Whole {
+    #[serde(default, skip_serializing)]
     head: Vec<u8>,
+    #[serde(default, skip_serializing)]
     tail: VecDeque<u8>,
     omitted: u64,
 }
@@ -349,6 +367,32 @@ struct Whole {
 const HALF: usize = Bytes::LIMIT / 2 - 64;
 
 impl Whole {
+    /// Its head and its tail in a file of memory.
+    fn carry(&self) -> io::Result<OwnedFd> {
+        // SAFETY: memfd_create with a terminated name only makes a descriptor.
+        let fd = unsafe { libc::memfd_create(c"output".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new descriptor nothing else owns.
+        let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        file.write_all(&self.head)?;
+        let (older, newer) = self.tail.as_slices();
+        file.write_all(older)?;
+        file.write_all(newer)?;
+        Ok(file.into())
+    }
+
+    /// Take back what [`Whole::carry`] wrote.
+    fn take(&mut self, fd: OwnedFd) -> io::Result<()> {
+        let mut file = File::from(fd);
+        file.rewind()?;
+        self.head.clear();
+        file.read_to_end(&mut self.head)?;
+        self.tail = self.head.split_off(self.head.len().min(HALF)).into();
+        Ok(())
+    }
+
     fn feed(&mut self, mut bytes: &[u8]) {
         let room = HALF - self.head.len();
         let n = room.min(bytes.len());
@@ -363,11 +407,28 @@ impl Whole {
     fn finish(self) -> Vec<u8> {
         let mut out = self.head;
         if self.omitted > 0 {
-            out.extend_from_slice(
-                format!("\n[... {} bytes left out ...]\n", self.omitted).as_bytes(),
-            );
+            out.extend_from_slice(left_out(self.omitted).as_bytes());
         }
         out.extend(self.tail);
         out
     }
+}
+
+fn left_out(bytes: u64) -> String {
+    format!("\n[... {bytes} bytes left out ...]\n")
+}
+
+/// The most of an output its record holds. Nobody reads as much, and
+/// everyone waits while the brain takes in a record in proportion to it.
+const RECORDED: usize = 4 << 20;
+
+/// What a record holds of a `whole` output: all of it, or of more than
+/// [`RECORDED`] its two ends.
+pub fn recorded(mut whole: Vec<u8>) -> Vec<u8> {
+    let over = whole.len().saturating_sub(RECORDED);
+    if over > 0 {
+        let cut = RECORDED / 2..RECORDED / 2 + over;
+        whole.splice(cut, left_out(over as u64).into_bytes());
+    }
+    whole
 }
