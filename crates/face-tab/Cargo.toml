@@ -9,6 +9,7 @@ description = "A browser tab as a replica on the substrate: the rows a tab is sh
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+flate2 = "1"
 harness-core = { path = "../core" }
 harness-substrate = { path = "../substrate" }
 serde = { version = "1", features = ["derive"] }

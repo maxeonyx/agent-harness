@@ -47,6 +47,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
+pub mod deflate;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
@@ -60,9 +61,9 @@ pub mod wasm;
 /// task's card reads is on its detail row. Text read for one task or call
 /// at a time (a mandate, a call's input) is behind an endpoint the page
 /// fetches when it shows it. No row reads the clock: what flips with time
-/// alone is the instant it flips. A large list that changes on its own schedule (a
-/// task's legs, the subscription's use) is a row of its own, so the rows it
-/// would ride on stay small. What no tab reads (what the harness knows of
+/// alone is the instant it flips. A list that grows for as long as its task
+/// lives is a row for each few of its items ([`FaceKey::Trail`]), so what a
+/// step costs doesn't grow with it. What no tab reads (what the harness knows of
 /// outside things) is on no row: it is behind an endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FaceKey {
@@ -78,8 +79,15 @@ pub enum FaceKey {
     /// Stop cut, what was delivered that it has not read, and the round's
     /// calls that settled. Absent while there is none of it.
     Detail(TaskId),
-    /// How the task's context began, compacted, joined and was edited: the
-    /// map's graph of it, which changes when a leg begins.
+    /// The map's graph of the task, a run at a time: the `n`th few of its
+    /// legs (how its context began, compacted, joined and was edited) and of
+    /// the background calls it made. A run whose calls have all settled and
+    /// been read doesn't change again, so a chat of weeks costs a step what a
+    /// new one does.
+    Trail(TaskId, u32),
+    /// A task's legs whole, for a tab of a build before [`FaceKey::Trail`],
+    /// whose task row holds its background calls. Both go once no brain or tab
+    /// of such a build is left.
     Legs(TaskId),
     Draft(DeliveryId),
 }
@@ -168,6 +176,7 @@ pub enum RowValue {
     Queue(Value),
     Task(Value),
     Detail(Value),
+    Trail(Value),
     Legs(Value),
     Draft(DraftRow),
 }
@@ -524,6 +533,7 @@ impl fmt::Display for FaceKey {
             FaceKey::Queue => f.write_str("queue"),
             FaceKey::Task(id) => write!(f, "task:{id}"),
             FaceKey::Detail(id) => write!(f, "detail:{id}"),
+            FaceKey::Trail(id, n) => write!(f, "trail:{id}/{n}"),
             FaceKey::Legs(id) => write!(f, "legs:{id}"),
             FaceKey::Draft(id) => write!(f, "draft:{id}"),
         }
@@ -535,7 +545,7 @@ impl FromStr for FaceKey {
 
     fn from_str(text: &str) -> Result<FaceKey, ParseError> {
         let invalid = ParseError {
-            expected: "a row: harness, usage, queue, task:{id}, legs:{id} or draft:{id}",
+            expected: "a row: harness, usage, queue, task:{id}, detail:{id}, trail:{id}/{n}, legs:{id} or draft:{id}",
         };
         Ok(match text.split_once(':') {
             None if text == "harness" => FaceKey::Harness,
@@ -543,6 +553,12 @@ impl FromStr for FaceKey {
             None if text == "queue" => FaceKey::Queue,
             Some(("task", id)) => FaceKey::Task(id.parse()?),
             Some(("detail", id)) => FaceKey::Detail(id.parse()?),
+            Some(("trail", run)) => {
+                let Some((id, Ok(n))) = run.split_once('/').map(|(id, n)| (id, n.parse())) else {
+                    return Err(invalid);
+                };
+                FaceKey::Trail(id.parse()?, n)
+            }
             Some(("legs", id)) => FaceKey::Legs(id.parse()?),
             Some(("draft", id)) => FaceKey::Draft(id.parse()?),
             _ => return Err(invalid),

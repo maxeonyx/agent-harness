@@ -64,7 +64,6 @@ Each version is a moment in Max's day, with what is left of it, by the task that
 - **T13, hiding writes nothing.** Left:
   - Two tabs on one device keep into one store, so the map drawn before the brain's answer may show the other tab's rows.
   - Nothing asserts that a reload draws at once against a time: the soak reports `reload-first-node`.
-  - `apply` in `tab.js` sizes the frames' buffer at 3 bytes a UTF-16 unit, so a cold open's View grows the wasm's memory to three times its size.
 - **T15, faults on the link** (`demos/soak/faults.mjs`). Left:
   - Nothing checks that words or a Stop sent across a cut or a sleep arrive exactly once. Each fault runs once and alone.
   - The comparison is of what crossed the link, not the page's own Mirror, so a page that misapplies a frame it received isn't caught. Run after the faults, the reload stage found the page's own rows about ten Steps behind what the proxy had delivered, five times in five, with no relink. Not found whether the page drops frames it received (`apply` in `tab.js` discards a batch whose link closed before its animation frame) or the proxy counts frames it never delivered; the reload stage runs before the faults, so this is unasserted.

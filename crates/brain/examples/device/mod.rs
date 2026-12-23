@@ -461,7 +461,7 @@ fn link(replica: ReplicaId, port: u16) -> Result<WebSocket<TcpStream>, String> {
     let tcp = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     tcp.set_read_timeout(Some(Duration::from_millis(50)))
         .map_err(|e| e.to_string())?;
-    let url = format!("ws://127.0.0.1:{port}/link?replica={replica}");
+    let url = format!("ws://127.0.0.1:{port}/link?replica={replica}&trail");
     let mut attempt = tungstenite::client::client(url.as_str(), tcp);
     loop {
         match attempt {

@@ -17,11 +17,18 @@ use harness_core::id::{Timestamp, ValueId};
 use harness_substrate::{ReplicaId, Status};
 use serde_json::{Value, json};
 
+use crate::deflate::{Inflate, deflated};
 use crate::{Down, Tab, Up};
 
 thread_local! {
     static IO: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static TABS: RefCell<Vec<Option<Tab>>> = const { RefCell::new(Vec::new()) };
+    static TABS: RefCell<Vec<Option<Linked>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A tab, and its end of its link's stream.
+struct Linked {
+    tab: Tab,
+    inflate: Inflate,
 }
 
 /// Room for `n` bytes of input.
@@ -58,6 +65,10 @@ fn error(why: impl std::fmt::Display) {
 }
 
 fn with_tab(handle: u32, f: impl FnOnce(&mut Tab) -> Value) {
+    with_linked(handle, |linked| f(&mut linked.tab));
+}
+
+fn with_linked(handle: u32, f: impl FnOnce(&mut Linked) -> Value) {
     let out = TABS.with_borrow_mut(|tabs| {
         tabs.get_mut(handle as usize)
             .and_then(Option::as_mut)
@@ -85,7 +96,10 @@ pub extern "C" fn open(len: usize) -> u32 {
     text.truncate(len);
     match serde_json::from_slice::<Opening>(&text) {
         Ok(o) => TABS.with_borrow_mut(|tabs| {
-            tabs.push(Some(Tab::open(o.replica, o.records, o.kept)));
+            tabs.push(Some(Linked {
+                tab: Tab::open(o.replica, o.records, o.kept),
+                inflate: Inflate::default(),
+            }));
             output(Value::Null);
             (tabs.len() - 1) as u32
         }),
@@ -126,8 +140,18 @@ pub extern "C" fn say(handle: u32, clock: f64) {
     });
 }
 
+/// The tab opens a link: the frames [`down`] takes next are its first.
+#[unsafe(no_mangle)]
+pub extern "C" fn linking(handle: u32) {
+    with_linked(handle, |linked| {
+        linked.inflate = Inflate::default();
+        Value::Null
+    });
+}
+
 /// Take in the messages from the brain that arrived since the last call:
-/// the input's first `len` bytes, a JSON array of them. Returns `{"live",
+/// the input's first `len` bytes, JSON texts a newline apart, or, if
+/// `deflated`, the link's frames that carry them ([`crate::deflate`]). Returns `{"live",
 /// "rows", "answers", "errors"}`: the live progress to show, in order;
 /// whether the view moved on ([`changed`] says how); the newest want a
 /// step answered, or null; and why each message that could not be read
@@ -135,16 +159,27 @@ pub extern "C" fn say(handle: u32, clock: f64) {
 /// step followed rows other than those held: it and the messages after it
 /// were not taken in, and the tab links again.
 #[unsafe(no_mangle)]
-pub extern "C" fn down(handle: u32, len: usize) {
+pub extern "C" fn down(handle: u32, len: usize, deflated: bool) {
     let mut text = input();
     text.truncate(len);
-    with_tab(handle, |tab| {
-        let frames = match serde_json::from_slice::<Vec<&serde_json::value::RawValue>>(&text) {
-            Ok(frames) => frames,
-            Err(e) => return json!({ "error": format!("not a list of messages: {e}") }),
-        };
+    with_linked(handle, |Linked { tab, inflate }| {
+        if deflated {
+            text = match inflate.messages(&text) {
+                Ok(text) => text,
+                Err(e) => return json!({ "error": format!("not this link's frames: {e}") }),
+            };
+        }
         let (mut live, mut rows, mut answers, mut errors) = (Vec::new(), false, None, Vec::new());
-        for frame in frames {
+        for frame in
+            serde_json::Deserializer::from_slice(&text).into_iter::<&serde_json::value::RawValue>()
+        {
+            let frame = match frame {
+                Ok(frame) => frame,
+                Err(e) => {
+                    errors.push(format!("not messages: {e}"));
+                    break;
+                }
+            };
             match serde_json::from_str::<Down>(frame.get()) {
                 Ok(down) => {
                     let answering = match &down {
@@ -174,15 +209,17 @@ pub extern "C" fn down(handle: u32, len: usize) {
 }
 
 /// What the tab says first on a link to a brain that resumes links: its
-/// rows' digests by key, `{"task:…": "<16 hex>", …}`.
+/// rows' digests by key, `{"task:…": "<16 hex>", …}`, deflated if `small`.
 #[unsafe(no_mangle)]
-pub extern "C" fn hold(handle: u32) {
+pub extern "C" fn hold(handle: u32, small: bool) {
     let out = TABS.with_borrow(|tabs| {
-        let tab = tabs.get(handle as usize).and_then(Option::as_ref)?;
-        Some(serde_json::to_vec(&tab.hold()).expect("keys and digests serialise"))
+        let linked = tabs.get(handle as usize).and_then(Option::as_ref)?;
+        let hold = serde_json::to_vec(&linked.tab.hold()).expect("keys and digests serialise");
+        Some(if small { deflated(&hold) } else { Ok(hold) })
     });
     match out {
-        Some(bytes) => IO.set(bytes),
+        Some(Ok(bytes)) => IO.set(bytes),
+        Some(Err(e)) => error(e),
         None => error("no such tab"),
     }
 }
@@ -219,7 +256,7 @@ pub extern "C" fn writes(handle: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn changed(handle: u32) {
     let out = TABS.with_borrow_mut(|tabs| {
-        let tab = tabs.get_mut(handle as usize).and_then(Option::as_mut)?;
+        let tab = &mut tabs.get_mut(handle as usize).and_then(Option::as_mut)?.tab;
         Some(match tab.changed() {
             Some(changed) => serde_json::to_vec(&changed),
             None => Ok(json!({ "error": "no view has arrived" })
@@ -242,7 +279,7 @@ pub extern "C" fn changed(handle: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn keep(handle: u32) {
     let out = TABS.with_borrow_mut(|tabs| {
-        let tab = tabs.get_mut(handle as usize).and_then(Option::as_mut)?;
+        let tab = &mut tabs.get_mut(handle as usize).and_then(Option::as_mut)?.tab;
         let Some(keep) = tab.to_keep() else {
             return Some(Vec::new());
         };
@@ -291,7 +328,7 @@ pub extern "C" fn settled(handle: u32) -> u32 {
     TABS.with_borrow(|tabs| {
         tabs.get(handle as usize)
             .and_then(Option::as_ref)
-            .is_some_and(Tab::settled) as u32
+            .is_some_and(|linked| linked.tab.settled()) as u32
     })
 }
 

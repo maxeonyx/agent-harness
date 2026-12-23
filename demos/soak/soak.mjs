@@ -166,7 +166,7 @@
 //                          failed to close within 5 s of Escape (0)
 // The page reaches its brain only through faults.mjs's proxy, which passes
 // everything through until a fault is set.
-// A change to a project is a Step that sets one of its `legs:` rows to new
+// A change to a project is a Step that sets one of its `trail:` rows to new
 // content, or adds, removes or changes the graph of one of its `task:`
 // rows (its parent, state, outcome, end and closing). A layout is a
 // call into layout-worker.js on a worker, as the trace shows it.
@@ -228,7 +228,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { connect, DESKTOP, evaluate, kb, launch, quantile, tabIn, traced, until, wait } from "../app-perf/chromium.mjs";
+import { connect, DESKTOP, evaluate, kb, launch, PLAIN, quantile, tabIn, traced, until, wait } from "../app-perf/chromium.mjs";
 import { cards, close, workers } from "./cards.mjs";
 import { contextBytes, headMoves, longChat, openCard, screenful } from "./longchat.mjs";
 import { streaming } from "./stream.mjs";
@@ -362,7 +362,7 @@ async function rowsOff(tab, s = 10) {
   // The same `Focus` as the tab, and folds if it does, as the brain heard it (`/view`'s links).
   const heard = (await view()).links.findLast((l) => l.replica === tab.replica && l.focus !== null);
   const focus = heard?.focus ?? null;
-  const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}${focus ? "&focus" : ""}${heard?.folds ? "&folds" : ""}`;
+  const url = `ws://127.0.0.1:${port()}/link?replica=${randomBytes(8).toString("hex")}${focus ? "&focus" : ""}${heard?.folds ? "&folds" : ""}&trail`;
   const ws = new WebSocket(url);
   if (focus) ws.onopen = () => ws.send(JSON.stringify({ Want: { n: 1, want: { focus, held: [] } } }));
   ws.onmessage = (m) => { if (m.data.length > 0) fresh.apply(m.data); };
@@ -393,9 +393,9 @@ function differences(held, fresh) {
 
 // ─── What crosses the link ────────────────────────────────────────────────
 // Each frame the tab received, and each project's graph as the frames left
-// it: a task's root, its graph's digest, and each legs row's.
+// it: a task's root, its graph's digest, and each trail row's.
 function link(browser, session) {
-  const frames = [], unread = [], roots = new Map(), graphs = new Map(), legs = new Map();
+  const frames = [], unread = [], roots = new Map(), graphs = new Map(), trails = new Map();
   const graph = (t) => JSON.stringify([t.started_by, t.waiting?.kind, t.outcome?.kind, t.ended, t.closing]);
   // The projects a frame changed.
   const changed = (rows, gone) => {
@@ -408,16 +408,16 @@ function link(browser, session) {
         const g = graph(v.Task);
         if (graphs.get(id) !== g) touched.add(root);
         graphs.set(id, g);
-      } else if (kind === "legs") {
-        const l = JSON.stringify(v);
-        if (legs.get(id) !== l) touched.add(roots.get(id) ?? id);
-        legs.set(id, l);
+      } else if (kind === "trail") {
+        const l = JSON.stringify(v), [task] = id.split("/");
+        if (trails.get(id) !== l) touched.add(roots.get(task) ?? task);
+        trails.set(id, l);
       }
     }
     for (const k of gone) {
       const id = k.slice(k.indexOf(":") + 1);
       if (k.startsWith("task:") && graphs.delete(id)) touched.add(roots.get(id) ?? id);
-      if (k.startsWith("legs:")) legs.delete(id);
+      if (k.startsWith("trail:")) trails.delete(id);
     }
     return touched;
   };
@@ -519,7 +519,7 @@ async function idle(browser, t, prefix, s, limits) {
 // Watches what crosses the link and opens the brain's page.
 async function open(browser, dev, init = "") {
   const { browserContextId } = await browser.send("Target.createBrowserContext");
-  const t = await tabIn(browser, browserContextId, dev, init);
+  const t = await tabIn(browser, browserContextId, dev, PLAIN + init);
   await t.S("Network.enable");
   await t.S("Performance.enable");
   await t.S("Storage.trackIndexedDBForOrigin", { origin: new URL(page()).origin });

@@ -5,7 +5,9 @@
 //   node demos/app-perf/deltas.mjs [--only compare|close|rebuild|steps] [--record SECS]
 //
 // All four, or the one --only names. The rows are the home brain's: what it
-// sent a tab, in steps.ignore.jsonl here, recorded first (for SECS, or 60 s)
+// sent a tab that shows the map, its messages as text, in steps.ignore.jsonl
+// here, and every row, finished work unfolded, in view.ignore.json (for the
+// pages compared, which are sent it all), recorded first (for SECS, or 60 s)
 // with --record or when there is no such file, from $HOME_BRAIN or
 // http://127.0.0.1:4320. Recording sends nothing, so the brain stores nothing
 // of it. The page's files come from a brain of the demo's own.
@@ -30,56 +32,57 @@
 // one's did, and it must show the same nodes. A stored build's page
 // can't change, so it needs this clone's own (no HARNESS_BUILD).
 //
-// Steps (no page or brain): the bytes, in UTF-8 as they cross the wire, of the
-// recording's View and Steps, of the task rows' heaviest fields, and of the
+// Steps (no page or brain): the bytes, in UTF-8 before they are deflated, of the
+// recording's first rows and Steps, of the task rows' heaviest fields, and of the
 // Steps on the hot task, the one set most often. Which is hot is the
 // recording's luck, so each live task's rows are weighed too, a Step on it
-// setting them whole. It fails over 3.6 MB for the View and 10 kB for a hot
+// setting them whole. It fails over 1 MB for the first rows and 10 kB for a hot
 // Step, the larger of the two p95s.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { evaluate, kb, launch, PHONE, quantile, spread, tabIn, until, wait } from "./chromium.mjs";
+import { evaluate, kb, launch, PHONE, PLAIN, quantile, spread, tabIn, until, wait } from "./chromium.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname), repo = path.join(here, "../..");
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
 const only = opt("--only");
 if (only && !["compare", "close", "rebuild", "steps"].includes(only)) throw new Error(`--only ${only}: want compare, close, rebuild or steps`);
-const stepsFile = path.join(here, "steps.ignore.jsonl");
+const stepsFile = path.join(here, "steps.ignore.jsonl"), viewFile = path.join(here, "view.ignore.json");
 let failures = 0;
 const failed = (what) => { failures++; console.log(`  FAIL ${what}`); };
 
 // ─── The recording ─────────────────────────────────────────────────────────
-if (opt("--record") || !fs.existsSync(stepsFile)) await record(+(opt("--record") ?? 60));
+if (opt("--record") || !fs.existsSync(stepsFile) || !fs.existsSync(viewFile)) await record(+(opt("--record") ?? 60));
 async function record(secs) {
   const home = process.env.HOME_BRAIN ?? "http://127.0.0.1:4320";
   const id = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const lines = [];
-  const ws = new WebSocket(`${home.replace(/^http/, "ws")}/link?replica=${id}`);
+  const ws = new WebSocket(`${home.replace(/^http/, "ws")}/link?replica=${id}&focus&folds&trail`);
+  ws.onopen = () => ws.send(JSON.stringify({ Want: { n: 1, want: { focus: { visible: true, task: null, unfolded: [] }, held: [] } } }));
   ws.onmessage = (m) => { if (m.data) lines.push(JSON.stringify({ t: Date.now(), m: String(m.data) })); };
   ws.onerror = (e) => { throw new Error(`recording from ${home}: ${e.message}`); };
   await wait(secs * 1000);
   ws.close();
-  if (!lines.length || !JSON.parse(lines[0]).m.startsWith('{"View"')) throw new Error(`recording from ${home}: no View in ${secs} s`);
+  if (!lines.length || !JSON.parse(lines[0]).m.startsWith('{"Step"')) throw new Error(`recording from ${home}: no rows in ${secs} s`);
   fs.writeFileSync(stepsFile, lines.join("\n") + "\n");
+  fs.writeFileSync(viewFile, await (await fetch(`${home}/view`)).text());
   console.log(`recorded ${lines.length} messages from ${home} in ${secs} s to ${stepsFile}`);
 }
 
-// Each message, `{ t, m }`: the first is a View.
+// Each message, `{ t, m }`: the first is a Step that sets every row.
 const recording = fs.readFileSync(stepsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
 function weigh() {
   const lines = recording.map((l) => l.m);
   const bytes = (x) => Buffer.byteLength(typeof x === "string" ? x : JSON.stringify(x));
   const span = (recording.at(-1).t - recording[0].t) / 1000;
-  const views = lines.filter((m) => m.startsWith('{"View"'));
-  const view = views[0], rows = JSON.parse(view).View.rows;
+  const view = lines[0], rows = Object.fromEntries(JSON.parse(view).Step.set);
   const fields = new Map();
   for (const r of Object.values(rows)) if (r.Task) for (const [k, v] of Object.entries(r.Task)) fields.set(k, (fields.get(k) ?? 0) + bytes(v));
   console.log(`recorded ${lines.length} messages over ${span.toFixed(0)} s in ${path.basename(stepsFile)}`);
-  console.log(`  View: ${kb(bytes(view))}, ${Object.keys(rows).length} rows (${Object.values(rows).filter((r) => r.Task).length} tasks); task rows' heaviest fields: ${[...fields].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, b]) => `${k} ${kb(b)}`).join(", ")}`);
-  const steps = lines.filter((m) => m.startsWith('{"Step"')).map((m) => ({ bytes: bytes(m), keys: JSON.parse(m).Step.set.map(([k]) => k) }));
+  console.log(`  first rows: ${kb(bytes(view))}, ${Object.keys(rows).length} rows (${Object.values(rows).filter((r) => r.Task).length} tasks); task rows' heaviest fields: ${[...fields].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, b]) => `${k} ${kb(b)}`).join(", ")}`);
+  const steps = lines.slice(1).filter((m) => m.startsWith('{"Step"')).map((m) => ({ bytes: bytes(m), keys: JSON.parse(m).Step.set.map(([k]) => k) }));
   console.log(`  Steps: ${steps.length}, p50/p95/max ${spread(steps.map((s) => s.bytes), kb)}`);
   const sets = new Map();
   for (const s of steps) for (const k of s.keys) if (k.startsWith("task:")) sets.set(k, (sets.get(k) ?? 0) + 1);
@@ -87,14 +90,15 @@ function weigh() {
   const hots = n >= 3 ? steps.filter((s) => s.keys.includes(hot)).map((s) => s.bytes) : [];
   console.log(hots.length ? `  the hot task ${hot.slice(5)}: ${n} Steps set its row, p50/p95/max ${spread(hots, kb)}` : "  no hot task: no task's row is set in 3 Steps");
   const pieces = lines.filter((m) => m.startsWith('{"Live"'));
-  console.log(`  Live: ${pieces.length} pieces, ${kb(pieces.reduce((a, m) => a + bytes(m), 0))}${views.length > 1 ? `; ${views.length - 1} more Views` : ""}`);
+  console.log(`  Live: ${pieces.length} pieces, ${kb(pieces.reduce((a, m) => a + bytes(m), 0))}`);
   const live = Object.entries(rows).filter(([, r]) => r.Task && r.Task.waiting?.kind !== "done").map(([k, r]) => {
-    const legs = `legs:${k.slice(5)}`;
-    return { name: r.Task.name, bytes: bytes([k, r]) + (rows[legs] ? bytes([legs, rows[legs]]) : 0) };
+    // Its trail's last run: where a leg or a call joins it.
+    const runs = Object.entries(rows).filter(([j]) => j.startsWith(`trail:${k.slice(5)}/`)).sort(([a], [b]) => a.split("/")[1] - b.split("/")[1]);
+    return { name: r.Task.name, bytes: bytes([k, r]) + (runs.length ? bytes(runs.at(-1)) : 0) };
   }).sort((a, b) => b.bytes - a.bytes);
-  console.log(`  a Step on each of the View's ${live.length} live tasks sets its task and legs rows: p50/p95/max ${spread(live.map((r) => r.bytes), kb)}; heaviest ${live.slice(0, 3).map((r) => `${r.name} ${kb(r.bytes)}`).join(", ")}`);
+  console.log(`  a Step on each of the ${live.length} live tasks sets its task row and its trail's last run: p50/p95/max ${spread(live.map((r) => r.bytes), kb)}; heaviest ${live.slice(0, 3).map((r) => `${r.name} ${kb(r.bytes)}`).join(", ")}`);
   const hotStep = Math.max(live.length ? quantile(live.map((r) => r.bytes), 0.95) : 0, hots.length ? quantile(hots, 0.95) : 0);
-  for (const [what, v, bar] of [["the View", bytes(view), 3.6e6], ["a hot Step (p95, the larger of the live tasks' rows and the hot task's Steps)", hotStep, 10e3]]) {
+  for (const [what, v, bar] of [["the first rows", bytes(view), 1e6], ["a hot Step (p95, the larger of the live tasks' rows and the hot task's Steps)", hotStep, 10e3]]) {
     if (v > bar) failed(`${what} ${kb(v)}: budget ${kb(bar)}`); else console.log(`  ${what} ${kb(v)}: within ${kb(bar)}`);
   }
 }
@@ -104,7 +108,7 @@ function weigh() {
 // for a card opened; some with `expect`, what is wrong with the fresh page if
 // the Step did not do what it says.
 function episodes() {
-  const saved = JSON.parse(recording[0].m).View;
+  const saved = JSON.parse(fs.readFileSync(viewFile, "utf8"));
   const [writer, seq0] = saved.as_of.split(".");
   let seq = +seq0;
   const cur = new Map(Object.entries(saved.rows));
@@ -112,10 +116,11 @@ function episodes() {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   let clock = Math.max(...tasks.map((t) => t.waiting?.since ?? 0)) + 60_000;
   const steps = [];
-  // A task and its legs, from its two rows, and the rows that changed of it.
-  const legsOf = (id) => cur.get(`legs:${id}`)?.Legs;
-  const task = (id) => structuredClone({ ...cur.get(`task:${id}`).Task, ...legsOf(id) });
-  const put = ({ legs, leg, ...t }) => [[`task:${t.id}`, { Task: t }], ...(leg && leg !== legsOf(t.id)?.leg ? [[`legs:${t.id}`, { Legs: { legs, leg } }]] : [])];
+  // A task and its trail, from its rows, and those rows set again: the
+  // trail in one run here, whose length is the brain's to choose.
+  const runsOf = (id) => [...cur].filter(([k]) => k.startsWith(`trail:${id}/`)).sort(([a], [b]) => a.split("/")[1] - b.split("/")[1]).map(([, r]) => r.Trail);
+  const task = (id) => structuredClone({ ...cur.get(`task:${id}`).Task, legs: runsOf(id).flatMap((r) => r.legs), leg: runsOf(id).find((r) => r.leg)?.leg ?? null, work: runsOf(id).flatMap((r) => r.work) });
+  const put = ({ legs, leg, work, ...t }) => [[`task:${t.id}`, { Task: t }], ...(leg ? [[`trail:${t.id}/0`, { Trail: { legs, leg, work } }]] : [])];
   const step = (desc, set, gone = [], { advance = 1000, ...more } = {}) => {
     clock += advance;
     for (const k of gone) cur.delete(k);
@@ -133,17 +138,19 @@ function episodes() {
   // The biggest that thirty pages can open on in the time an agent's run has.
   const biggest = bySize.findLast((ts) => ts.length <= 300), small = bySize.filter((ts) => ts.length <= 40 && ts !== biggest);
   const take = (what, ok) => { const i = small.findIndex(ok); if (i < 0) throw new Error(`the recording has no small family left with ${what}`); return small.splice(i, 1)[0]; };
-  const done = (t) => t.waiting?.kind === "done", idle = (ts) => ts.every((t) => done(t) && !(t.work ?? []).some((w) => w.running));
+  const done = (t) => t.waiting?.kind === "done", idle = (ts) => ts.every((t) => done(t) && !task(t.id).work.some((w) => w.running));
   const maxDone = (x, ts) => !x.owner && done(x) && !ts.some((y) => y.from === x.id && y.origin === "resume");
   const ts1 = take("two tasks", (ts) => ts.length >= 2), tsM = take("a finished chat of Max's", (ts) => ts.some((x) => maxDone(x, ts)));
   const ts2 = take("nothing running", idle), tsF = take("nothing running", idle);
   // One task at work in each of the four the episodes change, whichever the
   // recording found so.
-  const wake = (ts) => { const t = ts.findLast((x) => legsOf(x.id)); Object.assign(t, { waiting: { kind: "max", since: clock, calls: [] }, outcome: null }); return t.id; };
+  const wake = (ts) => { const t = ts.findLast((x) => runsOf(x.id).length); Object.assign(t, { waiting: { kind: "max", since: clock, calls: [] }, outcome: null }); return t.id; };
   const [S1, S2, F, B] = [ts1, ts2, tsF, biggest].map(wake);
   // The families it changes, and no other.
   const used = new Set([ts1, ts2, tsF, tsM, biggest].flat().map((t) => t.id));
-  for (const k of cur.keys()) if (/^(task|legs|detail):/.test(k) && !used.has(k.slice(k.indexOf(":") + 1))) cur.delete(k);
+  for (const k of cur.keys()) if (/^(task|trail|detail):/.test(k) && !used.has(k.slice(k.indexOf(":") + 1).split("/")[0])) cur.delete(k);
+  // Each trail in one run, as `put` sets it.
+  for (const id of used) { const t = task(id); for (const k of [...cur.keys()]) if (k.startsWith(`trail:${id}/`)) cur.delete(k); for (const [k, r] of put(t)) cur.set(k, r); }
   const open = { clock, msg: JSON.stringify({ View: { as_of: saved.as_of, standing: { upto: 0, refused: {} }, rows: Object.fromEntries(cur) } }) };
   const bigRow = [ts1, ts2, tsF, tsM, biggest].flat().reduce((a, t) => (JSON.stringify(t).length > JSON.stringify(a).length ? t : a));
   console.log(`rows: families of ${[ts1, ts2, tsF, tsM, biggest].map((ts) => ts.length).join(", ")} tasks, ${cur.size} rows`);
@@ -167,7 +174,7 @@ function episodes() {
     legs: [{ key: `${id}/start`, began: "start", first: hex(), at: clock, on: [{ leg: parent.leg }] }], leg: `${id}/start`, work: [], head: hex(), waiting: { kind: "model", call: newId(), since: clock, streaming: false }, outcome: null, mandate: hex() });
   step("a spawn: two members", [...put(kid(K1, 1, false)), ...put(kid(K2, 2, true))], [], { tells: /^\.visible\.nodes\./, expect: (r) => hasNode(K1)(r) ?? hasNode(K2)(r) ?? sameProject(S1, K1)(r) });
   const call = newId();
-  t = task(S1); t.work = [...(t.work ?? []), { call, name: "build", leg: t.leg, at: hex(), running: true, ended: null, failed: false, stopped: false, holder: S1, passed: [], due: true }];
+  t = task(S1); t.work = [...t.work, { call, name: "build", leg: t.leg, at: hex(), running: true, ended: null, failed: false, stopped: false, holder: S1, passed: [], due: true }];
   step("background work added", put(t), [], { expect: hasNode(`w:${call}`) });
   t = task(S1); t.work = t.work.map((w) => (w.call === call ? { ...w, holder: S2, passed: [{ to: S2, at: clock }] } : w));
   step("the work passed to another task", put(t), [], { expect: hasNode(`w:${call}:0`) });
@@ -186,7 +193,7 @@ function episodes() {
   const fr = task(rootOf(byId.get(F)));
   fr.fold = { tasks: tsF.length, last: clock, new: false, on: [], ends: [] };
   step("the finished family folds: its root's summary in place of its rows", put(fr),
-    tsF.flatMap((x) => [x.id !== fr.id && `task:${x.id}`, `legs:${x.id}`, `detail:${x.id}`].filter((k) => k && cur.has(k))),
+    tsF.flatMap((x) => [x.id !== fr.id && `task:${x.id}`, `trail:${x.id}/0`, `detail:${x.id}`].filter((k) => k && cur.has(k))),
     { advance: 31 * 60_000, expect: (r) => (r.model.comps.some((c) => c.folded && c.root === fr.id) ? null : `${fr.id}'s project did not fold`) });
   steps.push({ desc: `${S1}'s card opened`, clock, msg: null, open: S1 });
   t = task(S1); t.name = `${t.name} renamed`;
@@ -281,7 +288,7 @@ const init = (clock) => `(() => {
     }
     // A brain that sends every row whatever is shown: the page waits on no
     // answer to what it shows, which nothing here would give.
-    if (at === "/wiring") return F(u, o).then(async (r) => new Response(JSON.stringify({ ...await r.json(), focus: false })));
+    if (at === "/wiring") return F(u, o).then(async (r) => new Response(JSON.stringify({ ...await r.json(), focus: false, deflate: false })));
     return F(u, o);
   };
   window.WebSocket = new Proxy(WebSocket, { construct(W, a) { return String(a[0]).includes("/link?") ? new Replay(a[0]) : new W(...a); } });
@@ -485,7 +492,7 @@ async function closed() {
 }
 
 // The first message of the page's link.
-const FIRST = `(() => {
+const FIRST = PLAIN + `(() => {
   const W = WebSocket;
   window.__first = null;
   window.WebSocket = class extends W {

@@ -1,6 +1,6 @@
 import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
 import { act, can } from "./tab.js";
-import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, unbegun } from "./map.js";
+import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, trailOf, unbegun } from "./map.js";
 import { chipDot, dress, trouble } from "./draw.js";
 import { flight } from "./camera.js";
 import { go } from "./card.js";
@@ -1443,7 +1443,7 @@ function showCalls(s, t) {
     if (r) ended(r.row, { completed: "completed", interrupted: "stopped" }[c.outcome] ?? "failed");
   }
   // Background work's row answers at once: it says how the work itself goes.
-  for (const w of t.work ?? []) {
+  for (const w of trailOf(t.id).work) {
     const r = w.use && s.rows.get(w.use);
     if (r) ended(r.row, w.running ? "running" : w.failed ? "failed" : w.stopped ? "stopped" : "completed");
   }

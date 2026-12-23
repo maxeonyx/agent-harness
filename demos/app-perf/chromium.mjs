@@ -110,6 +110,11 @@ export async function until(S, expression, s) {
   }
 }
 
+// Before a document's first script: its link's messages come as text, for a
+// demo that reads them, not deflated.
+export const PLAIN = `{ const W = WebSocket; window.WebSocket = new Proxy(W, { construct: (T, [url, ...rest]) => new T(String(url).replace("&deflate", ""), ...rest) }); }
+`;
+
 // A tab in browser context `contextId`, emulating device `dev`, with
 // `init` run before each document's first script. `errors` collects what
 // the page throws or logs as an error.

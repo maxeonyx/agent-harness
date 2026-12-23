@@ -50,6 +50,6 @@ until drive log "$chat" | grep -q "^agent: All three reviewed"; do sleep 1; done
 echo "== $(at) b started a turn, it reviewed b; c started another, it reviewed c:"
 drive log "$chat"
 echo "== its joins on the map: where each fork's result came back into its context"
-drive get /view | jq -r --arg c "legs:$chat" '
-  .rows as $r | $r[$c].Legs.legs[] | select(.began == "join")
+drive get /view | jq -r --arg c "trail:$chat/" '
+  .rows as $r | ($r | to_entries[] | select(.key | startswith($c)) | .value.Trail.legs[]) | select(.began == "join")
   | "join at \(.at / 1000 | localtime | strftime("%T")) takes in " + ([.on[1:][] | .leg | split("/")[0] | $r["task:" + .].Task.name] | join(", "))'

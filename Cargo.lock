@@ -543,6 +543,7 @@ dependencies = [
 name = "harness-face-tab"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "harness-core",
  "harness-substrate",
  "serde",

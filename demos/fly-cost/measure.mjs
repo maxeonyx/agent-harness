@@ -116,10 +116,10 @@ const RIG = (v) => `(async () => {
   // A new agent under A: what a spawn puts on the map.
   window.spawn = () => {
     const id = "f".repeat(16) + "." + (++n) + ".1", a = v.rows["task:${A}"].Task, now = Date.now(), t = structuredClone(v.rows["task:" + (busy.find((b) => v.rows["task:" + b].Task.owner) ?? "${B}")]);
-    const leg = id + "/start", legs = { Legs: { legs: [{ key: leg, began: "start", first: "0".repeat(64), at: now, on: [{ leg: v.rows["legs:${A}"].Legs.leg }] }], leg } };
-    Object.assign(t.Task, { id, name: "New agent", owner: "${A}", started_by: "${A}", created: { seq: a.created.seq + 1e6 + n, at: now }, look: { ...t.Task.look, root: a.look.root, slot: a.look.slot }, work: [], ended: null, outcome: null, waiting: { kind: "model", call: id, since: now, streaming: false } });
+    const leg = id + "/start", trail = { Trail: { legs: [{ key: leg, began: "start", first: "0".repeat(64), at: now, on: [{ leg: M.trailOf("${A}").leg }] }], leg, work: [] } };
+    Object.assign(t.Task, { id, name: "New agent", owner: "${A}", started_by: "${A}", created: { seq: a.created.seq + 1e6 + n, at: now }, look: { ...t.Task.look, root: a.look.root, slot: a.look.slot }, ended: null, outcome: null, waiting: { kind: "model", call: id, since: now, streaming: false } });
     window.spawned = id;
-    M.takeChange({ as_of: v.as_of, set: [["task:" + id, t], ["legs:" + id, legs]], gone: [] });
+    M.takeChange({ as_of: v.as_of, set: [["task:" + id, t], ["trail:" + id + "/0", trail]], gone: [] });
     const there = D.refresh();
     began(performance.now(), there.then(() => new Promise((r) => setTimeout(r, 430))));
     return there.then(() => { if (!M.positions.has(id)) throw new Error("a new agent was taken and the map does not show it"); return id; });
@@ -260,7 +260,7 @@ for (const dev of [DESKTOP, PHONE]) {
     if (raw) fs.writeFileSync(`${raw}-${dev.name}-${name.replace(/\W+/g, "-")}.json`, JSON.stringify(m.events));
     delete m.events;
     by.get(name).push(m);
-    if (name === "spawn") { await evaluate(t.S, "M.takeChange({ as_of: window.asOf, set: [], gone: ['task:' + spawned, 'legs:' + spawned] }), D.refresh().then(() => 1)"); await wait(800); }
+    if (name === "spawn") { await evaluate(t.S, "M.takeChange({ as_of: window.asOf, set: [], gone: ['task:' + spawned, 'trail:' + spawned + '/0'] }), D.refresh().then(() => 1)"); await wait(800); }
   }
   for (const [name, ms] of by) {
     const m = Object.fromEntries(["first", "due", "dropped", "still", "longest", "after", "main", "took", "built", "wrote", "slowed"].map((k) => [k, med(ms.map((x) => x[k]))]));

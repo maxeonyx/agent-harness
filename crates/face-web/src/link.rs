@@ -14,6 +14,10 @@
 //! from the byte offset its tab holds. A link that states nothing (a tab on
 //! a build before) is sent every row and every stream, as chunks.
 //!
+//! **What crosses.** JSON texts, one a message; to a tab whose link says
+//! `&deflate`, deflated, all of a link's in one stream
+//! ([`harness_face_tab::deflate`]).
+//!
 //! **Waking.** A link sleeps until its tab speaks, the rows move on or a
 //! stream grows ([`Wake`]); a thread per link reads its socket. A link
 //! that ships nothing for [`KEEPALIVE`] ships an empty text message, which
@@ -38,6 +42,7 @@ use harness_core::call::{Caller, Owner};
 use harness_core::id::{ReplicaId, TaskId};
 use harness_core::live::Live as Chunk;
 use harness_core::state::State;
+use harness_face_tab::deflate::{Deflate, inflated};
 use harness_face_tab::{Down, FaceKey, FaceRow, Piece, Progress, Running, Stream, Up, View};
 use harness_substrate::{Hold, Live, Publisher};
 use imbl::OrdMap;
@@ -54,6 +59,9 @@ use crate::{Face, KEEPALIVE, Shown, Source, http};
 /// end the link. Twice [`KEEPALIVE`], room for a big Hold on a weak network
 /// (132 kB took about 2 s measured).
 const FIRST_WAIT: Duration = Duration::from_secs(8);
+
+/// The most a tab's [`Hold`] inflates to: two hundred thousand rows'.
+const HOLD_LIMIT: u64 = 16 << 20;
 
 /// What one link has cost the face so far, for `/view`.
 pub(crate) struct Cost {
@@ -92,6 +100,11 @@ struct Link {
     /// Whether its rows are folded: a tab that states what it shows and
     /// draws a folded root's summary (`&folds`).
     folds: bool,
+    /// Whether it reads a task's trail in runs (`&trail`): a tab of a build
+    /// before is sent each whole.
+    trails: bool,
+    /// Its messages' stream, if it reads one (`&deflate`).
+    deflate: Option<Deflate>,
     focus: Option<Focus>,
     /// The want the next step answers.
     wanted: Option<u64>,
@@ -143,6 +156,8 @@ impl<S: Source> Face<S> {
             replica,
             states,
             folds,
+            trails: request.query("trail").is_some(),
+            deflate: request.query("deflate").map(|_| Deflate::default()),
             focus: None,
             wanted: None,
             publisher: match (request.query("hold"), states) {
@@ -236,7 +251,10 @@ impl<S: Source> Face<S> {
                 link.pings = 0;
                 return Ok(true);
             }
-            Wake::Tab(Message::Text(text)) => text,
+            Wake::Tab(Message::Text(text)) => text.to_string(),
+            Wake::Tab(Message::Binary(bytes)) if link.publisher.is_none() => {
+                inflated(&bytes, HOLD_LIMIT)?
+            }
             Wake::Tab(_) => return Ok(true),
         };
         if link.publisher.is_none() {
@@ -331,6 +349,9 @@ impl<S: Source> Face<S> {
                     for key in others {
                         rows.remove(&key);
                     }
+                }
+                if !link.trails {
+                    rows = crate::view::whole_trails(&rows);
                 }
                 link.cost.rows.store(rows.len() as u64, Ordering::Relaxed);
             }
@@ -447,11 +468,15 @@ fn task_of(state: &State, running: Running) -> Option<TaskId> {
 
 fn send(tab: &mut WebSocket<TcpStream>, link: &mut Link, down: &Down) -> io::Result<()> {
     let text = serde_json::to_string(down).expect("a view serialises");
+    let message = match &mut link.deflate {
+        Some(deflate) => Message::binary(deflate.frame(&text)?),
+        None => Message::text(text),
+    };
     link.cost
         .bytes
-        .fetch_add(text.len() as u64, Ordering::Relaxed);
+        .fetch_add(message.len() as u64, Ordering::Relaxed);
     link.shipped = Instant::now();
-    tab.send(Message::text(text)).map_err(io::Error::other)
+    tab.send(message).map_err(io::Error::other)
 }
 
 /// Read the tab's socket until it ends, handing each message to the link.

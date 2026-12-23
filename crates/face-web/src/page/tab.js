@@ -45,7 +45,11 @@ function reloadIfIdle() {
 // as the tab links and as it changes; one that does not sends everything.
 // One that folds finished work (`folds`) sends a folded root's summary in
 // place of its rows to a tab that links with `&folds`, and takes `Shown`.
-export let can = { dictation: false, checking: null, build: null, hold: false, focus: false, folds: false };
+// One that sends a task's trail in runs (`trail`) reads what this tab says it
+// holds; one of a build before can't, and is asked for everything, as text,
+// until this tab reloads onto its build. One that deflates (`deflate`) sends
+// a tab that links with `&deflate` its messages in binary frames.
+export let can = { dictation: false, checking: null, build: null, hold: false, focus: false, folds: false, trail: false, deflate: false };
 const wire = () => fetch("/wiring", { cache: "no-store" }).then((r) => r.json()).then((c) => {
   can = c;
   if (c.build && c.build !== build) { stale = true; reloadIfIdle(); }
@@ -67,10 +71,11 @@ function tabCall(name, input, ...args) {
   const out = new Uint8Array(wasm.memory.buffer, wasm.io_ptr(), wasm.io_len());
   return { ret, out: out.length ? JSON.parse(dec.decode(out)) : null };
 }
-// What the call wrote, as text.
-function tabText(name, ...args) {
-  wasm[name](...args);
-  return dec.decode(new Uint8Array(wasm.memory.buffer, wasm.io_ptr(), wasm.io_len()));
+// What the call wrote, as it is, until the next call: text, or its bytes.
+function tabBytes(name, handle, small) {
+  wasm[name](handle, small);
+  const out = new Uint8Array(wasm.memory.buffer, wasm.io_ptr(), wasm.io_len());
+  return small ? out : dec.decode(out);
 }
 // What names a value in the facts: its digest, as the core computes it.
 export const digest = (text) => tabCall("digest", text).out;
@@ -212,8 +217,11 @@ class Replica {
   // next animation frame are applied together, then (`apply`); at once while
   // the page is hidden, when none comes.
   connect() {
-    const hold = can.hold === true, focus = can.focus === true, folds = focus && can.folds === true;
-    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}${hold ? "&hold" : ""}${focus ? "&focus" : ""}${folds ? "&folds" : ""}`);
+    const trail = can.trail === true, hold = trail && can.hold === true, focus = trail && can.focus === true, folds = focus && can.folds === true, deflate = can.deflate === true;
+    const says = Object.entries({ hold, focus, folds, trail, deflate }).filter(([, on]) => on).map(([k]) => `&${k}`).join("");
+    const ws = this.ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/link?replica=${this.id}${says}`);
+    ws.binaryType = "arraybuffer";
+    tabCall("linking", undefined, this.h);
     this.frames = [];
     this.focusing = focus;
     this.answered = false;
@@ -221,7 +229,7 @@ class Replica {
     this.unreadable = false;
     ws.onopen = () => {
       this.link.received();
-      if (hold) { ws.send(tabText("hold", this.h)); this.link.sent(); }
+      if (hold) { ws.send(tabBytes("hold", this.h, deflate)); this.link.sent(); }
       if (focus) this.state(); else this.answer(); // a brain that cuts nothing is never behind
       this.shipUnsent();
       if (this === tab) wire();
@@ -230,7 +238,7 @@ class Replica {
       if (this.ws !== ws) return;
       this.link.received();
       if (!m.data) { if (this === tab) this.unstored(); return; } // the brain's keepalive
-      count("bytes in", m.data.length);
+      count("bytes in", m.data.length ?? m.data.byteLength);
       if (!this.frames.length) {
         this.arrived = performance.now();
         if (document.hidden) setTimeout(() => this.apply(ws));
@@ -246,8 +254,9 @@ class Replica {
       setTimeout(() => this.reconnect(ws), 1000);
     };
   }
-  // The frames that arrived, written straight into the tab's buffer as one
-  // JSON array: one copy from the socket's strings into the wasm. The
+  // The frames that arrived, written straight into the tab's buffer: one
+  // copy from the socket into the wasm, the bytes of a deflated link's, or
+  // each text and a newline. The
   // frames are only ever the current link's (`connect` empties them), so a
   // call for a link since replaced, such as the animation frame an old link
   // asked for before a relink, leaves them to the new link's own call.
@@ -256,17 +265,17 @@ class Replica {
     const frames = this.frames;
     this.frames = [];
     if (!frames.length) return;
-    const room = frames.reduce((n, f) => n + 3 * f.length + 1, 1);
+    const deflated = typeof frames[0] !== "string";
+    const room = frames.reduce((n, f) => n + (deflated ? f.byteLength : 3 * f.length + 1), 0);
     const at = wasm.io(room), io = new Uint8Array(wasm.memory.buffer, at, room);
-    io[0] = 0x5b; // [
-    let len = 1;
-    frames.forEach((f, i) => {
-      if (i) io[len++] = 0x2c; // ,
+    let len = 0;
+    for (const f of frames) {
+      if (deflated) { io.set(new Uint8Array(f), len); len += f.byteLength; continue; }
       len += enc.encodeInto(f, io.subarray(len)).written;
-    });
-    io[len++] = 0x5d; // ]
-    const { out } = staged("applying frames", () => tabCall("down", undefined, this.h, len));
-    if (out.error) return fail("reading messages from the brain", out.error);
+      io[len++] = 0x0a;
+    }
+    const { out } = staged("applying frames", () => tabCall("down", undefined, this.h, len, deflated));
+    if (out.error) { fail("reading messages from the brain", out.error); this.unreadable = true; return this.relink(); }
     for (const e of out.errors) fail("reading a message from the brain", e);
     if (out.errors.length) this.unreadable = true;
     const fresh = out.rows && !this.answered;

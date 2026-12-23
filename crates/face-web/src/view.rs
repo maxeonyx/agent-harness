@@ -24,11 +24,12 @@ use harness_core::task::{
     Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Phase, Scope, Task, TaskEvent,
 };
 use harness_core::words::Who;
-use harness_face_tab::{DraftRow, FaceKey, RowValue};
+use harness_face_tab::{DraftRow, FaceKey, FaceRow, RowValue};
 use harness_program::filter;
 use harness_program::open;
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
+use imbl::OrdMap;
 use serde_json::{Value, json};
 
 /// A stored value as text, for the page: a mandate, a call's input.
@@ -116,7 +117,7 @@ pub fn cuts(
 }
 
 /// The rows of the tasks `of` names: each task, what its card shows of it,
-/// and its legs.
+/// and its trail.
 pub fn tasks(
     state: &State,
     value: Text,
@@ -134,8 +135,7 @@ pub fn tasks(
             rows.insert(FaceKey::Detail(t.id), RowValue::Detail(d));
         }
         if let Some(l) = state.legs(t.id) {
-            let row = json!({"legs": legs(t.id, l), "leg": l.head.to_string()});
-            rows.insert(FaceKey::Legs(t.id), RowValue::Legs(row));
+            rows.extend(trail(state, t.id, l));
         }
     }
     rows
@@ -392,7 +392,6 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
         },
         "mandate": t.mandate.text.to_string(),
         "head": t.head().map(|h| h.to_string()),
-        "work": state.legs(t.id).map_or(Value::Null, |l| work(state, l)),
         // When its last request ended: a retry can end where it began.
         "ended": last.map(|e| e.at.seq.n),
         "role": state.role(t.role).map(|r| r.name.clone()),
@@ -517,9 +516,63 @@ fn detail(state: &State, value: Text, t: &Task, cuts: BTreeMap<EntryId, String>)
     }))
 }
 
-/// How the task's context began, compacted, joined and was edited: the
-/// map's graph.
-fn legs(task: TaskId, legs: &Legs) -> Value {
+/// How many legs, and how many background calls, a run of a task's trail
+/// holds: a step that changes one sends its run, and each run is a key and a
+/// digest in what a tab says it holds as it links.
+const RUN: usize = 8;
+
+/// The map's graph of a task, in runs: its legs, `leg` naming the one that
+/// holds its head in that leg's run, and its background calls.
+fn trail(state: &State, task: TaskId, l: &Legs) -> impl Iterator<Item = (FaceKey, RowValue)> {
+    let (legs, work) = (legs(task, l), work(state, l));
+    let head = (l.legs.iter()).position(|leg| leg.began == l.head.began);
+    let leg = l.head.to_string();
+    let run = |of: &[Value], n: usize| of.chunks(RUN).nth(n).unwrap_or_default().to_vec();
+    (0..legs.len().max(work.len()).div_ceil(RUN)).map(move |n| {
+        let row = json!({
+            "legs": run(&legs, n),
+            "leg": (head.map(|h| h / RUN) == Some(n)).then_some(&leg),
+            "work": run(&work, n),
+        });
+        let n = u32::try_from(n).expect("a task has fewer than four billion legs");
+        (FaceKey::Trail(task, n), RowValue::Trail(row))
+    })
+}
+
+/// `rows` as a tab of a build before [`FaceKey::Trail`] reads them: a task's
+/// legs one row, and its background calls on its task row.
+pub fn whole_trails(rows: &OrdMap<FaceKey, FaceRow>) -> OrdMap<FaceKey, FaceRow> {
+    let mut out = rows.clone();
+    let mut trails: BTreeMap<TaskId, [Value; 3]> = BTreeMap::new();
+    for (key, row) in rows {
+        let (FaceKey::Trail(task, _), Ok(RowValue::Trail(mut run))) = (key, row.read()) else {
+            continue;
+        };
+        out.remove(key);
+        let [legs, leg, work] =
+            (trails.entry(*task)).or_insert_with(|| [json!([]), Value::Null, json!([])]);
+        for (of, more) in [(legs, run["legs"].take()), (work, run["work"].take())] {
+            if let (Value::Array(of), Value::Array(more)) = (of, more) {
+                of.extend(more);
+            }
+        }
+        if run["leg"].is_string() {
+            *leg = run["leg"].take();
+        }
+    }
+    for (task, [legs, leg, work]) in trails {
+        if let Some(Ok(RowValue::Task(mut t))) = rows.get(&FaceKey::Task(task)).map(FaceRow::read) {
+            t["work"] = work;
+            out.insert(FaceKey::Task(task), FaceRow::new(&RowValue::Task(t)));
+        }
+        let legs = RowValue::Legs(json!({"legs": legs, "leg": leg}));
+        out.insert(FaceKey::Legs(task), FaceRow::new(&legs));
+    }
+    out
+}
+
+/// How the task's context began, compacted, joined and was edited.
+fn legs(task: TaskId, legs: &Legs) -> Vec<Value> {
     let rows = legs.legs.iter().map(|l| {
         let on = l.on.iter().map(|d| match d {
             Dep::Leg { leg, .. } => json!({"leg": leg.to_string()}),
@@ -538,13 +591,13 @@ fn legs(task: TaskId, legs: &Legs) -> Value {
             "on": on.collect::<Vec<_>>(),
         })
     });
-    Value::Array(rows.collect())
+    rows.collect()
 }
 
 /// The task's background calls that are not spawns, on the legs that
 /// started them, but not an `ask`: records hold some open that nothing
 /// settles.
-fn work(state: &State, legs: &Legs) -> Value {
+fn work(state: &State, legs: &Legs) -> Vec<Value> {
     let work = legs.work.iter();
     let rows = work
         .filter(|w| state.members(Scope::Spawn(w.call)).next().is_none())
@@ -576,7 +629,7 @@ fn work(state: &State, legs: &Legs) -> Value {
                 "due": state.due(w.call),
             })
         });
-    Value::Array(rows.collect())
+    rows.collect()
 }
 
 /// What was delivered to the task that no request has rendered yet: Max's

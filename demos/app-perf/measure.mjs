@@ -2,7 +2,7 @@
 // Where the app's time goes when Max opens it and taps around, measured on
 // the home brain, read-only.
 //
-//   node demos/app-perf/measure.mjs [--page DIR] [--only phone|desktop|relink] [--net none|phone|weak] [--runs N] [--no-steps] [--why] [--trace DIR] [--chat TASK]
+//   node demos/app-perf/measure.mjs [--only phone|desktop|relink] [--net none|phone|weak] [--runs N] [--no-steps] [--why] [--trace DIR] [--chat TASK]
 //
 // One headless Chromium. For a phone (390x844 at DPR 2, touch, CPU slowed
 // 4x) and a desktop (1920x1080), in a fresh browser context: open the app
@@ -12,8 +12,9 @@
 // link's first frame (the rows the page holds) and what the page shows (its
 // `Want`, without which the brain sends it no rows), and every request but a
 // GET refused, so the brain holds nothing new (a link with no records sent is
-// stored nowhere: crates/substrate/src/view.rs, `Publisher`). With --page DIR the
-// document and scripts come from DIR instead of the brain's build. The tab
+// stored nowhere: crates/substrate/src/view.rs, `Publisher`). BRAIN names
+// another brain's address, such as a build's over a snapshot
+// (`harness-brain --check SNAPSHOT --serve --port PORT`). The tab
 // reaches the brain through a proxy that carries it over --net's link
 // (chromium.mjs `NETS`; default none, the box's loopback) and counts its
 // bytes.
@@ -32,8 +33,8 @@
 // goes on, then shown over --net's link, so it links afresh (tab.js,
 // `visibilitychange`). From the show until 3 s after the new link's first
 // rows are handled: the bytes up and down on the new link as they crossed
-// it, down split by message kind (the live feed it forwards again is
-// `Live`); the time until those rows were handled; the longest main-thread
+// it, down split by message kind (deflated, live progress counts as a
+// `Step` too); the time until those rows were handled; the longest main-thread
 // task. It fails over the budgets: down 200 kB, longest task 50 ms. The
 // bytes up are the page's as it sent them, less its records, which are
 // dropped, so what the brain would answer to those is not counted. The brain's work while hidden is whatever
@@ -46,22 +47,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DESKTOP, evaluate, kb, launch, load, mainThread, netNamed, PHONE, quantile, tabIn as plainTab, throttled, traced as tracedIn, wait } from "./chromium.mjs";
-import { documentOf, HOME } from "./saved.mjs";
+import { HOME } from "./saved.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args[i + 1]; };
-const pageDir = opt("--page", null) && path.resolve(opt("--page"));
 const only = opt("--only", null), runs = +opt("--runs", 1);
 const NET = netNamed(opt("--net", "none"));
 const link = await throttled(HOME, only === "relink" ? null : NET);
 const BUDGET = { down: 200e3, longest: 50 };
 const failures = [];
 
-// DIR's page goes under the brain's own build, which the tab checks against
-// the brain's (`/wiring`): under any other it would reload itself.
 const BUILD = (await (await fetch(`${HOME}/`)).text()).match(/\/page\/([0-9a-f]{16})\//)[1];
-const documentHtml = pageDir && documentOf(pageDir, BUILD);
 
 const browser = await launch(here);
 const { send, listeners } = browser;
@@ -75,14 +72,14 @@ const PROBE = `(() => {
   const W = window.WebSocket;
   T.socks = 0; T.sent = [];
   window.WebSocket = class extends W {
-    constructor(u, p) { super(u, p); this.n = ++T.socks; this.hold = /[?&]hold(&|$)/.test(String(u)); mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
+    constructor(u, p) { super(NOSTEPS ? String(u).replace("&deflate", "") : u, p); this.n = ++T.socks; this.hold = /[?&]hold(&|$)/.test(String(u)); mark("ws open asked", { u: String(u).split("?")[0] }); this.addEventListener("open", () => mark("ws opened")); }
     send(d) {
       const passed = (this.hold && !T.sent.some((s) => s.n === this.n)) || String(d).startsWith('{"Want"');
       T.sent.push({ n: this.n, bytes: d?.length ?? d?.byteLength ?? 0, passed });
       if (passed) super.send(d); else T.dropped++;
     }
     get onmessage() { return super.onmessage; }
-    set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.viewed && String(m.data).startsWith('{"Step')) return; if (/^\{"(View|Step)/.test(String(m.data))) T.viewed = true; const t0 = performance.now(); f.call(this, m); T.ws.push({ n: this.n, t0, t1: performance.now(), bytes: m.data?.length ?? 0, kind: String(m.data).slice(2, 6) }); }; }
+    set onmessage(f) { super.onmessage = (m) => { if (NOSTEPS && T.viewed && String(m.data).startsWith('{"Step')) return; if (/^\{"(View|Step)/.test(String(m.data))) T.viewed = true; const t0 = performance.now(); f.call(this, m); T.ws.push({ n: this.n, t0, t1: performance.now(), bytes: m.data.byteLength ?? m.data.length, kind: typeof m.data === "string" ? m.data.slice(2, 6) : "Step" }); }; }
   };
   // Hidden as a locked phone's page is, while it goes on running.
   let hidden = false;
@@ -116,14 +113,8 @@ async function tabIn(contextId, dev) {
   const { S, s } = tab;
   listeners.add(async (msg) => {
     if (msg.sessionId !== s || msg.method !== "Fetch.requestPaused") return;
-    const { requestId, request } = msg.params, url = new URL(request.url);
+    const { requestId, request } = msg.params;
     if (request.method !== "GET") return S("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
-    if (pageDir && url.origin === link.url) {
-      const body = (b, type) => S("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: type }, { name: "Cache-Control", value: "public, max-age=31536000, immutable" }], body: Buffer.from(b).toString("base64") });
-      const rel = url.pathname.startsWith(`/page/${BUILD}/`) && url.pathname.slice(`/page/${BUILD}/`.length);
-      if (url.pathname === "/") return body(documentHtml, "text/html");
-      if (rel && fs.existsSync(path.join(pageDir, rel))) return body(fs.readFileSync(path.join(pageDir, rel)), rel.endsWith(".js") ? "text/javascript" : rel.endsWith(".woff2") ? "font/woff2" : "application/octet-stream");
-    }
     return S("Fetch.continueRequest", { requestId });
   });
   await S("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
@@ -252,7 +243,7 @@ async function open(tab, label) {
     if (msg.sessionId !== s) return;
     if (msg.method === "Network.responseReceived") sizes.set(msg.params.requestId, { url: msg.params.response.url, type: msg.params.type, cached: msg.params.response.fromDiskCache || msg.params.response.fromMemoryCache });
     if (msg.method === "Network.loadingFinished") { const r = sizes.get(msg.params.requestId); if (r) r.bytes = msg.params.encodedDataLength; }
-    if (msg.method === "Network.webSocketFrameReceived") { bytes.ws = (bytes.ws ?? 0) + msg.params.response.payloadData.length; bytes.wsFrames = (bytes.wsFrames ?? 0) + 1; }
+    if (msg.method === "Network.webSocketFrameReceived") { const { opcode, payloadData } = msg.params.response; bytes.ws = (bytes.ws ?? 0) + (opcode === 2 ? Buffer.byteLength(payloadData, "base64") : payloadData.length); bytes.wsFrames = (bytes.wsFrames ?? 0) + 1; }
   };
   listeners.add(onNet);
   const { r: { events }, top } = await profiled(S, () => traced(tab, async () => {

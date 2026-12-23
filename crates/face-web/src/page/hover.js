@@ -1,5 +1,5 @@
 import { $, ago, capital, el, gist, homePath, kTokens, windowSize } from "./base.js";
-import { byId, cardStatus, graph, inputOf, isDone, legsOf, look, mandateOf, parentOf } from "./map.js";
+import { byId, cardStatus, graph, inputOf, isDone, look, mandateOf, parentOf, trailOf } from "./map.js";
 import { drag } from "./camera.js";
 import { trouble } from "./draw.js";
 import { actionButton, actionsKey, actionsOf, callActionsOf } from "./actions.js";
@@ -108,7 +108,7 @@ function drawTip() {
     const place = t.workdir;
     const mode = t.mode === "user-facing" ? "chat" : t.mode === "standing" ? "standing" : null;
     const what = [t.role, mode !== t.role && mode].filter(Boolean).join(" ");
-    const legs = legsOf(t.id)?.legs ?? [];
+    const { legs } = trailOf(t.id);
     const n = legs.filter((l) => l.began === "carry").length;
     const facts = [what && capital(what), t.origin === "fork" && "Forked", n && `Compacted ${n === 1 ? "once" : `${n} times`}`,
       fc && fc.tasks > 1 && `${fc.tasks} tasks`, t.tokens && !isDone(t) && `${kTokens(t.tokens.context)} of ${kTokens(t.window)} context`].filter(Boolean);

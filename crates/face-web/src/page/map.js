@@ -6,8 +6,8 @@ import { measured } from "./health.js";
 
 // ─── The model: the view as a map ──────────────────────────────────────────
 // The map is a graph of how contexts began, compacted, forked, spawned,
-// joined and were edited: the view's legs (each task's `legs:<id>` row, and
-// `work` on its task row). A node is a leg, a stretch of one task's context; an edge points
+// joined and were edited: each task's trail (its `trail:<id>/<n>` rows, each
+// a few of its legs and of its background calls). A node is a leg, a stretch of one task's context; an edge points
 // from the newer node back to what it depends on. Background work that is
 // not a spawn is a chip, hung from the leg that started it through a ring
 // for each time it was passed on, and a task with work out has a planned
@@ -30,7 +30,7 @@ import { measured } from "./health.js";
 //   rows ─▶ shapes ─▶ families ─▶ projects ─▶ layout inputs ─▶ layout
 //
 // - A task's shape is what the graph and its layout read of its task and
-//   legs rows; the rest of the task row (its state, its words) only
+//   trail rows; the rest of the task row (its state, its words) only
 //   drawing reads, through `byId`. A row whose shape is unchanged changes nothing here.
 // - A family is a connected piece of tasks under every read the graph
 //   makes across tasks (owner, from, held work, the nodes a task's legs
@@ -51,7 +51,8 @@ export let byId = {};
 const rows = new Map();
 const drafts = new Map();
 const shapes = new Map();   // task id -> its shape
-const legRows = new Map();  // task id -> its legs row: `legs`, and `leg`, its head's
+const runs = new Map();     // task id -> its trail's rows, in order
+const trails = new Map();   // task id -> its trail, joined from them
 const details = new Map();  // task id -> its detail row, what only its card shows
 const started = new Map();  // tool use id -> the ids of the tasks it started
 // The tasks a call (its tool use id) started, unordered.
@@ -63,21 +64,38 @@ function startedFrom(task, on) {
   if (on) ids.add(task.id);
   else if (ids.delete(task.id) && !ids.size) started.delete(use);
 }
-// A task's legs, `{ legs, leg }`, or null before its first leg.
-export const legsOf = (id) => legRows.get(id) ?? null;
+// A task's trail: its legs in the order they began, `leg`, its head's, and
+// its background calls. A folded root's is empty, as its rows are not sent.
+const NO_TRAIL = Object.freeze({ legs: [], leg: null, work: [] });
+export const trailOf = (id) => trails.get(id) ?? NO_TRAIL;
+// Row `n` of task `id`'s trail is now `run`, or gone.
+function takeRun(key, run) {
+  const [id, n] = key.slice("trail:".length).split("/");
+  const of = runs.get(id) ?? runs.set(id, []).get(id);
+  if (run) of[+n] = run; else delete of[+n];
+  return id;
+}
+// The trail joined again, once every row that changed is in.
+function joinTrail(id) {
+  const of = runs.get(id)?.filter(Boolean) ?? [];
+  if (of.length) trails.set(id, { legs: of.flatMap((r) => r.legs), leg: of.find((r) => r.leg)?.leg ?? null, work: of.flatMap((r) => r.work) });
+  else { runs.delete(id); if (!rows.has(`legs:${id}`)) trails.delete(id); }
+}
 // What only a task's card shows of it: its sheet (`page`), the replies Max's
 // Stop cut, what it has not read yet, and the round's calls that settled.
 const NO_DETAIL = Object.freeze({ page: null, cuts: [], pending: [], settled: [] });
 export const detailOf = (id) => details.get(id) ?? NO_DETAIL;
 export function takeChange(change) {
   const moved = new Set();  // the tasks whose shape changed, or that went
-  const dirty = new Set();  // the tasks whose task or legs row was set
+  const dirty = new Set();  // the tasks whose task or trail rows were set
+  const walked = new Set(); // those whose trail did
   let joined = false;       // whether a task came or went
   const idOf = (key) => key.slice(key.indexOf(":") + 1);
   for (const key of change.gone) {
     const row = rows.get(key);
     if (row?.Task) { startedFrom(row.Task, false); delete byId[row.Task.id]; reshape(row.Task.id, null); moved.add(row.Task.id); joined = true; }
-    else if (row?.Legs) { legRows.delete(idOf(key)); dirty.add(idOf(key)); }
+    else if (row?.Trail) walked.add(takeRun(key, null));
+    else if (row?.Legs) trails.delete(idOf(key)); // from a brain before trails, as below
     else if (row?.Detail) details.delete(idOf(key));
     else if (row?.Draft) drafts.delete(key);
     rows.delete(key);
@@ -91,11 +109,17 @@ export function takeChange(change) {
       startedFrom(row.Task, true);
       byId[row.Task.id] = row.Task;
       dirty.add(row.Task.id);
-    } else if (row.Legs) { legRows.set(idOf(key), row.Legs); dirty.add(idOf(key)); }
+    } else if (row.Trail) walked.add(takeRun(key, row.Trail));
+    // A brain of a build before trails (a rollback, until this tab reloads
+    // onto it) sends a task's legs in one row, and its background calls on
+    // its task row.
+    else if (row.Legs) { trails.set(idOf(key), { ...row.Legs, work: [] }); dirty.add(idOf(key)); }
     else if (row.Detail) details.set(idOf(key), row.Detail);
     else if (row.Draft) drafts.set(key, { id: idOf(key), ...row.Draft });
   }
+  for (const id of walked) { joinTrail(id); dirty.add(id); }
   for (const id of dirty) {
+    if (byId[id]?.work && trails.has(id)) trails.set(id, { ...trails.get(id), work: byId[id].work });
     const s = byId[id] && shaped(byId[id]);
     if (s) { reshape(s.id, s); moved.add(s.id); }
   }
@@ -105,7 +129,7 @@ export function takeChange(change) {
     ...rows.get("harness")?.Harness,
     as_of: change.as_of,
     seq: Number(change.as_of.split(".")[1]),
-    tasks: joined || !view ? Object.values(byId).sort(order) : touched("task") ? view.tasks.map((t) => byId[t.id]) : view.tasks,
+    tasks: joined || !view ? Object.values(byId).sort(order) : touched("task") || touched("trail") ? view.tasks.map((t) => byId[t.id]) : view.tasks,
     queue: rows.get("queue")?.Queue ?? [],
     drafts: touched("draft") ? [...drafts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, d]) => d) : view.drafts,
     roles: rows.get("harness")?.Harness.roles ?? [],
@@ -132,7 +156,7 @@ function textAt(url, what) {
 // Its agent has not read its mandate yet: no request has gone out, so its
 // context ends where its first leg began.
 export function unbegun(t) {
-  const legs = legsOf(t.id)?.legs ?? [];
+  const { legs } = trailOf(t.id);
   return !isDone(t) && (!t.head || (legs.length === 1 && legs[0].began === "start" && legs[0].first === t.head));
 }
 // A task's mandate.
@@ -140,7 +164,7 @@ export const mandateOf = (id) => textAt(`/mandate/${id}/${byId[id].mandate}`, `t
 // A call's input, as JSON text.
 export const inputOf = (call) => textAt(`/input/${call}`, `the input of call ${call}`);
 // The tab's rows came from another replica, which knew none of these.
-export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); legRows.clear(); details.clear(); started.clear(); for (const m of texts.values()) m.abort.abort(); texts.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
+export function forgetRows() { rows.clear(); drafts.clear(); shapes.clear(); runs.clear(); trails.clear(); details.clear(); started.clear(); for (const m of texts.values()) m.abort.abort(); texts.clear(); holders.clear(); shared.clear(); families = new Map(); byId = {}; view = null; graph = { nodes: new Map(), comps: [] }; }
 
 // nodes: id -> node; comps: the projects, in the order their roots began.
 // A node's `t` and a project's `root` and `tasks` are the current rows.
@@ -270,7 +294,7 @@ function index() {
   if (indexed.of === view.tasks) return indexed;
   indexed = { of: view.tasks, by: new Map(), agents: new Map() };
   for (const m of view.tasks) {
-    for (const w of m.work || []) (indexed.by.get(w.holder) ?? indexed.by.set(w.holder, []).get(w.holder)).push(w);
+    for (const w of trailOf(m.id).work) (indexed.by.get(w.holder) ?? indexed.by.set(w.holder, []).get(w.holder)).push(w);
     if (m.owner && m.due && !isDone(m)) indexed.agents.set(m.owner, (indexed.agents.get(m.owner) ?? 0) + 1);
   }
   return indexed;
@@ -293,7 +317,7 @@ function shaped(t) {
   const done = isDone(t);
   const s = t.fold ? { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: false,
     legs: [], leg: `f:${t.id}`, work: [], done: true, outcome: t.outcome?.kind ?? null, ended: t.fold.last, waits: false, fold: t.fold } : { id: t.id, name: t.name, created: t.created, origin: t.origin ?? null, owner: t.owner ?? null, from: t.from ?? null, due: !!t.due,
-    legs: legsOf(t.id)?.legs ?? [], leg: legsOf(t.id)?.leg ?? null, work: t.work ?? [], done, outcome: done ? t.outcome?.kind ?? null : null,
+    ...trailOf(t.id), done, outcome: done ? t.outcome?.kind ?? null : null,
     ended: done ? t.waiting.since ?? null : null, waits: !done && waitsOnWork(t) };
   const key = JSON.stringify(s);
   if (shapes.get(t.id)?.key === key) return null;

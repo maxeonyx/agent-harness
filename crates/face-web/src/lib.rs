@@ -22,7 +22,7 @@
 //! **Rows.** After every fold the brain hands the face a [`Folded`]: the
 //! state, the brain time it is as of, and every replica's standing. While a
 //! tab is in Max's view the face derives the rows once ([`view::tasks`]: each task, what its card alone
-//! shows, and its legs, one summary standing for each folded root's;
+//! shows, and its trail, one summary standing for each folded root's;
 //! [`view::chrome`]: the queue, the harness, Max's drafts), and each link
 //! ships its tab what changed of the rows it shows, then steps ([`link`]).
 //! Nothing about a tab is kept here while it is away: a tab whose link says `&hold`
@@ -68,7 +68,7 @@
 //! page keeps what its log shows, in memory, and draws agent text only as
 //! text or through its sanitiser (`markdown` in `page/base.js`).
 //!
-//! **The map** is each task's legs (its `legs:<task>` row), drawn from the
+//! **The map** is each task's legs (its `trail:<task>/<n>` rows), drawn from the
 //! rows the tab already has (`page/map.js`): every live task is a big node
 //! in the present row, its past rises above it as small dots, and what it
 //! waits on hangs below.
@@ -88,7 +88,7 @@
 //! title: "The map, from the view to the screen"
 //! ---
 //! flowchart LR
-//!   view["/view rows<br/>task, legs"] --> derive["map.js derive<br/>nodes, edges, projects"]
+//!   view["/view rows<br/>task, trail"] --> derive["map.js derive<br/>nodes, edges, projects"]
 //!   derive --> layout["layout.js layOut<br/>rows, blocks, ports, lines"]
 //!   layout --> draw["draw.js<br/>labels, tapered lines"]
 //!   layout --> blobs["blobs.js<br/>blobs and dots, one canvas"]
@@ -643,6 +643,8 @@ impl<S: Source> Face<S> {
                     "hold": true,
                     "focus": true,
                     "folds": true,
+                    "trail": true,
+                    "deflate": true,
                     "checking": checking,
                     "storing_for": self.wiring.storing.seconds(),
                     "dictation": self.wiring.dictation.is_some(),
