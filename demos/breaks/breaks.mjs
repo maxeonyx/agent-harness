@@ -2,8 +2,8 @@
 // A test brain broken at random, from a seed, until nothing done to it loses
 // work, repeats work or leaves an agent stuck.
 //
-//   demos/breaks/breaks.mjs SEED [COUNT] [--build DIR] [--other DIR]
-//     [--only 0,3,5] [--for SECONDS] [--brain NAME] [-v]
+//   demos/breaks/breaks.mjs [SEED [COUNT]] [--build DIR] [--only 0,3,5]
+//     [--for SECONDS] [--brain NAME] [-v]
 //
 // Each seed decides what a small tree of scripted agents does (spawns, waits,
 // messages, commands, programs, compactions, resumes, moves of directory),
@@ -22,10 +22,11 @@
 //
 // A run that fails keeps its directory as `.drive.ignore/NAME-SEED`, with what
 // happened in `run.txt`. `--only` replays a seed with those events alone, by
-// the numbers `-v` shows: how to find the ones that matter. `--other` is the
-// second build that some faults move onto; without it they start `--build`
-// again. A fault reaches only this brain's processes, found by the mark in
-// their environment, and faults.c fakes the disk and the clock for them alone.
+// the numbers `-v` shows: how to find the ones that matter. It runs this
+// clone's build, or `--build`'s (or HARNESS_BUILD's), a stored one, and moves
+// onto the same with a byte more, so another build. A fault reaches only this
+// brain's processes, found by the mark in their environment, and faults.c
+// fakes the disk and the clock for them alone. About a minute a seed.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -41,14 +42,25 @@ const verbose = args.includes("-v") && args.splice(args.indexOf("-v"), 1);
 const only = option("--only")?.split(",").filter(Boolean).map(Number);
 const length = Number(option("--for", "20"));
 const name = option("--brain", "breaks");
-const keep = option("--keep", "fail");
-const build = path.resolve(option("--build", process.env.HARNESS_BUILD));
-const other = option("--other");
+const stored = option("--build", process.env.HARNESS_BUILD);
 const [first, count = "1"] = args;
 
 const dir = path.join(repo, ".drive.ignore", name);
 const file = (f) => path.join(dir, f);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The build it runs, and the same with a byte more, so another.
+const [build, other] = ["a", "b"].map((which) => `${dir}.${which}`);
+function builds() {
+  const from = stored ? path.join(stored, "bin") : execFileSync("dev/build", ["--here"], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+  for (const at of [build, other]) {
+    fs.rmSync(at, { recursive: true, force: true });
+    fs.mkdirSync(path.join(at, "bin"), { recursive: true });
+    fs.cpSync(path.join(stored ?? repo, "roles"), path.join(at, "roles"), { recursive: true });
+    for (const bin of ["harness-brain", "harness-limb", stored ? "act" : "examples/act"]) fs.copyFileSync(path.join(from, bin), path.join(at, "bin", path.basename(bin)));
+  }
+  for (const bin of ["harness-brain", "harness-limb"]) fs.chmodSync(path.join(other, "bin", bin), 0o755), fs.appendFileSync(path.join(other, "bin", bin), "\0");
+}
 
 // ─── What a seed decides ──────────────────────────────────────────────────
 
@@ -320,8 +332,8 @@ async function run(seed) {
     },
     async "stop brain"(e) { signal(brains(), "SIGTERM"); note(`${e.i} asked the brain to stop`); if (e.hard) { await sleep(100); signal(brains(), "SIGTERM"); } while (brains().length) await sleep(50); await sleep(e.for / 4); await up(); },
     async "stop limb"(e) { signal(limbs(), "SIGTERM"); note(`${e.i} asked the limb to stop`); },
-    async "other build"(e) { running = running === build && other ? path.resolve(other) : build; note(`${e.i} onto ${path.basename(running)}`); await up("--again"); },
-    async candidate(e) { running = running === build && other ? path.resolve(other) : build; note(`${e.i} onto ${path.basename(running)}, as a candidate`); await up("--again", "--candidate"); },
+    async "other build"(e) { running = running === build ? other : build; note(`${e.i} onto ${path.basename(running)}`); await up("--again"); },
+    async candidate(e) { running = running === build ? other : build; note(`${e.i} onto ${path.basename(running)}, as a candidate`); await up("--again", "--candidate"); },
     async "cut link"(e) { for (let i = 0; i <= (e.hard ? 3 : 0); i++) { signal(links(), "SIGKILL"); await sleep(300); } note(`${e.i} cut the link`); },
     async "hang link"(e) { const l = links(); signal(l, "SIGSTOP"); note(`${e.i} hung the link for ${e.for} ms`); await sleep(e.for); signal(l, e.hard ? "SIGKILL" : "SIGCONT"); },
     // Unreached, not dead: what is stopped meanwhile settles as unknown, and
@@ -341,7 +353,7 @@ async function run(seed) {
     async "freeze limb"(e) { const b = limbs(); signal(b, "SIGSTOP"); note(`${e.i} froze the limb for ${e.for} ms`); await sleep(e.for); signal(b, "SIGCONT"); },
     async sleep(e) { const all = processes(); signal(all, "SIGSTOP"); faults({ 0: ahead += 3600_000 }); await sleep(300); signal(all, "SIGCONT"); note(`${e.i} slept an hour`); },
     async "clock back"(e) { faults({ 0: ahead -= e.for * (e.hard ? 100 : 1) }); note(`${e.i} the clock went back ${e.for * (e.hard ? 100 : 1)} ms`); },
-    async "full disk"(e) { faults({ 1: 28 }); note(`${e.i} the disk is full for ${e.for} ms`); await sleep(e.for); faults({ 1: 0 }); note(`${e.i} it has room again`); },
+    async "full disk"(e) { const long = e.for * (e.hard ? 8 : 1); faults({ 1: 28 }); note(`${e.i} the disk is full for ${long} ms`); await sleep(long); faults({ 1: 0 }); note(`${e.i} it has room again`); },
     async "slow disk"(e) { faults({ 2: e.hard ? 1500 : 200 }); note(`${e.i} the disk is slow for ${e.for} ms`); await sleep(e.for); faults({ 2: 0 }); },
   };
   let ahead = 0, read = 0, counted = 0;
@@ -493,6 +505,7 @@ function records(wrong, sent, unsent, ledger, settled) {
   db.close();
 }
 
+builds();
 let bad = 0;
 const signatures = new Map();
 for (let seed = Number(first ?? 1); seed < Number(first ?? 1) + Number(count); seed++) {
@@ -504,16 +517,14 @@ for (let seed = Number(first ?? 1); seed < Number(first ?? 1) + Number(count); s
   if (wrong.length) {
     bad++;
     for (const w of [...new Set(wrong)].slice(0, 12)) console.log(`     ${w}`);
-    if (keep !== "none") {
-      const kept = `${dir}-${seed}`;
-      fs.rmSync(kept, { recursive: true, force: true });
-      fs.cpSync(dir, kept, { recursive: true, filter: (f) => !fs.lstatSync(f).isSocket() });
-    }
+    const kept = `${dir}-${seed}`;
+    fs.rmSync(kept, { recursive: true, force: true });
+    fs.cpSync(dir, kept, { recursive: true, filter: (f) => !fs.lstatSync(f).isSocket() });
     if (count === "1") console.log(`${events.join("\n")}\n${said.join("\n")}`);
   }
 }
 console.log(`${bad} of ${count} failed. What the logs said:`);
 for (const [k, n] of [...signatures].sort((a, b) => b[1] - a[1])) console.log(`${String(n).padStart(6)}  ${k}`);
 await drive("down", "--wipe");
-fs.rmSync(`${dir}.synced`, { recursive: true, force: true });
+for (const at of [build, other, `${dir}.synced`]) fs.rmSync(at, { recursive: true, force: true });
 process.exit(bad ? 1 : 0);

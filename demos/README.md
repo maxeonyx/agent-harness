@@ -16,7 +16,6 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | chat-turns | a chat ends its turn while its background work runs; an agent on its own can't | 40 s |
 | wait | a chat takes each background result as it lands, and answers Max during a wait | 40 s |
 | starts (`node demos/starts/starts.mjs`) | an agent starts in a clone made in the same response, and on its directory's `AGENTS.md` as it is now | 30 s |
-| wake | a program left waiting wakes a chat whose turn has ended, through a brain restart | 1 min |
 | effort (`node demos/effort/effort.mjs`) | an agent changes its own effort mid-turn, and leaves the one Max picked | 30 s |
 | messages | agents tell each other things with `message` | 1 min |
 | open-chat | an orchestrator opens a chat for Max, and hears when it is done or abandoned | 30 s |
@@ -24,7 +23,6 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | history | an advocate finds and quotes Max's words from another chat | 1 min, Sonnet |
 | done-abandon | an agent marks its chat done, or abandons it, on Max's words only | 1 min |
 | compaction (`node demos/compaction/compaction.mjs`) | a chat compacts twice in a turn, and what its new context opens with | 30 s |
-| provider-outage | a chat waits out a run of 503s; a 400 fails it at once | 2.5 min |
 | cap | every chat waits while the plan's usage is at Max's cap | 90 s |
 
 ## Tools and limbs
@@ -33,7 +31,6 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 |---|---|---|
 | open (`node demos/open/open.mjs`) | one `read` and one `write` for files, pages, chats, skills, calls and the web | 2 min |
 | shell (`node demos/shell/shell.mjs`) | an orchestrator works on files with no `bash`, and starts an engineer that has it | 2 min |
-| run | one program calling tools and an agent, through two brain crashes, each command run once | 20 s |
 | run (`demos/run/cut.sh`) | a `run` result too long for the context, and reading the rest of it | 10 s |
 | run (`node demos/run/keep.mjs`) | values that last from one `run` to the next: through a failure, brain crashes, a fork, a compaction and a move back, and what is refused | 1 min |
 | limbs-per-machine | three chats in three directories on one limb process, each agent in a systemd slice | 30 s |
@@ -60,6 +57,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | relaunch | a deploy with no failed request, and broken builds refused or rolled back | 15 min, and five release builds the first time |
 | build-reload | an open tab reloads onto a new build, with its card and half-typed words | 1 min |
 | reboot | a `dev/serve` brain comes back after a boot and a crash | 30 s |
+| breaks (`node demos/breaks/breaks.mjs`) | a tree of agents while its brain, limb, link, disk, clock, model and build fail at random, from a seed: nothing is lost, run twice or stuck | 1 min a seed |
 | fold-id | a build with the same fold opens from the last one's seed; another folds every record | 10 min |
 | seeds | writing a seed never stops the brain, and a disk in trouble loses no record | 3 min |
 | unread | a brain keeps a later build's record it can't read | 10 s |
