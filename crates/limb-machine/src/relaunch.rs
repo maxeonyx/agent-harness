@@ -1,9 +1,10 @@
 //! Relaunching a brain's service onto a target build, as `harness-limb
 //! relaunch` does for `dev/follow` and `dev/serve`.
 //!
-//! It is a process of the build that runs, which it refuses not to be
-//! ([`Running::of`]), and outlives the brain it relaunches, so the judge of
-//! the new build, and the way back, never run the new build's code. [`harness_core::build`] holds the model.
+//! Its callers run it from the build that runs, and it outlives the brain it
+//! relaunches, so the judge of the new build, and the way back, never run
+//! the new build's code. A build whose own relaunch is broken is relaunched
+//! by a later build's, by hand. [`harness_core::build`] holds the model.
 //!
 //! A brain runs as the durable systemd user unit `harness-NAME.service`
 //! (see [`start`]), from a build in the store `dev/build` keeps:
@@ -141,8 +142,7 @@ pub struct Running {
 }
 
 impl Running {
-    /// Read off its process, and refused unless this program is of the
-    /// build it runs.
+    /// Read off its process.
     pub fn of(unit: &str) -> Result<Running, String> {
         let pid = main_pid(unit)?.ok_or_else(|| format!("{unit} is not running"))?;
         let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
@@ -161,13 +161,6 @@ impl Running {
             .filter(|b| b.parent() == Some(&home().join("builds")))
             .ok_or_else(|| format!("{unit} runs {}, not an installed build", exe.display()))?
             .to_path_buf();
-        let own = build.join("bin/harness-limb");
-        if std::env::current_exe().is_ok_and(|me| me != own) {
-            return Err(format!(
-                "the build {unit} runs relaunches it: run {}",
-                own.display()
-            ));
-        }
         let commit = name(&build);
         let db = flag(&argv, "--db")
             .map(PathBuf::from)
