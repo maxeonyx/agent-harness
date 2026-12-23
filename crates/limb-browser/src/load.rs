@@ -27,6 +27,11 @@ use crate::{cdp, chrome, machine};
 
 /// How long the browser gets to start, the page to load, and one command.
 const WITHIN: Duration = Duration::from_secs(30);
+/// How many times a page that didn't load is asked for. On a Windows host, a
+/// connection to a server in its Linux VM is now and then accepted and never
+/// carried (the VM's kernel finds no contiguous memory for the socket), and
+/// only a new one gets through.
+const LOADS: usize = 3;
 /// How long the page must make no request and get no message before it
 /// counts as settled at an address: what it fetched has come, been drawn,
 /// and any error reported to the brain.
@@ -202,10 +207,14 @@ impl Page {
     /// ([`Opened`]). Or which command to the browser failed, when one did,
     /// which says nothing sure of the page.
     pub fn open(&self, url: &str) -> Result<Opened, String> {
-        while self.loads.try_recv().is_ok() {}
-        let navigated = (self.cdp)
-            .navigate(self.session.as_deref(), url, WITHIN)
-            .map_err(|why| format!("Page.navigate: {why}"))?;
+        let mut loaded = self.load(url);
+        for _ in 1..LOADS {
+            if loaded.is_ok() {
+                break;
+            }
+            loaded = self.load(url);
+        }
+        let navigated = loaded.map_err(|why| format!("asked for {LOADS} times, {why}"))?;
         if let Some(error) = navigated["errorText"].as_str() {
             return Ok(Opened {
                 wrong: vec![format!("did not load: {error}")],
@@ -213,13 +222,6 @@ impl Page {
                 tree_bytes: 0,
                 held: Duration::ZERO,
             });
-        }
-        // Only a load of a new document has a loader.
-        if navigated.get("loaderId").is_some() && self.loads.recv_timeout(WITHIN).is_err() {
-            return Err(format!(
-                "the page did not finish loading within {}s",
-                WITHIN.as_secs()
-            ));
         }
         self.settle();
         let (nodes, held) = match self.eval(MEASURE)? {
@@ -241,6 +243,27 @@ impl Page {
             tree_bytes: tree.to_string().len(),
             held,
         })
+    }
+
+    /// Go to `url`, and wait for a new document there to load: the browser's
+    /// answer, or why it didn't load in time.
+    fn load(&self, url: &str) -> Result<Json, String> {
+        while self.loads.try_recv().is_ok() {}
+        let navigated = (self.cdp)
+            .navigate(self.session.as_deref(), url, WITHIN)
+            .map_err(|why| format!("Page.navigate: {why}"))?;
+        // Only a load of a new document has a loader, and one that failed
+        // says so instead of loading.
+        if navigated.get("loaderId").is_some()
+            && navigated.get("errorText").is_none()
+            && self.loads.recv_timeout(WITHIN).is_err()
+        {
+            return Err(format!(
+                "the page did not finish loading within {}s",
+                WITHIN.as_secs()
+            ));
+        }
+        Ok(navigated)
     }
 
     /// The value of the JS `expression` in the page, a promise's once it

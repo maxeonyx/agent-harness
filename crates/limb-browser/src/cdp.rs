@@ -245,7 +245,8 @@ impl Cdp {
             Err(RecvTimeoutError::Timeout) => Err(match session {
                 Some(_) => format!(
                     "the page did not answer {method} within {}s: a script of its own keeps it \
-                     busy, or a dialog that opened before anything was attached to it holds it",
+                     busy, a dialog that opened before anything was attached to it holds it, or the \
+                     server of the address it is going to has not answered",
                     within.as_secs()
                 ),
                 None => format!(
