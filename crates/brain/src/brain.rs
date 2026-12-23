@@ -54,7 +54,7 @@ use crate::{programs, roles};
 use harness_program::meta::{self, How, Started, Waited};
 use harness_program::policy::Resend;
 use harness_program::run::{self, RUN};
-use harness_program::{carry, history, limit, max, open, page, policy, render, web};
+use harness_program::{carry, filter, history, limit, max, open, page, policy, render, web};
 
 /// How long the loop sleeps when nothing arrives: the resolution of backoff
 /// and fan-out timing.
@@ -1134,7 +1134,7 @@ impl Brain {
                     stop: Stop::Refused,
                     ..
                 },
-            )) => return self.fail_task(id, "the model declined to go on"),
+            )) => return self.filtered(&task),
             // A context the provider no longer accepts starts again from a
             // new root, with the note the agent last packed and what has
             // been said to it since.
@@ -1248,6 +1248,53 @@ impl Brain {
         self.requests.insert(request, (cancel, thread));
     }
 
+    /// Go on from `task`'s last response, which a safety filter stopped
+    /// ([`filter`]): from before what probably set it off. Stopped again soon
+    /// after, a chat waits for Max, and goes on once something new reaches
+    /// it; a task without him ends, its context back at a place it can be
+    /// resumed from.
+    fn filtered(&mut self, task: &Task) {
+        let state = self.state();
+        let head = task.head().expect("a task with a response has a head");
+        let (turn, record) = (state.model_calls())
+            .find(|(_, m)| m.response == Some(head) && m.call.task == task.id)
+            .map_or((None, state.response(head)), |(id, m)| (Some(id), Some(m)));
+        let record = record.expect("a response is a model call's");
+        let said = (record.ended.as_ref())
+            .and_then(|e| filter::stopped(&e.ending))
+            .unwrap_or_default();
+        if task.ends() {
+            let why = "Anthropic's safety filter stopped its reply during its tidy-up turn";
+            return self.fail_task(task.id, format!("{why}{}", filter::given(&said)));
+        }
+        let again = filter::again(state, record);
+        // One it resumed from, which no move of its own goes back past.
+        let Some(turn) = turn else {
+            return self.afresh(task, carry::Why::Filtered);
+        };
+        if !again && self.just_packed(record.call.head()) {
+            return self.afresh(task, carry::Why::Filtered);
+        }
+        let to = filter::back_to(state, task, record, again);
+        let chat = task.mode == Mode::UserFacing;
+        if again && chat && task.pending.is_empty() {
+            return self.fact(Fact::Task(task.id, TaskEvent::Drain(Drain::ToMax { turn })));
+        }
+        if !self.moved(task.id, Move::Back { to }, Vec::new()) {
+            // Otherwise the next send would go back again.
+            return self.fail_task(
+                task.id,
+                format!(
+                    "{}; going back was refused, a bug in the brain",
+                    filter::ended(&said)
+                ),
+            );
+        }
+        if again && !chat {
+            self.fail_task(task.id, filter::ended(&said));
+        }
+    }
+
     fn first_byte(&mut self, request: ModelCallId) {
         self.cold.remove(&request);
         self.fact(Fact::ModelCall(request, ModelCallEvent::FirstByte));
@@ -1295,7 +1342,9 @@ impl Brain {
             usage: None,
             quota: None,
         });
-        if let (Ending::Responded { .. }, Some(content)) = (&ending, &value) {
+        if let (Ending::Responded { .. }, Some(content)) = (&ending, &value)
+            && filter::stopped(&ending).is_none()
+        {
             for (call, input) in self.tool_uses(task, content) {
                 batch.values.push(input);
                 let id = CallId(at.event(batch.facts.len() as u32));

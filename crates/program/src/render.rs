@@ -17,6 +17,7 @@ use harness_core::task::{Abandoner, Draining, Input, Origin, Scope, Task};
 use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
+use crate::filter::Gone;
 use crate::history::Local;
 use crate::limit;
 use crate::meta;
@@ -302,6 +303,14 @@ fn quoted(
     out
 }
 
+/// What frames Max's words, `when` he wrote them.
+pub(crate) fn max_wrote(words: ValueId, when: &str) -> String {
+    format!(
+        "[harness] Max wrote this{when} (`{}` quotes it in a brief):",
+        label(words)
+    )
+}
+
 /// The framing of words a script sent to the chat, which came as Max's own
 /// would ([`State::script`]).
 pub(crate) fn script_wrote(script: &str, when: &str) -> String {
@@ -461,8 +470,32 @@ pub fn turn(
                     ..
                 })
             ));
+    // The harness went back from a response a safety filter stopped: say so,
+    // and say again what Max said since, which went with it.
+    let gone = Gone::of(state, task);
+    if let Some(gone) = &gone {
+        let reads =
+            (task.context()).is_some_and(|c| c.binding.limb(crate::history::CONTEXT).is_some());
+        texts.push(
+            Rendered::Note(Note::Moved { from: gone.from }),
+            vec![text(&gone.said(state, values, reads))],
+        );
+        for (id, at) in &gone.words {
+            let body = words(&values(*id));
+            if body.is_empty() {
+                continue;
+            }
+            let when = on(now.local, *at);
+            let (framing, from) = match state.script(*id, *at) {
+                Some(script) => (script_wrote(script, &when), Note::Continue),
+                None => (max_wrote(*id, &when), Note::Kept { words: *id }),
+            };
+            let blocks = [text(&framing)].into_iter().chain(body).collect();
+            texts.push(Rendered::Note(from), blocks);
+        }
+    }
     // Max moved the context here, off a path that changed the world.
-    if let Some(from) = task.context().and_then(|c| c.moved) {
+    else if let Some(from) = task.context().and_then(|c| c.moved) {
         texts.push(
             Rendered::Note(Note::Moved { from }),
             vec![text(&moved(state, task, from))],
@@ -489,6 +522,18 @@ pub fn turn(
         texts.push(Rendered::Note(Note::Continue), vec![text(&said)]);
     }
     for pending in &task.pending {
+        if let Some(said) = gone.as_ref().and_then(|g| g.instead(state, pending)) {
+            let from = match *pending {
+                Input::Delivery(id) => Rendered::Delivery(id),
+                Input::Result(call)
+                | Input::Background(call)
+                | Input::Late(call)
+                | Input::MaxAction(call)
+                | Input::Passed(call) => Rendered::Call(call),
+            };
+            texts.push(from, vec![text(&said)]);
+            continue;
+        }
         match *pending {
             Input::Result(call) if state.call(call).is_some_and(|c| c.backgrounded.is_some()) => {
                 turn.push(
@@ -536,10 +581,7 @@ pub fn turn(
                     };
                     said.push(text(&match state.script(*words, delivered.at.at) {
                         Some(script) => script_wrote(script, &format!("{on}{at}")),
-                        None => format!(
-                            "[harness] Max wrote this{on}{at} (`{}` quotes it in a brief):",
-                            label(*words)
-                        ),
+                        None => max_wrote(*words, &format!("{on}{at}")),
                     }));
                 }
                 if let Content::Message(_) = content {

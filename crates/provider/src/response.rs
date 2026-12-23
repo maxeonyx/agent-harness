@@ -1,6 +1,6 @@
 //! A streamed response, assembled into the assistant message it becomes.
 
-use harness_core::model_call::{Stop, Usage};
+use harness_core::model_call::{Filtered, Stop, Usage};
 use serde_json::{Map, Value};
 
 /// The response so far: its content blocks, why it stopped, and its usage.
@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 pub(crate) struct Assembly {
     blocks: Vec<Block>,
     pub(crate) stop: Option<Stop>,
+    details: Value,
     usage: Option<Map<String, Value>>,
 }
 
@@ -48,6 +49,7 @@ impl Assembly {
             "message_delta" => {
                 if let Some(reason) = data["delta"]["stop_reason"].as_str() {
                     self.stop = Some(stop(reason));
+                    self.details = data["delta"]["stop_details"].clone();
                 }
                 if let (Some(usage), Some(more)) = (&mut self.usage, data["usage"].as_object()) {
                     for (k, v) in more {
@@ -64,17 +66,14 @@ impl Assembly {
 
     /// The `content` array of the assistant message, the first and only
     /// time these bytes are written, and the name of the tool use the output
-    /// limit, a full context or a refusal cut partway through its input,
+    /// limit or a full context cut partway through its input,
     /// which it leaves out
     /// ([`harness_core::model_call::Ending::Responded`]). `Err` is a
     /// response this build cannot read.
     pub(crate) fn content(&self) -> Result<(Vec<u8>, Option<String>), String> {
         let mut blocks = self.blocks.as_slice();
         let mut dropped = None;
-        let cut = matches!(
-            self.stop,
-            Some(Stop::MaxTokens | Stop::ContextWindow | Stop::Refused)
-        );
+        let cut = matches!(self.stop, Some(Stop::MaxTokens | Stop::ContextWindow));
         if cut
             && let Some((last, before)) = blocks.split_last()
             && (last.input.as_deref()).is_some_and(|i| serde_json::from_str::<Value>(i).is_err())
@@ -83,8 +82,27 @@ impl Assembly {
             dropped = Some(name.unwrap_or("?").to_owned());
             blocks = before;
         }
-        let blocks: Result<Vec<_>, _> = blocks.iter().map(Block::render).collect();
+        let refused = self.stop == Some(Stop::Refused);
+        let blocks: Result<Vec<_>, _> = (blocks.iter())
+            .filter(|b| !(refused && b.unrun()))
+            .map(Block::render)
+            .collect();
         Ok((format!("[{}]", blocks?.join(",")).into_bytes(), dropped))
+    }
+
+    /// What the provider said of a safety filter's stop, with the tool uses
+    /// the content leaves out.
+    pub(crate) fn filtered(&self) -> Option<Filtered> {
+        let said = |key: &str| self.details[key].as_str().map(str::to_owned);
+        (self.stop == Some(Stop::Refused)).then(|| Filtered {
+            category: said("category"),
+            explanation: said("explanation"),
+            unrun: (self.blocks.iter())
+                .filter(|b| b.unrun())
+                .map(|b| b.fields.get("name").and_then(Value::as_str))
+                .map(|name| name.unwrap_or("?").to_owned())
+                .collect(),
+        })
     }
 
     /// The visible text so far, as a `content` array, if there is any.
@@ -158,6 +176,13 @@ impl Block {
             }
             other => Err(format!("unknown delta type {other:?}")),
         }
+    }
+
+    /// Whether it is a use of one of the harness's tools, or of any whose
+    /// input was cut: what a stopped response asked for and does not get.
+    fn unrun(&self) -> bool {
+        self.fields.get("type").and_then(Value::as_str) == Some("tool_use")
+            || (self.input.as_deref()).is_some_and(|i| serde_json::from_str::<Value>(i).is_err())
     }
 
     /// The block's JSON. A streamed `input` is spliced in as the model wrote

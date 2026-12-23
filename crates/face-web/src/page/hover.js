@@ -133,7 +133,7 @@ function drawTip() {
   else fillCallActions(call);
   tip.hidden = false;
 }
-const BEGAN = { start: "Started", carry: "Compacted", join: "Took in results", version: "Edited" };
+const BEGAN = { start: "Started", carry: "Compacted", join: "Took in results", version: "Went back" };
 // A chip's call, as whoever holds it now has it: a task's background
 // calls, or for Max, what some task handed him.
 function callOf(n) {

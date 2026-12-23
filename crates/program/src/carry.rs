@@ -21,6 +21,7 @@ use harness_core::role::Binding;
 use harness_core::state::State;
 use harness_core::task::{Origin, Task};
 
+use crate::filter;
 use crate::history::{self, Local};
 use crate::meta;
 use crate::open;
@@ -82,6 +83,9 @@ pub enum Why {
     /// The harness: the provider refused the context the agent had just
     /// compacted to.
     Refused,
+    /// The harness: a safety filter stopped the first response from the
+    /// context the agent had just compacted to, or from one it resumed.
+    Filtered,
     /// The harness: a standing task woke ([`harness_core::task::Mode::Standing`]).
     Woke,
 }
@@ -167,6 +171,10 @@ fn since(state: &State, task: &Task, onto: Option<EntryId>, unpacked: bool) -> S
                 Rendered::Note(Note::Mandate) => (state.made_by(id))
                     .filter(|by| *by != task.id && *by != start)
                     .map(Said::Mandate),
+                // Said again where a safety filter's stop dropped them.
+                Rendered::Note(Note::Kept { words }) => (state.said_to(task.id, words))
+                    .or(state.said(words))
+                    .map(|at| Said::Words { words, at }),
                 _ => None,
             };
             if let Some(said) = said
@@ -242,7 +250,7 @@ pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &C
     // with no more for having been told more. One that packed as its old
     // instructions said counts on its Max's words coming, as they said.
     let unpacked = match carry.why {
-        Why::Full | Why::Refused => true,
+        Why::Full | Why::Refused | Why::Filtered => true,
         Why::Woke => false,
         Why::Packed => untold(state, values, task),
     };
@@ -250,7 +258,7 @@ pub fn carry(state: &State, values: Values, local: Local, task: &Task, carry: &C
     // What it last packed is all it has of the work before, where the
     // harness compacts it with no warning.
     let last = (since.packed)
-        .filter(|_| matches!(carry.why, Why::Full | Why::Refused))
+        .filter(|_| matches!(carry.why, Why::Full | Why::Refused | Why::Filtered))
         .and_then(|call| {
             let record = state.call(call)?;
             match meta::compaction(&record.call.tool, &values(record.call.input)) {
@@ -268,12 +276,21 @@ ends it: your note, then each call you made beside it, with its result as it was
                 None => "",
             }
         ),
-        (Why::Full | Why::Refused, last) => format!(
+        (Why::Full | Why::Refused | Why::Filtered, last) => format!(
             "[harness] {}. {} Check your workspace for what you had already done before carrying on.",
             match carry.why {
                 Why::Refused => format!(
                     "The provider refused the context you had compacted to{when}, so the harness started it again \
 without the results you brought"
+                ),
+                Why::Filtered => format!(
+                    "Anthropic's safety filter stopped your last reply{when}{}, and what it was reading probably set \
+it off, so the harness started your context again without that. Don't fetch that material again: go on with the rest of \
+your work, and say what you left out",
+                    (task.head().and_then(|h| state.response(h)))
+                        .and_then(|m| filter::stopped(&m.ended.as_ref()?.ending))
+                        .map(|f| filter::given(&f))
+                        .unwrap_or_default()
                 ),
                 _ => format!(
                     "Your context no longer fit the model's window{when}, so the harness started it again before you \
@@ -334,7 +351,7 @@ Your instructions show what you watch as it is now, with what you did before as 
     }
     let mut end = match carry.why {
         Why::Packed => vec!["That is the end of your package.".to_owned()],
-        Why::Full | Why::Refused | Why::Woke => Vec::new(),
+        Why::Full | Why::Refused | Why::Filtered | Why::Woke => Vec::new(),
     };
     if let Some(running) = running(state, task) {
         end.push(format!(
@@ -348,7 +365,7 @@ Your instructions show what you watch as it is now, with what you did before as 
         );
     }
     if let Some(of) = since.forked.and_then(|of| state.task(of))
-        && matches!(carry.why, Why::Full | Why::Refused)
+        && matches!(carry.why, Why::Full | Why::Refused | Why::Filtered)
     {
         end.push(format!(
             "You began as a fork of `{}`, and what was said to it before that, which you knew, is gone from here.",
@@ -361,7 +378,7 @@ Your instructions show what you watch as it is now, with what you did before as 
                 Why::Packed => {
                     "Next is the last that was said to you before you compacted, which you may not have dealt with yet:"
                 }
-                Why::Full | Why::Refused => {
+                Why::Full | Why::Refused | Why::Filtered => {
                     "Next is what has been said to you since you last packed, some of which you may have dealt with:"
                 }
                 Why::Woke => {

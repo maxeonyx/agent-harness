@@ -221,6 +221,11 @@ pub enum Ending {
         stop: Stop,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dropped: Option<String>,
+        /// What the provider said of a safety filter's stop
+        /// ([`Stop::Refused`]). A record from before 23 Dec 2026 (NZDT)
+        /// lacks it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filtered: Option<Filtered>,
     },
     /// The provider refused or failed this request. `retry` when it said
     /// when; that is about this request, and how long to wait before sending
@@ -255,14 +260,28 @@ pub enum Ending {
     Lost,
 }
 
+/// A response the provider's safety filter stopped: the provider's
+/// `stop_details`, and what of the response is left out of its `content`,
+/// which holds no tool use, whole or cut, since none is run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filtered {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
+    /// The tools of the uses left out, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unrun: Vec<String>,
+}
+
 /// Why the model stopped, in the terms the fold and the brain decide on.
 ///
 /// Only [`Stop::EndTurn`] ends a turn: it is what completes an autonomous
 /// task or gives Max the move. Every other stop without tool uses leaves the
 /// task ready, and the brain's policy reads it off the last turn: carry on
-/// after `MaxTokens` or `PauseTurn`, root anew after `ContextWindow`, fail
-/// the task (or root anew) after `Refused`. So a refusal is never mistaken
-/// for a result.
+/// after `MaxTokens` or `PauseTurn`, root anew after `ContextWindow`, go back
+/// to before what was stopped after `Refused`. So a stopped response is never
+/// mistaken for a result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stop {
     EndTurn,
@@ -272,7 +291,8 @@ pub enum Stop {
     MaxTokens,
     /// The provider paused a long turn; it continues if sent again.
     PauseTurn,
-    /// The model declined to go on.
+    /// The provider's safety filter stopped the response
+    /// ([`Ending::Responded`]'s `filtered`).
     Refused,
     /// The context no longer fits the model's window.
     ContextWindow,

@@ -7,6 +7,8 @@
 //!   the message its new context opens with.
 //! - [`policy`]: retries and backoff, breakpoint placement, fan-out gating
 //!   on first byte, and how long things get to stop.
+//! - [`filter`]: what a task goes back to when a safety filter stops its
+//!   response, and what it is told.
 //! - [`meta`], [`max`], [`web`], [`history`]: the tool sets the brain implements itself,
 //!   their tools and what their calls mean.
 //! - [`open`]: `read` and `write`, which open what each set gives.
@@ -23,6 +25,7 @@
 //! provider's, and given to [`render::root`] by the caller.
 
 pub mod carry;
+pub mod filter;
 pub mod history;
 pub mod limit;
 pub mod max;

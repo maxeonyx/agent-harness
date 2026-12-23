@@ -341,7 +341,8 @@ pub enum Note {
     Kept { words: ValueId },
     /// Max moved the context here from `from` ([`crate::task::Move::Back`]),
     /// and the path it left changed the world: files its calls wrote, its
-    /// background work still running, tasks it started. Rendered before
+    /// background work still running, tasks it started. Or the harness did,
+    /// after a safety filter stopped the response at `from`. Rendered before
     /// anything else the next request says, and only when there is
     /// something to say.
     Moved { from: EntryId },

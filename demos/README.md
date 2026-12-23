@@ -51,6 +51,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | Demo | What it shows | Time |
 |---|---|---|
 | interrupt | Stop cuts a reply or a call at once, and the chat carries on from an edit or new words | 1 min |
+| filter-stop | Anthropic's safety filter stops replies: a chat and its agents carry on, a chat stopped twice waits for Max, an agent ends saying why | 1 min |
 | take-back | Max takes back words no request has read | 1 min |
 | cancel | abandoning, Ctrl-C, a service restart, and what still runs after each | 3 min |
 | relaunch | a deploy with no failed request, and broken builds refused or rolled back | 15 min, and five release builds the first time |

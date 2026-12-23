@@ -83,7 +83,8 @@ pub fn resend(last: &Ended, failures: u32) -> Option<Resend> {
 }
 
 /// How many responses a task the harness started again for a refused request
-/// has to give before it would start it again for another: about 200k tokens
+/// has to give before it would start it again for another, or one that a
+/// safety filter stopped before it goes on from another stop: about 200k tokens
 /// of ordinary work, which an agent that only reads back what filled its
 /// context does not reach. Without it, that one would go round for ever.
 pub const STARTED_AGAIN: u32 = 50;

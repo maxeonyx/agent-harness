@@ -53,6 +53,10 @@
 //! `used FIVE/WEEK` reports the plan's 5-hour and weekly windows that
 //! full, in percent, each resetting in a minute, as a real response's
 //! headers do: `used 61/30 say hi`.
+//! `refuse CATEGORY` (`-` for none) has the safety filter stop the response at its end,
+//! whatever it is: `refuse cyber tool bash {"command": "ls"}`. The lines
+//! after a line `after a stop` are the script from the harness's next word
+//! of such a stop on, and after another, from the one after that.
 //! Text without a verb is echoed. Once the script is used up, the reply
 //! quotes the tool results it was sent, and the turn ends.
 
@@ -120,6 +124,7 @@ pub(crate) fn respond(body: &[u8], cancel: &Cancel, seen: &Mutex<HashMap<u64, u3
     let (verb, rest) = step.act.split_once(' ').unwrap_or((&step.act, ""));
     let rest = rest.trim();
     let mut events = Events::new(body.len());
+    events.refused = step.refused;
     if let Some(thought) = &step.thought {
         events.thinking_block(thought);
     }
@@ -247,6 +252,8 @@ struct Step {
     flaky: Option<(u16, u32)>,
     /// How full it reports the plan's 5-hour and weekly windows, in percent.
     used: Option<(u8, u8)>,
+    /// The category a safety filter stops it for, `-` for none given.
+    refused: Option<String>,
     /// The thinking the response opens with.
     thought: Option<String>,
     /// The text it says before its verb's blocks.
@@ -286,6 +293,7 @@ fn step(messages: &[Value]) -> Step {
         slow: Duration::ZERO,
         flaky: None,
         used: None,
+        refused: None,
         thought: None,
         text: None,
         act,
@@ -299,7 +307,16 @@ fn step(messages: &[Value]) -> Step {
     let Some((at, script)) = script else {
         return plain("say (scripted) There is no user text to answer.".into());
     };
-    let done = messages[at + 1..]
+    // The scripts it falls into, and where in the messages each began.
+    let stops = |(i, m): (usize, &Value)| {
+        let told = |t: &&str| t.starts_with(HARNESS) && t.contains(STOPPED);
+        texts(m).iter().any(told).then_some(at + 1 + i)
+    };
+    let stops: Vec<usize> = (messages[at + 1..].iter().enumerate())
+        .filter_map(stops)
+        .collect();
+    let script = (script.split(AFTER_STOP).nth(stops.len())).unwrap_or_default();
+    let done = messages[stops.last().map_or(at, |stop| *stop) + 1..]
         .iter()
         .filter(|m| m["role"] == "assistant")
         .count();
@@ -339,6 +356,7 @@ fn parse(line: &str) -> Option<Step> {
         slow: Duration::ZERO,
         flaky: None,
         used: None,
+        refused: None,
         thought: None,
         text: None,
         act: String::new(),
@@ -360,6 +378,11 @@ fn parse(line: &str) -> Option<Step> {
                         step.flaky = Some((status.parse().ok()?, times.parse().ok()?));
                     }
                 }
+                rest = after.trim();
+            }
+            "refuse" => {
+                let (category, after) = after.split_once(' ')?;
+                step.refused = Some(category.to_owned());
                 rest = after.trim();
             }
             "think" | "text" => {
@@ -403,6 +426,13 @@ fn texts(message: &Value) -> Vec<&str> {
 /// How the note an agent carried into a new context starts
 /// (`harness_program::carry`).
 const NOTE: &str = "What you carried:\n\n";
+
+/// How the harness's word of a safety filter's stop reads
+/// (`harness_program::filter`).
+const STOPPED: &str = "safety filter stopped your last reply";
+
+/// The line that divides a script at such a stop.
+const AFTER_STOP: &str = "\nafter a stop\n";
 
 /// The words in a message that are not the harness's, joined: a script,
 /// or `None` if it has none. In a message that opens a compacted context it
@@ -490,6 +520,8 @@ struct Events {
     queue: VecDeque<Vec<u8>>,
     blocks: usize,
     output: usize,
+    /// [`Step::refused`].
+    refused: Option<String>,
 }
 
 impl Events {
@@ -498,6 +530,7 @@ impl Events {
             queue: VecDeque::new(),
             blocks: 0,
             output: 0,
+            refused: None,
         };
         let usage = json!({
             "input_tokens": request.div_ceil(4),
@@ -586,9 +619,19 @@ impl Events {
 
     fn end(&mut self, stop: &str) {
         let output = self.output.div_ceil(4);
+        let mut delta = json!({"stop_reason": stop, "stop_sequence": null});
+        if let Some(category) = &self.refused {
+            let given = category != "-";
+            delta["stop_reason"] = "refusal".into();
+            delta["stop_details"] = json!({
+                "type": "refusal",
+                "category": given.then_some(category),
+                "explanation": given.then_some("A scripted stop."),
+            });
+        }
         self.push(
             "message_delta",
-            json!({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": null}, "usage": {"output_tokens": output}}),
+            json!({"type": "message_delta", "delta": delta, "usage": {"output_tokens": output}}),
         );
         self.push("message_stop", json!({"type": "message_stop"}));
     }

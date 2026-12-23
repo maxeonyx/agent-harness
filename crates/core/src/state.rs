@@ -2019,7 +2019,7 @@ impl State {
     /// ([`Move::Back`]): its context's start, or a request, response or
     /// compaction of its own since. Back to the head a compaction replaced
     /// undoes it.
-    fn been_at(&self, task: &Task, entry: EntryId) -> bool {
+    pub fn been_at(&self, task: &Task, entry: EntryId) -> bool {
         task.live().is_some_and(|live| {
             let start = live.context.start;
             entry == start

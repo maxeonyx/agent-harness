@@ -1157,7 +1157,8 @@ pub enum Move {
     /// [compaction](Move::Compact).
     Root(Box<Start>),
     Compact(Box<Compaction>),
-    /// Max puts the task back at an entry it has been at: its start, or an
+    /// Max, or the harness after a response a safety filter stopped
+    /// ([`Stop::Refused`]), puts the task back at an entry it has been at: its start, or an
     /// entry one of its own requests sent or received since. Edit, going
     /// back and choosing between versions of a reply are each this
     /// one move to a different entry; the path it leaves stays in the tree,
@@ -1870,7 +1871,8 @@ impl Task {
                         } else {
                             // Stopped short of ending its turn: the brain
                             // carries on with a continue note, roots a
-                            // context too long anew, or fails a refusal.
+                            // context too long anew, or goes back from a
+                            // response a safety filter stopped.
                             self.drained(at);
                         }
                     }

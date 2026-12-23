@@ -21,10 +21,11 @@ use harness_core::page::PageEvent;
 use harness_core::role::{Effort, Role};
 use harness_core::state::{Ended, State, Waiting};
 use harness_core::task::{
-    Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Scope, Task, TaskEvent,
+    Drain, Draining, Input, Mode, Move, Onto, Origin, Outcome, Pause, Phase, Scope, Task, TaskEvent,
 };
 use harness_core::words::Who;
 use harness_face_tab::{DraftRow, FaceKey, RowValue};
+use harness_program::filter;
 use harness_program::open;
 use harness_program::policy::{self, Resend};
 use harness_provider::Model;
@@ -408,6 +409,11 @@ fn task(state: &State, value: Text, t: &Task, last: Option<&Ended>) -> Value {
         "trouble": last.map_or(Value::Null, |e| {
             trouble(e, t.live().map_or(0, |l| l.failures))
         }),
+        // Why it waits for Max on a reply the safety filter stopped.
+        "filtered": last
+            .filter(|_| t.phase() == Some(&Phase::AwaitingMax))
+            .and_then(|e| filter::stopped(&e.ending))
+            .map(|why| filter::waits(&why)),
         // Max's own words wait unread: Interrupt cuts in for them.
         "unread": t.pending.iter().any(|p| matches!(p, Input::Delivery(id)
             if state.delivery(*id).is_some_and(|d| matches!(d.by, Author::Max)
@@ -806,6 +812,11 @@ pub fn describe(state: &State, fact: &Fact) -> String {
                         )
                     });
                     match ending {
+                        ending if let Some(why) = filter::stopped(ending) => format!(
+                            "{task}: response stopped by Anthropic's safety filter{}, {} calls not run{tokens}",
+                            filter::given(&why),
+                            why.unrun.len()
+                        ),
                         Ending::Responded { stop, .. } => {
                             let calls = state.model_call(*id).map_or(0, |m| m.calls.len());
                             format!("{task}: responded, {stop:?}, {calls} calls{tokens}")

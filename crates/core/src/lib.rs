@@ -267,7 +267,7 @@
 //!   ended{{"ModelCallEvent::Ended"}}
 //!   ended -->|"Responded, with tool uses"| acting["Task: Acting<br/>CallEvent::Made, in the same batch"]
 //!   ended -->|"Responded, Stop::EndTurn, no tool uses"| turn["Task::turn_ended"]
-//!   ended -->|"Responded, another Stop"| short["Task: Ready<br/>Brain::send: ContextWindow roots anew, Refused fails<br/>MaxTokens, PauseTurn: Note::Continue"]
+//!   ended -->|"Responded, another Stop"| short["Task: Ready<br/>Brain::send: ContextWindow roots anew, Refused goes back<br/>MaxTokens, PauseTurn: Note::Continue"]
 //!   ended -->|"Failed"| failed["Task: Ready, failures + 1<br/>resend after backoff_ms, or the retry time if later,<br/>or Drain::Fail when the request is rejected"]
 //!   ended -->|"Limited until"| limited["Task: Ready<br/>Hold::Limited: no Todo::Send until then,<br/>or Fact::LimitLifted"]
 //!   ended -->|"SignedOut"| signedout["Task: Ready<br/>Hold::SignedOut: no Todo::Send, Todo::SignIn<br/>until Fact::SignedIn"]
