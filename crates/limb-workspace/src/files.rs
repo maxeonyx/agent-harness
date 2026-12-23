@@ -28,7 +28,11 @@ use crate::shell::{self, Ended, Watched};
 use crate::trunc::{Truncated, Truncator, recorded};
 use crate::{Inner, absolute, canonical};
 
-const DEFAULT_TIMEOUT: u64 = 120_000;
+/// A command's time limit unless its call sets one: an agent's then moves to
+/// the background, and a program's is stopped, since a program has nobody to
+/// decide.
+const AGENTS_LIMIT: u64 = 120_000;
+const PROGRAMS_LIMIT: u64 = 900_000;
 
 #[derive(Deserialize)]
 struct Bash {
@@ -121,10 +125,12 @@ impl Inner {
         let call = running.id;
         // A time limit is for whoever waits on the result, and nobody waits
         // on a background call: it has none unless it sets one.
-        let background = matches!(running.call.caller, Caller::Background { .. });
-        let timeout = (input.timeout_ms)
-            .or((!background).then_some(DEFAULT_TIMEOUT))
-            .map(Duration::from_millis);
+        let limit = match running.call.caller {
+            Caller::Background { .. } => None,
+            Caller::Program { .. } => Some(PROGRAMS_LIMIT),
+            _ => Some(AGENTS_LIMIT),
+        };
+        let timeout = (input.timeout_ms).or(limit).map(Duration::from_millis);
         let truncator = Truncator::new(pattern(input.grep.as_deref())?);
         // Without this record, an instance killed now would leave the tree
         // running with nobody to end it.

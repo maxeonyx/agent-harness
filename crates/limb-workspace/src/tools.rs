@@ -64,7 +64,7 @@ pub fn bash() -> Tool {
         json!({
             "command": { "type": "string", "description": "The command, run with `bash -c`." },
             "grep": { "type": "string", "description": "A regular expression for the lines worth seeing from the middle of long output, besides its head and tail: errors, a test's name." },
-            "timeout_ms": { "type": "integer", "description": "How long before the command moves to the background, or, in `background` or a program, is stopped. Default 120000; none in `background`." },
+            "timeout_ms": { "type": "integer", "description": "How long before the command moves to the background, or, in `background` or a program, is stopped. Default 120000, or 900000 in a program; none in `background`." },
             "background": { "type": "string", "description": BACKGROUND_SAYS }
         }),
         &["command"],
