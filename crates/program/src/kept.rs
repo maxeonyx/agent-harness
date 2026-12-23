@@ -5,9 +5,11 @@
 //! There is no store beside the record. A `keep` is a call whose input names
 //! each text as a value of its own ([`Kept`]), so one passed on unchanged
 //! costs only its name; a `kept` is a call given the input of the last `keep`
-//! that counts for its agent's context ([`last`]).
+//! that counts for its agent's context ([`last`]). A `keep` is given what the
+//! last one before it had kept, so that its program can say what it changed
+//! ([`did`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use harness_core::call::{Call, Caller, Outcome};
 use harness_core::context::EntryId;
@@ -25,12 +27,12 @@ pub const KEEP: &str = "keep";
 pub const KEPT: &str = "kept";
 
 /// All that one `keep` keeps: its call's input, and what a `kept` is given.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     kept: Vec<Part>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Part {
     name: String,
     bytes: usize,
@@ -54,13 +56,22 @@ impl Kept {
         (Kept { kept }, texts)
     }
 
-    fn read(input: &[u8]) -> Kept {
+    pub fn read(input: &[u8]) -> Kept {
         serde_json::from_slice(input).unwrap_or_default()
     }
 
     pub fn bytes(&self) -> Bytes {
         let input = serde_json::to_vec(self).expect("names and numbers are JSON");
         input.into()
+    }
+
+    /// Whether they keep the same names, whatever each is.
+    pub fn alike(&self, other: &Kept) -> bool {
+        (self.kept.iter().map(|p| &p.name)).eq(other.kept.iter().map(|p| &p.name))
+    }
+
+    fn part(&self, name: &str) -> Option<&Part> {
+        self.kept.iter().find(|p| p.name == name)
     }
 
     /// Each text under its name, as `kept` gives its program.
@@ -81,6 +92,10 @@ impl Kept {
         (!sizes.is_empty()).then(|| sizes.join(", "))
     }
 
+    fn said(&self) -> String {
+        format!("Kept: {}.", self.sizes().as_deref().unwrap_or("nothing"))
+    }
+
     fn names<'a>(kept: impl Iterator<Item = &'a Part>) -> Option<String> {
         let names: Vec<&str> = kept.map(|p| p.name.as_str()).collect();
         (!names.is_empty()).then(|| names.join(", "))
@@ -90,8 +105,8 @@ impl Kept {
 /// The two functions, for the binding of a root that has `run`, whose
 /// definition is where the root declares them.
 pub fn routes(limb: LimbId) -> [Route; 2] {
-    // What a `keep` drops is seen whatever its program returns.
-    [(KEEP, Some("No longer kept")), (KEPT, None)].map(|(tool, shown)| Route {
+    // What is kept is seen whatever the program returns.
+    [(KEEP, Some("Kept: ")), (KEPT, None)].map(|(tool, shown)| Route {
         tool: tool.into(),
         limb,
         program: true,
@@ -100,32 +115,52 @@ pub fn routes(limb: LimbId) -> [Route; 2] {
     })
 }
 
-/// What `call`, one of the two, says, and for a `kept`, what its program is
-/// given.
-pub fn run(state: &State, values: Values, call: &Call) -> Result<(Bytes, Option<Bytes>), String> {
+/// What the `keep`s of one program did, in order, each with what was kept
+/// before it: what is kept after the last, and what that dropped or changed
+/// of anything the program had not kept itself.
+pub fn did(keeps: impl IntoIterator<Item = (Kept, Kept)>) -> String {
+    let (mut before, mut now) = (Kept::default(), Kept::default());
+    for (had, kept) in keeps {
+        if had != now {
+            before.kept.retain(|p| had.part(&p.name).is_none());
+            before.kept.extend(had.kept);
+        }
+        now = kept;
+    }
+    let parts = || before.kept.iter().map(|p| (p, now.part(&p.name)));
+    let changed = parts().filter(|(p, now)| now.is_some_and(|now| now.text != p.text));
+    let gone = parts().filter(|(_, now)| now.is_none());
+    let mut said = now.said();
+    for (what, names) in [
+        ("Changed", Kept::names(changed.map(|(p, _)| p))),
+        ("No longer kept", Kept::names(gone.map(|(p, _)| p))),
+    ] {
+        said.extend(names.map(|names| format!(" {what}: {names}.")));
+    }
+    said
+}
+
+/// What `call`, one of the two, says, and what its program is given: what
+/// was kept before it.
+pub fn run(state: &State, values: Values, call: &Call) -> Result<(Bytes, Bytes), String> {
     let Caller::Program { task, .. } = call.caller else {
         return Err(format!("`{}` is a function in a `run` program.", call.tool));
     };
     let task = state.task(task).ok_or("its agent is gone")?;
     let had = Kept::read(&last(state, task).map_or(Vec::new(), |c| values(c.call.input)));
-    let said = |kept: &Kept| match kept.sizes() {
-        Some(sizes) => format!("Kept: {sizes}."),
-        None => "Nothing is kept.".to_owned(),
+    let given = had.bytes();
+    let said = match call.tool == KEPT {
+        true => had.said(),
+        false => did([(had, Kept::read(&values(call.input)))]),
     };
-    if call.tool == KEPT {
-        return Ok((blocks(&[text(&said(&had))]), Some(had.bytes())));
-    }
-    let kept = Kept::read(&values(call.input));
-    let gone = |p: &&Part| kept.kept.iter().all(|k| k.name != p.name);
-    let gone =
-        Kept::names(had.kept.iter().filter(gone)).map(|names| format!(" No longer kept: {names}."));
-    let said = said(&kept) + &gone.unwrap_or_default();
-    Ok((blocks(&[text(&said)]), None))
+    Ok((blocks(&[text(&said)]), given))
 }
 
-/// The `keep` that says what `task` has: the last of its own programs, or of
-/// the task whose context it continues, before it was made. A compaction
-/// starts with nothing kept, but for what a `run` in its own round keeps.
+/// The `keep` that says what `task` has: the last in a program started on the
+/// path to its head, by it, or before it was made by the task whose context it
+/// continues. So a move back brings back what was kept there. A compaction
+/// starts with nothing kept, but for what a `run` in its own round keeps, and
+/// what programs from before it that still run do.
 fn last<'a>(state: &'a State, task: &Task) -> Option<&'a CallRecord> {
     let mut until: BTreeMap<TaskId, Option<Seq>> = BTreeMap::new();
     let (mut of, mut end) = (Some(task), None);
@@ -139,12 +174,24 @@ fn last<'a>(state: &'a State, task: &Task) -> Option<&'a CallRecord> {
             Origin::Fresh { .. } => None,
         };
     }
-    let context = state.context(task.head()?);
-    let compacted = (context.iter().rev()).find_map(|(id, _)| state.compacted(*id));
-    let since = compacted.and_then(|c| round(state, c.from));
+    // The path to its head, with what each compaction on it replaced.
+    let (mut path, mut since) = (BTreeSet::new(), None);
+    let mut at = task.head();
+    while let Some(entry) = at {
+        path.insert(entry);
+        at = match state.compacted(entry) {
+            Some(c) => {
+                since = since.or_else(|| round(state, c.from));
+                Some(c.from)
+            }
+            None => state.entry(entry)?.parent(),
+        };
+    }
     let at = |c: &CallRecord| c.settled.as_ref().map(|s| s.at.seq);
-    (state.calls().map(|(_, c)| c))
-        .filter(|c| c.call.tool == KEEP && matches!(c.outcome(), Some(Outcome::Completed(_))))
+    (state.calls())
+        .filter(|(_, c)| c.call.tool == KEEP && matches!(c.outcome(), Some(Outcome::Completed(_))))
+        .filter(|(id, _)| state.origin(*id).is_some_and(|e| path.contains(&e)))
+        .map(|(_, c)| c)
         .filter(|c| {
             let task = c.call.caller.task();
             let until = task.and_then(|t| until.get(&t));

@@ -63,6 +63,7 @@ Where `main` went a way the vision doesn't, as opposed to something not built ye
 - **A change that is undone after an agent was told of it is never told as undone.** `State::stale` says nothing of a resource back at the version the context opened with, so the agent goes on with the change. From reading, not seen; for a role, a file or a skill alike. The fix is in `crates/core`, so batch it.
 - **`Note::Stale.shown` is always empty** (`program/src/render.rs`).
 - **Web search results stay in a context whole,** which lengthens every later prompt.
+- **A restart sends a program every `kept` it ever made at once** (`Brain::run_programs`): 100 loads of 4 MiB took 1.7 s of the main thread, and 300 of 8 MiB took 9.4 s and 1.9 GiB.
 
 ## Roles, agents and limbs (S4)
 

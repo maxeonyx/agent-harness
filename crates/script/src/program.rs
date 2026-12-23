@@ -21,8 +21,8 @@ use rquickjs::context::intrinsic::{
 use rquickjs::function::Rest;
 use rquickjs::promise::PromiseState;
 use rquickjs::{
-    CatchResultExt, CaughtError, Context, Ctx, Exception, Function, IntoJs, Persistent, Promise,
-    Runtime, Value, context::EvalOptions,
+    CatchResultExt, CaughtError, Context, Ctx, Exception, Function, IntoJs, Object, Persistent,
+    Promise, Runtime, Value, context::EvalOptions,
 };
 use serde_json::Value as Json;
 
@@ -100,7 +100,8 @@ fn told(why: String) -> String {
     let missing = lines.next().is_some_and(|l| l.ends_with(" is not defined"));
     match missing && lines.next().is_some_and(|l| l.contains(KEPT)) {
         true => format!(
-            "{}\nA kept function is only its source, so it has no variable from outside itself: pass it in.",
+            "{}\nA kept function is only its source: outside itself it sees only the functions here and what is kept with it. \
+Pass in what it needs, or keep that too.",
             why.trim_end()
         ),
         false => why,
@@ -342,7 +343,7 @@ fn globals<'js>(
         shared.printed.push(line);
         Ok(())
     })?;
-    let console = rquickjs::Object::new(ctx.clone())?;
+    let console = Object::new(ctx.clone())?;
     console.set("log", log)?;
     globals.set("console", console)
 }
@@ -353,9 +354,12 @@ fn keeping<'js>(ctx: &Ctx<'js>, memory: usize) -> rquickjs::Result<()> {
     options.filename = Some("keep".into());
     let keep: Function = ctx.eval_with_options(include_str!("keep.js"), options)?;
     keep.call((
-        Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String, name: String| {
-            make(&ctx, text, &name)
-        })?,
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, text: String, name: String, scope: Object<'js>| {
+                make(&ctx, &text, &name, scope)
+            },
+        )?,
         Function::new(ctx.clone(), |text: String| text.len() as f64)?,
         Function::new(ctx.clone(), move |sources: BTreeMap<String, String>| {
             // On a stack of its own, and with memory left for a program's work.
@@ -367,11 +371,28 @@ fn keeping<'js>(ctx: &Ctx<'js>, memory: usize) -> rquickjs::Result<()> {
     ))
 }
 
-/// The value a kept text makes.
-fn make<'js>(ctx: &Ctx<'js>, text: String, name: &str) -> rquickjs::Result<Value<'js>> {
+/// The value a kept text makes. Its functions see each field `scope` has by
+/// the time they run as a variable.
+fn make<'js>(
+    ctx: &Ctx<'js>,
+    text: &str,
+    name: &str,
+    scope: Object<'js>,
+) -> rquickjs::Result<Value<'js>> {
     let mut options = EvalOptions::default();
     options.filename = Some(format!("{KEPT}{name}"));
-    ctx.eval_with_options(text, options)
+    // `keep.js` ends each function's text with a line's end, and has no other.
+    // Data has nothing to see, and is made in less memory outside a function.
+    if !text.contains('\n') {
+        return ctx.eval_with_options(text, options);
+    }
+    // Only code that isn't strict may say `with`. The text itself is.
+    options.strict = false;
+    let made: Function = ctx.eval_with_options(
+        format!("($kept)=>{{with($kept)return(()=>{{\"use strict\";return {text}\n}})()}}"),
+        options,
+    )?;
+    made.call((scope,))
 }
 
 /// Whether all of `sources` can be made in this much `memory`, by doing it.
@@ -382,7 +403,8 @@ fn loads(sources: BTreeMap<String, String>, memory: usize) -> Result<(), String>
     context.with(|ctx| {
         let mut made = Vec::new();
         for (name, text) in sources {
-            made.push(make(&ctx, text, &name).catch(&ctx).map_err(|e| match e {
+            let value = Object::new(ctx.clone()).and_then(|none| make(&ctx, &text, &name, none));
+            made.push(value.catch(&ctx).map_err(|e| match e {
                 CaughtError::Exception(e) => format!("`{name}`: {e}"),
                 _ => "it takes too much memory".into(),
             })?);

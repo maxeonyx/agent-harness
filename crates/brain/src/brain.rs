@@ -1601,7 +1601,7 @@ impl Brain {
     /// dispatch: what is kept is read off the record.
     fn kept(&mut self, id: CallId, call: &Call) {
         let (said, value) = match kept::run(self.state(), &|v| self.value(v), call) {
-            Ok((said, value)) => (Ok(said), value),
+            Ok((said, given)) => (Ok(said), Some(given)),
             Err(why) => (Err(why), None),
         };
         let mut batch = Batch {

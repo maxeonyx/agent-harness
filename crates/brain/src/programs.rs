@@ -16,7 +16,7 @@ use std::thread;
 
 use harness_core::call::{Call, CallEvent, Caller, Outcome, Output};
 use harness_core::fact::{Batch, Fact};
-use harness_core::id::CallId;
+use harness_core::id::{CallId, ValueId};
 use harness_core::resource::{Observation, ResourceKey, Version};
 use harness_core::state::CallRecord;
 use harness_core::value::Bytes;
@@ -55,6 +55,11 @@ impl Ended {
             printed: Vec::new(),
         }
     }
+}
+
+/// Whether it is a `keep` that kept what it was given.
+fn kept(call: &CallRecord) -> bool {
+    call.call.tool == kept::KEEP && matches!(call.outcome(), Some(Outcome::Completed(_)))
 }
 
 /// A program this brain is running.
@@ -264,20 +269,19 @@ impl Brain {
         let at = self.decider.next();
         let mut batch = Batch::default();
         for (n, Asked { tool, input }) in (first..).zip(asked) {
-            let (input, texts) = match tool == kept::KEEP {
-                true => {
-                    let (kept, texts) = Kept::of(&input);
-                    (kept.bytes(), texts)
-                }
-                false => (Bytes::from(input.to_string()), Vec::new()),
+            let (keeps, texts) = match tool == kept::KEEP {
+                true => Some(Kept::of(&input)).unzip(),
+                false => (None, None),
             };
+            let input = (keeps.as_ref()).map_or_else(|| input.to_string().into(), Kept::bytes);
             // One it had made runs what the record says it ran, whatever this
             // build takes its `path` for.
             if let Some(made) = record.calls.get(n).and_then(|c| state.call(*c)) {
                 let ran = made.call.tool.as_str();
-                if ![ran, open::whole(ran)].contains(&tool.as_str())
-                    || made.call.input != input.id()
-                {
+                // Nor however this build writes a value it kept.
+                let same = made.call.input == input.id()
+                    || keeps.is_some_and(|k| k.alike(&Kept::read(&self.value(made.call.input))));
+                if ![ran, open::whole(ran)].contains(&tool.as_str()) || !same {
                     return Err(format!(
                         "run again after a restart, its call {} is `{tool}` {}, where it had been `{}` {}",
                         n + 1,
@@ -305,7 +309,7 @@ impl Brain {
             };
             let id = CallId(at.event(batch.facts.len() as u32));
             batch.values.push(input);
-            batch.values.extend(texts);
+            batch.values.extend(texts.into_iter().flatten());
             batch.facts.push(Fact::Call(id, CallEvent::Made(call)));
         }
         if batch.facts.is_empty() {
@@ -315,7 +319,8 @@ impl Brain {
             .map_err(|why| format!("its calls were refused: {why}"))
     }
 
-    /// The words of the program's calls that are always shown, each once.
+    /// The words of the program's calls that are always shown, each once: of
+    /// all its `keep`s, one line, under the last.
     fn program_did(&self, record: &CallRecord, ended: &Ended) -> Vec<shown::Did> {
         let mut told = ended.printed.join("\n");
         match &ended.value {
@@ -326,13 +331,24 @@ impl Brain {
             let routes = record.routes.iter().flat_map(|b| &b.routes);
             (routes.filter(|r| r.tool == routed)).find_map(|r| r.shown.clone())
         };
-        let calls = (record.calls.iter()).filter_map(|c| Some((*c, self.state().call(*c)?)));
-        calls
+        let calls = || (record.calls.iter()).filter_map(|c| Some((*c, self.state().call(*c)?)));
+        let keeps = calls().filter(|(_, c)| kept(c));
+        let last = keeps.clone().last().map(|(id, _)| id);
+        calls()
             .filter_map(|(call, c)| {
                 let first = words(&c.call.tool)?;
                 let settled = c.settled.as_ref()?;
                 c.dispatched?;
                 let (failed, said) = match &settled.outcome {
+                    Outcome::Completed(_) if kept(c) => {
+                        let read = |v: ValueId| Kept::read(&self.value(v));
+                        let had = |c: &CallRecord| match c.outcome() {
+                            Some(Outcome::Completed(o)) => o.value.map(read).unwrap_or_default(),
+                            _ => Kept::default(),
+                        };
+                        let keeps = keeps.clone().map(|(_, c)| (had(c), read(c.call.input)));
+                        (false, (last == Some(call)).then(|| kept::did(keeps))?)
+                    }
                     Outcome::Completed(o) => (false, run::text(&self.value(o.model))),
                     other => match run::settled(other, &|v| self.value(v)) {
                         Ok(_) => return None,
@@ -377,12 +393,12 @@ impl Brain {
         format!("{} {input}", open::named(call, &|v| self.value(v)))
     }
 
-    /// A line for each call a program made that isn't in `did`.
+    /// A line for each call a program made that `did` doesn't tell of.
     fn program_ran(&self, record: &CallRecord, did: &[shown::Did]) -> Vec<String> {
         let calls = (record.calls.iter()).filter_map(|c| Some((*c, self.state().call(*c)?)));
         let mut ran: Vec<String> = calls
             .enumerate()
-            .filter(|(_, (id, _))| did.iter().all(|d| d.call != *id))
+            .filter(|(_, (id, c))| !kept(c) && did.iter().all(|d| d.call != *id))
             .map(|(n, (_, c))| {
                 let how = match c.settled.as_ref().map(|s| &s.outcome) {
                     None => "still running",
@@ -397,7 +413,8 @@ impl Brain {
             })
             .collect();
         if !did.is_empty() {
-            ran.push(format!("and {} more, told of below", did.len()));
+            let more = record.calls.len() - ran.len();
+            ran.push(format!("and {more} more, told of below"));
         }
         ran
     }

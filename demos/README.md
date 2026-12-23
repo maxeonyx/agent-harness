@@ -33,7 +33,7 @@ What the harness does, as scenarios you can watch. Run one your change touches: 
 | shell (`node demos/shell/shell.mjs`) | an orchestrator works on files with no `bash`, and starts an engineer that has it | 2 min |
 | run | one program calling tools and an agent, through two brain crashes, each command run once | 20 s |
 | run (`demos/run/cut.sh`) | a `run` result too long for the context, and reading the rest of it | 10 s |
-| run (`node demos/run/keep.mjs`) | values that last from one `run` to the next: through a failure, brain crashes, a fork and a compaction, and what is refused | 30 s |
+| run (`node demos/run/keep.mjs`) | values that last from one `run` to the next: through a failure, brain crashes, a fork, a compaction and a move back, and what is refused | 1 min |
 | limbs-per-machine | three chats in three directories on one limb process, each agent in a systemd slice | 30 s |
 | limb-swap | a limb moves onto a new build with a command running and a tab open | 1 min |
 | browser | a chat hands an expense claim to a browser agent, and its tab to Max | 1 min, Sonnet |

@@ -5,8 +5,10 @@
 // kill -9 of the brain between programs, and one while a program that kept
 // something still runs. A fork starts with what its source had, and neither
 // sees the other's later. A compaction starts with nothing, but for what a
-// `run` beside it keeps again. What can't be saved, or is too much, fails
-// where it was kept. Each result is printed as its agent is shown it, and a
+// `run` beside it keeps again. A chat moved back has what was kept there, past
+// a compaction too. Kept functions call each other. A value another program
+// changed meanwhile is named when it is put back. What can't be saved, or is
+// too much, fails where it was kept. Each result is printed as its agent is shown it, and a
 // line says whether it was right. It leaves the test brain `run-keep` running.
 
 import { execFileSync } from "node:child_process";
@@ -46,6 +48,17 @@ async function shown(task) {
   const read = await (await fetch(`http://127.0.0.1:${port}/context/${task}?after=`)).json();
   const theirs = read.entries.filter((e) => e.role === "user" && e.content);
   return theirs.map((e) => JSON.parse(e.content).map((b) => b.type === "tool_result" ? b.content.map((c) => c.text ?? "").join("\n") : b.text ?? "").join("\n"));
+}
+// The entry the chat's context ends at, and a move of it back to one.
+async function head() {
+  const port = readFileSync(join(at, "port"), "utf8").trim();
+  return (await (await fetch(`http://127.0.0.1:${port}/context/${chat}?after=`)).json()).entries.at(-1).id;
+}
+async function back(to) {
+  execFileSync(drive("bin", "act"), [readFileSync(join(at, "port"), "utf8").trim(), "back", chat, to]);
+  drive("settle", chat);
+  messages = (await shown(chat)).length;
+  console.log("--    moved the chat back");
 }
 // Have the chat do `script`, and print what its agent is shown for it.
 let messages = 0;
@@ -98,15 +111,58 @@ check("and its source never has what the fork kept", news.includes('["mine"]'));
 
 news = await does(tool("compact_and_report"));
 check("an agent about to compact is told what it keeps", news.includes("Your programs have kept mine (1 B)."));
-news = await does(`${run("const { mine } = await kept(); await keep({ mine, again: () => mine });")} ${tool("compact_and_report", { carry: "Nothing.", report: "Compacted, keeping some." })}`);
+news = await does(`${run("const { mine } = await kept(); await keep({ mine, again: () => theirs });")} ${tool("compact_and_report", { carry: "Nothing.", report: "Compacted, keeping some." })}`);
 check("a compaction brings what a `run` beside it keeps again", news.includes("Kept: mine (1 B), again (") && !news.includes("is gone"));
 news = await does(run("const { mine, again } = await kept(); console.log(mine); return again();"));
-check("a kept function that uses a variable outside itself says so", news.includes("mine is not defined") && news.includes("A kept function is only its source"));
+check("a kept function that uses a variable outside itself says so", news.includes("theirs is not defined") && news.includes("Pass in what it needs, or keep that too."));
 await does(tool("compact_and_report"));
 news = await does(tool("compact_and_report", { carry: "Nothing.", report: "Compacted, keeping none." }));
 check("a compaction names what it dropped", news.includes("What your programs had kept is gone: mine, again."));
 news = await does(run("const { mine } = await kept();"));
 check("and nothing is left", news.includes("`mine` isn't kept. Nothing is, in this context."));
+
+await does(run("await keep({ at: 'first', count: 1 });"));
+const first = await head();
+await does(run("await keep({ at: 'second' });"));
+await back(first);
+news = await does(run("return await kept();"));
+check("a chat moved back has what was kept there, not on the path it left", news.includes('{"at":"first","count":1}'));
+await does(tool("compact_and_report"));
+await does(`${run("await keep({ at: 'beside' });")} ${tool("compact_and_report", { carry: "Nothing.", report: "Compacted once more." })}`);
+await does("say Nothing kept in this turn.");
+const beside = await head();
+await does(run("await keep({ at: 'after' });"));
+await back(beside);
+news = await does(run("return await kept();"));
+check("moved back to after a compaction, what was kept beside it", news.includes('{"at":"beside"}'));
+await back(first);
+news = await does(run("return await kept();"));
+check("moved back past it, what was kept before it", news.includes('{"at":"first","count":1}'));
+
+news = await does([
+  tool("run", { background: "slow", program: 'const k = await kept(); await bash({ command: "sleep 2" }); await keep({ ...k, slow: 1 });' }),
+  run("await keep({ ...await kept(), count: 5 });"),
+  tool("wait"),
+].join("\n"));
+check("a value put back over another program's is named", news.includes("Kept: at (7 B), count (1 B), slow (1 B). Changed: count."));
+news = await does(run("for (let n = 0; n < 60; n++) await keep({ count: 5, n }); await keep({ count: 6, n: 60 });"));
+check("many keeps say once what they came to", news.split("Kept:").length === 2 && news.includes("Kept: count (1 B), n (2 B). Changed: count. No longer kept: at, slow."));
+
+const had = '{"count":6,"n":60}';
+news = await does(run("await keep(kept());"));
+check("a forgotten `await` keeps nothing back", news.includes("it was given a promise: `await` it first."));
+news = await does(run("await keep(new Map([['a', 1]]));"));
+check("nor does a Map", news.includes("it takes one plain object"));
+news = await does(run("await keep({ then: 1 });"));
+check("nor a value named `then`", news.includes("`then` has a meaning of its own"));
+news = await does(run("return await kept();"));
+check("and what was kept still is", news.includes(had));
+
+await does(run("const even = (n) => n === 0 || odd(n - 1); const odd = (n) => n !== 0 && even(n - 1); const fact = (n) => n < 2 ? 1 : n * fact(n - 1); const rows = [1, 2]; const sum = () => rows.reduce((a, b) => a + b); await keep({ even, odd, fact, rows, sum });"));
+news = await does(run("const { even, fact, sum } = await kept(); return [even(10), even(7), fact(5), sum()];"));
+check("kept functions use each other, themselves and what is kept with them", news.includes("[true,false,120,3]"));
+news = await does(run("await keep({});"));
+check("`keep({})` clears it", news.includes("Kept: nothing. No longer kept: even, odd, fact, rows, sum."));
 
 news = await does(run('await keep({ small: 1, big: "x".repeat(5 << 20) });'));
 check("too much fails, saying what is large", news.includes("Largest first: big (5.00 MiB), small (1 B)."));

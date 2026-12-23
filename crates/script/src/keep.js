@@ -3,6 +3,11 @@
 // in, or `keep` throws, naming the part that can't be saved. `make` runs such
 // a text, `bytes` measures one, and `loads` says why a later program could
 // not load them all, if it couldn't.
+//
+// A program that waits while the harness restarts on a new build is run again
+// with that build's copy of this. It may write a value differently, since what
+// counts is what the record has. But a `keep` that it lets through where this
+// refused, or the other way round, ends that program.
 ((make, bytes, loads) => {
   const { keep, kept } = globalThis;
   if (!keep) return;
@@ -26,7 +31,7 @@
     if (/^class\b/.test(source)) refuse("is a class");
     for (const form of [`({[${name}]:${source}\n})[${name}]`, `({${source}\n})[${name}]`]) {
       let made;
-      try { made = make(form, "keep"); } catch { continue; }
+      try { made = make(form, "keep", {}); } catch { continue; }
       if (typeof made !== "function" || text(made) !== source || made.name !== f.name) continue;
       const own = Reflect.ownKeys(f).find((key) => !Object.hasOwn(made, key));
       if (own !== undefined) refuse(`is a function with a field of its own, ${String(own)}`);
@@ -156,12 +161,18 @@
   };
 
   const save = (values, more) => {
-    if (values === null || typeof values !== "object" || Array.isArray(values)) {
-      throw new TypeError(failed("it takes one object, each value under its name, as `await keep({ answers })` gives it."));
+    const kind = plain(values) || typeof values !== "object" ? undefined : Object.getPrototypeOf(values);
+    if (kind === Promise.prototype) throw new TypeError(failed("it was given a promise: `await` it first."));
+    if (kind !== Object.prototype && kind !== null) {
+      throw new TypeError(failed("it takes one plain object, each value under its name, as `await keep({ answers })` gives it."));
     }
     const sources = {}, sizes = [];
     let total = 0;
-    for (const name of Object.keys(values)) {
+    for (const name of Reflect.ownKeys(values)) {
+      // `await` takes an object with a `then` for a promise.
+      if (typeof name === "symbol" || name === "then" || name === "__proto__") {
+        throw new TypeError(failed(`\`${String(name)}\` has a meaning of its own in JavaScript: give that value another name.`));
+      }
       sources[name] = source(name, values[name]);
       const size = bytes(sources[name]);
       total += size;
@@ -197,7 +208,10 @@
   globalThis.kept = async () => {
     const values = await kept();
     const names = Object.keys(values);
-    for (const name of names) values[name] = make(values[name], name);
+    // What their functions see by name: each other, once all are made.
+    const scope = Object.create(null);
+    for (const name of names) values[name] = make(values[name], name, scope);
+    Object.freeze(Object.assign(scope, values));
     return new Proxy(values, {
       get: (all, name) => {
         if (name in all || typeof name === "symbol" || name === "then" || name === "toJSON") return all[name];
