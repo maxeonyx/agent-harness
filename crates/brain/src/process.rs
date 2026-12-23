@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use harness_core::id::LimbId;
+use harness_face_web::Feed;
 
 use crate::link::{self, Conn, Said};
 
@@ -67,11 +68,13 @@ pub enum Ended {
 
 impl Process {
     /// Attach to `limb`, starting it unless `existing`, saying what the
-    /// link says to `said` as connection `conn`.
+    /// link says to `said` as connection `conn`, and what its calls print
+    /// to `feed`.
     pub fn attach(
         limb: LimbId,
         existing: bool,
         conn: Conn,
+        feed: Feed,
         said: impl Fn(Conn, Said) + Send + 'static,
     ) -> io::Result<Process> {
         let program = program()?;
@@ -101,7 +104,7 @@ impl Process {
             }
         });
         let follower = thread::spawn(move || {
-            let followed = link::follow(conn, stdout, stdin, &said);
+            let followed = link::follow(conn, stdout, stdin, &feed, &said);
             if let Err(e) = &followed {
                 errln!("limb {limb}'s link: {e}");
             }

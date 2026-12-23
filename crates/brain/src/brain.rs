@@ -40,7 +40,7 @@ use harness_core::task::{
 use harness_core::value::Bytes;
 use harness_face_web::{Feed, Folded, Running, Storing};
 use harness_fetch::Page;
-use harness_substrate::{Error, Folding, Publisher, Schema, Up, View, What as Said};
+use harness_substrate::{Error, Folding, Publisher, Schema, View, What as Said};
 
 use crate::gate::Passed;
 use crate::laps::{self, Laps};
@@ -346,6 +346,10 @@ impl Brain {
             values: Vec::new(),
             facts,
         });
+        // What its limbs still run prints on.
+        for (call, _) in brain.state().open_calls() {
+            brain.feed.start(Running::Call(call));
+        }
         match roles {
             Some(dir) => brain.watch_roles(dir),
             None => errln!("harness-brain: no role files: a new database needs --roles"),
@@ -683,7 +687,7 @@ impl Brain {
         let said = move |conn, said| {
             let _ = events.send(Event::Link(conn, said));
         };
-        match Process::attach(limb, existing, conn, said) {
+        match Process::attach(limb, existing, conn, self.feed.clone(), said) {
             Ok(process) => {
                 self.limbs.insert(limb, process);
             }
@@ -2391,13 +2395,8 @@ you as a message when it settles. {finish}"
                 self.include(*record);
             }
             Event::Link(conn, link::Said::Joined(hello, wire)) => self.joined(conn, hello, wire),
-            Event::Link(conn, link::Said::Up(up)) => match *up {
-                // Only the current link speaks for its limb.
-                Up::Record(record) => self.heard(conn, record),
-                Up::Live(live) => self.feed.push(live.live),
-                // A limb states no want.
-                Up::Want(want) => match want.want {},
-            },
+            // Only the current link speaks for its limb.
+            Event::Link(conn, link::Said::Record(record)) => self.heard(conn, *record),
             Event::Link(conn, link::Said::Left) => self.left(conn),
         }
     }

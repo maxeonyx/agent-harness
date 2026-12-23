@@ -12,6 +12,9 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use harness_core::limb::{Hello, LimbDown, LimbUp};
+use harness_core::schema::Record;
+use harness_face_web::Feed;
+use harness_substrate::Up;
 use serde_json::Value;
 
 /// One connection, numbered by the brain so a stale one's end is told
@@ -27,16 +30,19 @@ pub type Wire = Sender<LimbDown>;
 /// What a link says to the brain.
 pub enum Said {
     Joined(Hello, Wire),
-    Up(Box<LimbUp>),
+    Record(Box<Record>),
     Left,
 }
 
 /// Follow one link: its hello, what it ships, until it closes. What the
-/// brain ships it goes to `writer` from a thread of its own.
+/// brain ships it goes to `writer` from a thread of its own. What a running
+/// call prints is no fact, so it goes straight to `feed`, and nothing that
+/// prints wakes the brain's loop.
 pub fn follow(
     conn: Conn,
     reader: impl Read,
     mut writer: impl Write + Send + 'static,
+    feed: &Feed,
     said: &impl Fn(Conn, Said),
 ) -> io::Result<()> {
     let mut lines = BufReader::new(reader).lines();
@@ -61,8 +67,11 @@ pub fn follow(
     said(conn, Said::Joined(hello, wire));
     for line in lines {
         let line = line?;
-        match serde_json::from_str(&line) {
-            Ok(up) => said(conn, Said::Up(Box::new(up))),
+        match serde_json::from_str::<LimbUp>(&line) {
+            Ok(Up::Record(record)) => said(conn, Said::Record(Box::new(record))),
+            Ok(Up::Live(live)) => feed.push(live.live),
+            // A limb states no want.
+            Ok(Up::Want(want)) => match want.want {},
             // A later build's limb may say what this one has no word for,
             // and that is skipped. A record is not: the next would be taken
             // over the gap, and this one counted as in with it. The limb
