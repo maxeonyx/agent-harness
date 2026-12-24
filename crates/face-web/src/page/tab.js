@@ -64,22 +64,28 @@ const wired = wire().catch(() => {});
 // and the browser waits half a minute on it. One not open by its deadline is
 // closed, since the browser opens one socket at a time to a host, and another
 // made, with twice as long: a slow network gets the time it needs, and the
-// next socket at least twice what this one took.
+// next socket at least twice what this one took. No more than SLOW, which is
+// also how long he waits when a network that was gone is back and the device
+// doesn't say so (`online`).
+const SLOW = 10_000;
 let patience = 3000;
 export function dial(path, hear) {
-  const ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}${path}`);
+  const ws = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}${path}`), from = performance.now(), done = new AbortController();
   ws.binaryType = "arraybuffer";
   hear(ws);
-  const from = performance.now();
-  ws.addEventListener("open", () => { patience = Math.min(Math.max(3000, 2 * (performance.now() - from)), 30_000); });
-  setTimeout(() => {
+  const again = () => {
     if (ws.readyState !== WebSocket.CONNECTING) return;
     count("sockets made again: never answered");
+    done.abort();
     ws.onclose = null;
     ws.close();
-    patience = Math.min(2 * patience, 30_000);
     dial(path, hear);
-  }, patience);
+  };
+  const late = setTimeout(() => { patience = Math.min(2 * patience, SLOW); again(); }, patience);
+  done.signal.addEventListener("abort", () => clearTimeout(late));
+  ws.addEventListener("open", () => { patience = Math.min(Math.max(3000, 2 * (performance.now() - from)), SLOW); done.abort(); });
+  ws.addEventListener("close", () => done.abort());
+  addEventListener("online", again, { signal: done.signal });
 }
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -411,7 +417,7 @@ class Replica {
   // unless the tab has linked afresh since `dropped` did.
   async reconnect(dropped) {
     if (this.ws !== dropped) return;
-    const probe = await fetch("/wiring", { redirect: "manual", cache: "no-store" }).catch(() => null);
+    const probe = await fetch("/wiring", { redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(SLOW) }).catch(() => null);
     if (probe?.type === "opaqueredirect" || probe?.status === 401 || probe?.status === 403) return location.reload();
     // The brain may be another build now (a relaunch, or a rollback): link as it can.
     if (probe?.ok) can = await probe.json().catch(() => can);
