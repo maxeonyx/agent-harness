@@ -1,4 +1,4 @@
-import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, nextFrame, panel, parse, proseHtml, reduced, scrollEl } from "./base.js";
+import { $, ahead, clock, el, fail, fetched, getJson, gist, icon, ICONS, kTokens, leafEl, logEl, markdown, nextFrame, panel, parse, proseHtml, reduced, scrollEl, SLICE } from "./base.js";
 import { act, can } from "./tab.js";
 import { byId, detailOf, isDone, look, mandateOf, order, shortName, startedBy, trailOf, unbegun } from "./map.js";
 import { chipDot, dress, trouble } from "./draw.js";
@@ -120,7 +120,9 @@ export function closeLog(all = true) {
 // rest (each request starts a new group of calls, and a result answers a
 // call of the request just before it). The face answers each read with at
 // most a page's bytes, each entry bounded (`range.rs`), so opening a chat of
-// any length costs a screenful. A page's entries are chunks in the log
+// any length costs a screenful; what a read holds is drawn a few turns at
+// a time, nearest the view first, so a tap between them is answered at once.
+// A page's entries are chunks in the log
 // itself, each a block of the window as before (card.css's veils,
 // ground.js). Between the pages drawn lie gaps, each as tall as what it
 // stands for (as drawn, once it was; guessed until then), so the scrollbar
@@ -134,8 +136,9 @@ export function closeLog(all = true) {
 // gaps in order, covering its entries `lo` to `hi`; `end`, the entry after
 // `hi` (none: the context's end); `d`, what its entries draw with (the log,
 // or a context a compaction replaced); `only(i)`, the part of entry `i` it
-// draws. A page is `{ of, from, to, before, entries, chunks }`, a gap
-// `{ of, from, to, px, el }`.
+// draws. A page is `{ of, from, to, before, entries, chunks, read }`, `read`
+// the face's answer it is drawn from; a gap `{ of, from, to, px, el, read }`,
+// `read` one that still has entries of it at one of its ends.
 const NEAR = 2, FAR = 4, PAGE = 40, FIRST = 12, GUESS = 120;
 const starts = (e, i) => i === 0 || e.role === "assistant";
 
@@ -151,41 +154,61 @@ async function readRange(s, head, q) {
 // Entries `from` to `to` of context `of`, which `got` answered, as a page,
 // with the entry `before` its first.
 const pageOf = (of, got, from, to) => ({
-  of, from, to, chunks: [], entries: got.entries.slice(from - got.at, to - got.at),
+  of, from, to, read: got, chunks: [], entries: got.entries.slice(from - got.at, to - got.at),
   before: got.entries[from - got.at - 1] ?? got.before,
 });
 
-// The chat's own context, opened at its tail: a gap for what comes before
-// the tail's first whole turn, then the tail, which follows the chat. The
-// tail is short, FIRST entries, so his chat is there to read soonest; what is
-// near above it is read next (`fill`). In place of the context the log drew
-// before, if it did, it goes in at once as that comes out, and he stays where
-// he was reading: at the end, on its page, or on the entry he was at, which
-// may now lie in a context a compaction replaced (`land`).
+// The chat's own context, opened at its tail: its last turn, or from the one
+// he was at, which follows the chat, and a gap for what comes before. What
+// the read holds of that is drawn once the view shows it needs it (`cover`),
+// or after (`fill`), so his chat is there to read soonest. In place of the
+// context the log drew before, if it did, it goes in at once as that comes
+// out, and he stays where he was reading: at the end, on its page, or on the
+// entry he was at, which may now lie in a context a compaction replaced
+// (`land`). A chat that opens on its page shows that first, and its history
+// comes in above it a frame later.
 async function openLive(s, t, head) {
   const got = await readRange(s, head, `limit=${FIRST}`);
   if (s.held) await s.held;
   if (!got || logState !== s) return !!got;
+  if (s.follow && !s.at && sheetUnseen(t)) {
+    opened(s, t, () => {});
+    await nextFrame();
+    if (logState !== s) return true;
+  }
   const of = { head, lo: 0, hi: got.length, end: null, d: s, only: () => undefined, parts: [] };
-  let k = got.entries.findIndex((e, i) => starts(e, got.at + i));
-  if (k < 0) k = 0;
-  const from = got.at + k, page = pageOf(of, got, from, got.length);
-  const into = new DocumentFragment();
+  const place = s.live && !s.follow && !s.at ? logPlace() : null;
+  if (place?.at) { s.at = place.at; s.off = place.off; }
+  const was = got.entries.findIndex((e) => e.id === s.at);
+  const start = got.at + Math.max(0, got.entries.findLastIndex((e, i) => starts(e, got.at + i) && (was < 0 || i <= was)));
+  const page = pageOf(of, got, start, got.length), into = new DocumentFragment();
   s.rows.clear(); s.group = null;
-  if (from > 0) { const g = gap(of, 0, from, from * GUESS); of.parts.push(g); into.append(g.el); }
+  if (start > 0) { const g = gap(of, 0, start, start * GUESS, got); of.parts.push(g); into.append(g.el); }
   of.parts.push(page);
   into.append(staged("drawing the log", () => drawPage(page, t)));
-  stick(() => {
-    const place = s.live && !s.follow && !s.at ? logPlace() : null;
+  const draw = () => {
     if (s.live) forget(s.live);
+    s.live = of;
     s.tail.before(into);
-    if (place?.at) { s.at = place.at; s.off = place.off; }
-    else if (place) scrollEl.scrollTop = scrollEl.scrollHeight;
-  });
+    if (place && !place.at) scrollEl.scrollTop = scrollEl.scrollHeight;
+  };
+  if (s.follow) opened(s, t, draw); else if (place) stick(draw); else keep(draw);
   watchPage(page);
-  s.live = of;
-  drawCuts(s, t);
+  nextFrame().then(() => { if (logState === s) return fill(of); }).catch((e) => fail("drawing the rest of the log", e));
   return true;
+}
+// The chat drawn as it opens, its history by `draw`, and the view taken to
+// where its reading starts: laid out once, since nothing between reads it.
+function opened(s, t, draw) {
+  const from = dock.getBoundingClientRect().top;
+  let glide = null;
+  stick(() => {
+    draw();
+    drawTail(s, t);
+    if (pane.classList.contains("loading")) glide = settle(t, from);
+    if (!s.shown) renderSheet(t);
+  });
+  glide?.();
 }
 // The chat read on from the last entry its log holds, after its head moved:
 // a new entry costs its own bytes. One that no longer descends from it (a
@@ -216,7 +239,7 @@ function appendLive(s, of, entries, t) {
     const i = page.to;
     if (page.entries.length >= PAGE && starts(e, i)) {
       watchPage(page);
-      page = { of, from: i, to: i, entries: [], chunks: [] };
+      page = { of, from: i, to: i, read: null, entries: [], chunks: [] };
       of.parts.push(page);
     }
     const before = page.chunks[page.chunks.length - 1] ?? of.parts[of.parts.length - 2].chunks.at(-1);
@@ -240,8 +263,8 @@ function forget(of) {
 
 // A gap standing for entries `from` to `to`, `px` tall; it reads what it
 // stands for once it nears the view.
-function gap(of, from, to, px) {
-  const g = { of, from, to, px, el: el("div", "gap") };
+function gap(of, from, to, px, read = null) {
+  const g = { of, from, to, px, el: el("div", "gap"), read };
   g.el.gap = g;
   g.el.style.height = `${Math.round(px)}px`;
   theLog().inSight.observe(g.el);
@@ -259,53 +282,83 @@ function nearestGap(of) {
   }
   return best && { g: best, far };
 }
-// Context `of`'s gaps near the view read, one page at a time, nearest
-// first, until none is near. One he can't see waits for a card in flight to
-// land: drawing it would only hold up what moves.
+// Context `of`'s gaps near the view read and drawn, nearest first, until
+// none is near and all that was read is drawn. One he can't see waits for a
+// card in flight to land: drawing it would only hold up what moves.
 async function fill(of) {
   const s = theLog();
   if (of.busy) return;
   of.busy = true;
   try {
-    for (let n; logState === s && (n = nearestGap(of)); ) {
-      if (n.far > 0 && flight) await flight.landed;
-      else if (!await readInto(s, n.g)) break;
+    while (logState === s) {
+      const near = nearestGap(of), g = near?.g ?? of.parts.find((p) => p.el && p.read);
+      if (!g) break;
+      if (flight && near?.far !== 0) await flight.landed;
+      else if (slice(g)) await nextFrame();
+      else if (near && !await readInto(s, g)) break;
     }
   } finally { of.busy = false; }
 }
-// The page beside gap `g` that is nearest the view: after the page above
-// it, if the gap's top is nearer the middle of the view, else before what
-// follows it. False if what it answered can't be drawn there.
+// What the view shows of the open context drawn now, as far as it is read.
+function cover(s) {
+  for (let n; s.live && (n = nearestGap(s.live)) && n.far === 0 && slice(n.g); );
+}
+// Whether the gap's top, below a page drawn, is nearer the middle of the view
+// than its bottom: it is read and drawn from there.
+function fromTop(g) {
+  const v = scrollEl.getBoundingClientRect(), r = g.el.getBoundingClientRect(), mid = (v.top + v.bottom) / 2;
+  return g.of.parts[g.of.parts.indexOf(g) - 1] !== undefined && Math.abs(r.top - mid) < Math.abs(r.bottom - mid);
+}
+// The next entries of gap `g` read, `limit` at most, at its end nearest the
+// view. False if what it answered can't be drawn there.
 async function readInto(s, g) {
   const of = g.of, i = of.parts.indexOf(g), above = of.parts[i - 1], below = of.parts[i + 1];
-  const v = scrollEl.getBoundingClientRect(), r = g.el.getBoundingClientRect(), mid = (v.top + v.bottom) / 2;
-  const down = !!above && Math.abs(r.top - mid) < Math.abs(r.bottom - mid);
   const limit = Math.min(PAGE, g.to - g.from);
   const next = below ? below.entries[0].id : of.end;
-  const q = down ? `after=${above.entries[above.entries.length - 1].id}&limit=${limit}`
+  const q = fromTop(g) ? `after=${above.entries[above.entries.length - 1].id}&limit=${limit}`
     : next === null ? `limit=${limit}` : `before=${next}&limit=${limit}`;
   const got = await readRange(s, of.head, q);
   if (!got || logState !== s) return false;
   // While it was read, the gap joined another (`drop`) or was drawn in
   // (`reach`): what is near now is read next.
   if (!of.parts.includes(g)) return true;
-  // What it answered, within the gap, cut to whole turns: from the gap's
-  // start or a turn's, up to the gap's end or a turn's.
-  const a = Math.max(got.at, g.from), b = Math.min(got.at + got.entries.length, g.to);
-  if (b <= a) { fail(`loading the context ending at ${of.head}`, new Error(`the face sent entries ${got.at} to ${got.at + got.entries.length}, none of ${g.from} to ${g.to}`)); return false; }
-  const at = (j) => got.entries[j - got.at];
-  let from = a, to = b;
-  if (down) { for (let j = b - 1; j > a; j--) if (starts(at(j), j)) { if (b < g.to) to = j; break; } }
-  else if (a > g.from) { for (let j = a; j < b; j++) if (starts(at(j), j)) { from = j; break; } }
-  place(g, pageOf(of, got, from, to));
+  g.read = got;
+  if (slice(g)) return true;
+  fail(`loading the context ending at ${of.head}`, new Error(`the face sent entries ${got.at} to ${got.at + got.entries.length}, none at either end of ${g.from} to ${g.to}`));
+  return false;
+}
+// A `SLICE` of what is read of gap `g` drawn in it, whole turns, at its
+// end nearest the view; false if none is read there. A turn cut short by the
+// read is read again with the rest of it, or drawn so if it is all of the read.
+// While he scrolls, all of it at once: each write of the scroll (`keep`) ends
+// a glide the browser is making.
+let scrolling = false;
+scrollEl.addEventListener("scroll", () => { scrolling = true; }, { passive: true });
+scrollEl.addEventListener("scrollend", () => { scrolling = false; });
+function slice(g) {
+  const got = g.read;
+  if (!got) return false;
+  const a = Math.max(got.at, g.from), end = got.at + got.entries.length, b = Math.min(end, g.to);
+  const down = a === g.from && (b < g.to || fromTop(g)), at = (j) => got.entries[j - got.at];
+  const turn = (j) => j === g.from || j === g.to || (j < b && starts(at(j), j));
+  let cut = null;
+  if (down || b === g.to) for (let k = 1, n = 0; k <= b - a; k++) {
+    const j = down ? a + k : b - k;
+    n += at(down ? j - 1 : j).content?.length ?? 0;
+    if (turn(j)) cut = j;
+    if (cut !== null && n > SLICE && !scrolling) break;
+  }
+  if (cut === null && got.at === a && end === b) cut = down ? b : a;
+  if (cut === null) { g.read = null; return false; }
+  place(g, down ? pageOf(g.of, got, a, cut) : pageOf(g.of, got, cut, b));
   return true;
 }
 // Page `page` drawn in gap `g`, which keeps what it doesn't cover, above it
 // and below it, as tall as its share of the gap.
 function place(g, page) {
   const of = g.of, per = g.px / (g.to - g.from), t = byId[theLog().id];
-  const above = page.from > g.from ? gap(of, g.from, page.from, per * (page.from - g.from)) : null;
-  const below = page.to < g.to ? gap(of, page.to, g.to, per * (g.to - page.to)) : null;
+  const above = page.from > g.from ? gap(of, g.from, page.from, per * (page.from - g.from), g.read) : null;
+  const below = page.to < g.to ? gap(of, page.to, g.to, per * (g.to - page.to), g.read) : null;
   const into = new DocumentFragment();
   if (above) into.append(above.el);
   into.append(staged("drawing the log", () => drawPage(page, t)));
@@ -315,8 +368,27 @@ function place(g, page) {
     g.el.replaceWith(into);
     of.parts.splice(of.parts.indexOf(g), 1, ...[above, page, below].filter(Boolean));
   });
-  watchPage(page);
+  watchPage(merged(page));
   if (of.d === theLog()) { drawCuts(of.d, t); showCalls(of.d, t); }
+}
+// Page `page`, a slice of what was read, as part of the page beside it that
+// is drawn from the same read, if there is one.
+function merged(page) {
+  const { parts } = page.of, i = parts.indexOf(page), { nearby } = theLog();
+  const into = [parts[i + 1], parts[i - 1]].find((p) => p?.chunks && p.read === page.read);
+  if (!into) return page;
+  for (const c of page.chunks) c.page = into;
+  nearby.unobserve(into.chunks[0]);
+  nearby.unobserve(into.chunks[into.chunks.length - 1]);
+  if (into === parts[i + 1]) {
+    into.from = page.from; into.before = page.before;
+    into.entries.unshift(...page.entries); into.chunks.unshift(...page.chunks);
+  } else {
+    into.to = page.to;
+    into.entries.push(...page.entries); into.chunks.push(...page.chunks);
+  }
+  parts.splice(i, 1);
+  return into;
 }
 // A page's edges watched, so it goes once it is far (`drop`).
 function watchPage(page) {
@@ -429,12 +501,8 @@ export async function renderLog(t) {
   await s.following;
   if (s.held) await s.held;
   if (logState !== s || s.seen !== seen) return;
-  stick(() => {
-    try { renderTail(s, t); } catch (err) {
-      s.tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err));
-    }
-  });
-  if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t);
+  stick(() => drawTail(s, t));
+  if (pane.classList.contains("loading") && (s.head || !t.head)) settle(t)();
   const fresh = renderSheet(t);
   const drawn = s.head || !t.head;
   if (s.at && s.head) s.landing = land(s, t, s.at).finally(() => { s.landing = null; atEnd = endShown(); });
@@ -445,6 +513,7 @@ export async function renderLog(t) {
     sheetSeen(t);
   }
   if (drawn) s.shown = true;
+  if (!s.at) cover(s);
 }
 // Opened at an entry of the log, or at background work of its (`#TASK@CALL`:
 // the entry that started it): the log reads the page around it, scrolls to
@@ -946,14 +1015,14 @@ function drawPast(d, into, entries, i, t, only) {
 // the top of the view (the innermost, where a context a compaction replaced is
 // drawn inside one) is read before the change and put back in the same frame,
 // so whatever the change adds or takes away above it, the text under his eyes
-// does not move.
+// does not move. Past them all it is the chat's page.
 export function keep(change) {
-  const { at } = atTop(".chunk, .chunk > *, .compaction > *");
-  const y = at?.getBoundingClientRect().top;
+  const at = atTop(".chunk, .chunk > *, .compaction > *").at ?? leafEl;
+  const y = at.getBoundingClientRect().top;
   change();
   const s = logState;
   if (atEnd && !s?.at && !s?.landing) scrollEl.scrollTop = scrollEl.scrollHeight;
-  else if (at?.isConnected) scrollEl.scrollTop += (at.getBoundingClientRect().top - y) / shrunk();
+  else if (at.isConnected) scrollEl.scrollTop += (at.getBoundingClientRect().top - y) / shrunk();
   gliding?.();
 }
 // How much smaller than its size the log shows, as a card flies: a distance
@@ -1521,6 +1590,10 @@ function renderTail(s, t) {
   if (o?.kind === "failed") parts.push([`failed ${o.reason}`, () => el("div", "entry card ended", `Failed: ${o.reason}`)]);
   reconcile(s.tail, parts);
 }
+// The same, contained: if it throws, a line says so in its place.
+function drawTail(s, t) {
+  try { renderTail(s, t); } catch (err) { s.tail.replaceChildren(broken(`the end of task ${t.id}'s log`, err)); }
+}
 // Entries added (`append`), a reply that streamed or that a Stop cut among
 // them in place of its live text, at once: the browser would keep his view
 // on the live text as the entry came in above it, and at the log's end as
@@ -1528,7 +1601,7 @@ function renderTail(s, t) {
 // was on; past it, on the chat's page, the browser keeps it. His selection stays on its words either way.
 function replaceStreamed(s, append) {
   const live = s.model?.holder, last = [...logEl.querySelectorAll(".prose.entry")].at(-1);
-  const { top } = scrollEl.getBoundingClientRect(), r = live?.isConnected && live.getBoundingClientRect();
+  const r = live?.isConnected && live.getBoundingClientRect(), top = r && scrollEl.getBoundingClientRect().top;
   const reads = r && r.top < top && r.bottom > top && !atEnd;
   append();
   if (!r) return;
@@ -1613,14 +1686,13 @@ function actionsOf(t) {
 }
 // While a chat's log loads its blob waits, loading, in the middle of the
 // empty log (`card.css`); once the log is drawn it glides from there to its
-// place below the last entry, and shows the chat's state.
+// place below the last entry (what `settle` returns), and shows the chat's
+// state.
 function load(t) { pane.classList.add("loading"); showBlob(t); }
-function settle(t) {
-  const from = dock.getBoundingClientRect().top;
+function settle(t, from = dock.getBoundingClientRect().top) {
   pane.classList.remove("loading");
   showBlob(t);
-  if (reduced()) return;
-  dock.animate([{ translate: `0 ${(from - dock.getBoundingClientRect().top) / shrunk()}px` }, { translate: "0 0" }], { duration: 700, easing: "cubic-bezier(.3, 0, .2, 1)" });
+  return () => { if (!reduced()) dock.animate([{ translate: `0 ${(from - dock.getBoundingClientRect().top) / shrunk()}px` }, { translate: "0 0" }], { duration: 700, easing: "cubic-bezier(.3, 0, .2, 1)" }); };
 }
 function showBlob(t) {
   if (blobs === undefined) blobs = layer(dock, 192);
@@ -1741,14 +1813,18 @@ new ResizeObserver(([e]) => {
   if (atEnd && e.contentRect.height < tall) scrollEl.scrollTop = scrollEl.scrollHeight;
   tall = e.contentRect.height;
 }).observe(scrollEl);
+// A change within one is part of it.
+let sticking = false;
 function stick(change) {
+  if (sticking) return change();
   staged("drawing the log", () => {
-    const outgrows = atEnd && scrollEl.scrollTop === 0;
-    change();
+    const outgrows = !logState?.follow && atEnd && scrollEl.scrollTop === 0;
+    sticking = true;
+    try { change(); } finally { sticking = false; }
     if (outgrows || logState?.follow) scrollEl.scrollTop = scrollEl.scrollHeight;
     // Followed to where its reading starts: a page not yet landed on, at its
     // top; otherwise the live end.
-    if (logState?.follow) { toSheet(!sheetUnseen(byId[logState.id])); logState.follow = false; }
+    if (logState?.follow) { toSheet(!sheetUnseen(byId[logState.id])); logState.follow = false; atEnd = endShown(); }
   });
 }
 

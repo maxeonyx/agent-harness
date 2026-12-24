@@ -1,4 +1,5 @@
-import { $, diagram, el, fail, leafEl, panel, scrollEl, unlinked } from "./base.js";
+import { $, diagram, el, fail, leafEl, nextFrame, panel, scrollEl, SLICE, unlinked } from "./base.js";
+import { flight } from "./camera.js";
 import DOMPurify from "dompurify";
 import { reconcile, shrunk } from "./log.js";
 import { detailOf } from "./map.js";
@@ -19,7 +20,8 @@ import { closeup, reopen } from "./closeup.js";
 // finger, the keyboard and a script (card.css), and this file makes it for
 // a wheel, below.
 // The card opens at the page's top until this tab has landed on that
-// version, then at the live end, the page's end. A change to the page
+// version, then at the live end, the page's end. Opened at its top, it draws
+// what fills the view, then the rest a few blocks at a time. A change to the page
 // draws only the blocks it changed, so what Max reads stays under his eyes,
 // with his selection, the folds he opened and the picture he is pressing; and
 // it tints for a moment what it drew.
@@ -30,6 +32,7 @@ const pictureAt = (e) => e.target.closest(".picture > a, .pictures > a");
 sheetEl.addEventListener("mousedown", (e) => { if (pictureAt(e) && e.button === 0) e.preventDefault(); });
 sheetEl.addEventListener("click", (e) => {
   const a = pictureAt(e);
+  if (a) rest();
   if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   closeup(sheetEl, a);
@@ -48,7 +51,9 @@ export function renderSheet(t) {
   if (task !== t.id || page !== p) {
     if (task !== t.id) sheetEl.replaceChildren();
     sheetEl.task = t.id; sheetEl.page = p;
-    try { change(p.body?.blocks ?? []); }
+    const list = p.body?.blocks ?? [];
+    growing = null;
+    try { if (sheetEl.childElementCount > 0 || landed.has(shown(t)) || history.state?.look) change(list); else begin(list); }
     catch (e) {
       sheetEl.replaceChildren(el("p", "", "This page could not be drawn."));
       fail(`drawing ${t.name}'s page`, e);
@@ -59,15 +64,37 @@ export function renderSheet(t) {
 }
 // The page shown no more, once its card has closed.
 export function clearSheet() {
-  sheetEl.task = sheetEl.page = null;
+  sheetEl.task = sheetEl.page = growing = null;
   sheetEl.replaceChildren();
 }
+// Each block of a page by what it says, and what draws it (`reconcile`).
+const keyed = (list) => list.map((b) => [JSON.stringify(b), () => block(b)]);
+// A page being drawn from its top: all its blocks, and how many are drawn.
+let growing = /** @type {{ all: any[], n: number } | null} */ (null);
+function begin(list) {
+  const page = growing = { all: keyed(list), n: 0 };
+  do more(); while (growing && sheetEl.offsetHeight <= scrollEl.clientHeight);
+  (async () => {
+    while (growing === page) {
+      await nextFrame();
+      if (flight) await flight.landed;
+      if (growing === page) more();
+    }
+  })().catch((e) => fail("drawing the rest of a page", e));
+}
+function more() {
+  for (let letters = 0; growing.n < growing.all.length && letters <= SLICE; growing.n++) letters += growing.all[growing.n][0].length;
+  reconcile(sheetEl, growing.all.slice(0, growing.n));
+  if (growing.n === growing.all.length) growing = null;
+}
+// All of it now, for what needs its end or its pictures.
+function rest() { while (growing) more(); }
 // The page's blocks made those of `list`, one that says the same kept as it
 // is. The scroll stays, whatever the browser anchors to, on the first kept
 // block in view, or with none, where it was. A fold he opened that changed is
 // open again. What is new tints, or the page, if it only lost or moved blocks.
 function change(list) {
-  const make = () => reconcile(sheetEl, list.map((b) => [JSON.stringify(b), () => block(b)]));
+  const make = () => reconcile(sheetEl, keyed(list));
   if (sheetEl.childElementCount === 0) return make();
   const was = [...sheetEl.children], top = scrollEl.scrollTop, view = scrollEl.getBoundingClientRect();
   const folds = () => [...sheetEl.querySelectorAll("details")], named = (d) => d.firstElementChild.textContent;
@@ -92,6 +119,7 @@ export const sheetUnseen = (t) => !!t && detailOf(t.id).page !== null && !landed
 // Takes the chat to its page, at its top or its end; false when it has none.
 export function toSheet(end) {
   if (leafEl.hidden) return false;
+  if (end) rest();
   scrollEl.scrollTop = end ? scrollEl.scrollHeight : scrollEl.scrollTop - below();
   return true;
 }
