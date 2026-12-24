@@ -2,10 +2,10 @@
 # offered: one name a line. A proposal for Max to review. Left out are the
 # skills about running Claude Code itself (delegation, subagents, handoffs,
 # prompts for other agents, review rounds), which the harness does its own
-# way, and the work-only ones. A name ending `?` is on only some of his
-# machines (dotsync scopes below `all`): where it is missing, agents and
-# /view say so, and `harness-brain --check` lets it pass. Any other name
-# missing on the machine fails `--check`, naming its line.
+# way. A name ending `?` is on only some of his machines (dotsync scopes
+# below `all`): where it is missing, only `harness-brain --check` says so,
+# and lets it pass. Any other name missing on the machine fails `--check`,
+# naming its line, and agents and /view say so.
 
 # Everyday
 home?
@@ -18,6 +18,7 @@ evidence
 maxs-voice
 notes-files
 walkthrough
+diagrams?
 
 # How work is done, and checked: the flywheel (provisional)
 do-it-right
@@ -50,7 +51,14 @@ github-pr-descs?
 github-pr-ready
 github-merge
 
+# NZX work
+nzx?
+aws?
+
 # This machine
+windows-folders?
+edge-browser?
+credentials?
 linux-cleanup
 systemd-user-jobs
 local-vm-tls?
