@@ -233,7 +233,7 @@ const split = (blocks) => {
 // what another device changed.
 const unlock = waker(() => { if (box) renderComposeState(byId[box.dataset.key]); });
 export function syncCompose() {
-  if (!box || dictation || unborn(box.dataset.key)) return;
+  if (!box || unborn(box.dataset.key)) return;
   const key = box.dataset.key;
   if (local.has(keyOf(key))) return;
   const c = draftContent(key), parts = $(".parts", compose);
@@ -850,7 +850,10 @@ export function takeWords(key) {
 // none, it goes before anything staged since.
 function returnWords(key, draft, blocks) {
   if (!draft) return giveBlocks(key, blocks);
-  saveNow(key); leaving.delete(draft); bound.set(key, draft); redraw(key, contentOf(draft).text);
+  saveNow(key); leaving.delete(draft); bound.set(key, draft);
+  // What the brain had no save of was to go with the Send.
+  if (local.has(draft)) edit(key, {}, true);
+  redraw(key, contentOf(draft).text);
 }
 // The box drawn again, if it is `key`'s, on its draft as it is now, with
 // `text`, if given, in place of the words in it.
