@@ -701,7 +701,7 @@ fn answering(
     // answers on, or the chat's head where none has yet. What began the
     // chat answers what it continues, if anything.
     let start = || state.legs(task.id)?.legs.front()?.first;
-    let mut next = match (delivery, &task.origin) {
+    let head = match (delivery, &task.origin) {
         (Some(id), _) => (state.model_calls())
             .find(|(_, m)| {
                 (m.call.renders.iter()).any(|s| matches!(s.from, Rendered::Delivery(d) if d == id))
@@ -713,16 +713,12 @@ fn answering(
         (None, _) => None,
     };
     let mut page = None;
-    while let Some(id) = next {
+    for (id, entry) in back(state, head?) {
         if state.presented(id) && page.is_none() {
             let versions = &state.page(state.page_of(task.id))?.versions;
             page = versions.iter().rfind(|v| v.at <= saying.at);
         }
-        next = match state.compacted(id) {
-            Some(compacted) => Some(compacted.from),
-            None => state.entry(id).and_then(Entry::parent),
-        };
-        let Some(Entry::Message { message, .. }) = state.entry(id) else {
+        let Entry::Message { message, .. } = entry else {
             continue;
         };
         let seen = match message.role {
@@ -797,7 +793,7 @@ fn dated(state: &State, task: TaskId, entry: EntryId) -> Option<Timestamp> {
 
 /// The entries up to `head`, latest first, and on through those each
 /// compaction replaced.
-fn back(state: &State, head: EntryId) -> impl Iterator<Item = (EntryId, &Entry)> {
+pub(crate) fn back(state: &State, head: EntryId) -> impl Iterator<Item = (EntryId, &Entry)> {
     let at = |id| Some((id, state.entry(id)?));
     std::iter::successors(at(head), move |(id, entry)| {
         at(match state.compacted(*id) {

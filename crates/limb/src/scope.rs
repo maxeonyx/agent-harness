@@ -266,11 +266,20 @@ pub fn end(unit: &str) {
     if !user_manager() {
         return;
     }
-    let _ = Command::new("systemctl")
-        .args(["--user", "--quiet", "stop"])
-        .arg(format!("{unit}.scope"))
+    let _ = systemctl(&["stop", &format!("{unit}.scope")]);
+}
+
+/// Have the user manager do `args`, or say why it did not.
+pub fn systemctl(args: &[&str]) -> io::Result<()> {
+    let ran = Command::new("systemctl")
+        .arg("--user")
+        .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .output()?;
+    match ran.status.success() {
+        true => Ok(()),
+        false => Err(io::Error::other(
+            String::from_utf8_lossy(&ran.stderr).trim().to_string(),
+        )),
+    }
 }

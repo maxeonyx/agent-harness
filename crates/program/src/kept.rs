@@ -21,6 +21,7 @@ use harness_core::value::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::history::back;
 use crate::render::{Values, blocks, text};
 
 pub const KEEP: &str = "keep";
@@ -176,16 +177,9 @@ fn last<'a>(state: &'a State, task: &Task) -> Option<&'a CallRecord> {
     }
     // The path to its head, with what each compaction on it replaced.
     let (mut path, mut since) = (BTreeSet::new(), None);
-    let mut at = task.head();
-    while let Some(entry) = at {
+    for (entry, _) in back(state, task.head()?) {
         path.insert(entry);
-        at = match state.compacted(entry) {
-            Some(c) => {
-                since = since.or_else(|| round(state, c.from));
-                Some(c.from)
-            }
-            None => state.entry(entry)?.parent(),
-        };
+        since = since.or_else(|| round(state, state.compacted(entry)?.from));
     }
     let at = |c: &CallRecord| c.settled.as_ref().map(|s| s.at.seq);
     (state.calls())

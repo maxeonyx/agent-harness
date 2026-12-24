@@ -18,7 +18,7 @@ use harness_core::value::Bytes;
 use serde_json::{Value, json};
 
 use crate::filter::Gone;
-use crate::history::Local;
+use crate::history::{self, Local};
 use crate::kept;
 use crate::limit;
 use crate::meta;
@@ -772,12 +772,9 @@ and yours is unchanged. You share a directory, and `message` reaches it.",
 /// since the last request on the way to its head, through its compactions, as
 /// a compaction is written from what the context before it said.
 fn untold_forks<'a>(state: &'a State, task: &Task) -> Vec<&'a Task> {
-    let up = |at: &EntryId| match state.compacted(*at) {
-        Some(compacted) => Some(compacted.from),
-        None => state.entry(*at)?.parent(),
-    };
-    let told = std::iter::successors(task.head(), up)
-        .find_map(|at| state.request(at))
+    let told = (task.head().into_iter())
+        .flat_map(|head| history::back(state, head))
+        .find_map(|(at, _)| state.request(at))
         .map(|request| request.sent.seq);
     let theirs = |t: &&Task| t.by.is_none() && t.origin == Origin::Fork { from: task.id };
     let mut forks: Vec<&Task> = (state.tasks().filter(theirs))

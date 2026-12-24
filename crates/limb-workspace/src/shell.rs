@@ -87,19 +87,12 @@ pub fn yield_to_the_harness() {
     // The machine's CPUs, not this process's share of them.
     let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
     let quota = format!("CPUQuota={}%", (cpus - 1).max(1) * 100);
-    for (slice, quota) in [("harness.slice", Some(&quota)), ("user.slice", None)] {
-        let set = std::process::Command::new("systemctl")
-            .args(["--user", "set-property", "--runtime", slice])
-            .args(["CPUWeight=20", "IOWeight=10", "MemoryHigh=60%"])
-            .args(quota)
-            .output();
-        match set {
-            Ok(out) if out.status.success() => {}
-            Ok(out) => errln!(
-                "{slice} does not yield to the harness: systemctl said {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-            Err(e) => errln!("{slice} does not yield to the harness: systemctl: {e}"),
+    for (slice, quota) in [("harness.slice", Some(&*quota)), ("user.slice", None)] {
+        let mut set = vec!["set-property", "--runtime", slice];
+        set.extend(["CPUWeight=20", "IOWeight=10", "MemoryHigh=60%"]);
+        set.extend(quota);
+        if let Err(e) = scope::systemctl(&set) {
+            errln!("{slice} does not yield to the harness: systemctl: {e}");
         }
     }
 }

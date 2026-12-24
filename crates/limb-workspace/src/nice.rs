@@ -19,7 +19,6 @@ use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::{env, fs};
 
@@ -51,16 +50,7 @@ fn start() -> io::Result<()> {
     let given = Path::new(&runtime).join("systemd/user/harness-nice.slice.d");
     fs::create_dir_all(&given)?;
     fs::write(given.join("unused.conf"), SLICE)?;
-    let said = Command::new("systemctl")
-        .args(["--user", "start", "harness-nice.slice"])
-        .stdin(Stdio::null())
-        .output()?;
-    match said.status.success() {
-        true => Ok(()),
-        false => Err(io::Error::other(
-            String::from_utf8_lossy(&said.stderr).trim().to_string(),
-        )),
-    }
+    scope::systemctl(&["start", "harness-nice.slice"])
 }
 
 fn write(dir: &Path) -> io::Result<OsString> {
