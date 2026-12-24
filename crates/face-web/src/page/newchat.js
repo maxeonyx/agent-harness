@@ -1,5 +1,5 @@
 import { $, bare, capital, dated, el, getJson, panel } from "./base.js";
-import { ancestry, byId, view } from "./map.js";
+import { ancestry, byId, successor, view } from "./map.js";
 import { fit } from "./camera.js";
 import { drawMap } from "./draw.js";
 import { closeFind, closeMix, closeNode, findHere, go, NEW, openId, start } from "./card.js";
@@ -94,26 +94,40 @@ export const startFork = (t, text, files, after) => start({ name: nameFrom(saidI
 // agents', then the latest first. Enter or a click opens one, at the
 // match; the arrows choose; Esc lets it go. The words are searched by the face
 // (`/find`), which holds every context; the page holds only the open one.
+// With nothing typed, it lists what waits for him, then his latest other
+// chats, as they were when it opened, so none moves under his finger. The
+// latest to wait is first: he goes on with what has just come back to him.
 const findEl = $("#find"), foundEl = $("#found"), noteEl = el("div", "none");
 export let finding = "", found = new Set();
+const OTHERS = 10;
 let hits = [], chosen = 0, asking = 0;
-export function startFind() { findEl.hidden = false; findEl.focus(); findEl.select(); }
+export function startFind() {
+  if (findEl.hidden) { findEl.hidden = false; seek(); }
+  findEl.focus(); findEl.select();
+}
 function endFind() {
   findEl.hidden = foundEl.hidden = true; findEl.value = ""; finding = ""; found = new Set(); hits = []; asking++;
   findEl.blur(); if (view) drawMap();
 }
-findEl.addEventListener("input", () => {
+findEl.addEventListener("input", seek);
+function seek() {
   finding = bare(findEl.value.trim());
   const q = finding, ask = ++asking;
   hits = []; found = new Set();
   foundEl.replaceChildren(noteEl);
-  foundEl.hidden = !q;
-  const named = q ? view.tasks.filter((t) => bare(t.name).includes(q)) : [];
-  addFound(named.map((t) => ({ task: t.id, at: t.waiting?.since ?? t.created.at, his: !t.owner }))
-    .sort((a, b) => Number(b.his) - Number(a.his) || b.at - a.at));
+  const latest = (tasks) => tasks.map((t) => ({ task: t.id, at: t.waiting?.since ?? t.created.at, his: !t.owner }))
+    .sort((a, b) => Number(b.his) - Number(a.his) || b.at - a.at);
+  noteEl.hidden = !q;
+  if (!q) {
+    const queue = view?.queue ?? [], waits = new Set(queue.map((w) => w.task));
+    addFound(queue.filter((w) => w.task !== openId).map((w) => ({ task: w.task, at: w.since })).sort((a, b) => b.at - a.at), "Your turn");
+    addFound(latest((view?.tasks ?? []).filter((t) => !t.owner && !waits.has(t.id) && t.id !== openId && successor(t.id) === t.id)).slice(0, OTHERS), "Your other chats");
+    foundEl.hidden = !hits.length;
+    return;
+  }
+  foundEl.hidden = false;
+  addFound(latest(view.tasks.filter((t) => bare(t.name).includes(q))));
   noteEl.textContent = "Searching what was said…";
-  noteEl.hidden = false;
-  if (!q) return;
   setTimeout(() => {
     if (ask !== asking) return;
     getJson(`/find?q=${encodeURIComponent(q)}`, `finding chats that said ${JSON.stringify(q)}`, null).then((said) => {
@@ -123,12 +137,13 @@ findEl.addEventListener("input", () => {
       noteEl.hidden = !!said && hits.length > 0;
     });
   }, 150);
-});
-// `more` listed under what is.
-function addFound(more) {
+}
+// `more` listed under what is, beneath `heading` if it has one.
+function addFound(more, heading = "") {
   // A task folded away (`folded`, its fold's root) is found through its fold.
   more = more.filter((h) => byId[h.task] || byId[h.folded]);
   const from = hits.length;
+  if (heading && more.length) noteEl.before(el("div", "heading", heading));
   hits.push(...more);
   for (const h of more) { found.add(h.task); if (h.folded) found.add(h.folded); }
   noteEl.before(...more.map((h, i) => {
