@@ -12,6 +12,7 @@ import { shown } from "./shown.svelte.js";
 import Bar from "./Bar.svelte";
 import { buildNew } from "./newchat.js";
 import { clearSheet } from "./sheet.js";
+import { closeCloseup, shutCloseup, stepped } from "./closeup.js";
 import { drawing, waker } from "./clock.js";
 import { staged } from "./health.js";
 
@@ -40,8 +41,9 @@ export const NEW = "new";
 // Each entry this document pushes is marked as its own: back from it stays
 // in this page. Back from one it did not push (the page reloaded on a card)
 // would leave it, so closing that card replaces the entry instead.
-const DOC = Math.random().toString(36).slice(2);
+export const DOC = Math.random().toString(36).slice(2);
 function show(id, at) {
+  closeCloseup();
   if (backing) { afterBack = [id, at]; return; }
   const hash = at ? `#${id}@${at}` : `#${id}`;
   if (location.hash === hash) return route();
@@ -62,17 +64,18 @@ export function hashed() {
 // The browser goes back in its own time: a chat asked for before it has is
 // shown after, or going back would close it.
 let backing = false, afterBack = null;
+export function goBack() { backing = true; history.back(); }
 export function closeNode() {
   if (backing) { afterBack = null; return; }
   if (!openId) return;
-  if (history.state?.node && history.state.doc === DOC) { backing = true; history.back(); }
+  if (history.state?.node && history.state.doc === DOC) goBack();
   else { history.replaceState(null, "", location.pathname); route(); }
 }
 // A new hash fires popstate, then hashchange: routing on both opened it twice.
 addEventListener("popstate", () => {
   const next = afterBack;
   backing = false; afterBack = null;
-  if (next) show(...next); else route();
+  if (next) show(...next); else if (!stepped()) route();
 });
 
 // A task the tab doesn't hold may be folded away: a brain that folds
@@ -274,6 +277,7 @@ function drop() {
 function leave() {
   $(".title[contenteditable]", panel)?.blur();
   closeMenu?.();
+  shutCloseup();
   closeLog();
   if (dictation) stopDictation();
 }

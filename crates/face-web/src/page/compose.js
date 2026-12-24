@@ -7,6 +7,7 @@ import { hear, renderLog, rootOf, showKeys, unmovable, working } from "./log.js"
 import { halt } from "./actions.js";
 import { newRole, startFork, startNew } from "./newchat.js";
 import { sameOn, saidOn, thumb } from "./looking.js";
+import { came, cutAt, cutDictated, nextCut, onNow, rested, revise, uncut } from "./cut.js";
 
 // ─── What Max writes ───────────────────────────────────────────────────────
 // One box per open node, and one Send. A press with words in the box
@@ -23,7 +24,8 @@ import { sameOn, saidOn, thumb } from "./looking.js";
 // read yet, and goes once a brain takes it.
 // Dictation streams into the box as edits to a live region, which Max can
 // edit too: an edit inside it pins the text up to the end of his edit, and
-// the words still coming go after it.
+// the words still coming go after it. What fills his window as he writes
+// (closeup.js) goes with his words, and shows beside them.
 export const compose = $(".compose", panel);
 // Whether this tab holds what a reload would lose or cut off: dictation
 // under way, or a change not yet saved.
@@ -203,6 +205,12 @@ export const drafts = {
   get: (session) => draftContent(session).text,
   set: (session, text) => unborn(session) ? keepHere(session, { text }) : edit(session, { text }),
 };
+// The words in the box, by typing or, if `spoke`, dictation: the first of
+// them says what they are on.
+function write(key, text, was, spoke = false) {
+  const on = !text.trim() ? undefined : was.trim() ? draftContent(key).on : onNow(spoke) ?? undefined;
+  if (unborn(key)) keepHere(key, { text, on }); else edit(key, { text, on });
+}
 const words = (blocks) => blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n\n");
 // What a message carries: staged words next to each other are paragraphs
 // of one text, a blank line apart, as a mandate's are: the separation is
@@ -229,7 +237,7 @@ export function syncCompose() {
   const key = box.dataset.key;
   if (local.has(keyOf(key))) return;
   const c = draftContent(key), parts = $(".parts", compose);
-  if (box.value === c.text && parts?.shown === asText(c.staged)) return;
+  if (box.value === c.text && parts?.shown === asText(c.staged) && sameOn($(".now", compose).on, c.on)) return;
   // Another device changed the draft: sending waits a moment for Max to
   // see it.
   lockedUntil = now() + 2000;
@@ -454,6 +462,14 @@ function renderParts() {
     return part;
   }));
 }
+// What the words in the box are on, small, beside them.
+function renderNow() {
+  const now = $(".now", compose), on = box.value.trim() ? draftContent(box.dataset.key).on : undefined;
+  if (sameOn(now.on, on)) return;
+  now.on = on;
+  $(".on", now)?.remove();
+  if (on) now.prepend(thumb(on));
+}
 
 export function buildCompose(id) {
   compose.replaceChildren();
@@ -472,20 +488,23 @@ export function buildCompose(id) {
   box.value = prev = drafts.get(id);
   // Beside the box, what Max presses most: attach, dictate and send. A
   // chat's dictation is its blob's microphone (`log.js`); only a new chat,
-  // with no blob yet, dictates from here.
+  // with no blob yet, and one whose blob is covered by what he looks at
+  // (closeup.js) dictate from here (compose.css).
   const side = el("div", "side");
   const file = el("input"); file.type = "file"; file.multiple = true; file.hidden = true;
   const clip = icon("attach", "clip", "Attach");
-  const mic = icon("mic", "mic", "Dictate"); mic.hidden = !can.dictation || id !== NEW;
+  const mic = icon("mic", "mic", "Dictate");
   const send = icon("send", "go send");
   send.append(el("span", "word"));
   side.append(file, clip, mic, send);
   // What is staged and what is typed scroll as one, under the buttons.
   const field = el("div", "field");
   // Its end, which the browser says is in view or not (`following`).
-  const end = el("div", "edge");
-  field.append(el("div", "parts"), box, end);
-  following = true;
+  const end = el("div", "edge"), beside = el("div", "now");
+  beside.append(box);
+  field.append(el("div", "parts"), beside, end);
+  following = true; composing = false;
+  uncut();
   new IntersectionObserver(([e]) => { following = e.isIntersecting; }, { root: field, rootMargin: "2px" }).observe(end);
   const line = el("div", "line");
   line.append(field, side);
@@ -503,9 +522,9 @@ export function buildCompose(id) {
   wrap.addEventListener("dragleave", () => wrap.classList.remove("drop"));
   wrap.addEventListener("drop", (e) => { e.preventDefault(); wrap.classList.remove("drop"); attach(id, [...e.dataTransfer.files]); });
   mic.onclick = () => dictate();
-  // Send never takes focus: the box keeps it, so the keyboard stays up and
+  // Neither takes focus: the box keeps it, so the keyboard stays up and
   // the phone's layout doesn't shift under the finger between taps.
-  send.onpointerdown = (e) => e.preventDefault();
+  mic.onpointerdown = send.onpointerdown = (e) => e.preventDefault();
   send.onclick = press;
   box.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
@@ -514,6 +533,9 @@ export function buildCompose(id) {
     press();
   });
   box.addEventListener("input", onInput);
+  // Words a keyboard is still composing are not cut in the middle.
+  box.addEventListener("compositionstart", () => { composing = true; });
+  box.addEventListener("compositionend", () => { composing = false; cut(); });
   if (t?.mode === "user-facing") {
     const fork = el("button", "pick fork", "Fork"); fork.type = "button"; fork.hidden = true;
     fork.onpointerdown = (e) => e.preventDefault();
@@ -630,6 +652,12 @@ export function newTuning() {
 }
 
 
+export const focusBox = () => box?.focus({ preventScroll: true });
+// A key he pressed with the focus nowhere, over what he looks at: the box's.
+export function toBox(e) {
+  focusBox();
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); press(); }
+}
 // The one button: with words in the box it stages them; with the box
 // empty it sends what is staged, and says so. While the brain does not yet
 // have every word, it spins until there is something to send.
@@ -648,6 +676,7 @@ export function renderComposeState(t) {
   const saving = unsaved(key), locked = lockedUntil > now();
   const sends = !typed && staged;
   send.disabled = !typed && (!staged || locked);
+  $(".mic", compose).hidden = !can.dictation;
   send.classList.toggle("armed", sends);
   send.classList.toggle("saving", saving && !sends);
   send.classList.toggle("locked", locked);
@@ -739,7 +768,7 @@ let following = true;
 // The box is as tall as its words (compose.css). Words arriving at the end
 // Max is watching keep it in view.
 function keepEnd() {
-  if (box && following && box.selectionEnd === box.value.length) box.parentElement.scrollTop = box.parentElement.scrollHeight;
+  if (box && following && box.selectionEnd === box.value.length) { const field = $(".field", compose); field.scrollTop = field.scrollHeight; }
 }
 
 // Sending what is staged: to a task working or between turns, the draft's
@@ -828,7 +857,7 @@ function returnWords(key, draft, blocks) {
 function redraw(key, text) {
   if (box?.dataset.key !== key) return;
   if (text !== undefined) fill(text);
-  renderParts(); keepEnd(); renderOthers(); renderComposeState(byId[key]);
+  renderParts(); renderNow(); keepEnd(); renderOthers(); renderComposeState(byId[key]);
 }
 export const giveBack = (key, text, files) => giveBlocks(key, [...files.map((a) => a.block), ...(text.trim() ? [{ type: "text", text }] : [])]);
 function giveBlocks(key, blocks) {
@@ -837,7 +866,7 @@ function giveBlocks(key, blocks) {
   redraw(key, c.text);
 }
 
-let prev = "";
+let prev = "", composing = false;
 // Typed at the end of the box, for him.
 export function put(text) {
   box.setRangeText(text, box.value.length, box.value.length, "end");
@@ -847,27 +876,47 @@ export function put(text) {
 // there is his now, and the words still coming go after the last.
 function fill(text) {
   const l = dictation;
-  if (l && box.dataset.key === l.key && text !== box.value) { l.P = l.T.length; l.start = text.length; }
+  if (text !== box.value) {
+    uncut();
+    if (l && box.dataset.key === l.key) { l.P = l.T.length; l.start = text.length; l.pieces = []; }
+  }
   box.value = prev = text;
+}
+// The words before a sentence he began on something else, staged as said on
+// what they are on; the rest stay in the box, with his caret.
+function cut() {
+  if (composing || !box) return;
+  const key = box.dataset.key, l = dictation?.key === key ? dictation : null;
+  for (;;) {
+    const text = box.value, { staged, on } = draftContent(key), next = nextCut(text, on);
+    if (!next) break;
+    const rest = text.slice(next.at);
+    if (change(key, { staged: [...staged, saidOn(text.slice(0, next.at).trim(), on)], text: rest, on: next.on ?? undefined })) break;
+    if (l) cutDictated(l, text, next.at, on);
+    cutAt(next.at);
+    box.setRangeText("", 0, next.at, "preserve");
+    prev = rest;
+  }
+  renderParts(); renderNow(); keepEnd(); renderComposeState(byId[key]);
 }
 function onInput() {
   if ($(".status.bad", compose)) say("");
-  const now = box.value;
-  if (dictation && dictation.key === box.dataset.key) {
-    let x = 0;
-    while (x < prev.length && x < now.length && prev[x] === now[x]) x++;
-    let tail = 0;
-    while (tail < prev.length - x && tail < now.length - x && prev[prev.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
-    const removed = prev.length - x - tail, inserted = now.length - x - tail;
+  const now = box.value, key = box.dataset.key;
+  let x = 0;
+  while (x < prev.length && x < now.length && prev[x] === now[x]) x++;
+  let tail = 0;
+  while (tail < prev.length - x && tail < now.length - x && prev[prev.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+  const removed = prev.length - x - tail, inserted = now.length - x - tail;
+  if (dictation?.key === key) {
     const l = dictation;
     const end = l.start + l.T.length - l.P;
     if (x + removed <= l.start && !(x === l.start && removed === 0 && l.T.length === l.P)) l.start += inserted - removed;
     else if (x <= end) { l.P = Math.min(l.T.length, l.P + Math.max(0, x + removed - l.start)); l.start = x + inserted; }
   }
+  came(prev, draftContent(key).on, x, removed, now.slice(x, x + inserted));
+  write(key, now, prev);
   prev = now;
-  drafts.set(box.dataset.key, now);
-  keepEnd();
-  renderComposeState(byId[box.dataset.key]);
+  cut();
 }
 
 
@@ -880,15 +929,26 @@ function applyEdits(edits) {
   const target = shown ? box : Object.assign(document.createElement("textarea"), { value: drafts.get(l.key) });
   const end = () => l.start + l.T.length - l.P;
   const following = shown && target.selectionStart === target.selectionEnd && target.selectionEnd === end();
-  for (const e of [...edits].reverse()) {
-    if (e.at >= l.P) { const from = l.start + e.at - l.P; target.setRangeText(e.put, from, from + e.cut, "preserve"); }
-    else if (e.at + e.cut <= l.P) l.P += e.put.length - e.cut;
-    else { target.setRangeText(e.put, l.start, l.start + e.at + e.cut - l.P, "preserve"); l.P = e.at; }
-    l.T = l.T.slice(0, e.at) + e.put + l.T.slice(e.at + e.cut);
-  }
+  const was = target.value, before = l.pieces.map((p) => p.text), rest = rested(), { on } = draftContent(l.key);
+  for (const e of [...edits].reverse()) revise(l, e, (from, cut, put) => {
+    if (shown) came(target.value, on, from, cut, put, { spoke: true, rest });
+    target.setRangeText(put, from, from + cut, "preserve");
+  });
   if (following) target.setSelectionRange(end(), end());
-  drafts.set(l.key, target.value);
-  if (shown) { prev = box.value; keepEnd(); renderComposeState(byId[l.key]); }
+  restage(l, before);
+  write(l.key, target.value, was, true);
+  if (shown) { prev = box.value; cut(); }
+}
+// The pieces cut from the box as they now read, where their words are still
+// staged as they were `before`.
+function restage(l, before) {
+  let { staged } = draftContent(l.key);
+  l.pieces.forEach((p, i) => {
+    if (p.text === before[i]) return;
+    const at = staged.findLastIndex((b) => b.type === "text" && b.text.trim() === before[i].trim() && sameOn(b.on, p.on));
+    if (at >= 0) staged = staged.toSpliced(at, 1, ...(p.text.trim() ? [saidOn(p.text.trim(), p.on)] : []));
+  });
+  if (staged !== draftContent(l.key).staged) change(l.key, { staged });
 }
 
 // The microphone as 16-bit PCM, in chunks of a tenth of a second. Sent any
@@ -928,7 +988,7 @@ export async function dictate() {
   // Dictation goes in at the caret, a space from the word before it.
   let at = box.selectionEnd;
   if (at > 0 && !/\s/.test(box.value[at - 1])) { box.setRangeText(" ", at, at, "end"); at += 1; prev = box.value; }
-  const l = dictation = { ws: null, mic: null, key: box.dataset.key, T: "", P: 0, start: at, deaf: null };
+  const l = dictation = { ws: null, mic: null, key: box.dataset.key, T: "", P: 0, start: at, pieces: [], deaf: null };
   micShows(true);
   say("Connecting");
   let stream;

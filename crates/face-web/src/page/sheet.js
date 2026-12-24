@@ -2,6 +2,7 @@ import { $, diagram, el, fail, leafEl, panel, scrollEl, unlinked } from "./base.
 import DOMPurify from "dompurify";
 import { reconcile, shrunk } from "./log.js";
 import { detailOf } from "./map.js";
+import { closeup, reopen } from "./closeup.js";
 
 // ─── A chat's page: what its agent presented to Max, drawn by the theme ───
 // The brain parses every body (harness-body) and the row carries what it
@@ -23,6 +24,16 @@ import { detailOf } from "./map.js";
 // with his selection, the folds he opened and the picture he is pressing; and
 // it tints for a moment what it drew.
 const sheetEl = $(".sheet", panel);
+// A press on a picture fills the window with it; one that asks the browser for
+// a tab still gets one. The reply box keeps the focus, if it has it.
+const pictureAt = (e) => e.target.closest(".picture > a, .pictures > a");
+sheetEl.addEventListener("mousedown", (e) => { if (pictureAt(e) && e.button === 0) e.preventDefault(); });
+sheetEl.addEventListener("click", (e) => {
+  const a = pictureAt(e);
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  closeup(sheetEl, a);
+});
 // The versions this tab has landed on, one key each (`shown`).
 const landed = new Set();
 
@@ -43,6 +54,7 @@ export function renderSheet(t) {
       fail(`drawing ${t.name}'s page`, e);
     }
   }
+  reopen(sheetEl);
   return !landed.has(shown(t));
 }
 // The page shown no more, once its card has closed.
@@ -197,7 +209,8 @@ function figure(f) {
   else if (f.Images) fig.append(pictures(f.Images));
   return fig;
 }
-// Pictures (body.rs `Image`), each opening at full size when tapped. One
+// Pictures (body.rs `Image`), each filling the window when tapped
+// (closeup.js). One
 // spans the column. Two or more share rows at one height, each with its alt
 // under it, since there the alt tells them apart: once a picture's shape is
 // known it takes the row's width in proportion to it, so a phone beside a

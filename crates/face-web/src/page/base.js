@@ -105,6 +105,8 @@ export const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   find: '<circle cx="11" cy="11" r="6"/><path d="M15.5 15.5 20 20"/>',
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  back: '<path d="M19 12H5M11.5 5.5 5 12l6.5 6.5"/>',
+  next: '<path d="M5 12h14M12.5 5.5 19 12l-6.5 6.5"/>',
   down: '<path d="M12 5v14M5.5 12.5 12 19l6.5-6.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',

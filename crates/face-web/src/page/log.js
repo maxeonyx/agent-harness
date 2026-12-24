@@ -684,7 +684,8 @@ function entry(s, into, e, t, before, only) {
     const carry = by.some((w) => w?.by === "compacted");
     blocks.forEach((b, k) => {
       const who = by[k] || { by: "harness" };
-      if (run && run.by !== who.by) run = null;
+      // One message of his may have the harness's labels between its parts.
+      if (run && who.by !== "label" && (run.by !== who.by || (run.by === "max" && run.at !== who.at))) run = null;
       if (b.type === "tool_result") {
         if (only === "words") return;
         result(s, b, who.stopped, e, who.whole);
@@ -700,14 +701,14 @@ function entry(s, into, e, t, before, only) {
       const text = b.text || "";
       if (who.by === "max" && carry) {
         if (run) { run.text += `\n${text}`; run.el.lastChild.replaceWith(quiet(run.text, true)); return; }
-        run = { by: "max", text, el: el("div", "note kept") };
+        run = { by: "max", at: who.at, text, el: el("div", "note kept") };
         const w = el("span", "who", "Max wrote");
         w.title = `Carried from the work it replaced; he wrote it at ${clock(who.at)}`;
         run.el.append(w, quiet(text, true));
         into.append(run.el);
       } else if (his) {
         if (!run) {
-          const mine = run = { by: "max", el: el("div", "entry said"), bubble: null, on: null, said: [] };
+          const mine = run = { by: "max", at: who.at, el: el("div", "entry said"), bubble: null, on: null, said: [] };
           // His message: edit it, unless the agent finished and is read-only,
           // or it follows a compaction's report, which no response wrote and
           // the brain moves no task back to (`State::been_at`).

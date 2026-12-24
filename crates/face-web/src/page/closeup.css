@@ -1,0 +1,47 @@
+  /* A picture of a chat's page filling the window (closeup.js): the card's
+     panel over everything but what is said over all of it, holding the
+     view and, under it, the chat's own box. What else the card holds keeps
+     its size, unseen. The camera and the card's flight set the panel's place
+     as they always do, which counts again once this ends. */
+  #map.looking { z-index: 35; }
+  #map.looking > #panel { position: fixed; inset: 0; width: auto !important; height: auto !important; transform: none !important; border: 0; border-radius: 0; box-shadow: none; }
+  #map.looking > #panel > :not(.closeup, .compose, .wake) { position: absolute; content-visibility: hidden; opacity: 0; }
+  .closeup { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; animation: closeup .14s; }
+  @keyframes closeup { from { opacity: 0; } }
+  .closeup > header { display: flex; align-items: center; gap: .7em; flex: none; min-height: 48px; padding: env(safe-area-inset-top) 6px 0 1.1em; font: 14px/1.35 var(--sans); }
+  .closeup .nth { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .closeup .nth:empty { display: none; }
+  .closeup .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .closeup .x { width: 44px; height: 44px; }
+  .closeup .strip { flex: 1; min-height: 0; container-type: size; display: flex; overflow: auto hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior: contain; }
+  .closeup .shot { flex: 0 0 100%; min-width: 0; display: flex; padding: 4px 76px 16px; overflow: hidden; scroll-snap-align: start; scroll-snap-stop: always; }
+  .closeup .shot img { display: block; flex: none; margin: auto; max-width: 100%; max-height: calc(100cqh - 20px); cursor: zoom-in; box-shadow: 0 2px 14px rgba(40, 30, 20, .16); user-select: none; -webkit-user-select: none; }
+  .closeup .shot.tall { overflow-y: auto; }
+  .closeup .shot.tall img { max-height: none; margin-block: 0; }
+  .closeup .shot.big { padding: 0; overflow: auto; overscroll-behavior: contain; }
+  .closeup .shot.big img { max-width: none; max-height: none; margin-block: auto; cursor: zoom-out; }
+  .closeup .step { position: absolute; top: calc(50% + 24px); width: 48px; height: 48px; margin-top: -24px; background: var(--white); color: var(--ink); border: 1px solid var(--line); }
+  .closeup .step[hidden] { display: none; }
+  .closeup .prev { left: 14px; }
+  .closeup .next { right: 14px; }
+  /* The chat's own box, in the middle, with a microphone, since the blob
+     that is a chat's is under the view. */
+  #panel:not(.fresh) .compose .mic { display: none; }
+  #map.looking > #panel > .compose { align-self: center; width: min(880px, 100%); }
+  #map.looking .compose .box { border: 1px solid var(--line); border-bottom: 0; border-radius: 18px 18px 0 0; box-shadow: 0 -4px 22px rgba(40, 30, 20, .1); }
+  #map.looking .compose .row2 { border-radius: 0; }
+  #map.looking .compose .field { max-height: min(8.6em, 30dvh); padding-right: 100px; }
+  #map.looking .compose .side { flex-direction: row; align-items: center; }
+  #map.looking .compose .clip { display: none; }
+  #map.looking .compose .mic { display: inline-grid; }
+  /* What his words are on, small, beside them. */
+  .compose .now { display: flex; align-items: flex-end; gap: .6em; }
+  .compose .now:not(:has(> .on)) { display: contents; }
+  .compose .now > textarea { flex: 1; }
+  .compose .now > .on { position: sticky; bottom: 0; margin-bottom: .2em; }
+  @media (max-width: 760px) {
+    .closeup > header { font-size: 15px; }
+    .closeup .shot { padding: 0 0 8px; }
+    .closeup .step { display: none; }
+    #map.looking .compose .box { border-inline: 0; }
+  }

@@ -1692,6 +1692,7 @@ const DOCUMENT: &[&str] = &[
     "card.css",
     "sheet.css",
     "compose.css",
+    "closeup.css",
     "phone.css",
     "body.html",
     "tail.html",
